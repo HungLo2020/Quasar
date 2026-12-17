@@ -1,0 +1,186 @@
+use quasar_runtime::prelude::*;
+use quasar_tools::*;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::time::Duration;
+
+#[test]
+fn cvars_types_flags_and_overrides() {
+    let mut c = Cvars::default();
+    c.register("fov", 70, CvarFlags::ARCHIVE, "Field of view")
+        .register("god", false, CvarFlags::CHEAT, "No damage")
+        .register("build", "dev", CvarFlags::READ_ONLY, "Build name")
+        .register("scale", 1.0, CvarFlags::NONE, "Scale");
+    c.set("fov", "90").unwrap();
+    assert_eq!(c.int("fov"), Some(90));
+    assert_eq!(
+        c.set("fov", "wide"),
+        Err(CvarError::Type {
+            name: "fov".into(),
+            expected: "int"
+        })
+    );
+    assert_eq!(c.set("god", "1"), Err(CvarError::Cheat("god".into())));
+    c.set("sv_cheats", "on").unwrap();
+    c.set("god", "1").unwrap();
+    assert!(c.bool("god"));
+    assert!(matches!(c.set("build", "x"), Err(CvarError::ReadOnly(_))));
+    let errs = c.apply_args(&[
+        "game",
+        "+set",
+        "build",
+        "release",
+        "--cvar",
+        "scale=2.5",
+        "+set",
+        "nope",
+        "1",
+    ]);
+    assert_eq!(c.string("build").as_deref(), Some("release"));
+    assert_eq!(c.float("scale"), Some(2.5));
+    assert_eq!(errs, vec![CvarError::Unknown("nope".into())]);
+    c.reset("fov").unwrap();
+    assert_eq!(c.int("fov"), Some(70));
+    // SAFETY-free: unique variable name for this test process.
+    unsafe { std::env::set_var("TESTGAME_SCALE", "4") };
+    assert!(c.apply_env("TESTGAME_").is_empty());
+    assert_eq!(c.float("scale"), Some(4.0));
+}
+
+#[test]
+fn console_lines_commands_and_change_messages() {
+    let mut app = App::new();
+    app.add_plugins(ToolsPlugin)
+        .add_cvar("fov", 70, CvarFlags::NONE, "Field of view")
+        .add_console_command("add", "add a b", |_, a| {
+            let s: i64 = a
+                .iter()
+                .map(|x| x.parse::<i64>().map_err(|e| e.to_string()))
+                .sum::<Result<_, _>>()?;
+            Ok(s.to_string())
+        })
+        .init_resource::<Seen>()
+        .add_systems(
+            Frame,
+            |mut r: MessageReader<CvarChanged>, mut seen: ResMut<Seen>| {
+                seen.0
+                    .extend(r.read().map(|m| format!("{}={}", m.name, m.value)));
+            },
+        );
+    app.world_mut()
+        .resource_mut::<Console>()
+        .exec("fov 95; add 2 3 \"4\"; fov; bogus; echo \"a b\"");
+    app.frame(Duration::ZERO);
+    let log = app.world().resource::<Console>().log().to_vec();
+    assert!(log.contains(&"9".to_string()), "{log:?}");
+    assert!(log.contains(&"fov = 95".to_string()), "{log:?}");
+    assert!(log.contains(&"a b".to_string()), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains("unknown command or cvar 'bogus'"))
+    );
+    assert_eq!(app.world().resource::<Seen>().0, vec!["fov=95"]);
+    let completions = app
+        .world()
+        .resource::<ConsoleCommands>()
+        .complete(app.world().get_resource::<Cvars>(), "f");
+    assert_eq!(completions, vec!["fov", "freeze"]);
+}
+
+#[derive(Resource, Default)]
+struct Seen(Vec<String>);
+
+#[derive(Component)]
+struct Score(i64);
+
+#[test]
+fn remote_control_drives_a_headless_app_over_a_socket() {
+    let mut app = App::new();
+    app.add_plugins(RemoteControlPlugin {
+        listen: Some("127.0.0.1:0".into()),
+        stdio: false,
+    })
+    .add_cvar("speed", 1, CvarFlags::NONE, "Units per tick")
+    .add_systems(Startup, |mut c: Commands| {
+        c.spawn(Score(0));
+    })
+    .add_systems(FixedTick, |cvars: Res<Cvars>, mut q: Query<&mut Score>| {
+        for mut s in &mut q {
+            s.0 += cvars.int("speed").unwrap();
+        }
+    })
+    .add_remote_query("score", |w, _| {
+        let mut q = w.query::<&Score>();
+        Ok(json!(q.iter(w).map(|s| s.0).sum::<i64>()))
+    });
+    app.world_mut().resource_mut::<Clock>().freeze();
+    let addr = app
+        .world()
+        .resource::<RemoteControl>()
+        .local_addr()
+        .unwrap();
+
+    let client = std::thread::spawn(move || {
+        let stream = TcpStream::connect(addr).unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut call = |req: Value| -> Value {
+            writeln!(writer, "{req}").unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        };
+        assert_eq!(call(json!({"id": 1, "cmd": "ping"}))["result"], "pong");
+        assert_eq!(
+            call(json!({"id": 2, "cmd": "set", "name": "speed", "value": 5}))["ok"],
+            true
+        );
+        let stepped = call(json!({"id": 3, "cmd": "step", "ticks": 10}));
+        assert_eq!(stepped["id"], 3);
+        assert_eq!(stepped["result"]["tick"], 10);
+        assert_eq!(
+            call(json!({"id": 4, "cmd": "query", "name": "score"}))["result"],
+            50
+        );
+        assert_eq!(call(json!({"cmd": "get", "name": "speed"}))["result"], 5);
+        let bad = call(json!({"cmd": "set", "name": "speed", "value": "fast"}));
+        assert_eq!(bad["ok"], false);
+        let exec = call(json!({"cmd": "exec", "line": "tick"}));
+        assert!(
+            exec["result"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("tick 10")
+        );
+        assert_eq!(call(json!({"cmd": "entities"}))["result"]["count"], 1);
+        assert_eq!(call(json!({"cmd": "quit", "code": 4}))["ok"], true);
+    });
+    let mut frames = 0;
+    while app.exit_requested().is_none() {
+        app.frame(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(1));
+        frames += 1;
+        assert!(frames < 20_000, "remote session did not finish");
+    }
+    client.join().unwrap();
+    assert_eq!(app.exit_requested(), Some(4));
+    assert_eq!(
+        app.world().resource::<Clock>().tick(),
+        10,
+        "frozen except for the step"
+    );
+}
+
+#[test]
+fn handle_now_answers_in_process() {
+    let mut app = App::new();
+    app.add_plugins(ToolsPlugin);
+    let out = RemoteControl::handle_now(app.world_mut(), r#"{"id":"a","cmd":"tick"}"#);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["id"], "a");
+    assert_eq!(v["result"]["tick"], 0);
+    let bad: Value =
+        serde_json::from_str(&RemoteControl::handle_now(app.world_mut(), "{")).unwrap();
+    assert_eq!(bad["ok"], false);
+}

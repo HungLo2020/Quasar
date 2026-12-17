@@ -1,0 +1,13 @@
+[package]
+name = "quasar-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Cvars, console commands and a remote-control API (JSON lines over a local socket or stdin) for quasar-runtime apps."
+
+[dependencies]
+quasar-ecs.workspace = true
+quasar-runtime.workspace = true
+serde_json.workspace = true

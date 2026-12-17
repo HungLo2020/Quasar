@@ -3491,6 +3491,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quasar-tools"
+version = "0.2.27"
+dependencies = [
+ "quasar-ecs",
+ "quasar-runtime",
+ "serde_json",
+]
+
+[[package]]
 name = "quasar-ui"
 version = "0.2.27"
 dependencies = [
