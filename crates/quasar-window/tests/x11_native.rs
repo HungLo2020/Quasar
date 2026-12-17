@@ -11,11 +11,12 @@
 #[cfg(feature = "diagnostics")]
 use quasar_diagnostics::{Diagnostics, DiagnosticsConfig, Level, MemorySink};
 use quasar_window::{
-    DesktopConfig, GameWindow, WindowConfig, X11Identity,
+    CursorCapture, DesktopConfig, FullscreenMode, GameWindow, VideoModeInfo, WindowConfig,
+    WindowPlatform, X11Identity,
     winit::{
         application::ApplicationHandler,
         dpi::PhysicalSize,
-        event::WindowEvent,
+        event::{DeviceEvent, DeviceId, WindowEvent},
         event_loop::{ActiveEventLoop, EventLoop},
         platform::{pump_events::EventLoopExtPumpEvents, x11::EventLoopBuilderExtX11},
         window::{Window, WindowId},
@@ -50,6 +51,12 @@ impl ApplicationHandler for App {
         match GameWindow::create_with_desktop(event_loop, &config, &desktop) {
             Ok(window) => self.window = Some(window),
             Err(error) => self.create_error = Some(error.to_string()),
+        }
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let Some(window) = &mut self.window {
+            window.process_device(&event);
         }
     }
 
@@ -399,7 +406,7 @@ fn native_x11_metadata() {
     harness
         .app
         .window
-        .as_ref()
+        .as_mut()
         .expect("window")
         .set_fullscreen(true);
     assert!(harness.pump_until(|app| app.window.as_ref().is_some_and(GameWindow::fullscreen)));
@@ -408,7 +415,7 @@ fn native_x11_metadata() {
     harness
         .app
         .window
-        .as_ref()
+        .as_mut()
         .expect("window")
         .set_fullscreen(false);
     assert!(harness.pump_until(|app| {
@@ -418,6 +425,169 @@ fn native_x11_metadata() {
     }));
     let windowed = harness.surface_size();
     harness.assert_opaque_region(windowed.width, windowed.height);
+    harness.close();
+
+    exclusive_fullscreen(&mut harness);
+    emulated_cursor_capture(&mut harness);
+    layout_key_names(&mut harness);
+}
+
+fn window(harness: &mut Harness) -> &mut GameWindow {
+    harness.app.window.as_mut().expect("window")
+}
+
+/// Exclusive modes come from the monitor; a missing mode falls back to
+/// borderless with a reason, and leaving fullscreen restores the window.
+fn exclusive_fullscreen(harness: &mut Harness) {
+    harness
+        .open(
+            reference_config("Quasar video modes", "quasar-modes"),
+            DesktopConfig::for_application("quasar-modes"),
+        )
+        .expect("create video-mode window");
+    assert!(harness.pump_until(|app| {
+        app.window
+            .as_ref()
+            .is_some_and(|window| window.native().inner_size().width > 0)
+    }));
+    let before = harness.surface_size();
+    assert_eq!(window(harness).platform(), WindowPlatform::X11);
+    let modes = window(harness).video_modes();
+    assert!(!modes.is_empty(), "the X server reports no video modes");
+    eprintln!("monitor modes: {modes:?}");
+
+    let missing = VideoModeInfo::new(123, 45, 60_000, 32);
+    let outcome = window(harness).set_fullscreen_mode(FullscreenMode::Exclusive(missing));
+    assert_eq!(outcome.applied, FullscreenMode::Borderless);
+    assert!(outcome.fallback.is_some());
+    assert!(harness.pump_until(|app| app.window.as_ref().is_some_and(GameWindow::fullscreen)));
+
+    let outcome = window(harness).set_fullscreen_mode(FullscreenMode::Exclusive(modes[0]));
+    assert_eq!(outcome.applied, FullscreenMode::Exclusive(modes[0]));
+    assert_eq!(outcome.fallback, None);
+    assert!(harness.pump_until(|app| app.window.as_ref().is_some_and(GameWindow::fullscreen)));
+
+    window(harness).set_fullscreen_mode(FullscreenMode::Windowed);
+    assert!(harness.pump_until(|app| {
+        app.window
+            .as_ref()
+            .is_some_and(|window| !window.fullscreen() && window.native().inner_size() == before)
+    }));
+    assert_eq!(window(harness).fullscreen_mode(), FullscreenMode::Windowed);
+    harness.close();
+}
+
+/// One synthetic pointer movement yields one relative-motion delta of the
+/// same size while the cursor is captured, and the cursor is re-centred.
+fn emulated_cursor_capture(harness: &mut Harness) {
+    use x11rb::protocol::xproto::{InputFocus, Time};
+    use x11rb::protocol::xtest::ConnectionExt as _;
+    harness
+        .open(
+            reference_config("Quasar capture", "quasar-capture"),
+            DesktopConfig::for_application("quasar-capture"),
+        )
+        .expect("create capture window");
+    let target = harness.window;
+    // Xvfb has no window manager to hand out focus.
+    harness
+        .connection
+        .set_input_focus(InputFocus::PARENT, target, Time::CURRENT_TIME)
+        .expect("focus window");
+    harness.connection.flush().expect("flush focus");
+    assert!(
+        harness.pump_until(|app| app.window.as_ref().is_some_and(GameWindow::focused)),
+        "the capture window never received focus"
+    );
+    window(harness)
+        .capture_cursor(true)
+        .expect("capture cursor");
+    assert_eq!(window(harness).cursor_capture(), CursorCapture::Emulated);
+    // Let the initial warp settle, then start from a clean slate.
+    for _ in 0..10 {
+        harness.pump();
+    }
+    window(harness).input.consume_edges();
+
+    for step in 0..3 {
+        // XTEST relative motion (detail 1) of 10 px to the right.
+        harness
+            .connection
+            .xtest_fake_input(6, 1, 0, x11rb::NONE, 10, 0, 0)
+            .expect("fake motion");
+        harness.connection.flush().expect("flush motion");
+        assert!(
+            harness.pump_until(|app| app
+                .window
+                .as_ref()
+                .is_some_and(|window| window.input.relative_motion != (0.0, 0.0))),
+            "no raw motion arrived for movement {step}"
+        );
+        for _ in 0..10 {
+            harness.pump();
+        }
+        let motion = window(harness).input.relative_motion;
+        assert_eq!(
+            motion,
+            (10.0, 0.0),
+            "movement {step} was reported as {motion:?}"
+        );
+        window(harness).input.consume_edges();
+    }
+    let pointer = harness
+        .connection
+        .query_pointer(target)
+        .expect("query pointer")
+        .reply()
+        .expect("pointer reply");
+    let size = harness.surface_size();
+    assert_eq!(
+        (pointer.win_x as u32, pointer.win_y as u32),
+        (size.width / 2, size.height / 2),
+        "the cursor was not re-centred"
+    );
+    window(harness)
+        .capture_cursor(false)
+        .expect("release cursor");
+    assert_eq!(window(harness).cursor_capture(), CursorCapture::None);
+    harness.close();
+}
+
+/// Layout names follow the X keymap: on a German layout the key right of the
+/// left Shift types and shows "Y".
+fn layout_key_names(harness: &mut Harness) {
+    let set_layout = |layout: &str| {
+        std::process::Command::new("setxkbmap")
+            .arg(layout)
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    if !set_layout("de") {
+        eprintln!("skipping layout check; setxkbmap is unavailable");
+        return;
+    }
+    harness
+        .open(
+            reference_config("Quasar layout", "quasar-layout"),
+            DesktopConfig::for_application("quasar-layout"),
+        )
+        .expect("create layout window");
+    let named = window(harness).refresh_key_layout().expect("read keymap");
+    let layout = window(harness).input.key_layout().clone();
+    set_layout("us");
+    assert!(named > 40, "only {named} keys were named");
+    use quasar_input::Key;
+    assert_eq!(Key::KeyZ.display_name_for_layout(&layout), "Y");
+    assert_eq!(Key::KeyY.display_name_for_layout(&layout), "Z");
+    assert_eq!(Key::Semicolon.display_name_for_layout(&layout), "Ö");
+    assert_eq!(Key::Enter.display_name_for_layout(&layout), "Enter");
+    let named = window(harness).refresh_key_layout().expect("read keymap");
+    assert!(named > 40);
+    assert_eq!(
+        Key::KeyZ.display_name_for_layout(window(harness).input.key_layout()),
+        "Z"
+    );
+    harness.close();
 }
 
 #[test]

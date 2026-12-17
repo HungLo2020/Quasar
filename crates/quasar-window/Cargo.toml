@@ -12,12 +12,20 @@ default = ["x11"]
 # target-specific dependencies are not compiled on Windows or macOS.
 x11 = ["dep:x11rb"]
 diagnostics = ["dep:quasar-diagnostics"]
+# System text clipboard (X11, Wayland, Windows, macOS) with an in-process
+# fallback when no display exists.
+clipboard = ["dep:arboard"]
 
 [dependencies]
 quasar-input.workspace = true
 winit.workspace = true
 quasar-diagnostics = { workspace = true, optional = true }
+arboard = { version = "3.6", optional = true, default-features = false, features = ["wayland-data-control"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle.workspace = true
 x11rb = { version = "0.13.2", optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# XTEST drives synthetic pointer motion in the native X11 tests.
+x11rb = { version = "0.13.2", features = ["xtest"] }

@@ -5,8 +5,8 @@
 //! and rendering can inspect it even when no fixed tick is due, while fixed
 //! simulation ticks see the same edges exactly once.
 use crate::{
-    ActionState, Button, DeviceActivity, GamepadAxis, InputDevice, InputRead, InputState, Key,
-    MouseButton,
+    ActionState, Button, DeviceActivity, GamepadAxis, InputDevice, InputEvent, InputRead,
+    InputState, Key, Modifiers, MouseButton,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -24,6 +24,8 @@ pub struct ConsumedInput {
     pub pointer: bool,
     pub relative_motion: bool,
     pub scroll: bool,
+    /// Every keyboard event, including keys Quasar does not name.
+    pub keyboard: bool,
 }
 
 impl ConsumedInput {
@@ -35,6 +37,7 @@ impl ConsumedInput {
         self.pointer = false;
         self.relative_motion = false;
         self.scroll = false;
+        self.keyboard = false;
     }
 }
 
@@ -61,6 +64,9 @@ pub struct FrameInput {
     consumed: ConsumedInput,
     last_device: Option<DeviceActivity>,
     device_changed: bool,
+    events: Vec<InputEvent>,
+    repeated: HashSet<Key>,
+    modifiers: Modifiers,
 }
 
 impl InputRead for FrameInput {
@@ -127,6 +133,10 @@ impl FrameInput {
         self.text.clone_from(&state.text);
         self.preedit.clone_from(&state.preedit);
         self.preedit_cursor = state.preedit_cursor;
+        self.events.clone_from(&state.events);
+        self.repeated.clear();
+        self.repeated.extend(state.repeated.iter().copied());
+        self.modifiers = state.modifiers();
         self.consumed.clear();
         let activity = state.last_activity();
         self.device_changed = activity.map(|a| a.device) != self.last_device.map(|a| a.device);
@@ -236,6 +246,35 @@ impl FrameInput {
         self.preedit_cursor
     }
 
+    /// Input transitions captured for this frame, in arrival order. The
+    /// `consume_*` methods remove the events they cover, so a consumer that
+    /// claims the keyboard also hides its key events from later consumers.
+    pub fn events(&self) -> &[InputEvent] {
+        &self.events
+    }
+
+    /// Modifier state when the frame was captured.
+    pub fn modifiers(&self) -> Modifiers {
+        self.modifiers
+    }
+
+    /// Whether `key` auto-repeated in this frame. Repeats are never press
+    /// edges, so bindings ignore them; text editing follows them.
+    pub fn repeated(&self, key: Key) -> bool {
+        self.repeated.contains(&key)
+    }
+
+    /// A fresh press or an auto-repeat of `key`.
+    pub fn pressed_or_repeated(&self, key: Key) -> bool {
+        self.pressed(key) || self.repeated(key)
+    }
+
+    /// Number of presses of `button` in this frame's events, counting
+    /// presses that the snapshot merges (a double tap within one frame).
+    pub fn press_count(&self, button: Button) -> u32 {
+        crate::count_presses(&self.events, button)
+    }
+
     /// Marks one action's edge and value as handled by a consumer.
     pub fn consume_action(&mut self, name: &str) -> bool {
         let found = self
@@ -255,6 +294,10 @@ impl FrameInput {
             | self.released.remove(&button);
         if found {
             self.consumed.buttons.insert(button);
+            self.events.retain(|event| !event_is_button(event, button));
+            if let Button::Key(key) = button {
+                self.repeated.remove(&key);
+            }
         }
         found
     }
@@ -264,6 +307,7 @@ impl FrameInput {
         let found = self.pressed.remove(&button);
         if found {
             self.consumed.buttons.insert(button);
+            self.events.retain(|event| !event_is_button(event, button));
         }
         found
     }
@@ -293,6 +337,14 @@ impl FrameInput {
             }
         }
         self.consumed.actions.extend(consumed_actions);
+        let before = self.events.len();
+        self.events
+            .retain(|event| !matches!(event, InputEvent::Key { .. }));
+        found |= self.events.len() != before || !self.repeated.is_empty();
+        self.repeated.clear();
+        if found {
+            self.consumed.keyboard = true;
+        }
         found
     }
 
@@ -310,6 +362,9 @@ impl FrameInput {
         for button in mouse {
             found |= self.consume_button(button);
         }
+        let before = self.events.len();
+        self.events.retain(|event| !event.is_pointer());
+        found |= self.events.len() != before;
         if found {
             self.consumed.pointer = true;
         }
@@ -321,6 +376,7 @@ impl FrameInput {
         if found {
             self.text.clear();
             self.consumed.text = true;
+            strip_text(&mut self.events);
         }
         found
     }
@@ -340,6 +396,8 @@ impl FrameInput {
             self.scroll_lines = (0.0, 0.0);
             self.scroll_pixels = (0.0, 0.0);
             self.consumed.scroll = true;
+            self.events
+                .retain(|event| !matches!(event, InputEvent::Scroll { .. }));
         }
         found
     }
@@ -360,6 +418,8 @@ impl FrameInput {
         self.preedit.clear();
         self.preedit_cursor = 0;
         self.cursor_physical = None;
+        self.events.clear();
+        self.repeated.clear();
     }
 
     /// Clears transient edges after the first fixed tick, retaining held values
@@ -375,6 +435,8 @@ impl FrameInput {
         self.scroll_lines = (0.0, 0.0);
         self.scroll_pixels = (0.0, 0.0);
         self.text.clear();
+        self.events.clear();
+        self.repeated.clear();
         self.consumed.clear();
     }
 
@@ -392,9 +454,30 @@ impl FrameInput {
         for button in &self.consumed.buttons {
             state.pressed.remove(button);
             state.released.remove(button);
+            state
+                .events
+                .retain(|event| !event_is_button(event, *button));
+            if let Button::Key(key) = button {
+                state.repeated.remove(key);
+            }
+        }
+        if self.consumed.pointer {
+            state.events.retain(|event| !event.is_pointer());
+        }
+        if self.consumed.keyboard {
+            state
+                .events
+                .retain(|event| !matches!(event, InputEvent::Key { .. }));
+            state.repeated.clear();
         }
         if self.consumed.text {
             state.text.clear();
+            strip_text(&mut state.events);
+        }
+        if self.consumed.scroll {
+            state
+                .events
+                .retain(|event| !matches!(event, InputEvent::Scroll { .. }));
         }
         if self.consumed.relative_motion {
             state.relative_motion = (0.0, 0.0);
@@ -402,6 +485,24 @@ impl FrameInput {
         if self.consumed.scroll {
             state.scroll_lines = (0.0, 0.0);
             state.scroll_pixels = (0.0, 0.0);
+        }
+    }
+}
+
+fn event_is_button(event: &InputEvent, button: Button) -> bool {
+    match (event, button) {
+        (InputEvent::Key { key: Some(key), .. }, Button::Key(wanted)) => *key == wanted,
+        (InputEvent::MouseButton { button, .. }, Button::Mouse(wanted)) => *button == wanted,
+        _ => false,
+    }
+}
+
+/// Drops committed text: IME commits go, key events keep their transition.
+fn strip_text(events: &mut Vec<InputEvent>) {
+    events.retain(|event| !matches!(event, InputEvent::Text(_)));
+    for event in events {
+        if let InputEvent::Key { text, .. } = event {
+            *text = None;
         }
     }
 }

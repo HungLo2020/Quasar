@@ -28,14 +28,22 @@
 //! The repository document `docs/window-identity.md` contains the reference-game
 //! audit, property contract, migration examples and native X11/KWin validation
 //! procedure.
+#[cfg(feature = "clipboard")]
+pub mod clipboard;
+mod fullscreen;
 pub mod input;
+#[cfg(feature = "clipboard")]
+pub use clipboard::Clipboard;
+pub use fullscreen::{
+    FullscreenMode, FullscreenOutcome, VideoModeInfo, WindowPlatform, select_video_mode,
+};
 #[cfg(feature = "diagnostics")]
 use quasar_diagnostics::{Diagnostics, Field, Level};
 pub use quasar_input::InputState;
 use std::{error::Error, fmt, sync::Arc};
 pub use winit;
 use winit::{
-    dpi::{LogicalSize, PhysicalSize},
+    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     error::ExternalError,
     event::{DeviceEvent, WindowEvent},
     event_loop::ActiveEventLoop,
@@ -498,8 +506,37 @@ pub struct GameWindow {
     desktop: DesktopManager,
     desktop_size: Option<(u32, u32)>,
     desktop_error: Option<String>,
+    platform: WindowPlatform,
+    capture: std::cell::Cell<CursorCapture>,
+    fullscreen_mode: std::cell::Cell<FullscreenMode>,
+    windowed_geometry: std::cell::Cell<Option<(Option<PhysicalPosition<i32>>, PhysicalSize<u32>)>>,
     #[cfg(feature = "diagnostics")]
     diagnostics: Option<Diagnostics>,
+}
+
+/// How [`GameWindow::capture_cursor`] is holding the cursor.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum CursorCapture {
+    /// The cursor is free and visible.
+    #[default]
+    None,
+    /// The platform locks the cursor in place and reports raw motion
+    /// (Wayland pointer lock, macOS).
+    Locked,
+    /// The cursor is confined to the window (the fallback where locking is
+    /// unsupported, such as Windows).
+    Confined,
+    /// X11: the cursor is hidden and moved back to the window centre after
+    /// raw motion, like GLFW's disabled cursor. X11 has no pointer lock, and
+    /// a confining pointer grab makes winit report every raw motion twice.
+    Emulated,
+}
+
+impl CursorCapture {
+    /// Whether the cursor is captured in any way.
+    pub const fn is_captured(self) -> bool {
+        !matches!(self, Self::None)
+    }
 }
 
 impl GameWindow {
@@ -584,6 +621,7 @@ impl GameWindow {
             use winit::platform::windows::WindowAttributesExtWindows;
             WindowAttributesExtWindows::with_class_name(attributes, config.application_id.clone())
         };
+        let platform = fullscreen::detect_platform(event_loop);
         let window = Arc::new(event_loop.create_window(attributes)?);
         let mut desktop_manager = DesktopManager::new(&window, desktop)?;
         let size = window.inner_size();
@@ -593,7 +631,12 @@ impl GameWindow {
             desktop_size = Some((size.width, size.height));
         }
         let focused = window.has_focus();
-        Ok(Self {
+        let fullscreen_mode = if config.fullscreen {
+            FullscreenMode::Borderless
+        } else {
+            FullscreenMode::Windowed
+        };
+        let mut game_window = Self {
             window,
             input: InputState::default(),
             focused,
@@ -601,9 +644,39 @@ impl GameWindow {
             desktop: desktop_manager,
             desktop_size,
             desktop_error: None,
+            platform,
+            capture: std::cell::Cell::new(CursorCapture::None),
+            fullscreen_mode: std::cell::Cell::new(fullscreen_mode),
+            windowed_geometry: std::cell::Cell::new(None),
             #[cfg(feature = "diagnostics")]
             diagnostics: None,
-        })
+        };
+        let _ = game_window.refresh_key_layout();
+        Ok(game_window)
+    }
+
+    /// The windowing system this window runs on.
+    pub fn platform(&self) -> WindowPlatform {
+        self.platform
+    }
+
+    /// Reloads layout key names from the native keymap where the platform
+    /// exposes one (X11), returning how many keys were named. Elsewhere the
+    /// layout is learned from unmodified key presses and this returns 0.
+    ///
+    /// Called at creation and whenever the window regains focus, so a layout
+    /// switched while the game was in the background is picked up. Names are
+    /// read through [`quasar_input::Key::display_name_for_layout`] with
+    /// [`InputState::key_layout`].
+    pub fn refresh_key_layout(&mut self) -> Result<usize, DesktopError> {
+        #[cfg(all(target_os = "linux", feature = "x11"))]
+        if self.platform == WindowPlatform::X11 {
+            let layout = x11_key_layout()?;
+            let count = layout.len();
+            self.input.key_layout_mut().merge(&layout);
+            return Ok(count);
+        }
+        Ok(0)
     }
 
     /// Attaches an explicit diagnostics handle. No global logger is required;
@@ -648,12 +721,108 @@ impl GameWindow {
     pub fn fullscreen(&self) -> bool {
         self.window.fullscreen().is_some()
     }
+    /// Switches between borderless fullscreen and the windowed size and
+    /// position the window had before. See [`Self::set_fullscreen_mode`] for
+    /// exclusive video modes.
     pub fn set_fullscreen(&self, enabled: bool) {
-        self.window
-            .set_fullscreen(enabled.then_some(Fullscreen::Borderless(None)));
+        self.set_fullscreen_mode(if enabled {
+            FullscreenMode::Borderless
+        } else {
+            FullscreenMode::Windowed
+        });
     }
     pub fn toggle_fullscreen(&self) {
         self.set_fullscreen(!self.fullscreen());
+    }
+
+    /// Video modes of the monitor the window is on, largest and fastest
+    /// first, without duplicates. Empty when the platform reports none.
+    pub fn video_modes(&self) -> Vec<VideoModeInfo> {
+        self.window
+            .current_monitor()
+            .map(|monitor| fullscreen::sorted_modes(monitor.video_modes().map(|mode| mode.into())))
+            .unwrap_or_default()
+    }
+
+    /// The fullscreen mode last applied by [`Self::set_fullscreen_mode`].
+    pub fn fullscreen_mode(&self) -> FullscreenMode {
+        self.fullscreen_mode.get()
+    }
+
+    /// Applies a windowed, borderless or exclusive fullscreen mode.
+    ///
+    /// Leaving windowed mode remembers the window's size and position;
+    /// returning to [`FullscreenMode::Windowed`] restores them. An exclusive
+    /// mode is matched against [`Self::video_modes`] with
+    /// [`select_video_mode`]. When no such mode exists, or the platform does
+    /// not offer exclusive modes to Quasar (Wayland, macOS), the window uses
+    /// borderless fullscreen and [`FullscreenOutcome::fallback`] says why.
+    pub fn set_fullscreen_mode(&self, mode: FullscreenMode) -> FullscreenOutcome {
+        if self.fullscreen_mode.get() == FullscreenMode::Windowed
+            && mode != FullscreenMode::Windowed
+        {
+            self.windowed_geometry.set(Some((
+                self.window.outer_position().ok(),
+                self.window.inner_size(),
+            )));
+        }
+        let mut outcome = FullscreenOutcome {
+            requested: mode,
+            applied: mode,
+            fallback: None,
+        };
+        match mode {
+            FullscreenMode::Windowed => {
+                self.window.set_fullscreen(None);
+                if let Some((position, size)) = self.windowed_geometry.take() {
+                    let _ = self.window.request_inner_size(size);
+                    if let Some(position) = position {
+                        self.window.set_outer_position(position);
+                    }
+                }
+            }
+            FullscreenMode::Borderless => {
+                self.window
+                    .set_fullscreen(Some(Fullscreen::Borderless(None)));
+            }
+            FullscreenMode::Exclusive(requested) => {
+                let handle = if let Some(reason) = self.platform.exclusive_unsupported() {
+                    Err(reason.to_owned())
+                } else {
+                    self.exclusive_handle(&requested)
+                };
+                match handle {
+                    Ok((handle, info)) => {
+                        outcome.applied = FullscreenMode::Exclusive(info);
+                        self.window
+                            .set_fullscreen(Some(Fullscreen::Exclusive(handle)));
+                    }
+                    Err(reason) => {
+                        outcome.applied = FullscreenMode::Borderless;
+                        outcome.fallback = Some(reason);
+                        self.window
+                            .set_fullscreen(Some(Fullscreen::Borderless(None)));
+                    }
+                }
+            }
+        }
+        self.fullscreen_mode.set(outcome.applied);
+        outcome
+    }
+
+    fn exclusive_handle(
+        &self,
+        requested: &VideoModeInfo,
+    ) -> Result<(winit::monitor::VideoModeHandle, VideoModeInfo), String> {
+        let monitor = self
+            .window
+            .current_monitor()
+            .ok_or_else(|| "the window's monitor is unknown".to_owned())?;
+        let handles: Vec<winit::monitor::VideoModeHandle> = monitor.video_modes().collect();
+        let infos: Vec<VideoModeInfo> = handles.iter().cloned().map(Into::into).collect();
+        let index = select_video_mode(requested, &infos)
+            .ok_or_else(|| format!("the monitor does not offer {requested}"))?;
+        Ok((handles[index].clone(), infos[index]))
     }
 
     /// Last error from an automatic opaque-region update, if any.
@@ -705,17 +874,56 @@ impl GameWindow {
         }
     }
 
-    /// Attempts locked relative motion, falling back to confined cursor capture.
+    /// Captures the cursor for mouse look, or releases it.
+    ///
+    /// Wayland and macOS lock the cursor; Windows confines it. X11 has no
+    /// pointer lock, and a confining grab makes winit deliver each raw motion
+    /// twice, so on X11 the cursor is hidden and moved back to the window
+    /// centre after raw motion instead ([`CursorCapture::Emulated`]); one
+    /// physical movement yields one [`InputState::relative_motion`] delta.
+    /// [`Self::cursor_capture`] reports the mode in use.
     pub fn capture_cursor(&self, capture: bool) -> Result<(), ExternalError> {
         if capture {
-            self.window
-                .set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))?;
+            let mode = if self.platform == WindowPlatform::X11 {
+                let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+                self.recenter_cursor();
+                CursorCapture::Emulated
+            } else {
+                match self.window.set_cursor_grab(CursorGrabMode::Locked) {
+                    Ok(()) => CursorCapture::Locked,
+                    Err(_) => {
+                        self.window.set_cursor_grab(CursorGrabMode::Confined)?;
+                        CursorCapture::Confined
+                    }
+                }
+            };
+            self.capture.set(mode);
         } else {
             self.window.set_cursor_grab(CursorGrabMode::None)?;
+            self.capture.set(CursorCapture::None);
         }
         self.window.set_cursor_visible(!capture);
         Ok(())
+    }
+
+    /// The active cursor capture mode.
+    pub fn cursor_capture(&self) -> CursorCapture {
+        self.capture.get()
+    }
+
+    fn window_centre(&self) -> Option<(f64, f64)> {
+        let size = self.window.inner_size();
+        (size.width > 0 && size.height > 0)
+            .then(|| (f64::from(size.width / 2), f64::from(size.height / 2)))
+    }
+
+    fn recenter_cursor(&self) {
+        // Raw motion and the pointer's own CursorMoved arrive in either
+        // order, so the last reported position cannot tell whether the
+        // pointer is still centred: warp after every raw motion, as GLFW does.
+        if let Some((x, y)) = self.window_centre() {
+            let _ = self.window.set_cursor_position(PhysicalPosition::new(x, y));
+        }
     }
 
     pub fn process(&mut self, event: &WindowEvent) -> WindowUpdate {
@@ -731,7 +939,9 @@ impl GameWindow {
             WindowEvent::Focused(focused) => {
                 self.focused = *focused;
                 update.focus_changed = Some(*focused);
-                if !focused {
+                if *focused {
+                    let _ = self.refresh_key_layout();
+                } else {
                     let _ = self.capture_cursor(false);
                 }
             }
@@ -771,6 +981,68 @@ impl GameWindow {
 
     pub fn process_device(&mut self, event: &DeviceEvent) {
         input::process_device_event(&mut self.input, event, self.focused);
+        if self.capture.get() == CursorCapture::Emulated
+            && self.focused
+            && matches!(event, DeviceEvent::MouseMotion { .. })
+        {
+            self.recenter_cursor();
+        }
+    }
+}
+
+/// Reads the core X11 keyboard mapping and names every character key by
+/// the symbol it types without modifiers in the first group.
+#[cfg(all(target_os = "linux", feature = "x11"))]
+fn x11_key_layout() -> Result<quasar_input::KeyLayout, DesktopError> {
+    use winit::platform::scancode::PhysicalKeyExtScancode;
+    use x11rb::{connection::Connection, protocol::xproto::ConnectionExt as _};
+    let (connection, _) = x11rb::connect(None)
+        .map_err(|error| DesktopError::new(format!("connect to X11: {error}")))?;
+    let setup = connection.setup();
+    let (min, max) = (setup.min_keycode, setup.max_keycode);
+    let mapping = connection
+        .get_keyboard_mapping(min, max - min + 1)
+        .map_err(|error| DesktopError::new(format!("query X11 keymap: {error}")))?
+        .reply()
+        .map_err(|error| DesktopError::new(format!("read X11 keymap: {error}")))?;
+    let per = usize::from(mapping.keysyms_per_keycode);
+    let mut layout = quasar_input::KeyLayout::new();
+    if per == 0 {
+        return Ok(layout);
+    }
+    for &key_code in input::MAPPED_KEY_CODES {
+        let Some(key) = input::physical_key(key_code) else {
+            continue;
+        };
+        let Some(scancode) = winit::keyboard::PhysicalKey::Code(key_code).to_scancode() else {
+            continue;
+        };
+        // X11 keycodes are evdev scancodes offset by 8.
+        let Some(x11_code) = scancode.checked_add(8).and_then(|c| u8::try_from(c).ok()) else {
+            continue;
+        };
+        if x11_code < min || x11_code > max {
+            continue;
+        }
+        let index = usize::from(x11_code - min) * per;
+        if let Some(text) = mapping
+            .keysyms
+            .get(index)
+            .and_then(|keysym| keysym_char(*keysym))
+        {
+            layout.observe(key, &text.to_string());
+        }
+    }
+    Ok(layout)
+}
+
+/// The character an X11 keysym types, for Latin-1 and Unicode keysyms.
+#[cfg(any(all(target_os = "linux", feature = "x11"), test))]
+fn keysym_char(keysym: u32) -> Option<char> {
+    match keysym {
+        0x20..=0x7e | 0xa0..=0xff => char::from_u32(keysym),
+        0x0100_0100..=0x0110_ffff => char::from_u32(keysym - 0x0100_0000),
+        _ => None,
     }
 }
 

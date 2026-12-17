@@ -13,6 +13,7 @@
 //! libraries and accepts synthetic [`GamepadEvent`] values.
 mod bindings;
 mod device;
+mod event;
 mod frame;
 mod gamepad;
 mod key;
@@ -20,6 +21,7 @@ pub use bindings::{Binding, BindingConflict, BindingError, Bindings};
 pub use device::{
     DeviceActivity, DeviceFamily, InputDevice, most_recent_activity, most_recent_device,
 };
+pub use event::{InputEvent, KeyLayout, KeyState, MAX_PENDING_EVENTS, Modifiers};
 pub use frame::{ConsumedInput, FrameInput};
 #[cfg(feature = "gilrs")]
 pub use gamepad::GilrsGamepads;
@@ -107,6 +109,14 @@ pub struct InputState {
     /// Cursor position within `preedit`, in character indices.
     pub preedit_cursor: usize,
     last_device: Option<DeviceActivity>,
+    /// Transitions since the last `consume_edges`, in arrival order.
+    events: Vec<InputEvent>,
+    /// Keys that auto-repeated since the last `consume_edges`.
+    repeated: HashSet<Key>,
+    /// Modifier state last reported by the platform.
+    platform_modifiers: Modifiers,
+    /// Layout names learned from the native keymap and from typed keys.
+    layout: KeyLayout,
 }
 
 /// Processed stick/trigger magnitude that counts as deliberate gamepad use
@@ -233,11 +243,219 @@ impl InputState {
     pub fn note_device(&mut self, device: InputDevice) {
         self.last_device = Some(DeviceActivity::now(device));
     }
+    /// Presses or releases a physical key. A state change is also recorded
+    /// as an [`InputEvent::Key`]; a press of a key that is already held is
+    /// ignored, as with [`Self::button`].
     pub fn key(&mut self, key: Key, down: bool) {
-        self.button(Button::Key(key), down);
+        self.key_event(
+            Some(key),
+            if down {
+                KeyState::Pressed
+            } else {
+                KeyState::Released
+            },
+            None,
+        );
     }
+
+    /// Applies one keyboard event with its text, as a native adapter does.
+    ///
+    /// * `Pressed`/`Released` change the held state and create edges like
+    ///   [`Self::key`]. A `Pressed` for a key that is already held (a lost
+    ///   release, or a backend that does not flag repeats) is recorded as a
+    ///   repeat instead.
+    /// * `Repeat` never creates a press edge or action edge, so gameplay
+    ///   ignores it; it marks [`Self::repeated`] for text editing.
+    /// * `text` from a press or repeat is appended to [`Self::text`].
+    ///
+    /// `key` is `None` for keys Quasar does not name; their text and event
+    /// are still recorded.
+    pub fn key_event(&mut self, key: Option<Key>, state: KeyState, text: Option<&str>) {
+        let mut state = state;
+        if let Some(key) = key {
+            match state {
+                KeyState::Pressed => {
+                    if self.held.contains(&Button::Key(key)) {
+                        state = KeyState::Repeat;
+                    } else {
+                        self.button(Button::Key(key), true);
+                    }
+                }
+                KeyState::Released => {
+                    if !self.held.contains(&Button::Key(key)) {
+                        return;
+                    }
+                    self.button(Button::Key(key), false);
+                }
+                KeyState::Repeat => {}
+            }
+            if state == KeyState::Repeat {
+                self.repeated.insert(key);
+            }
+        }
+        let text = text.filter(|text| !text.is_empty() && state != KeyState::Released);
+        if let Some(text) = text {
+            self.text.push_str(text);
+        }
+        let modifiers = self.modifiers();
+        event::push_bounded(
+            &mut self.events,
+            InputEvent::Key {
+                key,
+                state,
+                text: text.map(str::to_owned),
+                modifiers,
+            },
+        );
+    }
+
+    /// Presses or releases a mouse button; a state change is also recorded
+    /// as an [`InputEvent::MouseButton`] at the current cursor position.
     pub fn mouse_button(&mut self, button: MouseButton, down: bool) {
+        if self.held.contains(&Button::Mouse(button)) == down {
+            return;
+        }
         self.button(Button::Mouse(button), down);
+        let modifiers = self.modifiers();
+        event::push_bounded(
+            &mut self.events,
+            InputEvent::MouseButton {
+                button,
+                pressed: down,
+                position: self.cursor_physical,
+                modifiers,
+            },
+        );
+    }
+
+    /// Moves the cursor to a physical window position and records it.
+    pub fn cursor_moved(&mut self, x: f64, y: f64) {
+        let position = Some((x, y));
+        // Only real movement counts as keyboard/mouse activity, so a
+        // synthetic event at the same spot does not flip prompts.
+        if self.cursor_physical.is_some() && self.cursor_physical != position {
+            self.note_device(InputDevice::KeyboardMouse);
+        }
+        if self.cursor_physical != position {
+            event::push_bounded(&mut self.events, InputEvent::CursorMoved { x, y });
+        }
+        self.cursor_physical = position;
+    }
+
+    /// The cursor left the window.
+    pub fn cursor_left(&mut self) {
+        if self.cursor_physical.take().is_some() {
+            event::push_bounded(&mut self.events, InputEvent::CursorLeft);
+        }
+    }
+
+    /// Accumulates wheel scrolling in lines and/or pixels and records it.
+    pub fn scroll(&mut self, lines: (f64, f64), pixels: (f64, f64)) {
+        self.note_device(InputDevice::KeyboardMouse);
+        self.scroll_lines.0 += lines.0;
+        self.scroll_lines.1 += lines.1;
+        self.scroll_pixels.0 += pixels.0;
+        self.scroll_pixels.1 += pixels.1;
+        let modifiers = self.modifiers();
+        event::push_bounded(
+            &mut self.events,
+            InputEvent::Scroll {
+                lines,
+                pixels,
+                modifiers,
+            },
+        );
+    }
+
+    /// Commits IME text: appends it to [`Self::text`], clears the preedit
+    /// and records an [`InputEvent::Text`].
+    pub fn commit_text(&mut self, text: &str) {
+        self.text.push_str(text);
+        self.preedit.clear();
+        self.preedit_cursor = 0;
+        if !text.is_empty() {
+            event::push_bounded(&mut self.events, InputEvent::Text(text.to_owned()));
+        }
+    }
+
+    /// Replaces the IME composition text (cursor in characters).
+    pub fn set_preedit(&mut self, text: &str, cursor: usize) {
+        self.preedit.clear();
+        self.preedit.push_str(text);
+        self.preedit_cursor = cursor.min(text.chars().count());
+        event::push_bounded(
+            &mut self.events,
+            InputEvent::Preedit {
+                text: text.to_owned(),
+                cursor: self.preedit_cursor,
+            },
+        );
+    }
+
+    /// Records a focus change. Losing focus also releases every held key
+    /// and button through [`Self::release_all`].
+    pub fn focus_changed(&mut self, focused: bool) {
+        event::push_bounded(&mut self.events, InputEvent::Focus(focused));
+        if !focused {
+            self.release_all();
+        }
+    }
+
+    /// Stores the modifier state reported by the platform.
+    pub fn set_modifiers(&mut self, modifiers: Modifiers) {
+        if self.platform_modifiers != modifiers {
+            self.platform_modifiers = modifiers;
+            event::push_bounded(&mut self.events, InputEvent::Modifiers(modifiers));
+        }
+    }
+
+    /// Active modifiers: the platform's report combined with held modifier
+    /// keys.
+    pub fn modifiers(&self) -> Modifiers {
+        self.held
+            .iter()
+            .fold(self.platform_modifiers, |mods, button| match button {
+                Button::Key(key) => mods | Modifiers::of_key(*key),
+                _ => mods,
+            })
+    }
+
+    /// Appends an event without changing any state. Replays and custom
+    /// backends that apply state themselves can use it to keep the ordered
+    /// stream complete.
+    pub fn push_event(&mut self, event: InputEvent) {
+        event::push_bounded(&mut self.events, event);
+    }
+
+    /// Transitions since the edges were last consumed, in arrival order.
+    pub fn events(&self) -> &[InputEvent] {
+        &self.events
+    }
+
+    /// Whether `key` auto-repeated since the edges were last consumed.
+    pub fn repeated(&self, key: Key) -> bool {
+        self.repeated.contains(&key)
+    }
+
+    /// A fresh press or an auto-repeat: what text editing keys follow.
+    pub fn pressed_or_repeated(&self, key: Key) -> bool {
+        self.pressed(key) || self.repeated(key)
+    }
+
+    /// How many times `button` was pressed since the edges were last
+    /// consumed (repeats excluded). Counts presses that a snapshot would
+    /// merge, such as a double tap within one frame.
+    pub fn press_count(&self, button: Button) -> u32 {
+        count_presses(&self.events, button)
+    }
+
+    /// Layout names for key prompts, see [`Key::display_name_for_layout`].
+    pub fn key_layout(&self) -> &KeyLayout {
+        &self.layout
+    }
+
+    pub fn key_layout_mut(&mut self) -> &mut KeyLayout {
+        &mut self.layout
     }
     pub fn gamepad_button(&mut self, button: GamepadButton, down: bool) {
         self.button(Button::Gamepad(button), down);
@@ -331,6 +549,27 @@ impl InputState {
     /// Cancels pending presses and clears devices on focus loss. Releases remain
     /// observable, while stale commands cannot fire after focus returns.
     pub fn release_all(&mut self) {
+        let mut held: Vec<Button> = self.held.iter().copied().collect();
+        held.sort_by_key(|b| format!("{b:?}"));
+        for button in held {
+            let event = match button {
+                Button::Key(key) => InputEvent::Key {
+                    key: Some(key),
+                    state: KeyState::Released,
+                    text: None,
+                    modifiers: Modifiers::NONE,
+                },
+                Button::Mouse(button) => InputEvent::MouseButton {
+                    button,
+                    pressed: false,
+                    position: self.cursor_physical,
+                    modifiers: Modifiers::NONE,
+                },
+                Button::Gamepad(_) => continue,
+            };
+            event::push_bounded(&mut self.events, event);
+        }
+        self.platform_modifiers = Modifiers::NONE;
         self.released.extend(self.held.drain());
         self.gamepad_axes.clear();
         self.pressed.clear();
@@ -351,6 +590,7 @@ impl InputState {
             state.pressed = false;
             state.released = false;
         }
+        self.events.clear();
         self.clear_motion_and_text();
     }
 
@@ -371,11 +611,37 @@ impl InputState {
         frame.apply_consumption(self);
     }
     fn clear_motion_and_text(&mut self) {
+        self.repeated.clear();
         self.relative_motion = (0.0, 0.0);
         self.scroll_lines = (0.0, 0.0);
         self.scroll_pixels = (0.0, 0.0);
         self.text.clear();
     }
+}
+
+pub(crate) fn count_presses(events: &[InputEvent], button: Button) -> u32 {
+    events
+        .iter()
+        .filter(|event| match (event, button) {
+            (
+                InputEvent::Key {
+                    key: Some(key),
+                    state: KeyState::Pressed,
+                    ..
+                },
+                Button::Key(wanted),
+            ) => *key == wanted,
+            (
+                InputEvent::MouseButton {
+                    button,
+                    pressed: true,
+                    ..
+                },
+                Button::Mouse(wanted),
+            ) => *button == wanted,
+            _ => false,
+        })
+        .count() as u32
 }
 
 #[cfg(test)]

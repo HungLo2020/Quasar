@@ -599,3 +599,236 @@ fn keyboard_consumption_does_not_retrigger_a_held_action() {
     input.key(Key::KeyW, false);
     assert!(input.frame(3).action("move").released);
 }
+
+fn key_events(events: &[InputEvent]) -> Vec<(Option<Key>, KeyState)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            InputEvent::Key { key, state, .. } => Some((*key, *state)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_double_press_within_one_frame_is_counted_twice_in_order() {
+    let mut input = InputState::default();
+    input.key(Key::Space, true);
+    input.key(Key::Space, false);
+    input.key(Key::Space, true);
+    // The snapshot merges both presses into one edge ...
+    assert!(input.pressed(Key::Space));
+    // ... while the ordered stream keeps every transition.
+    assert_eq!(
+        key_events(input.events()),
+        vec![
+            (Some(Key::Space), KeyState::Pressed),
+            (Some(Key::Space), KeyState::Released),
+            (Some(Key::Space), KeyState::Pressed),
+        ]
+    );
+    assert_eq!(input.press_count(Button::Key(Key::Space)), 2);
+    let frame = input.frame(1);
+    assert_eq!(frame.press_count(Button::Key(Key::Space)), 2);
+    assert_eq!(frame.events(), input.events());
+    input.consume_edges();
+    assert!(input.events().is_empty());
+}
+
+#[test]
+fn press_and_release_within_one_frame_stay_visible_as_events() {
+    let mut input = InputState::default();
+    input.mouse_button(MouseButton::Left, true);
+    input.mouse_button(MouseButton::Left, false);
+    assert!(input.mouse_pressed(MouseButton::Left));
+    assert!(input.mouse_released(MouseButton::Left));
+    assert!(!input.mouse_held(MouseButton::Left));
+    assert!(matches!(
+        input.events(),
+        [
+            InputEvent::MouseButton { pressed: true, .. },
+            InputEvent::MouseButton { pressed: false, .. }
+        ]
+    ));
+    // Duplicate transitions are not events, matching the edge rules.
+    input.mouse_button(MouseButton::Left, false);
+    assert_eq!(input.events().len(), 2);
+}
+
+#[test]
+fn backspace_repeats_are_events_but_never_press_edges() {
+    let mut bindings = Bindings::default();
+    bindings.bind("erase", Binding::key(Key::Backspace));
+    let mut input = input_with(bindings);
+    input.key_event(Some(Key::Backspace), KeyState::Pressed, None);
+    assert!(input.action("erase").pressed);
+    input.consume_edges();
+    for _ in 0..3 {
+        input.key_event(Some(Key::Backspace), KeyState::Repeat, None);
+    }
+    assert!(input.repeated(Key::Backspace));
+    assert!(input.pressed_or_repeated(Key::Backspace));
+    assert!(!input.pressed(Key::Backspace));
+    assert!(!input.action("erase").pressed, "bindings ignore repeats");
+    assert!(input.action("erase").held());
+    assert_eq!(input.press_count(Button::Key(Key::Backspace)), 0);
+    assert_eq!(
+        key_events(input.events()),
+        vec![(Some(Key::Backspace), KeyState::Repeat); 3]
+    );
+    let frame = input.frame(2);
+    assert!(frame.repeated(Key::Backspace));
+    assert!(frame.pressed_or_repeated(Key::Backspace));
+    // A press of a held key (a backend without repeat flags) is a repeat.
+    input.consume_edges();
+    input.key_event(Some(Key::Backspace), KeyState::Pressed, None);
+    assert!(input.repeated(Key::Backspace));
+    assert!(!input.pressed(Key::Backspace));
+    input.key_event(Some(Key::Backspace), KeyState::Released, None);
+    assert!(input.released(Key::Backspace));
+    // A release of a key that is not held is ignored.
+    let count = input.events().len();
+    input.key_event(Some(Key::Backspace), KeyState::Released, None);
+    assert_eq!(input.events().len(), count);
+}
+
+#[test]
+fn mixed_keyboard_and_mouse_events_keep_arrival_order() {
+    let mut input = InputState::default();
+    input.cursor_moved(10.0, 20.0);
+    input.mouse_button(MouseButton::Left, true);
+    input.key_event(Some(Key::KeyA), KeyState::Pressed, Some("a"));
+    input.mouse_button(MouseButton::Left, false);
+    input.scroll((0.0, 1.0), (0.0, 0.0));
+    input.commit_text("é");
+    input.key_event(None, KeyState::Pressed, Some("ß"));
+    let events = input.events();
+    assert!(matches!(
+        events[0],
+        InputEvent::CursorMoved { x: 10.0, y: 20.0 }
+    ));
+    assert!(matches!(
+        events[1],
+        InputEvent::MouseButton {
+            pressed: true,
+            position: Some((10.0, 20.0)),
+            ..
+        }
+    ));
+    assert!(matches!(
+        &events[2],
+        InputEvent::Key { key: Some(Key::KeyA), state: KeyState::Pressed, text: Some(text), .. }
+            if text == "a"
+    ));
+    assert!(matches!(
+        events[3],
+        InputEvent::MouseButton { pressed: false, .. }
+    ));
+    assert!(matches!(
+        events[4],
+        InputEvent::Scroll {
+            lines: (0.0, 1.0),
+            ..
+        }
+    ));
+    assert!(matches!(&events[5], InputEvent::Text(text) if text == "é"));
+    assert!(matches!(&events[6], InputEvent::Key { key: None, .. }));
+    assert_eq!(input.text, "aéß");
+    // "Type then click" differs from "click then type".
+    let mut other = InputState::default();
+    other.key(Key::KeyA, true);
+    other.mouse_button(MouseButton::Left, true);
+    assert!(matches!(other.events()[0], InputEvent::Key { .. }));
+    assert!(matches!(other.events()[1], InputEvent::MouseButton { .. }));
+}
+
+#[test]
+fn modifiers_track_platform_state_and_held_keys_and_reset_on_focus_loss() {
+    let mut input = InputState::default();
+    assert!(input.modifiers().is_empty());
+    input.set_modifiers(Modifiers::CONTROL);
+    assert_eq!(input.modifiers(), Modifiers::CONTROL);
+    input.key(Key::ShiftLeft, true);
+    assert_eq!(input.modifiers(), Modifiers::CONTROL | Modifiers::SHIFT);
+    input.mouse_button(MouseButton::Left, true);
+    assert!(matches!(
+        input.events().last(),
+        Some(InputEvent::MouseButton { modifiers, .. }) if *modifiers == Modifiers::CONTROL | Modifiers::SHIFT
+    ));
+    assert_eq!(
+        input.frame(1).modifiers(),
+        Modifiers::CONTROL | Modifiers::SHIFT
+    );
+    input.consume_edges();
+    input.focus_changed(false);
+    assert!(
+        input.modifiers().is_empty(),
+        "focus loss drops stale modifiers"
+    );
+    // The ordered stream says what was released, so event consumers do not
+    // keep keys stuck down.
+    let events = input.events();
+    assert!(matches!(events[0], InputEvent::Focus(false)));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        InputEvent::Key {
+            key: Some(Key::ShiftLeft),
+            state: KeyState::Released,
+            ..
+        }
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: false,
+            ..
+        }
+    )));
+    input.focus_changed(true);
+    assert!(input.modifiers().is_empty());
+}
+
+#[test]
+fn consuming_input_also_hides_its_events() {
+    let mut input = InputState::default();
+    input.key_event(Some(Key::KeyA), KeyState::Pressed, Some("a"));
+    input.mouse_button(MouseButton::Left, true);
+    input.scroll((0.0, 1.0), (0.0, 0.0));
+    let mut frame = input.frame(1);
+    assert!(frame.consume_keyboard());
+    assert!(frame.events().iter().all(|event| !event.is_keyboard()));
+    assert_eq!(frame.events().len(), 2);
+    assert!(frame.consume_pointer());
+    assert!(frame.consume_scroll());
+    assert!(frame.events().is_empty());
+    frame.apply_consumption(&mut input);
+    assert!(input.events().is_empty());
+
+    let mut input = InputState::default();
+    input.key_event(Some(Key::KeyA), KeyState::Pressed, Some("a"));
+    let mut frame = input.frame(1);
+    assert!(frame.consume_text());
+    assert!(matches!(
+        &frame.events()[0],
+        InputEvent::Key { text: None, .. }
+    ));
+    frame.apply_consumption(&mut input);
+    assert!(matches!(
+        &input.events()[0],
+        InputEvent::Key { text: None, .. }
+    ));
+}
+
+#[test]
+fn pending_events_are_bounded() {
+    let mut input = InputState::default();
+    for index in 0..(MAX_PENDING_EVENTS * 2) {
+        input.cursor_moved(index as f64, 0.0);
+    }
+    assert!(input.events().len() <= MAX_PENDING_EVENTS);
+    assert!(matches!(
+        input.events().last(),
+        Some(InputEvent::CursorMoved { x, .. }) if *x == (MAX_PENDING_EVENTS * 2 - 1) as f64
+    ));
+}
