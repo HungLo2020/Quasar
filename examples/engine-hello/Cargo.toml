@@ -1,0 +1,11 @@
+[package]
+name = "engine-hello"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The smallest game on Quasar's integrated engine layer, using only the umbrella crate."
+
+[dependencies]
+quasar = { workspace = true, features = ["tools", "test", "multi_threaded"] }

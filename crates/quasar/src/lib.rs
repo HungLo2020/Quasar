@@ -1,0 +1,104 @@
+//! Quasar's integrated engine layer in one dependency.
+//!
+//! `quasar` re-exports the runtime ([`runtime`]) and ECS ([`ecs`]), which are
+//! always present, and every other Quasar crate behind a Cargo feature of
+//! the same name (`render-3d` is [`render_3d`], `vulkanic-gal` is [`gal`]).
+//! `full` enables everything. Every crate stays usable on its own; this
+//! crate only gathers them.
+//!
+//! ```toml
+//! [dependencies]
+//! quasar = { git = "https://github.com/HungLo2020/Quasar", features = ["tools", "render-3d"] }
+//! ```
+//!
+//! ```no_run
+//! use quasar::prelude::*;
+//!
+//! #[derive(Component)]
+//! struct Spin(f32);
+//!
+//! let mut app = App::new();
+//! app.add_systems(Startup, |mut c: Commands| { c.spawn(Spin(0.0)); })
+//!     .add_systems(FixedTick, |mut q: Query<&mut Spin>| for mut s in &mut q { s.0 += 0.1; });
+//! std::process::exit(run_headless(app, HeadlessRun::fixed(100, std::time::Duration::from_millis(50))));
+//! ```
+
+pub use quasar_ecs as ecs;
+pub use quasar_runtime as runtime;
+
+#[cfg(feature = "animation")]
+pub use quasar_animation as animation;
+#[cfg(feature = "app")]
+pub use quasar_app as app;
+#[cfg(feature = "assets")]
+pub use quasar_assets as assets;
+#[cfg(feature = "audio")]
+pub use quasar_audio as audio;
+#[cfg(feature = "compat-java")]
+pub use quasar_compat_java as compat_java;
+#[cfg(feature = "config")]
+pub use quasar_config as config;
+#[cfg(feature = "core")]
+pub use quasar_core as core;
+#[cfg(feature = "diagnostics")]
+pub use quasar_diagnostics as diagnostics;
+#[cfg(feature = "frame")]
+pub use quasar_frame as frame;
+#[cfg(feature = "input")]
+pub use quasar_input as input;
+#[cfg(feature = "jobs")]
+pub use quasar_jobs as jobs;
+#[cfg(feature = "math")]
+pub use quasar_math as math;
+#[cfg(feature = "nav")]
+pub use quasar_nav as nav;
+#[cfg(feature = "net")]
+pub use quasar_net as net;
+#[cfg(feature = "physics")]
+pub use quasar_physics as physics;
+#[cfg(feature = "profile")]
+pub use quasar_profile as profile;
+#[cfg(feature = "render-2d")]
+pub use quasar_render_2d as render_2d;
+#[cfg(feature = "render-3d")]
+pub use quasar_render_3d as render_3d;
+#[cfg(feature = "render-voxel")]
+pub use quasar_render_voxel as render_voxel;
+#[cfg(feature = "sim")]
+pub use quasar_sim as sim;
+#[cfg(feature = "spatial")]
+pub use quasar_spatial as spatial;
+#[cfg(feature = "storage")]
+pub use quasar_storage as storage;
+#[cfg(feature = "test")]
+pub use quasar_test as test;
+#[cfg(feature = "text")]
+pub use quasar_text as text;
+#[cfg(feature = "tilemap")]
+pub use quasar_tilemap as tilemap;
+#[cfg(feature = "tools")]
+pub use quasar_tools as tools;
+#[cfg(feature = "ui")]
+pub use quasar_ui as ui;
+#[cfg(feature = "voxel")]
+pub use quasar_voxel as voxel;
+#[cfg(feature = "voxel-mesh")]
+pub use quasar_voxel_mesh as voxel_mesh;
+#[cfg(feature = "voxel-view")]
+pub use quasar_voxel_view as voxel_view;
+#[cfg(feature = "window")]
+pub use quasar_window as window;
+#[cfg(feature = "gal")]
+pub use vulkanic_gal as gal;
+
+/// The runtime prelude (which includes the ECS prelude), plus the tools and
+/// test harness when enabled.
+pub mod prelude {
+    pub use quasar_runtime::prelude::*;
+    #[cfg(feature = "test")]
+    pub use quasar_test::{InputScript, LockStep, ScriptedInputPlugin, VerifyExt, run_until};
+    #[cfg(feature = "tools")]
+    pub use quasar_tools::{
+        ConsoleExt, CvarFlags, Cvars, RemoteControlPlugin, RemoteExt, ToolsPlugin,
+    };
+}

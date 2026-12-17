@@ -136,9 +136,24 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | Crate | Responsibility |
 |---|---|
 | `quasar-ecs` | Facade over standalone `bevy_ecs` (games never name it) with insertion-ordered entity lists, an entity-major ordered walk, never-recycled game IDs and fixed-slot pools |
+| `quasar` | Umbrella crate: runtime and ECS always, every other crate behind a feature of the same name (`full` for all); see `examples/engine-hello` |
 | `quasar-runtime` | App builder, plugins, standard schedules (`Startup`, `Input`, `PreTick`/`FixedTick`/`PostTick` per tick, `Frame`, `Extract`, `Render`), parallel and ordered executors, a clock with freeze/step/sprint, roles and headless/windowed/host-driven run modes |
 
-Every crate above stays usable without this layer.
+| `quasar-test` | Parity harness: scripted input, lock-step stepping, capture gates, golden images, saved-state diffs and verify mode |
+| `quasar-tools` | Typed cvars (flags, `+set`/env overrides), console commands and a JSON-lines remote-control API over a local socket ([docs/tools.md](docs/tools.md)) |
+| `quasar-compat-java` | Optional Java-compatible algorithms for parity ports: `java.util.Random`, `StrictMath.log`, fastutil hash order, Minecraft's `Mth` table, xoroshiro128++ |
+
+Deterministic mode (`quasar_runtime::determinism`) makes the tick schedules
+ordered, adds seeded RNG streams and a math policy, and hashes registered
+state every tick so two runs can be compared tick by tick.
+
+```sh
+cargo run -p engine-hello                      # the integrated path in 60 lines
+cargo run -p quasar-runtime --example runtime-headless
+```
+
+Every crate above stays usable without this layer; a game can keep using
+individual crates (the standalone path) exactly as before.
 
 ## Shared 3D and 2D rendering
 

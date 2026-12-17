@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "examples/pong", "examples/composition", "examples/tilequest", "examples/framebuffer", "examples/audio", "examples/starfall", "examples/falling-sand", "examples/physics-playground", "examples/app-stress", "examples/nightwatch", "examples/voxel-blocks", "examples/voxel-drift", "examples/graveyard"]
+members = ["crates/*", "examples/pong", "examples/composition", "examples/tilequest", "examples/framebuffer", "examples/audio", "examples/starfall", "examples/falling-sand", "examples/physics-playground", "examples/app-stress", "examples/nightwatch", "examples/voxel-blocks", "examples/voxel-drift", "examples/graveyard", "examples/engine-hello"]
 default-members = ["examples/pong"]
 resolver = "3"
 
@@ -37,6 +37,7 @@ quasar-ecs = { path = "crates/quasar-ecs", default-features = false }
 quasar-runtime = { path = "crates/quasar-runtime", default-features = false }
 quasar-test = { path = "crates/quasar-test" }
 quasar-tools = { path = "crates/quasar-tools" }
+quasar = { path = "crates/quasar", default-features = false }
 quasar-math = { path = "crates/quasar-math" }
 quasar-voxel = { path = "crates/quasar-voxel", default-features = false }
 quasar-voxel-mesh = { path = "crates/quasar-voxel-mesh", default-features = false }

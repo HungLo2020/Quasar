@@ -1046,6 +1046,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-hello"
+version = "0.2.27"
+dependencies = [
+ "quasar",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3165,6 +3172,46 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "quasar"
+version = "0.2.27"
+dependencies = [
+ "quasar-animation",
+ "quasar-app",
+ "quasar-assets",
+ "quasar-audio",
+ "quasar-compat-java",
+ "quasar-config",
+ "quasar-core",
+ "quasar-diagnostics",
+ "quasar-ecs",
+ "quasar-frame",
+ "quasar-input",
+ "quasar-jobs",
+ "quasar-math",
+ "quasar-nav",
+ "quasar-net",
+ "quasar-physics",
+ "quasar-profile",
+ "quasar-render-2d",
+ "quasar-render-3d",
+ "quasar-render-voxel",
+ "quasar-runtime",
+ "quasar-sim",
+ "quasar-spatial",
+ "quasar-storage",
+ "quasar-test",
+ "quasar-text",
+ "quasar-tilemap",
+ "quasar-tools",
+ "quasar-ui",
+ "quasar-voxel",
+ "quasar-voxel-mesh",
+ "quasar-voxel-view",
+ "quasar-window",
+ "vulkanic-gal",
+]
 
 [[package]]
 name = "quasar-animation"
