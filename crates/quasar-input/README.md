@@ -27,6 +27,20 @@ are summed and clamped to [-1,1]. Empty lists intentionally disable actions.
 Mouse motion and line/pixel wheel deltas remain separately available; they
 are not currently bindable axes.
 
+## Ordered events, repeats, modifiers and layouts
+
+Alongside the per-frame state, `InputState::events()` (and
+`FrameInput::events()`) keep an ordered `InputEvent` stream for the frame:
+keys with `KeyState::{Pressed, Released, Repeat}`, committed text, IME
+preedit, pointer buttons, motion, scroll, focus and modifier changes, so two
+presses or a press and release within one frame are never lost.
+`press_count`, `repeated` and `pressed_or_repeated` serve text fields and
+menus. `modifiers()` merges the platform's modifier state with held keys.
+`KeyLayout` maps physical keys to the characters of the active layout for
+display (`Key::display_name_for_layout`), so rebinding screens show `Z` on a
+QWERTZ keyboard. The event list is bounded (`MAX_PENDING_EVENTS`); consuming
+input hides the consumed events.
+
 ## Controllers
 
 Gamepad types and routing are always available; the native `gilrs` backend is

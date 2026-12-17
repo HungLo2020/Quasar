@@ -1,4 +1,9 @@
 use crate::math::{Edges, Rect, Vec2};
+use crate::pointer::{
+    ActiveTooltip, Clipboard, DoubleClick, DragPayload, DragState, DropTarget, MemoryClipboard,
+    PointerButton, Tooltip,
+};
+use crate::sprite::SpriteStyle;
 use crate::theme::{Color, Theme};
 use crate::widget::*;
 use std::collections::BTreeMap;
@@ -44,6 +49,16 @@ pub struct UiNode {
     pub style: Option<NodeStyle>,
     /// Optional per-node colour overrides for the widget itself.
     pub colors: Option<WidgetColors>,
+    /// Report [`UiEvent::PointerPressed`] and the other pointer events for
+    /// this node ([`Widget::Custom`] always does).
+    pub pointer_events: bool,
+    /// Sprite background replacing the widget's flat background.
+    pub sprites: Option<SpriteStyle>,
+    pub tooltip: Option<Tooltip>,
+    /// Payload this node starts dragging with.
+    pub drag_source: Option<DragPayload>,
+    /// Payload kinds this node accepts as a drop target.
+    pub drop_target: Option<DropTarget>,
 }
 
 impl UiNode {
@@ -73,31 +88,51 @@ impl UiNode {
             preedit_cursor: 0,
             style: None,
             colors: None,
+            pointer_events: false,
+            sprites: None,
+            tooltip: None,
+            drag_source: None,
+            drop_target: None,
         }
     }
 }
 
 pub struct Ui {
-    nodes: BTreeMap<NodeId, UiNode>,
-    roots: Vec<NodeId>,
-    next_id: u64,
-    focus: Option<NodeId>,
-    focus_initialized: bool,
-    modal: Option<NodeId>,
-    pointer_capture: Option<NodeId>,
-    last_pointer: Option<Vec2>,
-    pointer_active: bool,
-    slider_drag: Option<NodeId>,
-    text_drag: Option<NodeId>,
-    capturing: Option<(NodeId, String)>,
-    strings: BTreeMap<String, String>,
-    locale_revision: u64,
-    language: Option<String>,
-    theme: Theme,
-    layout: Vec<LayoutEntry>,
-    content_sizes: BTreeMap<NodeId, Vec2>,
-    focus_order: Vec<NodeId>,
-    scale: f32,
+    pub(crate) nodes: BTreeMap<NodeId, UiNode>,
+    pub(crate) roots: Vec<NodeId>,
+    pub(crate) next_id: u64,
+    pub(crate) focus: Option<NodeId>,
+    pub(crate) focus_initialized: bool,
+    pub(crate) modal: Option<NodeId>,
+    pub(crate) pointer_capture: Option<NodeId>,
+    pub(crate) last_pointer: Option<Vec2>,
+    pub(crate) pointer_active: bool,
+    pub(crate) slider_drag: Option<NodeId>,
+    pub(crate) text_drag: Option<NodeId>,
+    pub(crate) capturing: Option<(NodeId, String)>,
+    pub(crate) strings: BTreeMap<String, String>,
+    pub(crate) locale_revision: u64,
+    pub(crate) language: Option<String>,
+    pub(crate) theme: Theme,
+    pub(crate) layout: Vec<LayoutEntry>,
+    pub(crate) content_sizes: BTreeMap<NodeId, Vec2>,
+    pub(crate) focus_order: Vec<NodeId>,
+    pub(crate) scale: f32,
+    pub(crate) clipboard: Box<dyn Clipboard>,
+    /// Seconds of `dt` summed over updates, for double-click timing.
+    pub(crate) time: f64,
+    pub(crate) double_click: DoubleClick,
+    pub(crate) last_click: Option<crate::interact::ClickRecord>,
+    /// Node and last pointer position per button, for pointer-event nodes.
+    pub(crate) button_capture: [Option<(NodeId, Vec2)>; 5],
+    pub(crate) pointer_hover: Option<NodeId>,
+    pub(crate) tooltip_node: Option<NodeId>,
+    pub(crate) tooltip_time: f32,
+    pub(crate) active_tooltip: Option<ActiveTooltip>,
+    pub(crate) drag: Option<DragState>,
+    pub(crate) drag_candidate: Option<(NodeId, PointerButton, Vec2)>,
+    pub(crate) pixel_grid: Option<u32>,
+    pub(crate) viewport: Rect,
 }
 
 impl Ui {
@@ -123,6 +158,19 @@ impl Ui {
             content_sizes: BTreeMap::new(),
             focus_order: Vec::new(),
             scale: 1.0,
+            clipboard: Box::new(MemoryClipboard::default()),
+            time: 0.0,
+            double_click: DoubleClick::default(),
+            last_click: None,
+            button_capture: [None; 5],
+            pointer_hover: None,
+            tooltip_node: None,
+            tooltip_time: 0.0,
+            active_tooltip: None,
+            drag: None,
+            drag_candidate: None,
+            pixel_grid: None,
+            viewport: Rect::ZERO,
         }
     }
 
@@ -209,7 +257,11 @@ impl Ui {
                         }
                     }
                 }
-                Widget::Panel { .. } | Widget::Image { .. } | Widget::Spacer => {}
+                Widget::Panel { .. }
+                | Widget::Image { .. }
+                | Widget::Spacer
+                | Widget::Custom { .. }
+                | Widget::VirtualList { .. } => {}
             }
         }
         missing.sort();
@@ -494,6 +546,15 @@ impl Ui {
         safe_area: Edges,
         measure: &dyn TextMeasure,
     ) {
+        let scale = self.pixel_grid.map_or(scale, |grid| grid as f32);
+        let grid_measure = self.pixel_grid.map(|grid| crate::interact::GridMeasure {
+            inner: measure,
+            scale: grid as f32,
+        });
+        let measure: &dyn TextMeasure = match &grid_measure {
+            Some(grid) => grid,
+            None => measure,
+        };
         if !viewport.valid()
             || !scale.is_finite()
             || scale <= 0.0
@@ -509,7 +570,13 @@ impl Ui {
             right: safe_area.right * scale,
             bottom: safe_area.bottom * scale,
         };
-        let root_area = viewport.inset(safe);
+        self.viewport = viewport;
+        let mut root_area = viewport.inset(safe);
+        let grid = self.pixel_grid.map(|grid| grid as f32);
+        let origin = Vec2::new(viewport.x, viewport.y);
+        if let Some(grid) = grid {
+            root_area = crate::interact::snap_rect(root_area, origin, grid);
+        }
         let (entries, content_sizes) = {
             let mut pass = LayoutPass {
                 ui: self,
@@ -517,6 +584,8 @@ impl Ui {
                 scale,
                 entries: Vec::new(),
                 content_sizes: BTreeMap::new(),
+                grid,
+                origin,
             };
             let roots = self.roots.clone();
             for root in roots {
@@ -563,13 +632,24 @@ impl Ui {
         viewport: Rect,
         scale: f32,
         safe_area: Edges,
-        measure: &dyn TextMeasure,
+        measure_in: &dyn TextMeasure,
         dt: f32,
     ) -> UiFrame {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
-        self.layout(viewport, scale, safe_area, measure);
+        let scale = self.pixel_grid.map_or(scale, |grid| grid as f32);
+        let grid_measure = self.pixel_grid.map(|grid| crate::interact::GridMeasure {
+            inner: measure_in,
+            scale: grid as f32,
+        });
+        let measure: &dyn TextMeasure = match &grid_measure {
+            Some(grid) => grid,
+            None => measure_in,
+        };
+        self.layout(viewport, scale, safe_area, measure_in);
+        self.time += f64::from(dt);
         let mut frame = UiFrame {
             focus: self.focus,
+            modifiers: input.active_modifiers(),
             ..UiFrame::default()
         };
 
@@ -611,7 +691,7 @@ impl Ui {
                 node.scroll.x = (node.scroll.x - input.scroll.x * step)
                     .clamp(0.0, (content.x - panel_size.x).max(0.0));
                 if node.scroll != before {
-                    self.layout(viewport, scale, safe_area, measure);
+                    self.layout(viewport, scale, safe_area, measure_in);
                     frame.consumed = true;
                     frame.consumed_pointer = true;
                 }
@@ -695,6 +775,14 @@ impl Ui {
             frame.consumed_pointer = true;
         }
 
+        self.pointer_interactions(input, &mut frame);
+        if let Some(id) = self.pointer_hover
+            && self.reports_pointer(id)
+            && let Some(node) = self.nodes.get_mut(&id)
+        {
+            node.state.hovered = true;
+        }
+
         if input.primary_pressed {
             if let Some(pointer) = input.pointer
                 && let Some(id) = self.interactive_at(pointer)
@@ -712,7 +800,13 @@ impl Ui {
                     self.set_focus_internal(Some(id), &mut frame);
                 }
                 if !matches!(self.nodes[&id].widget, Widget::Button { .. }) {
-                    self.press(id, pointer, input.shift, measure, &mut frame);
+                    self.press(
+                        id,
+                        pointer,
+                        input.active_modifiers().shift,
+                        measure,
+                        &mut frame,
+                    );
                 }
                 frame.consumed = true;
                 frame.consumed_pointer = true;
@@ -752,6 +846,7 @@ impl Ui {
                 node.state.pressed = false;
             }
         }
+        self.drag_and_drop(input, &mut frame);
 
         if self.modal.is_some() {
             frame.modal = true;
@@ -760,6 +855,17 @@ impl Ui {
 
         if input.next || input.previous {
             self.move_focus(if input.next { 1 } else { -1 }, &mut frame);
+            frame.consumed = true;
+            frame.consumed_keyboard = true;
+        } else if (input.up || input.down)
+            && let Some(id) = self.focus
+            && matches!(
+                self.nodes.get(&id).map(|node| &node.widget),
+                Some(Widget::VirtualList { .. })
+            )
+        {
+            let delta = if input.down { 1 } else { -1 };
+            self.move_virtual_selection(id, crate::interact::VirtualMove::By(delta), &mut frame);
             frame.consumed = true;
             frame.consumed_keyboard = true;
         } else if input.up || input.down {
@@ -775,6 +881,28 @@ impl Ui {
             } else {
                 self.move_focus(if input.down { 1 } else { -1 }, &mut frame);
             }
+            frame.consumed = true;
+            frame.consumed_keyboard = true;
+        }
+
+        if (input.page_up || input.page_down || input.home || input.end)
+            && let Some(id) = self.focus
+            && matches!(
+                self.nodes.get(&id).map(|node| &node.widget),
+                Some(Widget::VirtualList { .. })
+            )
+        {
+            use crate::interact::VirtualMove;
+            let target = if input.home {
+                VirtualMove::First
+            } else if input.end {
+                VirtualMove::Last
+            } else if input.page_down {
+                VirtualMove::Page(1)
+            } else {
+                VirtualMove::Page(-1)
+            };
+            self.move_virtual_selection(id, target, &mut frame);
             frame.consumed = true;
             frame.consumed_keyboard = true;
         }
@@ -843,6 +971,9 @@ impl Ui {
                 frame.consumed_text = true;
             }
             if input.select_all
+                || input.copy
+                || input.cut
+                || input.paste
                 || !input.text.is_empty()
                 || input.backspace
                 || input.delete
@@ -859,6 +990,7 @@ impl Ui {
             }
         }
 
+        self.update_tooltip(input, measure, dt);
         frame.focus = self.focus;
         self.animate(dt);
         frame
@@ -925,7 +1057,7 @@ impl Ui {
             .find(|id| self.is_descendant_or_self(*id, root))
     }
 
-    fn is_descendant_or_self(&self, id: NodeId, ancestor: NodeId) -> bool {
+    pub(crate) fn is_descendant_or_self(&self, id: NodeId, ancestor: NodeId) -> bool {
         let mut current = Some(id);
         while let Some(node) = current.and_then(|id| self.nodes.get(&id)) {
             if node.id == ancestor {
@@ -968,7 +1100,7 @@ impl Ui {
                                 Widget::Panel {
                                     scrollable: true,
                                     ..
-                                }
+                                } | Widget::VirtualList { .. }
                             )
                             && self
                                 .modal
@@ -1098,6 +1230,21 @@ impl Ui {
                 frame.events.push(UiEvent::RebindRequested { id, action });
                 frame.capturing = true;
             }
+            Some(Widget::VirtualList { selected, .. }) => {
+                if let Some(row) = self.virtual_row_at(id, pointer)
+                    && selected != Some(row)
+                {
+                    if let Some(node) = self.nodes.get_mut(&id)
+                        && let Widget::VirtualList { selected, .. } = &mut node.widget
+                    {
+                        *selected = Some(row);
+                    }
+                    frame.events.push(UiEvent::Changed {
+                        id,
+                        value: UiValue::UInt(row as u32),
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -1210,6 +1357,12 @@ impl Ui {
                 frame.events.push(UiEvent::RebindRequested { id, action });
                 frame.capturing = true;
             }
+            Some(Widget::Custom { .. }) => frame.events.push(UiEvent::Activated { id }),
+            Some(Widget::VirtualList {
+                action: Some(action),
+                selected: Some(_),
+                ..
+            }) => frame.events.push(UiEvent::Pressed(action)),
             _ => {}
         }
     }
@@ -1414,7 +1567,10 @@ impl Ui {
         measure: &dyn TextMeasure,
         frame: &mut UiFrame,
     ) {
-        let Some(node) = self.nodes.get_mut(&id) else {
+        let Ui {
+            nodes, clipboard, ..
+        } = self;
+        let Some(node) = nodes.get_mut(&id) else {
             return;
         };
         let Widget::TextInput {
@@ -1422,12 +1578,21 @@ impl Ui {
             cursor,
             anchor,
             max_len,
+            password,
             ..
         } = &mut node.widget
         else {
             return;
         };
-        crate::line::edit_line(text, cursor, anchor, *max_len, input, measure);
+        crate::line::edit_line(
+            text,
+            cursor,
+            anchor,
+            *max_len,
+            input,
+            measure,
+            Some((clipboard.as_mut(), *password)),
+        );
         let value = text.clone();
         frame.events.push(UiEvent::TextChanged { id, text: value });
     }
@@ -1439,6 +1604,9 @@ struct LayoutPass<'a> {
     scale: f32,
     entries: Vec<LayoutEntry>,
     content_sizes: BTreeMap<NodeId, Vec2>,
+    /// Pixel-grid scale, when the integer layout mode is on.
+    grid: Option<f32>,
+    origin: Vec2,
 }
 
 impl LayoutPass<'_> {
@@ -1468,12 +1636,28 @@ impl LayoutPass<'_> {
             return;
         }
         let own_clip = clip.intersection(rect);
+        let (entry_rect, entry_clip) = match self.grid {
+            Some(grid) => (
+                crate::interact::snap_rect(rect, self.origin, grid),
+                crate::interact::snap_rect(own_clip, self.origin, grid),
+            ),
+            None => (rect, own_clip),
+        };
         self.entries.push(LayoutEntry {
             id,
-            rect,
-            clip: own_clip,
+            rect: entry_rect,
+            clip: entry_clip,
             layer: node.layer,
         });
+        if let Widget::VirtualList {
+            rows, row_height, ..
+        } = &node.widget
+        {
+            self.content_sizes.insert(
+                id,
+                Vec2::new(rect.width, *rows as f32 * row_height * self.scale),
+            );
+        }
         let content_clip = if matches!(node.widget, Widget::Panel { clip: true, .. })
             || matches!(
                 node.widget,
@@ -2078,6 +2262,13 @@ impl LayoutPass<'_> {
                 Vec2::new(width + font * 2.0, self.ui.theme.row_height * self.scale)
             }
             Widget::Spacer => Vec2::ZERO,
+            Widget::Custom { size, .. } => *size * self.scale,
+            Widget::VirtualList {
+                rows, row_height, ..
+            } => Vec2::new(
+                180.0 * self.scale,
+                row_height * self.scale * (*rows).clamp(1, 8) as f32,
+            ),
         }
     }
 }

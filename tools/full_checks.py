@@ -261,6 +261,10 @@ SECTIONS: list[list] = [
                 "xvfb-run -a sh -c 'QUASAR_X11_TESTS=1 cargo test --locked -p quasar-window --test x11_native -- --test-threads=1'\nxvfb-run -a sh -c 'QUASAR_X11_TESTS=1 cargo test --locked -p quasar-window --features diagnostics --test x11_native -- --test-threads=1'"
             ],
             [
+                "Run quasar-window clipboard tests headless and on X11",
+                "cargo clippy --locked -p quasar-window --all-targets --features clipboard -- -D warnings\ncargo test --locked -p quasar-window --features clipboard --test clipboard\nxvfb-run -a cargo test --locked -p quasar-window --features clipboard --test clipboard"
+            ],
+            [
                 "Verify native X11 properties with xprop and xdotool",
                 "cargo build --locked -p quasar-window --example desktop_identity\nxvfb-run -a python3 tools/x11_window_smoke.py --timeout 15\nxvfb-run -a python3 tools/x11_window_smoke.py --transparent --timeout 15"
             ],

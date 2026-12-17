@@ -1,0 +1,1028 @@
+//! Renderer-neutral paint list.
+//!
+//! [`Ui::paint`] turns the laid-out tree into an ordered list of
+//! [`PaintCommand`]s: filled rectangles, outlines, sprites, nine-slice
+//! sprites, text runs, clip pushes and pops, and slots for content the game
+//! draws itself (custom nodes, virtual-list rows, drag previews). Widget
+//! visuals stay in Quasar while the game picks the backend: a game with its
+//! own GUI renderer draws the list with its own font and sprites, and the
+//! optional `render2d` [`crate::UiRenderer`] is just another consumer of the
+//! same list.
+//!
+//! Positions and sizes are physical units, like [`crate::LayoutEntry`].
+//! Text runs are placed with the [`TextMeasure`] passed to `paint`, which
+//! should be the measure the game draws with and the one given to
+//! [`Ui::update`]. A text run's `position` is the top-left of its line box
+//! and `size` its font size.
+use crate::math::{Edges, Rect, Vec2};
+use crate::pointer::DragPayload;
+use crate::sprite::{SpriteSlice, SpriteStyle};
+use crate::theme::{Color, TextStyle};
+use crate::widget::{LayoutEntry, NodeId, Paint, RichKind, Widget, WidgetState};
+use crate::{TextMeasure, Ui, UiNode};
+
+/// One drawing step. Draw in list order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PaintCommand {
+    /// A filled rectangle.
+    Rect {
+        rect: Rect,
+        color: Color,
+    },
+    /// A rectangle outline `width` units thick, drawn inside `rect` as four
+    /// bars: top, bottom, left, right.
+    Border {
+        rect: Rect,
+        width: f32,
+        color: Color,
+    },
+    /// A textured rectangle. `source` is in the texture's units (`None`:
+    /// the whole texture). `image` is the game's texture id.
+    Sprite {
+        image: u64,
+        rect: Rect,
+        source: Option<Rect>,
+        tint: Color,
+    },
+    /// A nine-slice sprite; [`crate::nine_slice`] cuts it into sprites with
+    /// borders at `slice.insets * scale`.
+    NineSlice {
+        rect: Rect,
+        slice: SpriteSlice,
+        scale: f32,
+    },
+    /// A single line of text.
+    Text {
+        text: String,
+        position: Vec2,
+        size: f32,
+        style: TextStyle,
+        color: Color,
+    },
+    /// Restrict drawing to `rect` until the matching [`PaintCommand::PopClip`].
+    /// The rectangle is already intersected with its parents' clips.
+    PushClip(Rect),
+    PopClip,
+    /// A [`Widget::Custom`] node: the game draws its content here.
+    Custom {
+        id: NodeId,
+        kind: u64,
+        rect: Rect,
+        state: WidgetState,
+        focused: bool,
+        enabled: bool,
+    },
+    /// One visible row of a [`Widget::VirtualList`] for the game to fill.
+    ListRow {
+        id: NodeId,
+        index: usize,
+        rect: Rect,
+        selected: bool,
+        hovered: bool,
+    },
+    /// The dragged payload under the pointer, drawn last.
+    DragPreview {
+        payload: DragPayload,
+        rect: Rect,
+    },
+}
+
+/// Something that consumes paint commands one at a time.
+pub trait PaintSink {
+    fn command(&mut self, command: PaintCommand);
+}
+
+impl PaintSink for Vec<PaintCommand> {
+    fn command(&mut self, command: PaintCommand) {
+        self.push(command);
+    }
+}
+
+impl Ui {
+    /// Appends the paint list for the current layout to `out`.
+    ///
+    /// Each laid-out node is wrapped in a clip push and pop; overlays (the
+    /// active tooltip and the drag preview) come last, unclipped.
+    pub fn paint(&self, measure: &dyn TextMeasure, out: &mut Vec<PaintCommand>) {
+        let grid = self.pixel_grid.map(|grid| crate::interact::GridMeasure {
+            inner: measure,
+            scale: grid as f32,
+        });
+        let measure: &dyn TextMeasure = match &grid {
+            Some(grid) => grid,
+            None => measure,
+        };
+        for entry in &self.layout {
+            let Some(node) = self.nodes.get(&entry.id) else {
+                continue;
+            };
+            if !node.visible {
+                continue;
+            }
+            out.push(PaintCommand::PushClip(entry.clip));
+            self.paint_style_background(node, entry, out);
+            self.paint_widget(node, entry, measure, out);
+            self.paint_style_border(node, entry, out);
+            out.push(PaintCommand::PopClip);
+        }
+        self.paint_overlays(measure, out);
+    }
+
+    /// The paint list as a new vector.
+    pub fn paint_list(&self, measure: &dyn TextMeasure) -> Vec<PaintCommand> {
+        let mut out = Vec::new();
+        self.paint(measure, &mut out);
+        out
+    }
+
+    /// Sends the paint list, in order, to a game-side consumer such as its
+    /// own GUI renderer.
+    pub fn paint_into(&self, measure: &dyn TextMeasure, sink: &mut dyn PaintSink) {
+        for command in self.paint_list(measure) {
+            sink.command(command);
+        }
+    }
+
+    /// The node's [`crate::NodeStyle`] background, beneath the widget.
+    pub(crate) fn paint_style_background(
+        &self,
+        node: &UiNode,
+        entry: &LayoutEntry,
+        out: &mut Vec<PaintCommand>,
+    ) {
+        if let Some(style) = &node.style
+            && let Some(color) = style.background
+        {
+            fill_rounded(out, entry.rect, color, style.radius * self.scale);
+        }
+    }
+
+    /// The node's [`crate::NodeStyle`] border, over the widget.
+    pub(crate) fn paint_style_border(
+        &self,
+        node: &UiNode,
+        entry: &LayoutEntry,
+        out: &mut Vec<PaintCommand>,
+    ) {
+        if let Some(style) = &node.style
+            && let Some(border) = style.border
+            && border.color.a > 0
+        {
+            for span in crate::rounded_border_spans(
+                entry.rect,
+                style.radius * self.scale,
+                border.width * self.scale,
+            ) {
+                out.push(PaintCommand::Rect {
+                    rect: span,
+                    color: border.color,
+                });
+            }
+        }
+    }
+
+    /// The sprite for a node: its own style, else the theme's for the
+    /// widget kind.
+    fn sprite_for(&self, node: &UiNode, theme_style: &SpriteStyle) -> Option<SpriteSlice> {
+        let style = node.sprites.as_ref().unwrap_or(theme_style);
+        style.for_state(
+            node.enabled,
+            node.state.pressed,
+            node.state.hovered,
+            node.state.focus_t > 0.5,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &self,
+        out: &mut Vec<PaintCommand>,
+        x: f32,
+        y: f32,
+        text: &str,
+        size: f32,
+        style: TextStyle,
+        color: Color,
+    ) {
+        if text.is_empty() || size <= 0.0 {
+            return;
+        }
+        let position = match self.pixel_grid {
+            Some(grid) => Vec2::new(
+                crate::interact::snap(x, self.viewport.x, grid as f32),
+                crate::interact::snap(y, self.viewport.y, grid as f32),
+            ),
+            None => Vec2::new(x, y),
+        };
+        out.push(PaintCommand::Text {
+            text: text.to_owned(),
+            position,
+            size,
+            style,
+            color,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn centered_text(
+        &self,
+        out: &mut Vec<PaintCommand>,
+        measure: &dyn TextMeasure,
+        rect: Rect,
+        text: &str,
+        size: f32,
+        style: TextStyle,
+        color: Color,
+    ) {
+        let width = measure.measure_style(text, style, size).x;
+        self.text(
+            out,
+            rect.x + (rect.width - width).max(0.0) * 0.5,
+            rect.y + (rect.height - size).max(0.0) * 0.5,
+            text,
+            size,
+            style,
+            color,
+        );
+    }
+
+    /// The widget's own visuals (between the style background and border).
+    pub(crate) fn paint_widget(
+        &self,
+        node: &UiNode,
+        entry: &LayoutEntry,
+        measure: &dyn TextMeasure,
+        out: &mut Vec<PaintCommand>,
+    ) {
+        let theme = &self.theme;
+        let sprites = &theme.sprites;
+        let scale = self.scale;
+        let font = theme.font_size * scale;
+        let small = theme.small_size * scale;
+        let heading = theme.heading_size * scale;
+        let padding = theme.padding * scale;
+        let paint = Paint::new(theme, node.colors.as_ref(), node.style.as_ref());
+        let rect = entry.rect;
+        let nine = |out: &mut Vec<PaintCommand>, rect: Rect, slice: SpriteSlice| {
+            out.push(PaintCommand::NineSlice { rect, slice, scale });
+        };
+        let focus = |out: &mut Vec<PaintCommand>, color: Color| {
+            out.push(PaintCommand::Border {
+                rect,
+                width: theme.focus_width * scale,
+                color,
+            });
+        };
+        match &node.widget {
+            Widget::Panel { .. } => {
+                if let Some(slice) = self.sprite_for(node, &sprites.panel)
+                    && (node.sprites.is_some() || node.style.is_none())
+                {
+                    nine(out, rect, slice);
+                } else if node.style.is_none() {
+                    let color = if node.modal {
+                        theme.panel
+                    } else {
+                        theme.panel_alt
+                    };
+                    out.push(PaintCommand::Rect { rect, color });
+                    if node.modal && theme.modal_outline {
+                        focus(out, theme.focus);
+                    }
+                }
+            }
+            Widget::Label {
+                text, style, wrap, ..
+            } => {
+                let size = match style {
+                    TextStyle::Heading => heading,
+                    TextStyle::Body => font,
+                    TextStyle::Small | TextStyle::Dim => small,
+                };
+                let text = self.resolve_text(text);
+                let lines = match wrap {
+                    crate::LabelWrap::None => text.split('\n').map(str::to_owned).collect(),
+                    crate::LabelWrap::Word => {
+                        measure.wrap_lines(text, *style, size, entry.rect.width + 0.5)
+                    }
+                };
+                let total = size * lines.len() as f32;
+                let top = entry.rect.y + (entry.rect.height - total).max(0.0) * 0.5;
+                for (index, line) in lines.iter().enumerate() {
+                    self.text(
+                        out,
+                        entry.rect.x,
+                        top + index as f32 * size,
+                        line,
+                        size,
+                        *style,
+                        paint.color(*style),
+                    );
+                }
+            }
+            Widget::Button { text, .. } => {
+                let sprite = self.sprite_for(node, &sprites.button);
+                if let Some(slice) = sprite {
+                    nine(out, rect, slice);
+                } else {
+                    let fill = if node.state.pressed {
+                        paint.button_active
+                    } else if node.state.hovered || node.state.focus_t > 0.5 {
+                        paint.button_hover
+                    } else {
+                        paint.button
+                    };
+                    fill_rounded(out, rect, fill, paint.radius * scale);
+                }
+                self.centered_text(
+                    out,
+                    measure,
+                    rect,
+                    self.resolve_text(text),
+                    font,
+                    TextStyle::Body,
+                    if node.enabled {
+                        paint.text
+                    } else {
+                        theme.disabled
+                    },
+                );
+                if sprite.is_none() && node.state.focus_t > 0.01 {
+                    focus(
+                        out,
+                        theme.focus.with_alpha((255.0 * node.state.focus_t) as u8),
+                    );
+                }
+            }
+            Widget::Slider {
+                label,
+                value,
+                min,
+                max,
+                step,
+                ..
+            } => {
+                let fraction = if *max > *min {
+                    ((*value - *min) / (*max - *min)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let inner = rect.inset(Edges::all(theme.control_inset * scale));
+                let track_sprite = self.sprite_for(node, &sprites.slider_track);
+                if let Some(slice) = track_sprite {
+                    nine(out, rect, slice);
+                    let handle = if sprites.slider_handle_size.x > 0.0 {
+                        Vec2::new(
+                            sprites.slider_handle_size.x * scale,
+                            if sprites.slider_handle_size.y > 0.0 {
+                                sprites.slider_handle_size.y * scale
+                            } else {
+                                rect.height
+                            },
+                        )
+                    } else {
+                        Vec2::new(8.0 * scale, rect.height)
+                    };
+                    let handle_rect = Rect::new(
+                        rect.x + (rect.width - handle.x).max(0.0) * fraction,
+                        rect.y + (rect.height - handle.y) * 0.5,
+                        handle.x,
+                        handle.y,
+                    );
+                    match sprites.slider_handle.for_state(
+                        node.enabled,
+                        node.state.pressed,
+                        node.state.hovered,
+                        node.state.focus_t > 0.5,
+                    ) {
+                        Some(slice) => nine(out, handle_rect, slice),
+                        None => out.push(PaintCommand::Rect {
+                            rect: handle_rect,
+                            color: paint.accent,
+                        }),
+                    }
+                } else {
+                    let track = Rect::new(
+                        inner.x,
+                        inner.y + inner.height - 5.0 * scale,
+                        inner.width,
+                        4.0 * scale,
+                    );
+                    out.push(PaintCommand::Rect {
+                        rect: track,
+                        color: paint.track,
+                    });
+                    out.push(PaintCommand::Rect {
+                        rect: Rect::new(track.x, track.y, track.width * fraction, track.height),
+                        color: paint.fill,
+                    });
+                    let knob = 6.0 * scale;
+                    out.push(PaintCommand::Rect {
+                        rect: Rect::new(
+                            track.x + track.width * fraction - knob * 0.5,
+                            track.y - knob * 0.5,
+                            knob,
+                            knob,
+                        ),
+                        color: if node.state.focus_t > 0.5 {
+                            theme.focus
+                        } else {
+                            paint.accent
+                        },
+                    });
+                }
+                self.text(
+                    out,
+                    inner.x,
+                    inner.y,
+                    self.resolve_text(label),
+                    small,
+                    TextStyle::Small,
+                    paint.dim_text,
+                );
+                let value_text = format_slider_value(*value, *step);
+                self.text(
+                    out,
+                    inner.right()
+                        - measure
+                            .measure_style(&value_text, TextStyle::Small, small)
+                            .x,
+                    inner.y,
+                    &value_text,
+                    small,
+                    TextStyle::Small,
+                    paint.text,
+                );
+                if track_sprite.is_none() && node.state.focus_t > 0.01 {
+                    focus(out, theme.focus);
+                }
+            }
+            Widget::Checkbox { label, checked, .. } => {
+                let box_size = (entry.rect.height - 4.0 * scale).max(8.0);
+                let box_rect =
+                    Rect::new(entry.rect.x, entry.rect.y + 2.0 * scale, box_size, box_size);
+                let checked_sprite = if *checked {
+                    self.sprite_for(node, &sprites.checkbox_checked)
+                        .filter(|_| node.sprites.is_none())
+                } else {
+                    None
+                };
+                let sprite = checked_sprite.or_else(|| self.sprite_for(node, &sprites.checkbox));
+                if let Some(slice) = sprite {
+                    nine(out, box_rect, slice);
+                    if *checked && checked_sprite.is_none() && sprites.checkbox_checked.is_empty() {
+                        out.push(PaintCommand::Rect {
+                            rect: box_rect.inset(Edges::all(3.0 * scale)),
+                            color: paint.fill,
+                        });
+                    }
+                } else {
+                    out.push(PaintCommand::Rect {
+                        rect: box_rect,
+                        color: paint.track,
+                    });
+                    if *checked {
+                        out.push(PaintCommand::Rect {
+                            rect: Rect::new(
+                                box_rect.x + 3.0 * scale,
+                                box_rect.y + 3.0 * scale,
+                                box_size - 6.0 * scale,
+                                box_size - 6.0 * scale,
+                            ),
+                            color: paint.fill,
+                        });
+                    }
+                }
+                self.text(
+                    out,
+                    box_rect.x + box_rect.width + 6.0 * scale,
+                    entry.rect.y + (entry.rect.height - font).max(0.0) * 0.5,
+                    self.resolve_text(label),
+                    font,
+                    TextStyle::Body,
+                    paint.text,
+                );
+                if sprite.is_none() && node.state.focus_t > 0.01 {
+                    focus(out, theme.focus);
+                }
+            }
+            Widget::Select {
+                label,
+                options,
+                selected,
+                ..
+            } => {
+                let sprite = self.select_sprite(node);
+                self.paint_button_box(out, node, rect, &paint, sprite);
+                self.text(
+                    out,
+                    rect.x + padding,
+                    rect.y + padding,
+                    self.resolve_text(label),
+                    font,
+                    TextStyle::Body,
+                    paint.text,
+                );
+                if let Some(option) = options.get(*selected) {
+                    let text = self.resolve_text(option);
+                    self.text(
+                        out,
+                        rect.x + rect.width
+                            - measure.measure_style(text, TextStyle::Body, font).x
+                            - padding,
+                        rect.y + padding,
+                        text,
+                        font,
+                        TextStyle::Body,
+                        paint.accent,
+                    );
+                }
+                if sprite.is_none() && node.state.focus_t > 0.01 {
+                    focus(out, theme.focus);
+                }
+            }
+            Widget::Tabs { tabs, selected, .. } => {
+                let width = rect.width / tabs.len().max(1) as f32;
+                for (index, tab) in tabs.iter().enumerate() {
+                    let tab_rect =
+                        Rect::new(rect.x + index as f32 * width, rect.y, width, rect.height);
+                    if index == *selected {
+                        out.push(PaintCommand::Rect {
+                            rect: tab_rect,
+                            color: theme.selection,
+                        });
+                    }
+                    self.centered_text(
+                        out,
+                        measure,
+                        tab_rect,
+                        self.resolve_text(tab),
+                        font,
+                        TextStyle::Body,
+                        if index == *selected {
+                            paint.accent
+                        } else {
+                            paint.dim_text
+                        },
+                    );
+                }
+                if node.state.focus_t > 0.01 {
+                    focus(out, theme.focus);
+                }
+            }
+            Widget::TextInput {
+                text,
+                placeholder,
+                cursor,
+                password,
+                ..
+            } => {
+                let sprite = self.sprite_for(node, &sprites.text_input);
+                match sprite {
+                    Some(slice) => nine(out, rect, slice),
+                    None => out.push(PaintCommand::Rect {
+                        rect,
+                        color: paint.track,
+                    }),
+                }
+                let value = if text.is_empty() {
+                    self.resolve_text(placeholder).to_owned()
+                } else if *password {
+                    "*".repeat(text.chars().count())
+                } else {
+                    text.clone()
+                };
+                let color = if text.is_empty() {
+                    paint.dim_text
+                } else {
+                    paint.text
+                };
+                self.text(
+                    out,
+                    rect.x + padding,
+                    rect.y + (rect.height - font).max(0.0) * 0.5,
+                    &value,
+                    font,
+                    TextStyle::Body,
+                    color,
+                );
+                if node.state.focus_t > 0.5 {
+                    let prefix: String = if *password {
+                        "*".repeat((*cursor).min(text.chars().count()))
+                    } else {
+                        text.chars().take(*cursor).collect()
+                    };
+                    let x =
+                        rect.x + padding + measure.measure_style(&prefix, TextStyle::Body, font).x;
+                    out.push(PaintCommand::Rect {
+                        rect: Rect::new(x, rect.y + padding * 0.5, 1.0, rect.height - padding),
+                        color: theme.focus,
+                    });
+                }
+                if sprite.is_none() && node.state.focus_t > 0.01 {
+                    focus(out, theme.focus);
+                }
+            }
+            Widget::Progress { label, value, max } => {
+                let fraction = if *max > 0.0 {
+                    (*value / *max).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let fill_rect = Rect::new(rect.x, rect.y, rect.width * fraction, rect.height);
+                match self.sprite_for(node, &sprites.progress_track) {
+                    Some(slice) => nine(out, rect, slice),
+                    None => out.push(PaintCommand::Rect {
+                        rect,
+                        color: paint.track,
+                    }),
+                }
+                match sprites
+                    .progress_fill
+                    .for_state(node.enabled, false, false, false)
+                {
+                    Some(slice) if fill_rect.width > 0.0 => nine(out, fill_rect, slice),
+                    Some(_) => {}
+                    None => out.push(PaintCommand::Rect {
+                        rect: fill_rect,
+                        color: paint.fill,
+                    }),
+                }
+                self.text(
+                    out,
+                    rect.x + padding,
+                    rect.y + padding,
+                    self.resolve_text(label),
+                    small,
+                    TextStyle::Small,
+                    paint.text,
+                );
+            }
+            Widget::Image { image, source, .. } => {
+                out.push(PaintCommand::Sprite {
+                    image: *image,
+                    rect,
+                    source: *source,
+                    tint: Color::WHITE,
+                });
+            }
+            Widget::List {
+                items,
+                selected,
+                scroll,
+                ..
+            } => {
+                match self.sprite_for(node, &sprites.list) {
+                    Some(slice) => nine(out, rect, slice),
+                    None => out.push(PaintCommand::Rect {
+                        rect,
+                        color: theme.panel,
+                    }),
+                }
+                let row = theme.row_height * scale;
+                for (index, item) in items.iter().enumerate().skip(*scroll).take(8) {
+                    let row_rect = Rect::new(
+                        rect.x,
+                        rect.y + (index - *scroll) as f32 * row,
+                        rect.width,
+                        row,
+                    );
+                    if index == *selected {
+                        out.push(PaintCommand::Rect {
+                            rect: row_rect,
+                            color: theme.selection,
+                        });
+                    }
+                    self.text(
+                        out,
+                        row_rect.x + padding,
+                        row_rect.y + (row - font).max(0.0) * 0.5,
+                        self.resolve_text(item),
+                        font,
+                        TextStyle::Body,
+                        if index == *selected {
+                            paint.accent
+                        } else {
+                            paint.text
+                        },
+                    );
+                }
+                if node.state.focus_t > 0.01 {
+                    focus(out, theme.focus);
+                }
+            }
+            Widget::Binding { label, value, .. } => {
+                let sprite = self.select_sprite(node);
+                self.paint_button_box(out, node, rect, &paint, sprite);
+                self.text(
+                    out,
+                    rect.x + padding,
+                    rect.y + padding,
+                    self.resolve_text(label),
+                    font,
+                    TextStyle::Body,
+                    paint.text,
+                );
+                self.text(
+                    out,
+                    rect.x + rect.width
+                        - measure.measure_style(value, TextStyle::Body, font).x
+                        - padding,
+                    rect.y + padding,
+                    value,
+                    font,
+                    TextStyle::Body,
+                    paint.accent,
+                );
+                if sprite.is_none() && node.state.focus_t > 0.01 {
+                    focus(out, theme.focus);
+                }
+            }
+            Widget::RichText { style, wrap, .. } => {
+                let size = theme.size(*style) * scale;
+                let limit = match wrap {
+                    crate::LabelWrap::None => f32::INFINITY,
+                    crate::LabelWrap::Word => entry.rect.width,
+                };
+                let layout = self.rich_layout(node, measure, limit, scale);
+                let top = entry.rect.y + (entry.rect.height - layout.size.y).max(0.0) * 0.5;
+                let color = paint.color(*style);
+                for item in &layout.items {
+                    let (x, y) = (entry.rect.x + item.x, top + item.y);
+                    match &item.kind {
+                        RichKind::Text(run) => self.text(out, x, y, run, size, *style, color),
+                        RichKind::Key(label) => {
+                            let cap = Rect::new(x, y, item.width, item.height);
+                            key_cap(out, cap, &paint, scale);
+                            self.centered_text(out, measure, cap, label, size, *style, color);
+                        }
+                        RichKind::Image { image, source } => out.push(PaintCommand::Sprite {
+                            image: *image,
+                            rect: Rect::new(x, y, item.width, item.height),
+                            source: *source,
+                            tint: Color::WHITE,
+                        }),
+                    }
+                }
+            }
+            Widget::Spacer => {}
+            Widget::Custom { kind, .. } => {
+                if let Some(sprites) = &node.sprites
+                    && let Some(slice) = sprites.for_state(
+                        node.enabled,
+                        node.state.pressed,
+                        node.state.hovered,
+                        node.state.focus_t > 0.5,
+                    )
+                {
+                    nine(out, rect, slice);
+                }
+                out.push(PaintCommand::Custom {
+                    id: node.id,
+                    kind: *kind,
+                    rect,
+                    state: node.state,
+                    focused: self.focus == Some(node.id),
+                    enabled: node.enabled,
+                });
+                if node.widget.focusable() && node.state.focus_t > 0.5 && node.sprites.is_none() {
+                    focus(out, theme.focus);
+                }
+            }
+            Widget::VirtualList {
+                row_height,
+                selected,
+                ..
+            } => {
+                match self.sprite_for(node, &sprites.list) {
+                    Some(slice) => nine(out, rect, slice),
+                    None => out.push(PaintCommand::Rect {
+                        rect,
+                        color: theme.panel,
+                    }),
+                }
+                let row = row_height * scale;
+                let hovered_row = self
+                    .last_pointer
+                    .filter(|_| node.state.hovered || self.pointer_hover == Some(node.id))
+                    .and_then(|pointer| self.virtual_row_at(node.id, pointer));
+                if let Some(range) = self.visible_rows(node.id) {
+                    for index in range {
+                        let row_rect = Rect::new(
+                            rect.x,
+                            rect.y + index as f32 * row - node.scroll.y,
+                            rect.width,
+                            row,
+                        );
+                        let is_selected = *selected == Some(index);
+                        if is_selected {
+                            out.push(PaintCommand::Rect {
+                                rect: row_rect,
+                                color: theme.selection,
+                            });
+                        }
+                        out.push(PaintCommand::ListRow {
+                            id: node.id,
+                            index,
+                            rect: row_rect,
+                            selected: is_selected,
+                            hovered: hovered_row == Some(index),
+                        });
+                    }
+                }
+                if node.state.focus_t > 0.01 {
+                    focus(out, theme.focus);
+                }
+            }
+        }
+    }
+
+    /// Whether the node paints any sprite background (its own or the
+    /// theme's for its kind).
+    #[cfg(feature = "text-render2d")]
+    pub(crate) fn node_uses_sprites(&self, node: &UiNode) -> bool {
+        if node.sprites.is_some() {
+            return true;
+        }
+        let sprites = &self.theme.sprites;
+        match &node.widget {
+            Widget::Panel { .. } => !sprites.panel.is_empty(),
+            Widget::Button { .. } => !sprites.button.is_empty(),
+            Widget::Select { .. } | Widget::Binding { .. } => {
+                !sprites.select.is_empty() || !sprites.button.is_empty()
+            }
+            Widget::TextInput { .. } => !sprites.text_input.is_empty(),
+            Widget::Slider { .. } => !sprites.slider_track.is_empty(),
+            Widget::Checkbox { .. } => {
+                !sprites.checkbox.is_empty() || !sprites.checkbox_checked.is_empty()
+            }
+            Widget::Progress { .. } => {
+                !sprites.progress_track.is_empty() || !sprites.progress_fill.is_empty()
+            }
+            Widget::List { .. } | Widget::VirtualList { .. } => !sprites.list.is_empty(),
+            _ => false,
+        }
+    }
+
+    fn select_sprite(&self, node: &UiNode) -> Option<SpriteSlice> {
+        let sprites = &self.theme.sprites;
+        let style = if sprites.select.is_empty() {
+            &sprites.button
+        } else {
+            &sprites.select
+        };
+        self.sprite_for(node, style)
+    }
+
+    fn paint_button_box(
+        &self,
+        out: &mut Vec<PaintCommand>,
+        node: &UiNode,
+        rect: Rect,
+        paint: &Paint,
+        sprite: Option<SpriteSlice>,
+    ) {
+        let _ = node;
+        match sprite {
+            Some(slice) => out.push(PaintCommand::NineSlice {
+                rect,
+                slice,
+                scale: self.scale,
+            }),
+            None => fill_rounded(out, rect, paint.button, paint.radius * self.scale),
+        }
+    }
+
+    /// The tooltip and the drag preview.
+    pub(crate) fn paint_overlays(&self, measure: &dyn TextMeasure, out: &mut Vec<PaintCommand>) {
+        if let Some(tooltip) = &self.active_tooltip {
+            let scale = self.scale;
+            let theme = &self.theme;
+            match theme.sprites.tooltip.for_state(true, false, false, false) {
+                Some(slice) => out.push(PaintCommand::NineSlice {
+                    rect: tooltip.rect,
+                    slice,
+                    scale,
+                }),
+                None => {
+                    let (background, border) = crate::pointer::tooltip_colors(theme);
+                    out.push(PaintCommand::Rect {
+                        rect: tooltip.rect,
+                        color: background,
+                    });
+                    out.push(PaintCommand::Border {
+                        rect: tooltip.rect,
+                        width: theme.border_width * scale,
+                        color: border,
+                    });
+                }
+            }
+            let size = theme.size(TextStyle::Body) * scale;
+            let layout = crate::widget::layout_rich(
+                &tooltip.content,
+                |text| self.resolve_text(text).to_owned(),
+                |run| measure.measure_style(run, TextStyle::Body, size).x,
+                size,
+                scale,
+                tooltip.wrap,
+            );
+            let padding = theme.padding * scale;
+            let paint = Paint::new(theme, None, None);
+            for item in &layout.items {
+                let (x, y) = (
+                    tooltip.rect.x + padding + item.x,
+                    tooltip.rect.y + padding + item.y,
+                );
+                match &item.kind {
+                    RichKind::Text(run) => {
+                        self.text(out, x, y, run, size, TextStyle::Body, theme.text)
+                    }
+                    RichKind::Key(label) => {
+                        let cap = Rect::new(x, y, item.width, item.height);
+                        key_cap(out, cap, &paint, scale);
+                        self.centered_text(
+                            out,
+                            measure,
+                            cap,
+                            label,
+                            size,
+                            TextStyle::Body,
+                            theme.text,
+                        );
+                    }
+                    RichKind::Image { image, source } => out.push(PaintCommand::Sprite {
+                        image: *image,
+                        rect: Rect::new(x, y, item.width, item.height),
+                        source: *source,
+                        tint: Color::WHITE,
+                    }),
+                }
+            }
+        }
+        if let Some(drag) = &self.drag {
+            let size = self
+                .layout
+                .iter()
+                .find(|entry| entry.id == drag.source)
+                .map_or(Vec2::new(16.0, 16.0) * self.scale, |entry| {
+                    Vec2::new(entry.rect.width, entry.rect.height)
+                });
+            out.push(PaintCommand::DragPreview {
+                payload: drag.payload,
+                rect: Rect::new(
+                    drag.pointer.x - size.x * 0.5,
+                    drag.pointer.y - size.y * 0.5,
+                    size.x,
+                    size.y,
+                ),
+            });
+        }
+    }
+}
+
+/// Fills `rect` with rounded corners of `radius` (square at 0).
+pub(crate) fn fill_rounded(out: &mut Vec<PaintCommand>, rect: Rect, color: Color, radius: f32) {
+    if color.a == 0 {
+        return;
+    }
+    if radius <= 0.0 {
+        out.push(PaintCommand::Rect { rect, color });
+        return;
+    }
+    for span in crate::rounded_rect_spans(rect, radius) {
+        out.push(PaintCommand::Rect { rect: span, color });
+    }
+}
+
+/// A key-cap box: track fill with a thin outline in the text colour.
+pub(crate) fn key_cap(out: &mut Vec<PaintCommand>, cap: Rect, paint: &Paint, scale: f32) {
+    let radius = (3.0 * scale).min(cap.height * 0.5);
+    fill_rounded(out, cap, paint.track, radius);
+    let outline = paint.dim_text.with_alpha(paint.dim_text.a.min(200));
+    for span in crate::rounded_border_spans(cap, radius, scale.max(1.0)) {
+        out.push(PaintCommand::Rect {
+            rect: span,
+            color: outline,
+        });
+    }
+}
+
+/// Slider values are shown with enough precision for their step so small
+/// values (for example mouse sensitivity) do not collapse to `0.00`.
+pub(crate) fn format_slider_value(value: f32, step: f32) -> String {
+    let step = step.abs();
+    let decimals = if !step.is_finite() || step <= 0.0 {
+        2
+    } else if step >= 1.0 {
+        0
+    } else {
+        let mut decimals = 0;
+        let mut scaled = step;
+        while decimals < 6 && (scaled - scaled.round()).abs() > 1e-5 * scaled.abs().max(1.0) {
+            scaled *= 10.0;
+            decimals += 1;
+        }
+        decimals
+    };
+    format!("{value:.decimals$}")
+}

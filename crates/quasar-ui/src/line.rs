@@ -20,7 +20,7 @@
 //! assert_eq!(line.text(), "spawn drone");
 //! assert!(line.apply(&UiInput { activate: true, ..UiInput::default() }, &MonospaceMeasure).submitted);
 //! ```
-use crate::{TextMeasure, TextStyle, UiInput};
+use crate::{Clipboard, TextMeasure, TextStyle, UiInput};
 
 /// What one [`LineEditor::apply`] call did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,8 +105,29 @@ impl LineEditor {
         text
     }
 
-    /// Applies one frame of input.
+    /// Applies one frame of input. Copy, cut and paste requests are ignored;
+    /// use [`Self::apply_with_clipboard`] to serve them.
     pub fn apply(&mut self, input: &UiInput, measure: &dyn TextMeasure) -> LineEdit {
+        self.apply_inner(input, measure, None)
+    }
+
+    /// Applies one frame of input, serving [`UiInput::copy`],
+    /// [`UiInput::cut`] and [`UiInput::paste`] through `clipboard`.
+    pub fn apply_with_clipboard(
+        &mut self,
+        input: &UiInput,
+        measure: &dyn TextMeasure,
+        clipboard: &mut dyn Clipboard,
+    ) -> LineEdit {
+        self.apply_inner(input, measure, Some(clipboard))
+    }
+
+    fn apply_inner(
+        &mut self,
+        input: &UiInput,
+        measure: &dyn TextMeasure,
+        clipboard: Option<&mut dyn Clipboard>,
+    ) -> LineEdit {
         let before = (self.cursor, self.anchor);
         let changed = edit_line(
             &mut self.text,
@@ -115,6 +136,7 @@ impl LineEditor {
             self.max_len,
             input,
             measure,
+            clipboard.map(|clipboard| (clipboard, false)),
         );
         LineEdit {
             changed,
@@ -190,7 +212,8 @@ pub(crate) fn byte_index(text: &str, char_index: usize) -> usize {
 }
 
 /// The editing rules shared by [`LineEditor`] and `TextInput`. Returns
-/// whether the text changed.
+/// whether the text changed. `clipboard` serves copy, cut and paste; the
+/// flag marks a password field, which never copies or cuts its text.
 pub(crate) fn edit_line(
     text: &mut String,
     cursor_field: &mut usize,
@@ -198,37 +221,65 @@ pub(crate) fn edit_line(
     max_len: usize,
     input: &UiInput,
     measure: &dyn TextMeasure,
+    clipboard: Option<(&mut dyn Clipboard, bool)>,
 ) -> bool {
     let original_len = text.len();
     let mut changed = false;
-    let char_len = text.chars().count();
+    let mut char_len = text.chars().count();
     let mut cursor = (*cursor_field).min(char_len);
     let mut anchor = (*anchor_field).min(char_len);
+    let shift = input.active_modifiers().shift;
+    let mut pasted = String::new();
+    if let Some((clipboard, password)) = clipboard {
+        let (start, end) = (cursor.min(anchor), cursor.max(anchor));
+        if (input.copy || input.cut) && start != end && !password {
+            let selected = text[byte_index(text, start)..byte_index(text, end)].to_owned();
+            clipboard.set(selected);
+            if input.cut {
+                let (start_byte, end_byte) = (byte_index(text, start), byte_index(text, end));
+                text.replace_range(start_byte..end_byte, "");
+                cursor = start;
+                anchor = start;
+                char_len = text.chars().count();
+                changed = true;
+            }
+        }
+        if input.paste
+            && let Some(text) = clipboard.get()
+        {
+            // A single-line field takes line breaks and tabs as spaces.
+            pasted = text
+                .chars()
+                .map(|ch| if ch == '\n' || ch == '\t' { ' ' } else { ch })
+                .filter(|ch| *ch != '\r')
+                .collect();
+        }
+    }
     if input.select_all {
         cursor = char_len;
         anchor = 0;
     }
     if input.home {
         cursor = 0;
-        if !input.shift {
+        if !shift {
             anchor = 0;
         }
     }
     if input.end {
         cursor = char_len;
-        if !input.shift {
+        if !shift {
             anchor = char_len;
         }
     }
     if input.left {
         cursor = measure.previous_boundary(text, cursor);
-        if !input.shift {
+        if !shift {
             anchor = cursor;
         }
     }
     if input.right {
         cursor = measure.next_boundary(text, cursor);
-        if !input.shift {
+        if !shift {
             anchor = cursor;
         }
     }
@@ -251,7 +302,13 @@ pub(crate) fn edit_line(
             changed = true;
         }
     }
-    if !input.text.is_empty() {
+    let typed = if pasted.is_empty() {
+        input.text.as_str()
+    } else {
+        pasted.push_str(&input.text);
+        pasted.as_str()
+    };
+    if !typed.is_empty() {
         let (start, end) = (cursor.min(anchor), cursor.max(anchor));
         let start_byte = byte_index(text, start);
         let end_byte = byte_index(text, end);
@@ -259,8 +316,7 @@ pub(crate) fn edit_line(
         // truncated (so a field limited to N holds exactly N characters).
         let room = max_len.saturating_sub(text.chars().count().saturating_sub(end - start));
         if room > 0 || start != end {
-            let filtered: String = input
-                .text
+            let filtered: String = typed
                 .chars()
                 .filter(|ch| !ch.is_control())
                 .take(room)

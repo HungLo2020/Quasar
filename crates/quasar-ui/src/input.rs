@@ -1,6 +1,6 @@
 //! Optional `quasar-input` adapter. Games can also build `UiInput` manually.
-use crate::UiInput;
-use quasar_input::{FrameInput, InputState, Key};
+use crate::{ButtonState, UiInput};
+use quasar_input::{FrameInput, InputState, Key, MouseButton};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiBindings {
@@ -58,36 +58,29 @@ impl UiBindings {
 ///
 /// This is the preferred path for applications using `quasar-app`: the same
 /// edges are visible to UI and fixed simulation, and UI consumption can be
-/// routed explicitly through `FrameInput`.
+/// routed explicitly through `FrameInput`. Editing keys (Backspace, Delete,
+/// arrows, Home/End, PageUp/PageDown) follow OS key repeat; Ctrl+A, Ctrl+C,
+/// Ctrl+X and Ctrl+V become select-all, copy, cut and paste.
 pub fn from_frame_input(input: &FrameInput, bindings: &UiBindings) -> UiInput {
-    let pressed = |name: &str| input.action(name).pressed;
-    UiInput {
-        pointer: input
-            .cursor_physical()
-            .map(|(x, y)| crate::Vec2::new(x as f32, y as f32)),
-        primary_down: input.mouse_held(quasar_input::MouseButton::Left),
-        primary_pressed: input.mouse_pressed(quasar_input::MouseButton::Left),
-        primary_released: input.mouse_released(quasar_input::MouseButton::Left),
-        scroll: crate::Vec2::new(input.scroll_lines().0 as f32, input.scroll_lines().1 as f32),
-        up: pressed(&bindings.up),
-        down: pressed(&bindings.down),
-        left: pressed(&bindings.left),
-        right: pressed(&bindings.right),
-        next: pressed(&bindings.next),
-        previous: pressed(&bindings.previous),
-        activate: pressed(&bindings.activate),
-        cancel: pressed(&bindings.cancel),
-        text: input.text().to_owned(),
-        backspace: input.pressed(Key::Backspace),
-        delete: input.pressed(Key::Delete),
-        home: input.pressed(Key::Home),
-        end: input.pressed(Key::End),
-        shift: input.held(Key::ShiftLeft) || input.held(Key::ShiftRight),
-        preedit: input.preedit().to_owned(),
-        preedit_cursor: input.preedit_cursor(),
-        select_all: (input.held(Key::ControlLeft) || input.held(Key::ControlRight))
-            && input.pressed(Key::KeyA),
-    }
+    build(
+        &|name| input.action(name).pressed,
+        &|key| input.pressed(key),
+        &|key| input.pressed_or_repeated(key),
+        &|button| {
+            (
+                input.mouse_held(button),
+                input.mouse_pressed(button),
+                input.mouse_released(button),
+            )
+        },
+        input.modifiers(),
+        input.cursor_physical(),
+        input.scroll_lines(),
+        input.text(),
+        input.preedit(),
+        input.preedit_cursor(),
+        bindings,
+    )
 }
 
 /// Maps physical/action input into a UI snapshot. Text is passed separately from
@@ -95,33 +88,94 @@ pub fn from_frame_input(input: &FrameInput, bindings: &UiBindings) -> UiInput {
 ///
 /// Prefer [`from_frame_input`] with the runner's frame snapshot.
 pub fn from_input_state(input: &InputState, bindings: &UiBindings) -> UiInput {
-    let pressed = |name: &str| input.action(name).pressed;
+    build(
+        &|name| input.action(name).pressed,
+        &|key| input.pressed(key),
+        &|key| input.pressed_or_repeated(key),
+        &|button| {
+            (
+                input.mouse_held(button),
+                input.mouse_pressed(button),
+                input.mouse_released(button),
+            )
+        },
+        input.modifiers(),
+        input.cursor_physical,
+        input.scroll_lines,
+        &input.text,
+        &input.preedit,
+        input.preedit_cursor,
+        bindings,
+    )
+}
+
+/// Converts `quasar-input` modifiers.
+pub fn modifiers(modifiers: quasar_input::Modifiers) -> crate::Modifiers {
+    crate::Modifiers {
+        shift: modifiers.shift,
+        control: modifiers.control,
+        alt: modifiers.alt,
+        super_key: modifiers.super_key,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build(
+    action: &dyn Fn(&str) -> bool,
+    pressed: &dyn Fn(Key) -> bool,
+    repeating: &dyn Fn(Key) -> bool,
+    mouse: &dyn Fn(MouseButton) -> (bool, bool, bool),
+    mods: quasar_input::Modifiers,
+    cursor: Option<(f64, f64)>,
+    scroll: (f64, f64),
+    text: &str,
+    preedit: &str,
+    preedit_cursor: usize,
+    bindings: &UiBindings,
+) -> UiInput {
+    let button = |button: MouseButton| {
+        let (down, pressed, released) = mouse(button);
+        ButtonState {
+            down,
+            pressed,
+            released,
+        }
+    };
+    let primary = button(MouseButton::Left);
+    let command = mods.control || mods.super_key;
     UiInput {
-        pointer: input
-            .cursor_physical
-            .map(|(x, y)| crate::Vec2::new(x as f32, y as f32)),
-        primary_down: input.mouse_held(quasar_input::MouseButton::Left),
-        primary_pressed: input.mouse_pressed(quasar_input::MouseButton::Left),
-        primary_released: input.mouse_released(quasar_input::MouseButton::Left),
-        scroll: crate::Vec2::new(input.scroll_lines.0 as f32, input.scroll_lines.1 as f32),
-        up: pressed(&bindings.up),
-        down: pressed(&bindings.down),
-        left: pressed(&bindings.left),
-        right: pressed(&bindings.right),
-        next: pressed(&bindings.next),
-        previous: pressed(&bindings.previous),
-        activate: pressed(&bindings.activate),
-        cancel: pressed(&bindings.cancel),
-        text: input.text.clone(),
-        backspace: input.pressed(Key::Backspace),
-        delete: input.pressed(Key::Delete),
-        home: input.pressed(Key::Home),
-        end: input.pressed(Key::End),
-        shift: input.held(Key::ShiftLeft) || input.held(Key::ShiftRight),
-        preedit: input.preedit.clone(),
-        preedit_cursor: input.preedit_cursor,
-        select_all: (input.held(Key::ControlLeft) || input.held(Key::ControlRight))
-            && input.pressed(Key::KeyA),
+        pointer: cursor.map(|(x, y)| crate::Vec2::new(x as f32, y as f32)),
+        primary_down: primary.down,
+        primary_pressed: primary.pressed,
+        primary_released: primary.released,
+        scroll: crate::Vec2::new(scroll.0 as f32, scroll.1 as f32),
+        up: action(&bindings.up) || repeating(Key::ArrowUp) && !pressed(Key::ArrowUp),
+        down: action(&bindings.down) || repeating(Key::ArrowDown) && !pressed(Key::ArrowDown),
+        left: action(&bindings.left) || repeating(Key::ArrowLeft) && !pressed(Key::ArrowLeft),
+        right: action(&bindings.right) || repeating(Key::ArrowRight) && !pressed(Key::ArrowRight),
+        next: action(&bindings.next),
+        previous: action(&bindings.previous),
+        activate: action(&bindings.activate),
+        cancel: action(&bindings.cancel),
+        text: text.to_owned(),
+        backspace: repeating(Key::Backspace),
+        delete: repeating(Key::Delete),
+        home: repeating(Key::Home),
+        end: repeating(Key::End),
+        shift: mods.shift,
+        preedit: preedit.to_owned(),
+        preedit_cursor,
+        select_all: command && pressed(Key::KeyA),
+        secondary: button(MouseButton::Right),
+        middle: button(MouseButton::Middle),
+        back: button(MouseButton::Back),
+        forward: button(MouseButton::Forward),
+        modifiers: modifiers(mods),
+        copy: command && pressed(Key::KeyC),
+        cut: command && pressed(Key::KeyX),
+        paste: command && repeating(Key::KeyV),
+        page_up: repeating(Key::PageUp),
+        page_down: repeating(Key::PageDown),
     }
 }
 

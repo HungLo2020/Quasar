@@ -92,6 +92,26 @@ removes `x11rb` but keeps winit identity attributes and Wayland/Windows support:
 cargo check -p quasar-window --no-default-features
 ```
 
+### Cursor capture, fullscreen modes, layouts and clipboard
+
+- `GameWindow::capture_cursor` returns the active `CursorCapture`. On X11,
+  where winit has no locked mode, it uses `CursorCapture::Emulated`: the cursor
+  is hidden, never grabbed, and warped back to the window centre after every
+  raw motion event (forward `DeviceEvent`s to `process_device`), so relative
+  mouse look never hits the screen edge. Elsewhere it tries `Locked`, then
+  `Confined`.
+- `set_fullscreen_mode(FullscreenMode::{Windowed, Borderless, Exclusive(..)})`
+  returns a `FullscreenOutcome` naming the applied mode and any fallback.
+  `video_modes()` lists modes sorted by size, refresh and depth, and
+  `select_video_mode` picks the exact or nearest one. macOS and Wayland fall
+  back from exclusive to borderless. Leaving fullscreen restores the windowed
+  position and size.
+- The X11 adapter reads the core keyboard map at creation and on focus gain
+  (`refresh_key_layout`), so `KeyLayout` names keys for the active layout.
+- Feature `clipboard` adds `Clipboard` (arboard): the system clipboard on
+  X11, Wayland (data-control), Windows and macOS, with an in-process fallback
+  when no display is available.
+
 ## Lifecycle and timing
 
 1. `create_with_desktop` validates identity strings and policy.

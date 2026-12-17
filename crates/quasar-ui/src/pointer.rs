@@ -1,0 +1,327 @@
+//! Pointer buttons, modifier keys, double-click timing and the extra
+//! interaction types (tooltips, drag and drop, clipboard) used by [`crate::Ui`].
+use crate::{Color, NodeId, RichSpan, Vec2};
+
+/// Keyboard modifiers held during an input event.
+///
+/// Mirrors `quasar_input::Modifiers` without depending on it; the optional
+/// `input` adapter converts between them.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    /// The Windows/Command/Super key.
+    pub super_key: bool,
+}
+
+impl Modifiers {
+    pub const NONE: Self = Self {
+        shift: false,
+        control: false,
+        alt: false,
+        super_key: false,
+    };
+    pub const SHIFT: Self = Self {
+        shift: true,
+        ..Self::NONE
+    };
+    pub const CONTROL: Self = Self {
+        control: true,
+        ..Self::NONE
+    };
+    pub const ALT: Self = Self {
+        alt: true,
+        ..Self::NONE
+    };
+    pub const SUPER: Self = Self {
+        super_key: true,
+        ..Self::NONE
+    };
+    pub const fn is_empty(self) -> bool {
+        !(self.shift || self.control || self.alt || self.super_key)
+    }
+}
+
+impl std::ops::BitOr for Modifiers {
+    type Output = Self;
+    fn bitor(self, other: Self) -> Self {
+        Self {
+            shift: self.shift || other.shift,
+            control: self.control || other.control,
+            alt: self.alt || other.alt,
+            super_key: self.super_key || other.super_key,
+        }
+    }
+}
+
+/// A pointer (mouse) button.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PointerButton {
+    /// Usually the left button.
+    Primary,
+    /// Usually the right button.
+    Secondary,
+    Middle,
+    Back,
+    Forward,
+}
+
+impl PointerButton {
+    pub const ALL: [Self; 5] = [
+        Self::Primary,
+        Self::Secondary,
+        Self::Middle,
+        Self::Back,
+        Self::Forward,
+    ];
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Primary => 0,
+            Self::Secondary => 1,
+            Self::Middle => 2,
+            Self::Back => 3,
+            Self::Forward => 4,
+        }
+    }
+}
+
+/// One button's state for a frame.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct ButtonState {
+    pub down: bool,
+    pub pressed: bool,
+    pub released: bool,
+}
+
+impl ButtonState {
+    /// Pressed this frame and still down.
+    pub const PRESSED: Self = Self {
+        down: true,
+        pressed: true,
+        released: false,
+    };
+    /// Released this frame.
+    pub const RELEASED: Self = Self {
+        down: false,
+        pressed: false,
+        released: true,
+    };
+    /// Held from an earlier frame.
+    pub const HELD: Self = Self {
+        down: true,
+        pressed: false,
+        released: false,
+    };
+    pub const fn any(self) -> bool {
+        self.down || self.pressed || self.released
+    }
+}
+
+/// Double-click detection settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DoubleClick {
+    /// Longest time between two presses, in seconds (summed `dt`).
+    pub interval: f32,
+    /// Largest pointer travel between the presses, in logical units.
+    pub distance: f32,
+}
+
+impl Default for DoubleClick {
+    fn default() -> Self {
+        Self {
+            interval: 0.4,
+            distance: 4.0,
+        }
+    }
+}
+
+/// Where a tooltip appears.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TooltipPlacement {
+    /// Beside the pointer, offset by this many logical units, moving with it.
+    FollowCursor { offset: Vec2 },
+    /// Below the node, left-aligned, `gap` logical units away (above it when
+    /// there is no room below).
+    Below { gap: f32 },
+    /// Right of the node, top-aligned (left of it when there is no room).
+    Right { gap: f32 },
+}
+
+impl Default for TooltipPlacement {
+    fn default() -> Self {
+        Self::FollowCursor {
+            offset: Vec2::new(12.0, 12.0),
+        }
+    }
+}
+
+/// A hover tooltip attached to a node with [`crate::Ui::set_tooltip`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tooltip {
+    /// Rich content: text runs, key caps and inline images.
+    pub content: Vec<RichSpan>,
+    /// Hover time before it appears, in seconds.
+    pub delay: f32,
+    pub placement: TooltipPlacement,
+    /// Wrap width in logical units.
+    pub max_width: Option<f32>,
+}
+
+impl Tooltip {
+    /// Plain text after the default delay, following the cursor.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::rich(vec![RichSpan::text(text)])
+    }
+    pub fn rich(content: Vec<RichSpan>) -> Self {
+        Self {
+            content,
+            delay: 0.5,
+            placement: TooltipPlacement::default(),
+            max_width: Some(240.0),
+        }
+    }
+    pub fn with_delay(mut self, seconds: f32) -> Self {
+        self.delay = seconds;
+        self
+    }
+    pub fn with_placement(mut self, placement: TooltipPlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+}
+
+/// The tooltip currently shown, placed in physical units and kept on screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveTooltip {
+    pub node: NodeId,
+    /// The tooltip box, inside the viewport.
+    pub rect: crate::Rect,
+    pub content: Vec<RichSpan>,
+    /// Wrap width of the content in physical units.
+    pub wrap: f32,
+}
+
+/// What is being dragged. `kind` selects which drop targets accept it; `id`
+/// is the game's item.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct DragPayload {
+    pub kind: u64,
+    pub id: u64,
+}
+
+impl DragPayload {
+    pub const fn new(kind: u64, id: u64) -> Self {
+        Self { kind, id }
+    }
+}
+
+/// Which payloads a drop target accepts.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DropTarget {
+    /// Accepted payload kinds; empty accepts every kind.
+    pub accepts: Vec<u64>,
+}
+
+impl DropTarget {
+    pub fn any() -> Self {
+        Self::default()
+    }
+    pub fn kinds(kinds: impl IntoIterator<Item = u64>) -> Self {
+        Self {
+            accepts: kinds.into_iter().collect(),
+        }
+    }
+    pub fn accepts(&self, payload: DragPayload) -> bool {
+        self.accepts.is_empty() || self.accepts.contains(&payload.kind)
+    }
+}
+
+/// A drag in progress, see [`crate::Ui::drag`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragState {
+    pub source: NodeId,
+    pub payload: DragPayload,
+    pub button: PointerButton,
+    /// Accepting targets entered so far, in order, each listed once. A
+    /// right-button drag across inventory slots lists every slot it crossed.
+    pub path: Vec<NodeId>,
+    /// The accepting target under the pointer.
+    pub over: Option<NodeId>,
+    /// Pointer position in physical units.
+    pub pointer: Vec2,
+}
+
+/// Text clipboard used by text fields for Ctrl+C, Ctrl+X and Ctrl+V.
+///
+/// [`crate::Ui`] starts with a [`MemoryClipboard`], so copy and paste work
+/// inside the game with no platform code; install a system clipboard (for
+/// example `quasar_window::Clipboard` through [`FnClipboard`]) with
+/// [`crate::Ui::set_clipboard`].
+pub trait Clipboard: Send {
+    fn get(&mut self) -> Option<String>;
+    fn set(&mut self, text: String);
+}
+
+/// An in-process clipboard.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MemoryClipboard {
+    pub text: Option<String>,
+}
+
+impl Clipboard for MemoryClipboard {
+    fn get(&mut self) -> Option<String> {
+        self.text.clone()
+    }
+    fn set(&mut self, text: String) {
+        self.text = Some(text);
+    }
+}
+
+/// A clipboard made from two closures, for wiring a platform clipboard the
+/// UI crate does not know about:
+///
+/// ```
+/// use std::sync::{Arc, Mutex};
+/// use quasar_ui::{Clipboard, FnClipboard};
+/// let system = Arc::new(Mutex::new(String::new())); // stands in for quasar_window::Clipboard
+/// let (get, set) = (system.clone(), system.clone());
+/// let mut clipboard = FnClipboard::new(
+///     move || Some(get.lock().unwrap().clone()),
+///     move |text| *set.lock().unwrap() = text,
+/// );
+/// clipboard.set("hi".into());
+/// assert_eq!(clipboard.get().as_deref(), Some("hi"));
+/// ```
+pub struct FnClipboard<G, S> {
+    get: G,
+    set: S,
+}
+
+impl<G, S> FnClipboard<G, S>
+where
+    G: FnMut() -> Option<String> + Send,
+    S: FnMut(String) + Send,
+{
+    pub fn new(get: G, set: S) -> Self {
+        Self { get, set }
+    }
+}
+
+impl<G, S> Clipboard for FnClipboard<G, S>
+where
+    G: FnMut() -> Option<String> + Send,
+    S: FnMut(String) + Send,
+{
+    fn get(&mut self) -> Option<String> {
+        (self.get)()
+    }
+    fn set(&mut self, text: String) {
+        (self.set)(text)
+    }
+}
+
+/// Default tooltip background, used when the theme has no tooltip sprite.
+pub(crate) fn tooltip_colors(theme: &crate::Theme) -> (Color, Color) {
+    (theme.panel.with_alpha(245), theme.focus)
+}

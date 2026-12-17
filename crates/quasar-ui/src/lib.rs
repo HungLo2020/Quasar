@@ -43,16 +43,27 @@
 //! # Ok::<(), quasar_ui::UiError>(())
 //! ```
 pub mod console;
+mod interact;
 mod line;
 mod locale;
 mod math;
+mod paint;
+mod pointer;
+mod sprite;
 mod theme;
 mod ui;
 mod widget;
 
+pub use interact::DRAG_THRESHOLD;
 pub use line::{LineEdit, LineEditor};
 pub use locale::{LocaleError, Localization, StringTable};
 pub use math::{Edges, Rect, Vec2};
+pub use paint::{PaintCommand, PaintSink};
+pub use pointer::{
+    ActiveTooltip, ButtonState, Clipboard, DoubleClick, DragPayload, DragState, DropTarget,
+    FnClipboard, MemoryClipboard, Modifiers, PointerButton, Tooltip, TooltipPlacement,
+};
+pub use sprite::{SliceMode, SlicePiece, SpriteSlice, SpriteStyle, ThemeSprites, nine_slice};
 pub use theme::{Color, TextStyle, Theme};
 pub use ui::{Ui, UiError, UiNode, UiResult};
 #[allow(deprecated)]

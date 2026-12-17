@@ -186,7 +186,44 @@ Widgets expose hover and press transition amounts and immediate focus state
 focus as mouse users do. Labels are literal or
 localized text; no widget depends on colour alone to convey state.
 
+### Pointer input, custom nodes and game-facing widgets
+
+- Every pointer button (`PointerButton::{Primary, Secondary, Middle, Back,
+  Forward}`) and `Modifiers` reach the UI through `UiInput`. `Widget::Custom`
+  nodes, and built-in nodes opted in with `Ui::set_pointer_events`, report
+  `PointerPressed`/`PointerReleased`/`DoubleClicked`/`Dragged`/`Scrolled`/
+  `HoverEnter`/`HoverLeave` with node-local positions. `Ui::set_double_click`
+  tunes the double-click interval and distance.
+- `Widget::Custom { kind, size, focusable }` is a cell the game draws itself
+  (item slots, model previews, maps). It takes part in layout, clipping, hit
+  testing and focus, and appears in the paint list as `PaintCommand::Custom`.
+- `Ui::set_tooltip` attaches rich tooltips with a delay and placement
+  (follow cursor, below, right); they stay inside the viewport.
+- `Ui::set_drag_source` / `Ui::set_drop_target` give drag and drop with typed
+  payloads, any button, an ordered path of crossed targets, a drag preview slot
+  and `Ui::cancel_drag`.
+- `Widget::VirtualList` paints only visible rows (`PaintCommand::ListRow`), so
+  lists with millions of rows cost the same per frame as short ones; keyboard,
+  page, home/end, click and double-click are built in.
+- Text fields copy, cut and paste through `Ui::set_clipboard` (an in-process
+  `MemoryClipboard` by default; wire `quasar_window::Clipboard` through
+  `FnClipboard`). Password fields paste but never copy or cut.
+
+### Sprites and pixel-perfect layout
+
+`Theme::sprites` (`ThemeSprites`) and `Ui::set_sprites` draw widget
+backgrounds as nine-slice atlas sprites (`SpriteSlice`, stretched or tiled)
+with per-state variants (normal, hovered, pressed, disabled, focused).
+`Ui::set_pixel_grid(Some(n))` resolves layout and text in whole logical pixels
+multiplied by `n`, so every integer scale gives identical relative positions.
+
 ## Rendering
+
+`Ui::paint_list(&measure)` (or `Ui::paint_into` with a `PaintSink`) turns the
+laid-out tree into a renderer-neutral list of `PaintCommand`s: rects, borders,
+sprites, nine-slices, text runs placed with the game's own `TextMeasure`,
+balanced clip push/pop pairs and slots for custom content. A game with its own
+GUI renderer draws that list; `UiRenderer` below is just another consumer.
 
 The core crate emits `LayoutEntry { id, rect, clip, layer, .. }` plus the widget
 and its resolved text/state. Any renderer can consume that list. With feature
@@ -230,6 +267,8 @@ claim. Layout is O(nodes) per update and allocates only event/measure buffers.
 | `tests/interaction.rs` | Immediate focus, mouse/keyboard switching, release/cancel behavior, hidden/disabled targets, tab hit testing, text focus and consumed-frame stationary clicks/slider drags |
 | `tests/text.rs` | Styled/fallback shaping, caret-to-hit consistency, grapheme editing, selection, scrolling and IME preedit |
 | `src/render2d.rs` tests | Slider value precision derived from the configured step |
+| `tests/pointer.rs` | Every pointer button, modifiers, double clicks, hover/scroll events, custom nodes (hit test, focus, clipping, paint slots) and list double-click |
+| `tests/paint_and_widgets.rs` | Paint list order/clips/measure, nine-slice state sprites and 2D renderer replay, pixel grid scales 1–6, tooltips, drag and drop, virtual lists (one million rows), clipboard and password fields, input adapter mapping |
 | `tests/render.rs` | Vulkan offscreen bitmap/shaped text, 2× DPI, clipping, resizing, atlas reuse and resource balance (ignored without a Vulkan device) |
 
 ## Demo usage
@@ -259,7 +298,7 @@ claim. Layout is O(nodes) per update and allocates only event/measure buffers.
   game-owned TOML).
 - No accessibility tree or screen-reader bridge; contrast and focus visibility
   are provided as primitives.
-- No virtualized list recycling; `List` draws all items.
-- Docking, split panes, trees, tables, property inspectors, clipboard integration
-  and live embedded viewport widgets remain planned shared-UI extensions.
+- `List` draws all items; use `Widget::VirtualList` for long lists.
+- Docking, split panes, trees, tables and property inspectors remain planned
+  shared-UI extensions.
 - No multi-window support: one `Ui` targets one viewport.

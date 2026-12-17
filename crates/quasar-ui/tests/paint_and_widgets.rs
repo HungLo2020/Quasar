@@ -1,0 +1,932 @@
+//! Paint list (#58), nine-slice sprites (#62), pixel grid (#61), tooltips,
+//! drag and drop and virtual lists (#63), and clipboard editing (#55).
+use quasar_ui::{
+    ActionId, ButtonState, Clipboard, DragPayload, DropTarget, Edges, Layer, LayoutItem, Length,
+    MemoryClipboard, MonospaceMeasure, NodeId, PaintCommand, PanelLayout, PointerButton, Rect,
+    SliceMode, SpriteSlice, SpriteStyle, StackDirection, TextMeasure, TextStyle, Theme, Tooltip,
+    TooltipPlacement, Ui, UiEvent, UiFrame, UiInput, UiText, UiValue, Vec2, Widget, nine_slice,
+};
+use std::sync::{Arc, Mutex};
+
+const DT: f32 = 1.0 / 60.0;
+const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
+
+fn update_with(ui: &mut Ui, input: UiInput, scale: f32, measure: &dyn TextMeasure) -> UiFrame {
+    ui.update(&input, VIEW, scale, Edges::ZERO, measure, DT)
+}
+
+fn update(ui: &mut Ui, input: UiInput) -> UiFrame {
+    update_with(ui, input, 1.0, &MonospaceMeasure)
+}
+
+fn panel(scrollable: bool, padding: f32) -> Widget {
+    Widget::Panel {
+        layout: PanelLayout::Stack {
+            direction: StackDirection::Vertical,
+            gap: 3.0,
+        },
+        padding: Edges::all(padding),
+        clip: true,
+        scrollable,
+    }
+}
+
+fn button(text: &str) -> Widget {
+    Widget::Button {
+        text: UiText::literal(text),
+        action: Some(ActionId(1)),
+    }
+}
+
+fn text_input(text: &str, password: bool) -> Widget {
+    Widget::TextInput {
+        text: text.into(),
+        placeholder: UiText::literal("type"),
+        cursor: text.chars().count(),
+        anchor: text.chars().count(),
+        max_len: 64,
+        password,
+        action: None,
+    }
+}
+
+fn rect(ui: &Ui, id: NodeId) -> Rect {
+    ui.layout_entries()
+        .iter()
+        .find(|entry| entry.id == id)
+        .unwrap()
+        .rect
+}
+
+fn center(ui: &Ui, id: NodeId) -> Vec2 {
+    let r = rect(ui, id);
+    Vec2::new(r.x + r.width / 2.0, r.y + r.height / 2.0)
+}
+
+fn texts(commands: &[PaintCommand]) -> Vec<(&str, Vec2)> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            PaintCommand::Text { text, position, .. } => Some((text.as_str(), *position)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A measure ten units per character, unlike the monospace one.
+struct Wide;
+impl TextMeasure for Wide {
+    fn measure(&self, text: &str, size: f32) -> Vec2 {
+        Vec2::new(text.chars().count() as f32 * 10.0, size)
+    }
+}
+
+// ---- #58 paint list ----
+
+#[test]
+fn paint_list_balances_clips_and_lists_widgets_in_order() {
+    let mut ui = Ui::new(Theme::retro());
+    let root = ui.add_root(panel(true, 4.0), LayoutItem::fill(), Layer::Normal, false);
+    let first = ui
+        .add_child(
+            root,
+            button("Play"),
+            LayoutItem::size(Length::fixed(100.0), Length::fixed(30.0)),
+        )
+        .unwrap();
+    ui.add_child(
+        root,
+        Widget::label(UiText::literal("Volume"), TextStyle::Body),
+        LayoutItem::auto(),
+    )
+    .unwrap();
+    update(&mut ui, UiInput::default());
+    let list = ui.paint_list(&MonospaceMeasure);
+    let mut depth = 0i32;
+    for command in &list {
+        match command {
+            PaintCommand::PushClip(_) => depth += 1,
+            PaintCommand::PopClip => {
+                depth -= 1;
+                assert!(depth >= 0, "pop without push");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(depth, 0);
+    assert!(list.iter().any(|c| matches!(c, PaintCommand::PushClip(_))));
+    let names: Vec<_> = texts(&list).into_iter().map(|(t, _)| t).collect();
+    assert_eq!(names, ["Play", "Volume"]);
+    // The button background is a rect inside its layout rectangle.
+    let r = rect(&ui, first);
+    assert!(
+        list.iter()
+            .any(|c| matches!(c, PaintCommand::Rect { rect, .. } if *rect == r))
+    );
+}
+
+#[test]
+fn paint_list_places_text_with_the_games_measure() {
+    let mut ui = Ui::new(Theme::retro());
+    let id = ui.add_root(
+        button("Go"),
+        LayoutItem::size(Length::fixed(100.0), Length::fixed(30.0)),
+        Layer::Normal,
+        false,
+    );
+    update_with(&mut ui, UiInput::default(), 1.0, &Wide);
+    let r = rect(&ui, id);
+    let narrow = texts(&ui.paint_list(&MonospaceMeasure))[0].1;
+    let wide = texts(&ui.paint_list(&Wide))[0].1;
+    // Two characters, centred: the wide measure starts 10 units further left.
+    assert!(
+        (wide.x - (r.x + (r.width - 20.0) / 2.0)).abs() < 1.0,
+        "{wide:?} {r:?}"
+    );
+    assert!(wide.x < narrow.x);
+}
+
+#[test]
+fn custom_paint_sinks_receive_the_same_commands() {
+    struct Count(usize);
+    impl quasar_ui::PaintSink for Count {
+        fn command(&mut self, _command: PaintCommand) {
+            self.0 += 1;
+        }
+    }
+    let mut ui = Ui::new(Theme::modern());
+    ui.add_root(button("Ok"), LayoutItem::auto(), Layer::Normal, false);
+    update(&mut ui, UiInput::default());
+    let list = ui.paint_list(&MonospaceMeasure);
+    let mut sink = Count(0);
+    ui.paint_into(&MonospaceMeasure, &mut sink);
+    assert_eq!(sink.0, list.len());
+    assert!(!list.is_empty());
+}
+
+// ---- #62 nine-slice sprites ----
+
+fn slice(image: u64) -> SpriteSlice {
+    SpriteSlice::new(image, Rect::new(0.0, 0.0, 16.0, 16.0), Edges::all(4.0))
+}
+
+fn nine_slices(list: &[PaintCommand]) -> Vec<(u64, Rect, f32)> {
+    list.iter()
+        .filter_map(|c| match c {
+            PaintCommand::NineSlice { rect, slice, scale } => Some((slice.image, *rect, *scale)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn theme_sprites_switch_with_widget_state() {
+    let mut theme = Theme::retro();
+    theme.sprites.button = SpriteStyle::uniform(slice(1))
+        .with_hovered(slice(2))
+        .with_pressed(slice(3))
+        .with_disabled(slice(4))
+        .with_focused(slice(1));
+    let mut ui = Ui::new(theme);
+    let id = ui.add_root(
+        button("Ok"),
+        LayoutItem::size(Length::fixed(100.0), Length::fixed(30.0)),
+        Layer::Normal,
+        false,
+    );
+    update_with(&mut ui, UiInput::default(), 2.0, &MonospaceMeasure);
+    let r = rect(&ui, id);
+    assert_eq!(
+        nine_slices(&ui.paint_list(&MonospaceMeasure)),
+        [(1, r, 2.0)]
+    );
+    let c = center(&ui, id);
+    update_with(
+        &mut ui,
+        UiInput::default().with_pointer(c.x, c.y),
+        2.0,
+        &MonospaceMeasure,
+    );
+    assert_eq!(nine_slices(&ui.paint_list(&MonospaceMeasure))[0].0, 2);
+    update_with(
+        &mut ui,
+        UiInput::default().with_pointer(c.x, c.y).pressed(),
+        2.0,
+        &MonospaceMeasure,
+    );
+    assert_eq!(nine_slices(&ui.paint_list(&MonospaceMeasure))[0].0, 3);
+    ui.set_enabled(id, false).unwrap();
+    update_with(&mut ui, UiInput::default(), 2.0, &MonospaceMeasure);
+    assert_eq!(nine_slices(&ui.paint_list(&MonospaceMeasure))[0].0, 4);
+    // The label is still drawn on top of the sprite.
+    assert_eq!(texts(&ui.paint_list(&MonospaceMeasure))[0].0, "Ok");
+}
+
+#[test]
+fn node_sprites_override_the_theme_and_cut_into_nine_pieces() {
+    let mut theme = Theme::retro();
+    theme.sprites.button = SpriteStyle::uniform(slice(1));
+    let mut ui = Ui::new(theme);
+    let id = ui.add_root(
+        button("Ok"),
+        LayoutItem::size(Length::fixed(100.0), Length::fixed(30.0)),
+        Layer::Normal,
+        false,
+    );
+    ui.set_sprites(id, Some(SpriteStyle::uniform(slice(9).tiled())))
+        .unwrap();
+    update(&mut ui, UiInput::default());
+    let list = ui.paint_list(&MonospaceMeasure);
+    let [(image, r, scale)] = nine_slices(&list)[..] else {
+        panic!("{list:?}")
+    };
+    assert_eq!(image, 9);
+    let PaintCommand::NineSlice { slice: s, .. } = list
+        .iter()
+        .find(|c| matches!(c, PaintCommand::NineSlice { .. }))
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(s.mode, SliceMode::Tile);
+    let pieces = nine_slice(r, s, scale);
+    // Tiled pieces exactly cover the destination.
+    let area: f32 = pieces
+        .iter()
+        .map(|p| p.destination.width * p.destination.height)
+        .sum();
+    assert!((area - r.width * r.height).abs() < 0.01, "{area}");
+    let stretch = nine_slice(r, &slice(1), 1.0);
+    assert_eq!(stretch.len(), 9);
+}
+
+#[cfg(feature = "render2d")]
+#[test]
+fn the_2d_renderer_draws_nine_slices_from_the_atlas_texture() {
+    let mut theme = Theme::retro();
+    theme.sprites.button = SpriteStyle::uniform(slice(5));
+    let mut ui = Ui::new(theme);
+    ui.add_root(
+        button("Ok"),
+        LayoutItem::size(Length::fixed(100.0), Length::fixed(30.0)),
+        Layer::Normal,
+        false,
+    );
+    ui.update(
+        &UiInput::default(),
+        VIEW,
+        1.0,
+        Edges::ZERO,
+        &quasar_ui::BitmapTextMeasure,
+        DT,
+    );
+    let mut canvas = quasar_render_2d::Canvas::new(400, 300).unwrap();
+    let mut renderer = quasar_ui::UiRenderer::new();
+    let texture = quasar_render_2d::TextureId::WHITE;
+    renderer.set_texture(5, texture);
+    renderer.draw(&mut canvas, &ui);
+    let sprite_quads = canvas
+        .quads()
+        .iter()
+        .filter(|q| {
+            q.texture == texture
+                && q.source
+                    .is_some_and(|s| s.width <= 16.0 && s.height <= 16.0)
+        })
+        .count();
+    assert_eq!(sprite_quads, 9);
+}
+
+// ---- #61 pixel grid ----
+
+fn grid_ui(scale: u32) -> (Ui, Vec<NodeId>) {
+    let mut ui = Ui::new(Theme::retro());
+    ui.set_pixel_grid(Some(scale));
+    let root = ui.add_root(
+        panel(false, 3.5),
+        LayoutItem::size(Length::fixed(61.0), Length::fixed(47.0)).with_offset(Vec2::new(0.5, 1.5)),
+        Layer::Normal,
+        false,
+    );
+    let mut ids = vec![root];
+    ids.push(
+        ui.add_child(
+            root,
+            button("Done"),
+            LayoutItem::size(Length::Fill, Length::fixed(13.3)),
+        )
+        .unwrap(),
+    );
+    ids.push(
+        ui.add_child(
+            root,
+            Widget::label(UiText::literal("Hi"), TextStyle::Body),
+            LayoutItem::auto(),
+        )
+        .unwrap(),
+    );
+    ui.update(
+        &UiInput::default(),
+        VIEW,
+        1.7,
+        Edges::ZERO,
+        &MonospaceMeasure,
+        DT,
+    );
+    (ui, ids)
+}
+
+#[test]
+fn pixel_grid_layouts_scale_exactly_at_every_integer_scale() {
+    let (base, ids) = grid_ui(1);
+    let base_rects: Vec<_> = ids.iter().map(|id| rect(&base, *id)).collect();
+    let base_text = texts(&base.paint_list(&MonospaceMeasure))
+        .into_iter()
+        .map(|(t, p)| (t.to_owned(), p))
+        .collect::<Vec<_>>();
+    for value in [&base_rects[0].x, &base_rects[0].y, &base_rects[1].height] {
+        assert_eq!(value.fract(), 0.0);
+    }
+    for scale in 2..=6u32 {
+        let s = scale as f32;
+        let (ui, ids) = grid_ui(scale);
+        assert_eq!(ui.pixel_grid(), Some(scale));
+        for (id, base) in ids.iter().zip(&base_rects) {
+            let r = rect(&ui, *id);
+            assert_eq!(
+                r,
+                Rect::new(base.x * s, base.y * s, base.width * s, base.height * s),
+                "scale {scale}"
+            );
+        }
+        let list = ui.paint_list(&MonospaceMeasure);
+        let scaled = texts(&list);
+        assert_eq!(scaled.len(), base_text.len());
+        for ((text, position), (base_text, base_position)) in scaled.iter().zip(&base_text) {
+            assert_eq!(text, base_text);
+            assert_eq!(position.x.fract(), 0.0, "{text} at scale {scale}");
+            assert_eq!(position.y.fract(), 0.0, "{text} at scale {scale}");
+            assert_eq!(
+                *position,
+                Vec2::new(base_position.x * s, base_position.y * s)
+            );
+        }
+    }
+}
+
+#[test]
+fn pixel_grid_can_be_turned_off() {
+    let (mut ui, _) = grid_ui(3);
+    ui.set_pixel_grid(None);
+    assert_eq!(ui.pixel_grid(), None);
+    ui.set_pixel_grid(Some(0));
+    assert_eq!(ui.pixel_grid(), None);
+}
+
+// ---- #63 tooltips ----
+
+#[test]
+fn tooltips_wait_for_the_delay_and_stay_on_screen() {
+    let mut ui = Ui::new(Theme::retro());
+    let id = ui.add_root(
+        button("Sword"),
+        LayoutItem::size(Length::fixed(60.0), Length::fixed(30.0))
+            .with_offset(Vec2::new(330.0, 260.0)),
+        Layer::Normal,
+        false,
+    );
+    ui.set_tooltip(
+        id,
+        Some(Tooltip::text("A sharp sword that cuts things").with_delay(0.1)),
+    )
+    .unwrap();
+    update(&mut ui, UiInput::default());
+    let c = center(&ui, id);
+    let hover = || UiInput::default().with_pointer(c.x, c.y);
+    update(&mut ui, hover());
+    assert!(ui.active_tooltip().is_none());
+    for _ in 0..8 {
+        update(&mut ui, hover());
+    }
+    let tip = ui.active_tooltip().expect("tooltip after delay").clone();
+    assert_eq!(tip.node, id);
+    assert!(
+        tip.rect.x >= 0.0 && tip.rect.right() <= VIEW.right(),
+        "{tip:?}"
+    );
+    assert!(
+        tip.rect.y >= 0.0 && tip.rect.bottom() <= VIEW.bottom(),
+        "{tip:?}"
+    );
+    assert!(
+        ui.paint_list(&MonospaceMeasure)
+            .iter()
+            .any(|c| matches!(c, PaintCommand::Text { text, .. } if text.contains("sword")))
+    );
+    // Pressing a button hides it; leaving the node clears it.
+    update(&mut ui, hover().pressed());
+    assert!(ui.active_tooltip().is_none());
+    update(&mut ui, UiInput::default().with_pointer(5.0, 5.0));
+    assert!(ui.active_tooltip().is_none());
+}
+
+#[test]
+fn tooltips_can_sit_below_their_node() {
+    let mut ui = Ui::new(Theme::retro());
+    let id = ui.add_root(
+        button("Map"),
+        LayoutItem::size(Length::fixed(60.0), Length::fixed(30.0))
+            .with_offset(Vec2::new(20.0, 20.0)),
+        Layer::Normal,
+        false,
+    );
+    ui.set_tooltip(
+        id,
+        Some(
+            Tooltip::text("Open the map")
+                .with_delay(0.0)
+                .with_placement(TooltipPlacement::Below { gap: 2.0 }),
+        ),
+    )
+    .unwrap();
+    update(&mut ui, UiInput::default());
+    let c = center(&ui, id);
+    update(&mut ui, UiInput::default().with_pointer(c.x, c.y));
+    let tip = ui.active_tooltip().unwrap();
+    assert_eq!(tip.rect.y, rect(&ui, id).bottom() + 2.0);
+}
+
+// ---- #63 drag and drop ----
+
+fn slot() -> Widget {
+    Widget::Custom {
+        kind: 1,
+        size: Vec2::new(40.0, 40.0),
+        focusable: false,
+    }
+}
+
+fn inventory() -> (Ui, Vec<NodeId>) {
+    let mut ui = Ui::new(Theme::retro());
+    let root = ui.add_root(
+        Widget::Panel {
+            layout: PanelLayout::Stack {
+                direction: StackDirection::Horizontal,
+                gap: 0.0,
+            },
+            padding: Edges::ZERO,
+            clip: false,
+            scrollable: false,
+        },
+        LayoutItem::fill(),
+        Layer::Normal,
+        false,
+    );
+    let slots: Vec<_> = (0..4)
+        .map(|_| ui.add_child(root, slot(), LayoutItem::auto()).unwrap())
+        .collect();
+    ui.set_drag_source(slots[0], Some(DragPayload::new(7, 42)))
+        .unwrap();
+    for id in &slots[1..3] {
+        ui.set_drop_target(*id, Some(DropTarget::kinds([7])))
+            .unwrap();
+    }
+    ui.set_drop_target(slots[3], Some(DropTarget::kinds([8])))
+        .unwrap();
+    update(&mut ui, UiInput::default());
+    (ui, slots)
+}
+
+fn held(button: PointerButton, x: f32, y: f32) -> UiInput {
+    UiInput::default()
+        .with_pointer(x, y)
+        .with_button(button, ButtonState::HELD)
+}
+
+#[test]
+fn drags_report_the_path_and_drop_on_accepting_targets() {
+    let (mut ui, slots) = inventory();
+    let b = PointerButton::Secondary;
+    update(
+        &mut ui,
+        UiInput::default()
+            .with_pointer(20.0, 20.0)
+            .with_button(b, ButtonState::PRESSED),
+    );
+    // Below the threshold nothing starts.
+    let frame = update(&mut ui, held(b, 22.0, 20.0));
+    assert!(
+        !frame
+            .events
+            .iter()
+            .any(|e| matches!(e, UiEvent::DragStarted { .. }))
+    );
+    let frame = update(&mut ui, held(b, 30.0, 20.0));
+    assert!(frame.events.contains(&UiEvent::DragStarted {
+        source: slots[0],
+        payload: DragPayload::new(7, 42),
+        button: b,
+    }));
+    let mut events = Vec::new();
+    for x in [60.0, 100.0, 140.0, 100.0] {
+        events.extend(update(&mut ui, held(b, x, 20.0)).events);
+    }
+    let entered: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            UiEvent::DragEntered { target, .. } => Some(*target),
+            _ => None,
+        })
+        .collect();
+    // Slot 3 refuses kind 7, so it is never entered.
+    assert_eq!(entered, [slots[1], slots[2], slots[2]]);
+    assert_eq!(ui.drag().unwrap().path, [slots[1], slots[2]]);
+    assert!(
+        ui.paint_list(&MonospaceMeasure)
+            .iter()
+            .any(|c| matches!(c, PaintCommand::DragPreview { .. }))
+    );
+    let frame = update(
+        &mut ui,
+        UiInput::default()
+            .with_pointer(100.0, 20.0)
+            .with_button(b, ButtonState::RELEASED),
+    );
+    assert!(frame.events.contains(&UiEvent::Dropped {
+        source: slots[0],
+        target: Some(slots[2]),
+        payload: DragPayload::new(7, 42),
+        button: b,
+        path: vec![slots[1], slots[2]],
+    }));
+    assert!(ui.drag().is_none());
+}
+
+#[test]
+fn drags_can_be_cancelled() {
+    let (mut ui, slots) = inventory();
+    let b = PointerButton::Primary;
+    update(
+        &mut ui,
+        UiInput::default().with_pointer(20.0, 20.0).pressed(),
+    );
+    update(&mut ui, held(b, 60.0, 20.0));
+    assert!(ui.drag().is_some());
+    assert_eq!(
+        ui.cancel_drag(),
+        Some(UiEvent::DragCancelled {
+            source: slots[0],
+            payload: DragPayload::new(7, 42)
+        })
+    );
+    let frame = update(
+        &mut ui,
+        UiInput::default()
+            .with_pointer(60.0, 20.0)
+            .with_button(b, ButtonState::RELEASED),
+    );
+    assert!(
+        !frame
+            .events
+            .iter()
+            .any(|e| matches!(e, UiEvent::Dropped { .. }))
+    );
+}
+
+// ---- #63 virtual lists ----
+
+fn virtual_list(rows: usize) -> (Ui, NodeId) {
+    let mut ui = Ui::new(Theme::retro());
+    let id = ui.add_root(
+        Widget::VirtualList {
+            rows,
+            row_height: 20.0,
+            selected: None,
+            action: Some(ActionId(5)),
+        },
+        LayoutItem::size(Length::fixed(200.0), Length::fixed(100.0)),
+        Layer::Normal,
+        false,
+    );
+    update(&mut ui, UiInput::default());
+    ui.focus(Some(id));
+    (ui, id)
+}
+
+fn rows_painted(ui: &Ui) -> Vec<usize> {
+    ui.paint_list(&MonospaceMeasure)
+        .iter()
+        .filter_map(|c| match c {
+            PaintCommand::ListRow { index, .. } => Some(*index),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn virtual_lists_paint_only_visible_rows_and_follow_the_keyboard() {
+    let (mut ui, id) = virtual_list(10_000);
+    assert_eq!(ui.visible_rows(id), Some(0..5));
+    assert_eq!(rows_painted(&ui), [0, 1, 2, 3, 4]);
+    let frame = update(
+        &mut ui,
+        UiInput {
+            down: true,
+            ..UiInput::default()
+        },
+    );
+    assert!(frame.events.contains(&UiEvent::Changed {
+        id,
+        value: UiValue::UInt(0)
+    }));
+    update(
+        &mut ui,
+        UiInput {
+            page_down: true,
+            ..UiInput::default()
+        },
+    );
+    let frame = update(
+        &mut ui,
+        UiInput {
+            end: true,
+            ..UiInput::default()
+        },
+    );
+    assert!(frame.events.contains(&UiEvent::Changed {
+        id,
+        value: UiValue::UInt(9_999)
+    }));
+    update(&mut ui, UiInput::default());
+    assert_eq!(ui.visible_rows(id), Some(9_995..10_000));
+    assert_eq!(rows_painted(&ui), (9_995..10_000).collect::<Vec<_>>());
+    let frame = update(
+        &mut ui,
+        UiInput {
+            home: true,
+            ..UiInput::default()
+        },
+    );
+    assert!(frame.events.contains(&UiEvent::Changed {
+        id,
+        value: UiValue::UInt(0)
+    }));
+    ui.scroll_to_row(id, 500).unwrap();
+    update(&mut ui, UiInput::default());
+    assert!(ui.visible_rows(id).unwrap().contains(&500));
+    // Enter fires the action.
+    let frame = update(
+        &mut ui,
+        UiInput {
+            activate: true,
+            ..UiInput::default()
+        },
+    );
+    assert!(frame.events.contains(&UiEvent::Pressed(ActionId(5))));
+}
+
+#[test]
+fn virtual_lists_select_rows_on_click() {
+    let (mut ui, id) = virtual_list(100);
+    let r = rect(&ui, id);
+    let frame = update(
+        &mut ui,
+        UiInput::default()
+            .with_pointer(r.x + 5.0, r.y + 45.0)
+            .pressed(),
+    );
+    assert!(frame.events.contains(&UiEvent::Changed {
+        id,
+        value: UiValue::UInt(2)
+    }));
+    let painted = ui.paint_list(&MonospaceMeasure);
+    assert!(painted.iter().any(|c| matches!(
+        c,
+        PaintCommand::ListRow {
+            index: 2,
+            selected: true,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn virtual_list_frames_stay_fast_with_a_million_rows() {
+    let (mut ui, id) = virtual_list(1_000_000);
+    ui.scroll_to_row(id, 654_321).unwrap();
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        update(&mut ui, UiInput::default());
+        assert_eq!(rows_painted(&ui).len(), ui.visible_rows(id).unwrap().len());
+    }
+    // 100 frames well under a second even in debug builds: no per-row work.
+    assert!(start.elapsed().as_secs_f32() < 1.0, "{:?}", start.elapsed());
+    assert!(rows_painted(&ui).len() <= 6);
+}
+
+// ---- #55 clipboard ----
+
+fn field(password: bool) -> (Ui, NodeId, Arc<Mutex<Option<String>>>) {
+    let mut ui = Ui::new(Theme::retro());
+    let id = ui.add_root(
+        text_input("hello world", password),
+        LayoutItem::size(Length::fixed(200.0), Length::fixed(24.0)),
+        Layer::Normal,
+        false,
+    );
+    let store = Arc::new(Mutex::new(None));
+    let (get, set) = (store.clone(), store.clone());
+    ui.set_clipboard(Box::new(quasar_ui::FnClipboard::new(
+        move || get.lock().unwrap().clone(),
+        move |text| *set.lock().unwrap() = Some(text),
+    )));
+    update(&mut ui, UiInput::default());
+    ui.focus(Some(id));
+    (ui, id, store)
+}
+
+fn field_text(ui: &Ui, id: NodeId) -> String {
+    match &ui.node(id).unwrap().widget {
+        Widget::TextInput { text, .. } => text.clone(),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn text_fields_copy_cut_and_paste_through_the_clipboard() {
+    let (mut ui, id, store) = field(false);
+    update(
+        &mut ui,
+        UiInput {
+            select_all: true,
+            ..UiInput::default()
+        },
+    );
+    update(
+        &mut ui,
+        UiInput {
+            copy: true,
+            ..UiInput::default()
+        },
+    );
+    assert_eq!(store.lock().unwrap().as_deref(), Some("hello world"));
+    assert_eq!(field_text(&ui, id), "hello world");
+    let frame = update(
+        &mut ui,
+        UiInput {
+            cut: true,
+            ..UiInput::default()
+        },
+    );
+    assert_eq!(field_text(&ui, id), "");
+    assert!(frame.events.contains(&UiEvent::TextChanged {
+        id,
+        text: String::new()
+    }));
+    *store.lock().unwrap() = Some("two\nlines\r\n\tand tab".into());
+    update(
+        &mut ui,
+        UiInput {
+            paste: true,
+            ..UiInput::default()
+        },
+    );
+    assert_eq!(field_text(&ui, id), "two lines  and tab");
+    // Paste lands at the caret, before text typed in the same frame.
+    update(
+        &mut ui,
+        UiInput {
+            home: true,
+            ..UiInput::default()
+        },
+    );
+    *store.lock().unwrap() = Some("A".into());
+    update(
+        &mut ui,
+        UiInput {
+            paste: true,
+            text: "B".into(),
+            ..UiInput::default()
+        },
+    );
+    assert_eq!(field_text(&ui, id), "ABtwo lines  and tab");
+}
+
+#[test]
+fn password_fields_paste_but_never_copy_or_cut() {
+    let (mut ui, id, store) = field(true);
+    update(
+        &mut ui,
+        UiInput {
+            select_all: true,
+            ..UiInput::default()
+        },
+    );
+    update(
+        &mut ui,
+        UiInput {
+            copy: true,
+            ..UiInput::default()
+        },
+    );
+    update(
+        &mut ui,
+        UiInput {
+            cut: true,
+            ..UiInput::default()
+        },
+    );
+    assert_eq!(*store.lock().unwrap(), None);
+    assert_eq!(field_text(&ui, id), "hello world");
+    *store.lock().unwrap() = Some("secret".into());
+    update(
+        &mut ui,
+        UiInput {
+            paste: true,
+            ..UiInput::default()
+        },
+    );
+    assert_eq!(field_text(&ui, id), "secret");
+}
+
+#[test]
+fn the_default_clipboard_works_inside_the_game() {
+    let mut ui = Ui::new(Theme::retro());
+    let a = ui.add_root(
+        text_input("copy me", false),
+        LayoutItem::auto(),
+        Layer::Normal,
+        false,
+    );
+    let b = ui.add_root(
+        text_input("", false),
+        LayoutItem::auto().with_offset(Vec2::new(0.0, 40.0)),
+        Layer::Normal,
+        false,
+    );
+    update(&mut ui, UiInput::default());
+    ui.focus(Some(a));
+    update(
+        &mut ui,
+        UiInput {
+            select_all: true,
+            ..UiInput::default()
+        },
+    );
+    update(
+        &mut ui,
+        UiInput {
+            copy: true,
+            ..UiInput::default()
+        },
+    );
+    ui.focus(Some(b));
+    update(
+        &mut ui,
+        UiInput {
+            paste: true,
+            ..UiInput::default()
+        },
+    );
+    assert_eq!(field_text(&ui, b), "copy me");
+    assert_eq!(ui.clipboard_mut().get().as_deref(), Some("copy me"));
+    let mut memory = MemoryClipboard::default();
+    memory.set("x".into());
+    assert_eq!(memory.get().as_deref(), Some("x"));
+}
+
+// ---- quasar-input adapter: other buttons, modifiers, repeats, clipboard keys ----
+
+#[cfg(feature = "input")]
+#[test]
+fn input_adapter_maps_buttons_modifiers_repeats_and_clipboard_keys() {
+    use quasar_input::{InputState, Key, KeyState, MouseButton};
+    use quasar_ui::{UiBindings, from_frame_input};
+    let bindings = UiBindings::default();
+    let mut state = InputState::default();
+    state.cursor_physical = Some((10.0, 20.0));
+    state.mouse_button(MouseButton::Right, true);
+    state.mouse_button(MouseButton::Middle, true);
+    state.key_event(Some(Key::ControlLeft), KeyState::Pressed, None);
+    state.key_event(Some(Key::KeyC), KeyState::Pressed, None);
+    let input = from_frame_input(&state.frame(1), &bindings);
+    assert_eq!(input.secondary, ButtonState::PRESSED);
+    assert!(input.middle.pressed);
+    assert!(input.modifiers.control);
+    assert!(input.copy && !input.paste && !input.cut);
+    assert_eq!(input.pointer, Some(Vec2::new(10.0, 20.0)));
+    state.consume_edges();
+
+    // Held keys repeat Backspace and arrows; Ctrl+V repeats paste.
+    state.key_event(Some(Key::Backspace), KeyState::Pressed, None);
+    state.consume_edges();
+    state.key_event(Some(Key::Backspace), KeyState::Repeat, None);
+    state.key_event(Some(Key::KeyV), KeyState::Pressed, None);
+    let input = from_frame_input(&state.frame(2), &bindings);
+    assert!(input.backspace && input.paste);
+    assert!(input.secondary.down && !input.secondary.pressed);
+    state.consume_edges();
+    state.mouse_button(MouseButton::Right, false);
+    let input = from_frame_input(&state.frame(3), &bindings);
+    assert!(input.secondary.released);
+}

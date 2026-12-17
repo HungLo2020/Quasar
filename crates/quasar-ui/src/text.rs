@@ -215,7 +215,7 @@ impl ShapedTextMeasure {
 #[cfg(feature = "text-render2d")]
 mod gpu {
     use super::{ShapedTextMeasure, UiTextStyles};
-    use crate::render2d::format_slider_value;
+    use crate::paint::format_slider_value;
     use crate::{Color, LayoutEntry, Rect, TextStyle, Theme, Ui, UiNode, Widget};
     use quasar_render_2d::{
         Canvas, Color as RenderColor, Filter, Gpu, GpuTextAtlas, GraphicsResult,

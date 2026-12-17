@@ -804,6 +804,31 @@ pub enum Widget {
         value: String,
     },
     Spacer,
+    /// A cell the game draws itself (an item slot with a 3D item, a model
+    /// preview, a map). It takes part in layout at `size` logical units,
+    /// clipping, hit testing and, when `focusable`, keyboard focus. It always
+    /// reports pointer events ([`UiEvent::PointerPressed`] and friends, with
+    /// node-local positions) and appears in the paint list as
+    /// [`crate::PaintCommand::Custom`]. `kind` is the game's tag.
+    Custom {
+        kind: u64,
+        size: Vec2,
+        focusable: bool,
+    },
+    /// A list of `rows` rows of `row_height` logical units that only paints
+    /// the rows in view, so it stays fast with many thousands of rows. Each
+    /// visible row is a [`crate::PaintCommand::ListRow`] slot the game fills;
+    /// [`crate::Ui::visible_rows`] says which rows those are. Up/Down,
+    /// PageUp/PageDown and Home/End move the selection (emitting
+    /// [`UiEvent::Changed`] with the row index); a click selects; Enter or a
+    /// double-click fires `action`. The scroll offset lives in
+    /// [`crate::UiNode::scroll`]; see [`crate::Ui::scroll_to_row`].
+    VirtualList {
+        rows: usize,
+        row_height: f32,
+        selected: Option<usize>,
+        action: Option<ActionId>,
+    },
 }
 
 impl Widget {
@@ -837,13 +862,19 @@ impl Widget {
                 | Self::TextInput { .. }
                 | Self::List { .. }
                 | Self::Binding { .. }
+                | Self::VirtualList { .. }
+                | Self::Custom {
+                    focusable: true,
+                    ..
+                }
         )
     }
 }
 
+use crate::pointer::{ButtonState, DragPayload, Modifiers, PointerButton};
 use crate::theme::{Color, TextStyle};
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WidgetState {
     pub hovered: bool,
     pub pressed: bool,
@@ -916,6 +947,90 @@ pub enum UiEvent {
         value: String,
     },
     Cancelled,
+    /// A pointer button went down on a node that reports pointer events
+    /// ([`Widget::Custom`] nodes and nodes given
+    /// [`crate::Ui::set_pointer_events`]). `position` is node-local, in
+    /// physical units; `clicks` counts quick repeated presses (2 for a
+    /// double-click).
+    PointerPressed {
+        id: NodeId,
+        button: PointerButton,
+        position: Vec2,
+        modifiers: Modifiers,
+        clicks: u32,
+    },
+    /// The button released after a [`UiEvent::PointerPressed`] on `id`;
+    /// `inside` says whether the pointer is still over the node.
+    PointerReleased {
+        id: NodeId,
+        button: PointerButton,
+        position: Vec2,
+        modifiers: Modifiers,
+        inside: bool,
+    },
+    /// The second press of a double-click (on pointer-event nodes, lists and
+    /// virtual lists).
+    DoubleClicked {
+        id: NodeId,
+        button: PointerButton,
+        position: Vec2,
+        modifiers: Modifiers,
+    },
+    /// The pointer moved while a button pressed on `id` is held.
+    Dragged {
+        id: NodeId,
+        button: PointerButton,
+        position: Vec2,
+        delta: Vec2,
+        modifiers: Modifiers,
+    },
+    /// Wheel scrolling over a pointer-event node (in lines).
+    Scrolled {
+        id: NodeId,
+        delta: Vec2,
+        position: Vec2,
+        modifiers: Modifiers,
+    },
+    HoverEnter {
+        id: NodeId,
+    },
+    HoverLeave {
+        id: NodeId,
+    },
+    /// A focused [`Widget::Custom`] was activated from the keyboard.
+    Activated {
+        id: NodeId,
+    },
+    /// The pointer moved far enough with a button held on a drag source.
+    DragStarted {
+        source: NodeId,
+        payload: DragPayload,
+        button: PointerButton,
+    },
+    /// The drag entered an accepting drop target. Entering targets one after
+    /// another reports each in order.
+    DragEntered {
+        target: NodeId,
+        payload: DragPayload,
+    },
+    DragLeft {
+        target: NodeId,
+        payload: DragPayload,
+    },
+    /// The button was released. `target` is the accepting target under the
+    /// pointer, if any; `path` lists every accepting target entered, in order.
+    Dropped {
+        source: NodeId,
+        target: Option<NodeId>,
+        payload: DragPayload,
+        button: PointerButton,
+        path: Vec<NodeId>,
+    },
+    /// Escape, focus loss or removal of the source ended the drag.
+    DragCancelled {
+        source: NodeId,
+        payload: DragPayload,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -944,9 +1059,64 @@ pub struct UiInput {
     /// Preedit cursor as a character index.
     pub preedit_cursor: usize,
     pub select_all: bool,
+    /// The other pointer buttons (the primary button keeps its
+    /// `primary_*` fields).
+    pub secondary: ButtonState,
+    pub middle: ButtonState,
+    pub back: ButtonState,
+    pub forward: ButtonState,
+    /// Modifiers held this frame. `shift` above is kept for older callers;
+    /// either sets Shift.
+    pub modifiers: Modifiers,
+    /// Copy, cut and paste requests (Ctrl+C, Ctrl+X, Ctrl+V) for the focused
+    /// text field, served through [`crate::Ui::set_clipboard`].
+    pub copy: bool,
+    pub cut: bool,
+    pub paste: bool,
+    pub page_up: bool,
+    pub page_down: bool,
 }
 
 impl UiInput {
+    /// A button's state; the primary button reads the `primary_*` fields.
+    pub fn button(&self, button: PointerButton) -> ButtonState {
+        match button {
+            PointerButton::Primary => ButtonState {
+                down: self.primary_down,
+                pressed: self.primary_pressed,
+                released: self.primary_released,
+            },
+            PointerButton::Secondary => self.secondary,
+            PointerButton::Middle => self.middle,
+            PointerButton::Back => self.back,
+            PointerButton::Forward => self.forward,
+        }
+    }
+    /// Sets a button's state.
+    pub fn with_button(mut self, button: PointerButton, state: ButtonState) -> Self {
+        match button {
+            PointerButton::Primary => {
+                self.primary_down = state.down;
+                self.primary_pressed = state.pressed;
+                self.primary_released = state.released;
+            }
+            PointerButton::Secondary => self.secondary = state,
+            PointerButton::Middle => self.middle = state,
+            PointerButton::Back => self.back = state,
+            PointerButton::Forward => self.forward = state,
+        }
+        self
+    }
+    pub fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+    /// Modifiers including the legacy `shift` flag.
+    pub fn active_modifiers(&self) -> Modifiers {
+        let mut modifiers = self.modifiers;
+        modifiers.shift |= self.shift;
+        modifiers
+    }
     pub fn with_pointer(mut self, x: f32, y: f32) -> Self {
         self.pointer = Some(Vec2::new(x, y));
         self
@@ -968,6 +1138,8 @@ pub struct UiFrame {
     pub consumed_text: bool,
     pub modal: bool,
     pub capturing: bool,
+    /// Modifiers in effect for this frame's events.
+    pub modifiers: Modifiers,
 }
 
 pub trait TextMeasure {

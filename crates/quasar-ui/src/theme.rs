@@ -77,6 +77,10 @@ pub struct Theme {
     /// Inner padding, in logical units, between a control's focus outline
     /// and its contents (slider label and track).
     pub control_inset: f32,
+    /// Sprite backgrounds per widget kind (nine-slice or tiled atlas
+    /// sprites, one per state). Empty styles keep the flat colours above.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub sprites: crate::ThemeSprites,
 }
 
 impl Theme {
@@ -110,6 +114,7 @@ impl Theme {
             transition_rate: 18.0,
             modal_outline: true,
             control_inset: 3.0,
+            sprites: crate::ThemeSprites::default(),
         }
     }
 
@@ -143,6 +148,7 @@ impl Theme {
             transition_rate: 14.0,
             modal_outline: true,
             control_inset: 4.0,
+            sprites: crate::ThemeSprites::default(),
         }
     }
 
