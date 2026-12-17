@@ -35,6 +35,7 @@ quasar-core = { path = "crates/quasar-core" }
 quasar-compat-java = { path = "crates/quasar-compat-java" }
 quasar-ecs = { path = "crates/quasar-ecs", default-features = false }
 quasar-runtime = { path = "crates/quasar-runtime", default-features = false }
+quasar-test = { path = "crates/quasar-test" }
 quasar-math = { path = "crates/quasar-math" }
 quasar-voxel = { path = "crates/quasar-voxel", default-features = false }
 quasar-voxel-mesh = { path = "crates/quasar-voxel-mesh", default-features = false }

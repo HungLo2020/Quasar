@@ -1,0 +1,17 @@
+[package]
+name = "quasar-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Quasar's parity harness: scripted input, lock-step stepping, capture gates, golden images, saved-state diffs and verify mode."
+
+[dependencies]
+quasar-ecs.workspace = true
+quasar-input.workspace = true
+quasar-runtime.workspace = true
+png.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

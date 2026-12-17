@@ -3458,6 +3458,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "quasar-test"
+version = "0.2.27"
+dependencies = [
+ "png 0.17.16",
+ "quasar-ecs",
+ "quasar-input",
+ "quasar-runtime",
+ "tempfile",
+]
+
+[[package]]
 name = "quasar-text"
 version = "0.2.27"
 dependencies = [
