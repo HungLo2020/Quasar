@@ -1,0 +1,11 @@
+[package]
+name = "quasar-compat-java"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Java-compatible algorithms for parity ports: java.util.Random, StrictMath.log, fastutil open-hash iteration order, Minecraft's Mth sine table and xoroshiro128++ source."
+
+[dependencies]
+quasar-core.workspace = true

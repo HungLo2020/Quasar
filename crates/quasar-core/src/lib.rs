@@ -3,11 +3,15 @@
 //! or application loop required.
 pub mod feel;
 pub mod noise;
+pub mod ordered;
+pub mod policy;
 mod rng;
 mod viewport;
 
 pub use feel::{HitStop, Trauma, TraumaSettings};
 pub use noise::{Fractal, Noise};
+pub use ordered::{OrderedMap, OrderedSet};
+pub use policy::{MathPolicy, RandomSource, StdMath};
 pub use rng::{Rng, ZeroStateError, splitmix64};
 use std::time::Duration;
 pub use viewport::{DisplayOptions, Filter, Scaling, Viewport};

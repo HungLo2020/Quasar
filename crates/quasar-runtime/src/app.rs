@@ -26,6 +26,10 @@ pub struct FixedTick;
 /// After each fixed tick.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PostTick;
+/// After `PostTick`, for engine bookkeeping (state hashing, journals).
+/// Games normally use `PostTick`.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TickEnd;
 /// Variable-rate work once per frame: cameras, UI, animation, audio.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Frame;
@@ -221,6 +225,7 @@ impl App {
             PreTick.intern(),
             FixedTick.intern(),
             PostTick.intern(),
+            TickEnd.intern(),
             Frame.intern(),
             Extract.intern(),
             Render.intern(),
@@ -231,6 +236,7 @@ impl App {
         app.set_schedule_mode(Startup, ScheduleMode::Ordered);
         app.set_schedule_mode(Shutdown, ScheduleMode::Ordered);
         app.set_schedule_mode(Render, ScheduleMode::SingleThreaded);
+        app.set_schedule_mode(TickEnd, ScheduleMode::Ordered);
         app.add_systems(Input, message_update_system);
         app
     }
@@ -479,6 +485,7 @@ impl App {
         self.world.run_schedule(PreTick);
         self.world.run_schedule(FixedTick);
         self.world.run_schedule(PostTick);
+        self.world.run_schedule(TickEnd);
     }
 
     /// Runs `n` fixed ticks.

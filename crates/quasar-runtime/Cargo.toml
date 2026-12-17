@@ -19,7 +19,11 @@ quasar-app.workspace = true
 quasar-core.workspace = true
 quasar-ecs.workspace = true
 quasar-input.workspace = true
+quasar-sim.workspace = true
 quasar-window = { workspace = true, optional = true }
+
+[dev-dependencies]
+quasar-sim.workspace = true
 
 [[example]]
 name = "runtime-headless"

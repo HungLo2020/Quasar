@@ -211,7 +211,9 @@ fn workspace_graph() -> Graph {
 /// enables: `bevy_reflect`'s `wgpu-types` feature (reflection impls for wgpu
 /// types). `quasar_ecs_never_enables_bevy_wgpu_features` keeps it unused.
 fn is_unused_optional_edge(path: &str) -> bool {
-    let mut hops = path.split(" -> ").map(|hop| hop.split(' ').next().unwrap_or_default());
+    let mut hops = path
+        .split(" -> ")
+        .map(|hop| hop.split(' ').next().unwrap_or_default());
     let names: Vec<&str> = hops.by_ref().collect();
     names.first() == Some(&"quasar-ecs")
         && names.len() >= 2

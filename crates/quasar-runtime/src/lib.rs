@@ -11,7 +11,8 @@
 //! `Startup` runs once. Each frame then runs:
 //!
 //! 1. `Input`
-//! 2. For every due tick: `PreTick`, `FixedTick`, `PostTick`
+//! 2. For every due tick: `PreTick`, `FixedTick`, `PostTick`, then the
+//!    engine's `TickEnd` (state hashing in deterministic mode)
 //! 3. `Frame`, `Extract`, `Render`
 //!
 //! The [`Clock`] decides how many ticks are due: fixed rate (20 Hz by
@@ -24,16 +25,27 @@
 //! time in exactly the order they were added, which parity simulations need.
 //! Exclusive systems (`fn(&mut World)`) take the whole world in any mode.
 //!
+//! `Startup`, `Shutdown` and `TickEnd` are ordered; `Render` is
+//! single-threaded.
+//!
+//! # Deterministic mode
+//!
+//! The [`determinism::Determinism`] plugin makes the tick schedules ordered,
+//! adds seeded RNG streams and a math policy, and hashes registered state
+//! after every tick into a [`determinism::TickJournal`] whose
+//! `first_divergence` names the first differing tick and part.
+//!
 //! Every lower Quasar crate stays usable without this runtime.
 
 mod app;
 mod clock;
+pub mod determinism;
 mod input;
 mod run;
 
 pub use app::{
     App, AppExit, Extract, FixedTick, Frame, Input as InputSchedule, Plugin, Plugins, PostTick,
-    PreTick, Render, Role, ScheduleMode, Shutdown, Startup,
+    PreTick, Render, Role, ScheduleMode, Shutdown, Startup, TickEnd,
 };
 pub use clock::{Backlog, Clock, ClockMode, FrameTime, TimeSource};
 pub use input::Input;
@@ -63,10 +75,14 @@ pub fn init_worker_pool(threads: usize) -> bool {
 
 /// The runtime's prelude, which includes the ECS prelude.
 pub mod prelude {
+    pub use crate::determinism::{
+        Determinism, DeterminismExt, EntityRng, Math, RngStreams, StableHash, TickJournal,
+        entity_seed,
+    };
     pub use crate::{
         App, AppExit, Backlog, Clock, ClockMode, Extract, FixedTick, Frame, FrameTime, HeadlessRun,
         Input, InputSchedule, Plugin, PostTick, PreTick, Render, Role, ScheduleMode, Shutdown,
-        Startup, TimeSource, run_headless,
+        Startup, TickEnd, TimeSource, run_headless,
     };
     #[cfg(feature = "desktop")]
     pub use crate::{PrimaryWindow, WindowSize, WindowedConfig, run_windowed};

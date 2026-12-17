@@ -3220,6 +3220,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "quasar-compat-java"
+version = "0.2.27"
+dependencies = [
+ "quasar-core",
+]
+
+[[package]]
 name = "quasar-composition"
 version = "0.2.27"
 dependencies = [
@@ -3418,6 +3425,7 @@ dependencies = [
  "quasar-core",
  "quasar-ecs",
  "quasar-input",
+ "quasar-sim",
  "quasar-window",
 ]
 
