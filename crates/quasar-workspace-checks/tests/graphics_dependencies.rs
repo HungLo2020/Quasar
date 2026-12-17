@@ -207,6 +207,32 @@ fn workspace_graph() -> Graph {
     Graph::new(packages)
 }
 
+/// Optional upstream edges that Cargo.lock records but no Quasar crate
+/// enables: `bevy_reflect`'s `wgpu-types` feature (reflection impls for wgpu
+/// types). `quasar_ecs_never_enables_bevy_wgpu_features` keeps it unused.
+fn is_unused_optional_edge(path: &str) -> bool {
+    let mut hops = path.split(" -> ").map(|hop| hop.split(' ').next().unwrap_or_default());
+    let names: Vec<&str> = hops.by_ref().collect();
+    names.first() == Some(&"quasar-ecs")
+        && names.len() >= 2
+        && names[names.len() - 2] == "bevy_reflect"
+        && names.last() == Some(&"wgpu-types")
+}
+
+#[test]
+fn quasar_ecs_never_enables_bevy_wgpu_features() {
+    for member in [
+        "crates/quasar-ecs/Cargo.toml",
+        "crates/quasar-ecs-macros/Cargo.toml",
+    ] {
+        let manifest = std::fs::read_to_string(workspace_root().join(member)).expect("manifest");
+        assert!(
+            !manifest.contains("wgpu"),
+            "{member} must not enable Bevy's wgpu features"
+        );
+    }
+}
+
 #[test]
 fn native_graphics_crates_are_reachable_only_through_vulkanic_gal() {
     let graph = workspace_graph();
@@ -215,6 +241,7 @@ fn native_graphics_crates_are_reachable_only_through_vulkanic_gal() {
         .into_iter()
         .filter(|(id, _)| is_native_graphics_crate(id.split(' ').next().unwrap_or_default()))
         .map(|(_, path)| path.join(" -> "))
+        .filter(|path| !is_unused_optional_edge(path))
         .collect();
     assert!(
         violations.is_empty(),
