@@ -1,0 +1,504 @@
+//! The app builder and its frame loop.
+
+use crate::clock::{Clock, FrameTime, TimeSource};
+use quasar_ecs::message::{MessageRegistry, message_update_system};
+use quasar_ecs::prelude::*;
+use quasar_ecs::schedule::{
+    InternedScheduleLabel, ScheduleConfigs, ScheduleLabel, SingleThreadedExecutor,
+};
+use quasar_ecs::system::ScheduleSystem;
+use std::any::type_name;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// Runs once, before the first frame.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Startup;
+/// Start of every frame: input, window and network receive.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Input;
+/// Before each fixed tick.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PreTick;
+/// The fixed-rate simulation tick; runs zero or more times per frame.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FixedTick;
+/// After each fixed tick.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PostTick;
+/// Variable-rate work once per frame: cameras, UI, animation, audio.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Frame;
+/// Copies what rendering needs out of the simulation into a render snapshot.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Extract;
+/// Records and submits GPU work from the render snapshot.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Render;
+/// Runs once when the app exits.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Shutdown;
+
+/// How a schedule runs its systems.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleMode {
+    /// Non-conflicting systems run at the same time on the worker pool;
+    /// explicit `.before`/`.after`/`.chain` constraints are respected.
+    Parallel,
+    /// Systems run one after another on one thread, in the exact order they
+    /// were added (every `add_systems` call is chained after the previous
+    /// one). Commands apply between systems in that order. Use it for parity
+    /// simulations.
+    Ordered,
+    /// One thread, but order only follows explicit constraints.
+    SingleThreaded,
+}
+
+/// Set used to chain systems added to an [`ScheduleMode::Ordered`] schedule.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+struct OrderedStep(InternedScheduleLabel, u32);
+
+/// Exit requests (a resource). Any system may call [`AppExit::request`].
+#[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
+pub struct AppExit {
+    code: Option<i32>,
+}
+
+impl AppExit {
+    /// Asks the app to exit after this frame with `code` (0 for success).
+    /// The first request wins.
+    pub fn request(&mut self, code: i32) {
+        self.code.get_or_insert(code);
+    }
+
+    /// The requested exit code.
+    pub fn code(&self) -> Option<i32> {
+        self.code
+    }
+}
+
+/// The network role of an app (a resource). Transports and replication
+/// arrive with `quasar-replicate`; the role is the switch they read.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Role {
+    /// A standalone game with no networking.
+    #[default]
+    Standalone,
+    /// A client connected to a remote or local server.
+    Client,
+    /// A dedicated server (usually headless).
+    Server,
+    /// Server and client in one process (singleplayer, or a host that also
+    /// plays), connected by an in-memory transport.
+    Listen,
+}
+
+impl Role {
+    /// Whether this app simulates authoritatively.
+    pub fn is_server(self) -> bool {
+        matches!(self, Role::Server | Role::Listen | Role::Standalone)
+    }
+
+    /// Whether this app presents to a local player.
+    pub fn is_client(self) -> bool {
+        matches!(self, Role::Client | Role::Listen | Role::Standalone)
+    }
+}
+
+/// A unit of features. Plugins register resources, schedules and systems.
+pub trait Plugin: Send + Sync + 'static {
+    /// Adds the plugin's resources and systems.
+    fn build(&self, app: &mut App);
+
+    /// Called once after every plugin was built, before the first frame.
+    fn finish(&self, _app: &mut App) {}
+
+    /// Unique name; a plugin with the same name is only added once.
+    fn name(&self) -> &str {
+        type_name::<Self>()
+    }
+}
+
+impl<F: Fn(&mut App) + Send + Sync + 'static> Plugin for F {
+    fn build(&self, app: &mut App) {
+        self(app)
+    }
+}
+
+/// A group of plugins added together.
+pub trait Plugins<Marker> {
+    /// Adds every plugin of the group.
+    fn add_to(self, app: &mut App);
+}
+
+#[doc(hidden)]
+pub struct PluginMarker;
+
+impl<P: Plugin> Plugins<PluginMarker> for P {
+    fn add_to(self, app: &mut App) {
+        app.add_plugin(self);
+    }
+}
+
+macro_rules! plugin_tuples {
+    ($($p:ident),+) => {
+        impl<$($p: Plugin),+> Plugins<(PluginMarker, $($p),+)> for ($($p,)+) {
+            #[allow(non_snake_case)]
+            fn add_to(self, app: &mut App) {
+                let ($($p,)+) = self;
+                $(app.add_plugin($p);)+
+            }
+        }
+    };
+}
+plugin_tuples!(A);
+plugin_tuples!(A, B);
+plugin_tuples!(A, B, C);
+plugin_tuples!(A, B, C, D);
+plugin_tuples!(A, B, C, D, E);
+plugin_tuples!(A, B, C, D, E, F);
+plugin_tuples!(A, B, C, D, E, F, G);
+plugin_tuples!(A, B, C, D, E, F, G, H);
+
+/// The integrated runtime: one ECS world, its schedules and the loop that
+/// runs them.
+///
+/// ```
+/// use quasar_runtime::prelude::*;
+///
+/// #[derive(Resource, Default)]
+/// struct Ticks(u32);
+///
+/// let mut app = App::new();
+/// app.init_resource::<Ticks>()
+///     .add_systems(FixedTick, |mut t: ResMut<Ticks>| t.0 += 1);
+/// // Host-driven: 100 ms of frame time at the default 20 Hz is two ticks.
+/// app.frame(std::time::Duration::from_millis(100));
+/// assert_eq!(app.world().resource::<Ticks>().0, 2);
+/// ```
+pub struct App {
+    world: World,
+    plugin_names: HashSet<String>,
+    plugins: Vec<Box<dyn Plugin>>,
+    modes: HashMap<InternedScheduleLabel, ScheduleMode>,
+    ordered_next: HashMap<InternedScheduleLabel, u32>,
+    started: bool,
+    shut_down: bool,
+    last_instant: Option<Instant>,
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl App {
+    /// An app with the standard schedules, a 20 Hz [`Clock`], a real-time
+    /// [`TimeSource`], [`FrameTime`], [`AppExit`] and [`Role::Standalone`].
+    pub fn new() -> Self {
+        let mut world = World::new();
+        world.init_resource::<Clock>();
+        world.init_resource::<FrameTime>();
+        world.init_resource::<AppExit>();
+        world.init_resource::<Role>();
+        world.insert_resource(TimeSource::Real);
+        world.init_resource::<MessageRegistry>();
+        world.init_resource::<Schedules>();
+        let mut app = Self {
+            world,
+            plugin_names: HashSet::new(),
+            plugins: Vec::new(),
+            modes: HashMap::new(),
+            ordered_next: HashMap::new(),
+            started: false,
+            shut_down: false,
+            last_instant: None,
+        };
+        for label in [
+            Startup.intern(),
+            Input.intern(),
+            PreTick.intern(),
+            FixedTick.intern(),
+            PostTick.intern(),
+            Frame.intern(),
+            Extract.intern(),
+            Render.intern(),
+            Shutdown.intern(),
+        ] {
+            app.init_schedule(label);
+        }
+        app.set_schedule_mode(Startup, ScheduleMode::Ordered);
+        app.set_schedule_mode(Shutdown, ScheduleMode::Ordered);
+        app.set_schedule_mode(Render, ScheduleMode::SingleThreaded);
+        app.add_systems(Input, message_update_system);
+        app
+    }
+
+    /// The ECS world.
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    /// The ECS world, mutably.
+    pub fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
+    /// Creates an empty schedule under `label` if none exists. Custom
+    /// schedules are run by the game (for example from an exclusive system
+    /// with `world.run_schedule(label)`).
+    pub fn init_schedule(&mut self, label: impl ScheduleLabel) -> &mut Self {
+        let label = label.intern();
+        let mut schedules = self.world.resource_mut::<Schedules>();
+        if !schedules.contains(label) {
+            schedules.insert(Schedule::new(label));
+        }
+        self.modes.entry(label).or_insert(ScheduleMode::Parallel);
+        self.apply_mode(label);
+        self
+    }
+
+    /// Sets how `label` runs its systems. Switching to
+    /// [`ScheduleMode::Ordered`] chains systems added from then on.
+    pub fn set_schedule_mode(
+        &mut self,
+        label: impl ScheduleLabel,
+        mode: ScheduleMode,
+    ) -> &mut Self {
+        let label = label.intern();
+        self.init_schedule(label);
+        self.modes.insert(label, mode);
+        self.apply_mode(label);
+        self
+    }
+
+    /// How `label` runs its systems.
+    pub fn schedule_mode(&self, label: impl ScheduleLabel) -> Option<ScheduleMode> {
+        self.modes.get(&label.intern()).copied()
+    }
+
+    fn apply_mode(&mut self, label: InternedScheduleLabel) {
+        let mode = self.modes[&label];
+        let mut schedules = self.world.resource_mut::<Schedules>();
+        let schedule = schedules.get_mut(label).expect("schedule initialized");
+        match mode {
+            #[cfg(feature = "multi_threaded")]
+            ScheduleMode::Parallel => {
+                schedule.set_executor(quasar_ecs::schedule::MultiThreadedExecutor::new());
+            }
+            _ => {
+                schedule.set_executor(SingleThreadedExecutor::new());
+            }
+        }
+    }
+
+    /// Adds systems to a schedule. In an [`ScheduleMode::Ordered`] schedule
+    /// the systems of one call run in the given order (they are chained) and
+    /// after every system added by earlier calls.
+    pub fn add_systems<M>(
+        &mut self,
+        label: impl ScheduleLabel,
+        systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
+    ) -> &mut Self {
+        let label = label.intern();
+        self.init_schedule(label);
+        let ordered = self.modes[&label] == ScheduleMode::Ordered;
+        let mut schedules = self.world.resource_mut::<Schedules>();
+        let schedule = schedules.get_mut(label).expect("schedule initialized");
+        if ordered {
+            let n = self.ordered_next.entry(label).or_insert(0);
+            let set = OrderedStep(label, *n);
+            if *n > 0 {
+                schedule.configure_sets(set.clone().after(OrderedStep(label, *n - 1)));
+            }
+            *n += 1;
+            let configs: ScheduleConfigs<ScheduleSystem> = systems.chain().in_set(set);
+            schedule.add_systems(configs);
+        } else {
+            schedule.add_systems(systems);
+        }
+        self
+    }
+
+    /// Adds a plugin, or a tuple of plugins. A plugin whose
+    /// [`Plugin::name`] was already added is skipped.
+    pub fn add_plugins<M>(&mut self, plugins: impl Plugins<M>) -> &mut Self {
+        plugins.add_to(self);
+        self
+    }
+
+    fn add_plugin<P: Plugin>(&mut self, plugin: P) {
+        if !self.plugin_names.insert(plugin.name().to_owned()) {
+            return;
+        }
+        plugin.build(self);
+        self.plugins.push(Box::new(plugin));
+    }
+
+    /// Whether a plugin with this name was added.
+    pub fn has_plugin(&self, name: &str) -> bool {
+        self.plugin_names.contains(name)
+    }
+
+    /// Inserts a resource.
+    pub fn insert_resource<R: Resource>(&mut self, resource: R) -> &mut Self {
+        self.world.insert_resource(resource);
+        self
+    }
+
+    /// Inserts a resource's default (or `FromWorld`) value if missing.
+    pub fn init_resource<R: Resource + FromWorld>(&mut self) -> &mut Self {
+        self.world.init_resource::<R>();
+        self
+    }
+
+    /// Registers a message type, so `MessageWriter<T>`/`MessageReader<T>`
+    /// work and its buffers rotate once per frame.
+    pub fn add_message<T: Message>(&mut self) -> &mut Self {
+        if !self.world.contains_resource::<Messages<T>>() {
+            MessageRegistry::register_message::<T>(&mut self.world);
+        }
+        self
+    }
+
+    /// Sets the network role.
+    pub fn set_role(&mut self, role: Role) -> &mut Self {
+        self.world.insert_resource(role);
+        self
+    }
+
+    /// Replaces the simulation clock (for example `Clock::new(60.0, 8)`).
+    pub fn set_clock(&mut self, clock: Clock) -> &mut Self {
+        self.world.insert_resource(clock);
+        self
+    }
+
+    /// Sets where [`App::update`] takes frame time from.
+    pub fn set_time_source(&mut self, source: TimeSource) -> &mut Self {
+        self.world.insert_resource(source);
+        self
+    }
+
+    /// Finishes plugins and runs `Startup`. Called automatically by the
+    /// first frame; call it yourself to inspect the world before that.
+    pub fn startup(&mut self) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        let plugins = std::mem::take(&mut self.plugins);
+        for plugin in &plugins {
+            plugin.finish(self);
+        }
+        self.plugins = plugins;
+        self.world.run_schedule(Startup);
+    }
+
+    /// Runs one frame with time taken from the [`TimeSource`].
+    pub fn update(&mut self) {
+        let elapsed = match *self.world.resource::<TimeSource>() {
+            TimeSource::Fixed(dt) => dt,
+            TimeSource::Real => {
+                let now = Instant::now();
+                let dt = self
+                    .last_instant
+                    .map_or(Duration::ZERO, |last| now.duration_since(last));
+                self.last_instant = Some(now);
+                dt
+            }
+        };
+        self.frame(elapsed);
+    }
+
+    /// Runs one frame for `elapsed` frame time: `Input`, then
+    /// `PreTick`/`FixedTick`/`PostTick` for every due tick, then `Frame`,
+    /// `Extract` and `Render`. Host-driven games call this from their own
+    /// loop.
+    pub fn frame(&mut self, elapsed: Duration) {
+        self.begin_frame(elapsed);
+        self.end_frame();
+    }
+
+    /// The first half of a frame: `Input` and the due ticks. Followed by
+    /// [`App::end_frame`]. Split so a windowed runner can run `Render` only
+    /// when a redraw is due.
+    pub fn begin_frame(&mut self, elapsed: Duration) {
+        self.startup();
+        {
+            let mut time = self.world.resource_mut::<FrameTime>();
+            time.frame += 1;
+            time.delta = elapsed;
+            time.elapsed += elapsed;
+        }
+        self.world.run_schedule(Input);
+        let due = self.world.resource_mut::<Clock>().plan(elapsed);
+        for _ in 0..due {
+            self.fixed_tick();
+        }
+        let start = Instant::now();
+        loop {
+            let budget = self.world.resource::<Clock>().sprint_budget();
+            if start.elapsed() >= budget || !self.world.resource_mut::<Clock>().take_sprint_tick() {
+                break;
+            }
+            self.fixed_tick();
+            if self.exit_requested().is_some() {
+                break;
+            }
+        }
+    }
+
+    /// The second half of a frame: `Frame`, `Extract` and `Render`.
+    pub fn end_frame(&mut self) {
+        self.world.run_schedule(Frame);
+        self.world.run_schedule(Extract);
+        self.world.run_schedule(Render);
+        self.world.clear_trackers();
+    }
+
+    /// The second half of a frame without `Render` (the windowed runner calls
+    /// [`App::render`] separately).
+    pub fn end_frame_without_render(&mut self) {
+        self.world.run_schedule(Frame);
+        self.world.run_schedule(Extract);
+    }
+
+    /// Runs the `Render` schedule.
+    pub fn render(&mut self) {
+        self.world.run_schedule(Render);
+        self.world.clear_trackers();
+    }
+
+    /// Runs exactly one fixed tick (`PreTick`, `FixedTick`, `PostTick`)
+    /// regardless of the clock's timing. Lock-step drivers and tests call
+    /// this directly.
+    pub fn fixed_tick(&mut self) {
+        self.startup();
+        self.world.resource_mut::<Clock>().begin_tick();
+        self.world.run_schedule(PreTick);
+        self.world.run_schedule(FixedTick);
+        self.world.run_schedule(PostTick);
+    }
+
+    /// Runs `n` fixed ticks.
+    pub fn run_ticks(&mut self, n: u64) {
+        for _ in 0..n {
+            self.fixed_tick();
+        }
+    }
+
+    /// The exit code requested by a system, if any.
+    pub fn exit_requested(&self) -> Option<i32> {
+        self.world.resource::<AppExit>().code()
+    }
+
+    /// Runs `Shutdown` once.
+    pub fn shutdown(&mut self) {
+        if self.shut_down {
+            return;
+        }
+        self.shut_down = true;
+        self.world.run_schedule(Shutdown);
+    }
+}

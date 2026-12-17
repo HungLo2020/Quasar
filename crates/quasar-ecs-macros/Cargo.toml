@@ -1,0 +1,18 @@
+[package]
+name = "quasar-ecs-macros"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Derive macros for quasar-ecs. Use them through quasar-ecs or quasar, not directly."
+
+[lib]
+proc-macro = true
+
+[dependencies]
+bevy_ecs_macro_logic = "=0.20.1"
+bevy_macro_utils = "=0.20.1"
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }

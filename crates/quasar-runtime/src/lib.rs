@@ -1,0 +1,74 @@
+//! Quasar's integrated runtime.
+//!
+//! An [`App`] owns one ECS world (from `quasar-ecs`), the schedules that run
+//! on it and the loop that drives them. Games build an app from
+//! [`Plugin`]s and run it with [`run_headless`] or `run_windowed`, or drive
+//! it from their own loop with [`App::frame`] and [`App::fixed_tick`]
+//! (host-driven mode, used while an existing game migrates).
+//!
+//! # Frame order
+//!
+//! `Startup` runs once. Each frame then runs:
+//!
+//! 1. `Input`
+//! 2. For every due tick: `PreTick`, `FixedTick`, `PostTick`
+//! 3. `Frame`, `Extract`, `Render`
+//!
+//! The [`Clock`] decides how many ticks are due: fixed rate (20 Hz by
+//! default) with a catch-up cap, plus freeze, single-step and sprint.
+//!
+//! # Executors
+//!
+//! Every schedule has a [`ScheduleMode`]. `Parallel` (the default) runs
+//! non-conflicting systems at the same time. `Ordered` runs systems one at a
+//! time in exactly the order they were added, which parity simulations need.
+//! Exclusive systems (`fn(&mut World)`) take the whole world in any mode.
+//!
+//! Every lower Quasar crate stays usable without this runtime.
+
+mod app;
+mod clock;
+mod input;
+mod run;
+
+pub use app::{
+    App, AppExit, Extract, FixedTick, Frame, Input as InputSchedule, Plugin, Plugins, PostTick,
+    PreTick, Render, Role, ScheduleMode, Shutdown, Startup,
+};
+pub use clock::{Backlog, Clock, ClockMode, FrameTime, TimeSource};
+pub use input::Input;
+#[cfg(feature = "desktop")]
+pub use quasar_app::AppConfig as WindowedConfig;
+pub use run::{HeadlessRun, run_headless};
+#[cfg(feature = "desktop")]
+pub use run::{PrimaryWindow, WindowSize, run_windowed};
+
+pub use quasar_ecs as ecs;
+
+/// Sets the number of worker threads for parallel schedules. Call it before
+/// the first frame of the first app; the pool is process-wide and later calls
+/// have no effect. Returns `false` if the pool already existed.
+pub fn init_worker_pool(threads: usize) -> bool {
+    use quasar_ecs::tasks::{ComputeTaskPool, TaskPoolBuilder};
+    let mut created = false;
+    ComputeTaskPool::get_or_init(|| {
+        created = true;
+        TaskPoolBuilder::new()
+            .num_threads(threads.max(1))
+            .thread_name("quasar-worker".into())
+            .build()
+    });
+    created
+}
+
+/// The runtime's prelude, which includes the ECS prelude.
+pub mod prelude {
+    pub use crate::{
+        App, AppExit, Backlog, Clock, ClockMode, Extract, FixedTick, Frame, FrameTime, HeadlessRun,
+        Input, InputSchedule, Plugin, PostTick, PreTick, Render, Role, ScheduleMode, Shutdown,
+        Startup, TimeSource, run_headless,
+    };
+    #[cfg(feature = "desktop")]
+    pub use crate::{PrimaryWindow, WindowSize, WindowedConfig, run_windowed};
+    pub use quasar_ecs::prelude::*;
+}

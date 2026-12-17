@@ -1,0 +1,26 @@
+[package]
+name = "quasar-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Quasar's integrated runtime: app builder, plugins, ordered and parallel schedules, a simulation clock (sprint, freeze, step), run modes and network roles."
+
+[features]
+default = ["desktop", "multi_threaded"]
+# Parallel schedules run on a worker pool.
+multi_threaded = ["quasar-ecs/multi_threaded"]
+# Owned winit loop through quasar-app's desktop runner.
+desktop = ["quasar-app/desktop", "dep:quasar-window"]
+
+[dependencies]
+quasar-app.workspace = true
+quasar-core.workspace = true
+quasar-ecs.workspace = true
+quasar-input.workspace = true
+quasar-window = { workspace = true, optional = true }
+
+[[example]]
+name = "runtime-headless"
+path = "examples/headless.rs"

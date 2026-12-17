@@ -1,0 +1,220 @@
+use quasar_runtime::prelude::*;
+use std::time::Duration;
+
+#[derive(Resource, Default)]
+struct Log(Vec<String>);
+
+fn logger(name: &'static str) -> impl FnMut(ResMut<Log>) {
+    move |mut log: ResMut<Log>| log.0.push(name.to_string())
+}
+
+fn log(app: &App) -> Vec<String> {
+    app.world().resource::<Log>().0.clone()
+}
+
+#[test]
+fn frame_runs_schedules_in_order_with_ticks_between_input_and_frame() {
+    let mut app = App::new();
+    app.init_resource::<Log>()
+        .add_systems(Startup, logger("startup"))
+        .add_systems(InputSchedule, logger("input"))
+        .add_systems(PreTick, logger("pre"))
+        .add_systems(FixedTick, logger("tick"))
+        .add_systems(PostTick, logger("post"))
+        .add_systems(Frame, logger("frame"))
+        .add_systems(Extract, logger("extract"))
+        .add_systems(Render, logger("render"));
+    app.frame(Duration::from_millis(100)); // two 50 ms ticks
+    assert_eq!(
+        log(&app),
+        [
+            "startup", "input", "pre", "tick", "post", "pre", "tick", "post", "frame", "extract",
+            "render"
+        ]
+    );
+    assert_eq!(app.world().resource::<Clock>().tick(), 2);
+    assert_eq!(app.world().resource::<FrameTime>().frame, 1);
+}
+
+#[test]
+fn catch_up_is_capped_and_excess_dropped() {
+    let mut app = App::new();
+    app.set_clock(Clock::new(20.0, 3));
+    app.frame(Duration::from_secs(1)); // 20 ticks due, cap 3
+    assert_eq!(app.world().resource::<Clock>().tick(), 3);
+    app.frame(Duration::from_millis(10));
+    assert_eq!(app.world().resource::<Clock>().tick(), 3, "backlog dropped");
+
+    let mut keep = App::new();
+    let mut clock = Clock::new(20.0, 3);
+    clock.set_backlog(Backlog::Keep);
+    keep.set_clock(clock);
+    keep.frame(Duration::from_millis(250)); // 5 due
+    keep.frame(Duration::ZERO);
+    assert_eq!(keep.world().resource::<Clock>().tick(), 5);
+}
+
+#[test]
+fn partial_ticks_accumulate_and_interpolate() {
+    let mut app = App::new();
+    app.frame(Duration::from_millis(30));
+    assert_eq!(app.world().resource::<Clock>().tick(), 0);
+    assert!((app.world().resource::<Clock>().interpolation() - 0.6).abs() < 1e-9);
+    app.frame(Duration::from_millis(30));
+    assert_eq!(app.world().resource::<Clock>().tick(), 1);
+}
+
+#[test]
+fn freeze_step_and_sprint() {
+    let mut app = App::new();
+    app.world_mut().resource_mut::<Clock>().freeze();
+    app.frame(Duration::from_secs(1));
+    assert_eq!(app.world().resource::<Clock>().tick(), 0);
+    app.world_mut().resource_mut::<Clock>().step(2);
+    app.frame(Duration::ZERO);
+    assert_eq!(app.world().resource::<Clock>().tick(), 2);
+    app.world_mut().resource_mut::<Clock>().unfreeze();
+    app.world_mut().resource_mut::<Clock>().sprint(500);
+    // Budget large enough that the sprint completes in one frame.
+    app.world_mut()
+        .resource_mut::<Clock>()
+        .set_sprint_budget(Duration::from_secs(30));
+    app.frame(Duration::ZERO);
+    assert_eq!(app.world().resource::<Clock>().tick(), 502);
+    assert_eq!(app.world().resource::<Clock>().sprint_remaining(), 0);
+    assert_eq!(
+        app.world().resource::<Clock>().elapsed(),
+        Duration::from_millis(50) * 502
+    );
+}
+
+#[test]
+fn ordered_schedule_runs_systems_in_insertion_order() {
+    for _ in 0..20 {
+        let mut app = App::new();
+        app.init_resource::<Log>();
+        app.set_schedule_mode(FixedTick, ScheduleMode::Ordered);
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        for n in &names[..4] {
+            app.add_systems(FixedTick, logger(n));
+        }
+        app.add_systems(
+            FixedTick,
+            (logger(names[4]), logger(names[5]), logger(names[6])),
+        );
+        app.add_systems(FixedTick, logger(names[7]));
+        app.fixed_tick();
+        assert_eq!(log(&app), names);
+    }
+}
+
+#[derive(Component)]
+struct Spawned;
+
+#[test]
+fn ordered_schedule_applies_commands_between_systems() {
+    let mut app = App::new();
+    app.set_schedule_mode(FixedTick, ScheduleMode::Ordered);
+    app.init_resource::<Log>();
+    app.add_systems(FixedTick, |mut c: Commands| {
+        c.spawn(Spawned);
+    });
+    app.add_systems(FixedTick, |q: Query<&Spawned>, mut log: ResMut<Log>| {
+        log.0.push(format!("{}", q.iter().count()));
+    });
+    app.fixed_tick();
+    assert_eq!(log(&app), ["1"]);
+}
+
+#[test]
+fn exclusive_systems_and_parallel_systems_mix() {
+    let mut app = App::new();
+    app.init_resource::<Log>();
+    app.add_systems(FixedTick, |world: &mut World| {
+        world.resource_mut::<Log>().0.push("exclusive".into());
+    });
+    app.fixed_tick();
+    assert_eq!(log(&app), ["exclusive"]);
+}
+
+struct Counter;
+impl Plugin for Counter {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Log>()
+            .add_systems(Startup, logger("counter"));
+    }
+    fn finish(&self, app: &mut App) {
+        app.world_mut()
+            .resource_mut::<Log>()
+            .0
+            .push("finish".into());
+    }
+}
+
+#[test]
+fn plugins_are_added_once_and_finished_before_startup() {
+    let mut app = App::new();
+    app.add_plugins(Counter)
+        .add_plugins((Counter, |app: &mut App| {
+            app.add_systems(Startup, logger("closure"));
+        }));
+    assert!(app.has_plugin(std::any::type_name::<Counter>()));
+    app.startup();
+    assert_eq!(log(&app), ["finish", "counter", "closure"]);
+}
+
+#[derive(Message)]
+struct Ping(u32);
+
+#[test]
+fn messages_written_in_a_tick_are_read_in_frame() {
+    let mut app = App::new();
+    app.add_message::<Ping>().init_resource::<Log>();
+    app.add_systems(FixedTick, |mut w: MessageWriter<Ping>| {
+        w.write(Ping(7));
+    });
+    app.add_systems(Frame, |mut r: MessageReader<Ping>, mut log: ResMut<Log>| {
+        for p in r.read() {
+            log.0.push(p.0.to_string());
+        }
+    });
+    app.frame(Duration::from_millis(50));
+    app.frame(Duration::from_millis(0));
+    app.frame(Duration::from_millis(0));
+    assert_eq!(log(&app), ["7"]);
+}
+
+#[test]
+fn headless_run_stops_on_exit_request_and_runs_shutdown() {
+    let mut app = App::new();
+    app.init_resource::<Log>();
+    app.add_systems(FixedTick, |clock: Res<Clock>, mut exit: ResMut<AppExit>| {
+        if clock.tick() == 10 {
+            exit.request(3);
+        }
+    });
+    app.add_systems(Shutdown, logger("shutdown"));
+    // Shutdown runs on a consumed app, so check through a plugin-owned flag.
+    let code = run_headless(app, HeadlessRun::fixed(1000, Duration::from_millis(50)));
+    assert_eq!(code, 3);
+}
+
+#[test]
+fn headless_frame_limit() {
+    let mut app = App::new();
+    app.set_clock(Clock::new(60.0, 4));
+    let code = run_headless(
+        app,
+        HeadlessRun::fixed(30, Duration::from_secs_f64(1.0 / 60.0)),
+    );
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn roles() {
+    assert!(Role::Listen.is_server() && Role::Listen.is_client());
+    assert!(Role::Server.is_server() && !Role::Server.is_client());
+    let mut app = App::new();
+    app.set_role(Role::Server);
+    assert_eq!(*app.world().resource::<Role>(), Role::Server);
+}

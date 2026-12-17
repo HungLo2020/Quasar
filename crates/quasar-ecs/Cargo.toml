@@ -1,0 +1,25 @@
+[package]
+name = "quasar-ecs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Quasar's ECS: a facade over standalone bevy_ecs plus insertion-ordered entity lists, game IDs and fixed-slot pools for parity simulations."
+
+[features]
+default = ["multi_threaded"]
+# Parallel system execution and par_iter on the bevy_tasks compute pool.
+multi_threaded = ["bevy_ecs/multi_threaded", "bevy_tasks/multi_threaded"]
+# Bevy reflection support (used by quasar-reflect).
+reflect = ["bevy_ecs/bevy_reflect"]
+serde = ["dep:serde", "bevy_ecs/serialize"]
+
+[dependencies]
+# Pinned exactly: a Bevy upgrade is a deliberate Quasar release.
+bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std", "async_executor"] }
+bevy_tasks = { version = "=0.20.1", default-features = false, features = ["async_executor", "futures-lite"] }
+quasar-ecs-macros = { path = "../quasar-ecs-macros" }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]

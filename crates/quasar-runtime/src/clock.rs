@@ -1,0 +1,250 @@
+//! The simulation clock.
+
+use quasar_ecs::prelude::*;
+use std::time::Duration;
+
+/// How the clock turns frame time into fixed ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockMode {
+    /// Ticks follow elapsed time at the fixed rate.
+    Running,
+    /// No ticks run except those requested with [`Clock::step`].
+    Frozen,
+}
+
+/// What happens to elapsed time that exceeds the catch-up cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Backlog {
+    /// Discard it (a server that fell behind skips ahead, as Minecraft does).
+    #[default]
+    Drop,
+    /// Keep it and run it in later frames.
+    Keep,
+}
+
+/// The fixed-rate simulation clock (a resource).
+///
+/// Each frame the runtime asks the clock how many fixed ticks are due
+/// ([`Clock::plan`]) and runs `PreTick`, `FixedTick` and `PostTick` that many
+/// times. The clock supports the controls parity runs need: freeze,
+/// single-step, sprint (run ticks as fast as possible) and a wall-clock
+/// independent time source.
+#[derive(Resource, Debug, Clone)]
+pub struct Clock {
+    step: Duration,
+    tick: u64,
+    sim_time: Duration,
+    accumulator: Duration,
+    mode: ClockMode,
+    pending_steps: u64,
+    sprint_remaining: u64,
+    sprint_budget: Duration,
+    max_catch_up: u32,
+    backlog: Backlog,
+    interpolation: f64,
+    ticks_this_frame: u32,
+}
+
+impl Clock {
+    /// A clock ticking `rate_hz` times per second, catching up at most
+    /// `max_catch_up` ticks per frame.
+    ///
+    /// # Panics
+    /// If `rate_hz` is not positive and finite or `max_catch_up` is zero.
+    pub fn new(rate_hz: f64, max_catch_up: u32) -> Self {
+        assert!(
+            rate_hz.is_finite() && rate_hz > 0.0,
+            "tick rate must be positive"
+        );
+        assert!(max_catch_up > 0, "max_catch_up must be at least 1");
+        Self {
+            step: Duration::from_secs_f64(1.0 / rate_hz),
+            tick: 0,
+            sim_time: Duration::ZERO,
+            accumulator: Duration::ZERO,
+            mode: ClockMode::Running,
+            pending_steps: 0,
+            sprint_remaining: 0,
+            sprint_budget: Duration::from_millis(50),
+            max_catch_up,
+            backlog: Backlog::Drop,
+            interpolation: 0.0,
+            ticks_this_frame: 0,
+        }
+    }
+
+    /// The fixed step.
+    pub fn step_duration(&self) -> Duration {
+        self.step
+    }
+
+    /// Ticks per second.
+    pub fn rate(&self) -> f64 {
+        1.0 / self.step.as_secs_f64()
+    }
+
+    /// Changes the tick rate. Keeps the tick count and simulated time.
+    pub fn set_rate(&mut self, rate_hz: f64) {
+        assert!(
+            rate_hz.is_finite() && rate_hz > 0.0,
+            "tick rate must be positive"
+        );
+        self.step = Duration::from_secs_f64(1.0 / rate_hz);
+    }
+
+    /// The number of the tick that is running, or of the last tick that ran
+    /// (1-based; 0 before the first tick).
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// Simulated time: ticks run times the step.
+    pub fn elapsed(&self) -> Duration {
+        self.sim_time
+    }
+
+    /// Fraction into the next tick, for interpolated rendering.
+    pub fn interpolation(&self) -> f64 {
+        self.interpolation
+    }
+
+    /// Ticks scheduled in the current frame.
+    pub fn ticks_this_frame(&self) -> u32 {
+        self.ticks_this_frame
+    }
+
+    /// Running or frozen.
+    pub fn mode(&self) -> ClockMode {
+        self.mode
+    }
+
+    /// Stops ticking until [`unfreeze`](Self::unfreeze). Requested steps
+    /// still run.
+    pub fn freeze(&mut self) {
+        self.mode = ClockMode::Frozen;
+        self.accumulator = Duration::ZERO;
+    }
+
+    /// Resumes ticking without replaying the time spent frozen.
+    pub fn unfreeze(&mut self) {
+        self.mode = ClockMode::Running;
+        self.accumulator = Duration::ZERO;
+    }
+
+    /// Whether the clock is frozen.
+    pub fn is_frozen(&self) -> bool {
+        self.mode == ClockMode::Frozen
+    }
+
+    /// Requests `ticks` extra ticks on the next frames (the usual way to step
+    /// a frozen clock).
+    pub fn step(&mut self, ticks: u64) {
+        self.pending_steps += ticks;
+    }
+
+    /// Runs `ticks` ticks as fast as the frame budget allows, ignoring the
+    /// tick rate (Minecraft's `/tick sprint`).
+    pub fn sprint(&mut self, ticks: u64) {
+        self.sprint_remaining = ticks;
+    }
+
+    /// Ticks of the current sprint still to run.
+    pub fn sprint_remaining(&self) -> u64 {
+        self.sprint_remaining
+    }
+
+    /// Wall time a sprinting frame may spend on ticks before it yields to
+    /// rendering and input (default 50 ms).
+    pub fn set_sprint_budget(&mut self, budget: Duration) {
+        self.sprint_budget = budget;
+    }
+
+    /// The sprint frame budget.
+    pub fn sprint_budget(&self) -> Duration {
+        self.sprint_budget
+    }
+
+    /// Catch-up cap per frame.
+    pub fn max_catch_up(&self) -> u32 {
+        self.max_catch_up
+    }
+
+    /// Sets the backlog policy.
+    pub fn set_backlog(&mut self, backlog: Backlog) {
+        self.backlog = backlog;
+    }
+
+    /// Plans the frame: returns how many ticks are due for `elapsed` frame
+    /// time. While sprinting this returns 0; the runtime then runs sprint
+    /// ticks until the budget is spent (see [`take_sprint_tick`](Self::take_sprint_tick)).
+    pub fn plan(&mut self, elapsed: Duration) -> u32 {
+        let mut due = 0u32;
+        if self.sprint_remaining == 0 && self.mode == ClockMode::Running {
+            self.accumulator += elapsed;
+            let ready = (self.accumulator.as_nanos() / self.step.as_nanos().max(1)) as u64;
+            let take = ready.min(u64::from(self.max_catch_up));
+            self.accumulator -= self.step * take as u32;
+            if ready > take && self.backlog == Backlog::Drop {
+                self.accumulator = Duration::ZERO;
+            }
+            due = take as u32;
+        }
+        let steps = self
+            .pending_steps
+            .min(u64::from(self.max_catch_up.saturating_sub(due)));
+        self.pending_steps -= steps;
+        due += steps as u32;
+        self.ticks_this_frame = due;
+        self.interpolation = if self.mode == ClockMode::Running && self.sprint_remaining == 0 {
+            self.accumulator.as_secs_f64() / self.step.as_secs_f64()
+        } else {
+            0.0
+        };
+        due
+    }
+
+    /// Consumes one sprint tick if any remain.
+    pub fn take_sprint_tick(&mut self) -> bool {
+        if self.sprint_remaining == 0 {
+            return false;
+        }
+        self.sprint_remaining -= 1;
+        self.ticks_this_frame += 1;
+        true
+    }
+
+    /// Advances the tick counter and simulated time (called by the runtime
+    /// at the start of each tick).
+    pub(crate) fn begin_tick(&mut self) {
+        self.tick += 1;
+        self.sim_time += self.step;
+    }
+}
+
+impl Default for Clock {
+    /// 20 ticks per second, catching up at most 10 ticks per frame.
+    fn default() -> Self {
+        Self::new(20.0, 10)
+    }
+}
+
+/// Per-frame timing (a resource).
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct FrameTime {
+    /// 1-based frame number; 0 before the first frame.
+    pub frame: u64,
+    /// Time accepted for this frame.
+    pub delta: Duration,
+    /// Total frame time accepted since start.
+    pub elapsed: Duration,
+}
+
+/// Where frame time comes from when the runtime drives itself.
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub enum TimeSource {
+    /// Measured wall-clock time.
+    Real,
+    /// Every frame advances by exactly this much, independent of the wall
+    /// clock (headless tests, replays, lock-step bots).
+    Fixed(Duration),
+}
