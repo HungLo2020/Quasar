@@ -509,10 +509,14 @@ pub struct GameWindow {
     platform: WindowPlatform,
     capture: std::cell::Cell<CursorCapture>,
     fullscreen_mode: std::cell::Cell<FullscreenMode>,
-    windowed_geometry: std::cell::Cell<Option<(Option<PhysicalPosition<i32>>, PhysicalSize<u32>)>>,
+    windowed_geometry: std::cell::Cell<Option<WindowedGeometry>>,
     #[cfg(feature = "diagnostics")]
     diagnostics: Option<Diagnostics>,
 }
+
+/// Outer position (when the platform reports one) and inner size of a
+/// window before it went fullscreen.
+type WindowedGeometry = (Option<PhysicalPosition<i32>>, PhysicalSize<u32>);
 
 /// How [`GameWindow::capture_cursor`] is holding the cursor.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -1037,7 +1041,7 @@ fn x11_key_layout() -> Result<quasar_input::KeyLayout, DesktopError> {
 }
 
 /// The character an X11 keysym types, for Latin-1 and Unicode keysyms.
-#[cfg(any(all(target_os = "linux", feature = "x11"), test))]
+#[cfg(all(target_os = "linux", feature = "x11"))]
 fn keysym_char(keysym: u32) -> Option<char> {
     match keysym {
         0x20..=0x7e | 0xa0..=0xff => char::from_u32(keysym),
@@ -1199,6 +1203,16 @@ mod tests {
         assert!(
             x11_window_id(RawWindowHandle::Xlib(XlibWindowHandle::new(0x1_0000_0000))).is_err()
         );
+    }
+
+    #[cfg(all(target_os = "linux", feature = "x11"))]
+    #[test]
+    fn latin1_and_unicode_keysyms_map_to_characters() {
+        assert_eq!(keysym_char(0x7a), Some('z'));
+        assert_eq!(keysym_char(0xf6), Some('ö'));
+        assert_eq!(keysym_char(0x0100_20ac), Some('€'));
+        assert_eq!(keysym_char(0xff0d), None, "Return is not a character");
+        assert_eq!(keysym_char(0xfe51), None, "dead keys are not characters");
     }
 
     #[test]
