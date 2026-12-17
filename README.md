@@ -124,6 +124,22 @@ future additions. Audio is provided by `quasar-audio`; see
 [the audio audit and feature matrix](docs/audio-audit.md) and
 [the implementation report](docs/audio-implementation-report.md).
 
+## Integrated engine layer (optional)
+
+Quasar is growing an optional integrated engine layer on top of the crates:
+one runtime, ECS, world, renderers and networking that MattMC and Black Ops
+will eventually run on in full. It is built and proven here first on two
+reference fixtures. The decision record is [docs/engine-layer.md](docs/engine-layer.md),
+the fixture gates are in [docs/engine-fixtures.md](docs/engine-fixtures.md) and
+the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
+
+| Crate | Responsibility |
+|---|---|
+| `quasar-ecs` | Facade over standalone `bevy_ecs` (games never name it) with insertion-ordered entity lists, an entity-major ordered walk, never-recycled game IDs and fixed-slot pools |
+| `quasar-runtime` | App builder, plugins, standard schedules (`Startup`, `Input`, `PreTick`/`FixedTick`/`PostTick` per tick, `Frame`, `Extract`, `Render`), parallel and ordered executors, a clock with freeze/step/sprint, roles and headless/windowed/host-driven run modes |
+
+Every crate above stays usable without this layer.
+
 ## Shared 3D and 2D rendering
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,

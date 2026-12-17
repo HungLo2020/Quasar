@@ -1,0 +1,24 @@
+# Standalone (not a workspace member) so normal builds never compile the
+# comparison libraries. Run from this directory:
+#   cargo run --release                       # quasar-ecs and plain records
+#   cargo run --release --features compare    # plus hecs, shipyard, flecs
+[package]
+name = "ecs-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+compare = ["dep:hecs", "dep:shipyard", "dep:flecs_ecs"]
+
+[dependencies]
+quasar-ecs = { path = "../../crates/quasar-ecs" }
+hecs = { version = "0.11.4", optional = true }
+shipyard = { version = "0.11.5", optional = true }
+flecs_ecs = { version = "0.2.2", optional = true }
+
+[profile.release]
+opt-level = 3
+codegen-units = 16

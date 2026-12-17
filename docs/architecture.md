@@ -1,5 +1,11 @@
 # Architecture and extension guide
 
+## Engine layer
+
+The optional integrated engine layer (runtime, ECS, world, render graph,
+replication, tools) sits above every crate in this guide and never below it.
+See [the engine layer decision record](engine-layer.md).
+
 ## Ownership
 
 Pong's `main.rs` selects desktop or headless execution. `lib.rs` contains only

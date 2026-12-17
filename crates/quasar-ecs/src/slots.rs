@@ -23,8 +23,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 /// How a pool hands out slots.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct SlotPolicy {
     /// Slots below this index are only filled explicitly (for example the
     /// client slots `0..MAX_CLIENTS`).
@@ -36,7 +35,6 @@ pub struct SlotPolicy {
     /// and IW relax it during the first seconds of a level).
     pub delay_after: u64,
 }
-
 
 /// Returned when no slot is free (or an explicit slot is taken or out of
 /// range).
