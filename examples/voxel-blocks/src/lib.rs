@@ -91,7 +91,10 @@ fn percentile(samples: &[f64], p: f64) -> f64 {
 impl Application for HeadlessApp {
     type Error = BlocksError;
     fn setup(&mut self, _: &mut AppContext<'_>) -> Result<()> {
-        let mut world = world::BlockWorld::new(
+        let content = content::Content::from_settings(&self.settings.packs, self.settings.sculpted)
+            .map_err(err)?;
+        let mut world = world::BlockWorld::with_content(
+            content,
             self.settings.seed,
             self.settings.radius,
             self.settings.workers,

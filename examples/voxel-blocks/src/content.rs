@@ -67,58 +67,207 @@ pub struct Content {
     pub sculpted: bool,
 }
 
-impl Content {
-    pub fn new() -> Self {
-        let mut catalog = BlockCatalog::new();
-        let library = ModelLibrary::new();
-        let side = |s: u32, top: u32, bottom: u32| [s, s, bottom, top, s, s];
-        let stone = catalog.add(BlockDef::cube("stone", tex::STONE));
-        let dirt = catalog.add(BlockDef::cube("dirt", tex::DIRT));
-        let grass = catalog.add(
-            BlockDef::cube("grass", tex::GRASS_SIDE).with_materials(side(
-                tex::GRASS_SIDE,
-                tex::GRASS_TOP,
-                tex::DIRT,
-            )),
+/// One block record of the `blocks` content table.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockRecord {
+    pub id: String,
+    /// Display name (defaults to the id).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// One tile for every face.
+    #[serde(default)]
+    pub texture: Option<String>,
+    #[serde(default)]
+    pub side: Option<String>,
+    #[serde(default)]
+    pub top: Option<String>,
+    #[serde(default)]
+    pub bottom: Option<String>,
+    /// `solid` (default), `cutout` or `translucent`.
+    #[serde(default)]
+    pub layer: Option<String>,
+    #[serde(default)]
+    pub emission: u8,
+    /// Partial height (a slab is 0.5).
+    #[serde(default)]
+    pub height: Option<f32>,
+    /// Box `[[min], [max]]` in block space.
+    #[serde(default)]
+    pub bounds: Option<[[f32; 3]; 2]>,
+}
+
+/// Texture tiles by name.
+pub fn texture_index(name: &str) -> Option<u32> {
+    Some(match name {
+        "stone" => tex::STONE,
+        "dirt" => tex::DIRT,
+        "grass_top" => tex::GRASS_TOP,
+        "grass_side" => tex::GRASS_SIDE,
+        "glass" => tex::GLASS,
+        "leaves" => tex::LEAVES,
+        "lamp" => tex::LAMP,
+        "planks" => tex::PLANKS,
+        "sand" => tex::SAND,
+        "log_side" => tex::LOG_SIDE,
+        "log_top" => tex::LOG_TOP,
+        "ore" => tex::ORE,
+        "ore_glow" => tex::ORE_GLOW,
+        _ => return None,
+    })
+}
+
+impl quasar_config::content::ContentRecord for BlockRecord {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn validate(&self, v: &mut quasar_config::content::Validator) {
+        v.non_empty("id", &self.id);
+        v.range("emission", self.emission, 0, 15);
+        let faces = [&self.side, &self.top, &self.bottom];
+        v.check(
+            self.texture.is_some() != faces.iter().any(|f| f.is_some()),
+            "texture",
+            "give either `texture` or `side`/`top`/`bottom`",
         );
-        let sand = catalog.add(BlockDef::cube("sand", tex::SAND));
-        let log = catalog.add(BlockDef::cube("log", tex::LOG_SIDE).with_materials(side(
-            tex::LOG_SIDE,
-            tex::LOG_TOP,
-            tex::LOG_TOP,
-        )));
-        let leaves = catalog.add(BlockDef::cube("leaves", tex::LEAVES).with_layer(Layer::Cutout));
-        let glass = catalog.add(BlockDef::cube("glass", tex::GLASS).with_layer(Layer::Translucent));
-        let lamp = catalog.add(BlockDef::cube("lamp", tex::LAMP).with_emission(14));
-        let planks = catalog.add(BlockDef::cube("planks", tex::PLANKS));
-        // A half block: a native partial-height block. Its full bottom face,
-        // open top and half-height sides (which only cull against other half
-        // blocks) are derived from its bounds.
-        let slab = catalog.add(BlockDef::cube("slab", tex::PLANKS).with_height(0.5));
-        // Glows through its emissive mask only; worldgen places no light
-        // emitters, so it adds no voxel light.
-        let ore = catalog.add(BlockDef::cube("crystal ore", tex::ORE));
-        let torch = catalog.add(
-            BlockDef::cube("torch", tex::LAMP)
-                .with_bounds([0.4375, 0.0, 0.4375], [0.5625, 0.625, 0.5625])
-                .with_emission(14),
+        for (field, tile) in [
+            ("texture", &self.texture),
+            ("side", &self.side),
+            ("top", &self.top),
+            ("bottom", &self.bottom),
+        ] {
+            if let Some(t) = tile {
+                v.check(
+                    texture_index(t).is_some(),
+                    field,
+                    format!("unknown texture `{t}`"),
+                );
+            }
+        }
+        if let Some(layer) = &self.layer {
+            v.check(
+                matches!(layer.as_str(), "solid" | "cutout" | "translucent"),
+                "layer",
+                format!("unknown layer `{layer}`"),
+            );
+        }
+        if let Some(h) = self.height {
+            v.check(h > 0.0 && h <= 1.0, "height", "must be in (0, 1]");
+        }
+        v.check(
+            !(self.height.is_some() && self.bounds.is_some()),
+            "bounds",
+            "give `height` or `bounds`, not both",
         );
-        let glowstone = catalog.add(BlockDef::cube("glowstone", tex::LAMP).with_emission(15));
-        let blocks = Blocks {
-            stone,
-            dirt,
-            grass,
-            sand,
-            log,
-            leaves,
-            glass,
-            lamp,
-            planks,
-            slab,
-            ore,
-            torch,
-            glowstone,
+    }
+}
+
+impl BlockRecord {
+    fn def(&self) -> BlockDef {
+        let tile = |t: &Option<String>| t.as_deref().and_then(texture_index);
+        let name = self.name.as_deref().unwrap_or(&self.id);
+        let mut def = match tile(&self.texture) {
+            Some(t) => BlockDef::cube(name, t),
+            None => {
+                let (s, top, bottom) = (
+                    tile(&self.side).unwrap_or(0),
+                    tile(&self.top).unwrap_or(0),
+                    tile(&self.bottom).unwrap_or(0),
+                );
+                BlockDef::cube(name, s).with_materials([s, s, bottom, top, s, s])
+            }
         };
+        match self.layer.as_deref() {
+            Some("cutout") => def = def.with_layer(Layer::Cutout),
+            Some("translucent") => def = def.with_layer(Layer::Translucent),
+            _ => {}
+        }
+        if let Some(h) = self.height {
+            def = def.with_height(h);
+        }
+        if let Some([min, max]) = self.bounds {
+            def = def.with_bounds(min, max);
+        }
+        if self.emission > 0 {
+            def = def.with_emission(self.emission);
+        }
+        def
+    }
+}
+
+/// The base content pack, embedded so the game runs without files.
+pub fn base_pack() -> quasar_config::packs::Pack {
+    quasar_config::packs::Pack::new("base")
+        .with_file("pack.toml", include_str!("../content/base/pack.toml"))
+        .with_file(
+            "data/blocks.toml",
+            include_str!("../content/base/data/blocks.toml"),
+        )
+        .with_file(
+            "tags/blocks/hotbar.toml",
+            include_str!("../content/base/tags/blocks/hotbar.toml"),
+        )
+        .with_file(
+            "tags/blocks/sculpted.toml",
+            include_str!("../content/base/tags/blocks/sculpted.toml"),
+        )
+}
+
+impl Content {
+    /// The base content.
+    pub fn new() -> Self {
+        Self::with_packs(Vec::new()).expect("the embedded base content is valid")
+    }
+
+    /// The base content with data packs layered on top (lowest priority
+    /// first). Blocks keep their numeric IDs unless a pack removes one.
+    pub fn with_packs(
+        packs: Vec<quasar_config::packs::Pack>,
+    ) -> Result<Self, quasar_config::content::ContentErrors> {
+        use quasar_config::content::{ContentError, ContentErrors, ContentRegistry};
+        let mut registry = ContentRegistry::new();
+        registry.register::<BlockRecord>("blocks");
+        let mut stack = quasar_config::packs::PackStack::new();
+        stack.push(base_pack());
+        for pack in packs {
+            stack.push(pack);
+        }
+        let load = stack.load(&registry)?;
+        let snapshot = registry.snapshot();
+        let table = snapshot
+            .table::<BlockRecord>("blocks")
+            .expect("blocks table loaded");
+        let ids = &load.ids["blocks"];
+        let mut catalog = BlockCatalog::new();
+        for id in ids.ids() {
+            catalog.add(table.get(id).expect("merged record").def());
+        }
+        let need = |id: &str| -> Result<u16, ContentErrors> {
+            ids.number(id).map(|n| n as u16 + 1).ok_or_else(|| {
+                ContentErrors(vec![ContentError {
+                    table: "blocks".into(),
+                    record: Some(id.into()),
+                    field: None,
+                    message: "the game needs this block".into(),
+                }])
+            })
+        };
+        let blocks = Blocks {
+            stone: need("stone")?,
+            dirt: need("dirt")?,
+            grass: need("grass")?,
+            sand: need("sand")?,
+            log: need("log")?,
+            leaves: need("leaves")?,
+            glass: need("glass")?,
+            lamp: need("lamp")?,
+            planks: need("planks")?,
+            slab: need("slab")?,
+            ore: need("ore")?,
+            torch: need("torch")?,
+            glowstone: need("glowstone")?,
+        };
+        let library = ModelLibrary::new();
         let opaque = opaque_table(&catalog);
         let emission = catalog.defs().iter().map(|d| d.emission).collect();
         let filter = catalog
@@ -131,22 +280,45 @@ impl Content {
             .iter()
             .map(|d| if d.collision { d.bounds[1][1] } else { 0.0 })
             .collect();
-        let bevel = (0..catalog_len(&blocks))
-            .map(|id| (id == stone || id == ore).then_some(1.0))
+        // Block 0 is air; registry record `n` is block `n + 1`.
+        let bevel = std::iter::once(None)
+            .chain(
+                ids.ids()
+                    .iter()
+                    .map(|id| load.has_tag("blocks", "sculpted", id).then_some(1.0)),
+            )
             .collect();
-        Self {
+        let hotbar = load
+            .tag("blocks", "hotbar")
+            .iter()
+            .filter_map(|id| ids.number(id).map(|n| n as u16 + 1))
+            .collect();
+        Ok(Self {
             library,
             blocks,
             opaque,
             emission,
             filter,
             collision,
-            hotbar: vec![stone, dirt, grass, planks, slab, glass, leaves, lamp, log],
+            hotbar,
             bevel,
             catalog,
             sculpted: false,
-        }
+        })
     }
+    /// The base content with the data pack directories `packs` (lowest
+    /// first), in the classic or sculpted style.
+    pub fn from_settings(
+        packs: &[std::path::PathBuf],
+        sculpted: bool,
+    ) -> Result<Self, quasar_config::content::ContentErrors> {
+        let packs = packs.iter().map(quasar_config::packs::Pack::dir).collect();
+        Ok(Self {
+            sculpted,
+            ..Self::with_packs(packs)?
+        })
+    }
+
     /// The same content meshed in the sculpted style.
     pub fn sculpted() -> Self {
         Self {
@@ -163,11 +335,6 @@ impl Default for Content {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// One past the highest block ID.
-fn catalog_len(blocks: &Blocks) -> u16 {
-    blocks.glowstone + 1
 }
 
 fn hash(x: u32, y: u32, salt: u32) -> u32 {

@@ -176,3 +176,41 @@ fn streaming_order_replays_exactly() {
     };
     assert_eq!(run(), run());
 }
+
+#[test]
+fn resource_packs_override_single_files() {
+    use quasar_assets::{AssetServer, BytesLoader, LayeredSource, MemorySource};
+    use std::sync::Arc;
+    let mut base = MemorySource::new("base");
+    base.insert("textures/stone.png", b"base stone".to_vec())
+        .unwrap();
+    base.insert("textures/dirt.png", b"base dirt".to_vec())
+        .unwrap();
+    let mut pack = MemorySource::new("hd");
+    pack.insert("textures/stone.png", b"hd stone".to_vec())
+        .unwrap();
+    let mut layers = LayeredSource::new("resources");
+    layers
+        .push("base", Arc::new(base))
+        .push("hd", Arc::new(pack));
+    assert_eq!(layers.provider(&p("textures/stone.png")), Some("hd"));
+    assert_eq!(layers.provider(&p("textures/dirt.png")), Some("base"));
+    let mut server = AssetServer::new();
+    server.register(BytesLoader);
+    server.mount("", Arc::new(layers)).unwrap();
+    assert_eq!(
+        server
+            .load::<BytesLoader>("textures/stone.png")
+            .unwrap()
+            .as_slice(),
+        b"hd stone"
+    );
+    assert_eq!(
+        server
+            .load::<BytesLoader>("textures/dirt.png")
+            .unwrap()
+            .as_slice(),
+        b"base dirt"
+    );
+    assert!(server.load::<BytesLoader>("textures/none.png").is_err());
+}

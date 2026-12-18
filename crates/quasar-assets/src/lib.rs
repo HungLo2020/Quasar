@@ -64,7 +64,7 @@ pub use hot_reload::{AssetWatcher, WatchBatch, source_root, watchers_for_server}
 pub use loader::{Asset, AssetLoader, Bytes, BytesLoader, LoadContext};
 pub use path::{AssetPath, StableId};
 pub use server::{AssetId, AssetServer, CacheBudget, CacheStats, Handle, InvalidationReport};
-pub use source::{AssetSource, FileSource, MemorySource};
+pub use source::{AssetSource, FileSource, LayeredSource, MemorySource};
 
 pub(crate) use loader::ErasedLoader;
 pub(crate) use source::SharedSource;

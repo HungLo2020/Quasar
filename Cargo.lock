@@ -4958,6 +4958,7 @@ dependencies = [
  "png 0.17.16",
  "quasar-app",
  "quasar-compat-java",
+ "quasar-config",
  "quasar-core",
  "quasar-diagnostics",
  "quasar-ecs",
@@ -4980,6 +4981,7 @@ dependencies = [
  "quasar-voxel-world",
  "quasar-window",
  "serde",
+ "tempfile",
  "vulkanic-gal",
 ]
 

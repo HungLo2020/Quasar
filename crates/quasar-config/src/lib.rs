@@ -25,6 +25,8 @@
 
 #[cfg(feature = "json")]
 pub mod content;
+#[cfg(feature = "json")]
+pub mod packs;
 
 use std::path::Path;
 use std::{collections::BTreeMap, error::Error, fmt, path::PathBuf, str::FromStr};

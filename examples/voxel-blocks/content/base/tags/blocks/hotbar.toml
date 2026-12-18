@@ -1,0 +1,2 @@
+# The hotbar, in slot order.
+values = ["stone", "dirt", "grass", "planks", "slab", "glass", "leaves", "lamp", "log"]

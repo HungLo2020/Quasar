@@ -222,3 +222,81 @@ impl AssetSource for MemorySource {
 
 /// Type-erased source used by mounts.
 pub(crate) type SharedSource = Arc<dyn AssetSource>;
+
+/// Resource packs: several sources stacked under one mount. Reads come from
+/// the highest layer that has the file, so a pack overrides individual
+/// files of the layers below it.
+pub struct LayeredSource {
+    name: String,
+    layers: Vec<(String, Arc<dyn AssetSource>)>,
+}
+
+impl LayeredSource {
+    /// An empty stack.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            layers: Vec::new(),
+        }
+    }
+
+    /// Adds a layer above the others.
+    pub fn push(&mut self, name: impl Into<String>, source: Arc<dyn AssetSource>) -> &mut Self {
+        self.layers.push((name.into(), source));
+        self
+    }
+
+    /// Removes a layer by name. Returns whether it was there.
+    pub fn remove(&mut self, name: &str) -> bool {
+        let before = self.layers.len();
+        self.layers.retain(|(n, _)| n != name);
+        before != self.layers.len()
+    }
+
+    /// Layer names, lowest first.
+    pub fn layers(&self) -> impl Iterator<Item = &str> {
+        self.layers.iter().map(|(n, _)| n.as_str())
+    }
+
+    /// The layer a path is read from.
+    pub fn provider(&self, path: &AssetPath) -> Option<&str> {
+        self.layers
+            .iter()
+            .rev()
+            .find(|(_, s)| s.exists(path))
+            .map(|(n, _)| n.as_str())
+    }
+}
+
+impl AssetSource for LayeredSource {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn read(&self, path: &AssetPath) -> Result<Vec<u8>, AssetError> {
+        for (_, source) in self.layers.iter().rev() {
+            if source.exists(path) {
+                return source.read(path);
+            }
+        }
+        Err(AssetError::at(
+            AssetErrorKind::NotFound,
+            path,
+            "in no layer",
+        ))
+    }
+    fn read_limited(&self, path: &AssetPath, max_bytes: usize) -> Result<Vec<u8>, AssetError> {
+        for (_, source) in self.layers.iter().rev() {
+            if source.exists(path) {
+                return source.read_limited(path, max_bytes);
+            }
+        }
+        Err(AssetError::at(
+            AssetErrorKind::NotFound,
+            path,
+            "in no layer",
+        ))
+    }
+    fn exists(&self, path: &AssetPath) -> bool {
+        self.layers.iter().any(|(_, s)| s.exists(path))
+    }
+}

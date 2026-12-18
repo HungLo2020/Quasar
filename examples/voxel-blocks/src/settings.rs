@@ -33,6 +33,8 @@ pub struct Settings {
     pub clients: usize,
     /// Client name for `--connect` (`player` drives the player; others are bots).
     pub name: String,
+    /// Data pack directories layered over the base content, lowest first.
+    pub packs: Vec<PathBuf>,
 }
 
 /// How a headless networked run plays.
@@ -70,6 +72,7 @@ impl Default for Settings {
             net: None,
             clients: 1,
             name: "player".into(),
+            packs: Vec::new(),
         }
     }
 }
@@ -120,6 +123,9 @@ impl Settings {
                     settings.net = Some(NetMode::Connect(value(&mut arguments, "--connect")?));
                     settings.headless = true;
                 }
+                "--pack" => settings
+                    .packs
+                    .push(PathBuf::from(value(&mut arguments, "--pack")?)),
                 "--clients" => settings.clients = number(&mut arguments, "--clients")?,
                 "--name" => settings.name = value(&mut arguments, "--name")?,
                 "--autoplay" => settings.autoplay = true,
@@ -186,6 +192,7 @@ OPTIONS:
     --listen                   Singleplayer in listen mode (server + player over an in-memory link)
     --serve ADDR               Dedicated TCP server (waits for --clients N, default 1)
     --connect ADDR             Headless TCP client; --name player drives the player, others are bots
+    --pack DIR                 Layer a data pack over the base blocks (repeatable)
     --ticks N                  Headless tick budget (default 600)
     --seed N                   World seed
     --radius N                 View radius in chunks (default 8)

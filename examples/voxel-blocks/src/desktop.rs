@@ -85,12 +85,13 @@ impl BlocksApp {
 
     fn initialize(&mut self, context: &mut AppContext<'_>) -> Result<()> {
         if self.world.is_none() {
+            let content = voxel_blocks::content::Content::from_settings(
+                &self.settings.packs,
+                self.settings.sculpted,
+            )
+            .map_err(|e| BlocksError::invalid(e.to_string()))?;
             let mut world = BlockWorld::with_content(
-                if self.settings.sculpted {
-                    voxel_blocks::content::Content::sculpted()
-                } else {
-                    voxel_blocks::content::Content::new()
-                },
+                content,
                 self.settings.seed,
                 self.settings.radius,
                 self.settings.workers,

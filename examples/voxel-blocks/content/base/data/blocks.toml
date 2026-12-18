@@ -1,0 +1,70 @@
+# Block definitions. Order is the numeric block ID order. Packs override a
+# block by id, add blocks after these, or remove them (see docs/content-packs.md).
+#
+# texture: one tile for every face; or side/top/bottom tiles.
+# layer: solid (default), cutout, translucent. emission: 0..=15.
+# height: a partial-height block; bounds: [[min], [max]] in 0..=1.
+
+[[blocks]]
+id = "stone"
+texture = "stone"
+
+[[blocks]]
+id = "dirt"
+texture = "dirt"
+
+[[blocks]]
+id = "grass"
+side = "grass_side"
+top = "grass_top"
+bottom = "dirt"
+
+[[blocks]]
+id = "sand"
+texture = "sand"
+
+[[blocks]]
+id = "log"
+side = "log_side"
+top = "log_top"
+bottom = "log_top"
+
+[[blocks]]
+id = "leaves"
+texture = "leaves"
+layer = "cutout"
+
+[[blocks]]
+id = "glass"
+texture = "glass"
+layer = "translucent"
+
+[[blocks]]
+id = "lamp"
+texture = "lamp"
+emission = 14
+
+[[blocks]]
+id = "planks"
+texture = "planks"
+
+[[blocks]]
+id = "slab"
+texture = "planks"
+height = 0.5
+
+[[blocks]]
+id = "ore"
+name = "crystal ore"
+texture = "ore"
+
+[[blocks]]
+id = "torch"
+texture = "lamp"
+bounds = [[0.4375, 0.0, 0.4375], [0.5625, 0.625, 0.5625]]
+emission = 14
+
+[[blocks]]
+id = "glowstone"
+texture = "lamp"
+emission = 15
