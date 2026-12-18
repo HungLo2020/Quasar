@@ -8,6 +8,8 @@
 //! - FIFO/priority ordering within a worker pool;
 //! - dependency graphs with failure/cancellation propagation;
 //! - cooperative cancellation and panic containment;
+//! - scoped jobs ([`JobPool::scope`]) that borrow from the caller's stack and
+//!   return results in spawn order;
 //! - a deterministic, single-threaded manual mode for headless tests;
 //! - graceful explicit shutdown (drop only signals cancellation and detaches);
 //! - per-pool metrics and optional `quasar-diagnostics` events.
@@ -37,6 +39,9 @@
 //! Tasks are not forced onto a mandatory global thread pool. A caller can use a
 //! manual pool in tests or create one pool per subsystem/world with its own
 //! limits.
+
+mod scope;
+pub use scope::Scope;
 
 use std::{
     any::Any,

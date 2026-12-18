@@ -41,6 +41,7 @@ mod app;
 mod clock;
 pub mod determinism;
 mod input;
+mod jobs;
 mod run;
 
 pub use app::{
@@ -49,6 +50,7 @@ pub use app::{
 };
 pub use clock::{Backlog, Clock, ClockMode, FrameTime, TimeSource};
 pub use input::Input;
+pub use jobs::{EngineJobs, JobsPlugin};
 #[cfg(feature = "desktop")]
 pub use quasar_app::AppConfig as WindowedConfig;
 #[cfg(feature = "desktop")]
@@ -88,9 +90,9 @@ pub mod prelude {
         WindowedConfig, run_windowed,
     };
     pub use crate::{
-        App, AppExit, Backlog, Clock, ClockMode, Extract, FixedTick, Frame, FrameTime, HeadlessRun,
-        Input, InputSchedule, Plugin, PostTick, PreTick, Render, Role, ScheduleMode, Shutdown,
-        Startup, Suspend, TickEnd, TimeSource, run_headless,
+        App, AppExit, Backlog, Clock, ClockMode, EngineJobs, Extract, FixedTick, Frame, FrameTime,
+        HeadlessRun, Input, InputSchedule, JobsPlugin, Plugin, PostTick, PreTick, Render, Role,
+        ScheduleMode, Shutdown, Startup, Suspend, TickEnd, TimeSource, run_headless,
     };
     pub use quasar_ecs::prelude::*;
 }

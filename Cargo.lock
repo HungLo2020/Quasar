@@ -3501,6 +3501,7 @@ dependencies = [
  "quasar-core",
  "quasar-ecs",
  "quasar-input",
+ "quasar-jobs",
  "quasar-sim",
  "quasar-window",
 ]

@@ -19,6 +19,7 @@ quasar-app.workspace = true
 quasar-core.workspace = true
 quasar-ecs.workspace = true
 quasar-input.workspace = true
+quasar-jobs.workspace = true
 quasar-sim.workspace = true
 quasar-window = { workspace = true, optional = true }
 

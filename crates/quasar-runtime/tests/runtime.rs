@@ -218,3 +218,36 @@ fn roles() {
     app.set_role(Role::Server);
     assert_eq!(*app.world().resource::<Role>(), Role::Server);
 }
+
+#[test]
+fn systems_borrow_world_data_in_scoped_engine_jobs() {
+    #[derive(Resource)]
+    struct Heights(Vec<u32>);
+    #[derive(Resource, Default)]
+    struct Sums(Vec<u32>);
+    for workers in [None, Some(3)] {
+        let mut app = App::new();
+        app.add_plugins(quasar_runtime::JobsPlugin { workers })
+            .insert_resource(Heights((0..1000).collect()))
+            .init_resource::<Sums>()
+            .add_systems(
+                FixedTick,
+                |jobs: Res<quasar_runtime::EngineJobs>,
+                 heights: Res<Heights>,
+                 mut sums: ResMut<Sums>| {
+                    sums.0 = jobs
+                        .scope(|s| {
+                            for chunk in heights.0.chunks(100) {
+                                s.spawn(move || chunk.iter().sum::<u32>());
+                            }
+                        })
+                        .unwrap();
+                },
+            );
+        app.run_ticks(1);
+        let sums = &app.world().resource::<Sums>().0;
+        assert_eq!(sums.len(), 10);
+        assert_eq!(sums[0], (0..100).sum::<u32>());
+        assert_eq!(sums.iter().sum::<u32>(), 499_500);
+    }
+}
