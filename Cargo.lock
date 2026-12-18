@@ -3024,6 +3024,7 @@ dependencies = [
  "png 0.17.16",
  "quasar-animation",
  "quasar-app",
+ "quasar-config",
  "quasar-core",
  "quasar-diagnostics",
  "quasar-frame",
@@ -5032,6 +5033,7 @@ version = "0.2.28"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
+ "quasar-config",
  "quasar-core",
  "quasar-diagnostics",
  "quasar-frame",

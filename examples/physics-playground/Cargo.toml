@@ -15,6 +15,7 @@ desktop = [
 ]
 
 [dependencies]
+quasar-config.workspace = true
 quasar-animation.workspace = true
 quasar-app.workspace = true
 quasar-core.workspace = true

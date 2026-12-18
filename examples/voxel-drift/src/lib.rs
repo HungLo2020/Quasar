@@ -54,6 +54,12 @@ impl std::fmt::Display for DriftError {
     }
 }
 impl std::error::Error for DriftError {}
+
+impl From<quasar_config::CliError> for DriftError {
+    fn from(error: quasar_config::CliError) -> Self {
+        Self::invalid(error.to_string())
+    }
+}
 pub type Result<T> = std::result::Result<T, DriftError>;
 
 fn err(error: impl std::fmt::Display) -> DriftError {

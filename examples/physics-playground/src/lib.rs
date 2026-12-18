@@ -23,6 +23,12 @@ impl std::fmt::Display for PlaygroundError {
     }
 }
 impl std::error::Error for PlaygroundError {}
+
+impl From<quasar_config::CliError> for PlaygroundError {
+    fn from(error: quasar_config::CliError) -> Self {
+        Self::invalid(error.to_string())
+    }
+}
 pub type Result<T> = std::result::Result<T, PlaygroundError>;
 
 pub fn diagnostics(settings: &Settings) -> Diagnostics {

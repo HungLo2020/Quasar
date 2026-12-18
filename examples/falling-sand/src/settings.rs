@@ -1,5 +1,6 @@
 //! Command-line configuration for the falling-sand demo.
 use crate::SandError;
+use quasar_config::next_value as value;
 use quasar_diagnostics::Level;
 use std::path::{Path, PathBuf};
 
@@ -231,10 +232,4 @@ OPTIONS:
     --version                  Show version
 "
     }
-}
-
-fn value(arguments: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, SandError> {
-    arguments
-        .next()
-        .ok_or_else(|| SandError::invalid(format!("{flag} needs a value")))
 }

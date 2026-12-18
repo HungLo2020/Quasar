@@ -30,6 +30,12 @@ impl std::fmt::Display for BlocksError {
     }
 }
 impl std::error::Error for BlocksError {}
+
+impl From<quasar_config::CliError> for BlocksError {
+    fn from(error: quasar_config::CliError) -> Self {
+        Self::invalid(error.to_string())
+    }
+}
 pub type Result<T> = std::result::Result<T, BlocksError>;
 
 fn err(error: impl std::fmt::Display) -> BlocksError {

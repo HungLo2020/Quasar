@@ -1121,6 +1121,26 @@ impl CommonArgs {
     }
 }
 
+/// Takes the value that follows `flag` in a game's own argument loop.
+///
+/// [`CommonArgs`] covers the options Quasar owns; games still parse their
+/// own flags (`--seed N`, `--width N`). These two helpers are the shared
+/// part of such a loop, so every game reports a missing or malformed value
+/// the same way.
+pub fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, CliError> {
+    value(args, None, flag)
+}
+
+/// [`next_value`] parsed as `T`.
+pub fn next_parsed<T: std::str::FromStr>(
+    args: &mut impl Iterator<Item = String>,
+    flag: &str,
+) -> Result<T, CliError> {
+    let text = next_value(args, flag)?;
+    text.parse()
+        .map_err(|_| CliError::new(flag, format!("invalid value '{text}'")))
+}
+
 fn value(
     args: &mut impl Iterator<Item = String>,
     inline: Option<&str>,

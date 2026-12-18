@@ -26,6 +26,12 @@ impl std::fmt::Display for SandError {
 }
 impl std::error::Error for SandError {}
 
+impl From<quasar_config::CliError> for SandError {
+    fn from(error: quasar_config::CliError) -> Self {
+        Self::invalid(error.to_string())
+    }
+}
+
 pub type Result<T> = std::result::Result<T, SandError>;
 
 pub fn diagnostics(settings: &Settings) -> Diagnostics {

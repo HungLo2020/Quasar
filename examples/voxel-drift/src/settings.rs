@@ -1,5 +1,6 @@
 //! Command-line configuration.
 use crate::DriftError;
+use quasar_config::{next_parsed as number, next_value as value};
 use quasar_diagnostics::Level;
 use std::path::PathBuf;
 
@@ -39,21 +40,6 @@ impl Default for Settings {
             log_level: Level::Info,
         }
     }
-}
-
-fn value(arguments: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, DriftError> {
-    arguments
-        .next()
-        .ok_or_else(|| DriftError::invalid(format!("{flag} needs a value")))
-}
-
-fn number<T: std::str::FromStr>(
-    arguments: &mut impl Iterator<Item = String>,
-    flag: &str,
-) -> Result<T, DriftError> {
-    value(arguments, flag)?
-        .parse()
-        .map_err(|_| DriftError::invalid(format!("{flag} needs a number")))
 }
 
 impl Settings {
