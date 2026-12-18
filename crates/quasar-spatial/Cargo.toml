@@ -11,6 +11,7 @@ default = []
 math = ["dep:quasar-math"]
 
 [dependencies]
+quasar-core.workspace = true
 quasar-math = { workspace = true, optional = true }
 
 [dev-dependencies]

@@ -1,6 +1,6 @@
 # Spatial indexing and geometric queries
 
-`quasar-spatial` addresses Quasar issue **#37**. It is a dependency-free,
+`quasar-spatial` addresses Quasar issue **#37**. It has no third-party dependencies (only `quasar-core`) and is a
 headless library for culling, collision candidate selection, AI proximity,
 network interest management and any other system that needs fast geometric
 queries without owning a scene, ECS or renderer.
@@ -79,16 +79,25 @@ on the development host: 20,000 boxes, cell size 8, 2,000 queries, 2,000 rays an
 
 | Operation | Mean | p50 | p99 | Max |
 |---|---:|---:|---:|---:|
-| AABB query | 17.5 µs | 8.9 µs | 15.5 µs | 27.8 µs |
-| First ray | 8.2 µs | 8.2 µs | 14.3 µs | 24.1 µs |
-| Brute-force query | 73.1 µs | — | — | — |
-| Moving update | 1.3 µs | 1.1 µs | 2.4 µs | — |
+| AABB query | 8.7 µs | 3.9 µs | 8.2 µs | 28.6 µs |
+| Ray (all hits) | 4.4 µs | 4.2 µs | 9.3 µs | — |
+| Brute-force query | 83.4 µs | — | — | — |
+| Moving update | 0.97 µs | 0.72 µs | 2.2 µs | — |
 
-The build took 13.7 ms and retained approximately 4.16 MB by `GridMemory`
-accounting. Results depend on object size distribution, query size, cache state
-and hardware. The example is a reproducible local probe, not a cross-machine
-benchmark suite. Memory accounting excludes allocator metadata and hash-map
-overhead, so treat it as a lower-bound estimate.
+Measured on a 4-core cloud host (December 2026). On the same host the
+previous layout, which kept only ids in each cell and looked every candidate
+up in the ordered entry map, measured 16.5 µs mean / 8.2 µs p50 per query,
+7.6 µs per ray and 1.5 µs per update. Cells now store each item's bounds
+beside its id, use a fast integer hash (`quasar_core::FxHashMap`), and
+queries collect into the caller's vector and sort once. An `update` that stays
+inside the same cells rewrites the stored bounds in place.
+
+The build took 15–17 ms and retains approximately 6.2 MB by `GridMemory`
+accounting (bounds are duplicated into each covered cell). Results depend on
+object size distribution, query size, cache state and hardware. The example is
+a reproducible local probe, not a cross-machine benchmark suite. Memory
+accounting excludes allocator metadata and hash-map overhead, so treat it as a
+lower-bound estimate.
 
 ## Integration points
 

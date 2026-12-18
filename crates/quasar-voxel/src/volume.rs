@@ -3,50 +3,10 @@ use crate::chunk::{ChannelId, Chunk, Schema};
 use crate::layout::ChunkLayout;
 use crate::storage::{Raw, Value};
 use quasar_math::{IVec3, UVec3};
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
-/// Small, fast, deterministic hasher for integer keys (FxHash). Map lookups
-/// never affect outputs; ordered iteration goes through sorted keys.
-#[derive(Default, Clone, Copy)]
-pub struct FxHasher(u64);
-impl Hasher for FxHasher {
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.add(u64::from(*b));
-        }
-    }
-    #[inline]
-    fn write_u32(&mut self, v: u32) {
-        self.add(u64::from(v));
-    }
-    #[inline]
-    fn write_i32(&mut self, v: i32) {
-        self.add(u64::from(v as u32));
-    }
-    #[inline]
-    fn write_u64(&mut self, v: u64) {
-        self.add(v);
-    }
-    #[inline]
-    fn write_usize(&mut self, v: usize) {
-        self.add(v as u64);
-    }
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-}
-impl FxHasher {
-    #[inline]
-    fn add(&mut self, v: u64) {
-        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-    }
-}
-/// `HashMap` keyed with [`FxHasher`].
-pub type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+// Map lookups never affect outputs; ordered iteration goes through sorted keys.
+pub use quasar_core::{FxHashMap, FxHasher};
 
 /// Fills new chunks procedurally. Implementations must be deterministic for
 /// a given coordinate and LOD (seed them with `quasar_core::Rng`).

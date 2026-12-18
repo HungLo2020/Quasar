@@ -16,6 +16,7 @@ navmesh = ["dep:navmesh"]
 voxel = ["dep:quasar-voxel", "dep:quasar-math"]
 
 [dependencies]
+quasar-core.workspace = true
 quasar-physics = { workspace = true, optional = true }
 navmesh = { version = "0.12.1", optional = true }
 quasar-jobs = { workspace = true, optional = true }

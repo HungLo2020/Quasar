@@ -1,6 +1,7 @@
 use crate::{Aabb, Frustum, Ray};
+use quasar_core::FxHashMap;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     fmt,
 };
 
@@ -150,7 +151,9 @@ struct Entry<const N: usize> {
 pub struct SpatialGrid<const N: usize, T: Copy + Ord> {
     config: GridConfig,
     entries: BTreeMap<T, Entry<N>>,
-    cells: HashMap<[i64; N], Vec<T>>,
+    /// Each bucket stores the item's bounds beside its id so queries test
+    /// candidates without a lookup in `entries`.
+    cells: FxHashMap<[i64; N], Vec<(T, Aabb<N>)>>,
     large: BTreeSet<T>,
 }
 
@@ -159,7 +162,7 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
         Ok(Self {
             config: config.validate()?,
             entries: BTreeMap::new(),
-            cells: HashMap::new(),
+            cells: FxHashMap::default(),
             large: BTreeSet::new(),
         })
     }
@@ -193,7 +196,7 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
             .filter(|(_, _, count)| *count <= self.config.max_cells_per_item);
         if let Some((min, max, count)) = large {
             for_each_cell(min, max, count, |cell| {
-                self.cells.entry(cell).or_default().push(id);
+                self.cells.entry(cell).or_default().push((id, bounds));
             });
         } else {
             self.large.insert(id);
@@ -211,7 +214,26 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
     /// Updates an existing item. Returns [`SpatialError::UnknownId`] when the
     /// key was never inserted, leaving the grid unchanged.
     pub fn update(&mut self, id: T, bounds: Aabb<N>) -> SpatialResult<Aabb<N>> {
-        let previous = self.get(id).ok_or(SpatialError::UnknownId)?;
+        let entry = self.entries.get(&id).ok_or(SpatialError::UnknownId)?;
+        let previous = entry.bounds;
+        if !entry.large {
+            // Moving inside the same cells only rewrites the stored bounds.
+            let old_range = self.cover_range(&previous);
+            let new_range = self.cover_range(&bounds);
+            if let (Some((min, max, count)), true) = (old_range, old_range == new_range) {
+                for_each_cell(min, max, count, |cell| {
+                    if let Some(bucket) = self.cells.get_mut(&cell) {
+                        for slot in bucket.iter_mut().filter(|slot| slot.0 == id) {
+                            slot.1 = bounds;
+                        }
+                    }
+                });
+                if let Some(entry) = self.entries.get_mut(&id) {
+                    entry.bounds = bounds;
+                }
+                return Ok(previous);
+            }
+        }
         self.insert(id, bounds);
         Ok(previous)
     }
@@ -223,7 +245,7 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
         } else if let Some((min, max, count)) = self.cover_range(&entry.bounds) {
             for_each_cell(min, max, count, |cell| {
                 if let Some(bucket) = self.cells.get_mut(&cell) {
-                    bucket.retain(|existing| *existing != id);
+                    bucket.retain(|existing| existing.0 != id);
                     if bucket.is_empty() {
                         self.cells.remove(&cell);
                     }
@@ -285,9 +307,9 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
             + entries * (std::mem::size_of::<T>() + std::mem::size_of::<Entry<N>>())
             + occupied_cells
                 * (std::mem::size_of::<[i64; N]>()
-                    + std::mem::size_of::<Vec<T>>()
+                    + std::mem::size_of::<Vec<(T, Aabb<N>)>>()
                     + std::mem::size_of::<T>())
-            + cell_references * std::mem::size_of::<T>()
+            + cell_references * std::mem::size_of::<(T, Aabb<N>)>()
             + large_items * (std::mem::size_of::<T>() * 2 + std::mem::size_of::<usize>());
         GridMemory {
             entries,
@@ -308,28 +330,18 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
     /// Replaces `output` with all items intersecting `region`, sorted by key.
     pub fn query_into(&self, region: Aabb<N>, output: &mut Vec<T>) {
         output.clear();
-        let mut found = BTreeSet::new();
-        let scan_all = self
+        let range = self
             .cover_range(&region)
-            .is_none_or(|(_, _, count)| count > self.config.max_query_cells);
-        if scan_all {
-            for (id, entry) in &self.entries {
-                if entry.bounds.intersects(&region) {
-                    found.insert(*id);
-                }
-            }
-        } else if let Some((min, max, count)) = self.cover_range(&region) {
+            .filter(|(_, _, count)| *count <= self.config.max_query_cells);
+        if let Some((min, max, count)) = range {
             for_each_cell(min, max, count, |cell| {
                 if let Some(bucket) = self.cells.get(&cell) {
-                    for id in bucket {
-                        if self
-                            .entries
-                            .get(id)
-                            .is_some_and(|entry| entry.bounds.intersects(&region))
-                        {
-                            found.insert(*id);
-                        }
-                    }
+                    output.extend(
+                        bucket
+                            .iter()
+                            .filter(|(_, bounds)| bounds.intersects(&region))
+                            .map(|(id, _)| *id),
+                    );
                 }
             });
             for id in &self.large {
@@ -338,11 +350,21 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
                     .get(id)
                     .is_some_and(|entry| entry.bounds.intersects(&region))
                 {
-                    found.insert(*id);
+                    output.push(*id);
                 }
             }
+            // Items spanning several cells were found once per cell.
+            output.sort_unstable();
+            output.dedup();
+        } else {
+            // `entries` iterates in key order, so this is already sorted.
+            output.extend(
+                self.entries
+                    .iter()
+                    .filter(|(_, entry)| entry.bounds.intersects(&region))
+                    .map(|(id, _)| *id),
+            );
         }
-        output.extend(found);
     }
 
     pub fn query_point(&self, point: [f64; N]) -> Vec<T> {
@@ -363,12 +385,12 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
     }
 
     pub fn query_frustum_into(&self, frustum: &Frustum<N>, region: Aabb<N>, output: &mut Vec<T>) {
-        output.clear();
-        output.extend(self.query(region).into_iter().filter(|id| {
+        self.query_into(region, output);
+        output.retain(|id| {
             self.entries
                 .get(id)
                 .is_some_and(|entry| frustum.intersects_aabb(&entry.bounds))
-        }));
+        });
     }
 
     /// Sorted-by-key items within `radius` of `center` (AABB distance).
@@ -392,18 +414,13 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
             Err(_) => return,
         };
         let radius_squared = radius * radius;
-        let mut found = BTreeMap::new();
-        let mut candidates = Vec::new();
-        self.query_into(region, &mut candidates);
-        for id in candidates {
-            if let Some(entry) = self.entries.get(&id) {
-                let distance = entry.bounds.distance_squared_to_point(&center);
-                if distance <= radius_squared {
-                    found.insert(id, distance);
-                }
-            }
-        }
-        output.extend(found.into_keys());
+        // query_into leaves `output` sorted and unique; filtering keeps that.
+        self.query_into(region, output);
+        output.retain(|id| {
+            self.entries.get(id).is_some_and(|entry| {
+                entry.bounds.distance_squared_to_point(&center) <= radius_squared
+            })
+        });
     }
 
     /// Closest item and its distance, sorted by distance then key.
@@ -454,7 +471,7 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
         if !max_distance.is_finite() || max_distance < 0.0 {
             return;
         }
-        let mut candidates = BTreeSet::new();
+        let mut candidates: Vec<(T, Aabb<N>)> = Vec::new();
         let cells = self.ray_cells(ray, max_distance);
         if let Some(cells) = cells {
             for cell in cells {
@@ -462,20 +479,23 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
                     candidates.extend(bucket.iter().copied());
                 }
             }
-            candidates.extend(self.large.iter().copied());
+            candidates.extend(
+                self.large
+                    .iter()
+                    .filter_map(|id| self.entries.get(id).map(|entry| (*id, entry.bounds))),
+            );
+            candidates.sort_unstable_by_key(|candidate| candidate.0);
+            candidates.dedup_by(|left, right| left.0 == right.0);
         } else {
-            candidates.extend(self.entries.keys().copied());
+            candidates.extend(self.entries.iter().map(|(id, entry)| (*id, entry.bounds)));
         }
-        for id in candidates {
-            let Some(entry) = self.entries.get(&id) else {
-                continue;
-            };
-            if let Some((distance, normal)) = ray.intersect_aabb(&entry.bounds, max_distance) {
+        for (id, bounds) in candidates {
+            if let Some((distance, normal)) = ray.intersect_aabb(&bounds, max_distance) {
                 output.push(RayHit {
                     id,
                     distance,
                     normal,
-                    bounds: entry.bounds,
+                    bounds,
                 });
             }
         }
@@ -560,20 +580,27 @@ fn cell_coordinate(value: f64, cell_size: f64) -> Option<i64> {
     Some(coordinate as i64)
 }
 
+/// Visits every cell from `min` to `max` inclusive, axis 0 fastest.
+/// `count` is the product of the spans, as computed by `cover_range`.
 fn for_each_cell<const N: usize>(
     min: [i64; N],
     max: [i64; N],
     count: usize,
     mut visit: impl FnMut([i64; N]),
 ) {
-    let mut cell = [0i64; N];
-    for linear in 0..count {
-        let mut remainder = linear;
-        for axis in 0..N {
-            let span = (i128::from(max[axis]) - i128::from(min[axis]) + 1) as usize;
-            cell[axis] = min[axis] + (remainder % span) as i64;
-            remainder /= span;
-        }
+    if count == 0 {
+        return;
+    }
+    let mut cell = min;
+    'cells: loop {
         visit(cell);
+        for axis in 0..N {
+            if cell[axis] < max[axis] {
+                cell[axis] += 1;
+                continue 'cells;
+            }
+            cell[axis] = min[axis];
+        }
+        break;
     }
 }

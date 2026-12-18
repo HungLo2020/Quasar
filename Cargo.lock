@@ -3520,6 +3520,7 @@ version = "0.2.28"
 dependencies = [
  "navmesh",
  "proptest",
+ "quasar-core",
  "quasar-jobs",
  "quasar-math",
  "quasar-physics",
@@ -3692,6 +3693,7 @@ name = "quasar-spatial"
 version = "0.2.28"
 dependencies = [
  "proptest",
+ "quasar-core",
  "quasar-math",
 ]
 

@@ -1,6 +1,7 @@
+use quasar_core::{FxHashMap, FxHashSet};
 use std::{
     cmp::Ordering,
-    collections::{BinaryHeap, HashMap, HashSet},
+    collections::BinaryHeap,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering as AtomicOrdering},
@@ -61,9 +62,9 @@ trait SearchState<N: Copy> {
 }
 
 struct HashState<N> {
-    best: HashMap<N, f64>,
-    came_from: HashMap<N, N>,
-    closed: HashSet<N>,
+    best: FxHashMap<N, f64>,
+    came_from: FxHashMap<N, N>,
+    closed: FxHashSet<N>,
 }
 
 impl<N: Copy + Eq + std::hash::Hash> SearchState<N> for HashState<N> {
@@ -277,9 +278,9 @@ where
         search(graph, start, goal, heuristic, options, &mut state)
     } else {
         let mut state = HashState {
-            best: HashMap::new(),
-            came_from: HashMap::new(),
-            closed: HashSet::new(),
+            best: FxHashMap::default(),
+            came_from: FxHashMap::default(),
+            closed: FxHashSet::default(),
         };
         search(graph, start, goal, heuristic, options, &mut state)
     }
