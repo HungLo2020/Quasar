@@ -22,7 +22,7 @@ gles = ["gal", "vulkanic-gal?/gles"]
 # directly), so `physics` is 2D and 3D Rapier and the renderers have their
 # native backends.
 # Everything (renderers with their default native backends).
-full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "text", "ui", "audio", "net", "gal", "frame", "render-2d", "render-3d", "tilemap", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "test", "compat-java"]
+full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "text", "ui", "audio", "net", "gal", "frame", "render-2d", "render-3d", "tilemap", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "test", "compat-java"]
 core = ["dep:quasar-core"]
 math = ["dep:quasar-math"]
 input = ["dep:quasar-input"]
@@ -53,6 +53,7 @@ voxel-mesh = ["dep:quasar-voxel-mesh"]
 voxel-view = ["dep:quasar-voxel-view"]
 render-voxel = ["dep:quasar-render-voxel"]
 tools = ["dep:quasar-tools"]
+reflect = ["dep:quasar-reflect", "quasar-reflect/tools", "tools"]
 test = ["dep:quasar-test"]
 compat-java = ["dep:quasar-compat-java"]
 
@@ -89,5 +90,6 @@ quasar-voxel-mesh = { path = "../quasar-voxel-mesh", optional = true }
 quasar-voxel-view = { path = "../quasar-voxel-view", optional = true }
 quasar-render-voxel = { path = "../quasar-render-voxel", optional = true }
 quasar-tools = { path = "../quasar-tools", optional = true }
+quasar-reflect = { path = "../quasar-reflect", optional = true }
 quasar-test = { path = "../quasar-test", optional = true }
 quasar-compat-java = { path = "../quasar-compat-java", optional = true }

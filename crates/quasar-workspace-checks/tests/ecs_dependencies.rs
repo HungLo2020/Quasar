@@ -104,6 +104,7 @@ fn lower_crates_do_not_depend_on_the_engine_layer() {
         "quasar",
         "quasar-ecs",
         "quasar-ecs-macros",
+        "quasar-reflect",
         "quasar-runtime",
         "quasar-test",
         "quasar-tools",
@@ -114,6 +115,7 @@ fn lower_crates_do_not_depend_on_the_engine_layer() {
         "quasar-runtime",
         "quasar-test",
         "quasar-tools",
+        "quasar-reflect",
         "quasar ",
     ];
     let mut violations = Vec::new();

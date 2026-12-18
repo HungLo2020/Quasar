@@ -1,0 +1,193 @@
+use quasar_ecs::prelude::*;
+use quasar_reflect::*;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+#[derive(Component, Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
+struct Mob {
+    position: [f64; 3],
+    health: i32,
+    tags: Vec<String>,
+}
+
+#[derive(Resource, Serialize, Deserialize, Default, Debug, PartialEq)]
+struct Weather {
+    raining: bool,
+    time: u32,
+}
+
+#[derive(Component, Serialize, Deserialize, Debug, PartialEq)]
+struct Wrapper<T>(T);
+
+fn world() -> (World, Entity) {
+    let mut world = World::new();
+    world.init_resource::<TypeRegistry>();
+    world.init_resource::<NetworkIds>();
+    {
+        let mut r = world.resource_mut::<TypeRegistry>();
+        r.register_component::<Mob>()
+            .with_default::<Mob>()
+            .register_component::<Wrapper<u8>>()
+            .register_resource::<Weather>();
+        register_engine_types(&mut r);
+    }
+    world.insert_resource(Weather::default());
+    let e = world
+        .spawn((
+            Mob {
+                position: [1.0, 2.0, 3.0],
+                health: 20,
+                tags: vec!["zombie".into()],
+            },
+            NetworkId(7),
+        ))
+        .id();
+    (world, e)
+}
+
+#[test]
+fn names_are_short_and_sorted() {
+    let (world, _) = world();
+    let names: Vec<_> = world
+        .resource::<TypeRegistry>()
+        .iter()
+        .map(|r| r.name().to_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "GameUuid",
+            "Mob",
+            "Name",
+            "NetworkId",
+            "Weather",
+            "Wrapper<u8>"
+        ]
+    );
+    assert_eq!(short_name("a::b::Foo<c::Bar, d::Baz>"), "Foo<Bar, Baz>");
+}
+
+#[test]
+fn read_and_write_by_path() {
+    let (mut world, e) = world();
+    assert_eq!(
+        reflect_get(&world, e, "Mob.position.1").unwrap(),
+        json!(2.0)
+    );
+    assert_eq!(
+        reflect_get(&world, e, "Mob.tags.0").unwrap(),
+        json!("zombie")
+    );
+    assert_eq!(reflect_get(&world, e, "NetworkId").unwrap(), json!(7));
+    reflect_set(&mut world, e, "Mob.health", json!(5)).unwrap();
+    reflect_set(&mut world, e, "Mob.position.2", json!(-1.5)).unwrap();
+    let mob = world.get::<Mob>(e).unwrap();
+    assert_eq!(mob.health, 5);
+    assert_eq!(mob.position, [1.0, 2.0, -1.5]);
+    // Errors name the problem.
+    assert_eq!(
+        reflect_get(&world, e, "Mob.speed"),
+        Err(ReflectError::BadPath("Mob.speed".into()))
+    );
+    assert!(matches!(
+        reflect_set(&mut world, e, "Mob.health", json!("lots")),
+        Err(ReflectError::Invalid(_))
+    ));
+    assert_eq!(
+        world.get::<Mob>(e).unwrap().health,
+        5,
+        "failed write changed nothing"
+    );
+    assert!(matches!(
+        reflect_get(&world, e, "Ghost"),
+        Err(ReflectError::UnknownType(_))
+    ));
+    assert!(matches!(
+        reflect_get(&world, e, "Weather"),
+        Err(ReflectError::WrongKind(_))
+    ));
+}
+
+#[test]
+fn insert_remove_and_resources() {
+    let (mut world, e) = world();
+    assert!(matches!(
+        reflect_get(&world, e, "Wrapper<u8>"),
+        Err(ReflectError::Missing(_))
+    ));
+    reflect_set(&mut world, e, "Wrapper<u8>", json!(3)).unwrap();
+    assert_eq!(world.get::<Wrapper<u8>>(e), Some(&Wrapper(3)));
+    assert!(reflect_remove(&mut world, e, "Wrapper<u8>").unwrap());
+    assert!(!reflect_remove(&mut world, e, "Wrapper<u8>").unwrap());
+    reflect_set_resource(&mut world, "Weather.raining", json!(true)).unwrap();
+    assert!(world.resource::<Weather>().raining);
+    assert_eq!(reflect_resource(&world, "Weather.time").unwrap(), json!(0));
+    let defaults = world
+        .resource::<TypeRegistry>()
+        .get("Mob")
+        .unwrap()
+        .default_value();
+    assert_eq!(
+        defaults,
+        Some(serde_json::to_value(Mob::default()).unwrap())
+    );
+}
+
+#[test]
+fn round_trip_every_registered_component() {
+    let (mut world, e) = world();
+    let snapshot = reflect_entity(&world, e);
+    assert_eq!(snapshot.keys().collect::<Vec<_>>(), ["Mob", "NetworkId"]);
+    let copy = world.spawn_empty().id();
+    for (name, value) in &snapshot {
+        reflect_set(&mut world, copy, name, value.clone()).unwrap();
+    }
+    assert_eq!(reflect_entity(&world, copy), snapshot);
+    assert_eq!(world.get::<Mob>(copy), world.get::<Mob>(e));
+}
+
+#[cfg(feature = "tools")]
+#[test]
+fn remote_control_reads_and_writes_by_path() {
+    use quasar_runtime::prelude::*;
+    use quasar_tools::RemoteControl;
+    let mut app = App::new();
+    app.add_plugins(ReflectRemotePlugin)
+        .register_component::<Mob>()
+        .register_resource::<Weather>()
+        .insert_resource(Weather::default());
+    let e = app
+        .world_mut()
+        .spawn(Mob {
+            health: 3,
+            ..Mob::default()
+        })
+        .id();
+    let bits = e.to_bits();
+    let mut ask = |line: serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(&RemoteControl::handle_now(
+            app.world_mut(),
+            &line.to_string(),
+        ))
+        .unwrap()
+    };
+    let r = ask(json!({"cmd": "query", "name": "reflect.entities", "args": {"with": "Mob"}}));
+    assert_eq!(r["result"], json!([bits]));
+    let r = ask(json!({"cmd": "query", "name": "reflect.set",
+        "args": {"entity": bits, "path": "Mob.health", "value": 42}}));
+    assert_eq!(r["ok"], json!(true), "{r}");
+    let r = ask(json!({"cmd": "query", "name": "reflect.get",
+        "args": {"entity": bits, "path": "Mob.health"}}));
+    assert_eq!(r["result"], json!(42));
+    let r = ask(json!({"cmd": "query", "name": "reflect.set",
+        "args": {"path": "Weather.time", "value": 6000}}));
+    assert_eq!(r["ok"], json!(true), "{r}");
+    let r = ask(json!({"cmd": "query", "name": "reflect.get", "args": {"path": "Weather"}}));
+    assert_eq!(r["result"], json!({"raining": false, "time": 6000}));
+    let r = ask(json!({"cmd": "query", "name": "reflect.get",
+        "args": {"entity": bits, "path": "Mob.nope"}}));
+    assert_eq!(r["ok"], json!(false));
+    let r = ask(json!({"cmd": "query", "name": "reflect.types"}));
+    assert_eq!(r["result"].as_array().unwrap().len(), 2);
+    assert_eq!(app.world().get::<Mob>(e).unwrap().health, 42);
+}

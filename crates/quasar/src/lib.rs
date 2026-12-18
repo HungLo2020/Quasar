@@ -58,6 +58,8 @@ pub use quasar_net as net;
 pub use quasar_physics as physics;
 #[cfg(feature = "profile")]
 pub use quasar_profile as profile;
+#[cfg(feature = "reflect")]
+pub use quasar_reflect as reflect;
 #[cfg(feature = "render-2d")]
 pub use quasar_render_2d as render_2d;
 #[cfg(feature = "render-3d")]
@@ -94,6 +96,8 @@ pub use vulkanic_gal as gal;
 /// The runtime prelude (which includes the ECS prelude), plus the tools and
 /// test harness when enabled.
 pub mod prelude {
+    #[cfg(feature = "reflect")]
+    pub use quasar_reflect::{ReflectExt, ReflectRemotePlugin, TypeRegistry};
     pub use quasar_runtime::prelude::*;
     #[cfg(feature = "test")]
     pub use quasar_test::{InputScript, LockStep, ScriptedInputPlugin, VerifyExt, run_until};

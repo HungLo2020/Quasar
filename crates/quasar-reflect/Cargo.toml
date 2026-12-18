@@ -1,0 +1,24 @@
+[package]
+name = "quasar-reflect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Opt-in type registration for Quasar's engine layer: read and write registered components and resources by name and field path, as JSON values, for inspectors, saves, scenes and remote control."
+
+[features]
+default = []
+# Remote-control queries (reflect.get, reflect.set, ...) through quasar-tools.
+tools = ["dep:quasar-tools", "dep:quasar-runtime"]
+
+[dependencies]
+quasar-ecs = { workspace = true, features = ["serde"] }
+quasar-runtime = { workspace = true, optional = true }
+quasar-tools = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+quasar-runtime.workspace = true
+quasar-tools.workspace = true

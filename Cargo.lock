@@ -3197,6 +3197,7 @@ dependencies = [
  "quasar-net",
  "quasar-physics",
  "quasar-profile",
+ "quasar-reflect",
  "quasar-render-2d",
  "quasar-render-3d",
  "quasar-render-voxel",
@@ -3421,6 +3422,17 @@ dependencies = [
  "serde_json",
  "tempfile",
  "vulkanic-gal",
+]
+
+[[package]]
+name = "quasar-reflect"
+version = "0.2.27"
+dependencies = [
+ "quasar-ecs",
+ "quasar-runtime",
+ "quasar-tools",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
