@@ -462,7 +462,7 @@ SECTIONS: list[list] = [
             ],
             [
                 "Run the engine fixture gates",
-                "cargo test --locked -p voxel-blocks --test runtime_replay\ncargo test --locked -p voxel-blocks --test conformance\ncargo test --locked -p nightwatch --no-default-features --test map\ncargo test --locked -p pong --bin pong scripted\ncargo run --locked -p voxel-blocks -- --server --autoplay --ticks 200"
+                "cargo test --locked -p voxel-blocks --test runtime_replay\ncargo test --locked -p voxel-blocks --test conformance\ncargo test --locked -p nightwatch --no-default-features --test map --test slots\ncargo test --locked -p pong --bin pong scripted\ncargo run --locked -p voxel-blocks -- --server --autoplay --ticks 200"
             ],
             [
                 "Run the engine examples headless",

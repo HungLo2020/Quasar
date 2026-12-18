@@ -8,6 +8,7 @@ mod models;
 pub mod props;
 #[cfg(feature = "graphics")]
 pub mod render;
+pub mod server;
 pub mod settings;
 pub mod world;
 #[derive(Debug)]
