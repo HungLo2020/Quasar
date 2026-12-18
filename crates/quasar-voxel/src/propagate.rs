@@ -36,6 +36,21 @@ pub trait PropagationRules<L: ChunkLayout> {
     /// Read the volume through `cursor` (`Volume::get_with`): consecutive
     /// queries are usually in the same chunk.
     fn cost(&self, volume: &Volume<L>, cursor: &mut Cursor, to: IVec3, travel: Face) -> Option<u8>;
+    /// Cost of moving into `to` from a cell at `level`. Defaults to
+    /// [`cost`](Self::cost); override it when the cost depends on the level
+    /// being spread (Minecraft's sky light keeps 15 only while falling from
+    /// a full-sky cell).
+    fn cost_from(
+        &self,
+        volume: &Volume<L>,
+        cursor: &mut Cursor,
+        to: IVec3,
+        travel: Face,
+        level: u8,
+    ) -> Option<u8> {
+        let _ = level;
+        self.cost(volume, cursor, to, travel)
+    }
     /// Level a cell emits by itself (0 for none).
     fn emission(&self, volume: &Volume<L>, cursor: &mut Cursor, at: IVec3) -> u8;
 }
@@ -142,7 +157,7 @@ impl Propagator {
                 if !volume.contains_with(&mut cursor, L::chunk_of(to)) {
                     continue;
                 }
-                let Some(cost) = rules.cost(volume, &mut rules_cursor, to, face) else {
+                let Some(cost) = rules.cost_from(volume, &mut rules_cursor, to, face, level) else {
                     continue;
                 };
                 let next = level.saturating_sub(cost);
@@ -225,7 +240,7 @@ impl Propagator {
                     continue;
                 }
                 let dependent = rules
-                    .cost(volume, &mut rules_cursor, to, face)
+                    .cost_from(volume, &mut rules_cursor, to, face, old)
                     .is_some_and(|cost| level <= old.saturating_sub(cost));
                 if dependent {
                     self.write(volume, &mut cursor, channel, to, 0, &mut stats);

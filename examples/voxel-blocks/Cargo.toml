@@ -33,6 +33,7 @@ quasar-render-voxel = { workspace = true, features = ["vulkan"] }
 quasar-voxel = { workspace = true, features = ["jobs"] }
 quasar-voxel-mesh = { workspace = true, features = ["jobs"] }
 quasar-voxel-view.workspace = true
+quasar-voxel-world.workspace = true
 quasar-window = { workspace = true, optional = true }
 png.workspace = true
 vulkanic-gal = { workspace = true, features = ["vulkan"] }

@@ -38,6 +38,10 @@ pub struct Blocks {
     pub slab: u16,
     /// Glowing crystal ore (emissive mask), seamed through deep stone.
     pub ore: u16,
+    /// A small light (emission 14, lets light through); worldgen places none.
+    pub torch: u16,
+    /// A full light block (emission 15, opaque); worldgen places none.
+    pub glowstone: u16,
 }
 
 /// Everything meshing, lighting and collision need about blocks. Shared
@@ -94,6 +98,12 @@ impl Content {
         // Glows through its emissive mask only; worldgen places no light
         // emitters, so it adds no voxel light.
         let ore = catalog.add(BlockDef::cube("crystal ore", tex::ORE));
+        let torch = catalog.add(
+            BlockDef::cube("torch", tex::LAMP)
+                .with_bounds([0.4375, 0.0, 0.4375], [0.5625, 0.625, 0.5625])
+                .with_emission(14),
+        );
+        let glowstone = catalog.add(BlockDef::cube("glowstone", tex::LAMP).with_emission(15));
         let blocks = Blocks {
             stone,
             dirt,
@@ -106,6 +116,8 @@ impl Content {
             planks,
             slab,
             ore,
+            torch,
+            glowstone,
         };
         let opaque = opaque_table(&catalog);
         let emission = catalog.defs().iter().map(|d| d.emission).collect();
@@ -155,7 +167,7 @@ impl Default for Content {
 
 /// One past the highest block ID.
 fn catalog_len(blocks: &Blocks) -> u16 {
-    blocks.ore + 1
+    blocks.glowstone + 1
 }
 
 fn hash(x: u32, y: u32, salt: u32) -> u32 {
@@ -264,4 +276,22 @@ pub fn texture_layers() -> Vec<Vec<u8>> {
             pixels
         })
         .collect()
+}
+
+/// Minecraft's light properties for this content (the voxel backend's
+/// conformance kit runs against them): opaque blocks stop light, cutout
+/// blocks (leaves) cost one level, everything else lets light through.
+impl quasar_voxel_world::LightProperties for Content {
+    fn light_block(&self, block: u32) -> u8 {
+        let b = block as usize;
+        if self.opaque.get(b).copied().unwrap_or(false) {
+            15
+        } else {
+            self.filter.get(b).copied().unwrap_or(0)
+        }
+    }
+
+    fn emission(&self, block: u32) -> u8 {
+        self.emission.get(block as usize).copied().unwrap_or(0)
+    }
 }

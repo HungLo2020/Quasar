@@ -3215,6 +3215,7 @@ dependencies = [
  "quasar-voxel",
  "quasar-voxel-mesh",
  "quasar-voxel-view",
+ "quasar-voxel-world",
  "quasar-window",
  "quasar-world",
  "vulkanic-gal",
@@ -3634,6 +3635,17 @@ dependencies = [
  "quasar-math",
  "quasar-spatial",
  "quasar-voxel",
+]
+
+[[package]]
+name = "quasar-voxel-world"
+version = "0.2.27"
+dependencies = [
+ "quasar-jobs",
+ "quasar-math",
+ "quasar-voxel",
+ "quasar-world",
+ "tempfile",
 ]
 
 [[package]]
@@ -4837,6 +4849,7 @@ dependencies = [
  "quasar-voxel",
  "quasar-voxel-mesh",
  "quasar-voxel-view",
+ "quasar-voxel-world",
  "quasar-window",
  "vulkanic-gal",
 ]

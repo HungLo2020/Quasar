@@ -92,6 +92,8 @@ pub use quasar_voxel as voxel;
 pub use quasar_voxel_mesh as voxel_mesh;
 #[cfg(feature = "voxel-view")]
 pub use quasar_voxel_view as voxel_view;
+#[cfg(feature = "voxel-world")]
+pub use quasar_voxel_world as voxel_world;
 #[cfg(feature = "window")]
 pub use quasar_window as window;
 #[cfg(feature = "world")]
