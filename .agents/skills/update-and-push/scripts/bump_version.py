@@ -92,7 +92,9 @@ def main() -> int:
     manifest.write_text(text)
     update_references(root, current, new_version)
     print(f"{current} -> {new_version}")
-    return 0
+    # Every release needs its changelog section: start it from "## Unreleased".
+    # The change list is written by hand; tools/changelog.py check refuses a TODO.
+    return subprocess.call([sys.executable, str(root / "tools" / "changelog.py"), "--root", str(root), "prepare", new_version])
 
 
 if __name__ == "__main__":

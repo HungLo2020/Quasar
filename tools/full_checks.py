@@ -219,6 +219,10 @@ SECTIONS: list[list] = [
                 "cargo test --locked -p quasar-workspace-checks"
             ],
             [
+                "python3 tools/changelog.py check --tags",
+                "python3 tools/changelog.py self-test && python3 tools/changelog.py check --tags"
+            ],
+            [
                 "python3 tools/verify_pong.py",
                 "python3 tools/verify_pong.py"
             ],
