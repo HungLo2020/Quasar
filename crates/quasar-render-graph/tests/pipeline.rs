@@ -194,3 +194,100 @@ fn parameters_change_and_bad_shaders_are_errors() {
     let broken = PIPELINE.replace("1.0 - c.rgb", "1.0 - c.rgbz");
     assert!(DataPipeline::new(&gpu, PipelineDesc::from_json(&broken).unwrap(), load).is_err());
 }
+
+const SHADOWED: &str = r#"{
+  "format": 1,
+  "name": "shadowed",
+  "scene_format": "rgba8unorm",
+  "shadow": { "size": 64, "extent": 4.0, "depth": 10.0 },
+  "gbuffers": [{ "name": "normal" }],
+  "passes": [
+    { "name": "final", "inputs": ["depth", "normal", "shadow"], "output": "output",
+      "shader": { "source": "@fragment fn fs(in: QuasarVertex) -> @location(0) vec4<f32> { let size = vec2<f32>(textureDimensions(depth)); let t = vec2<i32>(in.uv * size); let p = quasar_world(in.uv, textureLoad(depth, t, 0)); return vec4<f32>(quasar_shadow(p, 0.001), textureLoad(normal, t, 0).y, quasar.shadow.w, 1.0); }" } }
+  ]
+}"#;
+
+/// Clears a colour view (optional) and a depth view.
+fn clear(
+    encoder: &mut CommandEncoder,
+    color: Option<(&TextureView, Color)>,
+    depth: Option<(&TextureView, f32)>,
+) {
+    let colors = [color.map(|(view, c)| RenderPassColorAttachment {
+        view,
+        depth_slice: None,
+        resolve_target: None,
+        ops: Operations {
+            load: LoadOp::Clear(c),
+            store: StoreOp::Store,
+        },
+    })];
+    drop(encoder.begin_render_pass(&RenderPassDescriptor {
+        label: None,
+        color_attachments: if color.is_some() { &colors } else { &[] },
+        depth_stencil_attachment: depth.map(|(view, d)| RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(Operations {
+                load: LoadOp::Clear(d),
+                store: StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    }));
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn passes_read_the_sun_shadow_map_and_gbuffers() {
+    let gpu = Gpu::headless().unwrap();
+    let mut pipeline = DataPipeline::new(
+        &gpu,
+        PipelineDesc::from_json(SHADOWED).unwrap(),
+        |_| unreachable!(),
+    )
+    .unwrap();
+    let target = OffscreenTarget::new(&gpu, 32, 16).unwrap();
+    // Straight-down sun over a camera at the origin; the scene's depth puts
+    // every pixel within the map.
+    pipeline.post_inputs.sun_direction = [0.0, 1.0, 0.0];
+    let mut draw = |occluded: bool| {
+        target
+            .render(&gpu, |gpu, t| {
+                let scene = pipeline.scene_target(gpu, t.width, t.height, t.format)?;
+                let (normal, format) = pipeline.gbuffer("normal").expect("normal gbuffer");
+                assert_eq!(format, TextureFormat::Rgba16Float);
+                let map = pipeline.shadow_map(gpu)?.expect("shadow map");
+                assert_eq!(map.size, 64);
+                let mut encoder = gpu.encoder("test scene");
+                let green = Color {
+                    r: 0.0,
+                    g: 1.0,
+                    b: 0.0,
+                    a: 1.0,
+                };
+                clear(
+                    &mut encoder,
+                    Some((&scene.color, Color::BLACK)),
+                    Some((scene.depth.as_ref().unwrap(), 0.25)),
+                );
+                clear(&mut encoder, Some((&normal, green)), None);
+                // Casters at depth 0 hide everything; none leave it lit.
+                clear(
+                    &mut encoder,
+                    None,
+                    Some((&map.view, if occluded { 0.0 } else { 1.0 })),
+                );
+                Ok(vec![encoder.finish(), pipeline.run(gpu, t)?])
+            })
+            .unwrap()
+            .rgba
+    };
+    let lit = pixel(&draw(false), 32, 16, 8);
+    let shadowed = pixel(&draw(true), 32, 16, 8);
+    assert_eq!(lit, [255, 255, 255, 255], "lit, normal.y = 1, shadow on");
+    assert_eq!(shadowed, [0, 255, 255, 255], "in shadow");
+    assert!(pipeline.gbuffer("missing").is_none());
+}

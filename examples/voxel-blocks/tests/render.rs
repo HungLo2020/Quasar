@@ -221,3 +221,65 @@ fn the_dusk_shader_pack_redraws_the_world_through_data_defined_passes() {
     graphics.release(&gpu).unwrap();
     gpu.wait().unwrap();
 }
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn the_sunlit_shader_pack_casts_sun_shadows_through_a_normal_gbuffer() {
+    use quasar_render_graph::pipeline::DataPipeline;
+    let gpu = Gpu::headless().unwrap();
+    let target = OffscreenTarget::new(&gpu, SIZE.0, SIZE.1).unwrap();
+    let mut world = world(3, -0.45);
+    let mut graphics = Graphics::new(&gpu).unwrap();
+    graphics.set_far_levels(3);
+    while graphics.update_far(&gpu, &world).unwrap() > 0 {}
+    let plain = frame(&gpu, &mut graphics, &target, &mut world);
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/pipelines/sunlit/pipeline.json"
+    );
+    let pipeline = DataPipeline::load(&gpu, std::path::Path::new(path)).unwrap();
+    assert_eq!(pipeline.pass_names(), ["light", "final"]);
+    assert!(pipeline.desc().shadow.is_some());
+    graphics.set_pipeline(Some(pipeline));
+    let sunlit = frame(&gpu, &mut graphics, &target, &mut world);
+    assert!(
+        frame(&gpu, &mut graphics, &target, &mut world) == sunlit,
+        "the same frame draws the same shadows"
+    );
+    let luma = |p: &[u8]| p[0] as i32 * 3 + p[1] as i32 * 6 + p[2] as i32;
+    let darker = |image: &[u8]| {
+        plain
+            .chunks(4)
+            .zip(image.chunks(4))
+            .filter(|(a, b)| luma(b) + 300 < luma(a))
+            .count()
+    };
+    // Shadowed ground and faces turned from the sun darken; the grade alone
+    // barely changes brightness.
+    let shadowed = darker(&sunlit);
+    assert!(
+        shadowed > (SIZE.0 * SIZE.1 / 25) as usize,
+        "only {shadowed} pixels are in shadow"
+    );
+    let pack = graphics.pipeline_mut().unwrap();
+    let mut values = pack.desc().buffers[0].values.clone();
+    values[3] = 0.0;
+    pack.set_buffer(&gpu, "sunlight", &values).unwrap();
+    let unshadowed = frame(&gpu, &mut graphics, &target, &mut world);
+    assert!(
+        darker(&unshadowed) * 20 < shadowed,
+        "without shadow strength {} pixels still darken",
+        darker(&unshadowed)
+    );
+    values[3] = 0.6;
+    graphics
+        .pipeline_mut()
+        .unwrap()
+        .set_buffer(&gpu, "sunlight", &values)
+        .unwrap();
+    assert!(frame(&gpu, &mut graphics, &target, &mut world) == sunlit);
+    check("sunlit_pack", sunlit);
+    target.release(&gpu).unwrap();
+    graphics.release(&gpu).unwrap();
+    gpu.wait().unwrap();
+}

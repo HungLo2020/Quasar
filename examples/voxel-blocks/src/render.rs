@@ -8,9 +8,9 @@ use quasar_render_2d::{Canvas, Color, DisplayOptions, LoadOp, Rect, RenderState2
 use quasar_render_3d::{ColorSpace, HeightFog, Light, Lighting, ShadingModel};
 use quasar_render_graph::pipeline::DataPipeline;
 use quasar_render_voxel::{
-    ChunkKey, ChunkPlacement, FarStats, FarTerrain, Fog, MaterialDef, MaterialFilter, OverlayBox,
-    VoxelCamera, VoxelMaterials, VoxelPassOptions, VoxelRenderer, VoxelRendererConfig,
-    VoxelShading, VoxelStats,
+    ChunkKey, ChunkPlacement, FarStats, FarTerrain, Fog, GBUFFER_FORMAT, MaterialDef,
+    MaterialFilter, OverlayBox, VoxelCamera, VoxelMaterials, VoxelPassOptions, VoxelRenderer,
+    VoxelRendererConfig, VoxelShading, VoxelStats,
 };
 use quasar_voxel::{GridId, GridTransform};
 use quasar_voxel_view::FarConfig;
@@ -307,6 +307,26 @@ impl Graphics {
             }
             None => None,
         };
+        // Packs with a shadow map get a sun depth pass of the terrain (near
+        // and far), and packs with a normal G-buffer get it beside colour.
+        let mut commands = Vec::new();
+        let mut gbuffer = None;
+        if let Some(pipeline) = &mut self.pipeline {
+            if let Some(map) = pipeline.shadow_map(gal)? {
+                let depth = self.voxels.prepare_depth(
+                    gal,
+                    &map.view,
+                    map.view_projection,
+                    eye.as_dvec3(),
+                    true,
+                )?;
+                commands.push(depth.commands);
+            }
+            gbuffer = pipeline
+                .gbuffer("normal")
+                .filter(|(_, format)| *format == GBUFFER_FORMAT)
+                .map(|(view, _)| view);
+        }
         let prepared = self.voxels.prepare(
             gal,
             scene.as_ref().unwrap_or(target),
@@ -325,13 +345,14 @@ impl Graphics {
             &VoxelPassOptions {
                 clear_color: Some([clear[0], clear[1], clear[2], 1.0]),
                 overlays,
+                gbuffer,
                 ..VoxelPassOptions::default()
             },
         )?;
         self.prepare_micros = started.elapsed().as_secs_f64() * 1e6;
         self.voxel_stats = prepared.stats;
         self.pending_submission = Some(prepared.submission);
-        let mut commands = vec![prepared.commands];
+        commands.push(prepared.commands);
         if let Some(pipeline) = &mut self.pipeline {
             commands.push(pipeline.run(gal, target)?);
         }

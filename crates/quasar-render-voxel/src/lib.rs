@@ -52,6 +52,8 @@ const STREAM_SMOOTH: u8 = 2;
 /// 20-byte vertices) and a smooth vertex. Draw ranges index these elements.
 const ELEMENT_BYTES: [u64; 3] = [12, 80, 16];
 const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+/// Format of the normal G-buffer ([`VoxelPassOptions::gbuffer`]).
+pub const GBUFFER_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// `Frame` uniform: view-projection plus four `vec4`s.
 const FRAME_BYTES: u64 = 128;
 
@@ -224,6 +226,11 @@ pub struct VoxelPassOptions {
     pub cutout: bool,
     pub translucent: bool,
     pub overlays: Vec<OverlayBox>,
+    /// A normal G-buffer ([`GBUFFER_FORMAT`], frame-sized) written beside
+    /// colour by opaque and cutout geometry: the world-space normal in
+    /// `rgb` and 1 in `a`. Cleared to zero when colour is cleared;
+    /// translucent geometry and overlays leave it unchanged.
+    pub gbuffer: Option<TextureView>,
 }
 
 impl Default for VoxelPassOptions {
@@ -235,6 +242,7 @@ impl Default for VoxelPassOptions {
             cutout: true,
             translucent: true,
             overlays: Vec::new(),
+            gbuffer: None,
         }
     }
 }
@@ -305,7 +313,11 @@ struct ChunkData {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum PassKind {
-    Color { format: TextureFormat, layer: u8 },
+    Color {
+        format: TextureFormat,
+        layer: u8,
+        gbuffer: bool,
+    },
     Depth,
 }
 
@@ -327,7 +339,7 @@ pub struct VoxelRenderer {
     module: ShaderModule,
     pipelines: HashMap<(u8, PassKind), RenderPipeline>,
     overlay_layout: BindGroupLayout,
-    overlay_pipelines: HashMap<TextureFormat, RenderPipeline>,
+    overlay_pipelines: HashMap<(TextureFormat, bool), RenderPipeline>,
     cull_layout: BindGroupLayout,
     cull_pipeline: ComputePipeline,
     instance_buffer: Option<Buffer>,
@@ -1017,13 +1029,36 @@ impl VoxelRenderer {
                 PassKind::Depth => 0.0,
             },
         )];
+        let mut fragment_entry = "fs_main";
         let (fragment_targets, depth_write, cull, bias) = match kind {
-            PassKind::Color { format, layer } => (
-                Some([Some(ColorTargetState {
-                    format,
-                    blend: (layer == 2).then_some(BlendState::ALPHA_BLENDING),
-                    write_mask: ColorWrites::ALL,
-                })]),
+            PassKind::Color {
+                format,
+                layer,
+                gbuffer,
+            } => (
+                Some({
+                    let mut targets = vec![Some(ColorTargetState {
+                        format,
+                        blend: (layer == 2).then_some(BlendState::ALPHA_BLENDING),
+                        write_mask: ColorWrites::ALL,
+                    })];
+                    if gbuffer {
+                        // Translucent surfaces keep the normal behind them.
+                        if layer != 2 {
+                            fragment_entry = "fs_gbuffer";
+                        }
+                        targets.push(Some(ColorTargetState {
+                            format: GBUFFER_FORMAT,
+                            blend: None,
+                            write_mask: if layer == 2 {
+                                ColorWrites::empty()
+                            } else {
+                                ColorWrites::ALL
+                            },
+                        }));
+                    }
+                    targets
+                }),
                 layer != 2,
                 // Cutout foliage is double-sided; solid and glass cubes cull back faces.
                 if layer == 1 { None } else { Some(Face::Back) },
@@ -1066,7 +1101,7 @@ impl VoxelRenderer {
                     multisample: Default::default(),
                     fragment: fragment_targets.as_ref().map(|targets| FragmentState {
                         module: &self.module,
-                        entry_point: Some("fs_main"),
+                        entry_point: Some(fragment_entry),
                         compilation_options: PipelineCompilationOptions {
                             constants: &layer_constant,
                             ..Default::default()
@@ -1081,8 +1116,13 @@ impl VoxelRenderer {
         Ok(())
     }
 
-    fn overlay_pipeline(&mut self, gpu: &Gpu, format: TextureFormat) -> GraphicsResult<()> {
-        if self.overlay_pipelines.contains_key(&format) {
+    fn overlay_pipeline(
+        &mut self,
+        gpu: &Gpu,
+        format: TextureFormat,
+        gbuffer: bool,
+    ) -> GraphicsResult<()> {
+        if self.overlay_pipelines.contains_key(&(format, gbuffer)) {
             return Ok(());
         }
         let layout = gpu
@@ -1119,17 +1159,24 @@ impl VoxelRenderer {
                         module: &self.module,
                         entry_point: Some("fs_overlay"),
                         compilation_options: Default::default(),
-                        targets: &[Some(ColorTargetState {
-                            format,
-                            blend: Some(BlendState::ALPHA_BLENDING),
-                            write_mask: ColorWrites::ALL,
-                        })],
+                        targets: &[
+                            Some(ColorTargetState {
+                                format,
+                                blend: Some(BlendState::ALPHA_BLENDING),
+                                write_mask: ColorWrites::ALL,
+                            }),
+                            gbuffer.then_some(ColorTargetState {
+                                format: GBUFFER_FORMAT,
+                                blend: None,
+                                write_mask: ColorWrites::empty(),
+                            }),
+                        ][..1 + usize::from(gbuffer)],
                     }),
                     multiview_mask: None,
                     cache: None,
                 })
         })?;
-        self.overlay_pipelines.insert(format, pipeline);
+        self.overlay_pipelines.insert((format, gbuffer), pipeline);
         Ok(())
     }
 
@@ -1777,6 +1824,7 @@ impl VoxelRenderer {
                     PassKind::Color {
                         format: target.format,
                         layer: layer_index,
+                        gbuffer: options.gbuffer.is_some(),
                     },
                 )?;
             }
@@ -1793,32 +1841,53 @@ impl VoxelRenderer {
                 groups.push((stream, page, group));
             }
         }
+        let gbuffer = options.gbuffer.is_some();
         if !options.overlays.is_empty() {
-            self.overlay_pipeline(gpu, target.format)?;
+            self.overlay_pipeline(gpu, target.format, gbuffer)?;
         }
         let overlay =
             self.overlay_resources(gpu, &mut encoder, &options.overlays, shadow_view.as_ref())?;
         {
-            let colors = [Some(RenderPassColorAttachment {
-                view: &target.color,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: match options.clear_color {
-                        Some(c) => LoadOp::Clear(Color {
-                            r: c[0] as f64,
-                            g: c[1] as f64,
-                            b: c[2] as f64,
-                            a: c[3] as f64,
-                        }),
-                        None => LoadOp::Load,
+            let gbuffer_attachment =
+                options
+                    .gbuffer
+                    .as_ref()
+                    .map(|view| RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: if options.clear_color.is_some() {
+                                LoadOp::Clear(Color::TRANSPARENT)
+                            } else {
+                                LoadOp::Load
+                            },
+                            store: StoreOp::Store,
+                        },
+                    });
+            let colors = [
+                Some(RenderPassColorAttachment {
+                    view: &target.color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: match options.clear_color {
+                            Some(c) => LoadOp::Clear(Color {
+                                r: c[0] as f64,
+                                g: c[1] as f64,
+                                b: c[2] as f64,
+                                a: c[3] as f64,
+                            }),
+                            None => LoadOp::Load,
+                        },
+                        store: StoreOp::Store,
                     },
-                    store: StoreOp::Store,
-                },
-            })];
+                }),
+                gbuffer_attachment,
+            ];
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("voxels"),
-                color_attachments: &colors,
+                color_attachments: &colors[..1 + usize::from(gbuffer)],
                 depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                     view: &depth,
                     depth_ops: Some(Operations {
@@ -1844,6 +1913,7 @@ impl VoxelRenderer {
                 let kind = PassKind::Color {
                     format: target.format,
                     layer: layer_index,
+                    gbuffer,
                 };
                 for (l, stream, page, offset, count, triangles) in indirect.iter() {
                     if *l != layer_index {
@@ -1881,7 +1951,7 @@ impl VoxelRenderer {
                 }
             }
             if let Some((group0, overlay_group)) = &overlay {
-                pass.set_pipeline(&self.overlay_pipelines[&target.format]);
+                pass.set_pipeline(&self.overlay_pipelines[&(target.format, gbuffer)]);
                 pass.set_bind_group(0, group0, &[]);
                 pass.set_bind_group(1, overlay_group, &[]);
                 pass.draw(0..options.overlays.len() as u32 * 24, 0..1);

@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "name": "sunlit",
+  "shadow": { "size": 2048, "extent": 64.0, "depth": 192.0 },
+  "gbuffers": [
+    { "name": "normal", "format": "rgba16float" }
+  ],
+  "targets": [
+    { "name": "lit", "format": "rgba16float", "scale": 1.0 }
+  ],
+  "buffers": [
+    { "name": "sunlight", "values": [0.42, 0.48, 0.72, 0.6, 0.0008, 0.12, 0.0, 0.0] }
+  ],
+  "passes": [
+    { "name": "light", "inputs": ["scene", "depth", "normal", "shadow"], "buffers": ["sunlight"], "output": "lit", "shader": { "path": "light.wgsl" } },
+    { "name": "final", "inputs": ["lit"], "output": "output", "shader": { "path": "final.wgsl" } }
+  ]
+}

@@ -165,6 +165,26 @@ fn emission(material: u32, uv: vec2<f32>, local: vec3<f32>, normal: vec3<f32>, s
 
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    return shade(in, front);
+}
+
+struct GbufferOutput {
+    @location(0) color: vec4<f32>,
+    @location(1) normal: vec4<f32>,
+};
+
+// Colour plus the world-space normal G-buffer (opaque and cutout layers).
+@fragment
+fn fs_gbuffer(in: VertexOutput, @builtin(front_facing) front: bool) -> GbufferOutput {
+    var n = normalize(in.normal);
+    if (!front) { n = -n; }
+    var out: GbufferOutput;
+    out.color = shade(in, front);
+    out.normal = vec4<f32>(n, 1.0);
+    return out;
+}
+
+fn shade(in: VertexOutput, front: bool) -> vec4<f32> {
     var n = normalize(in.normal);
     if (!front) { n = -n; }
     // Sample both paths unconditionally to keep derivatives uniform.

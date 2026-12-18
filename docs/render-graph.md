@@ -75,11 +75,29 @@ forking a renderer:
 - With the composer, `Composer::set_post(Some(Box::new(pipeline)))` draws
   every feature into the scene target and runs the pipeline last; snapshot a
   `PostInputs` to feed it.
+- `"shadow": { "size": 2048, "extent": 64.0, "depth": 192.0 }` gives the
+  pipeline a sun shadow map: an orthographic `Depth32Float` map centred on
+  the camera along `PostInputs::sun_direction`, snapped to whole texels so
+  it does not shimmer. After setting `post_inputs`, the game calls
+  `shadow_map(gpu)` and draws its casters into `view` with the returned
+  world `view_projection` (Quasar's voxel renderer: `prepare_depth`).
+  Passes list `shadow` as an input and call
+  `quasar_shadow(position, bias)` (3x3 PCF, camera-relative positions
+  from `quasar_world`).
+- `"gbuffers": [{ "name": "normal", "format": "rgba16float" }]` adds scene
+  attachments the renderer writes beside colour; passes read them by name.
+  `gbuffer(name)` returns the view to write. The voxel renderer writes the
+  `normal` convention (world normal in `rgb`, 1 in `a` on geometry) when
+  `VoxelPassOptions::gbuffer` is set. Composer features see only colour and
+  depth, so G-buffers are for renderers that know the pipeline.
 
 Voxel Blocks ships the `dusk` pack (`assets/pipelines/dusk`: dusk sky from
 depth, distance haze, half-resolution bloom, grade, vignette); run it with
 `--pipeline examples/voxel-blocks/assets/pipelines/dusk/pipeline.json`.
-`tests/render.rs` checks it against a golden image.
+The `sunlit` pack (`assets/pipelines/sunlit`) adds sun shadows over near
+and far terrain from its shadow map, lit by the normal G-buffer.
+`tests/render.rs` checks both packs against golden images, and far (LOD)
+terrain on its own.
 
 ## Starfall
 
