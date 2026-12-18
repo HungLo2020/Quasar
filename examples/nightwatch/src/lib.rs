@@ -1,4 +1,6 @@
 //! A scene/ECS-free FPS: game-owned state, navigation, and optional shared-GAL rendering.
+#[cfg(feature = "graphics")]
+pub mod clutter;
 mod collision;
 #[cfg(feature = "graphics")]
 mod geometry;

@@ -191,3 +191,32 @@ is now a small flag mask: bit 0 receives shadows, bit 1 flips backface normals
 for double-sided materials, and bit 2 forces opaque alpha. The new flags are
 selected only by explicit mesh face/alpha policy; legacy meshes retain prior
 behavior. Scalar and instanced modes share the native WGSL layout.
+
+## GPU-driven props
+
+`PropRenderer` draws thousands of static props of a few meshes with almost
+no CPU work per frame:
+
+- A `PropSet` holds the meshes (one shared vertex and index buffer) and the
+  kinds. A kind has up to four LOD meshes, each with the distance it draws
+  to; nothing draws past the last one.
+- `set_instances` uploads every `PropInstance` (affine transform, colour,
+  kind, optional visibility cell) once. They stay on the GPU.
+- Each `prepare` uploads the camera, lighting and a visible-cell bit mask
+  (for example the cells `quasar_brush::BrushMap::visible_cells` returns
+  through portals). A compute pass tests each instance's bounding sphere
+  against the frustum and the mask, picks its LOD by distance and appends it
+  to its (kind, LOD) batch; one `draw_indexed_indirect` per batch draws the
+  result. The per-frame upload is a few hundred bytes whatever the count.
+- Without `INDIRECT_FIRST_INSTANCE` and compute (or with `PropCull::Cpu`)
+  the CPU runs the same tests and issues direct draws; the image is the same
+  (`tests/props.rs` compares them pixel for pixel).
+- `read_visible` reads back how many instances the GPU drew, for tests and
+  tools.
+
+The shooter fixture (`examples/nightwatch`, `tests/props.rs`) scatters over
+4,000 crates, barrels (three LODs) and sandbags through the compound map,
+culls them with its portals and checks GPU and CPU paths against each other
+and a golden image. On lavapipe (software Vulkan, debug build, 320×180) a
+frame takes about 15 ms, with about 0.5 ms of CPU preparation on the GPU
+path; the test prints the measurements.

@@ -2250,6 +2250,7 @@ dependencies = [
  "quasar-render-2d",
  "quasar-render-3d",
  "quasar-runtime",
+ "quasar-test",
  "quasar-window",
  "serde_json",
  "tempfile",

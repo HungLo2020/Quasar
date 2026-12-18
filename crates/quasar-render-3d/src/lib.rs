@@ -9,6 +9,7 @@ mod outline;
 mod particles;
 mod post;
 mod primitives;
+mod props;
 mod screen;
 mod shadows;
 mod skinning;
@@ -35,6 +36,10 @@ pub use post::{
     sort_back_to_front,
 };
 pub use primitives::MeshData;
+pub use props::{
+    MAX_PROP_LODS, PreparedProps, PropCull, PropInstance, PropKindId, PropMeshId, PropPassOptions,
+    PropRenderer, PropSet, PropShading, PropStats, PropView,
+};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, error, texture_2d};
 /// Shared math types and conventions (re-exported for convenience).
 pub use quasar_math;
