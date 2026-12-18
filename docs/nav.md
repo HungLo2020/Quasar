@@ -13,7 +13,7 @@ Graph trait ── astar / dijkstra ── SearchOutcome<Path>
                         ├─ spatial AABB adapter (optional)
                         ├─ physics3d capsule-baked graph (optional)
                         ├─ jobs adapter (optional)
-                        └─ navmesh adapter (optional, mature `navmesh` crate)
+                        └─ navmesh queries (optional, built in)
 ```
 
 Games own graphs or `Grid<N>`, agents, ways to convert world positions to cell
@@ -90,10 +90,11 @@ The `voxel` feature extracts grids from `quasar-voxel` volumes.
 change events incrementally, so voxel worlds keep their navigation grids
 current without rebuilding them.
 
-The `navmesh` feature wraps the established `navmesh` crate. Quasar does not
-implement Recast or navmesh generation. `mesh_from_triangles`, `find_path`, and
-`find_path_custom` adapt arrays and world points; use an external generated mesh
-for production geometry.
+The `navmesh` feature provides a built-in `NavMesh` (Y-up walkable triangles):
+point location, A* over the triangle adjacency graph and a funnel pass that
+returns a straight path through the corridor. It has no dependencies. Quasar
+does not implement Recast or navmesh generation; bake meshes externally and
+pass vertices and triangles to `NavMesh::new`.
 
 ## Measured baseline
 
@@ -153,7 +154,7 @@ binary heap and neighbour generation.
 - [x] Custom costs, heuristics, bounded searches and cancellation.
 - [x] Dynamic blockers and invalidation version.
 - [x] Tilemap metadata adapter without a renderer.
-- [x] Optional navmesh support through `navmesh`, without implementing
+- [x] Optional built-in navmesh path queries, without implementing
   generation.
 - [x] Path smoothing and multi-agent fixtures.
 - [x] Benchmarks for large/adverse grids, headless and dependency-light.
