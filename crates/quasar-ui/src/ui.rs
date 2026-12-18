@@ -1435,7 +1435,7 @@ impl Ui {
             Some(Widget::TextInput { text, action, .. }) => {
                 frame.events.push(UiEvent::Submitted {
                     id,
-                    text: text,
+                    text,
                 });
                 if let Some(action) = action {
                     frame.events.push(UiEvent::Pressed(action));
