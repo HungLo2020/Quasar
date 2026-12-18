@@ -15,11 +15,11 @@ pub use pixel::{PixelState, Priority2D};
 pub mod reference;
 mod texture;
 pub use atlas::{AnimationClip, AnimationFrame, SpriteAtlas};
-pub use canvas::{Canvas, Quad, Sprite, SpriteTransform};
+pub use canvas::{BlendMode, Canvas, CustomPass, Quad, Sprite, SpriteTransform};
 #[cfg(feature = "gpu")]
 pub use gpu::{
-    DynamicTexture, FramebufferPresenter, LoadOp, Prepared2D, PresentOutcome, RenderState2D,
-    RenderStats, Renderer2D,
+    CustomPassContext, DynamicTexture, FramebufferPresenter, LoadOp, PassRecorder, Prepared2D,
+    PresentOutcome, RenderState2D, RenderStats, Renderer2D,
 };
 pub use math::{Camera2D, Color, Rect, Transform2D};
 pub use quasar_core::{DisplayOptions, Filter, Scaling, Viewport};
@@ -54,3 +54,6 @@ mod tests;
 
 #[cfg(test)]
 mod retro_tests;
+
+#[cfg(test)]
+mod gui_tests;

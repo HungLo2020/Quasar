@@ -12,6 +12,55 @@ pub struct Quad {
     pub color: Color,
     pub clip: Rect,
     pub filter: Option<Filter>,
+    /// Per-corner colours `[top-left, top-right, bottom-left,
+    /// bottom-right]` (in the quad's own axes), multiplied with `color`.
+    /// `None` is white at every corner. Colours interpolate linearly across
+    /// the two triangles the quad is drawn as, split along the top-left to
+    /// bottom-right diagonal (as Minecraft's quads are), on the GPU and in
+    /// the reference renderer alike.
+    pub corners: Option<[Color; 4]>,
+    /// How the quad combines with what is already drawn.
+    pub blend: BlendMode,
+}
+
+/// How a quad's colour `src` combines with the colour `dst` already in the
+/// target. Draw order is always kept, whatever the mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum BlendMode {
+    /// Straight alpha blending: `src * a + dst * (1 - a)`; alpha
+    /// `a + dst_a * (1 - a)`.
+    #[default]
+    Alpha,
+    /// Blending disabled: `src` replaces `dst`, alpha included.
+    Replace,
+    /// `src * a + dst`, alpha the same (OpenGL `SRC_ALPHA, ONE`).
+    Additive,
+    /// `src * (1 - dst) + dst * (1 - src)`; alpha `src_a` (OpenGL
+    /// `ONE_MINUS_DST_COLOR, ONE_MINUS_SRC_COLOR, ONE, ZERO`: Minecraft's
+    /// crosshair and text caret).
+    Invert,
+    /// `src * dst`; alpha keeps `dst_a` (`DST_COLOR, ZERO, ZERO, ONE`).
+    /// Transparent texels should be white to leave `dst` unchanged.
+    Multiply,
+}
+
+/// A point in a [`Canvas`]'s draw order where the caller records its own
+/// native work (a 3D item model, a player preview, a panorama, a blur)
+/// between 2D quads. See `Renderer2D::render_to_image_with`,
+/// `RenderState2D::prepare_with` and
+/// [`crate::reference::rasterize_with_passes`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CustomPass {
+    /// The caller's tag for what to draw.
+    pub key: u64,
+    /// Quads drawn before this pass (`canvas.quads()[..at]`).
+    pub at: usize,
+    /// The clip in effect (logical canvas units, already within the
+    /// canvas).
+    pub clip: Rect,
+    /// Object transform then camera: logical canvas position of a point
+    /// in the caller's local space.
+    pub transform: Transform2D,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct Sprite {
@@ -47,6 +96,8 @@ pub struct Canvas {
     pub(crate) height: u32,
     pub clear: Color,
     pub(crate) quads: Vec<Quad>,
+    pub(crate) passes: Vec<CustomPass>,
+    blend: BlendMode,
     camera: Camera2D,
     transform: Transform2D,
     clip: Option<Rect>,
@@ -63,6 +114,8 @@ impl Canvas {
             height,
             clear: Color::BLACK,
             quads: Vec::new(),
+            passes: Vec::new(),
+            blend: BlendMode::Alpha,
             camera: Camera2D::top_left(width, height),
             transform: Transform2D::IDENTITY,
             clip: None,
@@ -78,6 +131,67 @@ impl Canvas {
     }
     pub fn quads(&self) -> &[Quad] {
         &self.quads
+    }
+    /// Custom passes in draw order.
+    pub fn custom_passes(&self) -> &[CustomPass] {
+        &self.passes
+    }
+    /// Blend mode for following draws. Captured per draw.
+    pub fn set_blend(&mut self, blend: BlendMode) {
+        self.blend = blend;
+    }
+    pub fn blend(&self) -> BlendMode {
+        self.blend
+    }
+    /// Marks a point in the draw order where the caller records native
+    /// work, tagged `key`: everything drawn before is under it, everything
+    /// after on top. The current clip and transform are captured.
+    pub fn custom_pass(&mut self, key: u64) {
+        let screen = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
+        let clip = self
+            .clip
+            .filter(|clip| clip.valid())
+            .map_or(screen, |clip| clip.intersection(screen));
+        self.passes.push(CustomPass {
+            key,
+            at: self.quads.len(),
+            clip,
+            transform: self
+                .transform
+                .then(self.camera.transform(self.width, self.height)),
+        });
+    }
+    /// A rectangle with a colour per corner `[top-left, top-right,
+    /// bottom-left, bottom-right]`.
+    pub fn gradient_rect(&mut self, rect: Rect, corners: [Color; 4]) {
+        self.sprite_with_corners(
+            Sprite {
+                texture: TextureId::WHITE,
+                destination: rect,
+                source: None,
+                tint: Color::WHITE,
+                filter: None,
+            },
+            corners,
+        );
+    }
+    /// A vertical gradient from `top` to `bottom` (Minecraft's
+    /// `fillGradient`).
+    pub fn vertical_gradient(
+        &mut self,
+        rect: Rect,
+        top: impl Into<Color>,
+        bottom: impl Into<Color>,
+    ) {
+        let (top, bottom) = (top.into(), bottom.into());
+        self.gradient_rect(rect, [top, top, bottom, bottom]);
+    }
+    /// A sprite whose tint is multiplied by a colour per corner.
+    pub fn sprite_with_corners(&mut self, sprite: Sprite, corners: [Color; 4]) {
+        self.sprite(sprite);
+        if let Some(quad) = self.quads.last_mut() {
+            quad.corners = Some(corners);
+        }
     }
     pub fn set_camera(&mut self, camera: Camera2D) {
         self.camera = camera;
@@ -163,6 +277,24 @@ impl Canvas {
                 palette.texture = resolve(palette.texture);
             }
             appended.push(q);
+        }
+        let offset = self.quads.len();
+        let place = Transform2D::scale(scale[0], scale[1])
+            .then(Transform2D::translation(origin[0], origin[1]));
+        for pass in &source.passes {
+            let clip = Rect::new(
+                origin[0] + pass.clip.x * scale[0],
+                origin[1] + pass.clip.y * scale[1],
+                pass.clip.width * scale[0],
+                pass.clip.height * scale[1],
+            )
+            .intersection(bounds);
+            self.passes.push(CustomPass {
+                key: pass.key,
+                at: offset + pass.at,
+                clip,
+                transform: pass.transform.then(place),
+            });
         }
         self.quads.extend(appended);
         Ok(())
@@ -320,6 +452,8 @@ impl Canvas {
             color: sprite.tint,
             clip,
             filter: sprite.filter,
+            corners: None,
+            blend: self.blend,
         });
     }
     /// Draws the built-in 5x7 bitmap font as atlas sprites, with a 6-pixel advance.

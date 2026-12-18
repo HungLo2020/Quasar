@@ -1,6 +1,16 @@
 //! CPU reference snapshots for headless CLI use and GPU conformance comparisons.
 //! Native games submit the same Canvas to Renderer2D; this is never their presenter.
-use crate::{Canvas, Filter, Image, Result, Textures};
+//!
+//! Sampling contract (the GPU shader does the same): each target pixel
+//! centre is mapped back into the quad's own axes `(u, v)`, and the texel
+//! position is `source.xy + (u, v) * source.size`. Nearest sampling takes
+//! `floor(position + 1/512)`, clamped to the source rectangle, so a pixel
+//! centre exactly on a texel edge (fractional scales) takes the texel to
+//! the right or below on every GPU. At integer scales with integer
+//! positions no pixel centre lies on an edge, so sprites are exact copies.
+use crate::{BlendMode, Canvas, Color, CustomPass, Filter, Image, Result, Textures};
+/// Ties within this many texels of a texel edge go to the next texel.
+pub const TEXEL_TIE: f32 = 1.0 / 512.0;
 pub fn rasterize(canvas: &Canvas, textures: &Textures) -> Result<Vec<u8>> {
     rasterize_with_filter(canvas, textures, Filter::Nearest)
 }
@@ -9,7 +19,27 @@ pub fn rasterize_with_filter(
     textures: &Textures,
     filter: Filter,
 ) -> Result<Vec<u8>> {
+    rasterize_with_passes(canvas, textures, filter, |_, _| {})
+}
+/// Like [`rasterize_with_filter`], calling `pass` at each custom pass with
+/// the RGBA pixels drawn so far (canvas size, row-major) to change in
+/// place, between the quads before and after it.
+pub fn rasterize_with_passes(
+    canvas: &Canvas,
+    textures: &Textures,
+    filter: Filter,
+    mut pass: impl FnMut(&CustomPass, &mut [u8]),
+) -> Result<Vec<u8>> {
     canvas.validate(textures)?;
+    if canvas.passes.windows(2).any(|w| w[0].at > w[1].at)
+        || canvas
+            .passes
+            .last()
+            .is_some_and(|p| p.at > canvas.quads.len())
+    {
+        return Err(crate::invalid("custom passes out of draw order"));
+    }
+    let mut passes = canvas.passes.iter().peekable();
     let mut pixels = canvas
         .clear
         .0
@@ -17,7 +47,10 @@ pub fn rasterize_with_filter(
     let mut masks = canvas
         .uses_pixel_masks()
         .then(|| vec![0u8; (canvas.width * canvas.height) as usize]);
-    for q in &canvas.quads {
+    for (index, q) in canvas.quads.iter().enumerate() {
+        while let Some(p) = passes.next_if(|p| p.at <= index) {
+            pass(p, &mut pixels);
+        }
         let image = textures
             .get(q.texture)
             .ok_or_else(|| crate::invalid("GPU-only texture has no CPU reference pixels"))?;
@@ -84,16 +117,21 @@ pub fn rasterize_with_filter(
                 if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
                     continue;
                 }
-                let mut texel = sample(
-                    image,
-                    source.x + u * source.width,
-                    source.y + v * source.height,
-                    if q.palette.is_some() {
-                        Filter::Nearest
+                let tx = source.x + u * source.width;
+                let ty = source.y + v * source.height;
+                let mut texel =
+                    if q.palette.is_none() && q.filter.unwrap_or(filter) == Filter::Linear {
+                        sample(image, tx, ty, Filter::Linear)
                     } else {
-                        q.filter.unwrap_or(filter)
-                    },
-                );
+                        let texel = |t: f32, low: f32, size: f32, max: u32| {
+                            let low_i = (low.floor() as i32).max(0);
+                            let high = ((low + size).ceil() as i32).min(max as i32) - 1;
+                            ((t + TEXEL_TIE).floor() as i32).clamp(low_i, high.max(low_i))
+                        };
+                        let x = texel(tx, source.x, source.width, image.width);
+                        let y = texel(ty, source.y, source.height, image.height);
+                        sample(image, x as f32 + 0.5, y as f32 + 0.5, Filter::Nearest)
+                    };
                 if let Some(p) = q.palette {
                     let index = texel[0] as u8;
                     if p.transparent_index == Some(index) || q.pixels.exclude_index == Some(index) {
@@ -104,7 +142,8 @@ pub fn rasterize_with_filter(
                         .ok_or_else(|| crate::invalid("GPU-only palette has no CPU pixels"))?;
                     texel = sample(palette, index as f32 + 0.5, 0.5, Filter::Nearest);
                 }
-                let src: [f32; 4] = std::array::from_fn(|i| texel[i] * q.color.0[i] as f32 / 255.0);
+                let tint = corner_tint(q.color, q.corners, u, v);
+                let src: [f32; 4] = std::array::from_fn(|i| texel[i] * tint[i]);
                 if src[3] < q.pixels.alpha_min as f32 {
                     continue;
                 }
@@ -120,19 +159,49 @@ pub fn rasterize_with_filter(
                     continue;
                 }
                 let index = ((y * canvas.width + x) * 4) as usize;
+                let dst: [f32; 4] = std::array::from_fn(|c| pixels[index + c] as f32);
+                let out = blend(q.blend, src, dst);
                 for c in 0..4 {
-                    let value = if c == 3 {
-                        src[c] + pixels[index + c] as f32 * (1.0 - src[3] / 255.0)
-                    } else {
-                        src[c] * (src[3] / 255.0)
-                            + pixels[index + c] as f32 * (1.0 - src[3] / 255.0)
-                    };
-                    pixels[index + c] = value.round().clamp(0.0, 255.0) as u8;
+                    pixels[index + c] = out[c].round().clamp(0.0, 255.0) as u8;
                 }
             }
         }
     }
+    for p in passes {
+        pass(p, &mut pixels);
+    }
     Ok(pixels)
+}
+/// Tint (0..1 per channel) at `(u, v)` in the quad: `color` times the
+/// corner colours, interpolated over the triangle `(u, v)` falls in (the
+/// quad is split along its top-left to bottom-right diagonal).
+fn corner_tint(color: Color, corners: Option<[Color; 4]>, u: f32, v: f32) -> [f32; 4] {
+    let base = color.0.map(|c| c as f32 / 255.0);
+    let Some([tl, tr, bl, br]) = corners else {
+        return base;
+    };
+    let (a, b, c, wa, wb, wc) = if u >= v {
+        (tl, tr, br, 1.0 - u, u - v, v)
+    } else {
+        (tl, bl, br, 1.0 - v, v - u, u)
+    };
+    std::array::from_fn(|i| {
+        base[i] * (wa * a.0[i] as f32 + wb * b.0[i] as f32 + wc * c.0[i] as f32) / 255.0
+    })
+}
+/// `src` and `dst` are 0..255 per channel; see [`BlendMode`].
+fn blend(mode: BlendMode, src: [f32; 4], dst: [f32; 4]) -> [f32; 4] {
+    let a = src[3] / 255.0;
+    std::array::from_fn(|c| match (mode, c) {
+        (BlendMode::Alpha, 3) => src[3] + dst[3] * (1.0 - a),
+        (BlendMode::Alpha, _) => src[c] * a + dst[c] * (1.0 - a),
+        (BlendMode::Replace, _) => src[c],
+        (BlendMode::Additive, _) => src[c] * a + dst[c],
+        (BlendMode::Invert, 3) => src[3],
+        (BlendMode::Invert, _) => src[c] * (1.0 - dst[c] / 255.0) + dst[c] * (1.0 - src[c] / 255.0),
+        (BlendMode::Multiply, 3) => dst[3],
+        (BlendMode::Multiply, _) => src[c] * dst[c] / 255.0,
+    })
 }
 fn sample(image: &Image, x: f32, y: f32, filter: Filter) -> [f32; 4] {
     let pixel = |x: i32, y: i32| {
