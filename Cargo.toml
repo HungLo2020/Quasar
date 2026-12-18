@@ -44,6 +44,7 @@ quasar-world = { path = "crates/quasar-world" }
 quasar-voxel-world = { path = "crates/quasar-voxel-world" }
 quasar-brush = { path = "crates/quasar-brush" }
 quasar-bridge = { path = "crates/quasar-bridge" }
+quasar-render-graph = { path = "crates/quasar-render-graph" }
 quasar = { path = "crates/quasar", default-features = false }
 quasar-math = { path = "crates/quasar-math" }
 quasar-voxel = { path = "crates/quasar-voxel", default-features = false }

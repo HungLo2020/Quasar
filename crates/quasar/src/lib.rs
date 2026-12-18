@@ -70,6 +70,8 @@ pub use quasar_reflect as reflect;
 pub use quasar_render_2d as render_2d;
 #[cfg(feature = "render-3d")]
 pub use quasar_render_3d as render_3d;
+#[cfg(feature = "render-graph")]
+pub use quasar_render_graph as render_graph;
 #[cfg(feature = "render-voxel")]
 pub use quasar_render_voxel as render_voxel;
 #[cfg(feature = "scene")]

@@ -712,7 +712,7 @@ pub struct SurfaceFrame {
     acquire_nanos: u64,
     _lease: Arc<()>,
 }
-type SurfaceFactory = Box<dyn Fn(&Instance) -> GraphicsResult<Surface<'static>>>;
+type SurfaceFactory = Box<dyn Fn(&Instance) -> GraphicsResult<Surface<'static>> + Send + Sync>;
 /// Native surface lifecycle with safe window retention and explicit recovery.
 pub struct FrameSurface {
     pub surface: Surface<'static>,

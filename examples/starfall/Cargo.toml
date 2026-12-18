@@ -33,6 +33,7 @@ quasar-jobs = { workspace = true, features = ["diagnostics"] }
 quasar-profile = { workspace = true, features = ["json", "frame"] }
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }
 quasar-render-3d.workspace = true
+quasar-render-graph.workspace = true
 quasar-sim = { workspace = true, features = ["serde"] }
 quasar-text = { workspace = true, optional = true }
 quasar-ui = { workspace = true, features = ["input", "render2d", "controls-file"] }

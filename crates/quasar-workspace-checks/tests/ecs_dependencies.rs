@@ -115,6 +115,7 @@ fn lower_crates_do_not_depend_on_the_engine_layer() {
         "quasar-voxel-world",
         "quasar-brush",
         "quasar-bridge",
+        "quasar-render-graph",
     ];
     let banned = [
         "quasar-ecs",
@@ -128,6 +129,7 @@ fn lower_crates_do_not_depend_on_the_engine_layer() {
         "quasar-voxel-world",
         "quasar-brush",
         "quasar-bridge",
+        "quasar-render-graph",
         "quasar ",
     ];
     let mut violations = Vec::new();

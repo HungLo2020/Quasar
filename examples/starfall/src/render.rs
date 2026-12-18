@@ -1,4 +1,7 @@
-//! Shared-GAL 3D world plus 2D HUD rendering.
+//! Starfall's renderer as two composer features: the 3D world and the 2D
+//! HUD (with the menu or console on top). Both read one snapshot per frame:
+//! a [`Shown`] world (owned on the submit thread, borrowed inline) and an
+//! optional borrowed [`Ui`].
 
 use crate::content::TextureData;
 use crate::world::{GameWorld, Vec3};
@@ -10,69 +13,74 @@ use quasar_render_3d::RenderStats as Stats3D;
 use quasar_render_3d::{
     Camera3D, Draw3D, Mat4, Material, Mesh, PassOptions, RenderState3D, Vertex,
 };
+use quasar_render_graph::{
+    Composer, FeatureContext, FeatureOutput, FeatureStats, OwnedSnapshot, RenderFeature,
+    RenderSnapshot,
+};
 use quasar_ui::{Ui, UiRenderer};
 use vulkanic_gal::{CommandBuffer, Texture, TextureView};
 
-pub struct Graphics {
-    pub two_d: RenderState2D,
-    pub three_d: RenderState3D,
-    mesh: Mesh,
-    texture_view: TextureView,
-    textures: Textures,
-    ui: UiRenderer,
-    stats: RendererStats,
+/// The world as it should be drawn this frame, with the camera shake.
+#[derive(Clone, Debug)]
+pub struct Shown {
+    pub world: GameWorld,
     /// World-space camera shake added to the eye and focus.
     pub camera_shake: [f32; 3],
 }
-impl Graphics {
+
+/// Composer order of the world feature.
+pub const WORLD_ORDER: i32 = 0;
+/// Composer order of the HUD feature.
+pub const HUD_ORDER: i32 = 100;
+
+/// Draws the arena, pickups, drones, portal, player and shots.
+pub struct WorldFeature {
+    three_d: RenderState3D,
+    mesh: Mesh,
+    texture_view: TextureView,
+    stats: Stats3D,
+}
+
+impl WorldFeature {
     pub fn new(gal: &Gpu, texture: &TextureData) -> GraphicsResult<Self> {
-        let two_d = RenderState2D::new(gal)?;
-        let three_d = RenderState3D::new(gal)?;
+        let mut three_d = RenderState3D::new(gal)?;
         let (vertices, indices) = cube();
-        let mesh = Mesh::upload(gal, &vertices, &indices)?;
+        let mut mesh = match Mesh::upload(gal, &vertices, &indices) {
+            Ok(mesh) => mesh,
+            Err(error) => {
+                let _ = three_d.release(gal);
+                return Err(error);
+            }
+        };
         let (_texture_handle, texture_view) = match upload_texture(gal, texture) {
             Ok(value) => value,
             Err(error) => {
-                let mut mesh = mesh;
                 let _ = mesh.release(gal);
-                let mut two_d = two_d;
-                let _ = two_d.release(gal);
-                let mut three_d = three_d;
                 let _ = three_d.release(gal);
                 return Err(error);
             }
         };
         Ok(Self {
-            two_d,
             three_d,
             mesh,
             texture_view,
-            textures: Textures::default(),
-            ui: UiRenderer::new(),
-            stats: RendererStats::default(),
-            camera_shake: [0.; 3],
+            stats: Stats3D::default(),
         })
     }
-    pub fn last_stats(&self) -> RendererStats {
-        self.stats
-    }
-    #[cfg(feature = "desktop")]
-    pub fn enable_text(&mut self, renderer: quasar_ui::TextRenderer) {
-        self.ui.enable_text(renderer);
-    }
-    pub fn commands(
+
+    fn record(
         &mut self,
         gal: &Gpu,
         target: &RenderTarget,
-        world: &GameWorld,
-        menu: Option<&Ui>,
-    ) -> GraphicsResult<Vec<CommandBuffer>> {
+        shown: &Shown,
+    ) -> GraphicsResult<CommandBuffer> {
+        let world = &shown.world;
         let size = target;
         let aspect = size.width as f32 / size.height.max(1) as f32;
         let shake = Vec3::new(
-            self.camera_shake[0],
-            self.camera_shake[1],
-            self.camera_shake[2],
+            shown.camera_shake[0],
+            shown.camera_shake[1],
+            shown.camera_shake[2],
         );
         let eye = world.camera_eye() + shake;
         let focus = world.player + Vec3::new(0., 0.6, 0.) + shake;
@@ -208,7 +216,7 @@ impl Graphics {
                 },
             });
         }
-        let world_prepared = self.three_d.prepare(
+        let prepared = self.three_d.prepare(
             gal,
             target,
             Camera3D {
@@ -221,19 +229,78 @@ impl Graphics {
                 clear_depth: true,
             },
         )?;
-        let stats3d: Stats3D = world_prepared.stats;
+        self.stats = prepared.stats;
+        Ok(prepared.commands)
+    }
+}
+
+impl RenderFeature for WorldFeature {
+    fn name(&self) -> &str {
+        "starfall.world"
+    }
+    fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {
+        let shown = ctx
+            .snapshot
+            .get::<Shown>()
+            .ok_or_else(|| quasar_frame::error("starfall snapshot has no world"))?;
+        let commands = self.record(ctx.gpu, ctx.target, shown)?;
+        Ok(FeatureOutput::new(vec![commands]).with_stats(FeatureStats {
+            draws: self.stats.draws as u64,
+            upload_bytes: self.stats.uniform_upload_bytes as u64,
+        }))
+    }
+    fn release(&mut self, gal: &Gpu) -> GraphicsResult<()> {
+        self.three_d.release(gal)?;
+        self.mesh.release(gal)
+    }
+}
+
+/// Draws the HUD and, when present, the menu or console [`Ui`].
+pub struct HudFeature {
+    two_d: RenderState2D,
+    textures: Textures,
+    ui: UiRenderer,
+    stats: Stats2D,
+}
+
+impl HudFeature {
+    pub fn new(gal: &Gpu) -> GraphicsResult<Self> {
+        Ok(Self {
+            two_d: RenderState2D::new(gal)?,
+            textures: Textures::default(),
+            ui: UiRenderer::new(),
+            stats: Stats2D::default(),
+        })
+    }
+    #[cfg(feature = "desktop")]
+    pub fn enable_text(&mut self, renderer: quasar_ui::TextRenderer) {
+        self.ui.enable_text(renderer);
+    }
+}
+
+impl RenderFeature for HudFeature {
+    fn name(&self) -> &str {
+        "starfall.hud"
+    }
+    fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {
+        let (gal, target) = (ctx.gpu, ctx.target);
+        let shown = ctx
+            .snapshot
+            .get::<Shown>()
+            .ok_or_else(|| quasar_frame::error("starfall snapshot has no world"))?;
+        let menu = ctx.snapshot.get::<Ui>();
         #[cfg(feature = "desktop")]
         if let Some(menu) = menu {
             self.ui
                 .prepare_text(&mut self.two_d, gal, &mut self.textures, menu)?;
         }
-        let mut canvas = Canvas::new(size.width, size.height)
+        let mut canvas = Canvas::new(target.width, target.height)
             .map_err(|error| quasar_frame::error(error.to_string()))?;
-        hud(&mut canvas, world);
+        hud(&mut canvas, &shown.world);
         if let Some(menu) = menu {
             self.ui.draw(&mut canvas, menu);
         }
-        let hud_prepared = self.two_d.prepare(
+        let prepared = self.two_d.prepare(
             gal,
             &canvas,
             &self.textures,
@@ -241,26 +308,118 @@ impl Graphics {
             DisplayOptions::default(),
             LoadOp::Load,
         )?;
-        let stats2d: Stats2D = hud_prepared.stats;
-        self.stats = RendererStats {
-            draws: stats3d.draws as u64 + stats2d.quads as u64,
-            geometry_upload_bytes: stats2d.geometry_upload_bytes as u64,
-            texture_upload_bytes: stats2d.texture_upload_bytes as u64,
-            uniform_upload_bytes: stats3d.uniform_upload_bytes as u64,
+        self.stats = prepared.stats;
+        Ok(
+            FeatureOutput::new(vec![prepared.commands]).with_stats(FeatureStats {
+                draws: self.stats.quads as u64,
+                upload_bytes: (self.stats.geometry_upload_bytes + self.stats.texture_upload_bytes)
+                    as u64,
+            }),
+        )
+    }
+    fn release(&mut self, gal: &Gpu) -> GraphicsResult<()> {
+        self.two_d.release(gal)
+    }
+}
+
+/// Builds the composer Starfall renders through.
+pub fn composer(gal: &Gpu, texture: &TextureData) -> GraphicsResult<Composer> {
+    let mut world = WorldFeature::new(gal, texture)?;
+    let hud = match HudFeature::new(gal) {
+        Ok(hud) => hud,
+        Err(error) => {
+            let _ = world.release(gal);
+            return Err(error);
+        }
+    };
+    let mut composer = Composer::new();
+    composer.add(WORLD_ORDER, world).add(HUD_ORDER, hud);
+    Ok(composer)
+}
+
+/// An owned snapshot for the submit thread (no menu).
+pub fn owned_snapshot(frame: u64, world: &GameWorld, camera_shake: [f32; 3]) -> OwnedSnapshot {
+    let mut snapshot = OwnedSnapshot::new(frame);
+    snapshot.insert(Shown {
+        world: world.clone(),
+        camera_shake,
+    });
+    snapshot
+}
+
+/// Starfall's renderer: the composer plus per-frame inputs.
+pub struct Graphics {
+    pub composer: Composer,
+    /// World-space camera shake added to the eye and focus.
+    pub camera_shake: [f32; 3],
+}
+
+impl Graphics {
+    pub fn new(gal: &Gpu, texture: &TextureData) -> GraphicsResult<Self> {
+        Ok(Self {
+            composer: composer(gal, texture)?,
+            camera_shake: [0.; 3],
+        })
+    }
+    pub fn last_stats(&self) -> RendererStats {
+        renderer_stats(&self.composer)
+    }
+    #[cfg(feature = "desktop")]
+    pub fn enable_text(&mut self, renderer: quasar_ui::TextRenderer) {
+        if let Some(hud) = self.composer.feature_mut::<HudFeature>() {
+            hud.enable_text(renderer);
+        }
+    }
+    /// Records one frame inline. The world is copied into the snapshot;
+    /// the menu is borrowed.
+    pub fn commands(
+        &mut self,
+        gal: &Gpu,
+        target: &RenderTarget,
+        world: &GameWorld,
+        menu: Option<&Ui>,
+    ) -> GraphicsResult<Vec<CommandBuffer>> {
+        let shown = Shown {
+            world: world.clone(),
+            camera_shake: self.camera_shake,
         };
-        let mut commands = vec![world_prepared.commands];
-        commands.push(hud_prepared.commands);
-        Ok(commands)
+        let mut snapshot = RenderSnapshot::new(self.composer.frames());
+        snapshot.borrow(&shown);
+        if let Some(menu) = menu {
+            snapshot.borrow(menu);
+        }
+        self.composer.compose(gal, target, &snapshot)
     }
     pub fn release_targets(&mut self, gal: &Gpu) -> GraphicsResult<()> {
-        self.two_d.release_targets(gal)?;
-        self.three_d.release_targets(gal)
+        if let Some(hud) = self.composer.feature_mut::<HudFeature>() {
+            hud.two_d.release_targets(gal)?;
+        }
+        if let Some(world) = self.composer.feature_mut::<WorldFeature>() {
+            world.three_d.release_targets(gal)?;
+        }
+        Ok(())
     }
     pub fn release(&mut self, gal: &Gpu) -> GraphicsResult<()> {
-        self.two_d.release(gal)?;
-        self.three_d.release(gal)?;
-        self.mesh.release(gal)?;
-        Ok(())
+        self.composer.release(gal)
+    }
+}
+
+/// The renderer counters Starfall's benchmark records, read from the
+/// features' last frame.
+pub fn renderer_stats(composer: &Composer) -> RendererStats {
+    let world = composer
+        .feature::<WorldFeature>()
+        .map(|f| f.stats)
+        .unwrap_or_default();
+    let hud = composer
+        .feature::<HudFeature>()
+        .map(|f| f.stats)
+        .unwrap_or_default();
+    RendererStats {
+        draws: world.draws as u64 + hud.quads as u64,
+        geometry_upload_bytes: hud.geometry_upload_bytes as u64,
+        texture_upload_bytes: hud.texture_upload_bytes as u64,
+        uniform_upload_bytes: world.uniform_upload_bytes as u64,
     }
 }
 
