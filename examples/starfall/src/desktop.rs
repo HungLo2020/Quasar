@@ -1,24 +1,27 @@
 //! Native window, GAL and audio lifecycle.
 
-use quasar_app::{
-    AppConfig, AppContext, Application, DesktopApplication, Flow, RenderPolicy, TimingConfig,
-    run as run_app,
-};
+use quasar_app::{AppConfig, Flow, RenderPolicy, TimingConfig};
 use quasar_audio::{AudioEngine, EngineConfig, PlaybackConfig};
 use quasar_core::FixedStepConfig;
 use quasar_diagnostics::{Diagnostics, Field, Level as LogLevel};
+use quasar_ecs::prelude::*;
 use quasar_frame::{CompletionPolicy, FrameSurface, Gpu};
-use quasar_input::{Binding, Bindings, GamepadButton, Key};
+use quasar_input::{Binding, Bindings, FrameInput, GamepadButton, Key};
 use quasar_profile::{FrameProfiler, FrameSample};
+use quasar_runtime::{
+    ActionBindings, AppExit, Clock, FixedTick, Input as FrameActions, InputSchedule, PrimaryWindow,
+    Render, Shutdown, Suspend, WindowEvents, WindowRequests, WindowSize, WindowState, run_windowed,
+};
 use quasar_text::{FontData, FontStack};
 use quasar_ui::{
     Edges, Layer, LayoutItem, PanelLayout, Rect, ShapedTextMeasure, StackDirection, TextRenderer,
     TextRendererOptions, UiBindings, UiTextStyles, Widget, from_frame_input,
 };
+use quasar_window::winit::window::Window;
 use quasar_window::{DesktopConfig, WindowConfig, winit::event::WindowEvent};
 use starfall::{
     content::SoundBank,
-    load_content_blocking,
+    content::TextureData,
     menu::{Menu, MenuAction, Options},
     render::Graphics,
     session::{GameSession, StepResult},
@@ -27,6 +30,7 @@ use starfall::{
 };
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 use vulkanic_gal::PresentMode;
 
@@ -116,11 +120,135 @@ pub fn run(settings: GameSettings, diagnostics: Diagnostics) -> Result<(), GameE
         language: "en".into(),
     });
     let (text_measure, text_renderer) = build_text(&settings)?;
-    run_app(
-        StarfallApp::new(settings, diagnostics, initial, text_measure, text_renderer),
-        config,
-    )
-    .map_err(|error| GameError::invalid(error.to_string()))
+    let mut app = crate::build_app(settings.clone())?;
+    let loaded = app.world().resource::<crate::Loaded>();
+    let texture = loaded.content.texture.clone();
+    let sounds = loaded.content.sounds.clone();
+    let mut starfall =
+        StarfallApp::new(settings, diagnostics, initial, text_measure, text_renderer);
+    starfall.texture = Some(texture);
+    starfall.sounds = Some(sounds);
+    let capture = !starfall.menu.is_open();
+    starfall.cursor_captured = capture;
+    app.insert_resource(ActionBindings::new(desktop_bindings(
+        &starfall.game_bindings,
+    )?));
+    app.world_mut().insert_non_send(starfall);
+    app.add_systems(InputSchedule, route_input)
+        .add_systems(FixedTick, tick)
+        .add_systems(Render, render)
+        .add_systems(Suspend, |world: &mut World| {
+            with_app(world, |app, _| app.release_graphics());
+        })
+        .add_systems(Shutdown, |world: &mut World| {
+            with_app(world, |app, _| -> Result<(), GameError> {
+                app.release_graphics()?;
+                app.write_outputs();
+                Ok(())
+            });
+        });
+    app.insert_resource(WindowRequests {
+        ime_allowed: Some(true),
+        cursor_capture: Some(capture),
+        ..WindowRequests::default()
+    });
+    run_windowed(app, config)
+        .map(|_| ())
+        .map_err(|error| GameError::invalid(error.to_string()))
+}
+
+/// What the desktop systems read and change besides the game itself.
+struct Ctx<'a> {
+    input: &'a mut FrameInput,
+    requests: &'a mut WindowRequests,
+    size: (u32, u32),
+    scale_factor: f64,
+    elapsed: Duration,
+    interpolation: f64,
+    focus_changed: Option<bool>,
+    window: Option<Arc<Window>>,
+}
+
+/// Runs `f` on the desktop state with the session resource, the frame's
+/// input and window requests lent to it. Errors stop the app.
+fn with_app<T>(
+    world: &mut World,
+    f: impl FnOnce(&mut StarfallApp, &mut Ctx<'_>) -> Result<T, GameError>,
+) -> Option<T> {
+    let mut app = world.remove_non_send::<StarfallApp>()?;
+    app.session = world
+        .remove_resource::<crate::Session>()
+        .map(|session| session.0);
+    let mut input = std::mem::take(&mut world.resource_mut::<FrameActions>().0);
+    let mut requests = std::mem::take(&mut *world.resource_mut::<WindowRequests>());
+    let size = world
+        .get_resource::<WindowSize>()
+        .copied()
+        .unwrap_or_default();
+    let state = world
+        .get_resource::<WindowState>()
+        .copied()
+        .unwrap_or_default();
+    let mut ctx = Ctx {
+        input: &mut input,
+        requests: &mut requests,
+        size: (size.width, size.height),
+        scale_factor: size.scale_factor,
+        elapsed: world.resource::<quasar_runtime::FrameTime>().delta,
+        interpolation: world.resource::<Clock>().interpolation(),
+        focus_changed: state.focus_changed,
+        window: world.get_resource::<PrimaryWindow>().map(|w| w.0.clone()),
+    };
+    let result = f(&mut app, &mut ctx);
+    world.resource_mut::<FrameActions>().0 = input;
+    *world.resource_mut::<WindowRequests>() = requests;
+    if let Some(bindings) = app.pending_bindings.take() {
+        world.resource_mut::<ActionBindings>().set(bindings);
+    }
+    if let Some(session) = app.session.take() {
+        world.insert_resource(crate::Session(session));
+    }
+    world.insert_non_send(app);
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            world.resource_mut::<AppExit>().fail(error);
+            None
+        }
+    }
+}
+
+fn flow(world: &mut World, flow: Option<Flow>) {
+    if flow == Some(Flow::Exit) {
+        world.resource_mut::<AppExit>().request(0);
+    }
+}
+
+/// Start of every frame, before ticks: window events, menus, console and
+/// pause routing (they consume input the simulation must not see).
+fn route_input(world: &mut World) {
+    let events = std::mem::take(&mut world.resource_mut::<WindowEvents>().0);
+    let result = with_app(world, |app, ctx| {
+        for event in &events {
+            app.window_event(ctx, event);
+        }
+        app.frame_update(ctx)
+    });
+    flow(world, result);
+}
+
+fn tick(world: &mut World) {
+    let result = with_app(world, |app, ctx| app.tick(ctx));
+    flow(world, result);
+}
+
+fn render(world: &mut World) {
+    with_app(world, |app, ctx| {
+        if let Some(window) = ctx.window.clone() {
+            app.initialize(&window)?;
+        }
+        app.render(ctx)
+    });
 }
 
 struct StarfallApp {
@@ -132,7 +260,7 @@ struct StarfallApp {
     gal: Option<Gpu>,
     audio: Option<AudioEngine>,
     sounds: Option<SoundBank>,
-    texture: Option<starfall::content::TextureData>,
+    texture: Option<TextureData>,
     profiler: FrameProfiler,
     frames: u64,
     samples: u64,
@@ -220,37 +348,14 @@ impl StarfallApp {
             console_commands: starfall::console::commands(),
         }
     }
-    fn initialize(&mut self, context: &mut AppContext<'_>) -> Result<(), GameError> {
-        if self.session.is_none() {
-            let content = load_content_blocking(&self.settings, &self.diagnostics)?;
-            let world = starfall::world_from_content(&content, &self.settings)?;
-            let session = if let Some(path) = &self.settings.replay {
-                GameSession::from_file(world, path, &self.settings)?
-            } else {
-                GameSession::live(world, &self.settings)
-            };
-            self.session = Some(session);
-            self.texture = Some(content.texture.clone());
-            self.sounds = Some(content.sounds.clone());
-        }
-        let expected_bindings = desktop_bindings(&self.game_bindings)?;
-        if let Some(window) = context.window
-            && window.input.bindings() != &expected_bindings
-        {
-            return Err(GameError::invalid(
-                "configure_window did not install the configured controls",
-            ));
-        }
+    /// Creates the GPU surface, renderers and audio once a window exists.
+    fn initialize(&mut self, window: &Arc<Window>) -> Result<(), GameError> {
         if self.graphics.is_some() {
             return Ok(());
         }
-        let window = context
-            .window
-            .ok_or_else(|| GameError::invalid("desktop runner did not provide a window"))?;
-        let size = window.native().inner_size();
-        let (gal, mut surface) =
-            FrameSurface::for_window(window.shared_native(), size.width, size.height)
-                .map_err(|e| GameError::invalid(format!("create graphics: {e}")))?;
+        let size = window.inner_size();
+        let (gal, mut surface) = FrameSurface::for_window(window.clone(), size.width, size.height)
+            .map_err(|e| GameError::invalid(format!("create graphics: {e}")))?;
         surface.config.present_mode = if self.settings.benchmark {
             PresentMode::AutoNoVsync
         } else {
@@ -314,7 +419,7 @@ impl StarfallApp {
         );
         Ok(())
     }
-    fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, GameError> {
+    fn frame_update(&mut self, context: &mut Ctx<'_>) -> Result<Flow, GameError> {
         if self.exit_after_render {
             return Ok(Flow::Exit);
         }
@@ -330,9 +435,7 @@ impl StarfallApp {
         {
             self.playing = false;
             self.menu.open_pause();
-            if let Some(window) = context.window {
-                self.set_cursor_capture(window, false);
-            }
+            self.set_cursor_capture(context.requests, false);
             context.input.consume_all();
             return Ok(Flow::Continue);
         }
@@ -359,9 +462,7 @@ impl StarfallApp {
                 )?
             };
             context.input.consume_all();
-            if let Some(window) = context.window
-                && let Some(flow) = self.apply_menu_action(action, window)?
-            {
+            if let Some(flow) = self.apply_menu_action(action, context.requests)? {
                 return Ok(flow);
             }
             return Ok(Flow::Continue);
@@ -452,16 +553,14 @@ impl StarfallApp {
         if self.interactive && context.input.pressed(Key::Escape) {
             self.playing = false;
             self.menu.open_pause();
-            if let Some(window) = context.window {
-                self.set_cursor_capture(window, false);
-            }
+            self.set_cursor_capture(context.requests, false);
             context.input.consume_all();
             return Ok(Flow::Continue);
         }
         Ok(Flow::Continue)
     }
 
-    fn tick(&mut self, context: &mut AppContext<'_>) -> Result<Flow, GameError> {
+    fn tick(&mut self, context: &mut Ctx<'_>) -> Result<Flow, GameError> {
         if self.exit_after_render {
             return Ok(Flow::Exit);
         }
@@ -505,7 +604,7 @@ impl StarfallApp {
     fn apply_menu_action(
         &mut self,
         action: MenuAction,
-        window: &quasar_window::GameWindow,
+        window: &mut WindowRequests,
     ) -> Result<Option<Flow>, GameError> {
         match action {
             MenuAction::None => {}
@@ -583,21 +682,13 @@ impl StarfallApp {
         Ok(())
     }
 
-    fn set_cursor_capture(&mut self, window: &quasar_window::GameWindow, capture: bool) {
+    fn set_cursor_capture(&mut self, window: &mut WindowRequests, capture: bool) {
         if self.cursor_captured == capture {
             return;
         }
-        match window.capture_cursor(capture) {
-            Ok(()) => self.cursor_captured = capture,
-            Err(error) => {
-                self.diagnostics.event_with(
-                    LogLevel::Warn,
-                    "starfall.input",
-                    "mouse_capture_unavailable",
-                    [Field::new("error", error.to_string())],
-                );
-            }
-        }
+        // The runner logs capture failures (some compositors refuse it).
+        window.capture_cursor(capture);
+        self.cursor_captured = capture;
     }
     fn play_events(&mut self, events: &[GameEvent]) {
         for event in events {
@@ -619,7 +710,7 @@ impl StarfallApp {
             }
         }
     }
-    fn render(&mut self, context: &mut AppContext<'_>) -> Result<(), GameError> {
+    fn render(&mut self, context: &mut Ctx<'_>) -> Result<(), GameError> {
         if self.exit_after_render {
             return Ok(());
         }
@@ -719,67 +810,10 @@ impl StarfallApp {
         }
     }
 }
-impl Application for StarfallApp {
-    type Error = GameError;
-    fn setup(&mut self, context: &mut AppContext<'_>) -> Result<(), Self::Error> {
-        self.initialize(context)
-    }
-    fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
-        self.frame_update(context)
-    }
-    fn tick(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
-        self.tick(context)
-    }
-    fn render(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
-        self.render(context)?;
-        Ok(Flow::Continue)
-    }
-    fn suspended(&mut self, _: &mut AppContext<'_>) -> Result<(), Self::Error> {
-        self.release_graphics()
-    }
-    fn shutdown(&mut self, _: &mut AppContext<'_>) -> Result<(), Self::Error> {
-        self.release_graphics()?;
-        self.write_outputs();
-        Ok(())
-    }
-}
-impl DesktopApplication for StarfallApp {
-    fn resumed(&mut self, context: &mut AppContext<'_>) -> Result<(), Self::Error> {
-        self.initialize(context)
-    }
-
-    fn take_bindings(&mut self) -> Option<Bindings> {
-        self.pending_bindings.take()
-    }
-
-    fn configure_window(
-        &mut self,
-        window: &mut quasar_window::GameWindow,
-    ) -> Result<(), Self::Error> {
-        let bindings = desktop_bindings(&self.game_bindings)?;
-        window.native().set_ime_allowed(true);
-        window
-            .input
-            .set_bindings(bindings)
-            .map_err(|error| GameError::invalid(format!("install controls: {error}")))?;
-        let capture = !self.menu.is_open();
-        if let Err(error) = window.capture_cursor(capture) {
-            self.diagnostics.event_with(
-                LogLevel::Warn,
-                "starfall.input",
-                "mouse_capture_unavailable",
-                [Field::new("error", error.to_string())],
-            );
-        } else {
-            self.cursor_captured = capture;
-        }
-        Ok(())
-    }
-    fn window_event(
-        &mut self,
-        context: &mut AppContext<'_>,
-        event: &WindowEvent,
-    ) -> Result<(), Self::Error> {
+impl StarfallApp {
+    /// F11 works even while menus consume input; resizes drop the old
+    /// swapchain targets.
+    fn window_event(&mut self, context: &mut Ctx<'_>, event: &WindowEvent) {
         if let WindowEvent::KeyboardInput { event, .. } = event
             && event.state == quasar_window::winit::event::ElementState::Pressed
             && !event.repeat
@@ -791,18 +825,16 @@ impl DesktopApplication for StarfallApp {
             )
         {
             self.settings.fullscreen = !self.settings.fullscreen;
-            if let Some(window) = context.window {
-                window.set_fullscreen(self.settings.fullscreen);
-            }
+            context.requests.set_fullscreen(self.settings.fullscreen);
         }
         if matches!(
             event,
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
         ) {
-            let size = context
-                .window
-                .map(|window| window.native().inner_size())
-                .unwrap_or(quasar_window::winit::dpi::PhysicalSize::new(1, 1));
+            let size = context.window.as_ref().map_or(
+                quasar_window::winit::dpi::PhysicalSize::new(1, 1),
+                |window| window.inner_size(),
+            );
             if let Some(surface) = &mut self.surface
                 && let Some(graphics) = &mut self.graphics
                 && let Some(gal) = &mut self.gal
@@ -812,6 +844,5 @@ impl DesktopApplication for StarfallApp {
                 surface.resize(size.width, size.height);
             }
         }
-        Ok(())
     }
 }

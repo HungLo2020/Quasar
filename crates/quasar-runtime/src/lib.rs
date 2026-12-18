@@ -53,7 +53,8 @@ pub use input::Input;
 pub use quasar_app::AppConfig as WindowedConfig;
 #[cfg(feature = "desktop")]
 pub use run::{
-    ActionBindings, PrimaryWindow, WindowRequests, WindowSize, WindowState, run_windowed,
+    ActionBindings, PrimaryWindow, WindowEvents, WindowRequests, WindowSize, WindowState,
+    run_windowed,
 };
 pub use run::{HeadlessRun, run_headless};
 
@@ -83,8 +84,8 @@ pub mod prelude {
     };
     #[cfg(feature = "desktop")]
     pub use crate::{
-        ActionBindings, PrimaryWindow, WindowRequests, WindowSize, WindowState, WindowedConfig,
-        run_windowed,
+        ActionBindings, PrimaryWindow, WindowEvents, WindowRequests, WindowSize, WindowState,
+        WindowedConfig, run_windowed,
     };
     pub use crate::{
         App, AppExit, Backlog, Clock, ClockMode, Extract, FixedTick, Frame, FrameTime, HeadlessRun,

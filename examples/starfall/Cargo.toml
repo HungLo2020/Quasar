@@ -11,6 +11,7 @@ default = ["desktop"]
 desktop = [
   "dep:quasar-window",
   "quasar-app/desktop",
+  "quasar-runtime/desktop",
   "quasar-audio/native",
   "quasar-window/diagnostics",
   "dep:quasar-text",
@@ -23,6 +24,8 @@ quasar-assets = { workspace = true, features = ["diagnostics"] }
 quasar-audio = { workspace = true, features = ["diagnostics"] }
 quasar-config = { workspace = true, features = ["toml", "json", "content"] }
 quasar-core.workspace = true
+quasar-ecs.workspace = true
+quasar-runtime.workspace = true
 quasar-diagnostics = { workspace = true, features = ["timing"] }
 quasar-frame = { workspace = true, features = ["vulkan", "diagnostics"] }
 quasar-input.workspace = true

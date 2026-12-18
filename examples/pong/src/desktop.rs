@@ -10,7 +10,6 @@ use quasar_runtime::{
 use quasar_storage::{GamePaths, read_json, write_json};
 use quasar_window::{DesktopConfig, WindowConfig};
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Serialize, Deserialize)]
@@ -160,7 +159,6 @@ pub fn run(mut app: App, explicit_controls: Option<controls::Controls>) -> Resul
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
     };
-    let failure = Failure::default();
     app.world_mut().insert_non_send(Presenter(None));
     app.insert_resource(ActionBindings::new(controls.bindings.clone()))
         .insert_resource(Desktop {
@@ -179,7 +177,6 @@ pub fn run(mut app: App, explicit_controls: Option<controls::Controls>) -> Resul
             pause_pending: false,
             fullscreen_toggled: false,
         })
-        .insert_resource(failure.clone())
         .add_systems(Frame, frame_update)
         .add_systems(PreTick, read_input)
         .add_systems(Render, render)
@@ -192,23 +189,15 @@ pub fn run(mut app: App, explicit_controls: Option<controls::Controls>) -> Resul
             }
         });
     let code = run_windowed(app, config)?;
-    if let Some(error) = failure.0.lock().unwrap().take() {
-        return Err(error.into());
-    }
     if code != 0 {
         return Err(format!("pong exited with code {code}").into());
     }
     Ok(())
 }
 
-/// The first error raised by a system; the run stops with exit code 1.
-#[derive(Resource, Clone, Default)]
-struct Failure(Arc<Mutex<Option<String>>>);
-
+/// Stops the run; `run_windowed` returns the error.
 fn fail(world: &mut World, error: Box<dyn Error>) {
-    let failure = world.resource::<Failure>().0.clone();
-    failure.lock().unwrap().get_or_insert(error.to_string());
-    world.resource_mut::<AppExit>().request(1);
+    world.resource_mut::<AppExit>().fail(error);
 }
 
 /// The window presenter. GPU surfaces are not `Send`, so this lives in the

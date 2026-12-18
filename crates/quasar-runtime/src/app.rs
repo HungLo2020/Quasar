@@ -71,6 +71,7 @@ struct OrderedStep(InternedScheduleLabel, u32);
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
 pub struct AppExit {
     code: Option<i32>,
+    error: Option<String>,
 }
 
 impl AppExit {
@@ -78,6 +79,21 @@ impl AppExit {
     /// The first request wins.
     pub fn request(&mut self, code: i32) {
         self.code.get_or_insert(code);
+    }
+
+    /// Asks the app to exit with code 1 because of `error` (unless an exit
+    /// was already requested). [`run_windowed`](crate::run_windowed) returns
+    /// the error; headless hosts read it with [`App::exit_error`].
+    pub fn fail(&mut self, error: impl std::fmt::Display) {
+        if self.code.is_none() {
+            self.code = Some(1);
+            self.error = Some(error.to_string());
+        }
+    }
+
+    /// The error passed to [`AppExit::fail`], if that ended the app.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     /// The requested exit code.
@@ -500,6 +516,13 @@ impl App {
         for _ in 0..n {
             self.fixed_tick();
         }
+    }
+
+    /// The error that ended the app (see [`AppExit::fail`]).
+    pub fn exit_error(&self) -> Option<&str> {
+        self.world
+            .get_resource::<AppExit>()
+            .and_then(AppExit::error)
     }
 
     /// The exit code requested by a system, if any.

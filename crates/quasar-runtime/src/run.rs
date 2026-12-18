@@ -64,7 +64,8 @@ pub fn run_headless(mut app: App, run: HeadlessRun) -> i32 {
 
 #[cfg(feature = "desktop")]
 pub use desktop::{
-    ActionBindings, PrimaryWindow, WindowRequests, WindowSize, WindowState, run_windowed,
+    ActionBindings, PrimaryWindow, WindowEvents, WindowRequests, WindowSize, WindowState,
+    run_windowed,
 };
 
 #[cfg(feature = "desktop")]
@@ -76,8 +77,10 @@ mod desktop {
     use quasar_ecs::prelude::*;
     use quasar_input::Bindings;
     use quasar_window::GameWindow;
+    use quasar_window::winit::event::WindowEvent;
     use quasar_window::winit::window::Window;
     use std::sync::Arc;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicI32, Ordering};
 
     /// The native window of a windowed app (a resource), for creating GPU
@@ -100,6 +103,8 @@ mod desktop {
     /// Window state that systems read (a resource).
     #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct WindowState {
+        /// The cursor is captured (hidden and locked to the window).
+        pub cursor_captured: bool,
         /// The window has keyboard focus.
         pub focused: bool,
         /// `Some(focused)` during the first frame after focus changed.
@@ -112,8 +117,13 @@ mod desktop {
 
     /// Window changes requested by systems (a resource). Applied after the
     /// `Frame` schedule and after `Render`.
-    #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+    #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
     pub struct WindowRequests {
+        /// Capture (hide and lock) or release the cursor. Failures are logged
+        /// to stderr and leave [`WindowState::cursor_captured`] unchanged.
+        pub cursor_capture: Option<bool>,
+        /// Allow or forbid IME (composed text) input.
+        pub ime_allowed: Option<bool>,
         /// Switch fullscreen on or off.
         pub fullscreen: Option<bool>,
         /// Toggle fullscreen (applied after `fullscreen`).
@@ -138,7 +148,18 @@ mod desktop {
         pub fn set_size(&mut self, width: u32, height: u32) {
             self.size = Some((width, height));
         }
+
+        /// Requests cursor capture on or off.
+        pub fn capture_cursor(&mut self, capture: bool) {
+            self.cursor_capture = Some(capture);
+        }
     }
+
+    /// Raw native window events since the previous frame (a resource), for
+    /// the rare cases the frame's input snapshot does not cover (resize
+    /// notifications, keys that must work while menus consume input).
+    #[derive(Resource, Clone, Debug, Default)]
+    pub struct WindowEvents(pub Vec<WindowEvent>);
 
     /// Action bindings for the window's input (a resource). Installed when the
     /// window is created; [`ActionBindings::set`] installs new bindings from
@@ -186,6 +207,7 @@ mod desktop {
         app: App,
         bindings_generation: u64,
         code: Arc<AtomicI32>,
+        error: Arc<Mutex<Option<String>>>,
     }
 
     impl Windowed {
@@ -223,6 +245,15 @@ mod desktop {
             let Some(window) = context.window else {
                 return;
             };
+            if let Some(allowed) = requests.ime_allowed {
+                window.native().set_ime_allowed(allowed);
+            }
+            if let Some(capture) = requests.cursor_capture {
+                match window.capture_cursor(capture) {
+                    Ok(()) => world.resource_mut::<WindowState>().cursor_captured = capture,
+                    Err(error) => eprintln!("quasar-runtime: cursor capture unavailable: {error}"),
+                }
+            }
             if let Some(enabled) = requests.fullscreen {
                 window.set_fullscreen(enabled);
             }
@@ -240,6 +271,12 @@ mod desktop {
         fn flow(&self) -> Flow {
             if let Some(code) = self.app.exit_requested() {
                 self.code.store(code, Ordering::Relaxed);
+                if let Some(error) = self.app.exit_error() {
+                    self.error
+                        .lock()
+                        .unwrap()
+                        .get_or_insert_with(|| error.to_owned());
+                }
                 Flow::Exit
             } else {
                 Flow::Continue
@@ -273,6 +310,11 @@ mod desktop {
                 .world_mut()
                 .resource_mut::<WindowState>()
                 .focus_changed = None;
+            self.app
+                .world_mut()
+                .resource_mut::<WindowEvents>()
+                .0
+                .clear();
             self.apply_requests(context);
             context.request_redraw();
             Ok(self.flow())
@@ -324,13 +366,30 @@ mod desktop {
             self.sync(context);
             Ok(())
         }
+
+        fn window_event(
+            &mut self,
+            _context: &mut AppContext<'_>,
+            event: &WindowEvent,
+        ) -> Result<(), WindowedError> {
+            if matches!(event, WindowEvent::RedrawRequested) {
+                return Ok(());
+            }
+            self.app
+                .world_mut()
+                .resource_mut::<WindowEvents>()
+                .0
+                .push(event.clone());
+            Ok(())
+        }
     }
 
     /// Runs the app in a native window through `quasar-app`'s desktop
     /// runner. The runtime's [`Clock`](crate::clock::Clock) schedules ticks
     /// (the runner's own fixed timing is turned off). Insert
     /// [`ActionBindings`] before calling to install input bindings. Returns
-    /// the exit code requested by a system, or 0.
+    /// the exit code requested by a system, or 0, and the error passed to
+    /// [`AppExit::fail`](crate::AppExit::fail) as `Err`.
     pub fn run_windowed(
         mut app: App,
         mut config: AppConfig,
@@ -339,13 +398,19 @@ mod desktop {
         app.init_resource::<Input>();
         app.init_resource::<WindowState>();
         app.init_resource::<WindowRequests>();
+        app.init_resource::<WindowEvents>();
         let code = Arc::new(AtomicI32::new(0));
+        let error = Arc::new(Mutex::new(None));
         let windowed = Windowed {
             app,
             bindings_generation: 0,
             code: code.clone(),
+            error: error.clone(),
         };
         quasar_app::run(windowed, config)?;
+        if let Some(error) = error.lock().unwrap().take() {
+            return Err(error.into());
+        }
         Ok(code.load(Ordering::Relaxed))
     }
 }

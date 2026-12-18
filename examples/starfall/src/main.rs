@@ -1,11 +1,11 @@
-use quasar_app::{AppContext, Application, Flow, HeadlessConfig, run_headless};
 use quasar_config::{CommonArgs, ConfigError};
 use quasar_diagnostics::{Field, Level as LogLevel};
+use quasar_ecs::prelude::*;
+use quasar_runtime::{App, AppExit, Clock, FixedTick, TimeSource};
 use starfall::content::Content;
 use starfall::session::{GameSession, StepResult};
 use starfall::settings::{GameCli, GameSettings};
 use starfall::world::{GameError, GameInput, autoplay_input};
-use std::time::Duration;
 
 #[cfg(feature = "desktop")]
 mod desktop;
@@ -59,77 +59,91 @@ fn run() -> Result<(), GameError> {
     }
 }
 
-fn run_headless_app(
-    settings: GameSettings,
-    diagnostics: quasar_diagnostics::Diagnostics,
-) -> Result<(), GameError> {
-    let ticks = settings.ticks;
-    let step = Duration::from_secs_f64(1.0 / 60.0);
-    run_headless(
-        HeadlessApp {
-            settings,
-            diagnostics,
-            session: None,
-            content: None,
-        },
-        HeadlessConfig { ticks, step },
-    )
-    .map_err(|error| GameError::invalid(error.to_string()))
+/// The running game (a runtime resource): live play, a recording or a replay.
+#[derive(Resource)]
+pub(crate) struct Session(pub(crate) GameSession);
+
+/// Loaded content and settings (runtime resources).
+#[derive(Resource)]
+pub(crate) struct Loaded {
+    pub(crate) settings: GameSettings,
+    pub(crate) content: Content,
 }
 
-struct HeadlessApp {
-    settings: GameSettings,
-    diagnostics: quasar_diagnostics::Diagnostics,
-    session: Option<GameSession>,
-    content: Option<Content>,
+/// Loads content and starts a live or replay session, as resources of a new
+/// runtime app ticking at 60 Hz.
+pub(crate) fn build_app(settings: GameSettings) -> Result<App, GameError> {
+    let diagnostics = starfall::diagnostics(&settings);
+    let content = starfall::load_content_blocking(&settings, &diagnostics)?;
+    let world = starfall::world_from_content(&content, &settings)?;
+    let session = if let Some(path) = &settings.replay {
+        GameSession::from_file(world, path, &settings)?
+    } else {
+        GameSession::live(world, &settings)
+    };
+    let mut app = App::new();
+    app.set_clock(Clock::new(TICK_HZ, 8))
+        .insert_resource(Session(session))
+        .insert_resource(Loaded { settings, content });
+    Ok(app)
 }
-impl Application for HeadlessApp {
-    type Error = GameError;
-    fn setup(&mut self, _: &mut AppContext<'_>) -> Result<(), Self::Error> {
-        let content = starfall::load_content_blocking(&self.settings, &self.diagnostics)?;
-        let world = starfall::world_from_content(&content, &self.settings)?;
-        let session = if let Some(path) = &self.settings.replay {
-            GameSession::from_file(world, path, &self.settings)?
+
+/// Simulation rate.
+pub(crate) const TICK_HZ: f64 = 60.0;
+
+/// Headless tick: the bot or no input for live runs; replays verify every
+/// hash and stop when exhausted.
+fn headless_tick(mut session: ResMut<Session>, loaded: Res<Loaded>, mut exit: ResMut<AppExit>) {
+    if exit.code().is_some() {
+        return;
+    }
+    let session = &mut session.0;
+    let result = if session.is_replay() {
+        session.step(GameInput::default())
+    } else {
+        let input = if loaded.settings.autoplay {
+            autoplay_input(session.world())
         } else {
-            GameSession::live(world, &self.settings)
+            GameInput::default()
         };
-        self.session = Some(session);
-        self.content = Some(content);
-        Ok(())
+        session.step(input)
+    };
+    match result {
+        Ok(StepResult::Exhausted) => exit.request(0),
+        Ok(_) => {}
+        Err(error) => exit.fail(error),
     }
-    fn tick(&mut self, _: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
-        let Some(session) = &mut self.session else {
-            return Ok(Flow::Continue);
-        };
-        if session.is_replay() {
-            if session.step(GameInput::default())? == StepResult::Exhausted {
-                return Ok(Flow::Exit);
-            }
-        } else {
-            let input = if self.settings.autoplay {
-                autoplay_input(session.world())
-            } else {
-                GameInput::default()
-            };
-            session.step(input)?;
+}
+
+fn run_headless_app(
+    settings: GameSettings,
+    _diagnostics: quasar_diagnostics::Diagnostics,
+) -> Result<(), GameError> {
+    let ticks = settings.ticks;
+    let mut app = build_app(settings)?;
+    app.add_systems(FixedTick, headless_tick);
+    // One tick per frame of exactly one step.
+    let step = app.world().resource::<Clock>().step_duration();
+    app.set_time_source(TimeSource::Fixed(step));
+    for _ in 0..ticks {
+        app.update();
+        if app.exit_requested().is_some() {
+            break;
         }
-        Ok(Flow::Continue)
     }
-    fn shutdown(&mut self, _: &mut AppContext<'_>) -> Result<(), Self::Error> {
-        if let Some(session) = &self.session {
-            let summary = session.summary();
-            println!("{summary}");
-            if let Some(path) = &self.settings.record {
-                session.write_record(path)?;
-                println!("record={}", path.display());
-            }
-            if let (Some(content), Some(path)) = (&self.content, &self.settings.screenshot) {
-                let mut settings = self.settings.clone();
-                settings.screenshot = Some(path.clone());
-                starfall::render_screenshot(&settings, content, session.world())?;
-                println!("screenshot={}", path.display());
-            }
-        }
-        Ok(())
+    app.shutdown();
+    let error = app.exit_error().map(GameError::invalid);
+    let world = app.world();
+    let session = &world.resource::<Session>().0;
+    let loaded = world.resource::<Loaded>();
+    println!("{}", session.summary());
+    if let Some(path) = &loaded.settings.record {
+        session.write_record(path)?;
+        println!("record={}", path.display());
     }
+    if let Some(path) = &loaded.settings.screenshot {
+        starfall::render_screenshot(&loaded.settings, &loaded.content, session.world())?;
+        println!("screenshot={}", path.display());
+    }
+    error.map_or(Ok(()), Err)
 }
