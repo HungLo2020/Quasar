@@ -1,6 +1,6 @@
 //! Optional `quasar-input` adapter. Games can also build `UiInput` manually.
-use crate::{ButtonState, UiInput};
-use quasar_input::{FrameInput, InputState, Key, MouseButton};
+use crate::{ButtonState, PointerButton, UiInput, UiInputEvent, UiKey};
+use quasar_input::{FrameInput, InputEvent, InputState, Key, KeyState, MouseButton};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiBindings {
@@ -177,6 +177,166 @@ fn build(
         page_up: repeating(Key::PageUp),
         page_down: repeating(Key::PageDown),
     }
+}
+
+/// The frame's input as ordered events for [`crate::Ui::apply_events`]
+/// and [`crate::LineEditor::apply_events`]: every key press and repeat,
+/// typed text, pointer motion, buttons and wheel, in arrival order.
+///
+/// Editing and navigation keys are read from the physical keys (arrows,
+/// Tab, Enter, Escape, Backspace, Delete, Home, End, Page Up/Down and
+/// Ctrl/Cmd+A/C/X/V). UI actions pressed through other bindings (for
+/// example a gamepad's `ui_activate`) come first, as long as no key event
+/// in the frame already produced them.
+pub fn events_from_frame_input(input: &FrameInput, bindings: &UiBindings) -> Vec<UiInputEvent> {
+    events(
+        input.events(),
+        &|name| input.action(name).pressed,
+        input.modifiers(),
+        bindings,
+    )
+}
+
+/// [`events_from_frame_input`] for an [`InputState`] (events since the
+/// edges were last consumed).
+pub fn events_from_input_state(input: &InputState, bindings: &UiBindings) -> Vec<UiInputEvent> {
+    events(
+        input.events(),
+        &|name| input.action(name).pressed,
+        input.modifiers(),
+        bindings,
+    )
+}
+
+/// The UI key a physical key press means, if any.
+pub fn ui_key(key: Key, modifiers: quasar_input::Modifiers) -> Option<UiKey> {
+    let command = modifiers.control || modifiers.super_key;
+    Some(match key {
+        Key::ArrowUp => UiKey::Up,
+        Key::ArrowDown => UiKey::Down,
+        Key::ArrowLeft => UiKey::Left,
+        Key::ArrowRight => UiKey::Right,
+        Key::Tab if modifiers.shift => UiKey::Previous,
+        Key::Tab => UiKey::Next,
+        Key::Enter | Key::NumpadEnter => UiKey::Activate,
+        Key::Escape => UiKey::Cancel,
+        Key::Backspace => UiKey::Backspace,
+        Key::Delete => UiKey::Delete,
+        Key::Home => UiKey::Home,
+        Key::End => UiKey::End,
+        Key::PageUp => UiKey::PageUp,
+        Key::PageDown => UiKey::PageDown,
+        Key::KeyA if command => UiKey::SelectAll,
+        Key::KeyC if command => UiKey::Copy,
+        Key::KeyX if command => UiKey::Cut,
+        Key::KeyV if command => UiKey::Paste,
+        _ => return None,
+    })
+}
+
+fn pointer_button(button: MouseButton) -> Option<PointerButton> {
+    Some(match button {
+        MouseButton::Left => PointerButton::Primary,
+        MouseButton::Right => PointerButton::Secondary,
+        MouseButton::Middle => PointerButton::Middle,
+        MouseButton::Back => PointerButton::Back,
+        MouseButton::Forward => PointerButton::Forward,
+        MouseButton::Other(_) => return None,
+    })
+}
+
+fn events(
+    stream: &[InputEvent],
+    action: &dyn Fn(&str) -> bool,
+    mods: quasar_input::Modifiers,
+    bindings: &UiBindings,
+) -> Vec<UiInputEvent> {
+    let mut out = Vec::with_capacity(stream.len());
+    for event in stream {
+        match event {
+            InputEvent::Key {
+                key,
+                state: KeyState::Pressed | KeyState::Repeat,
+                text,
+                modifiers: key_mods,
+            } => {
+                if let Some(ui) = key.and_then(|key| ui_key(key, *key_mods)) {
+                    out.push(UiInputEvent::Key {
+                        key: ui,
+                        modifiers: modifiers(*key_mods),
+                    });
+                }
+                if let Some(text) = text
+                    && text.chars().any(|ch| !ch.is_control())
+                {
+                    out.push(UiInputEvent::Text(text.clone()));
+                }
+            }
+            InputEvent::Key { .. } | InputEvent::Focus(_) => {}
+            InputEvent::Text(text) => out.push(UiInputEvent::Text(text.clone())),
+            InputEvent::Preedit { text, cursor } => out.push(UiInputEvent::Preedit {
+                text: text.clone(),
+                cursor: *cursor,
+            }),
+            InputEvent::CursorMoved { x, y } => {
+                out.push(UiInputEvent::PointerMoved(crate::Vec2::new(
+                    *x as f32, *y as f32,
+                )));
+            }
+            InputEvent::CursorLeft => out.push(UiInputEvent::PointerLeft),
+            InputEvent::MouseButton {
+                button,
+                pressed,
+                position,
+                ..
+            } => {
+                if let Some((x, y)) = position {
+                    out.push(UiInputEvent::PointerMoved(crate::Vec2::new(
+                        *x as f32, *y as f32,
+                    )));
+                }
+                if let Some(button) = pointer_button(*button) {
+                    out.push(UiInputEvent::Button {
+                        button,
+                        pressed: *pressed,
+                    });
+                }
+            }
+            InputEvent::Scroll { lines, .. } => {
+                if *lines != (0.0, 0.0) {
+                    out.push(UiInputEvent::Scroll(crate::Vec2::new(
+                        lines.0 as f32,
+                        lines.1 as f32,
+                    )));
+                }
+            }
+            InputEvent::Modifiers(m) => out.push(UiInputEvent::Modifiers(modifiers(*m))),
+        }
+    }
+    // Actions from other devices or rebinds, ahead of the ordered stream.
+    let mut leading = Vec::new();
+    for (name, key) in [
+        (&bindings.up, UiKey::Up),
+        (&bindings.down, UiKey::Down),
+        (&bindings.left, UiKey::Left),
+        (&bindings.right, UiKey::Right),
+        (&bindings.next, UiKey::Next),
+        (&bindings.previous, UiKey::Previous),
+        (&bindings.activate, UiKey::Activate),
+        (&bindings.cancel, UiKey::Cancel),
+    ] {
+        let from_keys = out
+            .iter()
+            .any(|event| matches!(event, UiInputEvent::Key { key: k, .. } if *k == key));
+        if action(name) && !from_keys {
+            leading.push(UiInputEvent::Key {
+                key,
+                modifiers: modifiers(mods),
+            });
+        }
+    }
+    leading.extend(out);
+    leading
 }
 
 #[cfg(test)]

@@ -80,6 +80,31 @@ pub enum PaintCommand {
         selected: bool,
         hovered: bool,
     },
+    /// Where a text field's text and caret are, for a game drawing its
+    /// own text: sent after the field's built-in text and caret, inside the
+    /// field's clip. Renderers that draw the built-in commands can ignore
+    /// it.
+    TextField {
+        id: NodeId,
+        /// The text area (the field minus its padding).
+        inner: Rect,
+        /// Horizontal scroll: the text starts at `inner.x - scroll`.
+        scroll: f32,
+        /// Where the text's first glyph is drawn.
+        text_origin: Vec2,
+        /// Cursor and selection anchor, in characters.
+        cursor: usize,
+        anchor: usize,
+        /// The caret rectangle (x already scrolled), whether the field is
+        /// focused or not.
+        caret: Rect,
+        /// The field is focused and the caret is in the visible half of
+        /// its blink (always, without [`crate::Ui::set_caret_blink`]).
+        caret_visible: bool,
+        /// Seconds since the last edit or caret move, to drive a blink of
+        /// the game's own.
+        caret_age: f64,
+    },
     /// The dragged payload under the pointer, drawn last.
     DragPreview {
         payload: DragPayload,
@@ -574,6 +599,7 @@ impl Ui {
                 text,
                 placeholder,
                 cursor,
+                anchor,
                 password,
                 ..
             } => {
@@ -597,28 +623,63 @@ impl Ui {
                 } else {
                     paint.text
                 };
+                let scroll = if text.is_empty() {
+                    0.0
+                } else {
+                    node.text_scroll
+                };
+                let inner = Rect::new(
+                    rect.x + padding,
+                    rect.y + padding * 0.5,
+                    (rect.width - padding * 2.0).max(0.0),
+                    (rect.height - padding).max(0.0),
+                );
+                let origin = Vec2::new(
+                    rect.x + padding - scroll,
+                    rect.y + (rect.height - font).max(0.0) * 0.5,
+                );
+                out.push(PaintCommand::PushClip(inner.intersection(entry.clip)));
                 self.text(
                     out,
-                    rect.x + padding,
-                    rect.y + (rect.height - font).max(0.0) * 0.5,
+                    origin.x,
+                    origin.y,
                     &value,
                     font,
                     TextStyle::Body,
                     color,
                 );
-                if node.state.focus_t > 0.5 {
-                    let prefix: String = if *password {
-                        "*".repeat((*cursor).min(text.chars().count()))
-                    } else {
-                        text.chars().take(*cursor).collect()
-                    };
-                    let x =
-                        rect.x + padding + measure.measure_style(&prefix, TextStyle::Body, font).x;
+                let shown: String = if *password {
+                    "*".repeat(text.chars().count())
+                } else {
+                    text.clone()
+                };
+                let cursor_index = (*cursor).min(text.chars().count());
+                let caret_offset = measure
+                    .caret_x(&shown, TextStyle::Body, font, cursor_index)
+                    .unwrap_or_else(|| {
+                        let prefix: String = shown.chars().take(cursor_index).collect();
+                        measure.measure_style(&prefix, TextStyle::Body, font).x
+                    });
+                let caret = Rect::new(origin.x + caret_offset, inner.y, 1.0, inner.height);
+                let caret_visible = node.state.focus_t > 0.5 && self.caret_visible(node.id);
+                if caret_visible {
                     out.push(PaintCommand::Rect {
-                        rect: Rect::new(x, rect.y + padding * 0.5, 1.0, rect.height - padding),
+                        rect: caret,
                         color: theme.focus,
                     });
                 }
+                out.push(PaintCommand::TextField {
+                    id: node.id,
+                    inner,
+                    scroll,
+                    text_origin: origin,
+                    cursor: cursor_index,
+                    anchor: (*anchor).min(text.chars().count()),
+                    caret,
+                    caret_visible,
+                    caret_age: self.caret_age(node.id).unwrap_or(0.0),
+                });
+                out.push(PaintCommand::PopClip);
                 if sprite.is_none() && node.state.focus_t > 0.01 {
                     focus(out, theme.focus);
                 }

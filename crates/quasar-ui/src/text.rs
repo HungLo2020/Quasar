@@ -670,7 +670,7 @@ mod gpu {
                         }
                     }
                     self.draw_layout(canvas, &layout, origin_x, origin_y, color);
-                    if node.state.focus_t > 0.5 {
+                    if node.state.focus_t > 0.5 && ui.caret_visible(node.id) {
                         let caret = layout.caret(*cursor);
                         canvas.rect(
                             RenderRect::new(

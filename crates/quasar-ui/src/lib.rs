@@ -43,6 +43,7 @@
 //! # Ok::<(), quasar_ui::UiError>(())
 //! ```
 pub mod console;
+mod events;
 mod interact;
 mod line;
 mod locale;
@@ -54,8 +55,12 @@ mod theme;
 mod ui;
 mod widget;
 
+pub use events::{UiInputEvent, UiKey};
 pub use interact::DRAG_THRESHOLD;
-pub use line::{LineEdit, LineEditor};
+pub use line::{
+    CharFilter, DOUBLE_CLICK_SECONDS, LineEdit, LineEditor, caret_blink_visible, filter_digits,
+    filter_no_section_sign, next_word, previous_word, word_at,
+};
 pub use locale::{LocaleError, Localization, StringTable};
 pub use math::{Edges, Rect, Vec2};
 pub use paint::{PaintCommand, PaintSink};
@@ -84,7 +89,10 @@ pub use controls::{load_bindings, save_bindings};
 #[cfg(feature = "input")]
 mod input;
 #[cfg(feature = "input")]
-pub use input::{UiBindings, from_frame_input, from_input_state};
+pub use input::{
+    UiBindings, events_from_frame_input, events_from_input_state, from_frame_input,
+    from_input_state, ui_key,
+};
 
 #[cfg(feature = "render2d")]
 mod render2d;

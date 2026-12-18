@@ -41,6 +41,10 @@ pub struct UiNode {
     pub content_size: Vec2,
     /// Horizontal text offset for a text field, maintained by `Ui::update`.
     pub text_scroll: f32,
+    /// Characters a text field accepts (see [`Ui::set_text_filter`]).
+    pub text_filter: Option<crate::CharFilter>,
+    /// `Ui` time of the text field's last edit or caret move, for blinking.
+    pub caret_epoch: f64,
     /// Latest IME preedit for a focused text field.
     pub preedit: String,
     pub preedit_cursor: usize,
@@ -84,6 +88,8 @@ impl UiNode {
             scroll: Vec2::ZERO,
             content_size: Vec2::ZERO,
             text_scroll: 0.0,
+            text_filter: None,
+            caret_epoch: 0.0,
             preedit: String::new(),
             preedit_cursor: 0,
             style: None,
@@ -133,6 +139,12 @@ pub struct Ui {
     pub(crate) drag_candidate: Option<(NodeId, PointerButton, Vec2)>,
     pub(crate) pixel_grid: Option<u32>,
     pub(crate) viewport: Rect,
+    /// Caret blink period in seconds (`None`: always shown).
+    pub(crate) caret_blink: Option<f64>,
+    /// Held pointer buttons and modifiers as of the last update, so
+    /// [`Ui::apply_events`] can carry them between events.
+    pub(crate) held_buttons: [bool; 5],
+    pub(crate) last_modifiers: crate::Modifiers,
 }
 
 impl Ui {
@@ -171,6 +183,44 @@ impl Ui {
             drag_candidate: None,
             pixel_grid: None,
             viewport: Rect::ZERO,
+            caret_blink: None,
+            held_buttons: [false; 5],
+            last_modifiers: crate::Modifiers::NONE,
+        }
+    }
+
+    /// Accepts only typed or pasted characters for which `filter` returns
+    /// true in text field `id` (`None`: everything but control characters).
+    pub fn set_text_filter(
+        &mut self,
+        id: NodeId,
+        filter: Option<crate::CharFilter>,
+    ) -> UiResult<()> {
+        self.node_mut(id)?.text_filter = filter;
+        Ok(())
+    }
+
+    /// Blinks text field carets with this period in seconds, on for the
+    /// first half and restarting at every edit or caret move (Minecraft:
+    /// `Some(0.6)`). `None` (the default) keeps carets steady.
+    pub fn set_caret_blink(&mut self, period: Option<f64>) {
+        self.caret_blink = period.filter(|p| p.is_finite() && *p > 0.0);
+    }
+
+    /// Seconds since text field `id` was last edited or its caret moved,
+    /// in `Ui` time (summed `dt`), for a game driving its own blink.
+    pub fn caret_age(&self, id: NodeId) -> Option<f64> {
+        let node = self.nodes.get(&id)?;
+        matches!(node.widget, Widget::TextInput { .. })
+            .then(|| (self.time - node.caret_epoch).max(0.0))
+    }
+
+    /// Whether text field `id`'s caret shows now under
+    /// [`Self::set_caret_blink`].
+    pub fn caret_visible(&self, id: NodeId) -> bool {
+        match (self.caret_blink, self.caret_age(id)) {
+            (Some(period), Some(age)) => crate::caret_blink_visible(age, period),
+            _ => true,
         }
     }
 
@@ -625,7 +675,6 @@ impl Ui {
         }
     }
 
-    #[allow(clippy::collapsible_if)]
     pub fn update(
         &mut self,
         input: &UiInput,
@@ -635,6 +684,24 @@ impl Ui {
         measure_in: &dyn TextMeasure,
         dt: f32,
     ) -> UiFrame {
+        self.update_with(input, viewport, scale, safe_area, measure_in, dt, true)
+    }
+
+    #[allow(clippy::collapsible_if, clippy::too_many_arguments)]
+    pub(crate) fn update_with(
+        &mut self,
+        input: &UiInput,
+        viewport: Rect,
+        scale: f32,
+        safe_area: Edges,
+        measure_in: &dyn TextMeasure,
+        dt: f32,
+        relayout: bool,
+    ) -> UiFrame {
+        for button in crate::PointerButton::ALL {
+            self.held_buttons[button.index()] = input.button(button).down;
+        }
+        self.last_modifiers = input.active_modifiers();
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let scale = self.pixel_grid.map_or(scale, |grid| grid as f32);
         let grid_measure = self.pixel_grid.map(|grid| crate::interact::GridMeasure {
@@ -645,7 +712,9 @@ impl Ui {
             Some(grid) => grid,
             None => measure_in,
         };
-        self.layout(viewport, scale, safe_area, measure_in);
+        if relayout || self.layout.is_empty() {
+            self.layout(viewport, scale, safe_area, measure_in);
+        }
         self.time += f64::from(dt);
         let mut frame = UiFrame {
             focus: self.focus,
@@ -827,7 +896,10 @@ impl Ui {
             && let Some(node) = self.nodes.get_mut(&id)
             && let Widget::TextInput { cursor, .. } = &mut node.widget
         {
-            *cursor = position;
+            if *cursor != position {
+                *cursor = position;
+                node.caret_epoch = self.time;
+            }
             frame.consumed = true;
             frame.consumed_pointer = true;
         }
@@ -1214,15 +1286,32 @@ impl Ui {
                             })
                             .unwrap_or(0)
                     });
+                // The click counter already ran for this press.
+                let double = self.last_click.is_some_and(|click| {
+                    click.id == id && click.clicks >= 2 && click.time == self.time
+                });
+                let time = self.time;
                 if let Some(node) = self.nodes.get_mut(&id)
-                    && let Widget::TextInput { cursor, anchor, .. } = &mut node.widget
+                    && let Widget::TextInput {
+                        text,
+                        cursor,
+                        anchor,
+                        ..
+                    } = &mut node.widget
                 {
-                    *cursor = position;
-                    if !shift {
-                        *anchor = position;
+                    if double && !shift {
+                        let (start, end) = crate::word_at(text, position);
+                        *anchor = start;
+                        *cursor = end;
+                    } else {
+                        *cursor = position;
+                        if !shift {
+                            *anchor = position;
+                        }
                     }
+                    node.caret_epoch = time;
                 }
-                self.text_drag = Some(id);
+                self.text_drag = (!double || shift).then_some(id);
                 self.ensure_text_visible(id, measure);
             }
             Some(Widget::Binding { action, .. }) => {
@@ -1542,21 +1631,20 @@ impl Ui {
             return;
         };
         let size = self.theme.font_size * self.scale;
-        let Some(caret) = measure.caret_x(text, crate::TextStyle::Body, size, *cursor) else {
-            return;
-        };
+        let caret = measure
+            .caret_x(text, crate::TextStyle::Body, size, *cursor)
+            .unwrap_or_else(|| {
+                let prefix = &text[..crate::line::byte_index(text, *cursor)];
+                measure
+                    .measure_style(prefix, crate::TextStyle::Body, size)
+                    .x
+            });
         let padding = self.theme.padding * self.scale;
         let inner = (entry.rect.width - padding * 2.0).max(1.0);
         let total = measure.measure_style(text, crate::TextStyle::Body, size).x;
-        let max_scroll = (total - inner).max(0.0);
-        let mut scroll = node.text_scroll;
-        if caret - scroll < 0.0 {
-            scroll = caret;
-        } else if caret - scroll > inner {
-            scroll = caret - inner;
-        }
+        let scroll = crate::line::scroll_for_caret(node.text_scroll, caret, total, inner);
         if let Some(node) = self.nodes.get_mut(&id) {
-            node.text_scroll = scroll.clamp(0.0, max_scroll);
+            node.text_scroll = scroll;
         }
     }
 
@@ -1573,6 +1661,7 @@ impl Ui {
         let Some(node) = nodes.get_mut(&id) else {
             return;
         };
+        let filter = node.text_filter;
         let Widget::TextInput {
             text,
             cursor,
@@ -1584,17 +1673,24 @@ impl Ui {
         else {
             return;
         };
-        crate::line::edit_line(
+        let before = (*cursor, *anchor);
+        let changed = crate::line::edit_line(
             text,
             cursor,
             anchor,
             *max_len,
+            filter,
             input,
             measure,
             Some((clipboard.as_mut(), *password)),
         );
-        let value = text.clone();
-        frame.events.push(UiEvent::TextChanged { id, text: value });
+        if changed || before != (*cursor, *anchor) {
+            node.caret_epoch = self.time;
+        }
+        if changed {
+            let value = text.clone();
+            frame.events.push(UiEvent::TextChanged { id, text: value });
+        }
     }
 }
 

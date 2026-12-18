@@ -41,12 +41,40 @@ pub struct LineEdit {
 
 /// An editable line of text with a cursor and selection, owned by the
 /// game. Indices are in characters.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct LineEditor {
     text: String,
     cursor: usize,
     anchor: usize,
     max_len: usize,
+    filter: Option<CharFilter>,
+    /// Horizontal scroll (physical units) kept by [`Self::scroll_to_caret`].
+    scroll: f32,
+    /// Bumped whenever the text, cursor or selection changes, so a game
+    /// can restart its caret blink from the last edit.
+    revision: u64,
+    /// The last pointer press `(time, index)`, for double-click.
+    last_press: Option<(f64, usize)>,
+}
+
+impl PartialEq for LineEditor {
+    /// Compares text, cursor, selection, limit and scroll (not the filter
+    /// or click history).
+    fn eq(&self, other: &Self) -> bool {
+        (
+            &self.text,
+            self.cursor,
+            self.anchor,
+            self.max_len,
+            self.scroll,
+        ) == (
+            &other.text,
+            other.cursor,
+            other.anchor,
+            other.max_len,
+            other.scroll,
+        )
+    }
 }
 
 impl LineEditor {
@@ -59,6 +87,85 @@ impl LineEditor {
             cursor: end,
             anchor: end,
             max_len: usize::MAX,
+            filter: None,
+            scroll: 0.0,
+            revision: 0,
+            last_press: None,
+        }
+    }
+    /// Accepts only typed or pasted characters for which `filter` returns
+    /// true (see [`filter_digits`] and [`filter_no_section_sign`]).
+    pub fn with_filter(mut self, filter: CharFilter) -> Self {
+        self.filter = Some(filter);
+        self
+    }
+    /// Replaces or removes the character filter.
+    pub fn set_filter(&mut self, filter: Option<CharFilter>) {
+        self.filter = filter;
+    }
+    /// Counts edits and caret moves. Restart a caret blink when it changes
+    /// (Minecraft shows the caret for 300 ms from the last edit, then
+    /// blinks on a 600 ms cycle; see [`caret_blink_visible`]).
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    /// The horizontal scroll offset in physical units: draw the text at
+    /// `field_x - scroll()` and the caret at `field_x - scroll() + caret_x`.
+    pub fn scroll(&self) -> f32 {
+        self.scroll
+    }
+    /// Scrolls so the caret stays inside a field `width` units wide, as
+    /// `Ui` does for its text fields, and returns the new offset.
+    pub fn scroll_to_caret(
+        &mut self,
+        measure: &dyn TextMeasure,
+        style: TextStyle,
+        size: f32,
+        width: f32,
+    ) -> f32 {
+        let caret = self.caret_x(measure, style, size);
+        let total = caret_x(measure, &self.text, style, size, self.text.chars().count());
+        self.scroll = scroll_for_caret(self.scroll, caret, total, width);
+        self.scroll
+    }
+    /// A pointer press at character `index` (from [`Self::index_at`]) at
+    /// `time` seconds: places the cursor, extends the selection with
+    /// `shift`, and selects the word on a double-click.
+    pub fn press(&mut self, index: usize, shift: bool, time: f64) -> LineEdit {
+        let before = (self.cursor, self.anchor);
+        let index = index.min(self.text.chars().count());
+        let double = self.last_press.is_some_and(|(at, i)| {
+            i == index && time - at >= 0.0 && time - at <= DOUBLE_CLICK_SECONDS
+        });
+        if double && !shift {
+            let (start, end) = word_at(&self.text, index);
+            self.anchor = start;
+            self.cursor = end;
+            self.last_press = None;
+        } else {
+            self.cursor = index;
+            if !shift {
+                self.anchor = index;
+            }
+            self.last_press = Some((time, index));
+        }
+        self.moved_from(before)
+    }
+    /// The pointer dragged to `index` with the button held: extends the
+    /// selection from the press.
+    pub fn drag(&mut self, index: usize) -> LineEdit {
+        let before = (self.cursor, self.anchor);
+        self.cursor = index.min(self.text.chars().count());
+        self.moved_from(before)
+    }
+    fn moved_from(&mut self, before: (usize, usize)) -> LineEdit {
+        let moved = before != (self.cursor, self.anchor);
+        if moved {
+            self.revision += 1;
+        }
+        LineEdit {
+            moved,
+            ..LineEdit::default()
         }
     }
     /// Limits the text to `max_len` characters.
@@ -88,11 +195,13 @@ impl LineEditor {
         self.text = text.into();
         self.cursor = self.text.chars().count();
         self.anchor = self.cursor;
+        self.revision += 1;
     }
     /// Moves the cursor (clamped), collapsing the selection.
     pub fn set_cursor(&mut self, cursor: usize) {
         self.cursor = cursor.min(self.text.chars().count());
         self.anchor = self.cursor;
+        self.revision += 1;
     }
     pub fn clear(&mut self) {
         self.set_text(String::new());
@@ -102,6 +211,7 @@ impl LineEditor {
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
         self.anchor = 0;
+        self.revision += 1;
         text
     }
 
@@ -134,13 +244,18 @@ impl LineEditor {
             &mut self.cursor,
             &mut self.anchor,
             self.max_len,
+            self.filter,
             input,
             measure,
             clipboard.map(|clipboard| (clipboard, false)),
         );
+        let moved = changed || before != (self.cursor, self.anchor);
+        if moved {
+            self.revision += 1;
+        }
         LineEdit {
             changed,
-            moved: changed || before != (self.cursor, self.anchor),
+            moved,
             submitted: input.activate,
             cancelled: input.cancel,
             vertical: i8::from(input.down) - i8::from(input.up),
@@ -205,6 +320,97 @@ fn caret_x(
         })
 }
 
+/// Decides which typed or pasted characters a text field accepts; control
+/// characters are always rejected. See [`LineEditor::with_filter`] and
+/// [`crate::Ui::set_text_filter`].
+pub type CharFilter = fn(char) -> bool;
+
+/// Accepts what Minecraft's chat and sign fields accept: anything but `§`
+/// (control characters are rejected for every field).
+pub fn filter_no_section_sign(ch: char) -> bool {
+    ch != '\u{a7}'
+}
+
+/// Accepts ASCII digits only, for numeric fields.
+pub fn filter_digits(ch: char) -> bool {
+    ch.is_ascii_digit()
+}
+
+/// The start of the word before `index`: skips whitespace backwards, then
+/// the word (as Minecraft's `EditBox.getWordPosition(-1)` does).
+pub fn previous_word(text: &str, index: usize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = index.min(chars.len());
+    while i > 0 && chars[i - 1].is_whitespace() {
+        i -= 1;
+    }
+    while i > 0 && !chars[i - 1].is_whitespace() {
+        i -= 1;
+    }
+    i
+}
+
+/// The start of the next word after `index`: skips the rest of the word,
+/// then whitespace (Minecraft's `getWordPosition(1)`).
+pub fn next_word(text: &str, index: usize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = index.min(chars.len());
+    while i < chars.len() && !chars[i].is_whitespace() {
+        i += 1;
+    }
+    while i < chars.len() && chars[i].is_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+/// The word around `index` as a character range, for double-click: a run
+/// of non-whitespace, or of whitespace when `index` sits in one.
+pub fn word_at(text: &str, index: usize) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return (0, 0);
+    }
+    let i = index.min(chars.len() - 1);
+    let space = chars[i].is_whitespace();
+    let mut start = i;
+    while start > 0 && chars[start - 1].is_whitespace() == space {
+        start -= 1;
+    }
+    let mut end = i + 1;
+    while end < chars.len() && chars[end].is_whitespace() == space {
+        end += 1;
+    }
+    (start, end)
+}
+
+/// Two presses within this many seconds on the same character select a
+/// word.
+pub const DOUBLE_CLICK_SECONDS: f64 = 0.5;
+
+/// The scroll that keeps a caret at `caret` inside `width`, starting from
+/// `scroll`, for text `total` wide.
+pub(crate) fn scroll_for_caret(scroll: f32, caret: f32, total: f32, width: f32) -> f32 {
+    let width = width.max(1.0);
+    let mut scroll = scroll;
+    if caret - scroll < 0.0 {
+        scroll = caret;
+    } else if caret - scroll > width {
+        scroll = caret - width;
+    }
+    scroll.clamp(0.0, (total - width).max(0.0))
+}
+
+/// Whether a blinking caret shows `age` seconds after the last edit or
+/// caret move: on for the first half of each `period`. Minecraft's
+/// `EditBox` uses a 0.6 s period (300 ms on, 300 ms off).
+pub fn caret_blink_visible(age: f64, period: f64) -> bool {
+    if period.is_nan() || period <= 0.0 || !age.is_finite() || age < 0.0 {
+        return true;
+    }
+    age % period < period * 0.5
+}
+
 pub(crate) fn byte_index(text: &str, char_index: usize) -> usize {
     text.char_indices()
         .nth(char_index)
@@ -214,11 +420,13 @@ pub(crate) fn byte_index(text: &str, char_index: usize) -> usize {
 /// The editing rules shared by [`LineEditor`] and `TextInput`. Returns
 /// whether the text changed. `clipboard` serves copy, cut and paste; the
 /// flag marks a password field, which never copies or cuts its text.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn edit_line(
     text: &mut String,
     cursor_field: &mut usize,
     anchor_field: &mut usize,
     max_len: usize,
+    filter: Option<CharFilter>,
     input: &UiInput,
     measure: &dyn TextMeasure,
     clipboard: Option<(&mut dyn Clipboard, bool)>,
@@ -228,7 +436,10 @@ pub(crate) fn edit_line(
     let mut char_len = text.chars().count();
     let mut cursor = (*cursor_field).min(char_len);
     let mut anchor = (*anchor_field).min(char_len);
-    let shift = input.active_modifiers().shift;
+    let modifiers = input.active_modifiers();
+    let shift = modifiers.shift;
+    // Ctrl (Alt on macOS-style bindings) moves and deletes by word.
+    let word = modifiers.control || modifiers.alt;
     let mut pasted = String::new();
     if let Some((clipboard, password)) = clipboard {
         let (start, end) = (cursor.min(anchor), cursor.max(anchor));
@@ -272,13 +483,21 @@ pub(crate) fn edit_line(
         }
     }
     if input.left {
-        cursor = measure.previous_boundary(text, cursor);
+        cursor = if word {
+            previous_word(text, cursor)
+        } else {
+            measure.previous_boundary(text, cursor)
+        };
         if !shift {
             anchor = cursor;
         }
     }
     if input.right {
-        cursor = measure.next_boundary(text, cursor);
+        cursor = if word {
+            next_word(text, cursor)
+        } else {
+            measure.next_boundary(text, cursor)
+        };
         if !shift {
             anchor = cursor;
         }
@@ -287,9 +506,19 @@ pub(crate) fn edit_line(
         let (start, end) = if cursor != anchor {
             (cursor.min(anchor), cursor.max(anchor))
         } else if input.backspace && cursor > 0 {
-            (measure.previous_boundary(text, cursor), cursor)
+            let start = if word {
+                previous_word(text, cursor)
+            } else {
+                measure.previous_boundary(text, cursor)
+            };
+            (start, cursor)
         } else if input.delete && cursor < char_len {
-            (cursor, measure.next_boundary(text, cursor))
+            let end = if word {
+                next_word(text, cursor)
+            } else {
+                measure.next_boundary(text, cursor)
+            };
+            (cursor, end)
         } else {
             (cursor, cursor)
         };
@@ -318,7 +547,7 @@ pub(crate) fn edit_line(
         if room > 0 || start != end {
             let filtered: String = typed
                 .chars()
-                .filter(|ch| !ch.is_control())
+                .filter(|ch| !ch.is_control() && filter.is_none_or(|accept| accept(*ch)))
                 .take(room)
                 .collect();
             if !filtered.is_empty() || start != end {

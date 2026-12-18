@@ -17,11 +17,11 @@ pub const DRAG_THRESHOLD: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ClickRecord {
-    id: NodeId,
-    button: PointerButton,
-    position: Vec2,
-    time: f64,
-    clicks: u32,
+    pub(crate) id: NodeId,
+    pub(crate) button: PointerButton,
+    pub(crate) position: Vec2,
+    pub(crate) time: f64,
+    pub(crate) clicks: u32,
 }
 
 /// Rounds a text measure to whole logical pixels for the pixel grid: the
@@ -224,7 +224,7 @@ impl Ui {
         Ok(())
     }
 
-    fn node_mut(&mut self, id: NodeId) -> UiResult<&mut UiNode> {
+    pub(crate) fn node_mut(&mut self, id: NodeId) -> UiResult<&mut UiNode> {
         self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)
     }
 

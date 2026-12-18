@@ -215,6 +215,7 @@ impl UiRenderer {
                     self.clips.pop();
                     canvas.set_clip(self.clips.last().copied());
                 }
+                PaintCommand::TextField { .. } => {}
                 PaintCommand::Custom { .. }
                 | PaintCommand::ListRow { .. }
                 | PaintCommand::DragPreview { .. } => slot(canvas, command),
