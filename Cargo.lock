@@ -2268,12 +2268,15 @@ dependencies = [
  "quasar-nav",
  "quasar-physics",
  "quasar-profile",
+ "quasar-reflect",
  "quasar-render-2d",
  "quasar-render-3d",
  "quasar-replicate",
  "quasar-runtime",
+ "quasar-script",
  "quasar-test",
  "quasar-window",
+ "serde",
  "serde_json",
  "tempfile",
  "vulkanic-gal",
@@ -3261,6 +3264,7 @@ dependencies = [
  "quasar-replicate",
  "quasar-runtime",
  "quasar-scene",
+ "quasar-script",
  "quasar-sim",
  "quasar-spatial",
  "quasar-storage",
@@ -3616,6 +3620,17 @@ version = "0.2.27"
 dependencies = [
  "quasar-ecs",
  "quasar-reflect",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "quasar-script"
+version = "0.2.27"
+dependencies = [
+ "quasar-ecs",
+ "quasar-reflect",
+ "quasar-runtime",
  "serde",
  "serde_json",
 ]

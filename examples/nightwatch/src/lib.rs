@@ -11,6 +11,7 @@ pub mod net;
 pub mod props;
 #[cfg(feature = "graphics")]
 pub mod render;
+pub mod script;
 pub mod server;
 pub mod settings;
 pub mod world;

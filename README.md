@@ -144,6 +144,9 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-reflect` | Opt-in type registry: read and write registered components and resources by name and field path (`Mob.position.1`) as JSON, for inspectors, saves, scenes and remote control (`reflect.*` queries) |
 | `quasar-scene` | Versioned scene documents: stable authoring IDs, hierarchy, components, asset references, prefabs with overrides, migrations, validation and deterministic JSON; `ecs` feature spawns and captures them ([docs/scenes.md](docs/scenes.md)) |
 | `quasar-components` | Shared engine components: transforms with hierarchy propagation, spatial sections with ordered range queries, replication data (tracking rules, synched data, viewers) and save/load of registered components |
+| `quasar-render-graph` | Frame composer: features draw from an immutable snapshot, on the caller's thread or a submit thread; data-defined post pipelines (shader packs) ([docs/render-graph.md](docs/render-graph.md)) |
+| `quasar-replicate` | Client/server networking: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, ECS replication with interest and budgets, prediction, lag compensation, listen mode ([docs/networking.md](docs/networking.md)) |
+| `quasar-script` | Hosted script VMs: a trait for content-script interpreters run as a budgeted tick step, with GSC-style threads (wait, waittill, notify, endon), natives, reflected fields, console and debugger hooks ([docs/scripting.md](docs/scripting.md)) |
 | `quasar-compat-java` | Optional Java-compatible algorithms for parity ports: `java.util.Random`, `StrictMath.log`, fastutil hash order, Minecraft's `Mth` table, xoroshiro128++ |
 
 Deterministic mode (`quasar_runtime::determinism`) makes the tick schedules

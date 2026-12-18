@@ -17,6 +17,9 @@ quasar-brush.workspace = true
 quasar-ecs.workspace = true
 quasar-runtime.workspace = true
 quasar-replicate.workspace = true
+quasar-reflect.workspace = true
+quasar-script.workspace = true
+serde.workspace = true
 quasar-math.workspace = true
 quasar-nav = { workspace = true, features = ["physics3d"] }
 quasar-physics = { workspace = true, features = ["dim3"] }

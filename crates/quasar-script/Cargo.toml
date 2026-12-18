@@ -1,0 +1,23 @@
+[package]
+name = "quasar-script"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Hosted script VMs for Quasar's engine layer: a trait for content-script interpreters (GSC-style, .mcfunction-style) run as a budgeted step of the tick, with a deterministic thread scheduler (wait, waittill, notify), native functions, reflected field access, console and debugger hooks."
+
+[features]
+default = []
+# ScriptPlugin: run a hosted VM as a system in a quasar-runtime schedule.
+runtime = ["dep:quasar-runtime"]
+
+[dependencies]
+quasar-ecs.workspace = true
+quasar-reflect.workspace = true
+quasar-runtime = { workspace = true, optional = true }
+serde_json.workspace = true
+
+[dev-dependencies]
+quasar-runtime.workspace = true
+serde = { workspace = true }
