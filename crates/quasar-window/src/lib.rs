@@ -32,6 +32,8 @@
 pub mod clipboard;
 mod fullscreen;
 pub mod input;
+#[cfg(all(target_os = "linux", feature = "x11"))]
+mod x11_keymap;
 #[cfg(feature = "clipboard")]
 pub use clipboard::Clipboard;
 pub use fullscreen::{
@@ -510,6 +512,10 @@ pub struct GameWindow {
     capture: std::cell::Cell<CursorCapture>,
     fullscreen_mode: std::cell::Cell<FullscreenMode>,
     windowed_geometry: std::cell::Cell<Option<WindowedGeometry>>,
+    /// X11: the connection that reads the keymap and reports XKB group
+    /// changes, opened on the first refresh.
+    #[cfg(all(target_os = "linux", feature = "x11"))]
+    keymap: Option<x11_keymap::X11Keymap>,
     #[cfg(feature = "diagnostics")]
     diagnostics: Option<Diagnostics>,
 }
@@ -652,6 +658,8 @@ impl GameWindow {
             capture: std::cell::Cell::new(CursorCapture::None),
             fullscreen_mode: std::cell::Cell::new(fullscreen_mode),
             windowed_geometry: std::cell::Cell::new(None),
+            #[cfg(all(target_os = "linux", feature = "x11"))]
+            keymap: None,
             #[cfg(feature = "diagnostics")]
             diagnostics: None,
         };
@@ -668,19 +676,49 @@ impl GameWindow {
     /// exposes one (X11), returning how many keys were named. Elsewhere the
     /// layout is learned from unmodified key presses and this returns 0.
     ///
-    /// Called at creation and whenever the window regains focus, so a layout
-    /// switched while the game was in the background is picked up. Names are
-    /// read through [`quasar_input::Key::display_name_for_layout`] with
+    /// On X11 the names come from the active XKB group, so with several
+    /// layouts (for example `us,de`) the keys are named for the layout the
+    /// user has switched to, as `glfwGetKeyName` does. Called at creation
+    /// and when the window regains focus; [`poll_key_layout`] picks up a
+    /// group or keymap change while the window is open. Names are read
+    /// through [`quasar_input::Key::display_name_for_layout`] with
     /// [`InputState::key_layout`].
+    ///
+    /// [`poll_key_layout`]: Self::poll_key_layout
     pub fn refresh_key_layout(&mut self) -> Result<usize, DesktopError> {
         #[cfg(all(target_os = "linux", feature = "x11"))]
         if self.platform == WindowPlatform::X11 {
-            let layout = x11_key_layout()?;
+            if self.keymap.is_none() {
+                self.keymap = Some(x11_keymap::X11Keymap::connect()?);
+            }
+            let keymap = self.keymap.as_ref().expect("keymap connection");
+            // Events up to now are covered by this read.
+            keymap.changed();
+            let layout = keymap.layout()?;
             let count = layout.len();
             self.input.key_layout_mut().merge(&layout);
             return Ok(count);
         }
         Ok(0)
+    }
+
+    /// Refreshes the layout when the X server reported an XKB group switch
+    /// or a new keymap since the last check (`XkbStateNotify`,
+    /// `XkbMapNotify`, `XkbNewKeyboardNotify`), returning whether it did.
+    /// Cheap when nothing changed; call it once per frame. [`process`]
+    /// also calls it for keyboard and focus events. Always false off X11.
+    ///
+    /// [`process`]: Self::process
+    pub fn poll_key_layout(&mut self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "x11"))]
+        if self
+            .keymap
+            .as_ref()
+            .is_some_and(x11_keymap::X11Keymap::changed)
+        {
+            return self.refresh_key_layout().is_ok();
+        }
+        false
     }
 
     /// Attaches an explicit diagnostics handle. No global logger is required;
@@ -950,6 +988,9 @@ impl GameWindow {
                 }
             }
             WindowEvent::Occluded(occluded) => self.occluded = *occluded,
+            WindowEvent::KeyboardInput { .. } => {
+                self.poll_key_layout();
+            }
             _ => {}
         }
         self.reconcile_desktop();
@@ -991,62 +1032,6 @@ impl GameWindow {
         {
             self.recenter_cursor();
         }
-    }
-}
-
-/// Reads the core X11 keyboard mapping and names every character key by
-/// the symbol it types without modifiers in the first group.
-#[cfg(all(target_os = "linux", feature = "x11"))]
-fn x11_key_layout() -> Result<quasar_input::KeyLayout, DesktopError> {
-    use winit::platform::scancode::PhysicalKeyExtScancode;
-    use x11rb::{connection::Connection, protocol::xproto::ConnectionExt as _};
-    let (connection, _) = x11rb::connect(None)
-        .map_err(|error| DesktopError::new(format!("connect to X11: {error}")))?;
-    let setup = connection.setup();
-    let (min, max) = (setup.min_keycode, setup.max_keycode);
-    let mapping = connection
-        .get_keyboard_mapping(min, max - min + 1)
-        .map_err(|error| DesktopError::new(format!("query X11 keymap: {error}")))?
-        .reply()
-        .map_err(|error| DesktopError::new(format!("read X11 keymap: {error}")))?;
-    let per = usize::from(mapping.keysyms_per_keycode);
-    let mut layout = quasar_input::KeyLayout::new();
-    if per == 0 {
-        return Ok(layout);
-    }
-    for &key_code in input::MAPPED_KEY_CODES {
-        let Some(key) = input::physical_key(key_code) else {
-            continue;
-        };
-        let Some(scancode) = winit::keyboard::PhysicalKey::Code(key_code).to_scancode() else {
-            continue;
-        };
-        // X11 keycodes are evdev scancodes offset by 8.
-        let Some(x11_code) = scancode.checked_add(8).and_then(|c| u8::try_from(c).ok()) else {
-            continue;
-        };
-        if x11_code < min || x11_code > max {
-            continue;
-        }
-        let index = usize::from(x11_code - min) * per;
-        if let Some(text) = mapping
-            .keysyms
-            .get(index)
-            .and_then(|keysym| keysym_char(*keysym))
-        {
-            layout.observe(key, &text.to_string());
-        }
-    }
-    Ok(layout)
-}
-
-/// The character an X11 keysym types, for Latin-1 and Unicode keysyms.
-#[cfg(all(target_os = "linux", feature = "x11"))]
-fn keysym_char(keysym: u32) -> Option<char> {
-    match keysym {
-        0x20..=0x7e | 0xa0..=0xff => char::from_u32(keysym),
-        0x0100_0100..=0x0110_ffff => char::from_u32(keysym - 0x0100_0000),
-        _ => None,
     }
 }
 
@@ -1208,6 +1193,7 @@ mod tests {
     #[cfg(all(target_os = "linux", feature = "x11"))]
     #[test]
     fn latin1_and_unicode_keysyms_map_to_characters() {
+        use x11_keymap::keysym_char;
         assert_eq!(keysym_char(0x7a), Some('z'));
         assert_eq!(keysym_char(0xf6), Some('ö'));
         assert_eq!(keysym_char(0x0100_20ac), Some('€'));

@@ -24,8 +24,8 @@ arboard = { version = "3.6", optional = true, default-features = false, features
 
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle.workspace = true
-x11rb = { version = "0.13.2", optional = true }
+x11rb = { version = "0.13.2", optional = true, features = ["xkb"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # XTEST drives synthetic pointer motion in the native X11 tests.
-x11rb = { version = "0.13.2", features = ["xtest"] }
+x11rb = { version = "0.13.2", features = ["xtest", "xkb"] }

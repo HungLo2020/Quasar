@@ -430,6 +430,7 @@ fn native_x11_metadata() {
     exclusive_fullscreen(&mut harness);
     emulated_cursor_capture(&mut harness);
     layout_key_names(&mut harness);
+    active_group_key_names(&mut harness);
 }
 
 fn window(harness: &mut Harness) -> &mut GameWindow {
@@ -587,6 +588,70 @@ fn layout_key_names(harness: &mut Harness) {
         Key::KeyZ.display_name_for_layout(window(harness).input.key_layout()),
         "Z"
     );
+    harness.close();
+}
+
+/// Locks the XKB group (0-based) on the core keyboard, as a layout switch
+/// shortcut does.
+fn lock_group(connection: &RustConnection, group: u8) {
+    use x11rb::protocol::xkb::{ConnectionExt as _, Group, ID};
+    connection.xkb_use_extension(1, 0).unwrap().reply().unwrap();
+    connection
+        .xkb_latch_lock_state(
+            ID::USE_CORE_KBD.into(),
+            0u16.into(),
+            0u16.into(),
+            true,
+            Group::from(group),
+            0u16.into(),
+            false,
+            0,
+        )
+        .unwrap();
+    connection.flush().unwrap();
+}
+
+/// With two layouts (`us,de`), keys are named for the active group, and a
+/// group switch while the window is open is picked up without a focus
+/// change (#66).
+fn active_group_key_names(harness: &mut Harness) {
+    use quasar_input::Key;
+    let set = |args: &[&str]| {
+        std::process::Command::new("setxkbmap")
+            .args(args)
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    if !set(&["-layout", "us,de"]) {
+        eprintln!("skipping group check; setxkbmap is unavailable");
+        return;
+    }
+    lock_group(&harness.connection, 1);
+    harness
+        .open(
+            reference_config("Quasar groups", "quasar-groups"),
+            DesktopConfig::for_application("quasar-groups"),
+        )
+        .expect("create group window");
+    let named = window(harness).refresh_key_layout().expect("read keymap");
+    assert!(named > 40, "only {named} keys were named");
+    let name = |harness: &mut Harness, key: Key| {
+        key.display_name_for_layout(window(harness).input.key_layout())
+    };
+    assert_eq!(name(harness, Key::KeyZ), "Y", "second group (de) is active");
+    assert_eq!(name(harness, Key::Semicolon), "Ö");
+
+    // Switch back to the first group while the window stays open; the
+    // per-frame poll sees XkbStateNotify and refreshes.
+    lock_group(&harness.connection, 0);
+    let deadline = Instant::now() + TIMEOUT;
+    while !window(harness).poll_key_layout() {
+        assert!(Instant::now() < deadline, "group switch was not reported");
+        harness.pump();
+    }
+    assert_eq!(name(harness, Key::KeyZ), "Z", "first group (us) is active");
+    assert_eq!(name(harness, Key::Semicolon), ";");
+    set(&["-layout", "us"]);
     harness.close();
 }
 
