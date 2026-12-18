@@ -466,7 +466,7 @@ SECTIONS: list[list] = [
             ],
             [
                 "Run the engine examples headless",
-                "cargo run --locked -p engine-hello\ncargo run --locked -p quasar-runtime --example runtime-headless\ncargo build --locked -p quasar-tools --example remote\ntarget/debug/engine-hello --remote 127.0.0.1:7799 & PID=$!\nsleep 1\ntarget/debug/examples/remote 127.0.0.1:7799 '{\"cmd\":\"ping\"}' '{\"cmd\":\"step\",\"ticks\":5}' '{\"cmd\":\"quit\"}' | grep -q '\"result\":\"pong\"' || { kill $PID; exit 1; }\nwait $PID"
+                "cargo run --locked -p engine-hello\ncargo run --locked -p quasar-runtime --example runtime-headless\ncargo build --locked -p quasar-tools --example remote\ntarget/debug/engine-hello --remote 127.0.0.1:7799 & PID=$!\nsleep 1\nOUT=$(target/debug/examples/remote 127.0.0.1:7799 '{\"cmd\":\"ping\"}' '{\"cmd\":\"step\",\"ticks\":5}' '{\"cmd\":\"quit\"}')\necho \"$OUT\"\ncase \"$OUT\" in *'\"result\":\"pong\"'*) ;; *) kill $PID; exit 1;; esac\nwait $PID"
             ]
         ]
     ]
