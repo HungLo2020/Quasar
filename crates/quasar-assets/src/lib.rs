@@ -47,9 +47,12 @@ pub mod model;
 pub mod voxel;
 #[cfg(feature = "gltf")]
 pub use gltf_loader::GltfLoader;
+#[cfg(feature = "bundle")]
+pub mod bundle;
 mod path;
 mod server;
 mod source;
+pub mod stream;
 
 #[cfg(feature = "async")]
 pub use async_runtime::{
@@ -59,7 +62,7 @@ pub use error::{AssetError, AssetErrorKind};
 #[cfg(feature = "hot-reload")]
 pub use hot_reload::{AssetWatcher, WatchBatch, source_root, watchers_for_server};
 pub use loader::{Asset, AssetLoader, Bytes, BytesLoader, LoadContext};
-pub use path::AssetPath;
+pub use path::{AssetPath, StableId};
 pub use server::{AssetId, AssetServer, CacheBudget, CacheStats, Handle, InvalidationReport};
 pub use source::{AssetSource, FileSource, MemorySource};
 

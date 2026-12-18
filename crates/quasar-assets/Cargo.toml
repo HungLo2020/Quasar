@@ -15,6 +15,10 @@ storage = ["dep:quasar-storage"]
 diagnostics = ["dep:quasar-diagnostics"]
 async = []
 hot-reload = ["async", "dep:notify"]
+# Cooked asset bundles (format, reader, writer, BundleSource, manifests).
+bundle = ["dep:serde_json"]
+# LZ4 chunk compression in bundles.
+bundle-lz4 = ["bundle", "dep:lz4_flex"]
 voxel = ["dep:quasar-voxel", "quasar-voxel/serde", "dep:quasar-math", "dep:serde_json"]
 
 [dependencies]
@@ -29,10 +33,20 @@ serde = { workspace = true, optional = true }
 quasar-storage = { workspace = true, optional = true }
 quasar-diagnostics = { workspace = true, optional = true }
 notify = { version = "8.2", optional = true }
+lz4_flex = { version = "0.14", optional = true, default-features = false, features = ["safe-encode", "safe-decode", "checked-decode"] }
 
 [dev-dependencies]
 serde_json.workspace = true
 tempfile.workspace = true
+
+[[bin]]
+name = "quasar-bundle"
+path = "src/bin/quasar-bundle.rs"
+required-features = ["bundle"]
+
+[[test]]
+name = "bundle"
+required-features = ["bundle"]
 
 [[example]]
 name = "async_benchmark"

@@ -8,6 +8,42 @@ use std::{
 
 const MAX_PATH: usize = 4096;
 
+/// A stable asset ID: the 64-bit FNV-1a hash of the validated path.
+///
+/// Unlike [`crate::AssetId`] (a cache identity that changes between runs),
+/// it is the same on every run, machine and platform, so saves, scenes,
+/// network messages and bundles can name assets by it. Collisions are
+/// detected where IDs are indexed (bundles reject two paths with one ID).
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct StableId(pub u64);
+
+impl StableId {
+    /// The ID of a path.
+    pub fn of(path: &AssetPath) -> Self {
+        Self(fnv1a64(path.as_str().as_bytes()))
+    }
+}
+
+impl fmt::Display for StableId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:016x}", self.0)
+    }
+}
+
+/// 64-bit FNV-1a: stable, dependency-free, not cryptographic.
+pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
+    fnv1a64_continue(0xcbf2_9ce4_8422_2325, bytes)
+}
+
+pub(crate) fn fnv1a64_continue(mut h: u64, bytes: &[u8]) -> u64 {
+    for b in bytes {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
 /// Validated, portable asset path.
 ///
 /// Paths are UTF-8, relative, `/`-separated and contain no empty, `.` or `..`
@@ -79,6 +115,10 @@ impl AssetPath {
             }
         }
         Self::parse(parts.join("/"))
+    }
+    /// The path's [`StableId`].
+    pub fn stable_id(&self) -> StableId {
+        StableId::of(self)
     }
     pub fn as_str(&self) -> &str {
         &self.0

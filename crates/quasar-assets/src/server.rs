@@ -44,6 +44,10 @@ impl<T> Handle<T> {
     pub fn path(&self) -> &AssetPath {
         &self.path
     }
+    /// The asset's stable ID (the same on every run).
+    pub fn stable_id(&self) -> crate::StableId {
+        self.path.stable_id()
+    }
     pub fn schema_version(&self) -> u32 {
         self.schema_version
     }

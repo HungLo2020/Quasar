@@ -81,12 +81,78 @@ handles after cache clear, busy/dependency unload failures, dependency ordering
 and cycles, schema mismatch, missing mounts/content/loaders, serde path
 validation and Basalt mounts.
 
+## Stable IDs
+
+`AssetPath::stable_id()` (and `Handle::stable_id()`) is the 64-bit FNV-1a
+hash of the validated path: the same on every run, machine and platform, so
+saves, scenes, network messages and bundles can name assets by it.
+`AssetId` stays the per-run cache identity. Bundles reject two paths with
+one stable ID.
+
+## Bundles (feature `bundle`)
+
+`quasar_assets::bundle` writes and reads cooked bundles (`*.qbundle`). The
+format is documented in the module: a 64-byte header, chunks, and an index
+sorted by path. Properties:
+
+- Deterministic: the same files and options give the same bytes.
+- Chunked random access: `Bundle::read_range` reads only the chunks a range
+  needs; only the index is kept in memory and chunks are read from the file
+  on demand.
+- Checksums (FNV-1a 64) on the index, every chunk and every entry. They
+  detect corruption; they are not signatures.
+- Limits (`BundleLimits`: entries, entry size, index size, chunk size) are
+  checked before allocating; paths are validated `AssetPath`s, so a bundle
+  cannot name a file outside its root when extracted.
+- Optional LZ4 chunk compression (feature `bundle-lz4`), kept only where it
+  makes a chunk smaller.
+- Versions: readers accept every version up to `VERSION` (currently 1) and
+  reject newer ones with a message naming both; future layouts are
+  migrated in `Bundle::open`.
+
+`BundleSource` mounts a bundle like a directory, so loaders do not change:
+`server.mount("game", Arc::new(BundleSource::new(Bundle::open(path)?)))`.
+
+## Manifests and external stores
+
+`Manifest` (`assets.manifest.json`) lists a game's bundles with size,
+checksum, entry count and an optional `location` (for example a URL in a
+large-asset store), so big assets never have to live in Git. After a
+download, `Manifest::verify(dir)` reports missing, mismatched and corrupt
+bundles. For Basalt, ship the bundles and manifest in the app directory and
+mount them from `FileSource::from_basalt`'s root; no build step is needed.
+
+## The `quasar-bundle` CLI
+
+```
+cargo run -p quasar-assets --features bundle-lz4 --bin quasar-bundle -- pack DIR OUT.qbundle [--chunk BYTES] [--lz4]
+quasar-bundle list B | verify B | extract B DIR
+quasar-bundle manifest DIR [OUT] | check-manifest MANIFEST DIR
+```
+
+`verify` and `check-manifest` exit with code 1 when they find a problem.
+
+## Streaming (`quasar_assets::stream`)
+
+`Streamer` keeps wanted assets resident by priority within a
+`StreamBudget` (resident bytes, bytes read per update, loads per update).
+Each `update(read)` evicts down to the memory budget, then loads the most
+important missing assets that fit. A load may evict resident assets only
+if they rank lower (released assets first, then by priority); pinned
+assets are never evicted. Sizes from `set_size` (a bundle index) let it
+plan before reading; unknown sizes are learned on first load. Ties break
+by path, so a run streams in the same order every time. It holds bytes;
+decode them with any loader.
+
+Verified on Linux x86-64 only (like the rest of the crate); the format is
+little-endian and has no platform-dependent fields.
+
 ## Limitations
 
 - The default server is synchronous. The `async` feature adds a bounded worker,
   but loader/file reads inside it remain synchronous; there is no async streaming
-  or memory map. `hot-reload` reports filesystem paths but requires explicit typed
-  reload requests. No compression container or automatic dependency prefetch.
+  or memory map (bundles read chunks on demand instead). `hot-reload` reports filesystem paths but requires explicit typed
+  reload requests. No automatic dependency prefetch.
 - The cache budget uses source bytes or `Asset::memory_size`; it is an
   approximation, not an allocator measurement.
 - `FileSource` has a default 256 MiB per-file limit and requires canonical paths
@@ -94,4 +160,5 @@ validation and Basalt mounts.
   unsupported.
 - Dependencies are metadata from `Asset::dependencies`; the server verifies
   ordering and safety, not semantic correctness of a loader's list.
-- No asset hashing, content addressing, remote sources or editor integration.
+- No content addressing, network download client or editor integration;
+  manifests record external locations, and games download them.
