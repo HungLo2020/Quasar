@@ -11,11 +11,14 @@ default = []
 serde = ["dep:serde"]
 sprite = ["dep:quasar-render-2d"]
 model = ["dep:quasar-assets"]
+# Conversions between bone `Transform`s and quasar-math (glam) types.
+math = ["dep:quasar-math"]
 
 [dependencies]
 quasar-render-2d = { workspace = true, optional = true }
 quasar-assets = { workspace = true, optional = true, features = ["model"] }
 serde = { workspace = true, optional = true }
+quasar-math = { workspace = true, optional = true }
 
 [dev-dependencies]
 quasar-assets = { workspace = true, features = ["gltf"] }

@@ -3300,6 +3300,7 @@ version = "0.2.28"
 dependencies = [
  "proptest",
  "quasar-assets",
+ "quasar-math",
  "quasar-render-2d",
  "serde",
  "serde_json",

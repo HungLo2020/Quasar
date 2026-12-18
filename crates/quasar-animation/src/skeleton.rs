@@ -199,3 +199,55 @@ fn lerp3(left: [f32; 3], right: [f32; 3], weight: f32) -> [f32; 3] {
         left[2] + (right[2] - left[2]) * weight,
     ]
 }
+
+#[cfg(feature = "math")]
+mod math {
+    use super::Transform;
+    use quasar_math::{Mat4, Quat, Vec3};
+
+    impl Transform {
+        /// Translation, rotation and scale as glam values.
+        pub fn to_glam(&self) -> (Vec3, Quat, Vec3) {
+            (
+                Vec3::from_array(self.translation),
+                Quat::from_array(self.rotation),
+                Vec3::from_array(self.scale),
+            )
+        }
+
+        /// A bone transform from glam values (rotation as given, not
+        /// renormalised).
+        pub fn from_glam(translation: Vec3, rotation: Quat, scale: Vec3) -> Self {
+            Self {
+                translation: translation.to_array(),
+                rotation: rotation.to_array(),
+                scale: scale.to_array(),
+            }
+        }
+    }
+
+    impl From<Transform> for Mat4 {
+        fn from(transform: Transform) -> Self {
+            let (translation, rotation, scale) = transform.to_glam();
+            Mat4::from_scale_rotation_translation(scale, rotation, translation)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn glam_round_trip() {
+            let rotation = Quat::from_rotation_y(0.5);
+            let transform =
+                Transform::from_glam(Vec3::new(1.0, 2.0, 3.0), rotation, Vec3::splat(2.0));
+            let (t, r, s) = transform.to_glam();
+            assert_eq!(t, Vec3::new(1.0, 2.0, 3.0));
+            assert_eq!(r, rotation);
+            assert_eq!(s, Vec3::splat(2.0));
+            let matrix: Mat4 = transform.into();
+            assert!(matrix.transform_point3(Vec3::ZERO).abs_diff_eq(t, 1e-6));
+        }
+    }
+}

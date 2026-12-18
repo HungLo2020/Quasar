@@ -300,6 +300,27 @@ Shader/pipeline cache behavior belongs to upstream wgpu and drivers. Quasar does
 not implement a Shaderc/SPIR-V disk cache or choose a hidden cache directory.
 Explicit application caches can use Basalt-resolved locations.
 
+## Math types across crates
+
+Crates that already depend on `quasar-math` take and return its glam types
+(`Vec3`, `Quat`, `Mat4`, `DVec3`) in public APIs. Plain arrays stay where the
+layout is the point (GPU vertex and uniform structs such as
+`quasar_render_3d::Vertex`, serialized formats) and in crates that keep no
+math dependency on purpose (`quasar-spatial` stores `f64` arrays,
+`quasar-audio`, `quasar-ui`'s logical `Vec2`/`Rect`). Where two crates each
+have their own type for one idea, the crate that sees both provides the
+conversion, so games never copy fields by hand:
+
+| Types | Conversion |
+|---|---|
+| `quasar_render_3d::Mat4` ↔ `quasar_math::Mat4` | `From` both ways (`Mat4::from_glam`) |
+| `quasar_ui::Rect` / `Color` ↔ `quasar_render_2d::Rect` / `Color` | `From` both ways (`quasar-ui` feature `render2d`) |
+| `quasar_animation::Transform` ↔ glam / `quasar_components::Transform` | `to_glam`, `from_glam`, `From<Transform> for Mat4` (`quasar-animation` feature `math`) |
+| `quasar_spatial::Aabb3` / `Ray3` ↔ glam (and so `quasar_brush::Aabb`) | `from_vec3`, `min_vec3`, `max_vec3` (`quasar-spatial` feature `math`) |
+
+New crates follow the same rule; a new duplicate type needs a reason (crate
+independence or layout) and conversions in the same change.
+
 ## Boundaries for the next consumers
 
 Adopt the window/input and pixel presenter APIs first for a software-rendered

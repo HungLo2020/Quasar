@@ -232,12 +232,37 @@ impl TextMeasure for BitmapTextMeasure {
     }
 }
 
+impl From<Color> for RenderColor {
+    fn from(color: Color) -> Self {
+        RenderColor([color.r, color.g, color.b, color.a])
+    }
+}
+
+impl From<RenderColor> for Color {
+    fn from(color: RenderColor) -> Self {
+        let [r, g, b, a] = color.0;
+        Color::rgba(r, g, b, a)
+    }
+}
+
+impl From<UiRect> for Rect {
+    fn from(rect: UiRect) -> Self {
+        Rect::new(rect.x, rect.y, rect.width, rect.height)
+    }
+}
+
+impl From<Rect> for UiRect {
+    fn from(rect: Rect) -> Self {
+        UiRect::new(rect.x, rect.y, rect.width, rect.height)
+    }
+}
+
 fn to_color(color: Color) -> RenderColor {
-    RenderColor([color.r, color.g, color.b, color.a])
+    color.into()
 }
 
 fn to_rect(rect: UiRect) -> Rect {
-    Rect::new(rect.x, rect.y, rect.width, rect.height)
+    rect.into()
 }
 
 fn draw_text(canvas: &mut Canvas, x: f32, y: f32, text: &str, size: f32, color: Color) {
