@@ -184,9 +184,16 @@ fn render_screenshot(
     let gal = Gpu::headless().map_err(err)?;
     let mut graphics = render::Graphics::new(&gal).map_err(err)?;
     graphics.occlusion = settings.occlusion;
+    graphics.set_far_levels(settings.far_levels);
     let target = OffscreenTarget::new(&gal, width, height).map_err(err)?;
     let mut prepare = Vec::new();
     let mut image = Vec::new();
+    // Far terrain uploads within a budget; let it finish first.
+    for _ in 0..64 {
+        if graphics.update_far(&gal, world).map_err(err)? == 0 {
+            break;
+        }
+    }
     for frame in 0..8 {
         let report = target
             .render(&gal, |gal, target| {

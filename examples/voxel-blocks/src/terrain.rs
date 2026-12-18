@@ -195,3 +195,24 @@ impl VoxelSource<Cube16> for Terrain {
         chunk.write_all(schema, self.block, &values);
     }
 }
+
+/// Far terrain columns: the surface height at the cell's centre, grass or
+/// sand on top, as the near terrain generates it (caves and trees left out).
+impl quasar_voxel_mesh::ColumnSampler for Terrain {
+    fn sample(&self, x: i32, z: i32, step: i32) -> quasar_voxel_mesh::Column {
+        use crate::content::tex;
+        let h = self.height(x + step / 2, z + step / 2);
+        let beach = h <= SEA + 1;
+        quasar_voxel_mesh::Column {
+            height: h,
+            top: if beach { tex::SAND } else { tex::GRASS_TOP },
+            side: if beach {
+                tex::SAND
+            } else if step == 1 {
+                tex::GRASS_SIDE
+            } else {
+                tex::DIRT
+            },
+        }
+    }
+}

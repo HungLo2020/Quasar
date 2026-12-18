@@ -11,6 +11,9 @@
 //! * [`SurfaceNetsExtractor`]: smooth density surfaces with material blending
 //!   and LOD seam skirts.
 //!
+//! * [`HeightfieldMesher`]: coarse blocky heightfields for far terrain
+//!   beyond the loaded area.
+//!
 //! Output encodes to compact GPU formats ([`PackedQuad`], [`ModelVertex`],
 //! [`PackedSmoothVertex`]) with matching WGSL decoders in [`WGSL_FORMATS`];
 //! translucent quads sort with a [`TranslucentSorter`].
@@ -18,6 +21,7 @@ mod bevel;
 mod culled;
 mod format;
 mod greedy;
+mod heightfield;
 mod quad;
 #[cfg(feature = "jobs")]
 mod queue;
@@ -38,6 +42,7 @@ pub use format::{
 pub use greedy::{
     CatalogGreedy, GREEDY_MAX_MATERIAL, GreedyExtractor, GreedyMaterials, GreedyOptions,
 };
+pub use heightfield::{Column, ColumnSampler, HeightTile, HeightfieldMesher};
 pub use quad::{
     CountingSink, LayerBuffers, MeshBuffers, MeshSink, Quad, SmoothVertex, record_mesh,
 };

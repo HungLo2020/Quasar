@@ -19,9 +19,13 @@
 //! * Lighting and shadows use render-3d's shared [`quasar_render_3d::LIGHTING_WGSL`]
 //!   module, so voxels and meshes light identically. Voxels can also cast into
 //!   render-3d shadow maps through [`VoxelRenderer::prepare_depth`].
+//! * [`FarTerrain`] fills the ground beyond the loaded area with heightfield
+//!   LOD tiles on their own grid.
+pub mod far;
 pub mod hybrid;
 mod materials;
 
+pub use far::{FarStats, FarTerrain};
 pub use hybrid::{HybridCommands, HybridFrame, Stage};
 pub use materials::{MaterialDef, MaterialFilter, VoxelMaterials};
 

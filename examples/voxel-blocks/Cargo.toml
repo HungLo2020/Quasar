@@ -41,3 +41,6 @@ vulkanic-gal = { workspace = true, features = ["vulkan"] }
 [[bin]]
 name = "voxel-blocks"
 path = "src/main.rs"
+
+[dev-dependencies]
+quasar-test.workspace = true

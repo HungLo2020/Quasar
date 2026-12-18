@@ -7,13 +7,26 @@ use quasar_profile::RendererStats;
 use quasar_render_2d::{Canvas, Color, DisplayOptions, LoadOp, Rect, RenderState2D, Textures};
 use quasar_render_3d::{ColorSpace, HeightFog, Light, Lighting, ShadingModel};
 use quasar_render_voxel::{
-    ChunkKey, ChunkPlacement, Fog, MaterialDef, MaterialFilter, OverlayBox, VoxelCamera,
-    VoxelMaterials, VoxelPassOptions, VoxelRenderer, VoxelRendererConfig, VoxelShading, VoxelStats,
+    ChunkKey, ChunkPlacement, FarStats, FarTerrain, Fog, MaterialDef, MaterialFilter, OverlayBox,
+    VoxelCamera, VoxelMaterials, VoxelPassOptions, VoxelRenderer, VoxelRendererConfig,
+    VoxelShading, VoxelStats,
 };
 use quasar_voxel::{GridId, GridTransform};
+use quasar_voxel_view::FarConfig;
 use vulkanic_gal::CommandBuffer;
 
 const GRID: GridId = GridId(0);
+/// Grid of the far terrain tiles.
+const FAR_GRID: GridId = GridId(1);
+
+/// Geometry uploaded by the last [`Graphics::sync`]. Terrain is retained on
+/// the GPU, so frames without world changes upload nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyncStats {
+    pub uploaded_chunks: usize,
+    pub uploaded_bytes: usize,
+    pub removed_chunks: usize,
+}
 /// Linear sky colour.
 const SKY: [f32; 3] = [0.45, 0.66, 0.92];
 
@@ -30,6 +43,12 @@ pub struct Graphics {
     pub occlusion: bool,
     /// Height fog pooling in valleys below the hills, lit by lamps.
     pub mist: bool,
+    /// Uploads of the last sync.
+    pub sync_stats: SyncStats,
+    far: Option<FarTerrain>,
+    far_key: Option<(i32, i32, u64)>,
+    /// Far terrain counts of the last update.
+    pub far_stats: FarStats,
 }
 
 fn materials(gal: &Gpu) -> GraphicsResult<VoxelMaterials> {
@@ -57,7 +76,13 @@ fn encode_srgb(v: f32) -> f32 {
 
 impl Graphics {
     pub fn new(gal: &Gpu) -> GraphicsResult<Self> {
-        let mut voxels = VoxelRenderer::new(gal, materials(gal)?, VoxelRendererConfig::default())?;
+        Self::with_config(gal, VoxelRendererConfig::default())
+    }
+
+    /// A renderer with explicit limits (for example `CullMode::Cpu`, the
+    /// direct-draw fallback).
+    pub fn with_config(gal: &Gpu, config: VoxelRendererConfig) -> GraphicsResult<Self> {
+        let mut voxels = VoxelRenderer::new(gal, materials(gal)?, config)?;
         voxels.set_grid(GRID, GridTransform::default(), 1.0);
         Ok(Self {
             voxels,
@@ -69,7 +94,80 @@ impl Graphics {
             prepare_micros: 0.0,
             occlusion: true,
             mist: false,
+            sync_stats: SyncStats::default(),
+            far: None,
+            far_key: None,
+            far_stats: FarStats::default(),
         })
+    }
+
+    /// Whether opaque chunks are culled on the GPU (multi-draw indirect).
+    pub fn uses_gpu_culling(&self) -> bool {
+        self.voxels.uses_gpu_culling()
+    }
+
+    /// Shows far terrain with `levels` LOD levels beyond the loaded area
+    /// (0 removes it).
+    pub fn set_far_levels(&mut self, levels: u32) {
+        if let Some(mut far) = self.far.take() {
+            far.clear(&mut self.voxels);
+        }
+        self.far_key = None;
+        self.far_stats = FarStats::default();
+        if levels > 0 {
+            let config = FarConfig {
+                tile_cells: EDGE as u32,
+                max_level: levels,
+                radius: 2,
+                split: 1.5,
+            };
+            self.far = Some(FarTerrain::new(&mut self.voxels, FAR_GRID, config));
+        }
+    }
+
+    /// Blocks from the camera that far terrain reaches (0 without it).
+    pub fn far_reach(&self) -> f32 {
+        self.far
+            .as_ref()
+            .map_or(0.0, |f| f.selector.config.reach() as f32)
+    }
+
+    /// Updates far tiles when the camera's chunk or the loaded columns
+    /// change. Returns tiles still waiting for the upload budget.
+    pub fn update_far(&mut self, gal: &Gpu, world: &BlockWorld) -> GraphicsResult<usize> {
+        let Some(far) = &mut self.far else {
+            return Ok(0);
+        };
+        let eye = world.player.eye();
+        let chunk = (
+            (eye.x / EDGE as f32).floor() as i32,
+            (eye.z / EDGE as f32).floor() as i32,
+        );
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for (x, z) in world.columns() {
+            for v in [x, z] {
+                hash = (hash ^ v as u32 as u64).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        let key = (chunk.0, chunk.1, hash);
+        if self.far_key == Some(key) && self.far_stats.pending == 0 {
+            return Ok(0);
+        }
+        self.far_key = Some(key);
+        // Tiles move with the camera's chunk, so the selection is stable
+        // while the camera stays inside one.
+        let camera = [
+            f64::from(chunk.0 * EDGE + EDGE / 2),
+            f64::from(chunk.1 * EDGE + EDGE / 2),
+        ];
+        self.far_stats = far.update(
+            gal,
+            &mut self.voxels,
+            camera,
+            |x, z| world.draws_column(x, z),
+            &world.terrain,
+        )?;
+        Ok(self.far_stats.pending)
     }
 
     pub fn last_stats(&self) -> RendererStats {
@@ -80,17 +178,21 @@ impl Graphics {
     pub fn sync(&mut self, gal: &Gpu, world: &mut BlockWorld) -> GraphicsResult<()> {
         self.voxels.retire_completed(gal);
         let updates = world.take_mesh_updates();
+        let mut stats = SyncStats::default();
         for c in updates.remove {
-            self.voxels.remove(ChunkKey::new(GRID, c));
+            stats.removed_chunks += usize::from(self.voxels.remove(ChunkKey::new(GRID, c)));
         }
         for (c, mesh) in &updates.upload {
-            self.voxels.upload(
+            let uploaded = self.voxels.upload(
                 gal,
                 ChunkKey::new(GRID, *c),
                 ChunkPlacement::new(*c * EDGE),
                 mesh,
             )?;
+            stats.uploaded_chunks += 1;
+            stats.uploaded_bytes += uploaded.bytes;
         }
+        self.sync_stats = stats;
         Ok(())
     }
 
@@ -115,9 +217,10 @@ impl Graphics {
         hud: bool,
     ) -> GraphicsResult<Vec<CommandBuffer>> {
         self.sync(gal, world)?;
+        self.update_far(gal, world)?;
         let started = std::time::Instant::now();
         let aspect = target.width as f32 / target.height.max(1) as f32;
-        let far = (world.view_radius as f32 + 1.0) * EDGE as f32;
+        let far = ((world.view_radius as f32 + 1.0) * EDGE as f32).max(self.far_reach());
         let projection = quasar_math::perspective(75f32.to_radians(), aspect, 0.05, far + 64.0)
             .ok_or_else(|| quasar_frame::error("invalid projection"))?;
         let eye = world.player.eye();

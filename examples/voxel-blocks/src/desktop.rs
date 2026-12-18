@@ -122,6 +122,7 @@ impl BlocksApp {
             .map_err(|e| BlocksError::invalid(format!("create renderers: {e}")))?;
         graphics.occlusion = self.settings.occlusion;
         graphics.mist = self.settings.sculpted;
+        graphics.set_far_levels(self.settings.far_levels);
         self.surface = Some(surface);
         self.graphics = Some(graphics);
         gal.set_gpu_timestamps(self.settings.benchmark);

@@ -4900,6 +4900,7 @@ dependencies = [
  "quasar-render-voxel",
  "quasar-runtime",
  "quasar-sim",
+ "quasar-test",
  "quasar-voxel",
  "quasar-voxel-mesh",
  "quasar-voxel-view",

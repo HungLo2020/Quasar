@@ -147,6 +147,28 @@ the caller's encoder:
 5. `prepare_depth` renders voxel shadow casters into a `quasar-render-3d`
    `ShadowTarget` layer.
 
+### Far terrain
+
+Ground beyond the loaded area draws as coarse heightfield tiles:
+
+- `quasar_voxel_view::FarSelector` covers the area around the camera with a
+  quadtree of square tiles (level 0 is one chunk column, each level doubles).
+  A tile splits while the camera is within `split` tile sizes of it or while
+  part of it is loaded, so tiles never overlap the loaded columns or each
+  other and leave no holes.
+- `quasar_voxel_mesh::HeightfieldMesher` meshes a tile from a
+  `ColumnSampler` (surface height, top and side materials per cell): top
+  faces merged along rows, side faces toward lower neighbours, and skirts on
+  the tile border so tiles of different levels meet without cracks. Quads
+  pack as `PackedQuad`s.
+- `quasar_render_voxel::FarTerrain` keeps the tiles on their own grid as LOD
+  geometry (`ChunkKey::level`, placement scale `2^level`), meshing and
+  uploading nearest tiles first within a per-update budget.
+
+Voxel Blocks shows it with `--far N`; `tests/render.rs` there checks retained
+terrain (no uploads without edits, one edit re-uploads only its chunks), that
+GPU-culled and CPU fallback frames are identical, and golden images of both.
+
 Lighting reuses `quasar_render_3d::LIGHTING_WGSL`, so voxels and meshes are
 lit identically. `OverlayBox` draws selection outlines and ghost previews.
 

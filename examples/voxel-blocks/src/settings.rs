@@ -13,6 +13,8 @@ pub struct Settings {
     pub width: u32,
     pub height: u32,
     pub radius: i32,
+    /// Far terrain LOD levels beyond the loaded area (0 = off).
+    pub far_levels: u32,
     pub workers: usize,
     pub screenshot: Option<PathBuf>,
     pub autoplay: bool,
@@ -35,6 +37,7 @@ impl Default for Settings {
             width: 1280,
             height: 720,
             radius: 8,
+            far_levels: 0,
             workers: 0,
             screenshot: None,
             autoplay: false,
@@ -91,6 +94,7 @@ impl Settings {
                 "--width" => settings.width = number(&mut arguments, "--width")?,
                 "--height" => settings.height = number(&mut arguments, "--height")?,
                 "--radius" => settings.radius = number(&mut arguments, "--radius")?,
+                "--far" => settings.far_levels = number(&mut arguments, "--far")?,
                 "--workers" => settings.workers = number(&mut arguments, "--workers")?,
                 "--screenshot" => {
                     settings.screenshot =
@@ -114,6 +118,9 @@ impl Settings {
         }
         if !(64..=7680).contains(&settings.width) || !(64..=4320).contains(&settings.height) {
             return Err(BlocksError::invalid("window dimensions are out of range"));
+        }
+        if settings.far_levels > 8 {
+            return Err(BlocksError::invalid("--far must be in 0..=8"));
         }
         if !(1..=48).contains(&settings.radius) {
             return Err(BlocksError::invalid("--radius must be in 1..=48"));
@@ -139,6 +146,7 @@ OPTIONS:
     --ticks N                  Headless tick budget (default 600)
     --seed N                   World seed
     --radius N                 View radius in chunks (default 8)
+    --far N                    Far terrain LOD levels beyond the view radius (0-8, default 0)
     --workers N                Generation/meshing threads (default: all cores)
     --autoplay                 Drive the scripted player (walk, dig, build, fly)
     --no-occlusion             Draw every chunk (disable connectivity culling)

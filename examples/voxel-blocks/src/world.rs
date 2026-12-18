@@ -864,6 +864,19 @@ impl BlockWorld {
     }
 
     /// Loaded column coordinates.
+    /// Whether chunk column `(x, z)` is loaded.
+    pub fn has_column(&self, x: i32, z: i32) -> bool {
+        self.columns.contains(&(x, z))
+    }
+
+    /// Whether chunk column `(x, z)` draws as chunks: it and its four
+    /// horizontal neighbours are loaded, so it can be meshed.
+    pub fn draws_column(&self, x: i32, z: i32) -> bool {
+        [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .all(|(dx, dz)| self.columns.contains(&(x + dx, z + dz)))
+    }
+
     pub fn columns(&self) -> Vec<(i32, i32)> {
         self.columns.iter().copied().collect()
     }
