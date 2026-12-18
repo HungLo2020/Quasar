@@ -40,6 +40,7 @@ quasar-tools = { path = "crates/quasar-tools" }
 quasar-reflect = { path = "crates/quasar-reflect" }
 quasar-scene = { path = "crates/quasar-scene" }
 quasar-components = { path = "crates/quasar-components" }
+quasar-world = { path = "crates/quasar-world" }
 quasar = { path = "crates/quasar", default-features = false }
 quasar-math = { path = "crates/quasar-math" }
 quasar-voxel = { path = "crates/quasar-voxel", default-features = false }

@@ -3216,6 +3216,7 @@ dependencies = [
  "quasar-voxel-mesh",
  "quasar-voxel-view",
  "quasar-window",
+ "quasar-world",
  "vulkanic-gal",
 ]
 
@@ -3650,6 +3651,19 @@ dependencies = [
 [[package]]
 name = "quasar-workspace-checks"
 version = "0.2.27"
+
+[[package]]
+name = "quasar-world"
+version = "0.2.27"
+dependencies = [
+ "quasar-components",
+ "quasar-ecs",
+ "quasar-math",
+ "quasar-runtime",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "quick-error"

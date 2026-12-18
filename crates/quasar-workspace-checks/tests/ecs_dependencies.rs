@@ -111,6 +111,7 @@ fn lower_crates_do_not_depend_on_the_engine_layer() {
         "quasar-test",
         "quasar-tools",
         "quasar-workspace-checks",
+        "quasar-world",
     ];
     let banned = [
         "quasar-ecs",

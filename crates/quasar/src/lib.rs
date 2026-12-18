@@ -94,6 +94,8 @@ pub use quasar_voxel_mesh as voxel_mesh;
 pub use quasar_voxel_view as voxel_view;
 #[cfg(feature = "window")]
 pub use quasar_window as window;
+#[cfg(feature = "world")]
+pub use quasar_world as world;
 #[cfg(feature = "gal")]
 pub use vulkanic_gal as gal;
 
@@ -111,4 +113,6 @@ pub mod prelude {
     pub use quasar_tools::{
         ConsoleExt, CvarFlags, Cvars, RemoteControlPlugin, RemoteExt, ToolsPlugin,
     };
+    #[cfg(feature = "world")]
+    pub use quasar_world::{Cell, LevelDesc, LevelId, StreamingSource, WorldPlugin, WorldStreams};
 }
