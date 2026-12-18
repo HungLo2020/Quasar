@@ -201,6 +201,75 @@ pub fn staging_buffer(gpu: &Gpu, label: &str, data: &[u8]) -> Buffer {
     })
 }
 
+/// Several buffer uploads packed into one staging buffer.
+///
+/// Each [`staging_buffer`] call allocates a mapped GPU buffer; a renderer that
+/// uploads several tables per frame (lights, shadows, instances, frame
+/// constants) pays that allocation once per table. A batch keeps the same
+/// guarantee (the command buffer owns an immutable copy of exactly these
+/// bytes, so pending or reordered frames stay valid) with one allocation:
+/// queue the writes, then [`StagingBatch::encode`] them into the encoder
+/// before the first pass that reads any of the targets.
+///
+/// Offsets and lengths must be multiples of [`COPY_BUFFER_ALIGNMENT`] (4),
+/// as for any buffer copy.
+#[derive(Debug, Default)]
+pub struct StagingBatch {
+    bytes: Vec<u8>,
+    copies: Vec<(Buffer, u64, u64, u64)>,
+}
+
+impl StagingBatch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Queues `data` to land at `offset` in `target`. Empty writes are ignored.
+    pub fn write(&mut self, target: &Buffer, offset: u64, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        debug_assert_eq!(offset % COPY_BUFFER_ALIGNMENT, 0, "unaligned copy offset");
+        debug_assert_eq!(
+            data.len() as u64 % COPY_BUFFER_ALIGNMENT,
+            0,
+            "unaligned copy size"
+        );
+        let source = self.bytes.len() as u64;
+        self.bytes.extend_from_slice(data);
+        let padded = self
+            .bytes
+            .len()
+            .next_multiple_of(COPY_BUFFER_ALIGNMENT as usize);
+        self.bytes.resize(padded, 0);
+        self.copies
+            .push((target.clone(), source, offset, data.len() as u64));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.copies.is_empty()
+    }
+
+    /// Total staged bytes, including alignment padding.
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Creates one staging buffer and encodes every queued copy, in the order
+    /// they were written. Leaves the batch empty for reuse.
+    pub fn encode(&mut self, gpu: &Gpu, encoder: &mut CommandEncoder, label: &str) {
+        if self.copies.is_empty() {
+            self.bytes.clear();
+            return;
+        }
+        let staging = staging_buffer(gpu, label, &self.bytes);
+        for (target, source, offset, size) in self.copies.drain(..) {
+            encoder.copy_buffer_to_buffer(&staging, source, &target, offset, size);
+        }
+        self.bytes.clear();
+    }
+}
+
 /// Encode an RGBA8 upload in command order, including WebGPU row alignment.
 /// Unlike Queue::write_texture this transfer is inside caller timestamp intervals.
 pub fn upload_rgba8(

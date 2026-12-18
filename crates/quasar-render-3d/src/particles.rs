@@ -14,6 +14,7 @@
 //! particles are drawn in slot order, which suits small soft particles such
 //! as dust and smoke puffs.
 use super::*;
+use quasar_frame::StagingBatch;
 
 /// Bytes of one particle slot (five `vec4<f32>`).
 const PARTICLE_BYTES: u64 = 80;
@@ -577,8 +578,9 @@ impl ParticleSystem {
         }
         checked(gpu, || {
             let mut encoder = gpu.encoder("particles");
-            self.record_uploads(gpu, &mut encoder);
-            self.record_step(gpu, &mut encoder, dt);
+            let mut uploads = quasar_frame::StagingBatch::new();
+            self.record_uploads(&mut encoder, &mut uploads);
+            self.record_step(gpu, &mut encoder, &mut uploads, dt);
             self.record_draw(gpu, &mut encoder, target, camera)?;
             Ok(encoder.finish())
         })?
@@ -591,12 +593,15 @@ impl ParticleSystem {
             return Err(error("particle step needs 0 <= dt <= 1"));
         }
         let mut encoder = gpu.encoder("particle step");
-        self.record_uploads(gpu, &mut encoder);
-        self.record_step(gpu, &mut encoder, dt);
+        let mut uploads = quasar_frame::StagingBatch::new();
+        self.record_uploads(&mut encoder, &mut uploads);
+        self.record_step(gpu, &mut encoder, &mut uploads, dt);
         Ok(encoder.finish())
     }
 
-    fn record_uploads(&mut self, gpu: &Gpu, encoder: &mut CommandEncoder) {
+    /// Clears the ring if asked and queues spawned particles into `uploads`;
+    /// [`Self::record_step`] encodes them before the simulation pass.
+    fn record_uploads(&mut self, encoder: &mut CommandEncoder, uploads: &mut StagingBatch) {
         if std::mem::take(&mut self.clear_pending) {
             // An all-zero slot has lifetime 0, which the shaders treat as empty.
             encoder.clear_buffer(&self.particles, 0, None);
@@ -620,23 +625,18 @@ impl ParticleSystem {
                 _ => runs.push((slot, data.iter().flat_map(|v| v.to_ne_bytes()).collect())),
             }
         }
-        let mut all = Vec::new();
-        let mut copies = Vec::new();
         for (slot, bytes) in runs {
-            copies.push((
-                all.len() as u64,
-                u64::from(slot) * PARTICLE_BYTES,
-                bytes.len() as u64,
-            ));
-            all.extend(bytes);
-        }
-        let upload = quasar_frame::staging_buffer(gpu, "particle spawns", &all);
-        for (source, destination, size) in copies {
-            encoder.copy_buffer_to_buffer(&upload, source, &self.particles, destination, size);
+            uploads.write(&self.particles, u64::from(slot) * PARTICLE_BYTES, &bytes);
         }
     }
 
-    fn record_step(&mut self, gpu: &Gpu, encoder: &mut CommandEncoder, dt: f32) {
+    fn record_step(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut CommandEncoder,
+        uploads: &mut StagingBatch,
+        dt: f32,
+    ) {
         let s = &self.settings;
         let data = bytes([
             s.gravity[0],
@@ -648,8 +648,8 @@ impl ParticleSystem {
             0.,
             0.,
         ]);
-        let upload = quasar_frame::staging_buffer(gpu, "particle step upload", &data);
-        encoder.copy_buffer_to_buffer(&upload, 0, &self.step, 0, 32);
+        uploads.write(&self.step, 0, &data);
+        uploads.encode(gpu, encoder, "particle uploads");
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("particle simulate"),
             timestamp_writes: None,

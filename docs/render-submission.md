@@ -46,7 +46,14 @@ Custom shaders use the WGSL interface documented in [lighting](lighting-3d.md).
 
 Native destination buffers and bindings are cached and grow as needed. Each
 preparation owns immutable staging data and encodes its copies before its draws;
-its native command buffer retains all resources.
+its native command buffer retains all resources. A preparation that uploads
+several tables packs them into one staging buffer with
+`quasar_frame::StagingBatch` (the voxel renderer's frame tables and cull
+inputs, particle spawns and step constants, outline and decal batch
+constants), so each preparation allocates one or two staging buffers rather
+than one per table or per run. Recycling staging buffers across frames would
+need submission tracking, because a prepared command buffer may be submitted
+late or out of order; that is not done.
 Arbitrary pending/reordered preparations stay isolated; there is no custom
 three-slot receipt registry. The configured per-preparation ceiling remains
 1..=4096 instances; shadow inputs also respect total caster budgets. Only visible

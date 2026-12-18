@@ -248,16 +248,16 @@ impl DecalRenderer {
                     }));
             }
             let target = scene.target();
+            let mut run_uploads = quasar_frame::StagingBatch::new();
             let mut groups = Vec::with_capacity(runs.len());
             for (run, (start, _, flipped)) in runs.iter().enumerate() {
                 self.pipeline(gpu, target.format, blend, *flipped);
                 let base = (*start as u32).to_ne_bytes();
-                let upload = quasar_frame::staging_buffer(
-                    gpu,
-                    "decal batch upload",
+                run_uploads.write(
+                    &self.batches[run],
+                    0,
                     &[base, [0; 4], [0; 4], [0; 4]].concat(),
                 );
-                encoder.copy_buffer_to_buffer(&upload, 0, &self.batches[run], 0, 16);
                 groups.push(gpu.device.create_bind_group(&BindGroupDescriptor {
                     label: Some("decals"),
                     layout: &self.layout,
@@ -289,6 +289,7 @@ impl DecalRenderer {
                     ],
                 }));
             }
+            run_uploads.encode(gpu, &mut encoder, "decal batch uploads");
             let colors = [Some(RenderPassColorAttachment {
                 view: &target.color,
                 depth_slice: None,

@@ -320,14 +320,14 @@ impl OutlineRenderer {
                         mapped_at_creation: false,
                     }));
             }
+            let mut run_uploads = quasar_frame::StagingBatch::new();
             let mut groups = Vec::with_capacity(runs.len());
             for (run, (start, _)) in runs.iter().enumerate() {
-                let upload = quasar_frame::staging_buffer(
-                    gpu,
-                    "outline batch upload",
+                run_uploads.write(
+                    &self.batches[run],
+                    0,
                     &[(*start as u32).to_ne_bytes(), [0; 4], [0; 4], [0; 4]].concat(),
                 );
-                encoder.copy_buffer_to_buffer(&upload, 0, &self.batches[run], 0, 16);
                 groups.push(
                     gpu.device.create_bind_group(&BindGroupDescriptor {
                         label: Some("outline mask"),
@@ -354,6 +354,7 @@ impl OutlineRenderer {
                     }),
                 );
             }
+            run_uploads.encode(gpu, &mut encoder, "outline batch uploads");
             let mask_view = &self.mask.as_ref().unwrap().1;
             {
                 let colors = [Some(RenderPassColorAttachment {

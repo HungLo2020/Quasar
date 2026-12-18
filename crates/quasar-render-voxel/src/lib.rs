@@ -1209,6 +1209,8 @@ impl VoxelRenderer {
         shading: &VoxelShading,
     ) -> GraphicsResult<()> {
         let mut changed = false;
+        // One staging allocation for every table this frame uploads.
+        let mut uploads = quasar_frame::StagingBatch::new();
         // Grid table (camera-relative, computed in f64).
         let grids: Vec<f32> = self
             .grid_slots
@@ -1228,15 +1230,8 @@ impl VoxelRenderer {
             grid_bytes.len() as u64,
             BufferUsages::STORAGE,
         )?;
-        if !grid_bytes.is_empty() {
-            let staging = quasar_frame::staging_buffer(gpu, "voxel grids", &grid_bytes);
-            encoder.copy_buffer_to_buffer(
-                &staging,
-                0,
-                self.grid_buffer.as_ref().unwrap(),
-                0,
-                grid_bytes.len() as u64,
-            );
+        if let Some(buffer) = &self.grid_buffer {
+            uploads.write(buffer, 0, &grid_bytes);
         }
         let instance_len = (self.instances.len() * 32) as u64;
         let grew = Self::grow(
@@ -1254,14 +1249,9 @@ impl VoxelRenderer {
                 .flatten()
                 .flat_map(|v| v.to_ne_bytes())
                 .collect();
-            let staging = quasar_frame::staging_buffer(gpu, "voxel instances", &instance_bytes);
-            encoder.copy_buffer_to_buffer(
-                &staging,
-                0,
-                self.instance_buffer.as_ref().unwrap(),
-                0,
-                instance_bytes.len() as u64,
-            );
+            if let Some(buffer) = &self.instance_buffer {
+                uploads.write(buffer, 0, &instance_bytes);
+            }
             self.instances_dirty = false;
         }
         // Lights rebased to the camera so positions stay precise; fog height
@@ -1366,22 +1356,12 @@ impl VoxelRenderer {
             shadow_bytes.len() as u64,
             BufferUsages::STORAGE,
         )?;
-        let staging = quasar_frame::staging_buffer(gpu, "voxel lights", &light_bytes);
-        encoder.copy_buffer_to_buffer(
-            &staging,
-            0,
-            self.lights_buffer.as_ref().unwrap(),
-            0,
-            light_bytes.len() as u64,
-        );
-        let staging = quasar_frame::staging_buffer(gpu, "voxel shadows", &shadow_bytes);
-        encoder.copy_buffer_to_buffer(
-            &staging,
-            0,
-            self.shadow_buffer.as_ref().unwrap(),
-            0,
-            shadow_bytes.len() as u64,
-        );
+        if let Some(buffer) = &self.lights_buffer {
+            uploads.write(buffer, 0, &light_bytes);
+        }
+        if let Some(buffer) = &self.shadow_buffer {
+            uploads.write(buffer, 0, &shadow_bytes);
+        }
         let model = shading.model.code();
         let fog = shading.fog;
         let mut frame: Vec<f32> = view_projection.to_cols_array().to_vec();
@@ -1412,8 +1392,8 @@ impl VoxelRenderer {
         ]);
         let frame = f32_bytes(frame);
         debug_assert_eq!(frame.len() as u64, FRAME_BYTES);
-        let staging = quasar_frame::staging_buffer(gpu, "voxel frame", &frame);
-        encoder.copy_buffer_to_buffer(&staging, 0, &self.frame_buffer, 0, FRAME_BYTES);
+        uploads.write(&self.frame_buffer, 0, &frame);
+        uploads.encode(gpu, encoder, "voxel frame uploads");
         if changed {
             self.resources_generation += 1;
         }
@@ -1742,6 +1722,7 @@ impl VoxelRenderer {
             direct.extend(visible.into_iter().map(|r| (layer_index, r)));
         }
         if cull_count > 0 {
+            let mut uploads = quasar_frame::StagingBatch::new();
             if let Some(cull_bytes) = &upload_records {
                 let grew_records = Self::grow(
                     gpu,
@@ -1761,19 +1742,15 @@ impl VoxelRenderer {
                     self.resources_generation += 1;
                     self.cull_group = None;
                 }
-                let staging = quasar_frame::staging_buffer(gpu, "voxel cull records", cull_bytes);
-                encoder.copy_buffer_to_buffer(
-                    &staging,
-                    0,
-                    self.cull_records.as_ref().unwrap(),
-                    0,
-                    cull_bytes.len() as u64,
-                );
+                if let Some(buffer) = &self.cull_records {
+                    uploads.write(buffer, 0, cull_bytes);
+                }
             }
             let mut plane_bytes = f32_bytes(planes.iter().flatten().copied());
             plane_bytes.extend([cull_count, 6, 0, 0].iter().flat_map(|v| v.to_ne_bytes()));
-            let staging = quasar_frame::staging_buffer(gpu, "voxel cull planes", &plane_bytes);
-            encoder.copy_buffer_to_buffer(&staging, 0, &self.cull_planes, 0, 112);
+            debug_assert_eq!(plane_bytes.len(), 112);
+            uploads.write(&self.cull_planes, 0, &plane_bytes);
+            uploads.encode(gpu, &mut encoder, "voxel cull uploads");
             if self
                 .cull_group
                 .as_ref()
