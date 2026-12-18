@@ -50,7 +50,7 @@ pub use app::{
 };
 pub use clock::{Backlog, Clock, ClockMode, FrameTime, TimeSource};
 pub use input::Input;
-pub use jobs::{EngineJobs, JobsPlugin};
+pub use jobs::{EngineJobs, JobsPlugin, split_workers};
 #[cfg(feature = "desktop")]
 pub use quasar_app::AppConfig as WindowedConfig;
 #[cfg(feature = "desktop")]
