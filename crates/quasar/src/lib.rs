@@ -34,6 +34,8 @@ pub use quasar_app as app;
 pub use quasar_assets as assets;
 #[cfg(feature = "audio")]
 pub use quasar_audio as audio;
+#[cfg(feature = "bridge")]
+pub use quasar_bridge as bridge;
 #[cfg(feature = "brush")]
 pub use quasar_brush as brush;
 #[cfg(feature = "compat-java")]

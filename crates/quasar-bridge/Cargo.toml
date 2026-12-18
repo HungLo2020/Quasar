@@ -1,0 +1,16 @@
+[package]
+name = "quasar-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Transitional bridges for games moving onto Quasar's engine layer one subsystem at a time: legacy storage adapters for the inspector, remote control and streaming audits. Removed once MattMC and Black Ops have migrated."
+
+[dependencies]
+quasar-ecs.workspace = true
+quasar-runtime.workspace = true
+quasar-tools.workspace = true
+quasar-world = { workspace = true, features = ["runtime"] }
+serde.workspace = true
+serde_json.workspace = true

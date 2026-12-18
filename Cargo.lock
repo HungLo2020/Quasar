@@ -1641,6 +1641,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
+name = "host-driven"
+version = "0.2.27"
+dependencies = [
+ "quasar-bridge",
+ "quasar-components",
+ "quasar-ecs",
+ "quasar-runtime",
+ "quasar-tools",
+ "quasar-world",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hound"
 version = "3.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3186,6 +3200,7 @@ dependencies = [
  "quasar-app",
  "quasar-assets",
  "quasar-audio",
+ "quasar-bridge",
  "quasar-brush",
  "quasar-compat-java",
  "quasar-components",
@@ -3275,6 +3290,18 @@ dependencies = [
  "quasar-storage",
  "serde",
  "tempfile",
+]
+
+[[package]]
+name = "quasar-bridge"
+version = "0.2.27"
+dependencies = [
+ "quasar-ecs",
+ "quasar-runtime",
+ "quasar-tools",
+ "quasar-world",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

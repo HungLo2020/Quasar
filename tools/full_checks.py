@@ -450,15 +450,15 @@ SECTIONS: list[list] = [
         [
             [
                 "Test the engine layer crates",
-                "cargo test --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-components -p quasar-compat-java -p quasar -p engine-hello\ncargo test --locked -p quasar-world --all-features\ncargo test --locked -p quasar-voxel-world -p quasar-brush\ncargo test --locked -p quasar-ecs --all-features\ncargo test --locked -p quasar-scene\ncargo test --locked -p quasar-reflect -p quasar-scene --all-features\ncargo test --locked -p quasar-ecs --no-default-features\ncargo test --locked -p quasar-runtime --no-default-features\ncargo test --locked -p quasar-workspace-checks"
+                "cargo test --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-components -p quasar-compat-java -p quasar -p engine-hello\ncargo test --locked -p quasar-world --all-features\ncargo test --locked -p quasar-voxel-world -p quasar-brush -p quasar-bridge -p host-driven\ncargo test --locked -p quasar-ecs --all-features\ncargo test --locked -p quasar-scene\ncargo test --locked -p quasar-reflect -p quasar-scene --all-features\ncargo test --locked -p quasar-ecs --no-default-features\ncargo test --locked -p quasar-runtime --no-default-features\ncargo test --locked -p quasar-workspace-checks"
             ],
             [
                 "Lint the engine layer crates",
-                "cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-brush -p quasar-compat-java -p quasar -p engine-hello --all-targets --all-features -- -D warnings\ncargo clippy --locked -p quasar-ecs -p quasar-runtime --all-targets --no-default-features -- -D warnings"
+                "cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-brush -p quasar-bridge -p host-driven -p quasar-compat-java -p quasar -p engine-hello --all-targets --all-features -- -D warnings\ncargo clippy --locked -p quasar-ecs -p quasar-runtime --all-targets --no-default-features -- -D warnings"
             ],
             [
                 "Check the umbrella crate's features one at a time",
-                "for f in core math input window app jobs sim config storage assets diagnostics profile spatial physics animation nav text ui audio net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components world voxel-world brush test compat-java; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done"
+                "for f in core math input window app jobs sim config storage assets diagnostics profile spatial physics animation nav text ui audio net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components world voxel-world brush bridge test compat-java; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done"
             ],
             [
                 "Run the engine fixture gates",
@@ -466,7 +466,7 @@ SECTIONS: list[list] = [
             ],
             [
                 "Run the engine examples headless",
-                "cargo run --locked -p engine-hello\ncargo run --locked -p quasar-runtime --example runtime-headless\ncargo build --locked -p quasar-tools --example remote\ntarget/debug/engine-hello --remote 127.0.0.1:7799 & PID=$!\nsleep 1\nOUT=$(target/debug/examples/remote 127.0.0.1:7799 '{\"cmd\":\"ping\"}' '{\"cmd\":\"step\",\"ticks\":5}' '{\"cmd\":\"quit\"}')\necho \"$OUT\"\ncase \"$OUT\" in *'\"result\":\"pong\"'*) ;; *) kill $PID; exit 1;; esac\nwait $PID"
+                "cargo run --locked -p engine-hello\ncargo run --locked -p quasar-runtime --example runtime-headless\ncargo build --locked -p quasar-tools --example remote\ntarget/debug/engine-hello --remote 127.0.0.1:7799 & PID=$!\nsleep 1\nOUT=$(target/debug/examples/remote 127.0.0.1:7799 '{\"cmd\":\"ping\"}' '{\"cmd\":\"step\",\"ticks\":5}' '{\"cmd\":\"quit\"}')\necho \"$OUT\"\ncase \"$OUT\" in *'\"result\":\"pong\"'*) ;; *) kill $PID; exit 1;; esac\nwait $PID\ncargo build --locked -p host-driven\ntarget/debug/host-driven --frames 20 --remote 127.0.0.1:7798 --wait 3 & PID=$!\nsleep 1\nOUT=$(target/debug/examples/remote 127.0.0.1:7798 '{\"cmd\":\"query\",\"name\":\"legacy.audit\",\"args\":{\"store\":\"chunks\"}}')\necho \"$OUT\"\ncase \"$OUT\" in *'\"matches\":true'*) ;; *) kill $PID; exit 1;; esac\nwait $PID"
             ]
         ]
     ]
