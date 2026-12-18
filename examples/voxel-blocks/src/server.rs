@@ -72,7 +72,7 @@ pub struct Mth(pub MthTable);
 pub struct Mobs;
 
 /// A wandering mob (a component).
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Mob {
     /// Feet position in blocks.
     pub position: [f64; 3],
@@ -103,6 +103,7 @@ pub fn server_app(settings: ServerSettings) -> App {
         .insert_resource(Blocks(world))
         .insert_resource(ServerRandom(JavaRandom::new(settings.seed as i64)))
         .insert_resource(AutoplayServer(settings.autoplay))
+        .init_resource::<NextInput>()
         .init_resource::<Mth>()
         .init_resource::<EntityOrder<Mobs>>()
         .init_resource::<NetworkIds>()
@@ -129,18 +130,28 @@ pub fn server_app(settings: ServerSettings) -> App {
 #[derive(Resource)]
 struct AutoplayServer(bool);
 
-fn step_world(mut blocks: ResMut<Blocks>, autoplay: Res<AutoplayServer>) {
-    let input = if autoplay.0 {
-        autoplay_input(&blocks.0)
-    } else {
-        Input::default()
+/// The player's input for the next tick (a resource), set by whatever
+/// drives the server: a network client, or nothing (then the scripted bot
+/// or no input, by [`ServerSettings::autoplay`]).
+#[derive(Resource, Default)]
+pub struct NextInput(pub Option<Input>);
+
+fn step_world(
+    mut blocks: ResMut<Blocks>,
+    autoplay: Res<AutoplayServer>,
+    mut next: ResMut<NextInput>,
+) {
+    let input = match next.0.take() {
+        Some(input) => input,
+        None if autoplay.0 => autoplay_input(&blocks.0),
+        None => Input::default(),
     };
     blocks.0.update(input);
 }
 
 /// Spawns a mob with its own stream, seeded from the world seed and its
 /// network ID (never from the ECS handle).
-fn spawn_mob(world: &mut World, position: [f64; 3], heading: f32) -> Entity {
+pub(crate) fn spawn_mob(world: &mut World, position: [f64; 3], heading: f32) -> Entity {
     let seed = world.resource::<RngStreams>().seed();
     let id = world.resource_mut::<NetworkIds>().allocate();
     let rng = JavaRandom::new(entity_seed(seed, u64::from(id.0)) as i64);

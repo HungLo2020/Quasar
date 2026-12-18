@@ -27,6 +27,23 @@ pub struct Settings {
     pub benchmark_frames: usize,
     pub benchmark_file: Option<PathBuf>,
     pub log_level: Level,
+    /// Networked play (`--listen`, `--serve`, `--connect`).
+    pub net: Option<NetMode>,
+    /// Clients a `--serve` server waits for before ticking.
+    pub clients: usize,
+    /// Client name for `--connect` (`player` drives the player; others are bots).
+    pub name: String,
+}
+
+/// How a headless networked run plays.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NetMode {
+    /// Server and player in one process over the in-memory link.
+    Listen,
+    /// A dedicated TCP server on this address.
+    Serve(String),
+    /// A headless client connecting to this address.
+    Connect(String),
 }
 
 impl Default for Settings {
@@ -50,6 +67,9 @@ impl Default for Settings {
             benchmark_frames: 240,
             benchmark_file: None,
             log_level: Level::Info,
+            net: None,
+            clients: 1,
+            name: "player".into(),
         }
     }
 }
@@ -88,6 +108,20 @@ impl Settings {
                     settings.server = true;
                     settings.headless = true;
                 }
+                "--listen" => {
+                    settings.net = Some(NetMode::Listen);
+                    settings.headless = true;
+                }
+                "--serve" => {
+                    settings.net = Some(NetMode::Serve(value(&mut arguments, "--serve")?));
+                    settings.headless = true;
+                }
+                "--connect" => {
+                    settings.net = Some(NetMode::Connect(value(&mut arguments, "--connect")?));
+                    settings.headless = true;
+                }
+                "--clients" => settings.clients = number(&mut arguments, "--clients")?,
+                "--name" => settings.name = value(&mut arguments, "--name")?,
                 "--autoplay" => settings.autoplay = true,
                 "--no-occlusion" => settings.occlusion = false,
                 "--sculpted" => settings.sculpted = true,
@@ -149,6 +183,9 @@ USAGE:
 OPTIONS:
     --headless                 Run deterministic ticks without a window
     --server                   Run the 20 Hz server (mobs, ordered tick) headless
+    --listen                   Singleplayer in listen mode (server + player over an in-memory link)
+    --serve ADDR               Dedicated TCP server (waits for --clients N, default 1)
+    --connect ADDR             Headless TCP client; --name player drives the player, others are bots
     --ticks N                  Headless tick budget (default 600)
     --seed N                   World seed
     --radius N                 View radius in chunks (default 8)

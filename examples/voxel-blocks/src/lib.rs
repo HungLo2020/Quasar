@@ -2,6 +2,7 @@
 //! MattMC-style defaults (16³ chunks, per-block models, AO, block and sky
 //! light, cutout and translucent layers, connectivity culling).
 pub mod content;
+pub mod net;
 pub mod render;
 pub mod server;
 pub mod settings;
@@ -47,6 +48,9 @@ pub fn diagnostics(settings: &Settings) -> Diagnostics {
 }
 
 pub fn run_headless(settings: Settings, diagnostics: Diagnostics) -> Result<()> {
+    if let Some(mode) = &settings.net {
+        return run_net(&settings, mode);
+    }
     if settings.server {
         return run_server(&settings);
     }
@@ -255,5 +259,107 @@ fn run_server(settings: &Settings) -> Result<()> {
     let tick = world.resource::<Clock>().tick();
     let hash = quasar_runtime::determinism::state_hash(world);
     println!("voxel-blocks server ticks={tick} mobs={mobs} spawned={issued} hash={hash}");
+    Ok(())
+}
+
+/// `--listen`, `--serve` and `--connect`: networked headless play.
+fn run_net(settings: &Settings, mode: &settings::NetMode) -> Result<()> {
+    use quasar_replicate::{
+        Client, EndpointConfig, Server, TcpClientTransport, TcpServerTransport,
+    };
+    use quasar_runtime::prelude::*;
+    let server_settings = server::ServerSettings {
+        seed: settings.seed,
+        radius: settings.radius,
+        workers: settings.workers,
+        autoplay: false,
+    };
+    let ticks = u32::try_from(settings.ticks).map_err(err)?;
+    let config = EndpointConfig {
+        resend: false,
+        ..EndpointConfig::default()
+    };
+    let started = Instant::now();
+    fn report<T: quasar_replicate::Transport>(label: &str, server: &mut net::NetServer<T>) {
+        let hash = quasar_runtime::determinism::state_hash(server.app.world_mut());
+        let snapshot = server.entities();
+        println!(
+            "voxel-blocks {label} ticks={} mobs={} avatars={} replication_bytes={} hash={hash}",
+            server.tick(),
+            snapshot.mobs.len(),
+            snapshot.avatars.len(),
+            server.stats().replication_bytes
+        );
+    }
+    match mode {
+        settings::NetMode::Listen => {
+            let mut game = net::ListenGame::new(server_settings, ticks);
+            game.run(usize::MAX).map_err(err)?;
+            report("listen", &mut game.server);
+            let last = game.client.statuses.last().copied();
+            println!(
+                "voxel-blocks client statuses={} last={last:?}",
+                game.client.statuses.len()
+            );
+        }
+        settings::NetMode::Serve(address) => {
+            let transport = TcpServerTransport::bind(address.as_str()).map_err(err)?;
+            println!(
+                "voxel-blocks serving on {}",
+                transport.local_addr().map_err(err)?
+            );
+            let mut server = net::NetServer::new(
+                server_settings,
+                Server::new(transport, config),
+                Role::Server,
+                settings.clients,
+                ticks,
+            );
+            // Keep serving briefly after the last tick so clients hear it.
+            let mut done_at = None;
+            loop {
+                let now = started.elapsed().as_millis() as u64;
+                server.update(now).map_err(err)?;
+                if server.finished() && done_at.is_none() {
+                    done_at = Some(now);
+                }
+                if done_at.is_some_and(|t| now > t + 500) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_micros(500));
+            }
+            report("server", &mut server);
+        }
+        settings::NetMode::Connect(address) => {
+            let transport = TcpClientTransport::connect(address.as_str()).map_err(err)?;
+            let server_address = transport.server();
+            let seed = settings
+                .name
+                .bytes()
+                .fold(0u32, |h, b| h.wrapping_mul(31) ^ u32::from(b));
+            let mut client = net::NetClient::new(
+                Client::new(transport, server_address, &settings.name, config),
+                &settings.name,
+                seed,
+            );
+            while client.last_tick() < ticks {
+                client
+                    .update(started.elapsed().as_millis() as u64)
+                    .map_err(err)?;
+                if started.elapsed().as_secs() > 600 {
+                    return Err(BlocksError::invalid("timed out waiting for the server"));
+                }
+                std::thread::sleep(std::time::Duration::from_micros(500));
+            }
+            let snapshot = client.entities();
+            println!(
+                "voxel-blocks client name={} ticks={} mobs={} avatars={}",
+                settings.name,
+                client.last_tick(),
+                snapshot.mobs.len(),
+                snapshot.avatars.len()
+            );
+        }
+    }
     Ok(())
 }

@@ -4947,6 +4947,7 @@ dependencies = [
  "quasar-render-3d",
  "quasar-render-graph",
  "quasar-render-voxel",
+ "quasar-replicate",
  "quasar-runtime",
  "quasar-sim",
  "quasar-test",
@@ -4955,6 +4956,7 @@ dependencies = [
  "quasar-voxel-view",
  "quasar-voxel-world",
  "quasar-window",
+ "serde",
  "vulkanic-gal",
 ]
 

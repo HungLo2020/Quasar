@@ -22,10 +22,14 @@
 //! * Lag compensation ([`HitboxHistory`]): hit checks against hitboxes as
 //!   they were at the shooter's view time.
 //!
+//! * Listen mode ([`ListenLink`]): server and local client in one process
+//!   over an in-memory link, with the same code as a dedicated server.
+//!
 //! Endpoints create no threads: call `update(now_ms)` each tick.
 mod endpoint;
 pub mod lagcomp;
 mod link;
+mod listen;
 pub mod prediction;
 pub mod replication;
 mod tcp;
@@ -37,6 +41,7 @@ pub use endpoint::{
 };
 pub use lagcomp::{Hitbox, HitboxHistory, RewindHit, view_time};
 pub use link::{Channel, FRAGMENT, LinkStats, MAX_PACKET};
+pub use listen::ListenLink;
 pub use prediction::{
     InputQueue, InputStats, Prediction, PredictionModel, PredictionStats, Reconcile,
 };

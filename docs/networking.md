@@ -106,6 +106,34 @@ wind and knockback force rewinds that end with the client exactly where the
 server is, and shots aimed at the interpolated target hit after rewind and
 miss without it.
 
+### Listen mode and the voxel fixture
+
+`ListenLink::new(name, config, step_ms)` returns an in-memory link, a
+server endpoint and a client endpoint that is already connecting;
+`pump(&mut server, &mut [&mut client])` updates both and delivers packets.
+The game code is the one it uses for a dedicated server and remote clients,
+and the server app sets `Role::Listen`.
+
+The voxel fixture (`examples/voxel-blocks/src/net.rs`) runs its 20 Hz
+server behind an endpoint. The client named `player` drives the player and
+other clients are bots with avatar entities. The server steps tick `t` only
+once every client's command for `t` has arrived, so results are the same
+over any transport. It replicates mobs and avatars through `VoxelCodec`,
+the fixture's own fixed-width format, and broadcasts a status (player
+position, world hash) every tick. From the command line:
+
+```
+voxel-blocks --listen --ticks 100 --radius 2                # singleplayer
+voxel-blocks --serve 127.0.0.1:47811 --clients 3 --ticks 600
+voxel-blocks --connect 127.0.0.1:47811 --name player --ticks 600
+voxel-blocks --connect 127.0.0.1:47811 --name bot1 --ticks 600
+```
+
+`cargo test -p voxel-blocks --test net` checks that listen mode matches a
+dedicated server and client over TCP tick for tick, and runs the player
+with four bots over TCP, twice, with identical results and every client
+mirroring the server exactly.
+
 ## Example and tests
 
 `cargo run -p quasar-net --example net_duel` runs a two-player rollback duel
