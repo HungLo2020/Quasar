@@ -860,7 +860,7 @@ where
     T: cpal::Sample + cpal::SizedSample + cpal::FromSample<f32> + 'static,
 {
     let channels = config.channels as usize;
-    let callback_shared = shared.clone();
+    let callback_shared = shared;
     device
         .build_output_stream::<T, _, _>(
             config,

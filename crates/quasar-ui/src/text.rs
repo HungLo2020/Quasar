@@ -63,7 +63,7 @@ pub struct UiTextStyles {
 impl UiTextStyles {
     pub fn new(family: impl Into<String>) -> Self {
         let family = family.into();
-        let base = FontFaceStyle::new().family(family.clone());
+        let base = FontFaceStyle::new().family(family);
         Self {
             body: base.clone(),
             heading: base.clone().weight(700),

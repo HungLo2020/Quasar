@@ -1621,7 +1621,7 @@ impl VoxelRenderer {
         if !fresh {
             let mut cache = CullCache {
                 version: self.draw_version,
-                layers: layer_ids.clone(),
+                layers: layer_ids,
                 ..CullCache::default()
             };
             let mut cull_bytes: Vec<u8> = Vec::new();
