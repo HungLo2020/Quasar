@@ -1,0 +1,28 @@
+[package]
+name = "quasar-scene"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Versioned scene documents for Quasar: stable authoring IDs, hierarchy, typed components, asset references, prefabs with overrides, migrations, validation and deterministic JSON, with an optional ECS binding."
+
+[features]
+default = []
+# Instantiate scenes into (and capture them from) a quasar-ecs world through
+# quasar-reflect's type registry.
+ecs = ["dep:quasar-ecs", "dep:quasar-reflect"]
+
+[dependencies]
+quasar-ecs = { workspace = true, optional = true }
+quasar-reflect = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+
+[[example]]
+name = "scene"
+path = "examples/scene.rs"
+
+[dev-dependencies]
+quasar-ecs.workspace = true
+quasar-reflect.workspace = true

@@ -66,6 +66,8 @@ pub use quasar_render_2d as render_2d;
 pub use quasar_render_3d as render_3d;
 #[cfg(feature = "render-voxel")]
 pub use quasar_render_voxel as render_voxel;
+#[cfg(feature = "scene")]
+pub use quasar_scene as scene;
 #[cfg(feature = "sim")]
 pub use quasar_sim as sim;
 #[cfg(feature = "spatial")]

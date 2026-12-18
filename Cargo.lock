@@ -3202,6 +3202,7 @@ dependencies = [
  "quasar-render-3d",
  "quasar-render-voxel",
  "quasar-runtime",
+ "quasar-scene",
  "quasar-sim",
  "quasar-spatial",
  "quasar-storage",
@@ -3489,6 +3490,16 @@ dependencies = [
  "quasar-input",
  "quasar-sim",
  "quasar-window",
+]
+
+[[package]]
+name = "quasar-scene"
+version = "0.2.27"
+dependencies = [
+ "quasar-ecs",
+ "quasar-reflect",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
