@@ -12,6 +12,10 @@ pub struct AllocationStats {
     /// Allocation calls (including reallocations).
     pub allocations: u64,
     pub deallocations: u64,
+    /// Bytes ever allocated: every allocation's size plus each
+    /// reallocation's growth. Differences between two snapshots give the
+    /// bytes a piece of work allocated.
+    pub allocated_bytes: u64,
 }
 
 /// Wraps the system allocator and counts bytes. Install it in a binary
@@ -30,6 +34,7 @@ pub struct CountingAllocator {
     peak: AtomicU64,
     allocations: AtomicU64,
     deallocations: AtomicU64,
+    allocated: AtomicU64,
 }
 
 impl Default for CountingAllocator {
@@ -45,6 +50,7 @@ impl CountingAllocator {
             peak: AtomicU64::new(0),
             allocations: AtomicU64::new(0),
             deallocations: AtomicU64::new(0),
+            allocated: AtomicU64::new(0),
         }
     }
 
@@ -54,6 +60,7 @@ impl CountingAllocator {
             peak_bytes: self.peak.load(Ordering::Relaxed),
             allocations: self.allocations.load(Ordering::Relaxed),
             deallocations: self.deallocations.load(Ordering::Relaxed),
+            allocated_bytes: self.allocated.load(Ordering::Relaxed),
         }
     }
 
@@ -64,6 +71,7 @@ impl CountingAllocator {
     }
 
     fn grew(&self, bytes: usize) {
+        self.allocated.fetch_add(bytes as u64, Ordering::Relaxed);
         let now = self.live.fetch_add(bytes as u64, Ordering::Relaxed) + bytes as u64;
         self.peak.fetch_max(now, Ordering::Relaxed);
     }

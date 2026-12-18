@@ -258,6 +258,7 @@ version = "0.2.28"
 dependencies = [
  "hound",
  "quasar-audio",
+ "quasar-memory",
  "serde_json",
 ]
 
@@ -1272,6 +1273,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 name = "framebuffer"
 version = "0.2.28"
 dependencies = [
+ "quasar-memory",
  "quasar-render-2d",
  "quasar-window",
  "serde_json",
@@ -3397,6 +3399,7 @@ version = "0.2.28"
 dependencies = [
  "png 0.17.16",
  "quasar-frame",
+ "quasar-memory",
  "quasar-render-2d",
  "quasar-render-3d",
  "quasar-tilemap",
@@ -3523,6 +3526,7 @@ dependencies = [
  "quasar-core",
  "quasar-jobs",
  "quasar-math",
+ "quasar-memory",
  "quasar-physics",
  "quasar-spatial",
  "quasar-tilemap",

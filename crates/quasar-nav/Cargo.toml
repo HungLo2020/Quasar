@@ -26,6 +26,7 @@ quasar-math = { workspace = true, optional = true }
 quasar-tilemap = { path = "../quasar-tilemap", optional = true, default-features = false }
 
 [dev-dependencies]
+quasar-memory = { workspace = true, features = ["counting-alloc"] }
 proptest = "1"
 quasar-math.workspace = true
 quasar-voxel.workspace = true

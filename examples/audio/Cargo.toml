@@ -11,6 +11,7 @@ default = ["native"]
 native = ["quasar-audio/native"]
 
 [dependencies]
+quasar-memory = { workspace = true, features = ["counting-alloc"] }
 quasar-audio = { workspace = true, default-features = false }
 serde_json.workspace = true
 hound = "3.5"

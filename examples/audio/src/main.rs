@@ -3,41 +3,25 @@ use quasar_audio::{
     ProceduralSource, SoundSource, SpatialConfig, SpatialModelKind, StreamSource, VoiceGroup,
 };
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
     error::Error,
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 const RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
 
-struct CountAlloc;
-static ALLOCS: AtomicU64 = AtomicU64::new(0);
-static ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
-unsafe impl GlobalAlloc for CountAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        ALLOC_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        ALLOC_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
-        unsafe { System.alloc_zeroed(layout) }
-    }
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(pointer, layout) }
-    }
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        ALLOC_BYTES.fetch_add(size as u64, Ordering::Relaxed);
-        unsafe { System.realloc(pointer, layout, size) }
-    }
-}
+/// Counts heap traffic for the benchmark reports.
 #[global_allocator]
-static ALLOCATOR: CountAlloc = CountAlloc;
+static ALLOCATOR: quasar_memory::CountingAllocator = quasar_memory::CountingAllocator::new();
+
+fn heap_allocations() -> u64 {
+    ALLOCATOR.stats().allocations
+}
+
+fn heap_allocated_bytes() -> u64 {
+    ALLOCATOR.stats().allocated_bytes
+}
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -273,13 +257,13 @@ fn polyphony_benchmark() -> Result<serde_json::Value> {
         )?;
     }
     let mut output = vec![0.0f32; frames * CHANNELS as usize];
-    let allocations = ALLOCS.load(Ordering::Relaxed);
-    let bytes = ALLOC_BYTES.load(Ordering::Relaxed);
+    let allocations = heap_allocations();
+    let bytes = heap_allocated_bytes();
     let started = Instant::now();
     mixer.render_interleaved(frames, &mut output)?;
     let elapsed = started.elapsed();
-    let mix_allocations = ALLOCS.load(Ordering::Relaxed) - allocations;
-    let mix_allocated_bytes = ALLOC_BYTES.load(Ordering::Relaxed) - bytes;
+    let mix_allocations = heap_allocations() - allocations;
+    let mix_allocated_bytes = heap_allocated_bytes() - bytes;
     let diagnostics = mixer.diagnostics();
     Ok(serde_json::json!({
         "voices": VOICES,
@@ -304,8 +288,8 @@ fn streaming_benchmark() -> Result<serde_json::Value> {
         max_voices: 2,
         command_capacity: 8,
     })?;
-    let allocations = ALLOCS.load(Ordering::Relaxed);
-    let bytes = ALLOC_BYTES.load(Ordering::Relaxed);
+    let allocations = heap_allocations();
+    let bytes = heap_allocated_bytes();
     let started = Instant::now();
     mixer.play_stream(stream, PlaybackConfig::default())?;
     let chunk_frames = (RATE / 1000) as usize;
@@ -325,8 +309,8 @@ fn streaming_benchmark() -> Result<serde_json::Value> {
             std::thread::sleep(wait);
         }
     }
-    let stream_allocations = ALLOCS.load(Ordering::Relaxed) - allocations;
-    let stream_allocated_bytes = ALLOC_BYTES.load(Ordering::Relaxed) - bytes;
+    let stream_allocations = heap_allocations() - allocations;
+    let stream_allocated_bytes = heap_allocated_bytes() - bytes;
     let diagnostics = mixer.diagnostics();
     Ok(serde_json::json!({
         "chunk_frames": chunk_frames,
@@ -350,13 +334,13 @@ fn offline(options: &Options) -> Result {
         .unwrap_or_else(|| "audio-example.wav".into());
     let (mut mixer, music_bus, sfx_bus) = build_mixer()?;
     let decoded_asset_bytes = schedule_demo(&mut mixer, music_bus, sfx_bus)?;
-    let allocations = ALLOCS.load(Ordering::Relaxed);
-    let bytes = ALLOC_BYTES.load(Ordering::Relaxed);
+    let allocations = heap_allocations();
+    let bytes = heap_allocated_bytes();
     let started = Instant::now();
     let pcm = mixer.render(frames)?;
     let elapsed = started.elapsed();
-    let mix_allocations = ALLOCS.load(Ordering::Relaxed) - allocations;
-    let mix_allocated_bytes = ALLOC_BYTES.load(Ordering::Relaxed) - bytes;
+    let mix_allocations = heap_allocations() - allocations;
+    let mix_allocated_bytes = heap_allocated_bytes() - bytes;
     let diagnostics = mixer.diagnostics();
     // Quantize before hashing so debug/release floating-point contraction
     // differences below one PCM16 step do not change the reference hash.

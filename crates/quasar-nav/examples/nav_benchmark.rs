@@ -5,44 +5,16 @@
 //! ```
 use quasar_nav::{Grid, GridCell, SearchOptions, SearchOutcome};
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
     hint::black_box,
-    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
-struct CountingAllocator;
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static BYTES: AtomicUsize = AtomicUsize::new(0);
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
-        PEAK.fetch_max(live, Ordering::Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
 #[global_allocator]
-static GLOBAL: CountingAllocator = CountingAllocator;
-
-fn reset_allocations() {
-    ALLOCATIONS.store(0, Ordering::Relaxed);
-    BYTES.store(0, Ordering::Relaxed);
-    LIVE.store(0, Ordering::Relaxed);
-    PEAK.store(0, Ordering::Relaxed);
-}
+static ALLOCATOR: quasar_memory::CountingAllocator = quasar_memory::CountingAllocator::new();
 
 fn allocation_report(name: &str, grid: &Grid<2>) {
-    reset_allocations();
+    ALLOCATOR.reset_peak();
+    let before = ALLOCATOR.stats();
     let outcome = grid.find_path(
         GridCell::new2(2, 2),
         GridCell::new2(253, 253),
@@ -50,9 +22,9 @@ fn allocation_report(name: &str, grid: &Grid<2>) {
     );
     println!(
         "alloc {name:11} allocations={} bytes={} peak_live={} grid_bytes={}",
-        ALLOCATIONS.load(Ordering::Relaxed),
-        BYTES.load(Ordering::Relaxed),
-        PEAK.load(Ordering::Relaxed),
+        ALLOCATOR.stats().allocations - before.allocations,
+        ALLOCATOR.stats().allocated_bytes - before.allocated_bytes,
+        ALLOCATOR.stats().peak_bytes - before.live_bytes,
         grid.len() * (std::mem::size_of::<bool>() + std::mem::size_of::<f32>()),
     );
     black_box(outcome);

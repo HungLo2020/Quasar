@@ -14,42 +14,24 @@ use quasar_window::{
     },
 };
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 400;
 
-struct CountAlloc;
-static ALLOCS: AtomicU64 = AtomicU64::new(0);
-static ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
+/// Counts heap traffic for the benchmark reports.
+#[global_allocator]
+static ALLOCATOR: quasar_memory::CountingAllocator = quasar_memory::CountingAllocator::new();
 
-unsafe impl GlobalAlloc for CountAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        ALLOC_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        ALLOC_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
-        unsafe { System.alloc_zeroed(layout) }
-    }
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(pointer, layout) }
-    }
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        ALLOC_BYTES.fetch_add(size as u64, Ordering::Relaxed);
-        unsafe { System.realloc(pointer, layout, size) }
-    }
+fn heap_allocations() -> u64 {
+    ALLOCATOR.stats().allocations
 }
 
-#[global_allocator]
-static ALLOCATOR: CountAlloc = CountAlloc;
+fn heap_allocated_bytes() -> u64 {
+    ALLOCATOR.stats().allocated_bytes
+}
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -133,8 +115,8 @@ impl Bench {
             gpu_pending: Vec::new(),
             uploads: 0,
             waits: 0,
-            allocations: ALLOCS.load(Ordering::Relaxed),
-            bytes: ALLOC_BYTES.load(Ordering::Relaxed),
+            allocations: heap_allocations(),
+            bytes: heap_allocated_bytes(),
             started: Instant::now(),
         }
     }
@@ -161,7 +143,7 @@ impl Bench {
                     .filter_map(quasar_render_2d::GpuTiming::nanos),
             )
             .collect();
-        let report = serde_json::json!({"build":if cfg!(debug_assertions){"debug"}else{"release"},"device":presenter.device_name(),"policy":if poll{"completion-poll"}else{"synchronous"},"frames":self.cpu.len(),"warmup_frames":64,"elapsed_ms":self.started.elapsed().as_secs_f64()*1000.,"cpu_present_ms":distribution(&self.cpu),"gpu_frame_ms":distribution(&gpu_samples),"texture_upload_bytes":self.uploads,"blocking_waits":self.waits,"rust_allocations":ALLOCS.load(Ordering::Relaxed)-self.allocations,"rust_allocated_bytes":ALLOC_BYTES.load(Ordering::Relaxed)-self.bytes});
+        let report = serde_json::json!({"build":if cfg!(debug_assertions){"debug"}else{"release"},"device":presenter.device_name(),"policy":if poll{"completion-poll"}else{"synchronous"},"frames":self.cpu.len(),"warmup_frames":64,"elapsed_ms":self.started.elapsed().as_secs_f64()*1000.,"cpu_present_ms":distribution(&self.cpu),"gpu_frame_ms":distribution(&gpu_samples),"texture_upload_bytes":self.uploads,"blocking_waits":self.waits,"rust_allocations":heap_allocations()-self.allocations,"rust_allocated_bytes":heap_allocated_bytes()-self.bytes});
         std::fs::write(path, serde_json::to_vec_pretty(&report)?)?;
         println!("benchmark={}", path.display());
         Ok(())

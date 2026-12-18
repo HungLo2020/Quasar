@@ -123,13 +123,13 @@ committed for the part of the grid a search reaches. Other graphs use hash
 maps. Both paths return identical results; a property test checks path,
 cost bits and visited counts against each other.
 
-Allocation probe (same example, counting global allocator; one easy and one
+Allocation probe (same example, `quasar_memory::CountingAllocator`; one easy and one
 typical search):
 
 | Case | Allocations | Total allocated | Peak live | Dense grid storage |
 |---|---:|---:|---:|---:|
-| Easy | 22 | 922 KB | 901 KB | 328 KB |
-| Typical | 24 | 991 KB | 950 KB | 328 KB |
+| Easy | 22 | 887 KB | 887 KB | 328 KB |
+| Typical | 24 | 922 KB | 922 KB | 328 KB |
 
 The totals include the zeroed search arrays for the whole 256×256 grid, of
 which only touched pages are committed. Remaining time is split between the

@@ -11,38 +11,22 @@ use quasar_window::{
     },
 };
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 use vulkanic_gal::*;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-static ALLOCS: AtomicU64 = AtomicU64::new(0);
-static ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
-struct CountAlloc;
-unsafe impl GlobalAlloc for CountAlloc {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        ALLOC_BYTES.fetch_add(l.size() as u64, Ordering::Relaxed);
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        ALLOC_BYTES.fetch_add(l.size() as u64, Ordering::Relaxed);
-        unsafe { System.alloc_zeroed(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        unsafe { System.dealloc(p, l) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        ALLOC_BYTES.fetch_add(n as u64, Ordering::Relaxed);
-        unsafe { System.realloc(p, l, n) }
-    }
-}
+/// Counts heap traffic for the benchmark reports.
 #[global_allocator]
-static ALLOCATOR: CountAlloc = CountAlloc;
+static ALLOCATOR: quasar_memory::CountingAllocator = quasar_memory::CountingAllocator::new();
+
+fn heap_allocations() -> u64 {
+    ALLOCATOR.stats().allocations
+}
+
+fn heap_allocated_bytes() -> u64 {
+    ALLOCATOR.stats().allocated_bytes
+}
 #[derive(Default)]
 struct Options {
     headless: bool,
@@ -420,8 +404,8 @@ struct Bench {
 }
 impl Bench {
     fn begin(&mut self, _gpu: &Gpu) {
-        self.allocs = ALLOCS.load(Ordering::Relaxed);
-        self.bytes = ALLOC_BYTES.load(Ordering::Relaxed);
+        self.allocs = heap_allocations();
+        self.bytes = heap_allocated_bytes();
         self.start = Some(Instant::now());
     }
     fn sample(&mut self, r: &FrameReport) {
@@ -458,7 +442,7 @@ impl Bench {
             )
             .collect();
         let memory=gpu.device.generate_allocator_report().map(|r|serde_json::json!({"allocated_bytes":r.total_allocated_bytes,"reserved_bytes":r.total_reserved_bytes}));
-        let report = serde_json::json!({"policy":if sync{"synchronous"}else{"completion-poll"},"explicit_submission":explicit,"build":if cfg!(debug_assertions){"debug"}else{"release"},"device":gpu.adapter.get_info().name,"device_creations":device_creations,"frames":self.cpu.len(),"elapsed_ms":self.start.unwrap().elapsed().as_secs_f64()*1000.,"cpu_frame_ms":distribution(&self.cpu),"acquire_ms":distribution(&self.acquire),"present_ms":distribution(&self.present),"cpu_submit_ms":distribution(&self.submit),"gpu_frame_ms":distribution(&gpu_samples),"blocking_waits":self.waits,"rust_allocations":ALLOCS.load(Ordering::Relaxed)-self.allocs,"rust_allocated_bytes":ALLOC_BYTES.load(Ordering::Relaxed)-self.bytes,"gpu_allocator":memory,"configured_frames":3,"timing_note":"Native timestamps when available; no synthetic resource or completion counters"});
+        let report = serde_json::json!({"policy":if sync{"synchronous"}else{"completion-poll"},"explicit_submission":explicit,"build":if cfg!(debug_assertions){"debug"}else{"release"},"device":gpu.adapter.get_info().name,"device_creations":device_creations,"frames":self.cpu.len(),"elapsed_ms":self.start.unwrap().elapsed().as_secs_f64()*1000.,"cpu_frame_ms":distribution(&self.cpu),"acquire_ms":distribution(&self.acquire),"present_ms":distribution(&self.present),"cpu_submit_ms":distribution(&self.submit),"gpu_frame_ms":distribution(&gpu_samples),"blocking_waits":self.waits,"rust_allocations":heap_allocations()-self.allocs,"rust_allocated_bytes":heap_allocated_bytes()-self.bytes,"gpu_allocator":memory,"configured_frames":3,"timing_note":"Native timestamps when available; no synthetic resource or completion counters"});
         std::fs::write(path, serde_json::to_vec_pretty(&report)?)?;
         println!("benchmark={}", path.display());
         Ok(())

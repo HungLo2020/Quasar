@@ -15,12 +15,12 @@ concurrency:
 jobs:
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev libasound2-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libvulkan-dev libudev-dev
       - run: cargo fmt --all -- --check
@@ -28,6 +28,9 @@ jobs:
       # has no section in docs/changelog (tools/changelog.py).
       - run: python3 tools/changelog.py self-test
       - run: python3 tools/changelog.py check
+      # Default lints on every crate and target; tools/full_checks.py adds the
+      # per-feature clippy matrix.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # GPU tests report an environment gap and skip on the runner.
       - run: cargo test --workspace --locked
       # Fixture memory budgets (examples/*/budgets.json); time budgets run
@@ -39,7 +42,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -48,5 +51,6 @@ jobs:
 
       - run: cargo check --locked -p vulkanic-gal -p quasar-frame -p quasar-render-2d -p quasar-render-3d --all-targets --all-features
       - run: cargo check --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-brush -p quasar-bridge -p quasar-render-graph -p quasar-replicate -p quasar-script -p quasar-editor -p quasar-memory -p quasar-compat-java --all-targets --all-features
-      - run: cargo check --locked -p quasar -p engine-hello -p host-driven --all-targets
-      - run: cargo check --locked -p nightwatch -p starfall -p falling-sand -p physics-playground -p pong -p tilequest -p quasar-composition -p framebuffer -p app-stress --all-targets
+      # Every workspace package with default features, so new crates and
+      # examples are covered without editing this list.
+      - run: cargo check --locked --workspace --all-targets
