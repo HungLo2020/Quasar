@@ -1,0 +1,26 @@
+{
+  "package": "nightwatch",
+  "build": ["--no-default-features"],
+  "runs": [
+    {
+      "name": "64 network bots",
+      "args": ["--net-bots", "64", "--ticks", "1200"],
+      "budgets": {
+        "server_ms_mean": 0.5,
+        "server_ms_max": 3.0,
+        "heap_peak_mb": 6,
+        "rss_peak_mb": 30,
+        "wall_s": 3.0
+      }
+    },
+    {
+      "name": "headless autoplay",
+      "args": ["--headless", "--ticks", "6000", "--autoplay"],
+      "budgets": {
+        "heap_peak_mb": 2,
+        "rss_peak_mb": 30,
+        "wall_s": 4.0
+      }
+    }
+  ]
+}

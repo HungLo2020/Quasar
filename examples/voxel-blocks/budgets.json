@@ -1,0 +1,38 @@
+{
+  "package": "voxel-blocks",
+  "build": ["--no-default-features"],
+  "runs": [
+    {
+      "name": "headless radius 8",
+      "args": ["--headless", "--ticks", "1200", "--radius", "8", "--autoplay"],
+      "budgets": {
+        "settle_ms": 2500,
+        "tick_mean_ms": 1.0,
+        "tick_p99_ms": 15.0,
+        "heap_peak_mb": 210,
+        "rss_peak_mb": 200,
+        "wall_s": 4.0
+      }
+    },
+    {
+      "name": "headless radius 8, 32 workers",
+      "args": ["--headless", "--ticks", "1200", "--radius", "8", "--autoplay", "--workers", "32"],
+      "same_as": { "run": "headless radius 8", "keys": ["hash", "chunks", "meshed", "quads"] },
+      "budgets": {
+        "settle_ms": 3000,
+        "tick_p99_ms": 18.0,
+        "heap_peak_mb": 210,
+        "rss_peak_mb": 220
+      }
+    },
+    {
+      "name": "dedicated server",
+      "args": ["--server", "--autoplay", "--ticks", "1200"],
+      "budgets": {
+        "heap_peak_mb": 210,
+        "rss_peak_mb": 200,
+        "wall_s": 4.0
+      }
+    }
+  ]
+}

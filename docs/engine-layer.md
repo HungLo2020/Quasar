@@ -31,7 +31,8 @@ games keep owning ordinary Cargo projects.
 | `quasar-render-graph` | Frame composer, extract step, submit thread | Phase 3 |
 | `quasar-replicate` | Transports, sessions, replication core, codecs, prediction | Phase 4 |
 | `quasar-script` | Interface for hosted script VMs | Phase 5 |
-| `quasar-editor` | Editor shell on `quasar-ui`, a client of the remote-control API | Phase 6 |
+| `quasar-editor` | Undoable scene commands shared by an editor shell on `quasar-ui`, a CLI and remote control | Phase 6 |
+| `quasar-memory` | Generational pools, epoch arenas, scratch vectors, memory budgets, counting allocator (a lower crate, usable alone) | Phase 7 |
 
 ## Runtime contract
 
@@ -118,6 +119,15 @@ through `quasar-sim`.
 | 5 | Script VMs, assets, registries | #114 |
 | 6 | Shader-pack pipeline, LOD terrain, editor | #115 |
 | 7 | Budgets, scaling, `quasar-memory` | #116 |
+
+Fixture budgets: each `examples/<fixture>/budgets.json` lists release runs
+of the fixture with the most each metric may reach (tick and server
+milliseconds, settle time, peak heap from `quasar-memory`'s counting
+allocator, peak RSS, wall time). `python3 tools/check_budgets.py` runs
+them and fails on any metric over budget or missing; it also checks that
+Voxel Blocks on 32 worker threads produces the same world hash as on the
+default count. `tools/full_checks.py` runs every budget (and checks that a
+shrunken budget fails); CI runs the memory budgets.
 
 Migration epics: MattMC #117, Black Ops #118. A game moves a subsystem only
 after the matching fixture gate passes, behind a switch with verify mode.

@@ -26,6 +26,7 @@ quasar-diagnostics.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan"] }
 quasar-input.workspace = true
 quasar-jobs.workspace = true
+quasar-memory = { workspace = true, features = ["counting-alloc"] }
 quasar-math.workspace = true
 quasar-profile = { workspace = true, features = ["json", "frame"] }
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }

@@ -14,6 +14,7 @@ desktop = ["graphics", "dep:quasar-app", "quasar-app/desktop", "dep:quasar-windo
 [dependencies]
 quasar-assets = { workspace = true, optional = true, features = ["gltf", "diagnostics"] }
 quasar-brush.workspace = true
+quasar-memory = { workspace = true, features = ["counting-alloc"] }
 quasar-ecs.workspace = true
 quasar-runtime.workspace = true
 quasar-replicate.workspace = true
