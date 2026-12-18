@@ -74,6 +74,8 @@ pub use quasar_render_3d as render_3d;
 pub use quasar_render_graph as render_graph;
 #[cfg(feature = "render-voxel")]
 pub use quasar_render_voxel as render_voxel;
+#[cfg(feature = "replicate")]
+pub use quasar_replicate as replicate;
 #[cfg(feature = "scene")]
 pub use quasar_scene as scene;
 #[cfg(feature = "sim")]

@@ -45,6 +45,7 @@ quasar-voxel-world = { path = "crates/quasar-voxel-world" }
 quasar-brush = { path = "crates/quasar-brush" }
 quasar-bridge = { path = "crates/quasar-bridge" }
 quasar-render-graph = { path = "crates/quasar-render-graph" }
+quasar-replicate = { path = "crates/quasar-replicate" }
 quasar = { path = "crates/quasar", default-features = false }
 quasar-math = { path = "crates/quasar-math" }
 quasar-voxel = { path = "crates/quasar-voxel", default-features = false }
@@ -58,6 +59,7 @@ winit = "0.30.13"
 raw-window-handle = "0.6.2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 png = "0.17"
 tempfile = "3.27"
 

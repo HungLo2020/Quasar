@@ -1,0 +1,338 @@
+//! Headless client/server tests over every transport.
+use quasar_replicate::*;
+use std::time::Duration;
+
+/// Run-length coding, to prove the compression hook.
+struct Rle;
+impl Compression for Rle {
+    fn compress(&self, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < data.len() {
+            let b = data[i];
+            let mut n = 1;
+            while i + n < data.len() && data[i + n] == b && n < 255 {
+                n += 1;
+            }
+            out.extend_from_slice(&[n as u8, b]);
+            i += n;
+        }
+        out
+    }
+    fn decompress(&self, data: &[u8]) -> Option<Vec<u8>> {
+        if !data.len().is_multiple_of(2) {
+            return None;
+        }
+        Some(
+            data.chunks(2)
+                .flat_map(|c| std::iter::repeat_n(c[1], c[0] as usize))
+                .collect(),
+        )
+    }
+}
+
+/// XOR with a key: proves the hook, protects nothing.
+struct Xor(u8);
+impl Encryption for Xor {
+    fn encrypt(&self, data: &mut [u8]) {
+        data.iter_mut().for_each(|b| *b ^= self.0);
+    }
+    fn decrypt(&self, data: &mut [u8]) {
+        self.encrypt(data);
+    }
+}
+
+fn message(i: u32) -> Vec<u8> {
+    // Every seventh message is large enough to fragment.
+    let len = if i.is_multiple_of(7) {
+        5000
+    } else {
+        20 + i as usize % 50
+    };
+    let mut m = i.to_le_bytes().to_vec();
+    m.extend((0..len).map(|k| (k as u32 / 64 + i) as u8));
+    m
+}
+
+fn index(payload: &[u8]) -> u32 {
+    u32::from_le_bytes(payload[..4].try_into().unwrap())
+}
+
+/// Plays a full session: connect, stages, hooks, reliable traffic both ways
+/// and unreliable traffic. `tick` advances the clock and the network.
+fn session<S: Transport, C: Transport>(
+    server: &mut Server<S>,
+    clients: &mut [Client<C>],
+    mut tick: impl FnMut(u64),
+    step_ms: u64,
+    max_steps: u64,
+) {
+    let mut now = 0;
+    let messages = 60u32;
+    let mut server_got: Vec<Vec<u32>> = vec![Vec::new(); clients.len()];
+    let mut client_got: Vec<Vec<u32>> = vec![Vec::new(); clients.len()];
+    let mut client_stages: Vec<Vec<Stage>> = vec![Vec::new(); clients.len()];
+    let mut unreliable = vec![0; clients.len()];
+    let mut sent = false;
+    let mut connected = Vec::new();
+    for _ in 0..max_steps {
+        now += step_ms;
+        server.update(now).unwrap();
+        for c in clients.iter_mut() {
+            c.update(now).unwrap();
+        }
+        tick(now);
+        for event in server.take_events() {
+            match event {
+                Event::Connected(id) => {
+                    connected.push(id);
+                    server.set_stage(id, Stage::Configuration);
+                    server.send(id, Channel::Reliable, b"config");
+                    server.set_stage(id, Stage::Play);
+                    server.enable_hooks(id, true, true);
+                }
+                Event::Message {
+                    connection,
+                    payload,
+                    stage,
+                    channel: Channel::Reliable,
+                } => {
+                    assert_eq!(stage, Stage::Play);
+                    let slot = connected.iter().position(|c| *c == connection).unwrap();
+                    assert_eq!(payload, message(index(&payload)), "intact");
+                    server_got[slot].push(index(&payload));
+                }
+                _ => {}
+            }
+        }
+        for (i, c) in clients.iter_mut().enumerate() {
+            for event in c.take_events() {
+                match event {
+                    Event::StageChanged(_, stage) => {
+                        client_stages[i].push(stage);
+                        if stage == Stage::Play {
+                            c.enable_hooks(true, true);
+                        }
+                    }
+                    Event::Message {
+                        payload,
+                        stage,
+                        channel,
+                        ..
+                    } => match channel {
+                        Channel::Reliable if payload == b"config" => {
+                            assert_eq!(stage, Stage::Configuration, "in order with stages")
+                        }
+                        Channel::Reliable => {
+                            assert_eq!(payload, message(index(&payload)));
+                            client_got[i].push(index(&payload));
+                        }
+                        Channel::Unreliable => unreliable[i] += 1,
+                    },
+                    _ => {}
+                }
+            }
+        }
+        if !sent && clients.iter().all(|c| c.stage() == Some(Stage::Play)) {
+            sent = true;
+            for (i, c) in clients.iter_mut().enumerate() {
+                for m in 0..messages {
+                    c.send(Channel::Reliable, &message(m));
+                    c.send(Channel::Unreliable, b"ping");
+                }
+                let id = connected[i];
+                for m in 0..messages {
+                    server.send(id, Channel::Reliable, &message(m));
+                }
+            }
+        }
+        let done = sent
+            && server_got.iter().all(|g| g.len() == messages as usize)
+            && client_got.iter().all(|g| g.len() == messages as usize);
+        if done {
+            break;
+        }
+    }
+    let expected: Vec<u32> = (0..messages).collect();
+    for i in 0..clients.len() {
+        assert_eq!(client_stages[i], [Stage::Configuration, Stage::Play]);
+        assert_eq!(server_got[i], expected, "client {i} -> server, in order");
+        assert_eq!(client_got[i], expected, "server -> client {i}, in order");
+        assert!(unreliable[i] <= messages as usize);
+        let stats = server.stats(connected[i]).unwrap();
+        assert!(
+            stats.rtt_ms > 0.0 && stats.bytes_sent > 0 && stats.delivered > 0,
+            "{stats:?}"
+        );
+    }
+}
+
+#[test]
+fn memory_network_with_latency_jitter_loss_and_duplication() {
+    let network = MemoryNetwork::new(
+        LinkConditions {
+            latency: 2,
+            jitter: 3,
+            loss: 0.1,
+            duplicate: 0.05,
+        },
+        7,
+    );
+    let server_end = network.endpoint();
+    let address = server_end.address();
+    let mut server = Server::new(server_end, EndpointConfig::default());
+    server.set_compression(Rle);
+    server.set_encryption(Xor(0x5a));
+    let mut clients: Vec<_> = (0..3)
+        .map(|i| {
+            let mut c = Client::new(
+                network.endpoint(),
+                address,
+                &format!("bot{i}"),
+                EndpointConfig::default(),
+            );
+            c.set_compression(Rle);
+            c.set_encryption(Xor(0x5a));
+            c
+        })
+        .collect();
+    session(&mut server, &mut clients, |_| network.step(), 10, 4000);
+    let (sent, dropped) = network.stats();
+    assert!(dropped > 0 && sent > 0);
+    let resent: u64 = server
+        .connections()
+        .iter()
+        .map(|c| server.stats(*c).unwrap().resent)
+        .sum();
+    assert!(resent > 0, "loss forces resends");
+    let mut names: Vec<_> = server
+        .connections()
+        .iter()
+        .map(|c| server.name(*c).unwrap().to_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["bot0", "bot1", "bot2"]);
+}
+
+#[test]
+fn the_simulator_is_deterministic() {
+    let run = || {
+        let network = MemoryNetwork::new(
+            LinkConditions {
+                latency: 1,
+                jitter: 4,
+                loss: 0.2,
+                duplicate: 0.1,
+            },
+            99,
+        );
+        let server_end = network.endpoint();
+        let address = server_end.address();
+        let mut server = Server::new(server_end, EndpointConfig::default());
+        let mut clients = vec![Client::new(
+            network.endpoint(),
+            address,
+            "a",
+            EndpointConfig::default(),
+        )];
+        session(&mut server, &mut clients, |_| network.step(), 10, 4000);
+        (
+            network.stats(),
+            server.stats(server.connections()[0]).unwrap().packets_sent,
+        )
+    };
+    assert_eq!(run(), run());
+}
+
+#[test]
+fn protocol_mismatch_is_denied_and_silent_peers_time_out() {
+    let network = MemoryNetwork::new(LinkConditions::default(), 1);
+    let server_end = network.endpoint();
+    let address = server_end.address();
+    let mut server = Server::new(server_end, EndpointConfig::default());
+    let mut wrong = Client::new(
+        network.endpoint(),
+        address,
+        "old",
+        EndpointConfig {
+            protocol: 2,
+            ..EndpointConfig::default()
+        },
+    );
+    let mut quiet = Client::new(
+        network.endpoint(),
+        address,
+        "quiet",
+        EndpointConfig::default(),
+    );
+    let mut now = 0;
+    for _ in 0..20 {
+        now += 10;
+        server.update(now).unwrap();
+        wrong.update(now).unwrap();
+        quiet.update(now).unwrap();
+        network.step();
+    }
+    assert_eq!(
+        wrong.state(),
+        &ClientState::Denied("protocol mismatch".into())
+    );
+    assert!(quiet.is_connected());
+    assert_eq!(server.connections().len(), 1);
+    // The quiet client stops updating; the server drops it.
+    for _ in 0..600 {
+        now += 10;
+        server.update(now).unwrap();
+        network.step();
+    }
+    assert!(server.connections().is_empty());
+    let events = server.take_events();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Disconnected(_, r) if r == "timed out"))
+    );
+}
+
+fn real_clock(step: u64) -> impl FnMut(u64) {
+    move |_| std::thread::sleep(Duration::from_millis(step))
+}
+
+#[test]
+fn udp_on_localhost() {
+    let server_end = UdpTransport::bind("127.0.0.1:0").unwrap();
+    let address = server_end.local_addr().unwrap();
+    let mut server = Server::new(server_end, EndpointConfig::default());
+    let mut clients: Vec<_> = (0..2)
+        .map(|i| {
+            Client::new(
+                UdpTransport::bind("127.0.0.1:0").unwrap(),
+                address,
+                &format!("udp{i}"),
+                EndpointConfig::default(),
+            )
+        })
+        .collect();
+    session(&mut server, &mut clients, real_clock(1), 1, 20_000);
+}
+
+#[test]
+fn tcp_on_localhost() {
+    let config = EndpointConfig {
+        resend: false,
+        ..EndpointConfig::default()
+    };
+    let server_end = TcpServerTransport::bind("127.0.0.1:0").unwrap();
+    let address = server_end.local_addr().unwrap();
+    let mut server = Server::new(server_end, config.clone());
+    let mut clients: Vec<_> = (0..2)
+        .map(|i| {
+            let transport = TcpClientTransport::connect(address).unwrap();
+            let server_addr = transport.server();
+            Client::new(transport, server_addr, &format!("tcp{i}"), config.clone())
+        })
+        .collect();
+    session(&mut server, &mut clients, real_clock(1), 1, 20_000);
+    assert_eq!(server.transport().peers(), 2);
+    assert_eq!(server.stats(server.connections()[0]).unwrap().resent, 0);
+}

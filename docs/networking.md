@@ -56,6 +56,36 @@ paused to keep peers informed).
 
 Implement `Transport` for other carriers (relays, platform sockets).
 
+## Client/server replication (quasar-replicate)
+
+`quasar-replicate` is the authoritative client/server counterpart to the
+peer-to-peer sessions above. It has two layers:
+
+- **Endpoints.** `Server` and `Client` run a connection handshake
+  (connect, accept or deny), per-connection timeouts and a small link layer:
+  sequence numbers with ack bitfields, reliable ordered channels with
+  fragmentation for messages over `MAX_PACKET`, unreliable channels, resend by
+  measured round-trip time, optional compression and encryption hooks, and
+  `LinkStats` per connection. Connection stages (for example loading, then
+  playing) travel on a control channel. Call `update(now_ms)` each frame; it
+  returns `Event`s. No threads are created.
+- **ECS replication.** Mark entities with `Replicate` (and optionally
+  `ReplicationPriority`); they are keyed by their `NetworkId`. Register
+  component kinds with `Registry::register::<C>()` (postcard encoding), or
+  supply your own `Codec` (`QuasarCodec` writes varint-packed changes).
+  `ReplicationServer::update(world, interest)` computes, for each client, the
+  spawns, component deltas and despawns that its `Interest` filter allows,
+  within a byte budget filled in priority order; anything left over goes out
+  next update. `ReplicationClient::apply` mirrors the changes into a client
+  world. Late joiners receive a full snapshot of what is in their interest.
+
+Transports: the quasar-net `MemoryNetwork` (seeded loss and latency),
+`UdpTransport`, and `TcpServerTransport`/`TcpClientTransport` with
+length-prefixed framing for games that want a stream socket. The tests in
+`crates/quasar-replicate/tests` cover a lossy simulated network, determinism,
+deny and timeout paths, UDP and TCP, late joins, interest changes and budget
+priority.
+
 ## Example and tests
 
 `cargo run -p quasar-net --example net_duel` runs a two-player rollback duel

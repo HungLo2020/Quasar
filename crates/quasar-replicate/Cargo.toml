@@ -1,0 +1,17 @@
+[package]
+name = "quasar-replicate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Client/server networking for the Quasar engine layer: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, server-authoritative replication with interest management and pluggable codecs, client prediction and lag compensation."
+
+[dependencies]
+quasar-net.workspace = true
+quasar-ecs.workspace = true
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+quasar-ecs.workspace = true
