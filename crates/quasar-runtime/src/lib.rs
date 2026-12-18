@@ -45,15 +45,17 @@ mod run;
 
 pub use app::{
     App, AppExit, Extract, FixedTick, Frame, Input as InputSchedule, Plugin, Plugins, PostTick,
-    PreTick, Render, Role, ScheduleMode, Shutdown, Startup, TickEnd,
+    PreTick, Render, Role, ScheduleMode, Shutdown, Startup, Suspend, TickEnd,
 };
 pub use clock::{Backlog, Clock, ClockMode, FrameTime, TimeSource};
 pub use input::Input;
 #[cfg(feature = "desktop")]
 pub use quasar_app::AppConfig as WindowedConfig;
-pub use run::{HeadlessRun, run_headless};
 #[cfg(feature = "desktop")]
-pub use run::{PrimaryWindow, WindowSize, run_windowed};
+pub use run::{
+    ActionBindings, PrimaryWindow, WindowRequests, WindowSize, WindowState, run_windowed,
+};
+pub use run::{HeadlessRun, run_headless};
 
 pub use quasar_ecs as ecs;
 
@@ -79,12 +81,15 @@ pub mod prelude {
         Determinism, DeterminismExt, EntityRng, Math, RngStreams, StableHash, TickJournal,
         entity_seed,
     };
+    #[cfg(feature = "desktop")]
+    pub use crate::{
+        ActionBindings, PrimaryWindow, WindowRequests, WindowSize, WindowState, WindowedConfig,
+        run_windowed,
+    };
     pub use crate::{
         App, AppExit, Backlog, Clock, ClockMode, Extract, FixedTick, Frame, FrameTime, HeadlessRun,
         Input, InputSchedule, Plugin, PostTick, PreTick, Render, Role, ScheduleMode, Shutdown,
-        Startup, TickEnd, TimeSource, run_headless,
+        Startup, Suspend, TickEnd, TimeSource, run_headless,
     };
-    #[cfg(feature = "desktop")]
-    pub use crate::{PrimaryWindow, WindowSize, WindowedConfig, run_windowed};
     pub use quasar_ecs::prelude::*;
 }

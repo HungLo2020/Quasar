@@ -4,9 +4,13 @@ mod controls;
 mod desktop;
 use cli::Options;
 use pong::{Game, Input, Mode, Replay, render};
+use quasar_ecs::prelude::*;
+use quasar_runtime::{App, AppExit, Clock, FixedTick, TimeSource};
 use std::{error::Error, path::Path};
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
+/// The match and its replay/recording bookkeeping (a runtime resource).
+#[derive(Resource)]
 struct Session {
     game: Game,
     replay: Option<Replay>,
@@ -63,12 +67,6 @@ impl Session {
         }
         true
     }
-    #[cfg(feature = "desktop")]
-    fn exhausted(&self) -> bool {
-        self.replay
-            .as_ref()
-            .is_some_and(|r| self.ticks >= r.inputs.len())
-    }
     fn outputs(
         &self,
         options: &Options,
@@ -112,6 +110,47 @@ fn write_png(path: &Path, rgba: &[u8]) -> Result {
     encoder.write_header()?.write_image_data(rgba)?;
     Ok(())
 }
+/// The parsed command line (a runtime resource).
+#[derive(Resource)]
+struct Settings(Options);
+
+/// The input for the next tick. Headless runs leave it at the default; the
+/// desktop runner fills it from the frame's actions before every tick.
+#[derive(Resource, Default)]
+struct LiveInput(Input);
+
+/// One fixed tick: advance the match and stop when the run is over.
+fn tick_session(
+    mut session: ResMut<Session>,
+    settings: Res<Settings>,
+    live: Res<LiveInput>,
+    mut exit: ResMut<AppExit>,
+) {
+    if exit.code().is_some() {
+        return;
+    }
+    let advanced = session.tick(live.0, settings.0.autoplay);
+    let exhausted = session
+        .replay
+        .as_ref()
+        .is_some_and(|r| session.ticks >= r.inputs.len());
+    if !advanced || exhausted || settings.0.ticks.is_some_and(|n| session.ticks >= n) {
+        exit.request(0);
+    }
+}
+
+/// The Pong runtime app shared by headless and desktop runs: the session is a
+/// resource and the match advances in `FixedTick` at [`pong::TICK_HZ`].
+fn build_app(options: Options, session: Session) -> App {
+    let mut app = App::new();
+    app.set_clock(Clock::new(pong::TICK_HZ, 8))
+        .insert_resource(session)
+        .insert_resource(Settings(options))
+        .init_resource::<LiveInput>()
+        .add_systems(FixedTick, tick_session);
+    app
+}
+
 fn main() -> Result {
     let Some(options) = Options::parse(std::env::args().skip(1))? else {
         return Ok(());
@@ -131,25 +170,92 @@ fn main() -> Result {
         .as_ref()
         .map(|path| controls::Controls::load(path))
         .transpose()?;
-    let mut session = Session::new(&options)?;
+    let mut options = options;
+    let session = Session::new(&options)?;
     if options.headless {
-        let ticks = options
-            .ticks
-            .unwrap_or_else(|| session.replay.as_ref().map_or(3600, |r| r.inputs.len()));
-        for _ in 0..ticks {
-            if !session.tick(Input::default(), options.autoplay) {
-                break;
-            }
+        options.ticks = Some(
+            options
+                .ticks
+                .unwrap_or_else(|| session.replay.as_ref().map_or(3600, |r| r.inputs.len())),
+        );
+        let mut app = build_app(options, session);
+        // One tick per frame of exactly one step: reproducible and unthrottled.
+        let step = app.world().resource::<Clock>().step_duration();
+        app.set_time_source(TimeSource::Fixed(step));
+        while app.exit_requested().is_none() {
+            app.update();
         }
-        return session.outputs(&options, None, None);
+        app.shutdown();
+        let world = app.world();
+        return world
+            .resource::<Session>()
+            .outputs(&world.resource::<Settings>().0, None, None);
     }
     #[cfg(feature = "desktop")]
     {
-        desktop::run(options, session, controls)
+        desktop::run(build_app(options, session), controls)
     }
     #[cfg(not(feature = "desktop"))]
     {
-        let _ = controls;
+        let _ = (controls, session);
         Err("desktop support was disabled at build time; use --headless or rebuild with default features".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quasar_runtime::{Input as FrameActions, PreTick};
+    use quasar_test::{GoldenImage, InputScript, RgbaImage, ScriptedInput, ScriptedInputPlugin};
+
+    fn scripted_input(actions: Res<FrameActions>, mut live: ResMut<LiveInput>) {
+        live.0 = controls::game_input(&actions.0);
+    }
+
+    /// A two-player session driven by a key script through the real default
+    /// bindings, compared against a golden frame.
+    #[test]
+    fn scripted_session_matches_golden_frame() {
+        let script = InputScript::parse(
+            "# serve, then both paddles move\n\
+             10 tap Space\n\
+             20 press W\n\
+             20 press ArrowDown\n\
+             70 release W\n\
+             95 release ArrowDown\n\
+             140 press S\n\
+             180 release S\n",
+        )
+        .unwrap();
+        let options = Options {
+            headless: true,
+            two_player: true,
+            ticks: Some(240),
+            ..Options::default()
+        };
+        let session = Session::new(&options).unwrap();
+        let mut app = build_app(options, session);
+        app.add_plugins(ScriptedInputPlugin(script))
+            .add_systems(PreTick, scripted_input);
+        app.world_mut()
+            .resource_mut::<ScriptedInput>()
+            .state_mut()
+            .set_bindings(controls::Controls::default().bindings)
+            .unwrap();
+        let step = app.world().resource::<Clock>().step_duration();
+        app.set_time_source(TimeSource::Fixed(step));
+        while app.exit_requested().is_none() {
+            app.update();
+        }
+        let session = app.world().resource::<Session>();
+        assert_eq!(session.ticks, 240);
+        assert_ne!(session.game.phase, pong::Phase::Ready);
+        let frame = RgbaImage::new(pong::WIDTH, pong::HEIGHT, render::frame(&session.game));
+        let golden = GoldenImage::new(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"),
+            "scripted-session",
+            quasar_test::Tolerance::EXACT,
+        );
+        golden.check(&frame).unwrap();
     }
 }

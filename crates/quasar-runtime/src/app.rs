@@ -42,6 +42,11 @@ pub struct Render;
 /// Runs once when the app exits.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Shutdown;
+/// Runs when the window (and its surface) is about to be destroyed, for
+/// example when a mobile app is backgrounded. Release GPU surfaces here;
+/// recreate them lazily once a new window is available.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Suspend;
 
 /// How a schedule runs its systems.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,11 +235,13 @@ impl App {
             Extract.intern(),
             Render.intern(),
             Shutdown.intern(),
+            Suspend.intern(),
         ] {
             app.init_schedule(label);
         }
         app.set_schedule_mode(Startup, ScheduleMode::Ordered);
         app.set_schedule_mode(Shutdown, ScheduleMode::Ordered);
+        app.set_schedule_mode(Suspend, ScheduleMode::Ordered);
         app.set_schedule_mode(Render, ScheduleMode::SingleThreaded);
         app.set_schedule_mode(TickEnd, ScheduleMode::Ordered);
         app.add_systems(Input, message_update_system);

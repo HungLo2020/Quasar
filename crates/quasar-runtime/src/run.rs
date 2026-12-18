@@ -63,21 +63,26 @@ pub fn run_headless(mut app: App, run: HeadlessRun) -> i32 {
 }
 
 #[cfg(feature = "desktop")]
-pub use desktop::{PrimaryWindow, WindowSize, run_windowed};
+pub use desktop::{
+    ActionBindings, PrimaryWindow, WindowRequests, WindowSize, WindowState, run_windowed,
+};
 
 #[cfg(feature = "desktop")]
 mod desktop {
     use super::*;
+    use crate::app::Suspend;
     use crate::input::Input;
     use quasar_app::{AppConfig, AppContext, Application, DesktopApplication, Flow, TimingConfig};
     use quasar_ecs::prelude::*;
+    use quasar_input::Bindings;
+    use quasar_window::GameWindow;
     use quasar_window::winit::window::Window;
-    use std::convert::Infallible;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicI32, Ordering};
 
     /// The native window of a windowed app (a resource), for creating GPU
-    /// surfaces in `Startup` or `Render` systems. Replaced when the window is
-    /// recreated after a suspend.
+    /// surfaces in `Render` systems. Removed after `Suspend` and replaced when
+    /// the window is recreated, so create surfaces lazily.
     #[derive(Resource, Clone)]
     pub struct PrimaryWindow(pub Arc<Window>);
 
@@ -92,14 +97,101 @@ mod desktop {
         pub scale_factor: f64,
     }
 
+    /// Window state that systems read (a resource).
+    #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct WindowState {
+        /// The window has keyboard focus.
+        pub focused: bool,
+        /// `Some(focused)` during the first frame after focus changed.
+        pub focus_changed: Option<bool>,
+        /// The window is fullscreen.
+        pub fullscreen: bool,
+        /// The surface can be drawn (not minimized or zero-sized).
+        pub drawable: bool,
+    }
+
+    /// Window changes requested by systems (a resource). Applied after the
+    /// `Frame` schedule and after `Render`.
+    #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct WindowRequests {
+        /// Switch fullscreen on or off.
+        pub fullscreen: Option<bool>,
+        /// Toggle fullscreen (applied after `fullscreen`).
+        pub toggle_fullscreen: bool,
+        /// Request a logical inner size.
+        pub size: Option<(u32, u32)>,
+    }
+
+    impl WindowRequests {
+        /// Requests fullscreen on or off.
+        pub fn set_fullscreen(&mut self, enabled: bool) {
+            self.fullscreen = Some(enabled);
+            self.toggle_fullscreen = false;
+        }
+
+        /// Requests a fullscreen toggle.
+        pub fn toggle_fullscreen(&mut self) {
+            self.toggle_fullscreen = !self.toggle_fullscreen;
+        }
+
+        /// Requests a logical inner size.
+        pub fn set_size(&mut self, width: u32, height: u32) {
+            self.size = Some((width, height));
+        }
+    }
+
+    /// Action bindings for the window's input (a resource). Installed when the
+    /// window is created; [`ActionBindings::set`] installs new bindings from
+    /// the next frame (for a controls screen).
+    #[derive(Resource, Clone, Debug)]
+    pub struct ActionBindings {
+        bindings: Bindings,
+        generation: u64,
+    }
+
+    impl ActionBindings {
+        /// Wraps bindings.
+        pub fn new(bindings: Bindings) -> Self {
+            Self {
+                bindings,
+                generation: 1,
+            }
+        }
+
+        /// The current bindings.
+        pub fn get(&self) -> &Bindings {
+            &self.bindings
+        }
+
+        /// Replaces the bindings.
+        pub fn set(&mut self, bindings: Bindings) {
+            self.bindings = bindings;
+            self.generation += 1;
+        }
+    }
+
+    /// An error from the windowed runner (invalid bindings).
+    #[derive(Debug)]
+    pub struct WindowedError(String);
+
+    impl std::fmt::Display for WindowedError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl std::error::Error for WindowedError {}
+
     struct Windowed {
         app: App,
+        bindings_generation: u64,
+        code: Arc<AtomicI32>,
     }
 
     impl Windowed {
         fn sync(&mut self, context: &mut AppContext<'_>) {
+            let world = self.app.world_mut();
             if let Some(window) = context.window {
-                let world = self.app.world_mut();
                 let replace = world
                     .get_resource::<PrimaryWindow>()
                     .is_none_or(|w| w.0.id() != window.native().id());
@@ -107,15 +199,47 @@ mod desktop {
                     world.insert_resource(PrimaryWindow(window.shared_native()));
                 }
             }
-            self.app.world_mut().insert_resource(WindowSize {
+            world.insert_resource(WindowSize {
                 width: context.size.0,
                 height: context.size.1,
                 scale_factor: context.scale_factor,
             });
+            let mut state = world
+                .get_resource::<WindowState>()
+                .copied()
+                .unwrap_or_default();
+            state.focused = context.focused;
+            if context.focus_changed.is_some() {
+                state.focus_changed = context.focus_changed;
+            }
+            state.fullscreen = context.window.is_some_and(GameWindow::fullscreen);
+            state.drawable = context.drawable();
+            world.insert_resource(state);
+        }
+
+        fn apply_requests(&mut self, context: &AppContext<'_>) {
+            let world = self.app.world_mut();
+            let requests = std::mem::take(&mut *world.resource_mut::<WindowRequests>());
+            let Some(window) = context.window else {
+                return;
+            };
+            if let Some(enabled) = requests.fullscreen {
+                window.set_fullscreen(enabled);
+            }
+            if requests.toggle_fullscreen {
+                window.toggle_fullscreen();
+            }
+            if let Some((width, height)) = requests.size {
+                let _ = window
+                    .native()
+                    .request_inner_size(quasar_window::winit::dpi::LogicalSize::new(width, height));
+            }
+            world.resource_mut::<WindowState>().fullscreen = window.fullscreen();
         }
 
         fn flow(&self) -> Flow {
-            if self.app.exit_requested().is_some() {
+            if let Some(code) = self.app.exit_requested() {
+                self.code.store(code, Ordering::Relaxed);
                 Flow::Exit
             } else {
                 Flow::Continue
@@ -124,15 +248,15 @@ mod desktop {
     }
 
     impl Application for Windowed {
-        type Error = Infallible;
+        type Error = WindowedError;
 
-        fn setup(&mut self, context: &mut AppContext<'_>) -> Result<(), Infallible> {
+        fn setup(&mut self, context: &mut AppContext<'_>) -> Result<(), WindowedError> {
             self.sync(context);
             self.app.startup();
             Ok(())
         }
 
-        fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Infallible> {
+        fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, WindowedError> {
             self.sync(context);
             // Swap the runner's snapshot in and out: no per-frame copies.
             std::mem::swap(
@@ -145,24 +269,58 @@ mod desktop {
                 &mut self.app.world_mut().resource_mut::<Input>().0,
                 context.input,
             );
+            self.app
+                .world_mut()
+                .resource_mut::<WindowState>()
+                .focus_changed = None;
+            self.apply_requests(context);
             context.request_redraw();
             Ok(self.flow())
         }
 
-        fn render(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Infallible> {
+        fn render(&mut self, context: &mut AppContext<'_>) -> Result<Flow, WindowedError> {
             self.sync(context);
             self.app.render();
+            self.apply_requests(context);
             Ok(self.flow())
         }
 
-        fn shutdown(&mut self, _context: &mut AppContext<'_>) -> Result<(), Infallible> {
+        fn suspended(&mut self, _context: &mut AppContext<'_>) -> Result<(), WindowedError> {
+            let world = self.app.world_mut();
+            world.run_schedule(Suspend);
+            world.remove_resource::<PrimaryWindow>();
+            Ok(())
+        }
+
+        fn shutdown(&mut self, _context: &mut AppContext<'_>) -> Result<(), WindowedError> {
             self.app.shutdown();
+            self.flow();
             Ok(())
         }
     }
 
     impl DesktopApplication for Windowed {
-        fn resumed(&mut self, context: &mut AppContext<'_>) -> Result<(), Infallible> {
+        fn configure_window(&mut self, window: &mut GameWindow) -> Result<(), WindowedError> {
+            if let Some(bindings) = self.app.world().get_resource::<ActionBindings>() {
+                window
+                    .input
+                    .set_bindings(bindings.bindings.clone())
+                    .map_err(|e| WindowedError(format!("invalid action bindings: {e}")))?;
+                self.bindings_generation = bindings.generation;
+            }
+            Ok(())
+        }
+
+        fn take_bindings(&mut self) -> Option<Bindings> {
+            let bindings = self.app.world().get_resource::<ActionBindings>()?;
+            if bindings.generation == self.bindings_generation {
+                return None;
+            }
+            self.bindings_generation = bindings.generation;
+            Some(bindings.bindings.clone())
+        }
+
+        fn resumed(&mut self, context: &mut AppContext<'_>) -> Result<(), WindowedError> {
             self.sync(context);
             Ok(())
         }
@@ -170,43 +328,24 @@ mod desktop {
 
     /// Runs the app in a native window through `quasar-app`'s desktop
     /// runner. The runtime's [`Clock`](crate::clock::Clock) schedules ticks
-    /// (the runner's own fixed timing is turned off). Returns the exit code
-    /// requested by a system, or 0.
+    /// (the runner's own fixed timing is turned off). Insert
+    /// [`ActionBindings`] before calling to install input bindings. Returns
+    /// the exit code requested by a system, or 0.
     pub fn run_windowed(
         mut app: App,
         mut config: AppConfig,
     ) -> Result<i32, Box<dyn std::error::Error>> {
         config.timing = TimingConfig::Variable;
         app.init_resource::<Input>();
-        let windowed = Windowed { app };
-        let code = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
-        let shared = code.clone();
-        struct Report<A>(A, Arc<std::sync::atomic::AtomicI32>);
-        impl Application for Report<Windowed> {
-            type Error = Infallible;
-            fn setup(&mut self, c: &mut AppContext<'_>) -> Result<(), Infallible> {
-                self.0.setup(c)
-            }
-            fn frame_update(&mut self, c: &mut AppContext<'_>) -> Result<Flow, Infallible> {
-                let flow = self.0.frame_update(c);
-                if let Some(code) = self.0.app.exit_requested() {
-                    self.1.store(code, std::sync::atomic::Ordering::Relaxed);
-                }
-                flow
-            }
-            fn render(&mut self, c: &mut AppContext<'_>) -> Result<Flow, Infallible> {
-                self.0.render(c)
-            }
-            fn shutdown(&mut self, c: &mut AppContext<'_>) -> Result<(), Infallible> {
-                self.0.shutdown(c)
-            }
-        }
-        impl DesktopApplication for Report<Windowed> {
-            fn resumed(&mut self, c: &mut AppContext<'_>) -> Result<(), Infallible> {
-                self.0.resumed(c)
-            }
-        }
-        quasar_app::run(Report(windowed, shared), config)?;
-        Ok(code.load(std::sync::atomic::Ordering::Relaxed))
+        app.init_resource::<WindowState>();
+        app.init_resource::<WindowRequests>();
+        let code = Arc::new(AtomicI32::new(0));
+        let windowed = Windowed {
+            app,
+            bindings_generation: 0,
+            code: code.clone(),
+        };
+        quasar_app::run(windowed, config)?;
+        Ok(code.load(Ordering::Relaxed))
     }
 }

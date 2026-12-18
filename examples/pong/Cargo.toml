@@ -8,15 +8,20 @@ publish.workspace = true
 
 [features]
 default = ["desktop"]
-desktop = ["dep:quasar-app", "quasar-app/desktop", "dep:quasar-window", "quasar-render-2d/gpu", "quasar-render-2d/native"]
+desktop = ["dep:quasar-app", "quasar-app/desktop", "dep:quasar-window", "quasar-runtime/desktop", "quasar-render-2d/gpu", "quasar-render-2d/native"]
 
 [dependencies]
 quasar-app = { workspace = true, optional = true }
 quasar-input.workspace = true
 quasar-core.workspace = true
+quasar-ecs.workspace = true
+quasar-runtime.workspace = true
 quasar-storage.workspace = true
 quasar-window = { workspace = true, optional = true }
 quasar-render-2d.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 png.workspace = true
+
+[dev-dependencies]
+quasar-test.workspace = true
