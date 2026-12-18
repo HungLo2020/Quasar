@@ -25,7 +25,7 @@ quasar-nav = { path = "crates/quasar-nav" }
   without enabling its renderer.
 - `set_aabb_blocked` (`spatial`): convert `quasar-spatial` AABBs into blocked
   cells.
-- `navmesh_support` (`navmesh`): thin path/query wrapper over the `navmesh`
+- `navmesh_support` (`navmesh`): built-in triangle navmesh with funnel-straightened paths; formerly a wrapper over the `navmesh`
   crate.
 
 ```rust
@@ -74,10 +74,14 @@ assert_eq!(path.nodes.first(), Some(&GridCell::new2(0, 0)));
 
 ## Optional navmesh
 
-The optional `navmesh` feature wraps the mature `navmesh` crate for triangle
-mesh path queries. Quasar does not implement navmesh generation; use a Recast/
-external authoring pipeline and pass vertices/triangles through
-`mesh_from_triangles`.
+The optional `navmesh` feature provides `NavMesh`: walkable triangles with
+edge adjacency, point location (closest floor when several overlap), A* over
+triangles through the crate's own search, and a funnel pass that returns a
+straight path. It adds no dependencies. Quasar does not generate navigation
+meshes; bake them in an external pipeline (Recast, a level editor, a brush
+compiler) and pass vertices and triangles to `NavMesh::new`. Until December
+2026 this feature wrapped the `navmesh` crate, which has not been updated
+since 2021 and pulled in old versions of spade, cgmath, nalgebra and rand.
 
 ## Measured baseline
 

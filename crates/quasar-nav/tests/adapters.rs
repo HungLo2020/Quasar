@@ -115,27 +115,33 @@ fn grid_paths_can_run_on_a_manual_job_pool() {
 
 #[cfg(feature = "navmesh")]
 #[test]
-fn navmesh_adapter_returns_world_points() {
-    let mesh = quasar_nav::navmesh_support::mesh_from_triangles(
+fn navmesh_returns_world_points() {
+    // Two quads on the ground, the second raised into a ramp.
+    let mesh = quasar_nav::navmesh_support::NavMesh::new(
         vec![
             [0.0, 0.0, 0.0],
             [1.0, 0.0, 0.0],
-            [2.0, 0.0, 1.0],
-            [0.0, 1.0, 0.0],
-            [1.0, 1.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
             [2.0, 1.0, 1.0],
         ],
         vec![[0, 1, 4], [4, 3, 0], [1, 2, 5], [5, 4, 1]],
     )
     .unwrap();
-    let path = quasar_nav::navmesh_support::find_path(
-        &mesh,
-        [0.0, 1.0, 0.0],
-        [1.5, 0.25, 0.5],
-        quasar_nav::navmesh_support::navmesh::NavQuery::Accuracy,
-        quasar_nav::navmesh_support::navmesh::NavPathMode::MidPoints,
-    )
-    .unwrap();
-    assert!(!path.is_empty());
+    let path = mesh
+        .find_path(
+            [0.1, 0.0, 0.9],
+            [1.8, 0.8, 0.2],
+            quasar_nav::SearchOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(path.first(), Some(&[0.1, 0.0, 0.9]));
+    assert_eq!(path.last(), Some(&[1.8, 0.8, 0.2]));
     assert!(path.iter().flatten().all(|value| value.is_finite()));
+    assert_eq!(
+        mesh.find_corridor([0.1, 0.0, 0.9], [1.8, 0.8, 0.2], Default::default())
+            .map(|c| c.len()),
+        Some(4)
+    );
 }
