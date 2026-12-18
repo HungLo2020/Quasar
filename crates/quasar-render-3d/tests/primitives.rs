@@ -30,7 +30,7 @@ fn assert_closed_outward(name: &str, data: &MeshData, expected_volume: Option<f3
         "{name}"
     );
     let mut volume = 0.0f32;
-    for (index, tri) in data.indices.chunks_exact(3).enumerate() {
+    for (index, tri) in data.indices.as_chunks::<3>().0.iter().enumerate() {
         let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| data.vertices[i as usize]);
         let face = cross(sub(b.position, a.position), sub(c.position, a.position));
         let area = dot(face, face).sqrt();
@@ -94,7 +94,7 @@ fn plane_faces_up_and_bounds_match_extents() {
     let plane = MeshData::plane(2.0, 3.0, 4);
     assert_eq!(plane.vertices.len(), 25);
     assert_eq!(plane.indices.len(), 4 * 4 * 6);
-    for tri in plane.indices.chunks_exact(3) {
+    for tri in plane.indices.as_chunks::<3>().0.iter() {
         let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| plane.vertices[i as usize].position);
         assert!(cross(sub(b, a), sub(c, a))[1] > 0.0);
     }

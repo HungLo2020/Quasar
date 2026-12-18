@@ -469,7 +469,7 @@ impl GltfLoader {
                     )
                 } else {
                     let mut verts = Vec::with_capacity(final_count);
-                    for face in inds.chunks_exact(3) {
+                    for face in inds.as_chunks::<3>().0 {
                         let a = positions[face[0] as usize];
                         let b = positions[face[1] as usize];
                         let c = positions[face[2] as usize];

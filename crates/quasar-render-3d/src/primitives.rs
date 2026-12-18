@@ -226,7 +226,7 @@ impl MeshData {
                 .to_array();
         }
         if glam.determinant() < 0.0 {
-            for triangle in self.indices.chunks_exact_mut(3) {
+            for triangle in self.indices.as_chunks_mut::<3>().0.iter_mut() {
                 triangle.swap(1, 2);
             }
         }

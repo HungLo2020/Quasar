@@ -155,8 +155,8 @@ pub fn legacy_frame(world: &mut World) {
     let mut ents = world.resource_mut::<Gentities>();
     // Slot order, as the original's G_RunFrame.
     let player = ents.slots[0].as_ref().map(|p| p.origin).unwrap_or_default();
-    for slot in 0..SLOTS {
-        let Some(e) = ents.slots[slot].as_mut() else {
+    for (slot, entry) in ents.slots.iter_mut().enumerate().take(SLOTS) {
+        let Some(e) = entry.as_mut() else {
             continue;
         };
         if slot == 0 {
@@ -171,7 +171,7 @@ pub fn legacy_frame(world: &mut World) {
         }
         e.health -= 7;
         if e.health <= 0 {
-            ents.slots[slot] = None;
+            *entry = None;
         }
     }
     if time % 10 == 0 {

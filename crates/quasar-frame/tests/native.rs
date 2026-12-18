@@ -48,7 +48,7 @@ fn native_devices_coexist_and_readback_handles_unaligned_rows_and_bgra() {
                 },
             )]);
             let rgba = read_rgba(gpu, &texture).unwrap();
-            for pixel in rgba.chunks_exact(4) {
+            for pixel in rgba.as_chunks::<4>().0.iter() {
                 assert_eq!([pixel[0], pixel[2], pixel[3]], [255, 0, 255]);
                 assert!(
                     pixel[1].abs_diff(128) <= 1,

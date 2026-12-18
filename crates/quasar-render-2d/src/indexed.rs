@@ -46,7 +46,12 @@ impl Palette {
     }
     pub fn image(&self) -> Image {
         let mut pixels = vec![0; 1024];
-        for (p, c) in pixels.chunks_exact_mut(4).zip(self.colors.iter()) {
+        for (p, c) in pixels
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(self.colors.iter())
+        {
             p.copy_from_slice(&c.0);
         }
         Image::new(256, 1, pixels).unwrap()

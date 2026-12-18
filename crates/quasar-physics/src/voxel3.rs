@@ -145,7 +145,9 @@ pub fn smooth_trimesh(
         indices.extend(
             layer
                 .indices
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .map(|t| [t[0] + base, t[1] + base, t[2] + base]),
         );
     }

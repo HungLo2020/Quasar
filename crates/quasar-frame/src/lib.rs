@@ -803,8 +803,8 @@ fn read_rgba_with(gpu: &Gpu, texture: &Texture, buffer: &Buffer) -> GraphicsResu
 
 /// BGRA8 <-> RGBA8 in place, one `u32` per pixel (vectorises).
 fn swap_red_blue(pixels: &mut [u8]) {
-    for pixel in pixels.chunks_exact_mut(4) {
-        let value = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let value = u32::from_le_bytes(*pixel);
         let swapped = (value & 0xff00_ff00) | ((value >> 16) & 0xff) | ((value & 0xff) << 16);
         pixel.copy_from_slice(&swapped.to_le_bytes());
     }

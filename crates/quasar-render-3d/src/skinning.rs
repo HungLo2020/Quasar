@@ -565,13 +565,17 @@ fn read_buffer_vertices(
         .map_err(error)?;
     let mapped = staging.get_mapped_range(..).map_err(error)?;
     let floats: Vec<f32> = mapped
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
         .collect();
     drop(mapped);
     staging.unmap();
     Ok(floats
-        .chunks_exact(12)
+        .as_chunks::<12>()
+        .0
+        .iter()
         .map(|v| Vertex {
             position: [v[0], v[1], v[2]],
             normal: [v[4], v[5], v[6]],
@@ -597,9 +601,9 @@ const PALETTE_CHUNK: u64 = 4 << 20;
 /// Writes `matrices` as native-endian f32 columns into `out`
 /// (64 bytes each) without per-float iterator overhead.
 fn write_matrices(out: &mut [u8], matrices: &[Mat4]) {
-    for (dst, matrix) in out.chunks_exact_mut(64).zip(matrices) {
-        for (column, values) in dst.chunks_exact_mut(16).zip(&matrix.0) {
-            for (bytes, value) in column.chunks_exact_mut(4).zip(values) {
+    for (dst, matrix) in out.as_chunks_mut::<64>().0.iter_mut().zip(matrices) {
+        for (column, values) in dst.as_chunks_mut::<16>().0.iter_mut().zip(&matrix.0) {
+            for (bytes, value) in column.as_chunks_mut::<4>().0.iter_mut().zip(values) {
                 bytes.copy_from_slice(&value.to_ne_bytes());
             }
         }
@@ -760,7 +764,7 @@ impl SkinningPass {
         let total = 16 + palettes.len() * stride;
         self.scratch.clear();
         self.scratch.resize(total, 0);
-        for (bytes, value) in self.scratch[..16].chunks_exact_mut(4).zip([
+        for (bytes, value) in self.scratch[..16].as_chunks_mut::<4>().0.iter_mut().zip([
             crowd.vertex_count,
             crowd.joint_count,
             palettes.len() as u32,
