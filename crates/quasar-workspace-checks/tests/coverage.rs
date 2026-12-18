@@ -45,12 +45,14 @@ fn full_checks_covers_every_crate() {
         .filter(|name| {
             // `-p name` followed by a space, quote or line end, so
             // `quasar-voxel` is not satisfied by `quasar-voxel-mesh`.
-            !checks.match_indices(&format!("-p {name}")).any(|(at, found)| {
-                checks[at + found.len()..]
-                    .chars()
-                    .next()
-                    .is_none_or(|next| !(next.is_alphanumeric() || next == '-' || next == '_'))
-            })
+            !checks
+                .match_indices(&format!("-p {name}"))
+                .any(|(at, found)| {
+                    checks[at + found.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|next| !(next.is_alphanumeric() || next == '-' || next == '_'))
+                })
         })
         .collect();
     assert!(
