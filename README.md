@@ -29,6 +29,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-diagnostics` | Explicit structured logs, spans, counters, bounded failure diagnostics and optional CPU frame timing | None |
 | `quasar-app` | Optional Cargo-native winit/headless lifecycle runner with explicit frame/fixed-tick/input/render phases and suspend/resume hooks | quasar-core, quasar-input, optional quasar-window |
 | `quasar-jobs` | Optional bounded worker pool with cancellation, dependencies, priorities, manual deterministic mode and metrics | None |
+| `quasar-memory` | Generational pools, epoch arenas, reusable scratch vectors, named memory budgets and an opt-in counting allocator, with measured guidance on when std wins ([docs/memory.md](docs/memory.md)) | None |
 | `quasar-profile` | Bounded CPU/GPU frame, upload, resource, synchronization and renderer profiling with p99 summaries | Optional quasar-frame |
 | `quasar-spatial` | Dependency-free 2D/3D AABB/ray/plane/frustum geometry and a deterministic spatial-hash index | None |
 | `quasar-physics` | Optional Rapier 0.36 integration: collision-only worlds, bounded fixed-step dynamics, filters, events and optional spatial indexes | Optional quasar-spatial |

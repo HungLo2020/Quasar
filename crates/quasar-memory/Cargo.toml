@@ -1,0 +1,22 @@
+[package]
+name = "quasar-memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Quasar's optional memory tools: generational pools, epoch arenas, reusable scratch vectors, memory budgets and an opt-in counting allocator."
+
+[features]
+default = []
+# `CountingAllocator`: a global allocator wrapper that counts bytes (one
+# small unsafe impl delegating to the system allocator).
+counting-alloc = []
+
+[[test]]
+name = "counting"
+required-features = ["counting-alloc"]
+
+[[example]]
+name = "memory_benchmark"
+path = "examples/memory_benchmark.rs"

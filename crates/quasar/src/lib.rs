@@ -58,6 +58,8 @@ pub use quasar_input as input;
 pub use quasar_jobs as jobs;
 #[cfg(feature = "math")]
 pub use quasar_math as math;
+#[cfg(feature = "memory")]
+pub use quasar_memory as memory;
 #[cfg(feature = "nav")]
 pub use quasar_nav as nav;
 #[cfg(feature = "net")]

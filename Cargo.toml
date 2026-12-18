@@ -39,6 +39,7 @@ quasar-test = { path = "crates/quasar-test" }
 quasar-tools = { path = "crates/quasar-tools" }
 quasar-reflect = { path = "crates/quasar-reflect" }
 quasar-scene = { path = "crates/quasar-scene" }
+quasar-memory = { path = "crates/quasar-memory" }
 quasar-editor = { path = "crates/quasar-editor" }
 quasar-components = { path = "crates/quasar-components" }
 quasar-world = { path = "crates/quasar-world" }

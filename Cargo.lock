@@ -3259,6 +3259,7 @@ dependencies = [
  "quasar-input",
  "quasar-jobs",
  "quasar-math",
+ "quasar-memory",
  "quasar-nav",
  "quasar-net",
  "quasar-physics",
@@ -3502,6 +3503,10 @@ dependencies = [
  "glam 0.33.12",
  "serde_json",
 ]
+
+[[package]]
+name = "quasar-memory"
+version = "0.2.27"
 
 [[package]]
 name = "quasar-nav"
