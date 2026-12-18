@@ -15,7 +15,7 @@
 //!   functions ([`Natives`]), registered components by field path (through
 //!   `quasar-reflect`), the console and an optional [`Debugger`].
 //! * [`ScriptHost`]: owns a VM with its budget, label and statistics. With
-//!   the `runtime` feature, [`ScriptPlugin`] runs it as an exclusive system
+//!   the `runtime` feature, `ScriptPlugin` runs it as an exclusive system
 //!   in any schedule (usually `FixedTick`, before or after the game's own
 //!   systems).
 

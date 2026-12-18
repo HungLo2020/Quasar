@@ -14,7 +14,7 @@
 //!   composer is built on that thread, so features need not be `Send`.
 //! * [`pipeline`]: data-defined full-screen pass pipelines (shader packs)
 //!   loaded from JSON and WGSL, run after the features.
-//! * `runtime` (feature): `Extract` systems fill [`runtime::Extracted`],
+//! * `runtime` (feature): `Extract` systems fill `runtime::Extracted`,
 //!   the `Render` schedule composes it inline or on the submit thread.
 
 use quasar_frame::{

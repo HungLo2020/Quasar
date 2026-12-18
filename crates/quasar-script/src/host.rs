@@ -261,7 +261,7 @@ pub struct ScriptStats {
 }
 
 /// A VM with its natives, budget, console, debugger and statistics (a
-/// resource when used with [`ScriptPlugin`]).
+/// resource when used with `ScriptPlugin`).
 #[derive(Resource)]
 pub struct ScriptHost<V: ScriptVm> {
     /// The interpreter.

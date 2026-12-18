@@ -1,7 +1,7 @@
 //! Scripted input.
 //!
 //! A script is plain text, one event per line, applied at the start of the
-//! given frame (1-based, as in [`FrameTime`](quasar_runtime::FrameTime)):
+//! given frame (1-based, as in [`quasar_runtime::FrameTime`]):
 //!
 //! ```text
 //! # comments and blank lines are ignored

@@ -6,8 +6,8 @@
 //! * [`stream`]: deterministic load and unload plans under per-update,
 //!   in-flight and memory budgets, with level-to-status ladders.
 //! * [`store`]: cell codecs and stores (memory, directory) for save and load.
-//! * `runtime` (feature `runtime`): [`WorldStreams`](runtime::WorldStreams)
-//!   and [`StreamingSource`](runtime::StreamingSource) for quasar-runtime
+//! * `runtime` (feature `runtime`): [`runtime::WorldStreams`]
+//!   and [`runtime::StreamingSource`] for quasar-runtime
 //!   apps.
 //!
 //! Everything except the `runtime` module works without the engine layer.

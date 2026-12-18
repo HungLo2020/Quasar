@@ -2,7 +2,7 @@
 //!
 //! `quasar` re-exports the runtime ([`runtime`]) and ECS ([`ecs`]), which are
 //! always present, and every other Quasar crate behind a Cargo feature of
-//! the same name (`render-3d` is [`render_3d`], `vulkanic-gal` is [`gal`]).
+//! the same name (`render-3d` is `render_3d`, `vulkanic-gal` is `gal`).
 //! `full` enables everything. Every crate stays usable on its own; this
 //! crate only gathers them.
 //!
