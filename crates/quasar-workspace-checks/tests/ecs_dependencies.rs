@@ -94,3 +94,40 @@ fn the_facade_still_owns_bevy() {
         "quasar-ecs pins bevy_ecs exactly"
     );
 }
+
+/// The integrated layer sits on top of the crates: no lower crate may depend
+/// on it (requirement 17, the layer is optional).
+#[test]
+fn lower_crates_do_not_depend_on_the_engine_layer() {
+    // Engine-layer crates, which may depend on each other.
+    const LAYER: &[&str] = &[
+        "quasar",
+        "quasar-ecs",
+        "quasar-ecs-macros",
+        "quasar-runtime",
+        "quasar-test",
+        "quasar-tools",
+        "quasar-workspace-checks",
+    ];
+    let banned = ["quasar-ecs", "quasar-runtime", "quasar-test", "quasar-tools", "quasar "];
+    let mut violations = Vec::new();
+    for member in members() {
+        let name = member.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if member.starts_with(root().join("examples")) || LAYER.contains(&name) {
+            continue;
+        }
+        let manifest = fs::read_to_string(member.join("Cargo.toml")).expect("manifest");
+        for line in manifest.lines() {
+            let line = line.trim_start();
+            let key = format!("{} ", line.split(['=', '.']).next().unwrap_or("").trim());
+            if banned.iter().any(|b| key.starts_with(b) && key.trim() == b.trim()) {
+                violations.push(format!("{name}: {line}"));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "lower crates must not depend on the engine layer:\n  {}",
+        violations.join("\n  ")
+    );
+}
