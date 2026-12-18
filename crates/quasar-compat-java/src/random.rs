@@ -22,23 +22,41 @@ impl JavaRandom {
         }
     }
 
+    /// Continues from a raw (already scrambled) 48-bit state and a cached
+    /// `nextNextGaussian`, as returned by [`state`](Self::state) and
+    /// [`cached_gaussian`](Self::cached_gaussian).
+    pub fn from_state(raw: i64, cached_gaussian: Option<f64>) -> Self {
+        Self {
+            seed: raw & MASK,
+            next_next_gaussian: cached_gaussian,
+        }
+    }
+
+    /// The cached `nextNextGaussian`, if any.
+    pub fn cached_gaussian(&self) -> Option<f64> {
+        self.next_next_gaussian
+    }
+
     /// `setSeed(seed)`.
     pub fn set_seed(&mut self, seed: i64) {
         *self = Self::new(seed);
     }
 
     /// The internal 48-bit state (already scrambled).
+    #[inline]
     pub fn state(&self) -> i64 {
         self.seed
     }
 
     /// `next(bits)`.
+    #[inline]
     pub fn next_bits(&mut self, bits: u32) -> i32 {
         self.seed = (self.seed.wrapping_mul(MULTIPLIER).wrapping_add(ADDEND)) & MASK;
         (self.seed as u64 >> (48 - bits)) as i32
     }
 
     /// `nextInt()`.
+    #[inline]
     pub fn next_int(&mut self) -> i32 {
         self.next_bits(32)
     }
@@ -47,6 +65,7 @@ impl JavaRandom {
     ///
     /// # Panics
     /// If `bound <= 0`, like Java's `IllegalArgumentException`.
+    #[inline]
     pub fn next_int_bounded(&mut self, bound: i32) -> i32 {
         assert!(bound > 0, "bound must be positive");
         let mut r = self.next_bits(31);
@@ -65,21 +84,25 @@ impl JavaRandom {
     }
 
     /// `nextLong()`.
+    #[inline]
     pub fn next_long(&mut self) -> i64 {
         (i64::from(self.next_bits(32)) << 32).wrapping_add(i64::from(self.next_bits(32)))
     }
 
     /// `nextBoolean()`.
+    #[inline]
     pub fn next_boolean(&mut self) -> bool {
         self.next_bits(1) != 0
     }
 
     /// `nextFloat()`.
+    #[inline]
     pub fn next_float(&mut self) -> f32 {
         self.next_bits(24) as f32 / (1 << 24) as f32
     }
 
     /// `nextDouble()`.
+    #[inline]
     pub fn next_double(&mut self) -> f64 {
         ((i64::from(self.next_bits(26)) << 27) + i64::from(self.next_bits(27))) as f64
             * (1.0 / (1u64 << 53) as f64)

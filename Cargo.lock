@@ -3368,9 +3368,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "quasar-compat-hotspot"
+version = "0.2.28"
+
+[[package]]
 name = "quasar-compat-java"
 version = "0.2.28"
 dependencies = [
+ "quasar-compat-hotspot",
  "quasar-core",
 ]
 

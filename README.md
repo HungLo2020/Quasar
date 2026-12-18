@@ -149,7 +149,8 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-replicate` | Client/server networking: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, ECS replication with interest and budgets, prediction, lag compensation, listen mode ([docs/networking.md](docs/networking.md)) |
 | `quasar-script` | Hosted script VMs: a trait for content-script interpreters run as a budgeted tick step, with GSC-style threads (wait, waittill, notify, endon), natives, reflected fields, console and debugger hooks ([docs/scripting.md](docs/scripting.md)) |
 | `quasar-editor` | Optional editor: scene edits as validated, undoable commands shared by an editor shell on `quasar-ui` (hierarchy, inspector, asset browser, viewport), a command line and `editor.*` remote queries; `gui` feature opens a window ([docs/editor.md](docs/editor.md)) |
-| `quasar-compat-java` | Optional Java-compatible algorithms for parity ports: `java.util.Random`, `StrictMath.log`, fastutil hash order, Minecraft's `Mth` table, xoroshiro128++ |
+| `quasar-compat-java` | Optional Java-compatible algorithms for parity ports: `java.util.Random`, `StrictMath.log`, fastutil hash order, Minecraft's `Mth` table, Minecraft's random sources (Xoroshiro, Legacy, positional, `WorldgenRandom`), checked against real Minecraft 1.21.10 |
+| `quasar-compat-hotspot` | **GPL-2.0-only.** HotSpot's x86-64 `Math.log`, bit-exact, for Java parity (Minecraft's Gaussians) |
 
 Deterministic mode (`quasar_runtime::determinism`) makes the tick schedules
 ordered, adds seeded RNG streams and a math policy, and hashes registered
