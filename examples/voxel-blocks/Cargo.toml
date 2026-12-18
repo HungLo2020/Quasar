@@ -16,7 +16,11 @@ desktop = [
 
 [dependencies]
 quasar-app.workspace = true
+quasar-compat-java.workspace = true
 quasar-core.workspace = true
+quasar-ecs.workspace = true
+quasar-runtime.workspace = true
+quasar-sim.workspace = true
 quasar-diagnostics.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan"] }
 quasar-input.workspace = true

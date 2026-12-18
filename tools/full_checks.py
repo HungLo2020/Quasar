@@ -444,6 +444,31 @@ SECTIONS: list[list] = [
                 "xvfb-run -a cargo run --locked --release -p voxel-blocks -- --benchmark --benchmark-frames 30 --benchmark-file /tmp/voxel-blocks-profile.json\nxvfb-run -a cargo run --locked --release -p voxel-drift -- --benchmark --benchmark-frames 30 --benchmark-file /tmp/voxel-drift-profile.json"
             ]
         ]
+    ],
+    [
+        "engine",
+        [
+            [
+                "Test the engine layer crates",
+                "cargo test --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-compat-java -p quasar -p engine-hello\ncargo test --locked -p quasar-ecs --all-features\ncargo test --locked -p quasar-ecs --no-default-features\ncargo test --locked -p quasar-runtime --no-default-features\ncargo test --locked -p quasar-workspace-checks"
+            ],
+            [
+                "Lint the engine layer crates",
+                "cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-compat-java -p quasar -p engine-hello --all-targets --all-features -- -D warnings\ncargo clippy --locked -p quasar-ecs -p quasar-runtime --all-targets --no-default-features -- -D warnings"
+            ],
+            [
+                "Check the umbrella crate's features one at a time",
+                "for f in core math input window app jobs sim config storage assets diagnostics profile spatial physics animation nav text ui audio net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools test compat-java; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done"
+            ],
+            [
+                "Run the engine fixture gates",
+                "cargo test --locked -p voxel-blocks --test runtime_replay\ncargo test --locked -p pong --bin pong scripted\ncargo run --locked -p voxel-blocks -- --server --autoplay --ticks 200"
+            ],
+            [
+                "Run the engine examples headless",
+                "cargo run --locked -p engine-hello\ncargo run --locked -p quasar-runtime --example runtime-headless\ncargo build --locked -p quasar-tools --example remote\ntarget/debug/engine-hello --remote 127.0.0.1:7799 & PID=$!\nsleep 1\ntarget/debug/examples/remote 127.0.0.1:7799 '{\"cmd\":\"ping\"}' '{\"cmd\":\"step\",\"ticks\":5}' '{\"cmd\":\"quit\"}' | grep -q '\"result\":\"pong\"' || { kill $PID; exit 1; }\nwait $PID"
+            ]
+        ]
     ]
 ]
 

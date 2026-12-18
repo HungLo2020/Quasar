@@ -848,6 +848,21 @@ impl BlockWorld {
         volume
     }
 
+    /// Whether `cell` blocks movement (unloaded columns count as solid so
+    /// nothing falls out of the world).
+    pub fn is_solid(&self, cell: IVec3) -> bool {
+        if !(0..WORLD_TOP).contains(&cell.y) {
+            return cell.y < 0;
+        }
+        if !self
+            .columns
+            .contains(&(cell.x.div_euclid(EDGE), cell.z.div_euclid(EDGE)))
+        {
+            return true;
+        }
+        self.solid_height(cell) > 0.0
+    }
+
     /// Loaded column coordinates.
     pub fn columns(&self) -> Vec<(i32, i32)> {
         self.columns.iter().copied().collect()

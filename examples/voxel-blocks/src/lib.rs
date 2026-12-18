@@ -3,6 +3,7 @@
 //! light, cutout and translucent layers, connectivity culling).
 pub mod content;
 pub mod render;
+pub mod server;
 pub mod settings;
 pub mod terrain;
 pub mod world;
@@ -46,6 +47,9 @@ pub fn diagnostics(settings: &Settings) -> Diagnostics {
 }
 
 pub fn run_headless(settings: Settings, diagnostics: Diagnostics) -> Result<()> {
+    if settings.server {
+        return run_server(&settings);
+    }
     let config = HeadlessConfig {
         ticks: settings.ticks,
         step: std::time::Duration::from_secs_f64(1.0 / 60.0),
@@ -219,4 +223,25 @@ fn render_screenshot(
     graphics.release(&gal).map_err(err)?;
     gal.wait().map_err(err)?;
     Ok(prepare.iter().sum::<f64>() / prepare.len().max(1) as f64)
+}
+
+/// `--server`: the 20 Hz runtime server for `--ticks` ticks.
+fn run_server(settings: &Settings) -> Result<()> {
+    use quasar_runtime::prelude::*;
+    let mut app = server::run_ticks(
+        server::ServerSettings {
+            seed: settings.seed,
+            radius: settings.radius,
+            workers: settings.workers,
+            autoplay: settings.autoplay,
+        },
+        settings.ticks,
+    );
+    let world = app.world_mut();
+    let mobs = world.resource::<EntityOrder<server::Mobs>>().len();
+    let issued = world.resource::<NetworkIds>().peek().0 - 1;
+    let tick = world.resource::<Clock>().tick();
+    let hash = quasar_runtime::determinism::state_hash(world);
+    println!("voxel-blocks server ticks={tick} mobs={mobs} spawned={issued} hash={hash}");
+    Ok(())
 }

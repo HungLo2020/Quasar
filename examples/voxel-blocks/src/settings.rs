@@ -6,6 +6,8 @@ use std::path::PathBuf;
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub headless: bool,
+    /// Run the 20 Hz server simulation (mobs, ordered tick) on the runtime.
+    pub server: bool,
     pub ticks: u64,
     pub seed: u64,
     pub width: u32,
@@ -27,6 +29,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             headless: false,
+            server: false,
             ticks: 600,
             seed: 0xb10c,
             width: 1280,
@@ -75,6 +78,10 @@ impl Settings {
                     std::process::exit(0);
                 }
                 "--headless" => settings.headless = true,
+                "--server" => {
+                    settings.server = true;
+                    settings.headless = true;
+                }
                 "--autoplay" => settings.autoplay = true,
                 "--no-occlusion" => settings.occlusion = false,
                 "--sculpted" => settings.sculpted = true,
@@ -128,6 +135,7 @@ USAGE:
 
 OPTIONS:
     --headless                 Run deterministic ticks without a window
+    --server                   Run the 20 Hz server (mobs, ordered tick) headless
     --ticks N                  Headless tick budget (default 600)
     --seed N                   World seed
     --radius N                 View radius in chunks (default 8)

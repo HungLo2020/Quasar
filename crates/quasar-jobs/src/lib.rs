@@ -294,7 +294,9 @@ impl JobContext {
 pub struct JobHandle<T> {
     inner: Arc<Inner>,
     id: JobId,
-    receiver: Receiver<ErasedOutcome>,
+    // Behind a lock so handles are `Sync` (shareable, storable in ECS
+    // resources); only one waiter receives at a time anyway.
+    receiver: Mutex<Receiver<ErasedOutcome>>,
     cancel: Arc<AtomicBool>,
     status: Arc<AtomicU8>,
     taken: AtomicBool,
@@ -344,6 +346,8 @@ impl<T: Send + 'static> JobHandle<T> {
         }
         let outcome = self
             .receiver
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
             .recv()
             .map_err(|_| JobError::internal("job completion channel disconnected"))?;
         self.taken.store(true, AtomicOrdering::Release);
@@ -363,7 +367,11 @@ impl<T: Send + 'static> JobHandle<T> {
         if self.taken.load(AtomicOrdering::Acquire) {
             return None;
         }
-        match self.receiver.recv_timeout(timeout) {
+        let receiver = self
+            .receiver
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        match receiver.recv_timeout(timeout) {
             Ok(outcome) => {
                 self.taken.store(true, AtomicOrdering::Release);
                 Some(decode::<T>(outcome))
@@ -379,7 +387,11 @@ impl<T: Send + 'static> JobHandle<T> {
         if self.taken.load(AtomicOrdering::Acquire) {
             return None;
         }
-        match self.receiver.try_recv() {
+        // Another thread is waiting on this handle: it will take the result.
+        let Ok(receiver) = self.receiver.try_lock() else {
+            return None;
+        };
+        match receiver.try_recv() {
             Ok(outcome) => {
                 self.taken.store(true, AtomicOrdering::Release);
                 Some(decode::<T>(outcome))
@@ -676,7 +688,7 @@ impl JobPool {
         Ok(JobHandle {
             inner: Arc::clone(&self.inner),
             id,
-            receiver,
+            receiver: Mutex::new(receiver),
             cancel,
             status,
             taken: AtomicBool::new(false),
