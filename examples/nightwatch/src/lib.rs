@@ -7,6 +7,7 @@ mod geometry;
 pub mod map;
 #[cfg(feature = "graphics")]
 mod models;
+pub mod net;
 pub mod props;
 #[cfg(feature = "graphics")]
 pub mod render;

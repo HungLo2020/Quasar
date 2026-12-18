@@ -2270,6 +2270,7 @@ dependencies = [
  "quasar-profile",
  "quasar-render-2d",
  "quasar-render-3d",
+ "quasar-replicate",
  "quasar-runtime",
  "quasar-test",
  "quasar-window",

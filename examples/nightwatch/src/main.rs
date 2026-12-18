@@ -14,6 +14,10 @@ fn main() {
     }
 }
 fn run() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "--net-bots") {
+        return run_net(&args, i);
+    }
     let Some(settings) = Settings::parse(std::env::args().skip(1))? else {
         return Ok(());
     };
@@ -67,4 +71,37 @@ fn run() -> Result<()> {
     {
         Err("desktop disabled; use --headless".into())
     }
+}
+
+/// `--net-bots N [--ticks N]`: a 60 Hz bot match over a simulated network.
+fn run_net(args: &[String], at: usize) -> Result<()> {
+    let number = |i: usize, flag: &str| -> Result<u32> {
+        args.get(i)
+            .ok_or_else(|| format!("{flag} needs a value"))?
+            .parse()
+            .map_err(|_| format!("{flag} needs a number").into())
+    };
+    let mut config = nightwatch::net::ArenaConfig {
+        bots: number(at + 1, "--net-bots")?,
+        ..Default::default()
+    };
+    if let Some(i) = args.iter().position(|a| a == "--ticks") {
+        config.ticks = number(i + 1, "--ticks")?;
+    }
+    let r = nightwatch::net::run_arena(config);
+    println!(
+        "nightwatch net bots={} ticks={} shots={} rewound_hits={} present_hits={} corrections={} converged={} server_ms_mean={:.3} server_ms_max={:.3} bytes_per_client_second={:.0} hash={:016x}",
+        r.connected,
+        r.ticks,
+        r.shots.shots,
+        r.shots.rewound_hits,
+        r.shots.present_hits,
+        r.corrections,
+        r.converged,
+        r.server_ms_mean,
+        r.server_ms_max,
+        r.bytes_per_client_second,
+        r.match_hash
+    );
+    Ok(())
 }

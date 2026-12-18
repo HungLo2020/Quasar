@@ -43,7 +43,7 @@ after its gate passes.
 | 2 | Voxel fixture passes a Minecraft-policy conformance kit for sections and light | `cargo test -p voxel-blocks --test conformance` |
 | 2 | Shooter runs a 1,024-slot pool in slot order with snapshot hashes | `cargo test -p nightwatch --no-default-features --test slots` (and `--test map` for the brush map) |
 | 3 | Voxel retained terrain, far terrain and shader-pack golden images (GPU culling and fallback identical); shooter draws 4,000+ props through portals, GPU and CPU culling identical, golden image, measured frame time | `cargo test -p voxel-blocks --test render -- --include-ignored` and `cargo test -p nightwatch --test props -- --include-ignored --nocapture` (both in `python3 tools/full_checks.py -s engine`) |
-| 4 | Voxel server plus bots over TCP with its own codec; shooter 64 bots over simulated latency | `cargo test -p voxel-blocks --test net` and `cargo test -p nightwatch --test net` |
+| 4 | Voxel server plus bots over TCP with its own codec; shooter 64 bots over simulated latency | `cargo test -p voxel-blocks --test net` and `cargo test -p nightwatch --no-default-features --test net` (both in `python3 tools/full_checks.py -s engine`) |
 | 5 | Everything above stays green with scripts and registries | `python3 tools/full_checks.py -s engine` |
 | 6 | Fixture levels built by the editor and by CLI with the same commands | `cargo test -p quasar-editor` |
 | 7 | Frame and memory budgets enforced | `python3 tools/full_checks.py -s engine-budgets` |

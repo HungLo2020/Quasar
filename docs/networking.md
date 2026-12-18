@@ -134,6 +134,20 @@ dedicated server and client over TCP tick for tick, and runs the player
 with four bots over TCP, twice, with identical results and every client
 mirroring the server exactly.
 
+### Shooter fixture: 64 bots at 60 Hz
+
+`examples/nightwatch/src/net.rs` plays a 60 Hz deathmatch between 64 bot
+clients and an authoritative server over the simulated network (about
+50 ms each way, jitter, 2% loss, 1% duplication). Commands go out
+unreliably with the last four repeated; clients predict their movement and
+reconcile with the server's echo of their last processed command; the server
+broadcasts unreliable snapshots and checks shots against `HitboxHistory`
+at the shooter's view time. `cargo test -p nightwatch --no-default-features
+--test net` (and `nightwatch --net-bots 64 --ticks 600`) checks that every
+bot connects and converges on the server's state, that shots hit after
+rewind, far fewer would hit the same player without it, the server tick
+fits in 16.7 ms, and the same seed replays the same match.
+
 ## Example and tests
 
 `cargo run -p quasar-net --example net_duel` runs a two-player rollback duel

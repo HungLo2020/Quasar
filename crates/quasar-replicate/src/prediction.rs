@@ -252,6 +252,11 @@ impl<I: Clone> InputQueue<I> {
         self.last.as_ref().map(|(t, _)| *t)
     }
 
+    /// Whether the input for `tick` is waiting.
+    pub fn contains(&self, tick: u32) -> bool {
+        self.inputs.contains_key(&tick)
+    }
+
     /// Inputs waiting for their tick.
     pub fn buffered(&self) -> usize {
         self.inputs.len()
