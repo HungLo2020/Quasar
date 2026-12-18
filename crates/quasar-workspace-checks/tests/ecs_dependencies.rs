@@ -109,7 +109,13 @@ fn lower_crates_do_not_depend_on_the_engine_layer() {
         "quasar-tools",
         "quasar-workspace-checks",
     ];
-    let banned = ["quasar-ecs", "quasar-runtime", "quasar-test", "quasar-tools", "quasar "];
+    let banned = [
+        "quasar-ecs",
+        "quasar-runtime",
+        "quasar-test",
+        "quasar-tools",
+        "quasar ",
+    ];
     let mut violations = Vec::new();
     for member in members() {
         let name = member.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -120,7 +126,10 @@ fn lower_crates_do_not_depend_on_the_engine_layer() {
         for line in manifest.lines() {
             let line = line.trim_start();
             let key = format!("{} ", line.split(['=', '.']).next().unwrap_or("").trim());
-            if banned.iter().any(|b| key.starts_with(b) && key.trim() == b.trim()) {
+            if banned
+                .iter()
+                .any(|b| key.starts_with(b) && key.trim() == b.trim())
+            {
                 violations.push(format!("{name}: {line}"));
             }
         }
