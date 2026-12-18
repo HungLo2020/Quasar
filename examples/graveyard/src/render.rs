@@ -1,7 +1,7 @@
 //! The graveyard scene: geometry, lights, volumetric fog and post.
 use crate::world::{HALF, Kind, Piece, World};
 use quasar_core::noise::{Fractal, Noise};
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget, texture_2d};
+use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_render_3d::{
     Attenuation, ColorGrade, CookiePattern, Light, LightClusters, LightCookie, Lighting,
     LitCamera3D, LitMaterial, Mat4, Mesh, MeshData, PassOptions, PostChain, PostSettings,
@@ -304,27 +304,7 @@ fn texture(
     size: u32,
     pixels: &[u8],
 ) -> GraphicsResult<(Texture, TextureView)> {
-    use vulkanic_gal::{TexelCopyBufferLayout, TextureFormat, TextureUsages};
-    let texture = texture_2d(
-        &gpu.device,
-        label,
-        size,
-        size,
-        TextureFormat::Rgba8Unorm,
-        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-    )?;
-    gpu.queue.write_texture(
-        texture.as_image_copy(),
-        pixels,
-        TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(size * 4),
-            rows_per_image: Some(size),
-        },
-        texture.size(),
-    );
-    let view = texture.create_view(&Default::default());
-    Ok((texture, view))
+    quasar_frame::rgba8_texture(gpu, label, size, size, pixels)
 }
 
 /// Linear-light texels from a colour function over `[0, 1)²`.

@@ -1,6 +1,5 @@
 //! Procedural geometry and a shared white texture; no external assets required.
-use quasar_frame::{Gpu, GraphicsResult, texture_2d};
-use quasar_render_3d::Vertex;
+use quasar_frame::{Gpu, GraphicsResult};
 use vulkanic_gal::*;
 pub(crate) fn upload_white(gal: &Gpu) -> GraphicsResult<(Texture, TextureView)> {
     upload_rgba(gal, 1, 1, vec![255; 4])
@@ -35,83 +34,5 @@ fn upload_rgba(
     height: u32,
     pixels: Vec<u8>,
 ) -> GraphicsResult<(Texture, TextureView)> {
-    let texture = texture_2d(
-        &gal.device,
-        "Nightwatch procedural texture",
-        width,
-        height,
-        TextureFormat::Rgba8Unorm,
-        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-    )?;
-    gal.queue.write_texture(
-        texture.as_image_copy(),
-        &pixels,
-        TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(width * 4),
-            rows_per_image: Some(height),
-        },
-        texture.size(),
-    );
-    let view = texture.create_view(&Default::default());
-    Ok((texture, view))
-}
-
-pub(crate) fn cube() -> (Vec<Vertex>, Vec<u32>) {
-    let faces = [
-        (
-            [0., 0., 1.],
-            [[-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.]],
-        ),
-        (
-            [0., 0., -1.],
-            [
-                [1., -1., -1.],
-                [-1., -1., -1.],
-                [-1., 1., -1.],
-                [1., 1., -1.],
-            ],
-        ),
-        (
-            [1., 0., 0.],
-            [[1., -1., 1.], [1., -1., -1.], [1., 1., -1.], [1., 1., 1.]],
-        ),
-        (
-            [-1., 0., 0.],
-            [
-                [-1., -1., -1.],
-                [-1., -1., 1.],
-                [-1., 1., 1.],
-                [-1., 1., -1.],
-            ],
-        ),
-        (
-            [0., 1., 0.],
-            [[-1., 1., 1.], [1., 1., 1.], [1., 1., -1.], [-1., 1., -1.]],
-        ),
-        (
-            [0., -1., 0.],
-            [
-                [-1., -1., -1.],
-                [1., -1., -1.],
-                [1., -1., 1.],
-                [-1., -1., 1.],
-            ],
-        ),
-    ];
-    let uvs = [[0., 1.], [1., 1.], [1., 0.], [0., 0.]];
-    let mut vertices = Vec::with_capacity(24);
-    let mut indices = Vec::with_capacity(36);
-    for (normal, corners) in faces {
-        let base = vertices.len() as u32;
-        for (corner, uv) in corners.into_iter().zip(uvs) {
-            vertices.push(Vertex {
-                position: corner,
-                normal,
-                uv,
-            });
-        }
-        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-    (vertices, indices)
+    quasar_frame::rgba8_texture(gal, "Nightwatch procedural texture", width, height, &pixels)
 }

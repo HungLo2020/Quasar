@@ -23,7 +23,10 @@ impl Graphics {
     pub fn new(gal: &Gpu) -> GraphicsResult<Self> {
         let state_3d = RenderState3D::new(gal)?;
         let state_2d = RenderState2D::new(gal)?;
-        let (cube_vertices, cube_indices) = cube();
+        let quasar_render_3d::MeshData {
+            vertices: cube_vertices,
+            indices: cube_indices,
+        } = quasar_render_3d::MeshData::cube();
         let cube = Mesh::upload(gal, &cube_vertices, &cube_indices)?;
         let (sphere_vertices, sphere_indices) = sphere(14, 20);
         let sphere = match Mesh::upload(gal, &sphere_vertices, &sphere_indices) {
@@ -407,85 +410,7 @@ fn quaternion(x: f32, y: f32, z: f32, w: f32) -> Mat4 {
 }
 
 fn upload_white(gal: &Gpu) -> GraphicsResult<(Texture, TextureView)> {
-    let texture = quasar_frame::texture_2d(
-        &gal.device,
-        "Playground white",
-        1,
-        1,
-        vulkanic_gal::TextureFormat::Rgba8Unorm,
-        vulkanic_gal::TextureUsages::TEXTURE_BINDING | vulkanic_gal::TextureUsages::COPY_DST,
-    )?;
-    gal.queue.write_texture(
-        texture.as_image_copy(),
-        &[255; 4],
-        vulkanic_gal::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(4),
-            rows_per_image: Some(1),
-        },
-        texture.size(),
-    );
-    let view = texture.create_view(&Default::default());
-    Ok((texture, view))
-}
-
-fn cube() -> (Vec<Vertex>, Vec<u32>) {
-    let faces = [
-        (
-            [0., 0., 1.],
-            [[-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.]],
-        ),
-        (
-            [0., 0., -1.],
-            [
-                [1., -1., -1.],
-                [-1., -1., -1.],
-                [-1., 1., -1.],
-                [1., 1., -1.],
-            ],
-        ),
-        (
-            [1., 0., 0.],
-            [[1., -1., 1.], [1., -1., -1.], [1., 1., -1.], [1., 1., 1.]],
-        ),
-        (
-            [-1., 0., 0.],
-            [
-                [-1., -1., -1.],
-                [-1., -1., 1.],
-                [-1., 1., 1.],
-                [-1., 1., -1.],
-            ],
-        ),
-        (
-            [0., 1., 0.],
-            [[-1., 1., 1.], [1., 1., 1.], [1., 1., -1.], [-1., 1., -1.]],
-        ),
-        (
-            [0., -1., 0.],
-            [
-                [-1., -1., -1.],
-                [1., -1., -1.],
-                [1., -1., 1.],
-                [-1., -1., 1.],
-            ],
-        ),
-    ];
-    let uvs = [[0., 1.], [1., 1.], [1., 0.], [0., 0.]];
-    let mut vertices = Vec::with_capacity(24);
-    let mut indices = Vec::with_capacity(36);
-    for (normal, corners) in faces {
-        let base = vertices.len() as u32;
-        for (corner, uv) in corners.into_iter().zip(uvs) {
-            vertices.push(Vertex {
-                position: corner,
-                normal,
-                uv,
-            });
-        }
-        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-    (vertices, indices)
+    quasar_frame::rgba8_texture(gal, "Playground white", 1, 1, &[255; 4])
 }
 
 fn sphere(rings: u32, sectors: u32) -> (Vec<Vertex>, Vec<u32>) {

@@ -1,14 +1,10 @@
 //! One shared native device for raw wgpu commands, 3D and 2D drawing.
-use quasar_frame::{FrameReport, Gpu, GraphicsResult, OffscreenTarget, RenderTarget, texture_2d};
+use quasar_frame::{FrameReport, Gpu, GraphicsResult, OffscreenTarget, RenderTarget};
 use quasar_render_2d::{
     Canvas, DisplayOptions, LoadOp, Rect, RenderState2D, Sprite, TextureId, Textures,
 };
-use quasar_render_3d::{
-    Camera3D, Draw3D, Mat4, Material, Mesh, PassOptions, RenderState3D, Vertex,
-};
-use vulkanic_gal::{
-    CommandBuffer, SubmissionIndex, Texture, TextureFormat, TextureUsages, TextureView,
-};
+use quasar_render_3d::{Camera3D, Draw3D, Mat4, Material, Mesh, PassOptions, RenderState3D};
+use vulkanic_gal::{CommandBuffer, SubmissionIndex, Texture, TextureView};
 pub struct Demo {
     pub two_d: RenderState2D,
     pub three_d: RenderState3D,
@@ -22,17 +18,12 @@ impl Demo {
     pub fn new(gpu: &Gpu) -> GraphicsResult<Self> {
         let mut two_d = RenderState2D::new(gpu)?;
         let three_d = RenderState3D::new(gpu)?;
-        let (v, i) = cube();
+        let quasar_render_3d::MeshData {
+            vertices: v,
+            indices: i,
+        } = quasar_render_3d::MeshData::cube();
         let mesh = Mesh::upload(gpu, &v, &i)?;
-        let image = texture_2d(
-            &gpu.device,
-            "shared checker",
-            8,
-            8,
-            TextureFormat::Rgba8Unorm,
-            TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
-        )?;
-        let pixels: Vec<_> = (0..64)
+        let pixels: Vec<u8> = (0..64)
             .flat_map(|i| {
                 if (i % 8 / 2 + i / 8 / 2) % 2 == 0 {
                     [225, 170, 75, 255]
@@ -41,17 +32,8 @@ impl Demo {
                 }
             })
             .collect();
-        gpu.queue.write_texture(
-            image.as_image_copy(),
-            &pixels,
-            vulkanic_gal::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(32),
-                rows_per_image: Some(8),
-            },
-            image.size(),
-        );
-        let image_view = image.create_view(&Default::default());
+        let (image, image_view) =
+            quasar_frame::rgba8_texture(gpu, "shared checker", 8, 8, &pixels)?;
         let mut textures = Textures::default();
         let shared_id = two_d.register_texture(gpu, &mut textures, &image_view)?;
         Ok(Self {
@@ -151,67 +133,6 @@ pub fn submit_explicit(
         },
     ))
 }
-pub fn cube() -> (Vec<Vertex>, Vec<u32>) {
-    let faces = [
-        (
-            [0., 0., 1.],
-            [[-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.]],
-        ),
-        (
-            [0., 0., -1.],
-            [
-                [1., -1., -1.],
-                [-1., -1., -1.],
-                [-1., 1., -1.],
-                [1., 1., -1.],
-            ],
-        ),
-        (
-            [1., 0., 0.],
-            [[1., -1., 1.], [1., -1., -1.], [1., 1., -1.], [1., 1., 1.]],
-        ),
-        (
-            [-1., 0., 0.],
-            [
-                [-1., -1., -1.],
-                [-1., -1., 1.],
-                [-1., 1., 1.],
-                [-1., 1., -1.],
-            ],
-        ),
-        (
-            [0., 1., 0.],
-            [[-1., 1., 1.], [1., 1., 1.], [1., 1., -1.], [-1., 1., -1.]],
-        ),
-        (
-            [0., -1., 0.],
-            [
-                [-1., -1., -1.],
-                [1., -1., -1.],
-                [1., -1., 1.],
-                [-1., -1., 1.],
-            ],
-        ),
-    ];
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
-    for (normal, positions) in faces {
-        let base = vertices.len() as u32;
-        for (position, uv) in positions
-            .into_iter()
-            .zip([[0., 1.], [1., 1.], [1., 0.], [0., 0.]])
-        {
-            vertices.push(Vertex {
-                position,
-                normal,
-                uv,
-            });
-        }
-        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-    (vertices, indices)
-}
-
 pub struct Offscreen {
     inner: OffscreenTarget,
     pub target: RenderTarget,

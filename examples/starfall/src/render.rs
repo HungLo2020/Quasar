@@ -10,9 +10,7 @@ use quasar_profile::RendererStats;
 use quasar_render_2d::RenderStats as Stats2D;
 use quasar_render_2d::{Canvas, DisplayOptions, LoadOp, Rect, RenderState2D, Textures};
 use quasar_render_3d::RenderStats as Stats3D;
-use quasar_render_3d::{
-    Camera3D, Draw3D, Mat4, Material, Mesh, PassOptions, RenderState3D, Vertex,
-};
+use quasar_render_3d::{Camera3D, Draw3D, Mat4, Material, Mesh, PassOptions, RenderState3D};
 use quasar_render_graph::{
     Composer, FeatureContext, FeatureOutput, FeatureStats, OwnedSnapshot, RenderFeature,
     RenderSnapshot,
@@ -44,7 +42,7 @@ pub struct WorldFeature {
 impl WorldFeature {
     pub fn new(gal: &Gpu, texture: &TextureData) -> GraphicsResult<Self> {
         let mut three_d = RenderState3D::new(gal)?;
-        let (vertices, indices) = cube();
+        let quasar_render_3d::MeshData { vertices, indices } = quasar_render_3d::MeshData::cube();
         let mut mesh = match Mesh::upload(gal, &vertices, &indices) {
             Ok(mesh) => mesh,
             Err(error) => {
@@ -499,89 +497,5 @@ fn hud(canvas: &mut Canvas, world: &GameWorld) {
 }
 
 fn upload_texture(gal: &Gpu, data: &TextureData) -> GraphicsResult<(Texture, TextureView)> {
-    let expected = data.width as usize * data.height as usize * 4;
-    if data.rgba.len() != expected || data.width == 0 || data.height == 0 {
-        return Err(quasar_frame::error("invalid RGBA texture dimensions"));
-    }
-    let texture = quasar_frame::texture_2d(
-        &gal.device,
-        "Starfall image",
-        data.width,
-        data.height,
-        vulkanic_gal::TextureFormat::Rgba8Unorm,
-        vulkanic_gal::TextureUsages::TEXTURE_BINDING | vulkanic_gal::TextureUsages::COPY_DST,
-    )?;
-    gal.queue.write_texture(
-        texture.as_image_copy(),
-        &data.rgba,
-        vulkanic_gal::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(data.width * 4),
-            rows_per_image: Some(data.height),
-        },
-        texture.size(),
-    );
-    let view = texture.create_view(&Default::default());
-    Ok((texture, view))
-}
-
-fn cube() -> (Vec<Vertex>, Vec<u32>) {
-    let faces = [
-        (
-            [0., 0., 1.],
-            [[-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.]],
-        ),
-        (
-            [0., 0., -1.],
-            [
-                [1., -1., -1.],
-                [-1., -1., -1.],
-                [-1., 1., -1.],
-                [1., 1., -1.],
-            ],
-        ),
-        (
-            [1., 0., 0.],
-            [[1., -1., 1.], [1., -1., -1.], [1., 1., -1.], [1., 1., 1.]],
-        ),
-        (
-            [-1., 0., 0.],
-            [
-                [-1., -1., -1.],
-                [-1., -1., 1.],
-                [-1., 1., 1.],
-                [-1., 1., -1.],
-            ],
-        ),
-        (
-            [0., 1., 0.],
-            [[-1., 1., 1.], [1., 1., 1.], [1., 1., -1.], [-1., 1., -1.]],
-        ),
-        (
-            [0., -1., 0.],
-            [
-                [-1., -1., -1.],
-                [1., -1., -1.],
-                [1., -1., 1.],
-                [-1., -1., 1.],
-            ],
-        ),
-    ];
-    let mut vertices = Vec::with_capacity(24);
-    let mut indices = Vec::with_capacity(36);
-    for (normal, positions) in faces {
-        let base = vertices.len() as u32;
-        for (position, uv) in positions
-            .into_iter()
-            .zip([[0., 1.], [1., 1.], [1., 0.], [0., 0.]])
-        {
-            vertices.push(Vertex {
-                position,
-                normal,
-                uv,
-            });
-        }
-        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-    (vertices, indices)
+    quasar_frame::rgba8_texture(gal, "Starfall image", data.width, data.height, &data.rgba)
 }

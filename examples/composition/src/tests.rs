@@ -1,5 +1,6 @@
 use super::*;
 use quasar_frame::{error, read_rgba};
+use quasar_render_3d::Vertex;
 use vulkanic_gal::*;
 fn pixel(data: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
     data[(y * width + x) * 4..(y * width + x) * 4 + 4]

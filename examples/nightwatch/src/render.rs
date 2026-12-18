@@ -140,7 +140,7 @@ impl Graphics {
         ))?;
         let weapon = SurfaceRenderState3D::with_submission(gal, 8, 2, submission)?;
         let hud = RenderState2D::new(gal)?;
-        let (vertices, indices) = geometry::cube();
+        let quasar_render_3d::MeshData { vertices, indices } = quasar_render_3d::MeshData::cube();
         let cube = Mesh::upload(gal, &vertices, &indices)?;
         let (_texture, view) = geometry::upload_white(gal)?;
         let (_normal_concrete, normal_concrete_view) = geometry::upload_normal(gal, false)?;

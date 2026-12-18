@@ -5,7 +5,7 @@
 use crate::GeometryUpdate;
 use crate::content::{TILE, mat, texture_layers};
 use crate::world::{DriftWorld, Effect, Target};
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget, texture_2d};
+use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::Vec3;
 use quasar_profile::RendererStats;
 use quasar_render_2d::{Canvas, Color, DisplayOptions, LoadOp, Rect, RenderState2D, Textures};
@@ -62,27 +62,7 @@ fn rgba_texture(
     size: u32,
     pixels: &[u8],
 ) -> GraphicsResult<(Texture, TextureView)> {
-    use vulkanic_gal::{TexelCopyBufferLayout, TextureFormat, TextureUsages};
-    let texture = texture_2d(
-        &gal.device,
-        label,
-        size,
-        size,
-        TextureFormat::Rgba8Unorm,
-        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-    )?;
-    gal.queue.write_texture(
-        texture.as_image_copy(),
-        pixels,
-        TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(size * 4),
-            rows_per_image: Some(size),
-        },
-        texture.size(),
-    );
-    let view = texture.create_view(&Default::default());
-    Ok((texture, view))
+    quasar_frame::rgba8_texture(gal, label, size, size, pixels)
 }
 
 /// A soft, slightly ragged dark ring: the burn left by the mining laser.
