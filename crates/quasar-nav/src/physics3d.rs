@@ -163,4 +163,13 @@ impl Graph for CollisionGrid3 {
             output.extend_from_slice(&self.edges[index]);
         }
     }
+    fn dense_len(&self) -> usize {
+        self.grid.len()
+    }
+    fn dense_index(&self, node: Self::Node) -> Option<usize> {
+        self.grid.index(node).ok()
+    }
+    fn dense_node(&self, index: usize) -> Option<Self::Node> {
+        self.grid.cell(index)
+    }
 }

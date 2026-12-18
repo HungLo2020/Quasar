@@ -102,27 +102,38 @@ host, 256×256 grids:
 
 | Case | Found | Mean | p50 | p99 | Mean visited |
 |---|---:|---:|---:|---:|---:|
-| Easy (open) | 20/20 | 0.36 ms | 0.35 ms | 0.48 ms | 252 |
-| Typical (12% blocked) | 20/20 | 10.7 ms | 10.2 ms | 12.8 ms | 13,673 |
-| Difficult (28% blocked) | 20/20 | 13.0 ms | 12.4 ms | 15.9 ms | 22,167 |
-| Unreachable barrier | 0/5 | 24.7 ms | 24.7 ms | 25.0 ms | 32,768 |
-| Dijkstra (typical) | 1/1 | 36.5 ms | — | — | 57,722 |
+| Easy (open) | 20/20 | 0.13 ms | 0.09 ms | 0.59 ms | 252 |
+| Typical (12% blocked) | 20/20 | 4.3–5.0 ms | 4.2–4.7 ms | 5.7–6.6 ms | 13,673 |
+| Difficult (28% blocked) | 20/20 | 5.5–6.8 ms | 5.4–6.9 ms | 6.7–12 ms | 22,169 |
+| Unreachable barrier | 0/5 | 8.8–9.3 ms | 8.7–8.8 ms | 9.1–10.5 ms | 32,768 |
+| Dijkstra (typical) | 1/1 | 10.4 ms | — | — | 57,722 |
 
-The open-grid case closes only the path nodes; the earlier heuristic bug that
-expanded the whole grid was fixed. A* matches Dijkstra's cost while visiting
-fewer nodes. The random maps are adverse; single-host observations only.
+Measured on a 4-core cloud host (December 2026). The same host ran the
+earlier hash-map search at 11.8 ms typical, 15.4 ms difficult, 29.6 ms
+unreachable and 44 ms Dijkstra, so flat-array search state is about 2.5–4×
+faster. The open-grid case closes only the path nodes. A* matches Dijkstra's
+cost while visiting fewer nodes. The random maps are adverse; single-host
+observations only.
+
+Search state: graphs whose nodes map to dense indexes (`Grid`,
+`CollisionGrid3`, or any graph that implements `Graph::dense_len`,
+`dense_index` and `dense_node`) keep best costs, predecessors and closed flags
+in flat arrays. The arrays are zero-initialised allocations, so memory is only
+committed for the part of the grid a search reaches. Other graphs use hash
+maps. Both paths return identical results; a property test checks path,
+cost bits and visited counts against each other.
 
 Allocation probe (same example, counting global allocator; one easy and one
 typical search):
 
 | Case | Allocations | Total allocated | Peak live | Dense grid storage |
 |---|---:|---:|---:|---:|
-| Easy | 47 | 218 KB | 122 KB | 328 KB |
-| Typical | 62 | 2.66 MB | 1.61 MB | 328 KB |
+| Easy | 22 | 922 KB | 901 KB | 328 KB |
+| Typical | 24 | 991 KB | 950 KB | 328 KB |
 
-The search reuses a caller-owned neighbor buffer; allocations are primarily
-open-set/heap growth and score/parent maps. The typical result is not
-allocation-dominated at this scale; the dominant cost is graph exploration.
+The totals include the zeroed search arrays for the whole 256×256 grid, of
+which only touched pages are committed. Remaining time is split between the
+binary heap and neighbour generation.
 
 ## Physics Playground integration
 

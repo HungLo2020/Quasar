@@ -109,3 +109,46 @@ fn large_map_stress_remains_bounded_and_deterministic() {
         assert_eq!(first[index as usize], again);
     }
 }
+
+/// The same grid with dense indexing hidden, so searches use hash maps.
+struct Sparse<'a>(&'a Grid<2>);
+impl quasar_nav::Graph for Sparse<'_> {
+    type Node = GridCell<2>;
+    fn neighbors(&self, node: GridCell<2>, output: &mut Vec<quasar_nav::Neighbor<GridCell<2>>>) {
+        self.0.neighbors_into(node, output);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    /// Flat-array search state must not change a single result: same path,
+    /// same cost bits, same visited count, same outcome kind.
+    #[test]
+    fn dense_and_hashed_search_state_agree_exactly(
+        blocked in proptest::collection::vec(prop::bool::weighted(0.3), 16 * 16),
+        start_x in 0i32..16,
+        start_y in 0i32..16,
+        goal_x in 0i32..16,
+        goal_y in 0i32..16,
+        max_visited in 1usize..400,
+        diagonal in any::<bool>(),
+    ) {
+        let mut grid = Grid::<2>::from_blocked([16, 16], blocked).unwrap();
+        grid.set_diagonal(diagonal);
+        let start = GridCell::new2(start_x, start_y);
+        let goal = GridCell::new2(goal_x, goal_y);
+        let options = SearchOptions { max_visited, ..Default::default() };
+        let heuristic = |node| grid.heuristic(node, goal);
+        let dense = quasar_nav::astar(&grid, start, goal, heuristic, options.clone());
+        let hashed = quasar_nav::astar(&Sparse(&grid), start, goal, heuristic, options);
+        match (&dense, &hashed) {
+            (SearchOutcome::Found(a), SearchOutcome::Found(b)) => {
+                prop_assert_eq!(&a.nodes, &b.nodes);
+                prop_assert_eq!(a.cost.to_bits(), b.cost.to_bits());
+                prop_assert_eq!(a.visited, b.visited);
+            }
+            _ => prop_assert_eq!(dense, hashed),
+        }
+    }
+}

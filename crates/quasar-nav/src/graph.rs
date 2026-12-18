@@ -25,6 +25,130 @@ impl<N> Neighbor<N> {
 pub trait Graph {
     type Node: Copy + Eq + std::hash::Hash + Ord;
     fn neighbors(&self, node: Self::Node, output: &mut Vec<Neighbor<Self::Node>>);
+
+    /// Number of nodes when every node maps to a dense index below it
+    /// (grids, fixed node arrays). Zero (the default) means the graph is
+    /// sparse and searches keep their state in hash maps.
+    fn dense_len(&self) -> usize {
+        0
+    }
+
+    /// Dense index of `node`, below [`Graph::dense_len`]. Graphs that report
+    /// a non-zero `dense_len` must return `Some` for every node that
+    /// [`Graph::neighbors`] can produce; searches then keep their state in
+    /// flat arrays, which is several times faster than hashing. Results are
+    /// identical either way.
+    fn dense_index(&self, node: Self::Node) -> Option<usize> {
+        let _ = node;
+        None
+    }
+
+    /// The node at a dense index; the inverse of [`Graph::dense_index`].
+    fn dense_node(&self, index: usize) -> Option<Self::Node> {
+        let _ = index;
+        None
+    }
+}
+
+/// Per-search bookkeeping: best known cost, predecessor and closed flag.
+trait SearchState<N: Copy> {
+    fn best(&self, node: N) -> f64;
+    fn improve(&mut self, node: N, cost: f64, from: Option<N>);
+    /// Marks `node` closed; returns false when it already was.
+    fn close(&mut self, node: N) -> bool;
+    fn is_closed(&self, node: N) -> bool;
+    fn came_from(&self, node: N) -> Option<N>;
+}
+
+struct HashState<N> {
+    best: HashMap<N, f64>,
+    came_from: HashMap<N, N>,
+    closed: HashSet<N>,
+}
+
+impl<N: Copy + Eq + std::hash::Hash> SearchState<N> for HashState<N> {
+    fn best(&self, node: N) -> f64 {
+        *self.best.get(&node).unwrap_or(&f64::INFINITY)
+    }
+    fn improve(&mut self, node: N, cost: f64, from: Option<N>) {
+        self.best.insert(node, cost);
+        if let Some(from) = from {
+            self.came_from.insert(node, from);
+        }
+    }
+    fn close(&mut self, node: N) -> bool {
+        self.closed.insert(node)
+    }
+    fn is_closed(&self, node: N) -> bool {
+        self.closed.contains(&node)
+    }
+    fn came_from(&self, node: N) -> Option<N> {
+        self.came_from.get(&node).copied()
+    }
+}
+
+const UNSEEN: u8 = 0;
+const OPEN: u8 = 1;
+const CLOSED: u8 = 2;
+
+/// Flat-array state for dense graphs. Every array starts as zeroed
+/// allocations, so memory is only committed for the cells a search reaches.
+struct DenseState<'g, G: Graph> {
+    graph: &'g G,
+    state: Vec<u8>,
+    best: Vec<f64>,
+    /// Predecessor's dense index plus one; zero means none.
+    came_from: Vec<u32>,
+}
+
+impl<G: Graph> DenseState<'_, G> {
+    fn slot(&self, node: G::Node) -> usize {
+        self.graph
+            .dense_index(node)
+            .filter(|index| *index < self.state.len())
+            .expect("Graph::dense_index must cover every node a dense graph yields")
+    }
+}
+
+impl<G: Graph> SearchState<G::Node> for DenseState<'_, G> {
+    fn best(&self, node: G::Node) -> f64 {
+        let slot = self.slot(node);
+        if self.state[slot] == UNSEEN {
+            f64::INFINITY
+        } else {
+            self.best[slot]
+        }
+    }
+    fn improve(&mut self, node: G::Node, cost: f64, from: Option<G::Node>) {
+        let slot = self.slot(node);
+        if self.state[slot] == UNSEEN {
+            self.state[slot] = OPEN;
+        }
+        self.best[slot] = cost;
+        if let Some(from) = from {
+            self.came_from[slot] = self.slot(from) as u32 + 1;
+        }
+    }
+    fn close(&mut self, node: G::Node) -> bool {
+        let slot = self.slot(node);
+        let newly = self.state[slot] != CLOSED;
+        if newly {
+            if self.state[slot] == UNSEEN {
+                self.best[slot] = f64::INFINITY;
+            }
+            self.state[slot] = CLOSED;
+        }
+        newly
+    }
+    fn is_closed(&self, node: G::Node) -> bool {
+        self.state[self.slot(node)] == CLOSED
+    }
+    fn came_from(&self, node: G::Node) -> Option<G::Node> {
+        match self.came_from[self.slot(node)] {
+            0 => None,
+            from => self.graph.dense_node(from as usize - 1),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -136,6 +260,44 @@ where
     G: Graph,
     F: Fn(G::Node) -> f32,
 {
+    let len = graph.dense_len();
+    // Predecessors are stored as u32 indexes.
+    let dense = len > 0
+        && len < u32::MAX as usize
+        && graph.dense_node(0).is_some()
+        && graph.dense_index(start).is_some_and(|index| index < len)
+        && graph.dense_index(goal).is_some_and(|index| index < len);
+    if dense {
+        let mut state = DenseState {
+            graph,
+            state: vec![UNSEEN; len],
+            best: vec![0.0; len],
+            came_from: vec![0; len],
+        };
+        search(graph, start, goal, heuristic, options, &mut state)
+    } else {
+        let mut state = HashState {
+            best: HashMap::new(),
+            came_from: HashMap::new(),
+            closed: HashSet::new(),
+        };
+        search(graph, start, goal, heuristic, options, &mut state)
+    }
+}
+
+fn search<G, F, S>(
+    graph: &G,
+    start: G::Node,
+    goal: G::Node,
+    heuristic: F,
+    options: SearchOptions,
+    state: &mut S,
+) -> SearchOutcome<G::Node>
+where
+    G: Graph,
+    F: Fn(G::Node) -> f32,
+    S: SearchState<G::Node>,
+{
     if options.cancelled() {
         return SearchOutcome::Cancelled { visited: 0 };
     }
@@ -158,11 +320,8 @@ where
         }
     };
     let mut open = BinaryHeap::new();
-    let mut best = HashMap::<G::Node, f64>::new();
-    let mut came_from = HashMap::<G::Node, G::Node>::new();
-    let mut closed = HashSet::<G::Node>::new();
     let mut sequence = 0u64;
-    best.insert(start, 0.0);
+    state.improve(start, 0.0, None);
     open.push(Open {
         total: heuristic(start),
         cost: 0.0,
@@ -176,7 +335,7 @@ where
         if options.cancelled() {
             return SearchOutcome::Cancelled { visited };
         }
-        if !closed.insert(entry.node) {
+        if !state.close(entry.node) {
             continue;
         }
         visited += 1;
@@ -186,25 +345,25 @@ where
         if entry.node == goal {
             let mut nodes = vec![goal];
             let mut current = goal;
-            while let Some(previous) = came_from.get(&current) {
-                nodes.push(*previous);
-                current = *previous;
+            while let Some(previous) = state.came_from(current) {
+                nodes.push(previous);
+                current = previous;
             }
             nodes.reverse();
             return SearchOutcome::Found(Path {
                 nodes,
-                cost: *best.get(&goal).unwrap_or(&0.0),
+                cost: finite_or_zero(state.best(goal)),
                 visited,
             });
         }
-        let current_cost = *best.get(&entry.node).unwrap_or(&f64::INFINITY);
+        let current_cost = state.best(entry.node);
         neighbors.clear();
         graph.neighbors(entry.node, &mut neighbors);
         for neighbor in &neighbors {
             if !neighbor.cost.is_finite() || neighbor.cost < 0.0 {
                 continue;
             }
-            if closed.contains(&neighbor.node) {
+            if state.is_closed(neighbor.node) {
                 continue;
             }
             let cost = current_cost + f64::from(neighbor.cost);
@@ -212,9 +371,8 @@ where
                 pruned_by_cost = true;
                 continue;
             }
-            if cost < *best.get(&neighbor.node).unwrap_or(&f64::INFINITY) {
-                best.insert(neighbor.node, cost);
-                came_from.insert(neighbor.node, entry.node);
+            if cost < state.best(neighbor.node) {
+                state.improve(neighbor.node, cost, Some(entry.node));
                 sequence = sequence.wrapping_add(1);
                 open.push(Open {
                     total: cost + heuristic(neighbor.node),
@@ -230,6 +388,10 @@ where
     } else {
         SearchOutcome::NotFound { visited }
     }
+}
+
+fn finite_or_zero(value: f64) -> f64 {
+    if value.is_finite() { value } else { 0.0 }
 }
 
 /// Dijkstra optimality without a heuristic.

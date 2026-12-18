@@ -178,6 +178,10 @@ impl<const N: usize> Grid<N> {
 
     pub fn neighbors_into(&self, cell: GridCell<N>, output: &mut Vec<Neighbor<GridCell<N>>>) {
         output.clear();
+        if let Ok(center) = self.index(cell) {
+            self.neighbors_in_bounds(cell, center, output);
+            return;
+        }
         let offsets = 3usize.pow(N as u32);
         for linear in 0..offsets {
             let mut digits = linear;
@@ -229,6 +233,75 @@ impl<const N: usize> Grid<N> {
                 1.0
             };
             output.push(Neighbor::new(target, self.costs[index] * step));
+        }
+    }
+
+    /// Same neighbours, in the same order, as the general loop below, but
+    /// with indexes computed from strides instead of per-axis rescans.
+    fn neighbors_in_bounds(
+        &self,
+        cell: GridCell<N>,
+        center: usize,
+        output: &mut Vec<Neighbor<GridCell<N>>>,
+    ) {
+        let mut strides = [0isize; N];
+        let mut stride = 1isize;
+        for (slot, dimension) in strides.iter_mut().zip(self.dimensions) {
+            *slot = stride;
+            stride *= dimension as isize;
+        }
+        // Whether a one-step move of `delta` along `axis` stays inside.
+        let inside = |axis: usize, delta: i32| {
+            let value = cell.coords[axis] + delta;
+            value >= 0 && (value as u32) < self.dimensions[axis]
+        };
+        'offsets: for linear in 0..3usize.pow(N as u32) {
+            let mut digits = linear;
+            let mut offset = [0i32; N];
+            let mut nonzero = 0usize;
+            let mut target_index = center as isize;
+            for (axis, value) in offset.iter_mut().enumerate() {
+                let digit = digits % 3;
+                digits /= 3;
+                if digit != 1 {
+                    *value = digit as i32 - 1;
+                    nonzero += 1;
+                    if !inside(axis, *value) {
+                        continue 'offsets;
+                    }
+                    target_index += *value as isize * strides[axis];
+                }
+            }
+            if nonzero == 0 || (nonzero > 1 && !self.diagonal) {
+                continue;
+            }
+            let index = target_index as usize;
+            if self.blocked[index] {
+                continue;
+            }
+            if nonzero > 1 && !self.corner_cutting {
+                for axis in 0..N {
+                    if offset[axis] != 0
+                        && self.blocked
+                            [(center as isize + offset[axis] as isize * strides[axis]) as usize]
+                    {
+                        continue 'offsets;
+                    }
+                }
+            }
+            let mut target = cell.coords;
+            for axis in 0..N {
+                target[axis] += offset[axis];
+            }
+            let step = if nonzero > 1 {
+                std::f32::consts::SQRT_2
+            } else {
+                1.0
+            };
+            output.push(Neighbor::new(
+                GridCell::new(target),
+                self.costs[index] * step,
+            ));
         }
     }
 
@@ -327,6 +400,15 @@ impl<const N: usize> Graph for Grid<N> {
     type Node = GridCell<N>;
     fn neighbors(&self, node: Self::Node, output: &mut Vec<Neighbor<Self::Node>>) {
         self.neighbors_into(node, output);
+    }
+    fn dense_len(&self) -> usize {
+        self.blocked.len()
+    }
+    fn dense_index(&self, node: Self::Node) -> Option<usize> {
+        self.index(node).ok()
+    }
+    fn dense_node(&self, index: usize) -> Option<Self::Node> {
+        self.cell(index)
     }
 }
 
