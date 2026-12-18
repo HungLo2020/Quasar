@@ -10,6 +10,7 @@ description = "Client/server networking for the Quasar engine layer: connections
 [dependencies]
 quasar-net.workspace = true
 quasar-ecs.workspace = true
+quasar-math.workspace = true
 serde = { workspace = true }
 postcard = { workspace = true }
 

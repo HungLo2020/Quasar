@@ -15,9 +15,18 @@
 //!   finds them relevant ([`Interest`]), as deltas within a byte budget, in
 //!   priority order, through a pluggable [`Codec`].
 //!
+//! * Prediction ([`Prediction`], [`InputQueue`]): clients apply inputs
+//!   locally and rewind and replay when the server disagrees; servers take
+//!   one buffered input per tick.
+//!
+//! * Lag compensation ([`HitboxHistory`]): hit checks against hitboxes as
+//!   they were at the shooter's view time.
+//!
 //! Endpoints create no threads: call `update(now_ms)` each tick.
 mod endpoint;
+pub mod lagcomp;
 mod link;
+pub mod prediction;
 pub mod replication;
 mod tcp;
 mod wire;
@@ -26,7 +35,11 @@ pub use endpoint::{
     Client, ClientState, Compression, ConnectionId, Encryption, EndpointConfig, Event, Server,
     Stage,
 };
+pub use lagcomp::{Hitbox, HitboxHistory, RewindHit, view_time};
 pub use link::{Channel, FRAGMENT, LinkStats, MAX_PACKET};
+pub use prediction::{
+    InputQueue, InputStats, Prediction, PredictionModel, PredictionStats, Reconcile,
+};
 pub use quasar_net::{LinkConditions, MemoryNetwork, MemoryTransport, Transport, UdpTransport};
 pub use replication::{
     ApplyStats, Change, Codec, ComponentKind, Decoded, Everyone, Interest, QuasarCodec, Registry,

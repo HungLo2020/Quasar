@@ -3591,6 +3591,7 @@ version = "0.2.27"
 dependencies = [
  "postcard",
  "quasar-ecs",
+ "quasar-math",
  "quasar-net",
  "serde",
 ]

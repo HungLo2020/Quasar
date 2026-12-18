@@ -86,6 +86,26 @@ length-prefixed framing for games that want a stream socket. The tests in
 deny and timeout paths, UDP and TCP, late joins, interest changes and budget
 priority.
 
+### Prediction and lag compensation
+
+`Prediction<M>` runs a game's `PredictionModel` (state, input, `step`) on
+the client: `predict(tick, input)` applies input at once and keeps it until
+the server confirms it; `reconcile(tick, server_state)` either confirms the
+prediction or rewinds to the server state and replays the unconfirmed
+inputs, returning the state shown before so games can smooth the snap.
+Clients send the newest few `unconfirmed()` inputs in every unreliable
+packet; the server's `InputQueue` drops duplicates and late arrivals and
+hands out one input per tick, repeating the last one when an input is lost.
+
+`HitboxHistory<K>` keeps a few ticks of hitboxes on the server.
+`raycast(view_time, ...)` checks a shot against the boxes at the fractional
+tick the shooter was looking at (interpolated between recorded ticks and
+clamped to the window), so a hit on screen is a hit on the server.
+`tests/prediction.rs` runs both over the lossy simulated network: server-only
+wind and knockback force rewinds that end with the client exactly where the
+server is, and shots aimed at the interpolated target hit after rewind and
+miss without it.
+
 ## Example and tests
 
 `cargo run -p quasar-net --example net_duel` runs a two-player rollback duel
