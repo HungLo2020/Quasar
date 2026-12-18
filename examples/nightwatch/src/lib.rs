@@ -2,6 +2,7 @@
 mod collision;
 #[cfg(feature = "graphics")]
 mod geometry;
+pub mod map;
 #[cfg(feature = "graphics")]
 mod models;
 pub mod props;

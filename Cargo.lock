@@ -2222,11 +2222,13 @@ dependencies = [
  "quasar-app",
  "quasar-assets",
  "quasar-audio",
+ "quasar-brush",
  "quasar-config",
  "quasar-core",
  "quasar-diagnostics",
  "quasar-frame",
  "quasar-input",
+ "quasar-math",
  "quasar-nav",
  "quasar-physics",
  "quasar-profile",
@@ -3184,6 +3186,7 @@ dependencies = [
  "quasar-app",
  "quasar-assets",
  "quasar-audio",
+ "quasar-brush",
  "quasar-compat-java",
  "quasar-components",
  "quasar-config",
@@ -3272,6 +3275,16 @@ dependencies = [
  "quasar-storage",
  "serde",
  "tempfile",
+]
+
+[[package]]
+name = "quasar-brush"
+version = "0.2.27"
+dependencies = [
+ "quasar-math",
+ "quasar-world",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

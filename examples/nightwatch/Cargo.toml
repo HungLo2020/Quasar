@@ -13,6 +13,8 @@ desktop = ["graphics", "dep:quasar-app", "quasar-app/desktop", "dep:quasar-windo
 
 [dependencies]
 quasar-assets = { workspace = true, optional = true, features = ["gltf", "diagnostics"] }
+quasar-brush.workspace = true
+quasar-math.workspace = true
 quasar-nav = { workspace = true, features = ["physics3d"] }
 quasar-physics = { workspace = true, features = ["dim3"] }
 quasar-config = { workspace = true, features = ["toml", "json"] }

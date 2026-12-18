@@ -113,6 +113,7 @@ fn lower_crates_do_not_depend_on_the_engine_layer() {
         "quasar-workspace-checks",
         "quasar-world",
         "quasar-voxel-world",
+        "quasar-brush",
     ];
     let banned = [
         "quasar-ecs",
@@ -124,6 +125,7 @@ fn lower_crates_do_not_depend_on_the_engine_layer() {
         "quasar-components",
         "quasar-world",
         "quasar-voxel-world",
+        "quasar-brush",
         "quasar ",
     ];
     let mut violations = Vec::new();

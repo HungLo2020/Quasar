@@ -39,6 +39,6 @@ jobs:
       - run: cargo check --locked -p quasar-audio --all-features
 
       - run: cargo check --locked -p vulkanic-gal -p quasar-frame -p quasar-render-2d -p quasar-render-3d --all-targets --all-features
-      - run: cargo check --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-compat-java --all-targets --all-features
+      - run: cargo check --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-brush -p quasar-compat-java --all-targets --all-features
       - run: cargo check --locked -p quasar -p engine-hello --all-targets
       - run: cargo check --locked -p nightwatch -p starfall -p falling-sand -p physics-playground -p pong -p tilequest -p quasar-composition -p framebuffer -p app-stress --all-targets
