@@ -3185,6 +3185,7 @@ dependencies = [
  "quasar-assets",
  "quasar-audio",
  "quasar-compat-java",
+ "quasar-components",
  "quasar-config",
  "quasar-core",
  "quasar-diagnostics",
@@ -3276,6 +3277,18 @@ name = "quasar-compat-java"
 version = "0.2.27"
 dependencies = [
  "quasar-core",
+]
+
+[[package]]
+name = "quasar-components"
+version = "0.2.27"
+dependencies = [
+ "quasar-ecs",
+ "quasar-math",
+ "quasar-reflect",
+ "quasar-runtime",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

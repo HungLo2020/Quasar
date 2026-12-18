@@ -36,6 +36,8 @@ pub use quasar_assets as assets;
 pub use quasar_audio as audio;
 #[cfg(feature = "compat-java")]
 pub use quasar_compat_java as compat_java;
+#[cfg(feature = "components")]
+pub use quasar_components as components;
 #[cfg(feature = "config")]
 pub use quasar_config as config;
 #[cfg(feature = "core")]
@@ -98,6 +100,8 @@ pub use vulkanic_gal as gal;
 /// The runtime prelude (which includes the ECS prelude), plus the tools and
 /// test harness when enabled.
 pub mod prelude {
+    #[cfg(feature = "components")]
+    pub use quasar_components::{ComponentsPlugin, GlobalTransform, Sectioned, Transform};
     #[cfg(feature = "reflect")]
     pub use quasar_reflect::{ReflectExt, ReflectRemotePlugin, TypeRegistry};
     pub use quasar_runtime::prelude::*;

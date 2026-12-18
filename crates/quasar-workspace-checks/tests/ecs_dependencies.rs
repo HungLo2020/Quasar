@@ -102,6 +102,7 @@ fn lower_crates_do_not_depend_on_the_engine_layer() {
     // Engine-layer crates, which may depend on each other.
     const LAYER: &[&str] = &[
         "quasar",
+        "quasar-components",
         "quasar-ecs",
         "quasar-ecs-macros",
         "quasar-reflect",
@@ -118,6 +119,7 @@ fn lower_crates_do_not_depend_on_the_engine_layer() {
         "quasar-tools",
         "quasar-reflect",
         "quasar-scene",
+        "quasar-components",
         "quasar ",
     ];
     let mut violations = Vec::new();

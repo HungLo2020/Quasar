@@ -1,0 +1,16 @@
+[package]
+name = "quasar-components"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Shared engine components for Quasar's runtime: transforms with hierarchy propagation, spatial-section membership with ordered range queries, replication markers and synched data, and save/load of registered components."
+
+[dependencies]
+quasar-ecs = { workspace = true, features = ["serde"] }
+quasar-math = { workspace = true, features = ["serde"] }
+quasar-reflect.workspace = true
+quasar-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true

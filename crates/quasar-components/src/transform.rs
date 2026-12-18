@@ -1,0 +1,111 @@
+//! Transforms and hierarchy propagation.
+
+use quasar_ecs::prelude::*;
+use quasar_math::{Affine3A, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+
+/// Local translation, rotation and scale relative to the parent (or the
+/// world for roots). Adding it adds a [`GlobalTransform`].
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(GlobalTransform)]
+#[serde(default)]
+pub struct Transform {
+    /// Position.
+    pub translation: Vec3,
+    /// Orientation.
+    pub rotation: Quat,
+    /// Scale per axis.
+    pub scale: Vec3,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Transform {
+    /// No translation, rotation or scale.
+    pub const IDENTITY: Self = Self {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+
+    /// A translation.
+    pub fn from_xyz(x: f32, y: f32, z: f32) -> Self {
+        Self {
+            translation: Vec3::new(x, y, z),
+            ..Self::IDENTITY
+        }
+    }
+
+    /// Sets the rotation.
+    pub fn with_rotation(mut self, rotation: Quat) -> Self {
+        self.rotation = rotation;
+        self
+    }
+
+    /// Sets the scale.
+    pub fn with_scale(mut self, scale: Vec3) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// The local matrix.
+    pub fn affine(&self) -> Affine3A {
+        Affine3A::from_scale_rotation_translation(self.scale, self.rotation, self.translation)
+    }
+}
+
+/// The world-space matrix, written by [`propagate_transforms`].
+#[derive(Component, Clone, Copy, Debug, PartialEq, Default)]
+pub struct GlobalTransform(pub Affine3A);
+
+impl GlobalTransform {
+    /// World-space position.
+    pub fn translation(&self) -> Vec3 {
+        self.0.translation.into()
+    }
+
+    /// Transforms a point from local to world space.
+    pub fn transform_point(&self, point: Vec3) -> Vec3 {
+        self.0.transform_point3(point)
+    }
+}
+
+/// Recomputes every [`GlobalTransform`] from the roots down, children in
+/// their `Children` order, so results never depend on archetype layout.
+/// Entities whose parent has no transform are treated as roots.
+pub fn propagate_transforms(world: &mut World) {
+    let mut roots = world.query_filtered::<(Entity, &Transform), Without<ChildOf>>();
+    let mut orphans = world.query::<(Entity, &Transform, &ChildOf)>();
+    let mut stack: Vec<(Entity, Affine3A)> = roots
+        .iter(world)
+        .map(|(e, t)| (e, t.affine()))
+        .chain(
+            orphans
+                .iter(world)
+                .filter(|(_, _, p)| world.get::<Transform>(p.parent()).is_none())
+                .map(|(e, t, _)| (e, t.affine())),
+        )
+        .collect();
+    // Roots in entity order for a reproducible traversal.
+    stack.sort_by_key(|(e, _)| std::cmp::Reverse(e.to_bits()));
+    while let Some((entity, global)) = stack.pop() {
+        if let Some(mut g) = world.get_mut::<GlobalTransform>(entity)
+            && g.0 != global
+        {
+            g.0 = global;
+        }
+        let Some(children) = world.get::<Children>(entity) else {
+            continue;
+        };
+        let children: Vec<Entity> = children.iter().collect();
+        for child in children.into_iter().rev() {
+            if let Some(t) = world.get::<Transform>(child) {
+                stack.push((child, global * t.affine()));
+            }
+        }
+    }
+}
