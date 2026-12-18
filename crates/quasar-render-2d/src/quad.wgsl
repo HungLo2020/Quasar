@@ -1,32 +1,62 @@
-struct Quad { origin_x: vec4<f32>, axis_y: vec2<f32>, effects: vec2<u32>, uv: vec4<f32>, color: vec4<f32>, clip: vec4<f32> }
-struct Frame { size: vec4<f32>, viewport: vec4<f32> }
+// One instance per quad: origin and x axis, y axis, effect flags, the
+// source rectangle in texels (x, y, width, height), tint, clip (x0, y0, x1,
+// y1) and four packed RGBA8 corner colours (top-left, top-right,
+// bottom-left, bottom-right).
+struct Quad { origin_x: vec4<f32>, axis_y: vec2<f32>, effects: vec2<u32>, source: vec4<f32>, color: vec4<f32>, clip: vec4<f32>, corners: vec4<u32> }
+// size: canvas width and height, then canvas units per target pixel.
+// viewport: normalized target viewport. origin: viewport origin in pixels.
+struct Frame { size: vec4<f32>, viewport: vec4<f32>, origin: vec4<f32> }
 @group(0) @binding(0) var<storage,read> quads: array<Quad>;
 @group(0) @binding(1) var<uniform> frame: Frame;
 @group(1) @binding(0) var image: texture_2d<f32>;
 @group(1) @binding(1) var image_sampler: sampler;
 @group(1) @binding(2) var palette: texture_2d<f32>;
+// Texel ties: a pixel centre this close below a texel edge takes the next
+// texel, so GPU division rounding cannot flip an exact edge.
+const TIE: f32 = 1.0 / 512.0;
 struct Output {
     @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>, @location(1) tint: vec4<f32>, @location(2) logical: vec2<f32>,
-    @location(3) @interpolate(flat) clip: vec4<f32>, @location(4) @interpolate(flat) effects: vec2<u32>,
+    @location(0) tint: vec4<f32>,
+    @location(1) @interpolate(flat) clip: vec4<f32>, @location(2) @interpolate(flat) effects: vec2<u32>,
+    @location(3) @interpolate(flat) origin_x: vec4<f32>, @location(4) @interpolate(flat) axis_y: vec2<f32>,
+    @location(5) @interpolate(flat) source: vec4<f32>,
 }
 @vertex fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Output {
-    let corners = array<vec2<f32>,6>(vec2(0.,0.),vec2(1.,0.),vec2(0.,1.),vec2(0.,1.),vec2(1.,0.),vec2(1.,1.));
+    // Two triangles split along the top-left to bottom-right diagonal.
+    let corners = array<vec2<f32>,6>(vec2(0.,0.),vec2(1.,0.),vec2(1.,1.),vec2(0.,0.),vec2(1.,1.),vec2(0.,1.));
     let q = quads[instance]; let p = corners[vertex];
     let logical = q.origin_x.xy + p.x * q.origin_x.zw + p.y * q.axis_y;
     let screen = frame.viewport.xy + logical / frame.size.xy * frame.viewport.zw;
-    return Output(vec4(screen.x * 2. - 1., 1. - screen.y * 2., 0., 1.), mix(q.uv.xy,q.uv.zw,p),q.color,logical,q.clip,q.effects);
+    let corner = q.corners[u32(p.x) + 2u * u32(p.y)];
+    return Output(vec4(screen.x * 2. - 1., 1. - screen.y * 2., 0., 1.), q.color * unpack4x8unorm(corner),
+        q.clip, q.effects, q.origin_x, q.axis_y, q.source);
 }
 @fragment fn fragment(input: Output) -> @location(0) vec4<f32> {
-    if any(input.logical < input.clip.xy) || any(input.logical >= input.clip.zw) { discard; }
+    // The quad position is solved from the pixel centre exactly as the CPU
+    // reference does, not interpolated, so nearest sampling picks the same
+    // texel on every GPU.
+    let logical = (input.position.xy - frame.origin.xy) * frame.size.zw;
+    if any(logical < input.clip.xy) || any(logical >= input.clip.zw) { discard; }
+    let d = logical - input.origin_x.xy;
+    let x = input.origin_x.zw; let y = input.axis_y;
+    let det = x.x * y.y - x.y * y.x;
+    let uv = vec2((d.x * y.y - d.y * y.x) / det, (x.x * d.y - x.y * d.x) / det);
+    let t = input.source.xy + uv * input.source.zw;
+    let size = vec2<i32>(textureDimensions(image));
     var texel: vec4<f32>;
-    if (input.effects.x & 1u) != 0u {
-        let size = textureDimensions(image);
-        let position = clamp(vec2<i32>(floor(input.uv * vec2<f32>(size))),vec2<i32>(0),vec2<i32>(size)-vec2<i32>(1));
-        let index = i32(round(textureLoad(image,position,0).r * 255.));
-        if index == i32((input.effects.x >> 1u) & 511u)-1 || index == i32((input.effects.x >> 10u) & 511u)-1 { discard; }
-        texel = textureLoad(palette,vec2<i32>(index,0),0);
-    } else { texel = textureSample(image,image_sampler,input.uv); }
+    if (input.effects.x & (1u << 19u)) != 0u {
+        texel = textureSampleLevel(image, image_sampler, t / vec2<f32>(size), 0.);
+    } else {
+        let low = max(vec2<i32>(floor(input.source.xy)), vec2<i32>(0));
+        let high = min(vec2<i32>(ceil(input.source.xy + input.source.zw)), size) - vec2<i32>(1);
+        let position = clamp(vec2<i32>(floor(t + TIE)), low, max(low, high));
+        texel = textureLoad(image, position, 0);
+        if (input.effects.x & 1u) != 0u {
+            let index = i32(round(texel.r * 255.));
+            if index == i32((input.effects.x >> 1u) & 511u)-1 || index == i32((input.effects.x >> 10u) & 511u)-1 { discard; }
+            texel = textureLoad(palette,vec2<i32>(index,0),0);
+        }
+    }
     let color = texel * input.tint;
     if color.a * 255. + 0.00001 < f32(input.effects.y) { discard; }
     return color;

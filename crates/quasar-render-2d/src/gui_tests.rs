@@ -1,0 +1,721 @@
+//! GUI features: corner colours, blend modes, custom passes, exact nearest
+//! sampling at GUI scales, and inventory-sized batching numbers.
+use crate::*;
+
+fn pixel(pixels: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * width + x) * 4) as usize;
+    pixels[i..i + 4].try_into().unwrap()
+}
+/// A texture where every texel has a different colour.
+fn checker(textures: &mut Textures, width: u32, height: u32) -> TextureId {
+    let mut rgba = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            rgba.extend([
+                (x * 37 + y * 11) as u8,
+                (y * 53 + x * 7) as u8,
+                (x * y * 13 + 101) as u8,
+                255,
+            ]);
+        }
+    }
+    textures.insert(Image::new(width, height, rgba).unwrap())
+}
+#[cfg(feature = "gpu")]
+fn assert_close(gpu: &[u8], reference: &[u8], tolerance: u8, what: &str) {
+    let different: Vec<_> = gpu
+        .iter()
+        .zip(reference)
+        .enumerate()
+        .filter(|(_, (a, b))| a.abs_diff(**b) > tolerance)
+        .collect();
+    assert!(
+        different.is_empty(),
+        "{what}: {} channels differ; first (index, (gpu, reference)) {:?}",
+        different.len(),
+        different.first()
+    );
+}
+
+#[test]
+fn reference_gradients_interpolate_corner_colours() {
+    let textures = Textures::default();
+    let mut canvas = Canvas::new(16, 16).unwrap();
+    canvas.vertical_gradient(
+        Rect::new(0.0, 0.0, 16.0, 16.0),
+        [255, 0, 0, 255],
+        [0, 0, 255, 255],
+    );
+    let pixels = reference::rasterize(&canvas, &textures).unwrap();
+    // Row y has v = (y + 0.5) / 16.
+    for y in 0..16 {
+        let v = (y as f32 + 0.5) / 16.0;
+        let expected = [
+            (255.0 * (1.0 - v)).round() as u8,
+            0,
+            (255.0 * v).round() as u8,
+            255,
+        ];
+        for x in 0..16 {
+            let got = pixel(&pixels, 16, x, y);
+            assert!(
+                got.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
+                "({x},{y}) {got:?} {expected:?}"
+            );
+        }
+    }
+    // Four corners: the tint is the corner colour times the quad colour.
+    let mut canvas = Canvas::new(2, 2).unwrap();
+    canvas.gradient_rect(
+        Rect::new(0.0, 0.0, 2.0, 2.0),
+        [
+            Color([255, 0, 0, 255]),
+            Color([0, 255, 0, 255]),
+            Color([0, 0, 255, 255]),
+            Color([255, 255, 255, 255]),
+        ],
+    );
+    let pixels = reference::rasterize(&canvas, &textures).unwrap();
+    // (0.25, 0.75) is below the diagonal: tl * 0.25 + bl * 0.5 + br * 0.25.
+    assert_eq!(pixel(&pixels, 2, 0, 1), [128, 64, 191, 255]);
+    // (0.75, 0.25) is above it: tl * 0.25 + tr * 0.5 + br * 0.25.
+    assert_eq!(pixel(&pixels, 2, 1, 0), [128, 191, 64, 255]);
+}
+
+#[test]
+fn reference_blend_modes_follow_their_formulas() {
+    let textures = Textures::default();
+    let dst = [200u8, 100, 50, 255];
+    let src = [100u8, 200, 255, 128];
+    let run = |mode: BlendMode| {
+        let mut canvas = Canvas::new(1, 1).unwrap();
+        canvas.clear = Color(dst);
+        canvas.set_blend(mode);
+        canvas.rect(Rect::new(0.0, 0.0, 1.0, 1.0), src);
+        assert_eq!(canvas.quads()[0].blend, mode);
+        reference::rasterize(&canvas, &textures).unwrap()
+    };
+    let a = 128.0 / 255.0;
+    let f = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+    let mix = |c: usize| f(src[c] as f32 * a + dst[c] as f32 * (1.0 - a));
+    assert_eq!(run(BlendMode::Alpha), [mix(0), mix(1), mix(2), 255]);
+    assert_eq!(run(BlendMode::Replace), src);
+    let add = |c: usize| f(src[c] as f32 * a + dst[c] as f32);
+    assert_eq!(run(BlendMode::Additive), [add(0), add(1), add(2), 255]);
+    let inv = |c: usize| {
+        let (s, d) = (src[c] as f32 / 255.0, dst[c] as f32 / 255.0);
+        f((s * (1.0 - d) + d * (1.0 - s)) * 255.0)
+    };
+    assert_eq!(run(BlendMode::Invert), [inv(0), inv(1), inv(2), 128]);
+    let mul = |c: usize| f(src[c] as f32 * dst[c] as f32 / 255.0);
+    assert_eq!(run(BlendMode::Multiply), [mul(0), mul(1), mul(2), 255]);
+    // White inverts to its complement: the crosshair case.
+    let mut canvas = Canvas::new(1, 1).unwrap();
+    canvas.clear = Color(dst);
+    canvas.set_blend(BlendMode::Invert);
+    canvas.rect(Rect::new(0.0, 0.0, 1.0, 1.0), Color::WHITE);
+    assert_eq!(
+        reference::rasterize(&canvas, &textures).unwrap(),
+        [55, 155, 205, 255]
+    );
+}
+
+#[test]
+fn custom_passes_keep_order_clip_and_transform() {
+    let textures = Textures::default();
+    let mut canvas = Canvas::new(8, 4).unwrap();
+    canvas.rect(Rect::new(0.0, 0.0, 8.0, 4.0), [255, 0, 0, 255]);
+    canvas.set_transform(Transform2D::translation(2.0, 1.0));
+    canvas.set_clip(Some(Rect::new(1.0, 0.0, 4.0, 4.0)));
+    canvas.custom_pass(42);
+    canvas.set_clip(None);
+    canvas.set_transform(Transform2D::IDENTITY);
+    canvas.rect(Rect::new(0.0, 0.0, 2.0, 4.0), [0, 255, 0, 255]);
+    canvas.custom_pass(43);
+    let passes = canvas.custom_passes();
+    assert_eq!((passes[0].key, passes[0].at), (42, 1));
+    assert_eq!(passes[0].clip, Rect::new(1.0, 0.0, 4.0, 4.0));
+    assert_eq!(passes[0].transform.point([0.0, 0.0]), [2.0, 1.0]);
+    assert_eq!((passes[1].key, passes[1].at), (43, 2));
+    let mut seen = Vec::new();
+    let pixels = reference::rasterize_with_passes(&canvas, &textures, Filter::Nearest, |p, px| {
+        seen.push(p.key);
+        if p.key == 42 {
+            // Fill the clip with blue, as a native pass would.
+            for y in 0..4u32 {
+                for x in 1..5u32 {
+                    let i = ((y * 8 + x) * 4) as usize;
+                    px[i..i + 4].copy_from_slice(&[0, 0, 255, 255]);
+                }
+            }
+        }
+    })
+    .unwrap();
+    assert_eq!(seen, [42, 43]);
+    // Under the green rect, blue pass, then red outside the clip.
+    let row: Vec<_> = (0..8)
+        .map(|x| pixel(&pixels, 8, x, 0)[..3].to_vec())
+        .collect();
+    assert_eq!(
+        row,
+        [
+            [0, 255, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [0, 0, 255],
+            [0, 0, 255],
+            [255, 0, 0],
+            [255, 0, 0],
+            [255, 0, 0]
+        ]
+    );
+    // Composition offsets pass positions and maps clip and transform.
+    let mut outer = Canvas::new(32, 32).unwrap();
+    outer.rect(Rect::new(0.0, 0.0, 1.0, 1.0), Color::WHITE);
+    outer
+        .append_canvas(&canvas, [10.0, 20.0], [2.0, 2.0], None, |id| id)
+        .unwrap();
+    let pass = outer.custom_passes()[0];
+    assert_eq!(pass.at, 2);
+    assert_eq!(pass.clip, Rect::new(12.0, 20.0, 8.0, 8.0));
+    assert_eq!(pass.transform.point([0.0, 0.0]), [14.0, 22.0]);
+    assert_eq!(pass.transform.point([1.0, 0.0]), [16.0, 22.0]);
+}
+
+/// Logical sprite positions and GUI scales Minecraft uses (1-4, and the
+/// fractional scales item and text scaling produce).
+#[cfg(feature = "gpu")]
+const SCALES: [f32; 9] = [1.0, 2.0, 3.0, 4.0, 1.5, 2.5, 0.5, 0.75, 1.25];
+fn gui_scale_canvas(textures: &mut Textures, scale: f32) -> (Canvas, TextureId) {
+    // A 64x16 atlas of four 16x16 sprites; sprites must not bleed.
+    let atlas = checker(textures, 64, 16);
+    let mut canvas = Canvas::new(160, 96).unwrap();
+    canvas.clear = Color([10, 20, 30, 255]);
+    canvas.set_transform(Transform2D::scale(scale, scale));
+    for (i, (x, y)) in [(1.0, 1.0), (19.0, 1.0), (1.0, 19.5), (20.25, 21.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut sprite = Sprite::new(atlas, Rect::new(x, y, 16.0, 16.0));
+        sprite.source = Some(Rect::new(i as f32 * 16.0, 0.0, 16.0, 16.0));
+        canvas.sprite(sprite);
+    }
+    // A 9-slice style stretched edge and a sub-texel source.
+    let mut sprite = Sprite::new(atlas, Rect::new(40.0, 1.0, 20.0, 4.0));
+    sprite.source = Some(Rect::new(17.0, 3.0, 5.0, 1.0));
+    canvas.sprite(sprite);
+    (canvas, atlas)
+}
+
+#[test]
+fn reference_integer_gui_scales_copy_texels_exactly() {
+    for scale in [1u32, 2, 3, 4] {
+        let mut textures = Textures::default();
+        let (canvas, atlas) = gui_scale_canvas(&mut textures, scale as f32);
+        let image = textures.get(atlas).unwrap().clone();
+        let pixels = reference::rasterize(&canvas, &textures).unwrap();
+        // Sprite 1 (source x 16) at logical (19, 1).
+        for ty in 0..16 {
+            for tx in 0..16 {
+                let i = ((ty * 64 + 16 + tx) * 4) as usize;
+                let texel: [u8; 4] = image.rgba()[i..i + 4].try_into().unwrap();
+                for sy in 0..scale {
+                    for sx in 0..scale {
+                        let x = (19 + tx) * scale + sx;
+                        let y = (1 + ty) * scale + sy;
+                        assert_eq!(
+                            pixel(&pixels, 160, x, y),
+                            texel,
+                            "scale {scale} ({tx},{ty})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires Vulkan; run cargo test -p quasar-render-2d -- --include-ignored"]
+fn gpu_nearest_sampling_matches_reference_exactly_at_gui_scales() {
+    let mut renderer = Renderer2D::headless().unwrap();
+    for scale in SCALES {
+        let mut textures = Textures::default();
+        let (canvas, _) = gui_scale_canvas(&mut textures, scale);
+        let expected = reference::rasterize(&canvas, &textures).unwrap();
+        let pixels = renderer.render_to_image(&canvas, &textures).unwrap();
+        assert_close(&pixels, &expected, 0, &format!("GUI scale {scale}"));
+    }
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires Vulkan; run cargo test -p quasar-render-2d -- --include-ignored"]
+fn gpu_gradients_and_blend_modes_match_reference() {
+    let mut renderer = Renderer2D::headless().unwrap();
+    let mut textures = Textures::default();
+    let atlas = checker(&mut textures, 8, 8);
+    let mut canvas = Canvas::new(96, 64).unwrap();
+    canvas.clear = Color([30, 60, 90, 255]);
+    canvas.sprite(Sprite::new(atlas, Rect::new(0.0, 0.0, 96.0, 64.0)));
+    // Tooltip-style background and border gradients.
+    canvas.vertical_gradient(
+        Rect::new(4.0, 4.0, 40.0, 24.0),
+        [16, 0, 16, 240],
+        [16, 0, 16, 240],
+    );
+    canvas.vertical_gradient(
+        Rect::new(4.0, 4.0, 1.0, 24.0),
+        [80, 0, 255, 80],
+        [40, 0, 127, 80],
+    );
+    canvas.gradient_rect(
+        Rect::new(48.0, 4.0, 44.0, 26.0),
+        [
+            Color([255, 0, 0, 255]),
+            Color([0, 255, 0, 200]),
+            Color([0, 0, 255, 128]),
+            Color([255, 255, 255, 64]),
+        ],
+    );
+    // A tinted, rotated sprite with corner colours.
+    canvas.set_transform(Transform2D::rotation(0.3).then(Transform2D::translation(20.0, 34.0)));
+    let mut sprite = Sprite::new(atlas, Rect::new(0.0, 0.0, 20.0, 14.0));
+    sprite.tint = Color([255, 200, 255, 230]);
+    canvas.sprite_with_corners(
+        sprite,
+        [
+            Color::WHITE,
+            Color([255, 0, 0, 255]),
+            Color([0, 255, 0, 255]),
+            Color([0, 0, 255, 128]),
+        ],
+    );
+    canvas.set_transform(Transform2D::IDENTITY);
+    for (i, mode) in [
+        BlendMode::Replace,
+        BlendMode::Additive,
+        BlendMode::Invert,
+        BlendMode::Multiply,
+        BlendMode::Alpha,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        canvas.set_blend(mode);
+        let x = 46.0 + i as f32 * 10.0;
+        canvas.rect(Rect::new(x, 34.0, 8.0, 12.0), [200, 120, 40, 160]);
+        canvas.vertical_gradient(
+            Rect::new(x, 48.0, 8.0, 12.0),
+            [255, 255, 255, 255],
+            [20, 220, 90, 90],
+        );
+    }
+    let expected = reference::rasterize(&canvas, &textures).unwrap();
+    let pixels = renderer.render_to_image(&canvas, &textures).unwrap();
+    // Vertex colour interpolation precision is up to the GPU, so allow
+    // 2/255 (one rounding each for the interpolated tint and the blend).
+    assert_close(&pixels, &expected, 2, "gradients and blend modes");
+    // Blend mode changes split batches but never reorder draws.
+    assert_eq!(renderer.stats().quads, canvas.quads().len());
+}
+
+/// A pipeline that fills the scissor with one colour, standing in for a
+/// caller's native pass (an item model, a player preview, a blur).
+#[cfg(feature = "gpu")]
+fn fill_pipeline(gpu: &Gpu, format: vulkanic_gal::TextureFormat) -> vulkanic_gal::RenderPipeline {
+    use vulkanic_gal as g;
+    let shader = gpu.device.create_shader_module(g::ShaderModuleDescriptor {
+        label: Some("fill"),
+        source: g::ShaderSource::Wgsl(
+            "@vertex fn v(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                let p = vec2(f32((i << 1u) & 2u), f32(i & 2u));
+                return vec4(p * 2. - 1., 0., 1.);
+            }
+            @fragment fn f() -> @location(0) vec4<f32> { return vec4(1., 0., 1., 1.); }"
+                .into(),
+        ),
+    });
+    gpu.device
+        .create_render_pipeline(&g::RenderPipelineDescriptor {
+            label: Some("fill"),
+            layout: None,
+            vertex: g::VertexState {
+                module: &shader,
+                entry_point: Some("v"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(g::FragmentState {
+                module: &shader,
+                entry_point: Some("f"),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires Vulkan; run cargo test -p quasar-render-2d -- --include-ignored"]
+fn gpu_custom_passes_draw_between_quads_with_clip_and_masks() {
+    use vulkanic_gal as g;
+    let mut renderer = Renderer2D::headless().unwrap();
+    let textures = Textures::default();
+    let mut canvas = Canvas::new(48, 32).unwrap();
+    canvas.clear = Color([0, 0, 0, 255]);
+    // Mask writer before the pass, mask reader after it: the stencil must
+    // survive the pass.
+    canvas.set_pixel_state(PixelState {
+        write_mask: 1,
+        reference: 1,
+        ..Default::default()
+    });
+    canvas.rect(Rect::new(0.0, 0.0, 24.0, 32.0), [255, 0, 0, 255]);
+    canvas.set_pixel_state(PixelState::default());
+    canvas.set_clip(Some(Rect::new(4.5, 4.0, 16.0, 8.0)));
+    canvas.set_transform(Transform2D::translation(4.5, 4.0));
+    canvas.custom_pass(1);
+    canvas.set_transform(Transform2D::IDENTITY);
+    canvas.set_clip(None);
+    // The item count on top of the item.
+    canvas.rect(Rect::new(14.0, 8.0, 10.0, 10.0), [255, 255, 0, 255]);
+    canvas.set_clip(Some(Rect::new(30.0, 20.0, 12.0, 8.0)));
+    canvas.custom_pass(2);
+    canvas.set_clip(None);
+    canvas.set_pixel_state(PixelState {
+        read_mask: 1,
+        reference: 1,
+        ..Default::default()
+    });
+    canvas.rect(Rect::new(0.0, 24.0, 48.0, 4.0), [0, 255, 255, 255]);
+    let expected =
+        reference::rasterize_with_passes(&canvas, &textures, Filter::Nearest, |p, px| {
+            let clip = p.clip.bounds();
+            for y in 0..32u32 {
+                for x in 0..48u32 {
+                    let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                    if cx >= clip[0] && cy >= clip[1] && cx < clip[2] && cy < clip[3] {
+                        let i = ((y * 48 + x) * 4) as usize;
+                        px[i..i + 4].copy_from_slice(&[255, 0, 255, 255]);
+                    }
+                }
+            }
+        })
+        .unwrap();
+    let pipeline = fill_pipeline(&renderer.gpu, g::TextureFormat::Rgba8Unorm);
+    let mut keys = Vec::new();
+    let pixels = renderer
+        .render_to_image_with(&canvas, &textures, &mut |ctx| {
+            keys.push(ctx.pass.key);
+            if ctx.pass.key == 1 {
+                assert_eq!(ctx.local_to_target().point([0.0, 0.0]), [4.5, 4.0]);
+                assert_eq!(ctx.scissor(), Some((4, 4, 16, 8)));
+            }
+            let Some((x, y, w, h)) = ctx.scissor() else {
+                return Ok(());
+            };
+            let mut pass = ctx.encoder.begin_render_pass(&g::RenderPassDescriptor {
+                label: Some("custom"),
+                color_attachments: &[Some(g::RenderPassColorAttachment {
+                    view: &ctx.target.color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: g::Operations {
+                        load: g::LoadOp::Load,
+                        store: g::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_scissor_rect(x, y, w, h);
+            pass.draw(0..3, 0..1);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(keys, [1, 2]);
+    assert_close(&pixels, &expected, 0, "custom passes");
+}
+
+/// A Minecraft-sized inventory screen at GUI scale 2 (854x480 window):
+/// dimmed background, container panels, creative tabs, 180 item slots with
+/// counts (shadowed glyphs) and durability bars, recipe-book buttons, a
+/// long tooltip and chat lines. Textures: GUI sprite atlas, item/block
+/// atlas, font page and the built-in white texture. `grouped` draws every
+/// slot's item first and all counts after, which is valid when slots do
+/// not overlap; otherwise items and counts alternate, Minecraft's order.
+fn inventory_screen(textures: &mut Textures, grouped: bool) -> Canvas {
+    let gui = checker(textures, 256, 256);
+    let items = checker(textures, 512, 512);
+    let font = checker(textures, 128, 128);
+    let mut canvas = Canvas::new(854, 480).unwrap();
+    canvas.set_transform(Transform2D::scale(2.0, 2.0));
+    let glyph = |canvas: &mut Canvas, x: f32, y: f32, c: u8, color: [u8; 4]| {
+        let mut sprite = Sprite::new(font, Rect::new(x, y, 5.0, 8.0));
+        sprite.source = Some(Rect::new(
+            f32::from(c % 16) * 8.0,
+            f32::from(c / 16 % 16) * 8.0,
+            5.0,
+            8.0,
+        ));
+        sprite.tint = Color(color);
+        canvas.sprite(sprite);
+    };
+    let text = |canvas: &mut Canvas, x: f32, y: f32, s: &str| {
+        for (i, c) in s.bytes().enumerate() {
+            // Shadow, then the glyph (Minecraft's drawString with shadow).
+            glyph(
+                canvas,
+                x + i as f32 * 6.0 + 1.0,
+                y + 1.0,
+                c,
+                [63, 63, 63, 255],
+            );
+            glyph(canvas, x + i as f32 * 6.0, y, c, [255, 255, 255, 255]);
+        }
+    };
+    let gui_sprite = |canvas: &mut Canvas, r: Rect, sx: f32, sy: f32| {
+        let mut sprite = Sprite::new(gui, r);
+        sprite.source = Some(Rect::new(
+            sx,
+            sy,
+            r.width.min(256.0 - sx),
+            r.height.min(256.0 - sy),
+        ));
+        canvas.sprite(sprite);
+    };
+    canvas.vertical_gradient(
+        Rect::new(0.0, 0.0, 427.0, 240.0),
+        [16, 16, 16, 192],
+        [16, 16, 16, 208],
+    );
+    // Container panel as a 9-slice, plus the recipe-book panel.
+    for (px, py) in [(125.0, 37.0), (-22.0, 37.0)] {
+        for (i, (w, h)) in [
+            (4.0, 4.0),
+            (168.0, 4.0),
+            (4.0, 4.0),
+            (4.0, 158.0),
+            (168.0, 158.0),
+            (4.0, 158.0),
+            (4.0, 4.0),
+            (168.0, 4.0),
+            (4.0, 4.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = px + [0.0, 4.0, 172.0][i % 3];
+            let y = py + [0.0, 4.0, 162.0][i / 3];
+            gui_sprite(
+                &mut canvas,
+                Rect::new(x, y, w, h),
+                (i % 3) as f32 * 8.0,
+                (i / 3) as f32 * 8.0,
+            );
+        }
+    }
+    // Creative tabs: tab sprite, then its icon.
+    for i in 0..14 {
+        let x = 125.0 + (i % 7) as f32 * 26.0;
+        let y = if i < 7 { 9.0 } else { 199.0 };
+        gui_sprite(&mut canvas, Rect::new(x, y, 26.0, 32.0), 0.0, 32.0);
+        let mut icon = Sprite::new(items, Rect::new(x + 5.0, y + 9.0, 16.0, 16.0));
+        icon.source = Some(Rect::new((i * 16) as f32, 0.0, 16.0, 16.0));
+        canvas.sprite(icon);
+    }
+    let slots: Vec<(f32, f32, usize)> = (0..180)
+        .map(|i| {
+            let (panel, j) = (i / 90, i % 90);
+            let x = if panel == 0 { 133.0 } else { -14.0 } + (j % 9) as f32 * 18.0;
+            (x, 50.0 + (j / 9) as f32 * 14.5, i)
+        })
+        .collect();
+    let item = |canvas: &mut Canvas, (x, y, i): (f32, f32, usize)| {
+        let mut icon = Sprite::new(items, Rect::new(x, y, 16.0, 16.0));
+        icon.source = Some(Rect::new(
+            (i % 32 * 16) as f32,
+            (i / 32 * 16) as f32,
+            16.0,
+            16.0,
+        ));
+        canvas.sprite(icon);
+    };
+    let decorations = |canvas: &mut Canvas, (x, y, i): (f32, f32, usize)| {
+        if i % 2 == 0 {
+            text(canvas, x + 6.0, y + 9.0, &format!("{}", 10 + i % 54));
+        }
+        if i % 6 == 1 {
+            canvas.rect(Rect::new(x + 2.0, y + 13.0, 13.0, 2.0), [0, 0, 0, 255]);
+            canvas.rect(Rect::new(x + 2.0, y + 13.0, 9.0, 1.0), [80, 255, 0, 255]);
+        }
+    };
+    if grouped {
+        slots.iter().for_each(|s| item(&mut canvas, *s));
+        slots.iter().for_each(|s| decorations(&mut canvas, *s));
+    } else {
+        for s in &slots {
+            item(&mut canvas, *s);
+            decorations(&mut canvas, *s);
+        }
+    }
+    // Hovered slot highlight.
+    canvas.vertical_gradient(
+        Rect::new(133.0, 50.0, 16.0, 16.0),
+        [255, 255, 255, 128],
+        [255, 255, 255, 128],
+    );
+    // Recipe-book buttons: button, then result icon.
+    for i in 0..40 {
+        let (x, y) = (-200.0 + (i % 5) as f32 * 25.0, 30.0 + (i / 5) as f32 * 25.0);
+        gui_sprite(
+            &mut canvas,
+            Rect::new(x.max(0.0), y, 25.0, 25.0),
+            29.0,
+            206.0,
+        );
+        item(&mut canvas, (x.max(0.0) + 4.0, y + 4.0, i * 3));
+    }
+    // A long tooltip: gradient background and border, then 30 lines.
+    let (tx, ty, tw, th) = (190.0, 20.0, 236.0, 300.0);
+    canvas.vertical_gradient(
+        Rect::new(tx - 3.0, ty - 4.0, tw + 6.0, 1.0),
+        [16, 0, 16, 240],
+        [16, 0, 16, 240],
+    );
+    canvas.vertical_gradient(
+        Rect::new(tx - 3.0, ty + th + 3.0, tw + 6.0, 1.0),
+        [16, 0, 16, 240],
+        [16, 0, 16, 240],
+    );
+    canvas.vertical_gradient(
+        Rect::new(tx - 3.0, ty - 3.0, tw + 6.0, th + 6.0),
+        [16, 0, 16, 240],
+        [16, 0, 16, 240],
+    );
+    canvas.vertical_gradient(
+        Rect::new(tx - 4.0, ty - 3.0, 1.0, th + 6.0),
+        [16, 0, 16, 240],
+        [16, 0, 16, 240],
+    );
+    canvas.vertical_gradient(
+        Rect::new(tx + tw + 3.0, ty - 3.0, 1.0, th + 6.0),
+        [16, 0, 16, 240],
+        [16, 0, 16, 240],
+    );
+    canvas.vertical_gradient(
+        Rect::new(tx - 3.0, ty - 2.0, 1.0, th + 4.0),
+        [80, 0, 255, 80],
+        [40, 0, 127, 80],
+    );
+    canvas.vertical_gradient(
+        Rect::new(tx + tw + 2.0, ty - 2.0, 1.0, th + 4.0),
+        [80, 0, 255, 80],
+        [40, 0, 127, 80],
+    );
+    canvas.vertical_gradient(
+        Rect::new(tx - 3.0, ty - 3.0, tw + 6.0, 1.0),
+        [80, 0, 255, 80],
+        [80, 0, 255, 80],
+    );
+    canvas.vertical_gradient(
+        Rect::new(tx - 3.0, ty + th + 2.0, tw + 6.0, 1.0),
+        [40, 0, 127, 80],
+        [40, 0, 127, 80],
+    );
+    for line in 0..30 {
+        text(
+            &mut canvas,
+            tx,
+            ty + line as f32 * 10.0,
+            "Enchanted Netherite Sword of Sharpness",
+        );
+    }
+    // Chat.
+    for line in 0..10 {
+        text(
+            &mut canvas,
+            2.0,
+            140.0 + line as f32 * 9.0,
+            "<Player> the quick brown fox jumps over",
+        );
+    }
+    canvas
+}
+
+#[test]
+fn inventory_screen_is_several_thousand_quads() {
+    let mut textures = Textures::default();
+    let canvas = inventory_screen(&mut textures, false);
+    assert!(canvas.quads().len() > 3500, "{}", canvas.quads().len());
+    canvas.validate(&textures).unwrap();
+}
+
+/// Batching numbers for an inventory-sized screen. Prints quads, batches,
+/// instance bytes and CPU preparation time; run with `--nocapture`.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires Vulkan; run cargo test -p quasar-render-2d -- --include-ignored --nocapture"]
+fn gpu_inventory_screen_batching_numbers() {
+    let mut renderer = Renderer2D::headless().unwrap();
+    for grouped in [false, true] {
+        let mut textures = Textures::default();
+        let canvas = inventory_screen(&mut textures, grouped);
+        let image = renderer.render_to_image(&canvas, &textures).unwrap();
+        // The GPU frame must still match the reference.
+        let expected = reference::rasterize(&canvas, &textures).unwrap();
+        assert_close(&image, &expected, 2, "inventory screen");
+        let target = quasar_frame::OffscreenTarget::new(&renderer.gpu, 854, 480).unwrap();
+        let options = renderer.options();
+        let frames = 200;
+        let start = std::time::Instant::now();
+        let mut stats = RenderStats::default();
+        let mut prepare = std::time::Duration::ZERO;
+        for _ in 0..frames {
+            let begin = std::time::Instant::now();
+            let prepared = renderer
+                .state
+                .prepare(
+                    &renderer.gpu,
+                    &canvas,
+                    &textures,
+                    target.target(),
+                    options,
+                    LoadOp::Clear,
+                )
+                .unwrap();
+            prepare += begin.elapsed();
+            stats = prepared.stats;
+            renderer.gpu.queue.submit([prepared.commands]);
+        }
+        let _ = renderer
+            .gpu
+            .device
+            .poll(vulkanic_gal::PollType::wait_indefinitely());
+        let per_frame = start.elapsed() / frames;
+        println!(
+            "inventory ({}): {} quads, {} batches, {} instance bytes, CPU prepare {:?}, whole frame {:?} ({})",
+            if grouped {
+                "items then counts"
+            } else {
+                "Minecraft order"
+            },
+            stats.quads,
+            stats.batches,
+            stats.geometry_upload_bytes,
+            prepare / frames,
+            per_frame,
+            renderer.device_name(),
+        );
+        assert_eq!(stats.geometry_upload_bytes, stats.quads * 96);
+        assert!(stats.batches < stats.quads / 4, "{stats:?}");
+        assert_eq!(stats.texture_upload_bytes, 0, "atlases upload once");
+    }
+}

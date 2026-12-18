@@ -1,5 +1,6 @@
 use crate::{
-    Canvas, DisplayOptions, Filter, PixelState, Rect, Sprite, TextureId, Textures, Viewport,
+    BlendMode, Canvas, CustomPass, DisplayOptions, Filter, PixelState, Rect, Sprite, TextureId,
+    Textures, Transform2D, Viewport,
 };
 use quasar_frame::{
     CompletionPolicy, FrameReport, FrameSurface, Gpu, GraphicsResult, OffscreenTarget,
@@ -40,6 +41,85 @@ pub struct RenderStats {
     pub geometry_upload_bytes: usize,
     pub texture_upload_bytes: usize,
 }
+/// Bytes of instance data per quad.
+const QUAD_BYTES: usize = 96;
+/// Bytes of the per-frame uniform.
+const FRAME_BYTES: u64 = 48;
+/// What a [`CustomPass`] recorder gets: the encoder the 2D quads are being
+/// recorded into, with every quad before the pass already recorded and
+/// none after it. Record native render passes into `encoder`; load (do not
+/// clear) `target` to keep the 2D pixels under them.
+pub struct CustomPassContext<'a> {
+    pub pass: &'a CustomPass,
+    pub encoder: &'a mut gpu::CommandEncoder,
+    pub target: &'a RenderTarget,
+    /// Where the canvas lands in `target`.
+    pub viewport: Viewport,
+    /// The canvas size in logical units.
+    pub canvas: (u32, u32),
+}
+impl CustomPassContext<'_> {
+    /// Logical canvas units to target pixels.
+    pub fn canvas_to_target(&self) -> Transform2D {
+        Transform2D::scale(
+            self.viewport.width as f32 / self.canvas.0 as f32,
+            self.viewport.height as f32 / self.canvas.1 as f32,
+        )
+        .then(Transform2D::translation(
+            self.viewport.x as f32,
+            self.viewport.y as f32,
+        ))
+    }
+    /// The caller's local space (the 2D transform when the pass was
+    /// recorded) to target pixels.
+    pub fn local_to_target(&self) -> Transform2D {
+        self.pass.transform.then(self.canvas_to_target())
+    }
+    /// The pass clip as a target scissor rectangle `(x, y, width, height)`,
+    /// covering the pixels whose centres are inside the clip (the same
+    /// pixels a 2D quad under that clip can touch). `None` when empty.
+    pub fn scissor(&self) -> Option<(u32, u32, u32, u32)> {
+        let to = self.canvas_to_target();
+        let [x0, y0] = to.point([self.pass.clip.x, self.pass.clip.y]);
+        let [x1, y1] = to.point([
+            self.pass.clip.x + self.pass.clip.width,
+            self.pass.clip.y + self.pass.clip.height,
+        ]);
+        let edge = |v: f32, max: u32| ((v - 0.5).ceil().max(0.0) as u32).min(max);
+        let (x0, x1) = (edge(x0, self.target.width), edge(x1, self.target.width));
+        let (y0, y1) = (edge(y0, self.target.height), edge(y1, self.target.height));
+        (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+    }
+}
+/// Records a canvas's custom passes. See [`RenderState2D::prepare_with`].
+pub type PassRecorder<'r> = dyn FnMut(CustomPassContext<'_>) -> GraphicsResult<()> + 'r;
+fn blend_state(blend: BlendMode) -> Option<gpu::BlendState> {
+    use gpu::{BlendComponent, BlendFactor as F, BlendOperation as Op};
+    let c = |src_factor, dst_factor| BlendComponent {
+        src_factor,
+        dst_factor,
+        operation: Op::Add,
+    };
+    match blend {
+        BlendMode::Alpha => Some(gpu::BlendState::ALPHA_BLENDING),
+        BlendMode::Replace => None,
+        BlendMode::Additive => Some(gpu::BlendState {
+            color: c(F::SrcAlpha, F::One),
+            alpha: c(F::SrcAlpha, F::One),
+        }),
+        BlendMode::Invert => Some(gpu::BlendState {
+            color: c(F::OneMinusDst, F::OneMinusSrc),
+            alpha: c(F::One, F::Zero),
+        }),
+        BlendMode::Multiply => Some(gpu::BlendState {
+            color: c(F::Dst, F::Zero),
+            alpha: c(F::Zero, F::One),
+        }),
+    }
+}
+fn pack_color(c: crate::Color) -> u32 {
+    u32::from_le_bytes(c.0)
+}
 /// A native, single-use command buffer. Upstream wgpu retains its referenced resources.
 pub struct Prepared2D {
     pub commands: gpu::CommandBuffer,
@@ -63,16 +143,18 @@ struct Batch {
     texture: TextureId,
     palette: TextureId,
     pixels: PixelState,
+    blend: BlendMode,
     linear: bool,
     first: u32,
     count: u32,
 }
+type PipelineKey = (gpu::TextureFormat, bool, PixelState, BlendMode);
 pub struct RenderState2D {
     layout: gpu::PipelineLayout,
     geometry_layout: gpu::BindGroupLayout,
     image_layout: gpu::BindGroupLayout,
     shader: gpu::ShaderModule,
-    pipelines: HashMap<(gpu::TextureFormat, bool, PixelState), gpu::RenderPipeline>,
+    pipelines: HashMap<PipelineKey, gpu::RenderPipeline>,
     images: BTreeMap<TextureId, TextureGpu>,
     pending: BTreeMap<TextureId, Vec<u8>>,
     bindings: HashMap<(gpu::TextureView, gpu::TextureView, bool), gpu::BindGroup>,
@@ -109,7 +191,7 @@ impl RenderState2D {
                 },
                 gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: gpu::ShaderStages::VERTEX,
+                    visibility: gpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: gpu::BindingType::Buffer {
                         ty: gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -400,9 +482,10 @@ impl RenderState2D {
         format: gpu::TextureFormat,
         masked: bool,
         pixels: PixelState,
+        blend: BlendMode,
     ) -> GraphicsResult<()> {
         let pixels = pipeline_pixels(pixels);
-        let key = (format, masked, pixels);
+        let key = (format, masked, pixels, blend);
         if self.pipelines.contains_key(&key) {
             return Ok(());
         }
@@ -458,7 +541,7 @@ impl RenderState2D {
                         compilation_options: Default::default(),
                         targets: &[Some(gpu::ColorTargetState {
                             format,
-                            blend: Some(gpu::BlendState::ALPHA_BLENDING),
+                            blend: blend_state(blend),
                             write_mask: if pixels.color_write {
                                 gpu::ColorWrites::ALL
                             } else {
@@ -473,6 +556,8 @@ impl RenderState2D {
         self.pipelines.insert(key, pipeline);
         Ok(())
     }
+    /// Records the canvas. Custom passes in it are skipped; use
+    /// [`Self::prepare_with`] to draw them.
     pub fn prepare(
         &mut self,
         gpu: &Gpu,
@@ -482,10 +567,31 @@ impl RenderState2D {
         options: DisplayOptions,
         load: LoadOp,
     ) -> GraphicsResult<Prepared2D> {
+        self.prepare_with(gpu, canvas, assets, target, options, load, &mut |_| Ok(()))
+    }
+    /// Records the canvas, calling `record` at each of its custom passes in
+    /// draw order, between the quads before and after it. The 2D render
+    /// pass is ended before each call and resumed (loading colour and
+    /// stencil) after it.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "prepare's arguments plus the recorder"
+    )]
+    pub fn prepare_with(
+        &mut self,
+        gpu: &Gpu,
+        canvas: &Canvas,
+        assets: &Textures,
+        target: &RenderTarget,
+        options: DisplayOptions,
+        load: LoadOp,
+        record: &mut PassRecorder<'_>,
+    ) -> GraphicsResult<Prepared2D> {
         quasar_frame::validation_scope(gpu, || {
-            self.prepare_inner(gpu, canvas, assets, target, options, load)
+            self.prepare_inner(gpu, canvas, assets, target, options, load, record)
         })?
     }
+    #[allow(clippy::too_many_arguments, reason = "prepare_with's arguments")]
     fn prepare_inner(
         &mut self,
         gpu: &Gpu,
@@ -494,13 +600,14 @@ impl RenderState2D {
         target: &RenderTarget,
         options: DisplayOptions,
         load: LoadOp,
+        record: &mut PassRecorder<'_>,
     ) -> GraphicsResult<Prepared2D> {
         if self.released {
             return Err(error("2D renderer released"));
         }
         options.validate().map_err(error)?;
         if canvas.quads.len() > 1_000_000
-            || canvas.quads.len().max(1) as u64 * 80
+            || (canvas.quads.len().max(1) * QUAD_BYTES) as u64
                 > gpu.device.limits().max_storage_buffer_binding_size
         {
             return Err(error("2D quad budget exceeded"));
@@ -523,6 +630,14 @@ impl RenderState2D {
                 return Err(error("nonfinite quad geometry"));
             }
         }
+        if canvas.passes.windows(2).any(|w| w[0].at > w[1].at)
+            || canvas
+                .passes
+                .last()
+                .is_some_and(|p| p.at > canvas.quads.len())
+        {
+            return Err(error("custom passes out of draw order"));
+        }
         self.images.retain(|id, _| assets.dimensions(*id).is_some());
         #[allow(
             clippy::mutable_key_type,
@@ -536,14 +651,24 @@ impl RenderState2D {
             quads: canvas.quads.len(),
             ..Default::default()
         };
-        let mut data = Vec::with_capacity(canvas.quads.len() * 80);
+        let mut data = Vec::with_capacity(canvas.quads.len() * QUAD_BYTES);
         let mut batches: Vec<Batch> = Vec::new();
+        let mut next_pass = 0;
         for (index, q) in canvas.quads.iter().enumerate() {
+            // Custom passes end batches, so each batch is in one segment.
+            let mut split = false;
+            while canvas.passes.get(next_pass).is_some_and(|p| p.at <= index) {
+                split = true;
+                next_pass += 1;
+            }
             let image = assets.dimensions(q.texture).unwrap();
             let source = q
                 .source
                 .unwrap_or(Rect::new(0., 0., image.0 as f32, image.1 as f32));
+            let linear =
+                q.palette.is_none() && q.filter.unwrap_or(options.filter) == Filter::Linear;
             let flags = u32::from(q.palette.is_some())
+                | (u32::from(linear) << 19)
                 | (q.palette
                     .and_then(|p| p.transparent_index)
                     .map_or(0, |i| u32::from(i) + 1)
@@ -558,10 +683,10 @@ impl RenderState2D {
                 q.y[1],
                 f32::from_bits(flags),
                 f32::from_bits(u32::from(q.pixels.alpha_min)),
-                source.x / image.0 as f32,
-                source.y / image.1 as f32,
-                (source.x + source.width) / image.0 as f32,
-                (source.y + source.height) / image.1 as f32,
+                source.x,
+                source.y,
+                source.width,
+                source.height,
                 q.color.0[0] as f32 / 255.,
                 q.color.0[1] as f32 / 255.,
                 q.color.0[2] as f32 / 255.,
@@ -572,11 +697,13 @@ impl RenderState2D {
                 q.clip.y + q.clip.height,
             ];
             data.extend(values.into_iter().flat_map(f32::to_ne_bytes));
+            let corners = q.corners.map_or([u32::MAX; 4], |c| c.map(pack_color));
+            data.extend(corners.into_iter().flat_map(u32::to_ne_bytes));
             let palette = q.palette.map_or(q.texture, |p| p.texture);
-            let linear =
-                q.palette.is_none() && q.filter.unwrap_or(options.filter) == Filter::Linear;
-            if let Some(b) = batches.last_mut()
+            if !split
+                && let Some(b) = batches.last_mut()
                 && b.texture == q.texture
+                && b.blend == q.blend
                 && b.palette == palette
                 && b.pixels == q.pixels
                 && b.linear == linear
@@ -587,6 +714,7 @@ impl RenderState2D {
                     texture: q.texture,
                     palette,
                     pixels: q.pixels,
+                    blend: q.blend,
                     linear,
                     first: index as u32,
                     count: 1,
@@ -600,7 +728,7 @@ impl RenderState2D {
             .any(|b| b.pixels.read_mask != 0 || b.pixels.write_mask != 0);
         let required: std::collections::HashSet<_> = batches
             .iter()
-            .map(|b| (target.format, masked, pipeline_pixels(b.pixels)))
+            .map(|b| (target.format, masked, pipeline_pixels(b.pixels), b.blend))
             .collect();
         if required.len() > 256 {
             return Err(error(
@@ -617,7 +745,7 @@ impl RenderState2D {
         for b in &batches {
             self.image(gpu, assets, b.texture)?;
             self.image(gpu, assets, b.palette)?;
-            self.pipeline(gpu, target.format, masked, b.pixels)?;
+            self.pipeline(gpu, target.format, masked, b.pixels, b.blend)?;
         }
         for b in &batches {
             let a = &self.images[&b.texture].view;
@@ -650,17 +778,21 @@ impl RenderState2D {
             return Err(error("2D image binding budget exceeded"));
         }
         if data.is_empty() {
-            data.resize(80, 0);
+            data.resize(QUAD_BYTES, 0);
         }
-        let uniform: [f32; 8] = [
+        let uniform: [f32; 12] = [
             canvas.width as f32,
             canvas.height as f32,
-            0.,
-            0.,
+            canvas.width as f32 / viewport.width as f32,
+            canvas.height as f32 / viewport.height as f32,
             viewport.x as f32 / target.width as f32,
             viewport.y as f32 / target.height as f32,
             viewport.width as f32 / target.width as f32,
             viewport.height as f32 / target.height as f32,
+            viewport.x as f32,
+            viewport.y as f32,
+            0.,
+            0.,
         ];
         let frame_data: Vec<_> = uniform.into_iter().flat_map(f32::to_ne_bytes).collect();
         let geometry_size = data.len() as u64;
@@ -675,7 +807,7 @@ impl RenderState2D {
             gpu,
             &mut self.viewport_buffer,
             "2D viewport",
-            32,
+            FRAME_BYTES,
             gpu::BufferUsages::UNIFORM,
         )?;
         data.extend_from_slice(&frame_data);
@@ -693,7 +825,7 @@ impl RenderState2D {
             geometry_size,
             self.viewport_buffer.as_ref().unwrap(),
             0,
-            32,
+            FRAME_BYTES,
         );
         if geometry_changed || viewport_changed || self.geometry_group.is_none() {
             self.geometry_group = Some(gpu.device.create_bind_group(&gpu::BindGroupDescriptor {
@@ -730,53 +862,87 @@ impl RenderState2D {
         } else {
             None
         };
-        {
-            let clear = canvas.clear.0.map(|c| f64::from(c) / 255.);
-            let color = [Some(gpu::RenderPassColorAttachment {
-                view: &target.color,
-                depth_slice: None,
-                resolve_target: None,
-                ops: gpu::Operations {
-                    load: match load {
-                        LoadOp::Clear => gpu::LoadOp::Clear(gpu::Color {
-                            r: clear[0],
-                            g: clear[1],
-                            b: clear[2],
-                            a: clear[3],
-                        }),
-                        LoadOp::Load => gpu::LoadOp::Load,
+        let clear = canvas.clear.0.map(|c| f64::from(c) / 255.);
+        let segments = canvas.passes.len() + 1;
+        let mut next_batch = 0;
+        for segment in 0..segments {
+            let end = canvas
+                .passes
+                .get(segment)
+                .map_or(canvas.quads.len(), |p| p.at);
+            let first = next_batch;
+            while batches
+                .get(next_batch)
+                .is_some_and(|b| (b.first as usize) < end)
+            {
+                next_batch += 1;
+            }
+            // The first segment always runs, to clear; later ones only draw.
+            if segment == 0 || next_batch > first {
+                let color = [Some(gpu::RenderPassColorAttachment {
+                    view: &target.color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: gpu::Operations {
+                        load: match (segment, load) {
+                            (0, LoadOp::Clear) => gpu::LoadOp::Clear(gpu::Color {
+                                r: clear[0],
+                                g: clear[1],
+                                b: clear[2],
+                                a: clear[3],
+                            }),
+                            _ => gpu::LoadOp::Load,
+                        },
+                        store: gpu::StoreOp::Store,
                     },
-                    store: gpu::StoreOp::Store,
-                },
-            })];
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-                label: Some("2D"),
-                color_attachments: &color,
-                depth_stencil_attachment: mask.as_ref().map(|view| {
-                    gpu::RenderPassDepthStencilAttachment {
-                        view,
-                        depth_ops: None,
-                        stencil_ops: Some(gpu::Operations {
-                            load: gpu::LoadOp::Clear(0),
-                            store: gpu::StoreOp::Discard,
-                        }),
-                    }
-                }),
-                ..Default::default()
-            });
-            pass.set_bind_group(0, geometry_group, &[]);
-            for b in &batches {
-                pass.set_pipeline(
-                    &self.pipelines[&(target.format, masked, pipeline_pixels(b.pixels))],
-                );
-                pass.set_stencil_reference(u32::from(b.pixels.reference));
-                let key = (
-                    self.images[&b.texture].view.clone(),
-                    self.images[&b.palette].view.clone(),
-                    b.linear,
-                );
-                pass.set_bind_group(1, &self.bindings[&key], &[]);
-                pass.draw(0..6, b.first..b.first + b.count);
+                })];
+                let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                    label: Some("2D"),
+                    color_attachments: &color,
+                    depth_stencil_attachment: mask.as_ref().map(|view| {
+                        gpu::RenderPassDepthStencilAttachment {
+                            view,
+                            depth_ops: None,
+                            stencil_ops: Some(gpu::Operations {
+                                load: if segment == 0 {
+                                    gpu::LoadOp::Clear(0)
+                                } else {
+                                    gpu::LoadOp::Load
+                                },
+                                store: if segment + 1 < segments {
+                                    gpu::StoreOp::Store
+                                } else {
+                                    gpu::StoreOp::Discard
+                                },
+                            }),
+                        }
+                    }),
+                    ..Default::default()
+                });
+                pass.set_bind_group(0, geometry_group, &[]);
+                for b in &batches[first..next_batch] {
+                    pass.set_pipeline(
+                        &self.pipelines
+                            [&(target.format, masked, pipeline_pixels(b.pixels), b.blend)],
+                    );
+                    pass.set_stencil_reference(u32::from(b.pixels.reference));
+                    let key = (
+                        self.images[&b.texture].view.clone(),
+                        self.images[&b.palette].view.clone(),
+                        b.linear,
+                    );
+                    pass.set_bind_group(1, &self.bindings[&key], &[]);
+                    pass.draw(0..6, b.first..b.first + b.count);
+                }
+            }
+            if let Some(custom) = canvas.passes.get(segment) {
+                record(CustomPassContext {
+                    pass: custom,
+                    encoder: &mut encoder,
+                    target,
+                    viewport,
+                    canvas: (canvas.width, canvas.height),
+                })?;
             }
         }
         Ok(Prepared2D {
@@ -884,13 +1050,23 @@ impl Renderer2D {
         canvas: &Canvas,
         textures: &Textures,
     ) -> GraphicsResult<PresentOutcome> {
-        self.present_uploaded(canvas, textures, |_| Ok(None))
+        self.present_uploaded(canvas, textures, |_| Ok(None), &mut |_| Ok(()))
+    }
+    /// [`Self::present`], calling `record` at each custom pass.
+    pub fn present_with(
+        &mut self,
+        canvas: &Canvas,
+        textures: &Textures,
+        record: &mut PassRecorder<'_>,
+    ) -> GraphicsResult<PresentOutcome> {
+        self.present_uploaded(canvas, textures, |_| Ok(None), record)
     }
     fn present_uploaded(
         &mut self,
         canvas: &Canvas,
         textures: &Textures,
         upload: impl FnOnce(&Gpu) -> GraphicsResult<Option<gpu::CommandBuffer>>,
+        record: &mut PassRecorder<'_>,
     ) -> GraphicsResult<PresentOutcome> {
         let surface = self
             .surface
@@ -901,13 +1077,14 @@ impl Renderer2D {
         };
         let prepare_start = std::time::Instant::now();
         let mut commands: Vec<_> = upload(&self.gpu)?.into_iter().collect();
-        let prepared = self.state.prepare(
+        let prepared = self.state.prepare_with(
             &self.gpu,
             canvas,
             textures,
             &frame.target,
             self.options,
             LoadOp::Clear,
+            record,
         )?;
         commands.push(prepared.commands);
         let prepare_nanos = quasar_frame::nanos(prepare_start.elapsed());
@@ -929,20 +1106,39 @@ impl Renderer2D {
         canvas: &Canvas,
         textures: &Textures,
     ) -> GraphicsResult<Vec<u8>> {
-        self.image_uploaded(canvas, textures, |_| Ok(None))
+        self.image_uploaded(canvas, textures, |_| Ok(None), &mut |_| Ok(()))
+    }
+    /// [`Self::render_to_image`], calling `record` at each custom pass. The
+    /// target is RGBA8 at the canvas size.
+    pub fn render_to_image_with(
+        &mut self,
+        canvas: &Canvas,
+        textures: &Textures,
+        record: &mut PassRecorder<'_>,
+    ) -> GraphicsResult<Vec<u8>> {
+        self.image_uploaded(canvas, textures, |_| Ok(None), record)
     }
     fn image_uploaded(
         &mut self,
         canvas: &Canvas,
         textures: &Textures,
         upload: impl FnOnce(&Gpu) -> GraphicsResult<Option<gpu::CommandBuffer>>,
+        record: &mut PassRecorder<'_>,
     ) -> GraphicsResult<Vec<u8>> {
         let target = OffscreenTarget::new(&self.gpu, canvas.width, canvas.height)?;
         let image = target.render(&self.gpu, |gpu, target| {
             let mut commands: Vec<_> = upload(gpu)?.into_iter().collect();
             commands.push(
                 self.state
-                    .prepare(gpu, canvas, textures, target, self.options, LoadOp::Clear)?
+                    .prepare_with(
+                        gpu,
+                        canvas,
+                        textures,
+                        target,
+                        self.options,
+                        LoadOp::Clear,
+                        record,
+                    )?
                     .commands,
             );
             Ok(commands)
@@ -1043,11 +1239,12 @@ impl FramebufferPresenter {
     }
     pub fn present(&mut self, pixels: &[u8]) -> GraphicsResult<PresentOutcome> {
         self.validate_pixels(pixels)?;
-        let outcome = self
-            .renderer
-            .present_uploaded(&self.canvas, &self.textures, |gpu| {
-                Self::upload(gpu, &self.texture, pixels)
-            })?;
+        let outcome = self.renderer.present_uploaded(
+            &self.canvas,
+            &self.textures,
+            |gpu| Self::upload(gpu, &self.texture, pixels),
+            &mut |_| Ok(()),
+        )?;
         if outcome == PresentOutcome::Presented {
             self.renderer.state.stats.texture_upload_bytes += pixels.len();
         }
@@ -1058,11 +1255,12 @@ impl FramebufferPresenter {
     }
     pub fn render_to_image(&mut self, pixels: &[u8]) -> GraphicsResult<Vec<u8>> {
         self.validate_pixels(pixels)?;
-        let image = self
-            .renderer
-            .image_uploaded(&self.canvas, &self.textures, |gpu| {
-                Self::upload(gpu, &self.texture, pixels)
-            })?;
+        let image = self.renderer.image_uploaded(
+            &self.canvas,
+            &self.textures,
+            |gpu| Self::upload(gpu, &self.texture, pixels),
+            &mut |_| Ok(()),
+        )?;
         self.renderer.state.stats.texture_upload_bytes += pixels.len();
         Ok(image)
     }

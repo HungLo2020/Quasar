@@ -42,7 +42,8 @@ circle quality is selected by segment count.
 Insert immutable RGBA8 `Image`s in `Textures`, then draw their `TextureId` with
 `Sprite`. Source rectangles use texture pixels, destinations world coordinates.
 Transforms, camera and captured per-quad clips preserve draw order. Adjacent
-compatible quads batch; straight alpha blending preserves ordinary RGBA drawing.
+compatible quads batch (same texture, palette, pixel state, filter and blend
+mode); draws are never reordered.
 Images upload once, geometry/uniforms per preparation. `stats()` reports batches,
 quads and uploaded bytes. Removing an image invalidates its ID. Native commands
 retain resources after owner removal. IDs cannot alias another texture store.
@@ -69,6 +70,52 @@ same immediately submitted frame. Geometry and viewport buffers also grow/reuse
 native allocations; per-preparation staging copies preserve ordered snapshots.
 Explicit readback waits. Standalone presentation defaults to waiting;
 `set_frame_overlap(true)` enables polling.
+
+## GUI drawing
+
+Built for Minecraft-style GUIs drawn pixel-identically:
+
+- **Corner colours.** `Quad::corners` holds four colours (top-left, top-right,
+  bottom-left, bottom-right) multiplied with the quad colour.
+  `vertical_gradient` (Minecraft's `fillGradient`), `gradient_rect` and
+  `sprite_with_corners` set them. Quads are drawn as two triangles split along
+  the top-left to bottom-right diagonal, on the GPU and in the reference alike.
+- **Blend modes per draw.** `Canvas::set_blend` captures a `BlendMode` per quad:
+  `Alpha` (default), `Replace`, `Additive`, `Invert` (crosshair and text caret)
+  and `Multiply`. Each enum variant documents its exact formula.
+- **Custom passes mid-canvas.** `Canvas::custom_pass(key)` marks a point in the
+  draw order with the current clip and transform. `Renderer2D::render_to_image_with`,
+  `present_with` and `RenderState2D::prepare_with` call your recorder there with
+  a `CustomPassContext`: the command encoder (quads before already recorded, none
+  after), the target, `scissor()` for the clip in target pixels and
+  `local_to_target()` for the transform. Record native passes with `LoadOp::Load`
+  (3D item models, a player preview, a panorama, a blur); the 2D pass resumes
+  after, stencil masks included. `append_canvas` carries passes along;
+  `reference::rasterize_with_passes` takes a CPU stand-in for tests.
+- **Exact nearest sampling.** The fragment shader solves each pixel centre back
+  into the quad's axes with the same formula as `reference::rasterize`, then
+  takes `floor(texel + 1/512)` clamped to the source rectangle, so atlas
+  neighbours never bleed and GPU and reference pick the same texel. At integer
+  GUI scales with integer positions every texel is an exact scale-by-N copy; at
+  fractional scales a pixel centre exactly on a texel edge takes the texel to the
+  right or below. Tested at scales 1, 2, 3, 4, 0.5, 0.75, 1.25, 1.5 and 2.5 with
+  zero difference. Linear filtering and interpolated corner colours are within
+  2/255 of the reference.
+
+Batching numbers for an inventory-sized screen (854x480, GUI scale 2: 180 slots
+with counts and durability bars, creative tabs, recipe book, a 30-line tooltip,
+chat; 3,797 quads over a GUI atlas, an item atlas, a font page and the white
+texture), from `gpu_inventory_screen_batching_numbers` (release build):
+
+| Draw order | Batches | Instance bytes | CPU prepare per frame |
+|---|---|---|---|
+| Minecraft order (item, then its count) | 352 | 364,512 | 0.94 ms |
+| Items first, then counts | 173 | 364,512 | 0.76 ms |
+
+Each quad is 96 bytes of instance data; atlases upload once. A batch ends when
+the texture, blend mode, pixel state or filter changes, or at a custom pass.
+Run `cargo test --release -p quasar-render-2d -- --include-ignored --nocapture
+inventory` to get the numbers on your GPU.
 
 `IndexedImage`, `Palette`, `PaletteBinding`, palette cycles and `PixelState`
 implement reusable palette swaps/animation and stencil priority/masking. Palette
