@@ -1,7 +1,7 @@
 # Instancing, visibility and reusable benchmarks
 
 Native graphics APIs now use unmodified wgpu through VulkanicGAL. See
-[native migration](native-wgpu-migration.md) for native views/command buffers, WGSL, Drop ownership,
+[native migration](history/native-wgpu-migration.md) for native views/command buffers, WGSL, Drop ownership,
 backend selection and replacement of old slot/receipt APIs. Historical benchmark
 figures describe their recorded release.
 

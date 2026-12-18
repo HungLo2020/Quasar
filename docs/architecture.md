@@ -139,7 +139,7 @@ ordered shutdown hooks. Applications own their GAL, renderer, audio and assets,
 and can bypass the runner entirely. See [app runner](app-runner.md) for the
 phase/input/timing contract, [adoption analysis](app-adoption.md) for the
 MissileCommand/MicroMages audit and
-[the v0.2.11 migration guide](app-migration-v0.2.11.md).
+[the v0.2.11 migration guide](history/app-migration-v0.2.11.md).
 
 `quasar-diagnostics` is an explicit, independently usable observability layer.
 It has no global logger or runtime; callers own a `Diagnostics` handle and a
@@ -217,7 +217,7 @@ VulkanicGAL is an unmodified upstream wgpu re-export. Native types and command
 buffers pass directly between renderers and applications. Only VulkanicGAL owns
 the external graphics dependency; architecture tests enforce this boundary.
 `quasar-frame` supplies optional native setup, surface/readback and profiling
-helpers. See [native graphics migration](native-wgpu-migration.md) for the current
+helpers. See [native graphics migration](history/native-wgpu-migration.md) for the current
 API, feature forwarding, ownership and composition rules.
 
 Surfaces retain an Arc window, defer zero-size acquisition and recover from

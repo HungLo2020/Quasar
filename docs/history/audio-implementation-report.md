@@ -153,7 +153,7 @@ audio device. The compile-time `AudioEngine: Send + Sync` assertion runs in CI.
 ## 6. Benchmarks
 
 Latest benchmark results and host details:
-[`examples/audio/benchmarks/2026-10-23-linux-x64/`](../examples/audio/benchmarks/2026-10-23-linux-x64/).
+[`examples/audio/benchmarks/2026-10-23-linux-x64/`](../../examples/audio/benchmarks/2026-10-23-linux-x64/).
 
 | Measurement | Result |
 |---|---:|

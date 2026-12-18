@@ -6,7 +6,7 @@ required. This is an initial mesh/material layer, not a full game world renderer
 The default `native` feature forwards upstream Vulkan, Metal, DX12 and GLES;
 individual backend features are available. WGSL and native resource types flow
 through VulkanicGAL. No custom backend, shader compiler or retirement engine is
-required. See [native graphics migration](../../docs/native-wgpu-migration.md).
+required. See [native graphics migration](../../docs/history/native-wgpu-migration.md).
 
 - `Mesh::upload(&gpu, vertices, indices)` validates and uploads indexed triangles.
 - `Mat4` uses column-major, right-handed transforms and [0,1] clip depth.

@@ -69,4 +69,4 @@ The adjacent [pixel comparison script](compare_pixels.py) uses the same
 `QUASAR_BASELINE_BIN` setting; it verifies exact screenshots across six cases
 and writes [pixel parity results](pixel-parity.json). It requires Python Pillow.
 Native resource cleanup and correctness are tested separately in the
-[validation report](../../native-wgpu-validation.md).
+[validation report](../../history/native-wgpu-validation.md).

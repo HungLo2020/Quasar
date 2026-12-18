@@ -32,7 +32,7 @@ retirement receipts and separate `wgpu`/`opengl` Cargo features are removed.
 [`quasar-frame`](../quasar-frame/README.md) provides optional setup, surface,
 readback and timing helpers. Neither VulkanicGAL nor the renderers requires an
 ECS, scene graph or application runner. See the
-[migration guide](../../docs/native-wgpu-migration.md) for ownership and examples.
+[migration guide](../../docs/history/native-wgpu-migration.md) for ownership and examples.
 
 ```sh
 cargo check -p vulkanic-gal --no-default-features

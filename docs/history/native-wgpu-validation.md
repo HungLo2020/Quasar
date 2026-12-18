@@ -106,15 +106,15 @@ render identical 640×360 RGBA screenshots at seed 42 for all six cases below:
 | 30 | Instancing and culling disabled | 0 | 0 |
 
 Simulation hashes also agree for every pair. The
-[pixel summary](benchmarks/2026-10-30-native-wgpu/pixel-parity.json) and
-[comparison script](benchmarks/2026-10-30-native-wgpu/compare_pixels.py) preserve the
+[pixel summary](../benchmarks/2026-10-30-native-wgpu/pixel-parity.json) and
+[comparison script](../benchmarks/2026-10-30-native-wgpu/compare_pixels.py) preserve the
 cases and checks. This compares against the former engine, in addition to the
 new CPU/GPU and scalar/instanced regression suites.
 
 ## Performance
 
-See the [paired comparison](benchmarks/2026-10-30-native-wgpu/README.md),
-[summary](benchmarks/2026-10-30-native-wgpu/summary.json), reproduction script and
+See the [paired comparison](../benchmarks/2026-10-30-native-wgpu/README.md),
+[summary](../benchmarks/2026-10-30-native-wgpu/summary.json), reproduction script and
 30 raw reports. Three alternating pairs compare exactly rebuilt baseline and
 native binaries. Nightwatch CPU frame p50 changed from 0.810 to 0.713 ms (about
 12% lower), with identical gameplay hashes in every run. Prepare-plus-submit mean

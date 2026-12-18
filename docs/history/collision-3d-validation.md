@@ -23,7 +23,7 @@ collider definitions are explicit, named and tested. Static bullets and swept
 navigation use the same colliders as movement. Emissive lamp lights also read
 the prop placements. There is no new collision solver, mandatory ECS, asset
 mesh-collider generation or renderer physics dependency. See
-[architecture and limitations](collision-3d.md).
+[architecture and limitations](../collision-3d.md).
 
 The workspace audit additionally exposed Physics Playground's sensor checking
 only the player center. Under Rapier's optional enhanced floating-point policy,
@@ -92,7 +92,7 @@ six or 24 living zombies. Health is reset outside the timer so the workload
 does not stop on death; there is no firing or GPU work. Three runs are recorded
 for each case. Values below are the median of each run's p50 or p95, in µs.
 Raw runs and method are retained in
-[measurements/nightwatch-collision-cpu.json](measurements/nightwatch-collision-cpu.json).
+[measurements/nightwatch-collision-cpu.json](../measurements/nightwatch-collision-cpu.json).
 
 | Living zombies | Old boxes p50 | New shapes p50 | Old boxes p95 | New shapes p95 |
 |---|---:|---:|---:|---:|

@@ -250,7 +250,7 @@ zero-size deferral, rendering and ordered GPU teardown under X11/Xvfb.
 
 ## Migrating from v0.2.11
 
-See [the v0.2.11 migration guide](app-migration-v0.2.11.md) for the old
+See [the v0.2.11 migration guide](history/app-migration-v0.2.11.md) for the old
 `tick`/`window.input` style and the mechanical changes to adopt `frame_update`
 and `FrameInput`.
 

@@ -52,7 +52,7 @@ reuse it with zero uploads. Each prepared native command buffer retains its own
 snapshot, so reverse submission stays correct. There is no fixed three-slot
 registry. Update before the first draw; later unchanged frames need no update.
 `destroy_dynamic_texture` removes the ID while native commands retain their
-resources. See [migration](../../docs/native-wgpu-migration.md).
+resources. See [migration](../../docs/history/native-wgpu-migration.md).
 
 ## Historical benchmarks (before native migration)
 

@@ -1,7 +1,7 @@
 # Nightwatch
 
 Native graphics APIs now use unmodified wgpu through VulkanicGAL. See
-[native migration](../../docs/native-wgpu-migration.md) for native views/command buffers, WGSL, Drop ownership,
+[native migration](../../docs/history/native-wgpu-migration.md) for native views/command buffers, WGSL, Drop ownership,
 backend selection and replacement of old slot/receipt APIs. Historical benchmark
 figures describe their recorded release.
 
@@ -155,7 +155,7 @@ Current rendering uses native wgpu/WGSL through VulkanicGAL. Linux Vulkan GPU
 fixtures exercise lighting, surfaces, shadows, generation isolation and composition.
 No Windows/macOS native parity is claimed. GLES on this host is blocked by the
 upstream-selected GLSL 3.3 target's storage-buffer support. The validation report
-records [current runs](../../docs/native-wgpu-validation.md); tables here describe earlier releases.
+records [current runs](../../docs/history/native-wgpu-validation.md); tables here describe earlier releases.
 
 Before instancing/culling, with shadows and normal maps enabled, the same debug/validation/Xvfb setup
 produces the following 180-frame results (172 retained samples):

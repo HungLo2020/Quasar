@@ -220,5 +220,5 @@ mix hashes. `tests/native.rs` contains opt-in device tests and a compile-time
 `AudioEngine: Send + Sync` assertion. `tests/settings.rs` covers settings
 round-trips and corrupt-file rejection.
 
-See [the audit and feature matrix](../../docs/audio-audit.md) and
-[the implementation report](../../docs/audio-implementation-report.md).
+See [the audit and feature matrix](../../docs/history/audio-audit.md) and
+[the implementation report](../../docs/history/audio-implementation-report.md).

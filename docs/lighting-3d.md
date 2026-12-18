@@ -117,7 +117,7 @@ Lit and surface shading share the same WGSL binding layout:
 Vertex outputs are UV (location 0), world position (1), normal (2), and flat
 instance index (7). Fragment output is location 0. The checked-in WGSL is the
 authoritative resource/record interface. There is no runtime GLSL rewriting or
-Shaderc compilation. [Migration](native-wgpu-migration.md) describes native APIs.
+Shaderc compilation. [Migration](history/native-wgpu-migration.md) describes native APIs.
 
 ## Validation
 

@@ -83,7 +83,7 @@ renderer or lower-level access barrier: applications can use `context.window`
 directly or ignore the runner for their own event loop.
 
 See [`docs/app-runner.md`](../../docs/app-runner.md) for the full contract and
-[`docs/app-migration-v0.2.11.md`](../../docs/app-migration-v0.2.11.md) for the
+[`docs/app-migration-v0.2.11.md`](../../docs/history/app-migration-v0.2.11.md) for the
 API migration.
 
 ## Features

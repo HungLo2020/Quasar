@@ -1,7 +1,7 @@
 # Indexed 2D rendering, pixel priority and live tilemaps
 
 Native graphics APIs now use unmodified wgpu through VulkanicGAL. See
-[native migration](native-wgpu-migration.md) for native views/command buffers, WGSL, Drop ownership,
+[native migration](history/native-wgpu-migration.md) for native views/command buffers, WGSL, Drop ownership,
 backend selection and replacement of old slot/receipt APIs. Historical benchmark
 figures describe their recorded release.
 
@@ -213,5 +213,5 @@ queries, finite/negative coordinates, duplicate edits, pointer-stable existing
 cell buffers and all-or-nothing limits. GPU output is compared to independent CPU
 reference pixels (exact opaque colors; at most one byte for blended channels).
 
-See [the implementation report](retro-rendering-report.md) for completed checks,
+See [the implementation report](history/retro-rendering-report.md) for completed checks,
 measured edit/culling changes, GPU resource counters and remaining limitations.

@@ -41,7 +41,7 @@ owns pipelines and caches; the 2D renderer retains the source view without a cop
 Native command buffers retain referenced resources and are consumed on submit.
 Dropping prepared buffers abandons work; dropping mesh/renderer owners leaves
 already encoded work valid. No global device lock or artificial slot exhaustion
-exists. See [migration](../../docs/native-wgpu-migration.md).
+exists. See [migration](../../docs/history/native-wgpu-migration.md).
 
 The ignored GPU suite covers shared-texture color pixels, depth ordering, dynamic
 framebuffer composition, reverse submission after owner Drop, error/panic

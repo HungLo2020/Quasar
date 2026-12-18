@@ -2,7 +2,7 @@
 
 All four improvements are implemented. The architecture, ownership contracts,
 read-only game audit and reproduction commands are in
-[retro-rendering.md](retro-rendering.md).
+[retro-rendering.md](../retro-rendering.md).
 
 ## Delivered changes
 
@@ -56,7 +56,7 @@ initialization, rather than a tested rendering backend for these APIs.
 
 ## Performance
 
-[Recorded measurements](../examples/tilequest/benchmarks/retro-2d-cpu.json) include
+[Recorded measurements](../../examples/tilequest/benchmarks/retro-2d-cpu.json) include
 workload definitions and raw timings. These are local measurements with normal
 clock/load variation, not guarantees for another machine.
 

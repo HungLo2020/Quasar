@@ -71,7 +71,7 @@ runner, editor or build tool. Optional observability uses the explicit,
 feature-gated [`quasar-diagnostics`](docs/diagnostics.md) layer; async loading and
 hot reload are documented in [async assets](docs/async-assets.md), timing policy
 in [timing](docs/timing.md), the optional runner in [app runner](docs/app-runner.md),
-its [migration guide from v0.2.11](docs/app-migration-v0.2.11.md) and
+its [migration guide from v0.2.11](docs/history/app-migration-v0.2.11.md) and
 [adoption analysis](docs/app-adoption.md), background work in [jobs](docs/jobs.md), deterministic replay in
 [simulation](docs/simulation.md), configuration in [configuration](docs/configuration.md),
 graphics measurements in [profiling](docs/profiling.md), spatial indexing in
@@ -122,8 +122,8 @@ widgets, embedded viewports and the editor shell are planned in issues
 Controller support is available through `quasar-input`'s optional
 `gilrs` backend and pure event API; advanced 3D rendering and an editor remain
 future additions. Audio is provided by `quasar-audio`; see
-[the audio audit and feature matrix](docs/audio-audit.md) and
-[the implementation report](docs/audio-implementation-report.md).
+[the audio audit and feature matrix](docs/history/audio-audit.md) and
+[the implementation report](docs/history/audio-implementation-report.md).
 
 ## Integrated engine layer (optional)
 
@@ -139,7 +139,11 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-ecs` | Facade over standalone `bevy_ecs` (games never name it) with insertion-ordered entity lists, an entity-major ordered walk, never-recycled game IDs and fixed-slot pools |
 | `quasar` | Umbrella crate: runtime and ECS always, every other crate behind a feature of the same name (`full` for all); see `examples/engine-hello` |
 | `quasar-runtime` | App builder, plugins, standard schedules (`Startup`, `Input`, `PreTick`/`FixedTick`/`PostTick` per tick, `Frame`, `Extract`, `Render`), parallel and ordered executors, a clock with freeze/step/sprint, roles and headless/windowed/host-driven run modes |
-
+| `quasar-ecs-macros` | Derive macros behind `quasar-ecs` (`Component`, `Resource`, ...); use them through `quasar-ecs` or `quasar` |
+| `quasar-world` | Shared world model: levels, cells, tickets with distance propagation, budgeted deterministic streaming and pluggable cell persistence ([docs/world.md](docs/world.md)) |
+| `quasar-voxel-world` | Voxel backend for the world model: section policies (Minecraft's paletted 16³ sections with nibble light is one), Minecraft light rules, a staged generation pipeline on the job pool, column codecs and a conformance kit ([docs/voxel-world.md](docs/voxel-world.md)) |
+| `quasar-brush` | Brush world backend: convex brushes with Quake/Call of Duty-style box traces, cells and portals, static props, region streaming and a JSON map format ([docs/brush.md](docs/brush.md)) |
+| `quasar-bridge` | Transitional bridges for games moving onto the engine layer one subsystem at a time (legacy storage adapters, remote queries, streaming audits); removed once MattMC and Black Ops have migrated ([docs/bridges.md](docs/bridges.md)) |
 | `quasar-test` | Parity harness: scripted input, lock-step stepping, capture gates, golden images, saved-state diffs and verify mode |
 | `quasar-tools` | Typed cvars (flags, `+set`/env overrides), console commands and a JSON-lines remote-control API over a local socket ([docs/tools.md](docs/tools.md)) |
 | `quasar-reflect` | Opt-in type registry: read and write registered components and resources by name and field path (`Mob.position.1`) as JSON, for inspectors, saves, scenes and remote control (`reflect.*` queries) |
@@ -150,6 +154,7 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-script` | Hosted script VMs: a trait for content-script interpreters run as a budgeted tick step, with GSC-style threads (wait, waittill, notify, endon), natives, reflected fields, console and debugger hooks ([docs/scripting.md](docs/scripting.md)) |
 | `quasar-editor` | Optional editor: scene edits as validated, undoable commands shared by an editor shell on `quasar-ui` (hierarchy, inspector, asset browser, viewport), a command line and `editor.*` remote queries; `gui` feature opens a window ([docs/editor.md](docs/editor.md)) |
 | `quasar-compat-java` | Optional Java-compatible algorithms for parity ports: `java.util.Random`, `StrictMath.log`, fastutil hash order, Minecraft's `Mth` table, Minecraft's random sources (Xoroshiro, Legacy, positional, `WorldgenRandom`), checked against real Minecraft 1.21.10 |
+| `quasar-workspace-checks` | Test-only: workspace-wide architecture checks (wgpu and bevy_ecs only behind their facades; every crate documented here and covered by `tools/full_checks.py`) |
 | `quasar-compat-hotspot` | **GPL-2.0-only.** HotSpot's x86-64 `Math.log`, bit-exact, for Java parity (Minecraft's Gaussians) |
 
 Deterministic mode (`quasar_runtime::determinism`) makes the tick schedules
@@ -205,9 +210,9 @@ quasar-render-3d = { path = "crates/quasar-render-3d", default-features = false,
 adapters in the optional setup helpers. `Adapter::get_info()` reports actual
 selection. `Gpu` exposes native instance, adapter, device and queue; applications
 can record native work alongside both renderers. See the
-[migration guide](docs/native-wgpu-migration.md) and
+[migration guide](docs/history/native-wgpu-migration.md) and
 [VulkanicGAL README](crates/vulkanic-gal/README.md).
-[Native validation and performance](docs/native-wgpu-validation.md) records the
+[Native validation and performance](docs/history/native-wgpu-validation.md) records the
 workspace/GPU checks, paired baseline measurements and platform limitations.
 
 For opt-in per-pixel 3D lighting, classic/unlit materials and custom fragment
@@ -257,8 +262,8 @@ cargo run -p audio-example -- --play
 ```
 
 See the [audio example](examples/audio/README.md), [audit and feature
-matrix](docs/audio-audit.md), and [implementation
-report](docs/audio-implementation-report.md).
+matrix](docs/history/audio-audit.md), and [implementation
+report](docs/history/audio-implementation-report.md).
 
 ## Configurable controls
 

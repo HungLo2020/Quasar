@@ -177,5 +177,5 @@ has been added to the FPS.
 
 ## Validation and performance
 
-See [collision validation results](collision-3d-validation.md) for measured
+See [collision validation results](history/collision-3d-validation.md) for measured
 costs, test coverage, native exercises and reproduction commands.
