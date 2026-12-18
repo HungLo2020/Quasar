@@ -19,7 +19,7 @@ serde = ["dep:serde", "bevy_ecs/serialize"]
 # Pinned exactly: a Bevy upgrade is a deliberate Quasar release.
 bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std", "async_executor"] }
 bevy_tasks = { version = "=0.20.1", default-features = false, features = ["async_executor", "futures-lite"] }
-quasar-ecs-macros = { path = "../quasar-ecs-macros" }
+quasar-ecs-macros.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]

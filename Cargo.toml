@@ -35,6 +35,7 @@ quasar-core = { path = "crates/quasar-core" }
 quasar-compat-java = { path = "crates/quasar-compat-java" }
 quasar-compat-hotspot = { path = "crates/quasar-compat-hotspot" }
 quasar-ecs = { path = "crates/quasar-ecs", default-features = false }
+quasar-ecs-macros = { path = "crates/quasar-ecs-macros" }
 quasar-runtime = { path = "crates/quasar-runtime", default-features = false }
 quasar-test = { path = "crates/quasar-test" }
 quasar-tools = { path = "crates/quasar-tools" }
