@@ -12,6 +12,8 @@
 //! * [`SubmitThread`]: an optional thread that owns the GPU, the composer
 //!   and the output and does every GPU call, one frame in flight. The
 //!   composer is built on that thread, so features need not be `Send`.
+//! * [`pipeline`]: data-defined full-screen pass pipelines (shader packs)
+//!   loaded from JSON and WGSL, run after the features.
 //! * `runtime` (feature): `Extract` systems fill [`runtime::Extracted`],
 //!   the `Render` schedule composes it inline or on the submit thread.
 
@@ -25,6 +27,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 use vulkanic_gal::CommandBuffer;
 
+pub mod pipeline;
 #[cfg(feature = "runtime")]
 pub mod runtime;
 
@@ -292,6 +295,7 @@ pub struct Composer {
     next_seq: u64,
     frame: u64,
     last: ComposeReport,
+    post: Option<Box<dyn pipeline::PostProcess>>,
 }
 
 impl Composer {
@@ -311,6 +315,23 @@ impl Composer {
         self.next_seq += 1;
         self.slots.sort_by_key(|s| (s.order, s.seq));
         self
+    }
+
+    /// Routes every feature into the post-process's scene target and runs
+    /// it last, into the frame (for example a [`pipeline::DataPipeline`]).
+    /// `None` draws features straight into the frame again.
+    pub fn set_post(&mut self, post: Option<Box<dyn pipeline::PostProcess>>) {
+        self.post = post;
+    }
+
+    /// Whether a post-process is set.
+    pub fn has_post(&self) -> bool {
+        self.post.is_some()
+    }
+
+    /// The post-process, to change its parameters.
+    pub fn post_mut(&mut self) -> Option<&mut (dyn pipeline::PostProcess + 'static)> {
+        self.post.as_deref_mut()
     }
 
     /// Feature names in run order.
@@ -378,9 +399,13 @@ impl Composer {
         };
         // Shorten the snapshot's lifetime to the frame.
         let snapshot: &RenderSnapshot<'_> = snapshot;
+        let scene = match &mut self.post {
+            Some(post) => Some(post.scene_target(gpu, target)?),
+            None => None,
+        };
         let ctx = FeatureContext {
             gpu,
-            target,
+            target: scene.as_ref().unwrap_or(target),
             snapshot: shorten(snapshot),
             frame: self.frame,
         };
@@ -389,6 +414,18 @@ impl Composer {
             let out = slot.feature.prepare(&ctx)?;
             report.features.push(FeatureReport {
                 name: slot.feature.name().to_owned(),
+                command_buffers: out.commands.len(),
+                cpu_nanos: quasar_frame::nanos(started.elapsed()),
+                stats: out.stats,
+            });
+            commands.extend(out.commands);
+        }
+        if let Some(post) = &mut self.post {
+            let started = Instant::now();
+            let ctx = FeatureContext { target, ..ctx };
+            let out = post.run(&ctx)?;
+            report.features.push(FeatureReport {
+                name: "post".to_owned(),
                 command_buffers: out.commands.len(),
                 cpu_nanos: quasar_frame::nanos(started.elapsed()),
                 stats: out.stats,

@@ -3531,6 +3531,8 @@ dependencies = [
  "quasar-ecs",
  "quasar-frame",
  "quasar-runtime",
+ "serde",
+ "serde_json",
  "vulkanic-gal",
 ]
 
@@ -4898,6 +4900,7 @@ dependencies = [
  "quasar-profile",
  "quasar-render-2d",
  "quasar-render-3d",
+ "quasar-render-graph",
  "quasar-render-voxel",
  "quasar-runtime",
  "quasar-sim",

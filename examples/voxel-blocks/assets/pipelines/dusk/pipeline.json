@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "name": "dusk",
+  "targets": [
+    { "name": "lit", "format": "rgba16float", "scale": 1.0 },
+    { "name": "bright", "format": "rgba16float", "scale": 0.5 },
+    { "name": "bloom", "format": "rgba16float", "scale": 0.5 }
+  ],
+  "buffers": [
+    { "name": "look", "values": [0.55, 0.42, 0.62, 0.005, 1.0, 0.62, 0.38, 0.6] }
+  ],
+  "passes": [
+    { "name": "composite", "inputs": ["scene", "depth"], "buffers": ["look"], "output": "lit", "shader": { "path": "composite.wgsl" } },
+    { "name": "bright", "inputs": ["lit"], "output": "bright", "shader": { "path": "bright.wgsl" } },
+    { "name": "blur", "inputs": ["bright"], "output": "bloom", "shader": { "path": "blur.wgsl" } },
+    { "name": "final", "inputs": ["lit", "bloom"], "buffers": ["look"], "output": "output", "shader": { "path": "final.wgsl" } }
+  ]
+}

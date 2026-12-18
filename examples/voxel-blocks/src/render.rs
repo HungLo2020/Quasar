@@ -6,6 +6,7 @@ use quasar_math::{Mat4, Vec3};
 use quasar_profile::RendererStats;
 use quasar_render_2d::{Canvas, Color, DisplayOptions, LoadOp, Rect, RenderState2D, Textures};
 use quasar_render_3d::{ColorSpace, HeightFog, Light, Lighting, ShadingModel};
+use quasar_render_graph::pipeline::DataPipeline;
 use quasar_render_voxel::{
     ChunkKey, ChunkPlacement, FarStats, FarTerrain, Fog, MaterialDef, MaterialFilter, OverlayBox,
     VoxelCamera, VoxelMaterials, VoxelPassOptions, VoxelRenderer, VoxelRendererConfig,
@@ -49,6 +50,8 @@ pub struct Graphics {
     far_key: Option<(i32, i32, u64)>,
     /// Far terrain counts of the last update.
     pub far_stats: FarStats,
+    /// A data-defined post pipeline (shader pack) the world draws through.
+    pipeline: Option<DataPipeline>,
 }
 
 fn materials(gal: &Gpu) -> GraphicsResult<VoxelMaterials> {
@@ -98,7 +101,18 @@ impl Graphics {
             far: None,
             far_key: None,
             far_stats: FarStats::default(),
+            pipeline: None,
         })
+    }
+
+    /// Draws the world through a shader-pack pipeline (`None`: directly).
+    pub fn set_pipeline(&mut self, pipeline: Option<DataPipeline>) {
+        self.pipeline = pipeline;
+    }
+
+    /// The shader-pack pipeline, to change its parameters.
+    pub fn pipeline_mut(&mut self) -> Option<&mut DataPipeline> {
+        self.pipeline.as_mut()
     }
 
     /// Whether opaque chunks are culled on the GPU (multi-draw indirect).
@@ -278,9 +292,24 @@ impl Graphics {
                 color: [0.02, 0.02, 0.02, 1.0],
             });
         }
+        // With a shader pack the world draws into its scene target, and the
+        // pack's passes draw the frame.
+        let scene = match &mut self.pipeline {
+            Some(pipeline) => {
+                pipeline.post_inputs.inverse_view_projection = camera
+                    .relative_view_projection()
+                    .inverse()
+                    .to_cols_array_2d();
+                pipeline.post_inputs.camera_position = eye.to_array();
+                pipeline.post_inputs.sun_direction = [0.35, 0.85, 0.4];
+                pipeline.post_inputs.time = world.tick() as f32 / 60.0;
+                Some(pipeline.scene_target(gal, target.width, target.height, target.format)?)
+            }
+            None => None,
+        };
         let prepared = self.voxels.prepare(
             gal,
-            target,
+            scene.as_ref().unwrap_or(target),
             &camera,
             Lighting {
                 ambient: [0.62; 3],
@@ -303,6 +332,9 @@ impl Graphics {
         self.voxel_stats = prepared.stats;
         self.pending_submission = Some(prepared.submission);
         let mut commands = vec![prepared.commands];
+        if let Some(pipeline) = &mut self.pipeline {
+            commands.push(pipeline.run(gal, target)?);
+        }
         let mut quads_2d = 0;
         if hud {
             let mut canvas = Canvas::new(target.width, target.height)

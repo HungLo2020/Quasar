@@ -185,6 +185,11 @@ fn render_screenshot(
     let mut graphics = render::Graphics::new(&gal).map_err(err)?;
     graphics.occlusion = settings.occlusion;
     graphics.set_far_levels(settings.far_levels);
+    if let Some(path) = &settings.pipeline {
+        let pipeline =
+            quasar_render_graph::pipeline::DataPipeline::load(&gal, path).map_err(err)?;
+        graphics.set_pipeline(Some(pipeline));
+    }
     let target = OffscreenTarget::new(&gal, width, height).map_err(err)?;
     let mut prepare = Vec::new();
     let mut image = Vec::new();

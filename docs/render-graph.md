@@ -39,6 +39,48 @@ let renderer = Renderer::threaded(SubmitThread::spawn(gpu, Output::Offscreen(tar
 app.world_mut().insert_non_send(renderer);
 ```
 
+## Shader packs (data-defined pipelines)
+
+`quasar_render_graph::pipeline` loads a pipeline from JSON plus WGSL files,
+so a game can change its look, or load a player's shader pack, without
+forking a renderer:
+
+```json
+{
+  "format": 1, "name": "dusk",
+  "targets": [{ "name": "lit", "format": "rgba16float", "scale": 1.0 },
+              { "name": "bloom", "format": "rgba16float", "scale": 0.5 }],
+  "buffers": [{ "name": "look", "values": [0.55, 0.42, 0.62, 0.005] }],
+  "passes": [
+    { "name": "composite", "inputs": ["scene", "depth"], "buffers": ["look"], "output": "lit", "shader": { "path": "composite.wgsl" } },
+    { "name": "blur", "inputs": ["lit"], "output": "bloom", "shader": { "path": "blur.wgsl" } },
+    { "name": "final", "inputs": ["lit", "bloom"], "output": "output", "shader": { "path": "final.wgsl" } }
+  ]
+}
+```
+
+- The game draws into `DataPipeline::scene_target` (colour plus a
+  sampleable `Depth32Float`); `run` executes the passes in order and the
+  last writes the frame (`output`). Targets are `rgba8unorm`, `rgba16float`
+  or `r32float`, scaled from the frame size.
+- Each pass is a full-screen fragment shader `fs(in: QuasarVertex)`. Quasar
+  declares its inputs by name (`scene`, `depth` as `texture_depth_2d`, or an
+  earlier target), its buffers (`look.v[0]`, `vec4` arrays), the sampler
+  `quasar_sampler`, the per-frame `quasar` uniform (`PostInputs`: resolution,
+  time, frame, inverse view-projection, camera, sun) and
+  `quasar_world(uv, depth)`.
+- `validate` rejects unknown names, reads of later targets, and pipelines
+  whose last pass does not write `output`; shader errors are returned, not
+  panics. `set_buffer` changes parameters at run time.
+- With the composer, `Composer::set_post(Some(Box::new(pipeline)))` draws
+  every feature into the scene target and runs the pipeline last; snapshot a
+  `PostInputs` to feed it.
+
+Voxel Blocks ships the `dusk` pack (`assets/pipelines/dusk`: dusk sky from
+depth, distance haze, half-resolution bloom, grade, vignette); run it with
+`--pipeline examples/voxel-blocks/assets/pipelines/dusk/pipeline.json`.
+`tests/render.rs` checks it against a golden image.
+
 ## Starfall
 
 Starfall renders through the composer: `starfall::render::WorldFeature`

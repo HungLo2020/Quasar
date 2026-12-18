@@ -437,7 +437,7 @@ SECTIONS: list[list] = [
             ],
             [
                 "Exercise the voxel examples headless with screenshots",
-                "cargo run --locked --release -p voxel-blocks -- --headless --ticks 600 --autoplay --radius 6 --screenshot /tmp/voxel-blocks.png --benchmark-file /tmp/voxel-blocks.json\ncargo run --locked --release -p voxel-blocks -- --headless --ticks 60 --radius 4 --far 4 --screenshot /tmp/voxel-blocks-far.png\ncargo run --locked --release -p voxel-drift -- --headless --ticks 600 --autoplay --screenshot /tmp/voxel-drift.png --benchmark-file /tmp/voxel-drift.json"
+                "cargo run --locked --release -p voxel-blocks -- --headless --ticks 600 --autoplay --radius 6 --screenshot /tmp/voxel-blocks.png --benchmark-file /tmp/voxel-blocks.json\ncargo run --locked --release -p voxel-blocks -- --headless --ticks 60 --radius 4 --far 4 --screenshot /tmp/voxel-blocks-far.png\ncargo run --locked --release -p voxel-blocks -- --headless --ticks 60 --radius 4 --far 3 --pipeline examples/voxel-blocks/assets/pipelines/dusk/pipeline.json --screenshot /tmp/voxel-blocks-dusk.png\ncargo run --locked --release -p voxel-drift -- --headless --ticks 600 --autoplay --screenshot /tmp/voxel-drift.png --benchmark-file /tmp/voxel-drift.json"
             ],
             [
                 "Exercise the voxel example native benchmarks",

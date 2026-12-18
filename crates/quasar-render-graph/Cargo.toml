@@ -14,6 +14,8 @@ runtime = ["dep:quasar-ecs", "dep:quasar-runtime"]
 [dependencies]
 quasar-frame.workspace = true
 vulkanic-gal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 quasar-ecs = { workspace = true, optional = true }
 quasar-runtime = { workspace = true, optional = true }
 

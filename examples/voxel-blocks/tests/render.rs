@@ -167,3 +167,57 @@ fn far_terrain_fills_the_ground_beyond_the_loaded_area() {
     graphics.release(&gpu).unwrap();
     gpu.wait().unwrap();
 }
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn the_dusk_shader_pack_redraws_the_world_through_data_defined_passes() {
+    use quasar_render_graph::pipeline::DataPipeline;
+    let gpu = Gpu::headless().unwrap();
+    let target = OffscreenTarget::new(&gpu, SIZE.0, SIZE.1).unwrap();
+    let mut world = world(3, -0.2);
+    let mut graphics = Graphics::new(&gpu).unwrap();
+    graphics.set_far_levels(3);
+    while graphics.update_far(&gpu, &world).unwrap() > 0 {}
+    let plain = frame(&gpu, &mut graphics, &target, &mut world);
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/pipelines/dusk/pipeline.json"
+    );
+    let pipeline = DataPipeline::load(&gpu, std::path::Path::new(path)).unwrap();
+    assert_eq!(
+        pipeline.pass_names(),
+        ["composite", "bright", "blur", "final"]
+    );
+    graphics.set_pipeline(Some(pipeline));
+    let dusk = frame(&gpu, &mut graphics, &target, &mut world);
+    let changed = plain
+        .chunks(4)
+        .zip(dusk.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        changed > (SIZE.0 * SIZE.1 / 2) as usize,
+        "the pack changed only {changed} pixels"
+    );
+    // Parameters are live: no haze and no glow changes the image.
+    let look = graphics.pipeline_mut().unwrap();
+    let mut values = look.desc().buffers[0].values.clone();
+    values[3] = 0.0;
+    values[7] = 0.0;
+    look.set_buffer(&gpu, "look", &values).unwrap();
+    let clear = frame(&gpu, &mut graphics, &target, &mut world);
+    assert!(clear != dusk);
+    values[3] = 0.005;
+    values[7] = 0.6;
+    graphics
+        .pipeline_mut()
+        .unwrap()
+        .set_buffer(&gpu, "look", &values)
+        .unwrap();
+    let again = frame(&gpu, &mut graphics, &target, &mut world);
+    assert!(again == dusk, "restored parameters draw the same frame");
+    check("shader_pack", dusk);
+    target.release(&gpu).unwrap();
+    graphics.release(&gpu).unwrap();
+    gpu.wait().unwrap();
+}

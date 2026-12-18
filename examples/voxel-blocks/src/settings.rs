@@ -15,6 +15,8 @@ pub struct Settings {
     pub radius: i32,
     /// Far terrain LOD levels beyond the loaded area (0 = off).
     pub far_levels: u32,
+    /// A shader-pack pipeline file to draw the world through.
+    pub pipeline: Option<PathBuf>,
     pub workers: usize,
     pub screenshot: Option<PathBuf>,
     pub autoplay: bool,
@@ -38,6 +40,7 @@ impl Default for Settings {
             height: 720,
             radius: 8,
             far_levels: 0,
+            pipeline: None,
             workers: 0,
             screenshot: None,
             autoplay: false,
@@ -95,6 +98,9 @@ impl Settings {
                 "--height" => settings.height = number(&mut arguments, "--height")?,
                 "--radius" => settings.radius = number(&mut arguments, "--radius")?,
                 "--far" => settings.far_levels = number(&mut arguments, "--far")?,
+                "--pipeline" => {
+                    settings.pipeline = Some(PathBuf::from(value(&mut arguments, "--pipeline")?))
+                }
                 "--workers" => settings.workers = number(&mut arguments, "--workers")?,
                 "--screenshot" => {
                     settings.screenshot =
@@ -147,6 +153,7 @@ OPTIONS:
     --seed N                   World seed
     --radius N                 View radius in chunks (default 8)
     --far N                    Far terrain LOD levels beyond the view radius (0-8, default 0)
+    --pipeline FILE            Draw the world through a shader-pack pipeline (JSON + WGSL)
     --workers N                Generation/meshing threads (default: all cores)
     --autoplay                 Drive the scripted player (walk, dig, build, fly)
     --no-occlusion             Draw every chunk (disable connectivity culling)

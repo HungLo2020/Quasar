@@ -123,6 +123,11 @@ impl BlocksApp {
         graphics.occlusion = self.settings.occlusion;
         graphics.mist = self.settings.sculpted;
         graphics.set_far_levels(self.settings.far_levels);
+        if let Some(path) = &self.settings.pipeline {
+            let pipeline = quasar_render_graph::pipeline::DataPipeline::load(&gal, path)
+                .map_err(|e| BlocksError::invalid(format!("pipeline: {e}")))?;
+            graphics.set_pipeline(Some(pipeline));
+        }
         self.surface = Some(surface);
         self.graphics = Some(graphics);
         gal.set_gpu_timestamps(self.settings.benchmark);
