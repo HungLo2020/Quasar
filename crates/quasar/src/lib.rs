@@ -48,6 +48,8 @@ pub use quasar_config as config;
 pub use quasar_core as core;
 #[cfg(feature = "diagnostics")]
 pub use quasar_diagnostics as diagnostics;
+#[cfg(feature = "editor")]
+pub use quasar_editor as editor;
 #[cfg(feature = "frame")]
 pub use quasar_frame as frame;
 #[cfg(feature = "input")]

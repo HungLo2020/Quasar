@@ -1,0 +1,16 @@
+# The fixture level: the same commands the headless editor test issues.
+{"op":"add_node","id":"arena"}
+{"op":"add_node","id":"spawn_red","parent":"arena"}
+{"op":"set_component","id":"spawn_red","component":"Transform","value":{"translation":[0.0,0.0,0.0],"yaw":0.0}}
+{"op":"set_field","address":"spawn_red:Transform.translation.0","value":-12.0}
+{"op":"set_field","address":"spawn_red:Transform.yaw","value":1.5}
+{"op":"set_component","id":"spawn_red","component":"Spawn","value":{"team":"","weight":1}}
+{"op":"set_field","address":"spawn_red:Spawn.team","value":"red"}
+{"op":"add_node","id":"lamp","parent":"arena"}
+{"op":"rename","id":"lamp","name":"Hall lamp"}
+{"op":"set_component","id":"lamp","component":"Light","value":{"color":[1.0,1.0,1.0],"range":8.0,"cookie":""}}
+{"op":"set_field","address":"lamp:Light.range","value":14.5}
+{"op":"set_field","address":"lamp:Light.cookie","value":{"$asset":"textures/lamp_cookie.png"}}
+{"op":"add_node","id":"crate"}
+{"op":"set_instance","id":"crate","scene":"props/crate.scene.json"}
+{"op":"reparent","id":"crate","parent":"arena"}

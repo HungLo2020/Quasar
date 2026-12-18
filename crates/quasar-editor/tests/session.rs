@@ -1,0 +1,237 @@
+//! Edit commands: validation, undo and redo, schemas and the inspector.
+use quasar_ecs::prelude::*;
+use quasar_editor::*;
+use quasar_reflect::TypeRegistry;
+use quasar_scene::{MemoryAssets, NoAssets, Scene};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+#[derive(Component, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Health {
+    current: i32,
+    max: i32,
+}
+
+fn add(id: &str, parent: Option<&str>) -> EditCommand {
+    EditCommand::AddNode {
+        id: id.into(),
+        parent: parent.map(Into::into),
+        name: String::new(),
+    }
+}
+
+fn registry() -> TypeRegistry {
+    let mut r = TypeRegistry::default();
+    r.register_component::<Health>().with_default::<Health>();
+    r
+}
+
+#[test]
+fn refused_commands_change_nothing() {
+    let mut s = EditSession::new(Scene::new("level"), registry(), NoAssets).unwrap();
+    s.apply_all([add("a", None), add("b", Some("a"))]).unwrap();
+    let before = s.scene().clone();
+    let revision = s.revision();
+    let refused = [
+        (add("a", None), "duplicate id"),
+        (add("x/y", None), "slash"),
+        (add("c", Some("missing")), "missing parent"),
+        (
+            EditCommand::Reparent {
+                id: "a".into(),
+                parent: Some("b".into()),
+            },
+            "cycle",
+        ),
+        (
+            EditCommand::SetComponent {
+                id: "a".into(),
+                component: "Mana".into(),
+                value: json!({}),
+            },
+            "unknown component",
+        ),
+        (
+            EditCommand::SetComponent {
+                id: "a".into(),
+                component: "Health".into(),
+                value: json!({"current": "full"}),
+            },
+            "bad value",
+        ),
+        (
+            EditCommand::SetField {
+                address: "a:Health.current".into(),
+                value: json!(3),
+            },
+            "partial component",
+        ),
+        (
+            EditCommand::SetField {
+                address: "nocolon".into(),
+                value: json!(3),
+            },
+            "bad address",
+        ),
+        (
+            EditCommand::SetInstance {
+                id: "a".into(),
+                scene: Some("missing.scene.json".into()),
+            },
+            "missing prefab",
+        ),
+        (EditCommand::RemoveNode { id: "zz".into() }, "no node"),
+    ];
+    for (command, why) in refused {
+        assert!(s.apply(command).is_err(), "{why} was accepted");
+        assert_eq!(s.scene(), &before, "{why} changed the scene");
+    }
+    assert_eq!(s.revision(), revision);
+    assert_eq!(s.history().len(), 2);
+}
+
+#[test]
+fn registered_components_are_checked_by_their_rust_type() {
+    let mut s = EditSession::new(Scene::new("level"), registry(), NoAssets).unwrap();
+    s.apply(add("hero", None)).unwrap();
+    let components = s.schema().components();
+    assert_eq!(components, ["Health"]);
+    let value = s.schema().default_value("Health").unwrap();
+    s.apply(EditCommand::SetComponent {
+        id: "hero".into(),
+        component: "Health".into(),
+        value,
+    })
+    .unwrap();
+    s.apply(EditCommand::SetField {
+        address: "hero:Health.max".into(),
+        value: json!(10),
+    })
+    .unwrap();
+    assert!(
+        s.apply(EditCommand::SetField {
+            address: "hero:Health.max".into(),
+            value: json!(1.5),
+        })
+        .is_err(),
+        "an i32 field refuses 1.5"
+    );
+    let fields = inspect(s.scene(), "hero").unwrap();
+    assert_eq!(fields[0].name, "Health");
+    let max = &fields[0].fields[1];
+    assert_eq!(
+        (max.address.as_str(), max.kind, max.text()),
+        ("hero:Health.max", FieldKind::Number, "10".to_owned())
+    );
+    assert_eq!(max.parse("12").unwrap(), json!(12));
+    assert!(max.parse("lots").is_err());
+}
+
+#[test]
+fn removing_a_subtree_undoes_into_the_same_document_order() {
+    let mut s = EditSession::new(Scene::new("level"), OpenSchema, NoAssets).unwrap();
+    s.apply_all([
+        add("root", None),
+        add("other", None),
+        add("child", Some("root")),
+        add("grandchild", Some("child")),
+        add("last", None),
+    ])
+    .unwrap();
+    s.apply(EditCommand::SetMetadata {
+        key: "music".into(),
+        value: Some(json!("calm")),
+    })
+    .unwrap();
+    let before = s.scene().to_text();
+    s.apply(EditCommand::RemoveNode { id: "root".into() })
+        .unwrap();
+    let ids: Vec<_> = s.scene().nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["other", "last"]);
+    s.undo().unwrap();
+    assert_eq!(s.scene().to_text(), before);
+    s.redo().unwrap();
+    assert_eq!(s.scene().nodes.len(), 2);
+    assert!(s.redo().is_err());
+    // A new command clears the redo stack.
+    s.undo().unwrap();
+    s.apply(add("new", None)).unwrap();
+    assert!(!s.can_redo());
+    let rows = hierarchy(s.scene());
+    let labels: Vec<_> = rows.iter().map(HierarchyRow::label).collect();
+    assert_eq!(
+        labels,
+        ["root", "  child", "    grandchild", "other", "last", "new"]
+    );
+}
+
+#[test]
+fn prefab_overrides_and_asset_references_are_validated() {
+    let mut assets = MemoryAssets::default();
+    assets.assets.insert("tex/a.png".into());
+    assets.scenes.insert(
+        "door.scene.json".into(),
+        Scene::builder("door")
+            .node("panel", |n| n.component("Open", json!({"angle": 0})))
+            .build(),
+    );
+    let mut s = EditSession::new(Scene::new("level"), OpenSchema, assets).unwrap();
+    s.apply(add("door", None)).unwrap();
+    s.apply(EditCommand::SetInstance {
+        id: "door".into(),
+        scene: Some("door.scene.json".into()),
+    })
+    .unwrap();
+    s.apply(EditCommand::SetOverride {
+        id: "door".into(),
+        key: "panel:Open.angle".into(),
+        value: Some(json!(90)),
+    })
+    .unwrap();
+    assert!(
+        s.apply(EditCommand::SetOverride {
+            id: "door".into(),
+            key: "hinge:Open.angle".into(),
+            value: Some(json!(1)),
+        })
+        .is_err(),
+        "an override of a missing prefab node"
+    );
+    s.apply(EditCommand::SetField {
+        address: "door:Look.texture".into(),
+        value: json!({"$asset": "tex/a.png"}),
+    })
+    .unwrap();
+    assert!(
+        s.apply(EditCommand::SetField {
+            address: "door:Look.texture".into(),
+            value: json!({"$asset": "tex/missing.png"}),
+        })
+        .is_err()
+    );
+    let fields = inspect(s.scene(), "door").unwrap();
+    assert_eq!(fields[0].fields[0].kind, FieldKind::Asset);
+    assert_eq!(fields[0].fields[0].text(), "tex/a.png");
+}
+
+#[test]
+fn command_lists_round_trip_as_lines_and_arrays() {
+    let commands = vec![
+        add("a", None),
+        EditCommand::SetField {
+            address: "a:T.x".into(),
+            value: json!(1.5),
+        },
+        EditCommand::SetMetadata {
+            key: "k".into(),
+            value: None,
+        },
+    ];
+    let lines = EditCommand::to_lines(&commands);
+    assert_eq!(EditCommand::parse_lines(&lines).unwrap(), commands);
+    let array = serde_json::to_string(&commands).unwrap();
+    assert_eq!(EditCommand::parse_many(&array).unwrap(), commands);
+    assert!(EditCommand::parse_lines("{\"op\":\"fly\"}").is_err());
+    assert!(EditCommand::parse_lines("{\"op\":\"add_node\",\"id\":\"a\",\"bogus\":1}").is_err());
+}

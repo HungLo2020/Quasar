@@ -1,0 +1,8 @@
+{
+  "components": {
+    "Transform": { "translation": [0.0, 0.0, 0.0], "yaw": 0.0 },
+    "Light": { "color": [1.0, 1.0, 1.0], "range": 8.0, "cookie": "" },
+    "Spawn": { "team": "", "weight": 1 },
+    "Mesh": { "model": "" }
+  }
+}

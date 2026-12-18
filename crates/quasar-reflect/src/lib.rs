@@ -86,6 +86,7 @@ type Getter = fn(&World, Option<Entity>) -> Option<Result<Value, String>>;
 type Setter = fn(&mut World, Option<Entity>, Value) -> Result<(), String>;
 type Remover = fn(&mut World, Option<Entity>) -> bool;
 type Defaulter = fn() -> Option<Value>;
+type Checker = fn(&Value) -> Result<(), String>;
 
 /// One registered type.
 #[derive(Clone)]
@@ -97,6 +98,7 @@ pub struct Registration {
     set: Setter,
     remove: Remover,
     default: Defaulter,
+    check: Checker,
 }
 
 impl Registration {
@@ -118,6 +120,12 @@ impl Registration {
     /// The type's `Default` value, if it has one registered.
     pub fn default_value(&self) -> Option<Value> {
         (self.default)()
+    }
+
+    /// Whether `value` deserializes as the type (editors validate edits
+    /// with it before they touch a world).
+    pub fn check(&self, value: &Value) -> Result<(), String> {
+        (self.check)(value)
     }
 }
 
@@ -199,6 +207,11 @@ impl TypeRegistry {
                     .is_some()
             },
             default: no_default,
+            check: |value| {
+                <C as serde::Deserialize>::deserialize(value)
+                    .map(drop)
+                    .map_err(|e| e.to_string())
+            },
         })
     }
 
@@ -230,6 +243,11 @@ impl TypeRegistry {
             },
             remove: |world, _| world.remove_resource::<R>().is_some(),
             default: no_default,
+            check: |value| {
+                <R as serde::Deserialize>::deserialize(value)
+                    .map(drop)
+                    .map_err(|e| e.to_string())
+            },
         })
     }
 

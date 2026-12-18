@@ -3254,6 +3254,7 @@ dependencies = [
  "quasar-core",
  "quasar-diagnostics",
  "quasar-ecs",
+ "quasar-editor",
  "quasar-frame",
  "quasar-input",
  "quasar-jobs",
@@ -3443,6 +3444,27 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "quasar-editor"
+version = "0.2.27"
+dependencies = [
+ "quasar-app",
+ "quasar-ecs",
+ "quasar-frame",
+ "quasar-input",
+ "quasar-reflect",
+ "quasar-render-2d",
+ "quasar-runtime",
+ "quasar-scene",
+ "quasar-tools",
+ "quasar-ui",
+ "quasar-window",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "vulkanic-gal",
 ]
 
 [[package]]

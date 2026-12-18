@@ -1,0 +1,531 @@
+//! Edit commands and the undoable editing session.
+use crate::schema::Schema;
+use quasar_scene::{AssetResolver, Instance, Node, Scene, SceneError, asset_refs};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fmt;
+
+/// One scene edit. The editor shell, the command line and remote control
+/// all express edits as these, so a command list built one way replays the
+/// same way through the others.
+///
+/// JSON: `{"op": "add_node", "id": "lamp", "parent": "room"}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EditCommand {
+    /// Adds a node at the end of the document.
+    AddNode {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        name: String,
+    },
+    /// Removes a node and every node under it.
+    RemoveNode { id: String },
+    /// Moves a node under another (`None`: to the top level).
+    Reparent {
+        id: String,
+        #[serde(default)]
+        parent: Option<String>,
+    },
+    /// Sets a node's display name.
+    Rename { id: String, name: String },
+    /// Adds or replaces a whole component.
+    SetComponent {
+        id: String,
+        component: String,
+        value: Value,
+    },
+    /// Removes a component.
+    RemoveComponent { id: String, component: String },
+    /// Writes one field: `node:Component.field.path`.
+    SetField { address: String, value: Value },
+    /// Makes a node instance a scene asset (prefab), or stops it (`None`).
+    SetInstance {
+        id: String,
+        #[serde(default)]
+        scene: Option<String>,
+    },
+    /// Sets (or with `None` clears) a prefab override `child:Component.field`.
+    SetOverride {
+        id: String,
+        key: String,
+        #[serde(default)]
+        value: Option<Value>,
+    },
+    /// Sets (or with `None` clears) a scene metadata entry.
+    SetMetadata {
+        key: String,
+        #[serde(default)]
+        value: Option<Value>,
+    },
+}
+
+impl EditCommand {
+    /// Parses one command, or a JSON array of them.
+    pub fn parse_many(text: &str) -> Result<Vec<Self>, EditError> {
+        let value: Value =
+            serde_json::from_str(text).map_err(|e| EditError::Parse(e.to_string()))?;
+        Self::from_value_many(value)
+    }
+
+    /// One command, or an array of them, from JSON.
+    pub fn from_value_many(value: Value) -> Result<Vec<Self>, EditError> {
+        let parse =
+            |v: Value| serde_json::from_value(v).map_err(|e| EditError::Parse(e.to_string()));
+        match value {
+            Value::Array(items) => items.into_iter().map(parse).collect(),
+            other => Ok(vec![parse(other)?]),
+        }
+    }
+
+    /// Parses a command list: one JSON command per line; blank lines and
+    /// lines starting with `#` are skipped.
+    pub fn parse_lines(text: &str) -> Result<Vec<Self>, EditError> {
+        let mut out = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            out.push(
+                serde_json::from_str(line)
+                    .map_err(|e| EditError::Parse(format!("line {}: {e}", n + 1)))?,
+            );
+        }
+        Ok(out)
+    }
+
+    /// One line of a command list.
+    pub fn to_line(&self) -> String {
+        serde_json::to_string(self).expect("commands serialize")
+    }
+
+    /// Writes a command list (one JSON command per line).
+    pub fn to_lines(commands: &[Self]) -> String {
+        commands.iter().map(|c| c.to_line() + "\n").collect()
+    }
+}
+
+/// Why an edit was refused. A refused edit changes nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditError {
+    /// The command is not valid JSON or not a known command.
+    Parse(String),
+    /// The node does not exist.
+    NoNode(String),
+    /// The ID is taken, empty, or contains `/` or `:`.
+    BadId(String),
+    /// The component is not registered.
+    UnknownComponent(String),
+    /// The value does not deserialize as the component.
+    BadValue { component: String, error: String },
+    /// The address is not `node:Component.field`, or runs through a
+    /// non-object.
+    BadAddress(String),
+    /// The edit would leave the scene invalid (with the problems).
+    Invalid(String),
+    /// Nothing to undo or redo.
+    NothingTo(&'static str),
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parse(e) => write!(f, "bad command: {e}"),
+            Self::NoNode(id) => write!(f, "no node '{id}'"),
+            Self::BadId(id) => write!(f, "bad or duplicate node id '{id}'"),
+            Self::UnknownComponent(c) => write!(f, "unknown component '{c}'"),
+            Self::BadValue { component, error } => write!(f, "bad {component}: {error}"),
+            Self::BadAddress(a) => write!(f, "bad address '{a}'"),
+            Self::Invalid(e) => write!(f, "{e}"),
+            Self::NothingTo(what) => write!(f, "nothing to {what}"),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
+/// What undoes one applied command.
+#[derive(Clone, Debug)]
+enum Restore {
+    /// Remove the node at this index (undoes an add).
+    Remove(usize),
+    /// Put removed nodes back at their indices (ascending).
+    Insert(Vec<(usize, Node)>),
+    /// Put a node back as it was.
+    Node(usize, Node),
+    /// Put a metadata entry back.
+    Metadata(String, Option<Value>),
+}
+
+/// A scene being edited: every change is a validated [`EditCommand`] with
+/// undo and redo. The scene stays valid (IDs, parents, components known to
+/// the schema and deserializable, asset references and prefabs resolvable)
+/// after every accepted command.
+pub struct EditSession {
+    scene: Scene,
+    schema: Box<dyn Schema + Send + Sync>,
+    assets: Box<dyn AssetResolver + Send + Sync>,
+    undo: Vec<(EditCommand, Restore)>,
+    redo: Vec<EditCommand>,
+    revision: u64,
+    saved_revision: u64,
+}
+
+impl fmt::Debug for EditSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EditSession")
+            .field("scene", &self.scene.name)
+            .field("undo", &self.undo.len())
+            .field("redo", &self.redo.len())
+            .field("revision", &self.revision)
+            .finish()
+    }
+}
+
+impl EditSession {
+    /// Starts editing `scene`, which must already be valid.
+    pub fn new(
+        scene: Scene,
+        schema: impl Schema + Send + Sync + 'static,
+        assets: impl AssetResolver + Send + Sync + 'static,
+    ) -> Result<Self, EditError> {
+        let session = Self {
+            scene,
+            schema: Box::new(schema),
+            assets: Box::new(assets),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            revision: 0,
+            saved_revision: 0,
+        };
+        session.validate()?;
+        for node in &session.scene.nodes {
+            for (component, value) in &node.components {
+                session.check_component(component, value)?;
+            }
+        }
+        Ok(session)
+    }
+
+    /// The scene as edited so far.
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    /// The schema components are checked against.
+    pub fn schema(&self) -> &dyn Schema {
+        self.schema.as_ref()
+    }
+
+    /// The asset resolver references are checked against.
+    pub fn assets(&self) -> &dyn AssetResolver {
+        self.assets.as_ref()
+    }
+
+    /// Bumped by every applied, undone or redone command.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Whether there are changes since [`mark_saved`](Self::mark_saved).
+    pub fn is_dirty(&self) -> bool {
+        self.revision != self.saved_revision
+    }
+
+    /// Records that the current scene was saved.
+    pub fn mark_saved(&mut self) {
+        self.saved_revision = self.revision;
+    }
+
+    /// The applied commands, oldest first (the command list that rebuilds
+    /// the scene from where the session started).
+    pub fn history(&self) -> Vec<EditCommand> {
+        self.undo.iter().map(|(c, _)| c.clone()).collect()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Applies one command, or refuses it and changes nothing.
+    pub fn apply(&mut self, command: EditCommand) -> Result<(), EditError> {
+        let restore = self.apply_inner(&command)?;
+        self.undo.push((command, restore));
+        self.redo.clear();
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Applies commands in order, stopping at the first refused one (the
+    /// ones before it stay applied). Returns how many applied.
+    pub fn apply_all(
+        &mut self,
+        commands: impl IntoIterator<Item = EditCommand>,
+    ) -> Result<usize, (usize, EditError)> {
+        let mut n = 0;
+        for c in commands {
+            self.apply(c).map_err(|e| (n, e))?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// Undoes the last command.
+    pub fn undo(&mut self) -> Result<EditCommand, EditError> {
+        let (command, restore) = self.undo.pop().ok_or(EditError::NothingTo("undo"))?;
+        self.restore(restore);
+        self.redo.push(command.clone());
+        self.revision += 1;
+        Ok(command)
+    }
+
+    /// Redoes the last undone command.
+    pub fn redo(&mut self) -> Result<EditCommand, EditError> {
+        let command = self.redo.pop().ok_or(EditError::NothingTo("redo"))?;
+        let restore = self
+            .apply_inner(&command)
+            .expect("a redone command applies as it did before");
+        self.undo.push((command.clone(), restore));
+        self.revision += 1;
+        Ok(command)
+    }
+
+    fn restore(&mut self, restore: Restore) {
+        match restore {
+            Restore::Remove(index) => {
+                self.scene.nodes.remove(index);
+            }
+            Restore::Insert(nodes) => {
+                for (index, node) in nodes {
+                    self.scene.nodes.insert(index, node);
+                }
+            }
+            Restore::Node(index, node) => self.scene.nodes[index] = node,
+            Restore::Metadata(key, old) => match old {
+                Some(v) => {
+                    self.scene.metadata.insert(key, v);
+                }
+                None => {
+                    self.scene.metadata.remove(&key);
+                }
+            },
+        }
+    }
+
+    fn index(&self, id: &str) -> Result<usize, EditError> {
+        self.scene
+            .nodes
+            .iter()
+            .position(|n| n.id == id)
+            .ok_or_else(|| EditError::NoNode(id.to_owned()))
+    }
+
+    fn check_component(&self, component: &str, value: &Value) -> Result<(), EditError> {
+        if !self.schema.known(component) {
+            return Err(EditError::UnknownComponent(component.to_owned()));
+        }
+        self.schema
+            .check(component, value)
+            .map_err(|error| EditError::BadValue {
+                component: component.to_owned(),
+                error,
+            })?;
+        let mut refs = Vec::new();
+        asset_refs(value, &mut refs);
+        if let Some(missing) = refs.iter().find(|p| !self.assets.exists(p)) {
+            return Err(EditError::Invalid(format!("missing asset '{missing}'")));
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), EditError> {
+        let schema = &self.schema;
+        self.scene
+            .validate_with(self.assets.as_ref(), |name| schema.known(name))
+            .map_err(|e| match e {
+                SceneError::Invalid(problems) => EditError::Invalid(
+                    problems
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ),
+                other => EditError::Invalid(other.to_string()),
+            })
+    }
+
+    /// Edits one node through `edit`, validating the result; the node is
+    /// put back if anything fails.
+    fn edit_node(
+        &mut self,
+        id: &str,
+        edit: impl FnOnce(&mut Node) -> Result<(), EditError>,
+    ) -> Result<Restore, EditError> {
+        let index = self.index(id)?;
+        let old = self.scene.nodes[index].clone();
+        let result = edit(&mut self.scene.nodes[index]).and_then(|()| self.validate());
+        match result {
+            Ok(()) => Ok(Restore::Node(index, old)),
+            Err(e) => {
+                self.scene.nodes[index] = old;
+                Err(e)
+            }
+        }
+    }
+
+    fn apply_inner(&mut self, command: &EditCommand) -> Result<Restore, EditError> {
+        match command {
+            EditCommand::AddNode { id, parent, name } => {
+                if id.is_empty() || id.contains(['/', ':']) || self.scene.node(id).is_some() {
+                    return Err(EditError::BadId(id.clone()));
+                }
+                if let Some(p) = parent {
+                    self.index(p)?;
+                }
+                self.scene.nodes.push(Node {
+                    id: id.clone(),
+                    parent: parent.clone(),
+                    name: name.clone(),
+                    ..Node::default()
+                });
+                Ok(Restore::Remove(self.scene.nodes.len() - 1))
+            }
+            EditCommand::RemoveNode { id } => {
+                self.index(id)?;
+                let mut doomed = vec![id.clone()];
+                // Descendants, in any document order.
+                loop {
+                    let more: Vec<String> = self
+                        .scene
+                        .nodes
+                        .iter()
+                        .filter(|n| {
+                            !doomed.contains(&n.id)
+                                && n.parent.as_ref().is_some_and(|p| doomed.contains(p))
+                        })
+                        .map(|n| n.id.clone())
+                        .collect();
+                    if more.is_empty() {
+                        break;
+                    }
+                    doomed.extend(more);
+                }
+                let removed: Vec<(usize, Node)> = self
+                    .scene
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| doomed.contains(&n.id))
+                    .map(|(i, n)| (i, n.clone()))
+                    .collect();
+                self.scene.nodes.retain(|n| !doomed.contains(&n.id));
+                Ok(Restore::Insert(removed))
+            }
+            EditCommand::Reparent { id, parent } => {
+                if let Some(p) = parent {
+                    self.index(p)?;
+                }
+                let parent = parent.clone();
+                self.edit_node(id, |n| {
+                    n.parent = parent;
+                    Ok(())
+                })
+            }
+            EditCommand::Rename { id, name } => {
+                let name = name.clone();
+                self.edit_node(id, |n| {
+                    n.name = name;
+                    Ok(())
+                })
+            }
+            EditCommand::SetComponent {
+                id,
+                component,
+                value,
+            } => {
+                self.check_component(component, value)?;
+                let (component, value) = (component.clone(), value.clone());
+                self.edit_node(id, |n| {
+                    n.components.insert(component, value);
+                    Ok(())
+                })
+            }
+            EditCommand::RemoveComponent { id, component } => {
+                let component = component.clone();
+                self.edit_node(id, |n| {
+                    n.components
+                        .remove(&component)
+                        .map(drop)
+                        .ok_or(EditError::UnknownComponent(component))
+                })
+            }
+            EditCommand::SetField { address, value } => {
+                let bad = || EditError::BadAddress(address.clone());
+                let (id, path) = address.split_once(':').ok_or_else(bad)?;
+                let component = path
+                    .split('.')
+                    .next()
+                    .filter(|c| !c.is_empty())
+                    .ok_or_else(bad)?;
+                let index = self.index(id)?;
+                let old = self.scene.nodes[index].clone();
+                if !self.scene.set(address, value.clone()) {
+                    self.scene.nodes[index] = old;
+                    return Err(bad());
+                }
+                let updated = self.scene.nodes[index].components[component].clone();
+                let result = self
+                    .check_component(component, &updated)
+                    .and_then(|()| self.validate());
+                match result {
+                    Ok(()) => Ok(Restore::Node(index, old)),
+                    Err(e) => {
+                        self.scene.nodes[index] = old;
+                        Err(e)
+                    }
+                }
+            }
+            EditCommand::SetInstance { id, scene } => {
+                let scene = scene.clone();
+                self.edit_node(id, |n| {
+                    n.instance = scene.map(|scene| Instance {
+                        scene,
+                        overrides: n.instance.take().map(|i| i.overrides).unwrap_or_default(),
+                    });
+                    Ok(())
+                })
+            }
+            EditCommand::SetOverride { id, key, value } => {
+                let (key, value) = (key.clone(), value.clone());
+                self.edit_node(id, |n| {
+                    let instance = n.instance.as_mut().ok_or_else(|| {
+                        EditError::Invalid(format!("'{}' is not a prefab instance", n.id))
+                    })?;
+                    match value {
+                        Some(v) => {
+                            instance.overrides.insert(key, v);
+                        }
+                        None => {
+                            instance.overrides.remove(&key);
+                        }
+                    }
+                    Ok(())
+                })
+            }
+            EditCommand::SetMetadata { key, value } => {
+                let old = match value {
+                    Some(v) => self.scene.metadata.insert(key.clone(), v.clone()),
+                    None => self.scene.metadata.remove(key),
+                };
+                Ok(Restore::Metadata(key.clone(), old))
+            }
+        }
+    }
+}

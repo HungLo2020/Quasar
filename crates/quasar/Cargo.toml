@@ -22,7 +22,7 @@ gles = ["gal", "vulkanic-gal?/gles"]
 # directly), so `physics` is 2D and 3D Rapier and the renderers have their
 # native backends.
 # Everything (renderers with their default native backends).
-full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "text", "ui", "audio", "net", "gal", "frame", "render-2d", "render-3d", "tilemap", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "components", "world", "voxel-world", "brush", "bridge", "render-graph", "replicate", "script", "test", "compat-java"]
+full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "text", "ui", "audio", "net", "gal", "frame", "render-2d", "render-3d", "tilemap", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "components", "world", "voxel-world", "brush", "bridge", "render-graph", "replicate", "script", "editor", "test", "compat-java"]
 core = ["dep:quasar-core"]
 math = ["dep:quasar-math"]
 input = ["dep:quasar-input"]
@@ -63,6 +63,7 @@ bridge = ["dep:quasar-bridge", "world", "tools"]
 render-graph = ["dep:quasar-render-graph", "quasar-render-graph/runtime", "frame"]
 replicate = ["dep:quasar-replicate", "net"]
 script = ["dep:quasar-script", "quasar-script/runtime"]
+editor = ["dep:quasar-editor", "quasar-editor/tools", "scene", "tools", "ui"]
 test = ["dep:quasar-test"]
 compat-java = ["dep:quasar-compat-java"]
 
@@ -106,6 +107,7 @@ quasar-world = { path = "../quasar-world", optional = true }
 quasar-render-graph = { path = "../quasar-render-graph", optional = true }
 quasar-replicate = { path = "../quasar-replicate", optional = true }
 quasar-script = { path = "../quasar-script", optional = true }
+quasar-editor = { path = "../quasar-editor", optional = true }
 quasar-voxel-world = { path = "../quasar-voxel-world", optional = true }
 quasar-brush = { path = "../quasar-brush", optional = true }
 quasar-bridge = { path = "../quasar-bridge", optional = true }
