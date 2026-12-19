@@ -388,6 +388,8 @@ struct Parts {
     palette_input: Option<NodeId>,
     /// The open form's inputs and the field each edits.
     form_inputs: Vec<(NodeId, usize)>,
+    /// The console's log list (it follows new lines).
+    console_list: Option<NodeId>,
     palette_list: Option<NodeId>,
     /// Plugin panel pictures: image ID and file.
     images: Vec<(u64, std::path::PathBuf)>,
@@ -794,10 +796,12 @@ impl Workbench {
         if request.action.starts_with("asset") {
             self.assets_dirty = true;
         }
-        self.status = match &result {
-            Ok(_) => format!("{} done", request.action),
-            Err(e) => format!("{}: {e}", request.action),
-        };
+        match &result {
+            // Moving panels is not news worth the status line.
+            Ok(_) if request.action == "layout.set" => {}
+            Ok(_) => self.status = format!("{} done", request.action),
+            Err(e) => self.status = format!("{}: {e}", request.action),
+        }
         if result.is_err() {
             self.generation += 1;
         }
@@ -2034,6 +2038,10 @@ impl Workbench {
             .filter(|(_, scroll)| *scroll > 0)
             .collect();
         let open_select = self.ui.open_select();
+        let console_follow = self
+            .parts
+            .console_list
+            .is_none_or(|id| self.ui.list_at_end(id));
         self.build(editor, measure);
         self.built = Some(key);
         self.ui.layout(self.rect, self.scale, Edges::ZERO, measure);
@@ -2041,6 +2049,9 @@ impl Workbench {
             let _ = self.ui.set_list_scroll(id, scroll);
         }
         self.ui.set_open_select(open_select);
+        if console_follow && let Some(id) = self.parts.console_list {
+            let _ = self.ui.set_list_scroll(id, usize::MAX);
+        }
         if let Some(input) = self.parts.palette_input {
             self.ui.focus(Some(input));
         } else if let Some((input, _)) = self
@@ -2929,6 +2940,19 @@ fn build_panel(
                 LayoutItem::fill(),
             );
             parts.assets = Some(grid);
+            if s.asset_items.is_empty() {
+                let hint = if folder.is_empty() {
+                    "No assets yet: files you put in the assets folder show here."
+                } else {
+                    "This folder is empty."
+                };
+                add(
+                    ui,
+                    grid,
+                    Widget::wrapped_label(UiText::literal(hint), TextStyle::Dim, None),
+                    fixed((s.width - 16.0).max(80.0), row * 2.0),
+                );
+            }
             for (i, item) in s.asset_items.iter().enumerate() {
                 let tile = add(
                     ui,
@@ -3036,11 +3060,17 @@ fn build_panel(
                 .iter()
                 .skip(log.len().saturating_sub(300))
                 .map(|e| {
-                    let args = if e.args.is_null() || e.args == json!({}) {
-                        String::new()
-                    } else {
-                        format!(" {}", e.args)
-                    };
+                    let args =
+                        if e.args.is_null() || e.args == json!({}) || e.action == "layout.set" {
+                            String::new()
+                        } else {
+                            let text = e.args.to_string();
+                            if text.chars().count() > 140 {
+                                format!(" {}…", text.chars().take(140).collect::<String>())
+                            } else {
+                                format!(" {text}")
+                            }
+                        };
                     UiText::literal(match &e.error {
                         None => format!("✓ {}{args}", e.action),
                         Some(err) => format!("✗ {}{args}: {err}", e.action),
@@ -3048,7 +3078,7 @@ fn build_panel(
                 })
                 .collect();
             let n = items.len();
-            add(
+            let list = add(
                 ui,
                 content,
                 Widget::List {
@@ -3059,6 +3089,7 @@ fn build_panel(
                 },
                 LayoutItem::fill(),
             );
+            parts.console_list = Some(list);
             let input = add(
                 ui,
                 content,

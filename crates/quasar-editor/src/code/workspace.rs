@@ -498,7 +498,12 @@ impl CodeWorkspace {
     /// language server's own for open files.
     pub fn set_problems(&mut self, problems: Vec<Problem>, source: &str) {
         self.problems.retain(|p| p.diagnostic.source != source);
-        self.problems.extend(problems);
+        // Notes that point into the toolchain or other crates are context
+        // for an error here, not problems to fix: keep this project's.
+        let root = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        self.problems.extend(problems.into_iter().filter(|p| {
+            p.path.is_relative() || p.path.starts_with(&root) || p.path.starts_with(&self.root)
+        }));
         // rust-analyzer runs the same checks live: one entry per place.
         let live: std::collections::BTreeSet<(PathBuf, Pos, Severity)> = self
             .problems

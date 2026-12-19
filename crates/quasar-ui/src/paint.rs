@@ -619,7 +619,9 @@ impl Ui {
                     text.clone()
                 };
                 let color = if text.is_empty() {
-                    paint.dim_text
+                    // Placeholders sit between dim text and the field, so
+                    // they never read as a typed value.
+                    paint.dim_text.lerp(paint.track, 0.35)
                 } else {
                     paint.text
                 };

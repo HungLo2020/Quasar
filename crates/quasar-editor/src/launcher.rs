@@ -59,6 +59,8 @@ pub struct Launcher {
     pub open_path: String,
     pub status: String,
     pub log: Vec<String>,
+    /// Crates compiled so far by the running build.
+    compiled: usize,
     build: Option<EditorBuild>,
     /// The editor that was built and should start (the window then closes).
     pub launch: Option<(PathBuf, PathBuf)>,
@@ -185,11 +187,9 @@ impl Launcher {
             name: String::new(),
             source: String::new(),
             open_path: String::new(),
-            status: format!(
-                "Quasar {} - make a game project or open one",
-                env!("CARGO_PKG_VERSION")
-            ),
+            status: "Make a game project, or open one".into(),
             log: Vec::new(),
+            compiled: 0,
             build: None,
             launch: None,
             ui: Ui::new(crate::workbench::editor_theme()),
@@ -233,6 +233,9 @@ impl Launcher {
         self.selected = 0;
         self.save_list();
         self.status = format!("made {} in {}", made.name, made.root.display());
+        // The form is done; the next project starts blank.
+        self.folder.clear();
+        self.name.clear();
         self.generation += 1;
         Ok(made.root)
     }
@@ -285,6 +288,7 @@ impl Launcher {
         self.selected = 0;
         self.save_list();
         self.log.clear();
+        self.compiled = 0;
         self.status = format!(
             "building {}'s editor (the first build takes a few minutes)",
             project_name(&root)
@@ -301,6 +305,14 @@ impl Launcher {
         for event in build.poll() {
             match event {
                 BuildEvent::Line(line) => {
+                    if line.trim_start().starts_with("Compiling ") {
+                        self.compiled += 1;
+                        self.status = format!(
+                            "building {}'s editor: {} crates compiled (the first build takes a few minutes)",
+                            project_name(&build.root),
+                            self.compiled
+                        );
+                    }
                     self.log.push(line);
                     let extra = self.log.len().saturating_sub(200);
                     self.log.drain(..extra);
@@ -538,7 +550,7 @@ impl Launcher {
                 } else {
                     items
                 },
-                selected: self.selected,
+                selected: if empty { usize::MAX } else { self.selected },
                 scroll: 0,
                 action: None,
             },

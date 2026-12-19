@@ -670,9 +670,7 @@ impl Ui {
         let any_button = crate::PointerButton::ALL
             .iter()
             .any(|button| input.button(*button).pressed);
-        if input.cancel {
-            self.select_open = None;
-        } else if input.activate {
+        if input.cancel || input.activate {
             self.select_open = None;
         } else if any_button {
             self.select_open = None;
@@ -741,6 +739,16 @@ impl Ui {
         };
         *scroll = row.min(items.len().saturating_sub(visible.unwrap_or(1)));
         Ok(())
+    }
+
+    /// Whether a [`Widget::List`] shows its last row (for logs that follow
+    /// new lines unless scrolled back).
+    pub fn list_at_end(&self, id: NodeId) -> bool {
+        let visible = self.list_visible(id).unwrap_or(1);
+        match self.nodes.get(&id).map(|node| &node.widget) {
+            Some(Widget::List { items, scroll, .. }) => *scroll + visible >= items.len(),
+            _ => false,
+        }
     }
 
     /// Scrolls a [`Widget::List`] the least amount that shows `row`.

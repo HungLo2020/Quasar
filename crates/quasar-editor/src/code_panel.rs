@@ -2323,18 +2323,6 @@ fn node_rect(ui: &Ui, node: NodeId) -> Option<quasar_ui::Rect> {
         .map(|e| e.rect)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wraps_and_gutters() {
-        assert_eq!(wrap("aaa bbb ccc", 7), vec!["aaa bbb", "ccc"]);
-        assert_eq!(gutter_cols(5), 6);
-        assert_eq!(gutter_cols(12345), 8);
-    }
-}
-
 /// The messages of the diagnostics under `at`, most severe first.
 fn diagnostics_at(diagnostics: &[crate::code::view::Diagnostic], at: Pos) -> Option<String> {
     let key = |p: Pos| (p.line, p.col);
@@ -2371,4 +2359,16 @@ fn diagnostics_at(diagnostics: &[crate::code::view::Diagnostic], at: Pos) -> Opt
         .collect::<Vec<_>>()
         .join("\n\n");
     Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wraps_and_gutters() {
+        assert_eq!(wrap("aaa bbb ccc", 7), vec!["aaa bbb", "ccc"]);
+        assert_eq!(gutter_cols(5), 6);
+        assert_eq!(gutter_cols(12345), 8);
+    }
 }
