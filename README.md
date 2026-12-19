@@ -108,20 +108,16 @@ and timeline semaphores. macOS additionally needs a compatible Vulkan
 portability driver; distribution of that runtime is future work. x86-64 is the
 verified architecture; arm64 and riscv64 remain unverified targets.
 
-There is no editor yet. The [requirements](REQUIREMENTS.md) call for an optional
-native Rust editor built with the shared `quasar-ui`, Quasar window/input layers
-and Quasar renderers on one caller-owned VulkanicGAL device/frame. Games and
-tools use the same public widgets; reusable controls belong in `quasar-ui`.
-The editor and tilemap tools will expose essential operations through public
-Rust APIs and CLI/headless workflows as well as their UI. They remain optional
-ordinary Cargo applications, with no Qt/KDE/GTK toolkit dependency. Advanced
-widgets, embedded viewports and the editor shell are planned in issues
-[#44](https://github.com/HungLo2020/Quasar/issues/44),
-[#45](https://github.com/HungLo2020/Quasar/issues/45) and
-[#46](https://github.com/HungLo2020/Quasar/issues/46).
+Quasar has an optional editor, `quasar-editor`, built on `quasar-ui` with no
+Qt/KDE/GTK dependency. A game project builds its own editor binary
+(`cargo editor`; nothing to install) and the shipped game never compiles it.
+Everything the window does is a named action that the command line, remote
+control, action scripts and an MCP server for AI agents can do too; play mode,
+an asset browser, domain tools (tile maps, voxel structures, brush maps,
+animation clips) and plugins are included. See [docs/editor.md](docs/editor.md).
 Controller support is available through `quasar-input`'s optional
-`gilrs` backend and pure event API; advanced 3D rendering and an editor remain
-future additions. Audio is provided by `quasar-audio`; see
+`gilrs` backend and pure event API; advanced 3D rendering remains a future
+addition. Audio is provided by `quasar-audio`; see
 [the audio audit and feature matrix](docs/history/audio-audit.md) and
 [the implementation report](docs/history/audio-implementation-report.md).
 
@@ -152,7 +148,7 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-render-graph` | Frame composer: features draw from an immutable snapshot, on the caller's thread or a submit thread; data-defined post pipelines (shader packs) ([docs/render-graph.md](docs/render-graph.md)) |
 | `quasar-replicate` | Client/server networking: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, ECS replication with interest and budgets, prediction, lag compensation, listen mode ([docs/networking.md](docs/networking.md)) |
 | `quasar-script` | Hosted script VMs: a trait for content-script interpreters run as a budgeted tick step, with GSC-style threads (wait, waittill, notify, endon), natives, reflected fields, console and debugger hooks ([docs/scripting.md](docs/scripting.md)) |
-| `quasar-editor` | Optional editor: scene edits as validated, undoable commands shared by an editor shell on `quasar-ui` (hierarchy, inspector, asset browser, viewport), a command line and `editor.*` remote queries; `gui` feature opens a window ([docs/editor.md](docs/editor.md)) |
+| `quasar-editor` | Optional editor a game builds as its own binary (`cargo editor`): every change is a named, undoable action shared by the docked workbench window (scene tree, viewport with gizmos, inspector, assets, console, profiler), the command line, remote control and an MCP server for AI agents; play mode in process or as a separate process; plugins and domain tools ([docs/editor.md](docs/editor.md)) |
 | `quasar-compat-java` | Optional Java-compatible algorithms for parity ports: `java.util.Random`, `StrictMath.log`, fastutil hash order, Minecraft's `Mth` table, Minecraft's random sources (Xoroshiro, Legacy, positional, `WorldgenRandom`), checked against real Minecraft 1.21.10 |
 | `quasar-workspace-checks` | Test-only: workspace-wide architecture checks (wgpu and bevy_ecs only behind their facades; every crate documented here and covered by `tools/full_checks.py`) |
 | `quasar-compat-hotspot` | **GPL-2.0-only.** HotSpot's x86-64 `Math.log`, bit-exact, for Java parity (Minecraft's Gaussians) |
@@ -391,7 +387,8 @@ versioned runtime format, supported Tiled JSON interchange, spatial queries,
 conversion/edit/preview CLI and benchmarks. Its default drawing adapter creates
 Canvas commands; native rendering remains a consumer of VulkanicGAL through
 quasar-render-2d. Parsing and simulation also run without GPU/window dependencies.
-The map editor remains future work.
+Tile maps are edited in the editor with the `tilemap` domain tool (feature
+`tilemap` of `quasar-editor`).
 
 ## License
 
