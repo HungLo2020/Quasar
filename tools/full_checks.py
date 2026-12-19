@@ -474,6 +474,15 @@ SECTIONS: list[list] = [
                 "cargo run --locked -p engine-hello\ncargo run --locked -p editor-hello -- --ticks 20\ncargo run --locked -p quasar-runtime --example runtime-headless\ncargo build --locked -p quasar-tools --example remote\ntarget/debug/engine-hello --remote 127.0.0.1:7799 & PID=$!\nsleep 1\nOUT=$(target/debug/examples/remote 127.0.0.1:7799 '{\"cmd\":\"ping\"}' '{\"cmd\":\"step\",\"ticks\":5}' '{\"cmd\":\"quit\"}')\necho \"$OUT\"\ncase \"$OUT\" in *'\"result\":\"pong\"'*) ;; *) kill $PID; exit 1;; esac\nwait $PID\ncargo build --locked -p host-driven\ntarget/debug/host-driven --frames 20 --remote 127.0.0.1:7798 --wait 3 & PID=$!\nsleep 1\nOUT=$(target/debug/examples/remote 127.0.0.1:7798 '{\"cmd\":\"query\",\"name\":\"legacy.audit\",\"args\":{\"store\":\"chunks\"}}')\necho \"$OUT\"\ncase \"$OUT\" in *'\"matches\":true'*) ;; *) kill $PID; exit 1;; esac\nwait $PID"
             ]
         ]
+    ],
+    [
+        "wiki",
+        [
+            [
+                "Check and build the wiki (docs/, mkdocs.yml)",
+                "python3 tools/run_wiki.py build"
+            ]
+        ]
     ]
 ]
 

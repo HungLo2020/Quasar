@@ -1,0 +1,69 @@
+# Quasar Wiki
+
+Quasar is a modular Rust game engine. Games are ordinary Cargo projects that
+depend on the Quasar crates they need, or on the optional integrated engine
+layer (runtime, ECS, world, renderers, networking and editor) built on top of
+them. This wiki explains how to use each part, the decisions behind it, and
+what has been measured and verified.
+
+Pages describe the current `main` branch unless they say otherwise. Records
+under [History](history/index.md), [Benchmarks](benchmarks/index.md) and
+[Measurements](measurements/index.md) describe the date and version they were
+made on.
+
+## Start here
+
+- **Try it:** `cargo run -p pong`, `cargo run -p starfall` or
+  `cargo run -p engine-hello` (the integrated engine layer in about 60 lines)
+- **Start a game:** copy the
+  [project template](https://github.com/HungLo2020/Quasar/tree/main/templates/game);
+  `cargo run` runs the game and `cargo editor` opens its editor
+- **Pick crates:** the [crate directory](crates.md) says what each crate is for
+  and links its guide
+- **Understand the design:** [Architecture](architecture.md) and the
+  [engine layer decision record](engine-layer.md)
+
+## Guides by topic
+
+**Engine layer:** [decision record](engine-layer.md),
+[reference fixtures](engine-fixtures.md), [world model](world.md),
+[scenes](scenes.md), [frame composer](render-graph.md),
+[networking](networking.md), [scripting](scripting.md),
+[console, cvars and remote control](tools.md), [editor](editor.md),
+[bridges](bridges.md)
+
+**Running a game:** [app runner](app-runner.md),
+[adopting the app runner](app-adoption.md), [fixed-step timing](timing.md),
+[background jobs](jobs.md), [memory tools](memory.md),
+[configuration](configuration.md), [diagnostics](diagnostics.md),
+[deterministic simulation and replay](simulation.md)
+
+**Input and windows:** [controller input](controller-input.md),
+[input edge hardening](input-hardening.md),
+[desktop window identity](window-identity.md)
+
+**Assets and content:** [asset management](asset-management.md),
+[async assets and hot reload](async-assets.md),
+[content registries and packs](content-packs.md)
+
+**Rendering and UI:** [indexed 2D rendering and tilemaps](retro-rendering.md),
+[instancing and visibility](render-submission.md),
+[3D lighting and materials](lighting-3d.md), [shadows](shadows-3d.md),
+[3D effects](effects-3d.md), [models](model-assets-3d.md),
+[text](text.md), [UI](ui.md), [graphics profiling](profiling.md)
+
+**Gameplay systems:** [physics](physics.md), [3D collision](collision-3d.md),
+[spatial indexing](spatial.md), [navigation](nav.md),
+[animation](animation.md)
+
+**Voxels:** [overview](voxel.md), [specification](voxel-spec.md),
+[world-model backend](voxel-world.md), [brush backend](brush.md)
+
+## Project records
+
+- [Changelog](changelog/CHANGELOG.md): what changed in each release
+- [History](history/index.md): audits, migration guides and implementation reports
+- [Benchmarks](benchmarks/index.md) and [Measurements](measurements/index.md)
+- [Maintaining this wiki](wiki.md)
+
+[Source code on GitHub](https://github.com/HungLo2020/Quasar)

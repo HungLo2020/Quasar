@@ -2,7 +2,7 @@
 
 `quasar-net` synchronises a deterministic `quasar-sim` game between peers by
 exchanging player inputs only. Every machine runs the same
-[`Simulation`](../crates/quasar-sim/src/lib.rs) on the same inputs, so they
+[`Simulation`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-sim/src/lib.rs) on the same inputs, so they
 compute the same frames without sending state.
 
 ## Sessions

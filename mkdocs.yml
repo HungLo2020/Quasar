@@ -1,0 +1,121 @@
+site_name: Quasar Wiki
+site_description: Documentation for Quasar, a modular Rust game engine
+site_url: https://hunglo2020.github.io/Quasar/
+repo_url: https://github.com/HungLo2020/Quasar
+repo_name: HungLo2020/Quasar
+edit_uri: edit/main/docs/
+
+docs_dir: docs
+site_dir: site
+
+# Monthly release pages are reached from the changelog's index, not the menu.
+not_in_nav: |
+  /changelog/changelog/*.md
+
+theme:
+  name: material
+  palette:
+    scheme: slate
+    primary: deep purple
+    accent: amber
+  features:
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+    - content.action.edit
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences
+
+extra_javascript:
+  - assets/javascripts/random-page.js
+
+# Every guide appears here once. Add new pages to the right section and link
+# them from docs/index.md (tools/check_docs.py checks directory indexes).
+nav:
+  - Home: index.md
+  - Getting started:
+      - Crates: crates.md
+      - Architecture: architecture.md
+  - Engine layer:
+      - Decision record: engine-layer.md
+      - Reference fixtures: engine-fixtures.md
+      - World model: world.md
+      - Scenes: scenes.md
+      - Frame composer: render-graph.md
+      - Networking: networking.md
+      - Scripting: scripting.md
+      - Console, cvars and remote control: tools.md
+      - Editor: editor.md
+      - Bridges: bridges.md
+  - Running a game:
+      - App runner: app-runner.md
+      - Adopting the app runner: app-adoption.md
+      - Fixed-step timing: timing.md
+      - Background jobs: jobs.md
+      - Memory tools: memory.md
+      - Configuration: configuration.md
+      - Diagnostics: diagnostics.md
+      - Simulation and replay: simulation.md
+  - Input and windows:
+      - Controller input: controller-input.md
+      - Input edge hardening: input-hardening.md
+      - Window identity: window-identity.md
+  - Assets and content:
+      - Asset management: asset-management.md
+      - Async assets and hot reload: async-assets.md
+      - Content registries and packs: content-packs.md
+  - Rendering and UI:
+      - Indexed 2D and tilemaps: retro-rendering.md
+      - Instancing and visibility: render-submission.md
+      - 3D lighting and materials: lighting-3d.md
+      - Shadows: shadows-3d.md
+      - 3D effects: effects-3d.md
+      - Models: model-assets-3d.md
+      - Text: text.md
+      - UI: ui.md
+      - Graphics profiling: profiling.md
+  - Gameplay systems:
+      - Physics: physics.md
+      - 3D collision: collision-3d.md
+      - Spatial indexing: spatial.md
+      - Navigation: nav.md
+      - Animation: animation.md
+  - Voxels:
+      - Overview: voxel.md
+      - Specification: voxel-spec.md
+      - World-model backend: voxel-world.md
+      - Brush backend: brush.md
+  - Records:
+      - History:
+          - history/index.md
+          - Migrating from v0.2.11: history/app-migration-v0.2.11.md
+          - Audio audit: history/audio-audit.md
+          - Audio implementation report: history/audio-implementation-report.md
+          - Collision validation: history/collision-3d-validation.md
+          - Native wgpu migration: history/native-wgpu-migration.md
+          - Native wgpu validation: history/native-wgpu-validation.md
+          - Tilemap and indexed 2D report: history/retro-rendering-report.md
+      - Benchmarks:
+          - benchmarks/index.md
+          - ECS: benchmarks/ecs.md
+          - Scoped jobs: benchmarks/jobs.md
+          - Native wgpu comparison: benchmarks/2026-10-30-native-wgpu/README.md
+      - Measurements:
+          - measurements/index.md
+          - Editor build time: measurements/editor-build.md
+  - Changelog:
+      - changelog/CHANGELOG.md
+      - Release pages: changelog/changelog/index.md
+  - Maintaining this wiki: wiki.md

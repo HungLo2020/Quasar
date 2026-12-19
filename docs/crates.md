@@ -1,0 +1,89 @@
+# Crates
+
+Every crate is usable on its own: depend on the ones a game needs, or on the
+`quasar` umbrella crate for the integrated engine layer, which turns each
+subsystem on with a feature of the same name (`full` enables everything).
+The crate link opens its source and README on GitHub; the guide is the
+wiki page that explains how to use it.
+
+## Engine layer
+
+| Crate | What it is for | Guide |
+|---|---|---|
+| [`quasar`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar) | Umbrella crate: runtime and ECS always, every other crate behind a feature | [Engine layer](engine-layer.md) |
+| [`quasar-runtime`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-runtime) | App builder, plugins, standard schedules, simulation clock, run modes and roles | [Engine layer](engine-layer.md) |
+| [`quasar-ecs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ecs) | ECS facade over standalone `bevy_ecs` with ordered entity lists, game IDs and fixed-slot pools | [ECS benchmark](benchmarks/ecs.md) |
+| [`quasar-ecs-macros`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ecs-macros) | Derive macros behind `quasar-ecs`; use them through `quasar-ecs` or `quasar` | - |
+| [`quasar-world`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-world) | Levels, cells, tickets, budgeted deterministic streaming and cell persistence | [World model](world.md) |
+| [`quasar-voxel-world`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel-world) | Voxel backend for the world model: section policies, Minecraft light rules, generation pipeline | [Voxel backend](voxel-world.md) |
+| [`quasar-brush`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-brush) | Brush world backend: convex brushes, box traces, cells and portals, JSON maps | [Brush backend](brush.md) |
+| [`quasar-components`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-components) | Transforms with hierarchy, spatial sections, replication data, save/load | - |
+| [`quasar-scene`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-scene) | Versioned scene documents, prefabs, migrations and deterministic JSON | [Scenes](scenes.md) |
+| [`quasar-reflect`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-reflect) | Read and write registered components and resources by name and field path | - |
+| [`quasar-render-graph`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-graph) | Frame composer: features draw from an extracted snapshot, optional submit thread | [Frame composer](render-graph.md) |
+| [`quasar-replicate`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-replicate) | Client/server networking with ECS replication, prediction and lag compensation | [Networking](networking.md) |
+| [`quasar-script`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-script) | Hosted script VMs run as a budgeted tick step, with GSC-style threads | [Scripting](scripting.md) |
+| [`quasar-tools`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tools) | Cvars, console commands and a JSON-lines remote-control API | [Console, cvars and remote control](tools.md) |
+| [`quasar-test`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-test) | Parity harness: scripted input, lock-step stepping, golden images, state diffs | [Engine fixtures](engine-fixtures.md) |
+| [`quasar-editor`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-editor) | Optional editor a game builds as its own binary (`cargo editor`) | [Editor](editor.md) |
+| [`quasar-bridge`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-bridge) | Transitional bridges for games moving onto the engine layer | [Bridges](bridges.md) |
+| [`quasar-compat-java`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-compat-java) | Java-compatible algorithms for parity ports (`java.util.Random`, Minecraft random sources) | - |
+| [`quasar-compat-hotspot`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-compat-hotspot) | **GPL-2.0-only.** HotSpot's x86-64 `Math.log`, bit-exact | - |
+
+## Foundations
+
+| Crate | What it is for | Guide |
+|---|---|---|
+| [`quasar-core`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-core) | Fixed-step timing, viewport and scaling math, seeded deterministic `Rng` | [Fixed-step timing](timing.md) |
+| [`quasar-math`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-math) | glam re-export with Quasar's coordinate conventions and projection helpers | - |
+| [`quasar-app`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-app) | Optional winit/headless lifecycle runner with explicit phases | [App runner](app-runner.md) |
+| [`quasar-config`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-config) | Typed TOML/JSON settings, env/CLI precedence, migrations, content tables | [Configuration](configuration.md) |
+| [`quasar-storage`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-storage) | Basalt v1 paths and atomic JSON persistence | - |
+| [`quasar-assets`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-assets) | Virtual paths, mounts, typed loaders, dependency graphs, cache, hot reload, glTF | [Asset management](asset-management.md) |
+| [`quasar-diagnostics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-diagnostics) | Structured logs, spans, counters and optional CPU frame timing | [Diagnostics](diagnostics.md) |
+| [`quasar-jobs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-jobs) | Bounded worker pool with cancellation, dependencies, priorities and a deterministic mode | [Background jobs](jobs.md) |
+| [`quasar-memory`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-memory) | Generational pools, epoch arenas, scratch vectors, budgets, counting allocator | [Memory tools](memory.md) |
+| [`quasar-profile`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-profile) | Bounded CPU/GPU frame, upload and renderer profiling | [Graphics profiling](profiling.md) |
+| [`quasar-sim`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-sim) | Fixed-step coordination, journals, snapshots and replay verification | [Simulation](simulation.md) |
+| [`quasar-net`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-net) | Peer-to-peer lockstep and rollback input sync for `quasar-sim` games | [Networking](networking.md) |
+
+## Input, windows and audio
+
+| Crate | What it is for | Guide |
+|---|---|---|
+| [`quasar-input`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-input) | Keyboard, mouse and gamepad state, actions, bindings, hotplug and prompts | [Controller input](controller-input.md) |
+| [`quasar-window`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-window) | Native windows, desktop identity, fullscreen, DPI and cursor capture | [Window identity](window-identity.md) |
+| [`quasar-audio`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-audio) | WAV/Ogg decoding, deterministic mixing, buses, spatial audio, streaming | [Audio audit](history/audio-audit.md) |
+
+## Rendering and UI
+
+| Crate | What it is for | Guide |
+|---|---|---|
+| [`vulkanic-gal`](https://github.com/HungLo2020/Quasar/tree/main/crates/vulkanic-gal) | Thin re-export of upstream wgpu, so games never import wgpu directly | [Architecture](architecture.md) |
+| [`quasar-frame`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-frame) | Recording transactions, target caching, acquire/present and offscreen renders | [Render submission](render-submission.md) |
+| [`quasar-render-2d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-2d) | Instanced quads, sprites, atlases, bitmap text, cameras and clipping | [Indexed 2D rendering](retro-rendering.md) |
+| [`quasar-render-3d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-3d) | Meshes, lighting, materials, shadows, transparency, post effects, particles | [3D lighting](lighting-3d.md) |
+| [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tilemap) | Versioned and Tiled maps, tile queries, atlases, animation and culled draw lists | [Indexed 2D rendering](retro-rendering.md) |
+| [`quasar-text`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text) | Fonts, shaping, bidi, wrapping, caret/selection and glyph atlases | [Text](text.md) |
+| [`quasar-ui`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ui) | Retained menus and HUDs: layout, focus, themes, localisation, controls screen | [UI](ui.md) |
+
+## Gameplay systems
+
+| Crate | What it is for | Guide |
+|---|---|---|
+| [`quasar-spatial`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-spatial) | 2D/3D geometry and a deterministic spatial-hash index | [Spatial indexing](spatial.md) |
+| [`quasar-physics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-physics) | Optional Rapier integration: collision worlds, dynamics, filters, events | [Physics](physics.md) |
+| [`quasar-animation`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-animation) | Clips, tracks, blending, events and layered state machines | [Animation](animation.md) |
+| [`quasar-nav`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-nav) | A*/Dijkstra, grids, flow fields and navmesh paths | [Navigation](nav.md) |
+
+## Voxels
+
+| Crate | What it is for | Guide |
+|---|---|---|
+| [`quasar-voxel`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel) | Voxel chunks, storage policies, block catalogs, edits, raycasts, propagation | [Voxels](voxel.md) |
+| [`quasar-voxel-mesh`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel-mesh) | Culled, greedy and Surface Nets meshing with compact GPU formats | [Voxels](voxel.md) |
+| [`quasar-voxel-view`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel-view) | Visibility traversal, streaming, LOD and indirect draw lists | [Voxels](voxel.md) |
+| [`quasar-render-voxel`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-voxel) | wgpu voxel renderer with GPU culling and multi-draw indirect | [Voxels](voxel.md) |
+
+`quasar-workspace-checks` is test-only: it enforces workspace-wide rules such
+as keeping wgpu and `bevy_ecs` behind their facades.

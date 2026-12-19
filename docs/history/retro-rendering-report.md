@@ -56,7 +56,7 @@ initialization, rather than a tested rendering backend for these APIs.
 
 ## Performance
 
-[Recorded measurements](../../examples/tilequest/benchmarks/retro-2d-cpu.json) include
+[Recorded measurements](https://github.com/HungLo2020/Quasar/blob/main/examples/tilequest/benchmarks/retro-2d-cpu.json) include
 workload definitions and raw timings. These are local measurements with normal
 clock/load variation, not guarantees for another machine.
 

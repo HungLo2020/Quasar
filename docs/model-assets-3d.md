@@ -159,7 +159,7 @@ lights, hands and enemies remain game-generated. Named prop definitions now shar
 placements and fitting anchors with explicit cylinder, cuboid and compound
 colliders; see [3D collision](collision-3d.md). Source models
 and their license/integrity records are described in
-[the asset manifest](../examples/nightwatch/assets/README.md).
+[the asset manifest](https://github.com/HungLo2020/Quasar/blob/main/examples/nightwatch/assets/README.md).
 
 ## Verification
 

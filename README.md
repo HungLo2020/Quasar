@@ -4,6 +4,11 @@ Composable Rust game infrastructure, with Pong as its first consumer. Games own
 ordinary Cargo projects, their simulation, and their application loop. Each
 Quasar crate can be used independently.
 
+**Wiki:** <https://hunglo2020.github.io/Quasar/> is the searchable guide to
+every crate and system, built from [`docs/`](docs/index.md). Preview it with
+`python3 tools/run_wiki.py`; see [maintaining the wiki](docs/wiki.md) before
+adding or moving a page.
+
 ```sh
 cargo run -p pong
 cargo run -p pong -- --two-player
