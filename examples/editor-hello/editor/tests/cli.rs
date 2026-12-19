@@ -158,7 +158,9 @@ fn the_viewport_uses_the_game_renderer() {
     assert_eq!(info.color_type, png::ColorType::Rgba);
     // The coin: Pickup colour [1.0, 0.85, 0.1], lit by the game's renderer.
     let coin = buf[..info.buffer_size()]
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| p[0] > 150 && p[1] > 120 && p[2] < 60 && p[0] > p[2] + 100)
         .count();
     assert!(coin > 500, "{coin} coin-coloured pixels");
