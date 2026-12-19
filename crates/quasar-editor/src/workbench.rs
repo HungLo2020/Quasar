@@ -2493,7 +2493,7 @@ fn build_form(
 ) {
     use crate::form::FormKind;
     let width = (rect.width * 0.4).clamp(420.0, 620.0);
-    let extra = usize::from(form.error.is_some()) + usize::from(!form.description.is_empty());
+    let extra = usize::from(form.error.is_some()) + 2 * usize::from(!form.description.is_empty());
     let height =
         row * (form.fields.len() + extra + 2) as f32 + 6.0 * (form.fields.len() + 4) as f32 + 24.0;
     // A dim full-window backdrop that takes the clicks behind the dialog.
@@ -2541,18 +2541,12 @@ fn build_form(
     let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
     add(ui, dialog, label(&form.title, TextStyle::Heading), line);
     if !form.description.is_empty() {
-        let d = add(
+        add(
             ui,
             dialog,
-            Widget::Label {
-                text: UiText::literal(&form.description),
-                style: TextStyle::Small,
-                wrap: quasar_ui::LabelWrap::None,
-                max_width: None,
-            },
-            line,
+            Widget::wrapped_label(UiText::literal(&form.description), TextStyle::Small, None),
+            LayoutItem::size(Length::Fill, Length::Fixed(row * 2.0)),
         );
-        let _ = ui.set_tooltip(d, Some(quasar_ui::Tooltip::text(form.description.clone())));
     }
     let label_width = 110.0;
     for (i, field) in form.fields.iter().enumerate() {
@@ -3056,21 +3050,22 @@ fn build_panel(
         }
         CONSOLE => {
             let log = editor.log();
-            let items: Vec<UiText> = log
+            // Moving panels and switching tabs (layout.set) is not news.
+            let shown: Vec<_> = log.iter().filter(|e| e.action != "layout.set").collect();
+            let items: Vec<UiText> = shown
                 .iter()
-                .skip(log.len().saturating_sub(300))
+                .skip(shown.len().saturating_sub(300))
                 .map(|e| {
-                    let args =
-                        if e.args.is_null() || e.args == json!({}) || e.action == "layout.set" {
-                            String::new()
+                    let args = if e.args.is_null() || e.args == json!({}) {
+                        String::new()
+                    } else {
+                        let text = e.args.to_string();
+                        if text.chars().count() > 140 {
+                            format!(" {}…", text.chars().take(140).collect::<String>())
                         } else {
-                            let text = e.args.to_string();
-                            if text.chars().count() > 140 {
-                                format!(" {}…", text.chars().take(140).collect::<String>())
-                            } else {
-                                format!(" {text}")
-                            }
-                        };
+                            format!(" {text}")
+                        }
+                    };
                     UiText::literal(match &e.error {
                         None => format!("✓ {}{args}", e.action),
                         Some(err) => format!("✗ {}{args}: {err}", e.action),

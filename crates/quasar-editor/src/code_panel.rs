@@ -1340,7 +1340,7 @@ impl CodePanels {
                                         .then(|| diagnostics_at(&f.diagnostics, at))
                                         .flatten()
                                 });
-                                if ws.completion.is_some() {
+                                if ws.completion_shown() > 0 {
                                 } else if let Some(text) = problem {
                                     ws.hover = Some(crate::code::workspace::HoverInfo { at, text });
                                     ws.touch();
@@ -1500,7 +1500,11 @@ impl CodePanels {
             }
             return;
         };
-        // The completion popup takes navigation keys.
+        // The completion popup takes navigation keys (only while it shows:
+        // a list the cursor has left must not swallow Enter).
+        if ws.completion.is_some() && ws.completion_shown() == 0 {
+            ws.completion = None;
+        }
         if let Some(c) = &ws.completion {
             let typed = {
                 let f = &ws.files[i];
@@ -2020,7 +2024,7 @@ impl CodePanels {
         }
         // Hover and completion popups.
         if let Some(h) = &ws.hover
-            && ws.completion.is_none()
+            && ws.completion_shown() == 0
             && h.at.line >= first
             && h.at.line < last
         {
@@ -2037,6 +2041,11 @@ impl CodePanels {
             } else {
                 below
             };
+            // A thin border keeps the popup apart from the code under it.
+            out.push(CellPaint::Rect {
+                rect: [x - 1.0, y - 1.0, width + 2.0, height + 2.0],
+                color: c.line_number,
+            });
             out.push(CellPaint::Rect {
                 rect: [x, y, width, height],
                 color: c.popup,
@@ -2070,6 +2079,10 @@ impl CodePanels {
                 if y + shown as f32 * ch > status_y {
                     y = y_of(at.line.max(first)) - shown as f32 * ch;
                 }
+                out.push(CellPaint::Rect {
+                    rect: [x - 1.0, y - 1.0, width + 2.0, shown as f32 * ch + 2.0],
+                    color: c.line_number,
+                });
                 out.push(CellPaint::Rect {
                     rect: [x, y, width, shown as f32 * ch],
                     color: c.popup,
@@ -2138,7 +2151,8 @@ impl CodePanels {
             }
         }
         let (e, w) = ws.error_count();
-        parts.push(format!("{e} errors, {w} warnings"));
+        let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+        parts.push(format!("{}, {}", plural(e, "error"), plural(w, "warning")));
         match &ws.lsp {
             Some(l) if !l.is_ready() || !l.progress.is_empty() => parts.push(format!(
                 "rust-analyzer: {}",

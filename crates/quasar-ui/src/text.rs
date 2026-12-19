@@ -568,6 +568,21 @@ mod gpu {
                             paint.text,
                         );
                     }
+                    // A down-pointing chevron says the options open in a list.
+                    let chevron = 14.0 * scale;
+                    for step in 0..4 {
+                        let half = (4.0 - step as f32) * scale;
+                        canvas.rect(
+                            RenderRect::new(
+                                rect.x + rect.width - padding - 4.0 * scale - half,
+                                rect.y + rect.height * 0.5 - 2.0 * scale
+                                    + step as f32 * 1.5 * scale,
+                                half * 2.0,
+                                1.5 * scale,
+                            ),
+                            render_color(paint.dim_text),
+                        );
+                    }
                     if let Some(option) = options.get(*selected)
                         && let Some(layout) =
                             self.layout(ui.resolve_text(option), TextStyle::Body, font)
@@ -575,7 +590,7 @@ mod gpu {
                         self.draw_layout(
                             canvas,
                             &layout,
-                            rect.x + rect.width - layout.width() - padding,
+                            rect.x + rect.width - layout.width() - padding - chevron,
                             rect.y + padding,
                             paint.accent,
                         );
@@ -650,7 +665,11 @@ mod gpu {
                     let scroll = node.text_scroll;
                     let origin_x = inner.x - scroll;
                     let origin_y = rect.y + (rect.height - layout.height()).max(0.0) * 0.5;
-                    let color = if empty { paint.dim_text } else { paint.text };
+                    let color = if empty {
+                        paint.dim_text.lerp(paint.track, 0.45)
+                    } else {
+                        paint.text
+                    };
                     if !empty && node.state.focus_t > 0.01 {
                         for selection in layout.selection_rects(*anchor, *cursor) {
                             canvas.rect(
@@ -740,7 +759,8 @@ mod gpu {
                 } => {
                     canvas.rect(rect, render_color(theme.panel));
                     let row = theme.row_height * scale;
-                    for (index, item) in items.iter().enumerate().skip(*scroll).take(8) {
+                    let visible = crate::ui::list_visible_rows(rect.height, row);
+                    for (index, item) in items.iter().enumerate().skip(*scroll).take(visible) {
                         let row_rect = RenderRect::new(
                             rect.x,
                             rect.y + (index - *scroll) as f32 * row,

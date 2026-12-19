@@ -107,8 +107,8 @@ impl Form {
                 _ => continue,
             };
             let hint = match &kind {
-                FormKind::Fields => "hp: f32 = 100, max: f32 = 100".to_owned(),
-                FormKind::Query => "mut Transform, Spin".to_owned(),
+                FormKind::Fields => "e.g. hp: f32 = 100, max: f32 = 100".to_owned(),
+                FormKind::Query => "e.g. mut Transform, Spin".to_owned(),
                 _ => description.clone(),
             };
             let choice = match (&kind, p["default"].as_str()) {

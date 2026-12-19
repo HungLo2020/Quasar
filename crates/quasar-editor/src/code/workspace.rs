@@ -323,6 +323,23 @@ impl CodeWorkspace {
         self.revision += 1;
     }
 
+    /// The items the completion popup shows now: none when it is closed,
+    /// or when the cursor left the word it was opened for.
+    pub fn completion_shown(&self) -> usize {
+        let (Some(c), Some(f)) = (&self.completion, self.active_file()) else {
+            return 0;
+        };
+        let head = f.primary().head;
+        if head < c.start {
+            return 0;
+        }
+        let typed = f.buffer.slice(c.start..head);
+        if !typed.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
+            return 0;
+        }
+        c.filtered(&typed).len()
+    }
+
     /// Runs a command on the active file (or `path`).
     pub fn edit(&mut self, i: usize, command: CodeCommand) -> bool {
         let typed = matches!(command, CodeCommand::Type { .. });

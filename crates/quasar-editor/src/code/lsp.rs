@@ -540,13 +540,41 @@ fn hover_text(v: &Value) -> String {
         Value::Array(a) => a.iter().map(piece).collect::<Vec<_>>().join("\n\n"),
         other => piece(other),
     };
-    // Drop Markdown code fences; keep their contents.
-    text.lines()
-        .filter(|l| !l.trim_start().starts_with("```"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_owned()
+    // Plain text: drop Markdown code fences (keep their contents), rules
+    // become blank lines, and links keep only their text.
+    let mut out: Vec<String> = Vec::new();
+    for l in text.lines().filter(|l| !l.trim_start().starts_with("```")) {
+        let l = if l.trim() == "---" {
+            String::new()
+        } else {
+            unlink(l)
+        };
+        // At most one blank line in a row.
+        if l.trim().is_empty() && out.last().is_some_and(|p| p.trim().is_empty()) {
+            continue;
+        }
+        out.push(l);
+    }
+    out.join("\n").trim().to_owned()
+}
+
+/// `[text](url)` becomes `text`; other brackets stay.
+fn unlink(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find('[') {
+        let Some(close) = rest[open..].find("](").map(|c| open + c) else {
+            break;
+        };
+        let Some(end) = rest[close..].find(')').map(|e| close + e) else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(&rest[open + 1..close]);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Removes snippet syntax (`$0`, `${1:x}` becomes `x`).
@@ -850,6 +878,11 @@ fn handle(ws: &mut CodeWorkspace, msg: Value) {
                     selected: 0,
                     start,
                 });
+                // The answer can come after the word was left (a quote or
+                // `;` typed since): then it opens nothing.
+                if ws.completion_shown() == 0 {
+                    ws.completion = None;
+                }
             }
         }
         Pending::Hover { path, at } => {
@@ -1269,6 +1302,8 @@ mod tests {
     fn hover_markdown_to_text() {
         let v = json!({"contents": {"kind": "markdown", "value": "```rust\npub struct Spin\n```\n\nTurns an entity."}});
         assert_eq!(hover_text(&v), "pub struct Spin\n\nTurns an entity.");
+        let v = json!({"contents": {"kind": "markdown", "value": "```rust\nm::T\n```\n\n---\n\nAdds a [`G`](https://docs.rs/g) and [x]."}});
+        assert_eq!(hover_text(&v), "m::T\n\nAdds a `G` and [x].");
     }
 
     /// A tiny in-process language server: answers initialize, completion,

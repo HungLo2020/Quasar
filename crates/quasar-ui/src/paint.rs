@@ -548,13 +548,28 @@ impl Ui {
                     TextStyle::Body,
                     paint.text,
                 );
+                // A down-pointing chevron says the options open in a list.
+                let chevron = 14.0 * scale;
+                for step in 0..4 {
+                    let half = (4.0 - step as f32) * scale;
+                    out.push(PaintCommand::Rect {
+                        rect: Rect::new(
+                            rect.x + rect.width - padding - 4.0 * scale - half,
+                            rect.y + rect.height * 0.5 - 2.0 * scale + step as f32 * 1.5 * scale,
+                            half * 2.0,
+                            1.5 * scale,
+                        ),
+                        color: paint.dim_text,
+                    });
+                }
                 if let Some(option) = options.get(*selected) {
                     let text = self.resolve_text(option);
                     self.text(
                         out,
                         rect.x + rect.width
                             - measure.measure_style(text, TextStyle::Body, font).x
-                            - padding,
+                            - padding
+                            - chevron,
                         rect.y + padding,
                         text,
                         font,
@@ -621,7 +636,7 @@ impl Ui {
                 let color = if text.is_empty() {
                     // Placeholders sit between dim text and the field, so
                     // they never read as a typed value.
-                    paint.dim_text.lerp(paint.track, 0.35)
+                    paint.dim_text.lerp(paint.track, 0.45)
                 } else {
                     paint.text
                 };
