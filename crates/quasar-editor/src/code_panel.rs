@@ -198,7 +198,7 @@ fn text_input(text: &str, placeholder: &str) -> Widget {
 }
 
 fn w(text: &str) -> f32 {
-    text.chars().count() as f32 * 7.4 + 16.0
+    text.chars().count() as f32 * 8.0 + 18.0
 }
 
 fn req(name: &str, args: serde_json::Value) -> ActionRequest {
@@ -892,11 +892,13 @@ impl CodePanels {
             let bar = add(ui, content, hstack(2.0), line);
             if let Some(terms) = editor.extension::<crate::terminal::Terminals>() {
                 for (i, t) in terms.list.iter().enumerate() {
-                    let mut label = format!(
-                        "{}: {}",
-                        i + 1,
-                        t.title.chars().take(28).collect::<String>()
-                    );
+                    let title: String = if t.title.chars().count() > 28 {
+                        let tail: Vec<char> = t.title.chars().rev().take(27).collect();
+                        format!("…{}", tail.into_iter().rev().collect::<String>())
+                    } else {
+                        t.title.clone()
+                    };
+                    let mut label = format!("{}: {title}", i + 1);
                     if t.exited.is_some() {
                         label.push_str(" (exited)");
                     }

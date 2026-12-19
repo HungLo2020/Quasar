@@ -436,20 +436,29 @@ pub fn markers(
             continue;
         };
         placed.push([spot[0], spot[1] - LABEL_LINE + 2.0, w, LABEL_LINE]);
+        // A dark backing keeps labels readable over bright meshes.
+        shown.push(ViewPaint::Rect {
+            min: [spot[0] - 2.0, spot[1] - 2.0],
+            max: [spot[0] + w - 2.0, spot[1] + 9.0],
+            color: [12, 14, 18, 150],
+        });
         shown.push(ViewPaint::Text {
             at: spot,
             text,
             color: if selected { SELECTED } else { LABEL },
         });
     }
-    // Far labels first, so near ones draw on top.
-    out.extend(shown.into_iter().rev());
+    // Far labels first, so near ones draw on top (each backing before its
+    // text).
+    for pair in shown.rchunks(2) {
+        out.extend(pair.iter().cloned());
+    }
     out
 }
 
 /// Approximate size of a marker label's characters and line (the view's
 /// small font), for keeping labels apart.
-const LABEL_CHAR: f32 = 7.0;
+const LABEL_CHAR: f32 = 6.0;
 const LABEL_LINE: f32 = 13.0;
 
 fn overlaps(a: &[f32; 4], b: &[f32; 4]) -> bool {
