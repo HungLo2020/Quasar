@@ -1049,3 +1049,101 @@ fn emissive_masks_glow_per_texel_and_height_fog_follows_world_height() {
     assert!(blue(&fogged) > 150, "in the haze: {}", blue(&fogged));
     assert!(blue(&clear) < 10, "above the haze: {}", blue(&clear));
 }
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn pack_programs_shade_layers_and_write_their_own_gbuffers() {
+    use vulkanic_gal::*;
+    let gpu = Gpu::headless().unwrap();
+    let mut b = blocks();
+    for x in 4..8 {
+        for y in 4..8 {
+            for z in 4..8 {
+                b.volume.set(b.block, IVec3::new(x, y, z), 1);
+            }
+        }
+    }
+    let mut renderer =
+        VoxelRenderer::new(&gpu, materials(&gpu), VoxelRendererConfig::default()).unwrap();
+    renderer.set_grid(GRID, GridTransform::default(), 1.0);
+    let mesh = greedy_mesh(&b, IVec3::ZERO);
+    renderer
+        .upload(
+            &gpu,
+            ChunkKey::new(GRID, IVec3::ZERO),
+            ChunkPlacement::new(IVec3::ZERO),
+            &mesh,
+        )
+        .unwrap();
+    let cam = camera(DVec3::new(6.0, 6.0, -10.0), DVec3::new(6.0, 6.0, 6.0));
+    let material = gpu.device.create_texture(&TextureDescriptor {
+        label: Some("pack material"),
+        size: Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    // The solid program swaps red into blue and writes the face normal
+    // and a marker into its own attachment.
+    let program = r#"
+struct PackOut {
+    @location(0) color: vec4<f32>,
+    @location(1) material: vec4<f32>,
+};
+@fragment
+fn fs_program(in: VertexOutput, @builtin(front_facing) front: bool) -> PackOut {
+    var out: PackOut;
+    let lit = shade(in, front);
+    out.color = vec4<f32>(lit.b, lit.g, lit.r, lit.a);
+    out.material = vec4<f32>(in.normal * 0.5 + 0.5, 0.25);
+    return out;
+}
+"#;
+    let options = VoxelPassOptions {
+        programs: Some(VoxelPrograms {
+            layers: [Some(program.to_string()), None, None],
+            outputs: vec![(
+                material.create_view(&TextureViewDescriptor::default()),
+                TextureFormat::Rgba8Unorm,
+            )],
+        }),
+        ..VoxelPassOptions::default()
+    };
+    let (rgba, _) = render(&gpu, &mut renderer, &cam, &unlit(), &options, &[]);
+    assert_eq!(pixel(&rgba, 32, 32), [0, 0, 255, 255], "program shades");
+    assert_eq!(pixel(&rgba, 2, 2), [0, 0, 0, 255], "clear colour");
+    let written = quasar_frame::read_rgba(&gpu, &material).unwrap();
+    // The camera looks down +Z at the cube's -Z face.
+    assert_eq!(pixel(&written, 32, 32), [128, 128, 0, 64], "program output");
+    assert_eq!(pixel(&written, 2, 2), [0, 0, 0, 0], "cleared to zero");
+
+    // A broken program is an error, not a panic.
+    let broken = VoxelPassOptions {
+        programs: Some(VoxelPrograms {
+            layers: [Some("fn fs_program( {".to_string()), None, None],
+            outputs: Vec::new(),
+        }),
+        ..VoxelPassOptions::default()
+    };
+    let target = OffscreenTarget::new(&gpu, SIZE, SIZE).unwrap();
+    let result = target.render(&gpu, |gpu, target| {
+        let prepared = renderer.prepare(
+            gpu,
+            target,
+            &cam,
+            Lighting::default(),
+            None,
+            &unlit(),
+            &broken,
+        )?;
+        Ok(vec![prepared.commands])
+    });
+    assert!(result.is_err(), "compile errors come back as errors");
+}

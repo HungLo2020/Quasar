@@ -994,6 +994,30 @@ impl LitRenderState3D {
             options: LightingOptions::default(),
         })
     }
+    /// Attachments after the colour that a [`with_fragment_shader`]
+    /// program writes at `@location(1)`, `@location(2)` and so on, in
+    /// order (at most 7): the G-buffers of a shader pack's geometry
+    /// program (`quasar-render-graph`'s `DataPipeline::geometry_program`
+    /// for `entities`, `hand` and the like). Cleared to zero when the pass
+    /// clears colour, kept otherwise. An empty list goes back to colour
+    /// only. Needs a program: the built-in shading writes colour only.
+    ///
+    /// [`with_fragment_shader`]: Self::with_fragment_shader
+    pub fn set_program_outputs(
+        &mut self,
+        outputs: Vec<(TextureView, TextureFormat)>,
+    ) -> GraphicsResult<()> {
+        if outputs.len() > 7 {
+            return Err(error("at most 7 program outputs after the colour"));
+        }
+        if !outputs.is_empty() && !self.core.custom_fragment {
+            return Err(error(
+                "program outputs need a fragment program (with_fragment_shader)",
+            ));
+        }
+        self.core.outputs = outputs;
+        Ok(())
+    }
     pub(crate) fn light_bytes(
         &self,
         camera: LitCamera3D,

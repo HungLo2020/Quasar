@@ -562,6 +562,59 @@ fn color_encoding_custom_shaders_and_normal_transforms_are_explicit() {
         })
         .unwrap();
     assert_eq!(center(&result.rgba), [0, 0, 255, 255]);
+    // Built-in shading writes colour only, so it takes no extra outputs.
+    let extra = gal.device.create_texture(&TextureDescriptor {
+        label: Some("pack gbuffer"),
+        size: Extent3d {
+            width: 64,
+            height: 64,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let extra_view = extra.create_view(&TextureViewDescriptor::default());
+    assert!(
+        renderer
+            .set_program_outputs(vec![(extra_view.clone(), TextureFormat::Rgba8Unorm)])
+            .is_err()
+    );
+    // A pack's geometry program writes colour and its own G-buffer.
+    let source = "struct Out { @location(0) color: vec4<f32>, @location(1) data: vec4<f32> };
+@fragment fn main() -> Out { var o: Out; o.color = vec4<f32>(0.,1.,0.,1.); o.data = vec4<f32>(1.,0.,0.,0.5); return o; }";
+    let mut program = LitRenderState3D::with_fragment_shader(&gal, 0, source).unwrap();
+    program
+        .set_program_outputs(vec![(extra_view, TextureFormat::Rgba8Unorm)])
+        .unwrap();
+    let result = target
+        .render(&gal, |gal, target| {
+            Ok(vec![
+                program
+                    .prepare(
+                        gal,
+                        target,
+                        camera(),
+                        Lighting::default(),
+                        &[LitDraw3D {
+                            mesh: &mesh,
+                            model: Mat4::IDENTITY,
+                            material: material.clone(),
+                        }],
+                        PassOptions::default(),
+                    )?
+                    .commands,
+            ])
+        })
+        .unwrap();
+    assert_eq!(center(&result.rgba), [0, 255, 0, 255]);
+    let data = quasar_frame::read_rgba(&gal, &extra).unwrap();
+    assert_eq!(center(&data), [255, 0, 0, 128]);
+    assert_eq!(&data[..4], &[0, 0, 0, 0], "cleared where nothing drew");
+    program.release(&gal).unwrap();
     custom.release(&gal).unwrap();
     renderer.release(&gal).unwrap();
     mesh.release(&gal).unwrap();

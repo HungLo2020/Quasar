@@ -231,6 +231,47 @@ pub struct VoxelPassOptions {
     /// `rgb` and 1 in `a`. Cleared to zero when colour is cleared;
     /// translucent geometry and overlays leave it unchanged.
     pub gbuffer: Option<TextureView>,
+    /// A shader pack's programs for the voxel layers, writing its own
+    /// G-buffers (see [`VoxelPrograms`]). Not together with `gbuffer`.
+    pub programs: Option<VoxelPrograms>,
+}
+
+/// A shader pack's fragment programs for the voxel layers and the
+/// attachments they write (from `quasar-render-graph`'s
+/// `DataPipeline::geometry_program` for `terrain_solid`, `terrain_cutout`
+/// and `terrain_translucent`).
+///
+/// # Program contract
+///
+/// A program is WGSL appended to the voxel shader. It defines
+///
+/// ```wgsl
+/// @fragment
+/// fn fs_program(in: VertexOutput, @builtin(front_facing) front: bool) -> MyOutput
+/// ```
+///
+/// where `MyOutput` has the colour at `@location(0)` and one
+/// `@location(i)` per entry of [`outputs`](Self::outputs) in order (layers
+/// without a program leave the extra attachments unchanged). It receives
+/// the renderer's interpolated vertex (`VertexOutput`): `uv` (material
+/// texture coordinates), `normal` (world space), `position` (camera
+/// relative), `material0`/`material1` and `blend` (material record
+/// indices and blend weight), `ao` (ambient occlusion, 0..1), `light`
+/// (block and sky light, 0..1), `tint`, `local` (voxel-space position)
+/// and `smooth_surface` (1 for smooth meshes). It may call the renderer's
+/// own functions: `shade(in, front)` (the built-in lit colour),
+/// `sample_material(material, uv)`, `triplanar(material, local, normal)`
+/// and `emission(...)`, and read `frame` (view-projection, shading, fog)
+/// and `materials`. The `LAYER` override is 0 (solid), 1 (cutout) or 2
+/// (translucent, alpha blended).
+#[derive(Clone, Debug, Default)]
+pub struct VoxelPrograms {
+    /// WGSL for the solid, cutout and translucent layers; `None` keeps the
+    /// built-in shading for that layer.
+    pub layers: [Option<String>; 3],
+    /// Attachments after the colour, in `@location` order from 1 (at most
+    /// 7). Cleared to zero when colour is cleared.
+    pub outputs: Vec<(TextureView, TextureFormat)>,
 }
 
 impl Default for VoxelPassOptions {
@@ -243,6 +284,7 @@ impl Default for VoxelPassOptions {
             translucent: true,
             overlays: Vec::new(),
             gbuffer: None,
+            programs: None,
         }
     }
 }
@@ -311,12 +353,18 @@ struct ChunkData {
     translucent: Vec<Translucent>,
 }
 
+/// Formats of the attachments after the colour.
+type Extras = [Option<TextureFormat>; 7];
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum PassKind {
     Color {
         format: TextureFormat,
         layer: u8,
         gbuffer: bool,
+        /// A pack program (hash of its source) for this layer.
+        program: Option<u64>,
+        extras: Extras,
     },
     Depth,
 }
@@ -337,9 +385,12 @@ pub struct VoxelRenderer {
     layout: BindGroupLayout,
     pipeline_layout: PipelineLayout,
     module: ShaderModule,
+    /// The module's source, for pack programs appended to it.
+    source: String,
+    program_modules: HashMap<u64, ShaderModule>,
     pipelines: HashMap<(u8, PassKind), RenderPipeline>,
     overlay_layout: BindGroupLayout,
-    overlay_pipelines: HashMap<(TextureFormat, bool), RenderPipeline>,
+    overlay_pipelines: HashMap<(TextureFormat, Extras), RenderPipeline>,
     cull_layout: BindGroupLayout,
     cull_pipeline: ComputePipeline,
     instance_buffer: Option<Buffer>,
@@ -482,7 +533,7 @@ impl VoxelRenderer {
         );
         let module = gpu.device.create_shader_module(ShaderModuleDescriptor {
             label: Some("quasar voxels"),
-            source: ShaderSource::Wgsl(source.into()),
+            source: ShaderSource::Wgsl(source.clone().into()),
         });
         let layout = gpu
             .device
@@ -622,6 +673,8 @@ impl VoxelRenderer {
             layout,
             pipeline_layout,
             module,
+            source,
+            program_modules: HashMap::new(),
             pipelines: HashMap::new(),
             overlay_layout,
             overlay_pipelines: HashMap::new(),
@@ -1030,11 +1083,14 @@ impl VoxelRenderer {
             },
         )];
         let mut fragment_entry = "fs_main";
+        let mut fragment_module = &self.module;
         let (fragment_targets, depth_write, cull, bias) = match kind {
             PassKind::Color {
                 format,
                 layer,
                 gbuffer,
+                program,
+                extras,
             } => (
                 Some({
                     let mut targets = vec![Some(ColorTargetState {
@@ -1042,6 +1098,23 @@ impl VoxelRenderer {
                         blend: (layer == 2).then_some(BlendState::ALPHA_BLENDING),
                         write_mask: ColorWrites::ALL,
                     })];
+                    if let Some(program) = program {
+                        fragment_entry = "fs_program";
+                        fragment_module = &self.program_modules[&program];
+                    }
+                    // Pack attachments: written by the layer's program,
+                    // left unchanged by built-in shading.
+                    for format in extras.iter().flatten() {
+                        targets.push(Some(ColorTargetState {
+                            format: *format,
+                            blend: None,
+                            write_mask: if program.is_some() {
+                                ColorWrites::ALL
+                            } else {
+                                ColorWrites::empty()
+                            },
+                        }));
+                    }
                     if gbuffer {
                         // Translucent surfaces keep the normal behind them.
                         if layer != 2 {
@@ -1100,7 +1173,7 @@ impl VoxelRenderer {
                     }),
                     multisample: Default::default(),
                     fragment: fragment_targets.as_ref().map(|targets| FragmentState {
-                        module: &self.module,
+                        module: fragment_module,
                         entry_point: Some(fragment_entry),
                         compilation_options: PipelineCompilationOptions {
                             constants: &layer_constant,
@@ -1116,15 +1189,49 @@ impl VoxelRenderer {
         Ok(())
     }
 
+    /// Compiles a pack program appended to the voxel shader (once per
+    /// source).
+    fn program_module(&mut self, gpu: &Gpu, program: &str) -> GraphicsResult<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        program.hash(&mut hasher);
+        let key = hasher.finish();
+        if !self.program_modules.contains_key(&key) {
+            let source = format!("{}\n{program}", self.source);
+            let module = checked(gpu, || {
+                gpu.device.create_shader_module(ShaderModuleDescriptor {
+                    label: Some("voxel pack program"),
+                    source: ShaderSource::Wgsl(source.into()),
+                })
+            })
+            .map_err(|e| error(format!("voxel pack program: {e}")))?;
+            self.program_modules.insert(key, module);
+        }
+        Ok(key)
+    }
+
     fn overlay_pipeline(
         &mut self,
         gpu: &Gpu,
         format: TextureFormat,
-        gbuffer: bool,
+        extras: Extras,
     ) -> GraphicsResult<()> {
-        if self.overlay_pipelines.contains_key(&(format, gbuffer)) {
+        if self.overlay_pipelines.contains_key(&(format, extras)) {
             return Ok(());
         }
+        let mut targets = vec![Some(ColorTargetState {
+            format,
+            blend: Some(BlendState::ALPHA_BLENDING),
+            write_mask: ColorWrites::ALL,
+        })];
+        // Overlays leave every G-buffer unchanged.
+        targets.extend(extras.iter().flatten().map(|format| {
+            Some(ColorTargetState {
+                format: *format,
+                blend: None,
+                write_mask: ColorWrites::empty(),
+            })
+        }));
         let layout = gpu
             .device
             .create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -1159,24 +1266,13 @@ impl VoxelRenderer {
                         module: &self.module,
                         entry_point: Some("fs_overlay"),
                         compilation_options: Default::default(),
-                        targets: &[
-                            Some(ColorTargetState {
-                                format,
-                                blend: Some(BlendState::ALPHA_BLENDING),
-                                write_mask: ColorWrites::ALL,
-                            }),
-                            gbuffer.then_some(ColorTargetState {
-                                format: GBUFFER_FORMAT,
-                                blend: None,
-                                write_mask: ColorWrites::empty(),
-                            }),
-                        ][..1 + usize::from(gbuffer)],
+                        targets: &targets,
                     }),
                     multiview_mask: None,
                     cache: None,
                 })
         })?;
-        self.overlay_pipelines.insert((format, gbuffer), pipeline);
+        self.overlay_pipelines.insert((format, extras), pipeline);
         Ok(())
     }
 
@@ -1793,17 +1889,36 @@ impl VoxelRenderer {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(cull_count.div_ceil(64), 1, 1);
         }
+        if options.gbuffer.is_some() && options.programs.is_some() {
+            return Err(error(
+                "VoxelPassOptions: give the normal gbuffer or pack programs, not both",
+            ));
+        }
+        let mut extras: Extras = [None; 7];
+        let mut layer_programs: [Option<u64>; 3] = [None; 3];
+        if let Some(programs) = &options.programs {
+            if programs.outputs.len() > extras.len() {
+                return Err(error("VoxelPrograms: at most 7 outputs"));
+            }
+            for (slot, (_, format)) in extras.iter_mut().zip(&programs.outputs) {
+                *slot = Some(*format);
+            }
+            for (layer, source) in programs.layers.iter().enumerate() {
+                if let Some(source) = source {
+                    layer_programs[layer] = Some(self.program_module(gpu, source)?);
+                }
+            }
+        }
+        let kind_for = |layer: u8| PassKind::Color {
+            format: target.format,
+            layer,
+            gbuffer: options.gbuffer.is_some(),
+            program: layer_programs.get(usize::from(layer)).copied().flatten(),
+            extras,
+        };
         for &(layer_index, _) in &layers {
             for stream in [STREAM_PACKED, STREAM_MODEL, STREAM_SMOOTH] {
-                self.pipeline(
-                    gpu,
-                    stream,
-                    PassKind::Color {
-                        format: target.format,
-                        layer: layer_index,
-                        gbuffer: options.gbuffer.is_some(),
-                    },
-                )?;
+                self.pipeline(gpu, stream, kind_for(layer_index))?;
             }
         }
         let mut groups: Vec<(u8, u32, BindGroup)> = Vec::new();
@@ -1819,52 +1934,63 @@ impl VoxelRenderer {
             }
         }
         let gbuffer = options.gbuffer.is_some();
+        let overlay_extras = if gbuffer {
+            let mut legacy: Extras = [None; 7];
+            legacy[0] = Some(GBUFFER_FORMAT);
+            legacy
+        } else {
+            extras
+        };
         if !options.overlays.is_empty() {
-            self.overlay_pipeline(gpu, target.format, gbuffer)?;
+            self.overlay_pipeline(gpu, target.format, overlay_extras)?;
         }
         let overlay =
             self.overlay_resources(gpu, &mut encoder, &options.overlays, shadow_view.as_ref())?;
         {
-            let gbuffer_attachment =
-                options
-                    .gbuffer
-                    .as_ref()
-                    .map(|view| RenderPassColorAttachment {
-                        view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: Operations {
-                            load: if options.clear_color.is_some() {
-                                LoadOp::Clear(Color::TRANSPARENT)
-                            } else {
-                                LoadOp::Load
-                            },
-                            store: StoreOp::Store,
-                        },
-                    });
-            let colors = [
+            let extra_attachment = |view| {
                 Some(RenderPassColorAttachment {
-                    view: &target.color,
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: Operations {
-                        load: match options.clear_color {
-                            Some(c) => LoadOp::Clear(Color {
-                                r: c[0] as f64,
-                                g: c[1] as f64,
-                                b: c[2] as f64,
-                                a: c[3] as f64,
-                            }),
-                            None => LoadOp::Load,
+                        load: if options.clear_color.is_some() {
+                            LoadOp::Clear(Color::TRANSPARENT)
+                        } else {
+                            LoadOp::Load
                         },
                         store: StoreOp::Store,
                     },
-                }),
-                gbuffer_attachment,
-            ];
+                })
+            };
+            let mut colors = vec![Some(RenderPassColorAttachment {
+                view: &target.color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: match options.clear_color {
+                        Some(c) => LoadOp::Clear(Color {
+                            r: c[0] as f64,
+                            g: c[1] as f64,
+                            b: c[2] as f64,
+                            a: c[3] as f64,
+                        }),
+                        None => LoadOp::Load,
+                    },
+                    store: StoreOp::Store,
+                },
+            })];
+            colors.extend(options.gbuffer.iter().map(extra_attachment));
+            if let Some(programs) = &options.programs {
+                colors.extend(
+                    programs
+                        .outputs
+                        .iter()
+                        .map(|(view, _)| extra_attachment(view)),
+                );
+            }
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("voxels"),
-                color_attachments: &colors[..1 + usize::from(gbuffer)],
+                color_attachments: &colors,
                 depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                     view: &depth,
                     depth_ops: Some(Operations {
@@ -1887,11 +2013,7 @@ impl VoxelRenderer {
                     .2
             };
             for &(layer_index, _) in &layers {
-                let kind = PassKind::Color {
-                    format: target.format,
-                    layer: layer_index,
-                    gbuffer,
-                };
+                let kind = kind_for(layer_index);
                 for (l, stream, page, offset, count, triangles) in indirect.iter() {
                     if *l != layer_index {
                         continue;
@@ -1928,7 +2050,7 @@ impl VoxelRenderer {
                 }
             }
             if let Some((group0, overlay_group)) = &overlay {
-                pass.set_pipeline(&self.overlay_pipelines[&(target.format, gbuffer)]);
+                pass.set_pipeline(&self.overlay_pipelines[&(target.format, overlay_extras)]);
                 pass.set_bind_group(0, group0, &[]);
                 pass.set_bind_group(1, overlay_group, &[]);
                 pass.draw(0..options.overlays.len() as u32 * 24, 0..1);

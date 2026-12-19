@@ -104,6 +104,14 @@ impl SurfaceRenderState3D {
             max_shadows,
         })
     }
+    /// Attachments after the colour written by the fragment program (see
+    /// [`LitRenderState3D::set_program_outputs`]).
+    pub fn set_program_outputs(
+        &mut self,
+        outputs: Vec<(TextureView, TextureFormat)>,
+    ) -> GraphicsResult<()> {
+        self.lit.set_program_outputs(outputs)
+    }
     #[allow(
         clippy::too_many_arguments,
         reason = "Explicit caller-owned pass inputs preserve independent composition."

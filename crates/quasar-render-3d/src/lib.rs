@@ -322,6 +322,8 @@ struct PipelineKey {
     depth_write: bool,
     cull: bool,
     mirrored: bool,
+    /// Formats of the program's attachments after the colour.
+    extras: [Option<TextureFormat>; 7],
 }
 struct Input<'a> {
     mesh: &'a Mesh,
@@ -367,6 +369,11 @@ struct Core3D {
     bindings: BindGroupLayout,
     vertex: ShaderModule,
     fragment: ShaderModule,
+    /// Whether `fragment` is a caller's program (which may write extra
+    /// attachments).
+    custom_fragment: bool,
+    /// A program's attachments after the colour (shader-pack G-buffers).
+    outputs: Vec<(TextureView, TextureFormat)>,
     pipelines: HashMap<PipelineKey, RenderPipeline>,
     sampler: Sampler,
     normal_sampler: Sampler,
@@ -443,6 +450,7 @@ impl Core3D {
         fragment: Option<&str>,
     ) -> GraphicsResult<Self> {
         submission.validate(gpu)?;
+        let fragment_source_given = fragment.is_some();
         if gpu.device.limits().max_storage_buffers_per_shader_stage < if lit { 3 } else { 2 } {
             return Err(error("renderer requires vertex/fragment storage buffers"));
         }
@@ -585,6 +593,8 @@ impl Core3D {
             bindings,
             vertex,
             fragment,
+            custom_fragment: fragment_source_given,
+            outputs: Vec::new(),
             pipelines: HashMap::new(),
             sampler,
             normal_sampler,
@@ -609,6 +619,18 @@ impl Core3D {
         if self.pipelines.contains_key(&key) {
             return Ok(());
         }
+        let mut targets = vec![Some(ColorTargetState {
+            format: key.format,
+            blend: key.blend.map(BlendMode::state),
+            write_mask: ColorWrites::ALL,
+        })];
+        targets.extend(key.extras.iter().flatten().map(|format| {
+            Some(ColorTargetState {
+                format: *format,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })
+        }));
         let pipeline = checked(gpu, || {
             gpu.device
                 .create_render_pipeline(&RenderPipelineDescriptor {
@@ -641,11 +663,7 @@ impl Core3D {
                         module: &self.fragment,
                         entry_point: Some("main"),
                         compilation_options: Default::default(),
-                        targets: &[Some(ColorTargetState {
-                            format: key.format,
-                            blend: key.blend.map(BlendMode::state),
-                            write_mask: ColorWrites::ALL,
-                        })],
+                        targets: &targets,
                     }),
                     multiview_mask: None,
                     cache: None,
@@ -697,6 +715,10 @@ impl Core3D {
                     return Err(error("invalid mesh/material/model"));
                 }
             }
+            let mut extras = [None; 7];
+            for (slot, (_, format)) in extras.iter_mut().zip(&self.outputs) {
+                *slot = Some(*format);
+            }
             let visibility =
                 Visibility::new(self.submission.frustum_culling, camera.view_projection);
             let mut data = Vec::new();
@@ -713,6 +735,7 @@ impl Core3D {
                     cull: d.mesh.face_policy == MeshFacePolicy::SingleSided,
                     mirrored: d.mesh.face_policy == MeshFacePolicy::SingleSided
                         && mirrored(d.model),
+                    extras,
                 };
                 self.pipeline(gpu, key)?;
                 let mut values: Vec<_> = camera
@@ -995,7 +1018,7 @@ impl Core3D {
                 self.depths[&target.color].create_view(&Default::default())
             };
             {
-                let colors = [Some(RenderPassColorAttachment {
+                let mut colors = vec![Some(RenderPassColorAttachment {
                     view: &target.color,
                     depth_slice: None,
                     resolve_target: None,
@@ -1011,6 +1034,21 @@ impl Core3D {
                         store: StoreOp::Store,
                     },
                 })];
+                colors.extend(self.outputs.iter().map(|(view, _)| {
+                    Some(RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: if options.clear_color.is_some() {
+                                LoadOp::Clear(Color::TRANSPARENT)
+                            } else {
+                                LoadOp::Load
+                            },
+                            store: StoreOp::Store,
+                        },
+                    })
+                }));
                 let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                     label: Some("3D"),
                     color_attachments: &colors,
