@@ -15,6 +15,8 @@ mygame/
   .cargo/config.toml  alias: cargo editor = run -p mygame-editor --
   quasar.toml         name, main_scene, assets
   game/               library (the game's Plugin) + game binary; never names the editor
+    src/components/   one component per file; mod.rs lists them (kept by the editor)
+    src/systems/      one system per file; mod.rs lists them (kept by the editor)
   editor/             fn main() { quasar::editor::run(mygame::HelloGame) }
   scenes/  assets/
 ```
@@ -30,6 +32,80 @@ subcommand of the generic `quasar-editor` below, takes its defaults from
 a data schema) and `project`. Build times are in
 [measurements/editor-build.md](measurements/editor-build.md): the editor
 relinks in about 1.4 s after a game change.
+
+### Starting a project: the launcher and `new`
+
+Install the generic editor once with
+`cargo install --git https://github.com/HungLo2020/Quasar --features gui quasar-editor`
+(or run it from a Quasar checkout). Started outside a project,
+`quasar-editor` opens the **launcher**: recent projects, a New project form
+(folder, name, and where Quasar comes from: this release's tag, a branch
+or a local checkout) and Open folder. Opening a project builds its editor
+with Cargo, showing the progress, and starts it. The same from a terminal:
+
+```sh
+quasar-editor new ~/games/spacegame     # the template, renamed; a git repository
+quasar-editor open ~/games/spacegame    # build the project's editor and open it
+quasar-editor projects                  # the launcher's list
+```
+
+`new` takes `--name`, `--quasar-tag TAG`, `--quasar-branch BRANCH` or
+`--quasar-path DIR`, and `--no-git`. The template is built into the editor,
+so it needs no network beyond Cargo's own. Inside the project, `cargo
+editor` opens the editor directly.
+
+## Writing the game's code
+
+The editor edits the game's Rust code too, so a project never needs another
+program.
+
+- **Code panel** (tabbed with the viewport): tabs, a file tree with quick
+  open (Ctrl+P), project search (Ctrl+Shift+F) and a Problems list; syntax
+  colours for Rust, TOML, JSON, WGSL and Markdown; multiple cursors
+  (Ctrl+D, Alt+click), find and replace, go to line (Ctrl+G), bracket
+  matching, auto-indent and pairs, comment toggling (Ctrl+/), line moves and
+  grouped undo.
+- **rust-analyzer**, when it is installed (`rustup component add
+  rust-analyzer`): completion (Ctrl+Space), hover, go to definition (F12),
+  references, rename (F2) and errors as you type. `cargo check` (Code >
+  Check) adds its problems, and rustfmt formats a file (Code > Format file;
+  `format_on_save = true` in `quasar.toml` formats every save).
+- **Terminal panel**: the user's shell in a real pseudo-terminal, with
+  colours, scrollback, selection, bracketed paste and several terminals
+  (Code > New terminal).
+
+The **Code menu** writes the game's code for you:
+
+| Menu item | Action | What it writes |
+|---|---|---|
+| New component... | `code.component.new name=Health` | `game/src/components/health.rs`: the struct (with `fields`, each `{name, type, default, doc}`), its `Default` and a `register(app)` function |
+| New system... | `code.system.new name=regenerate` | `game/src/systems/regenerate.rs`: a system over a `query` of components (`[{component, write}]`) in a `schedule` (default `FixedTick`) |
+| Add field... | `code.field.add component=Health name=regen type=f32 default=0.5` | the field in the struct and its default |
+
+Each folder's `mod.rs` is a list the editor rewrites from the folder's
+files, and `lib.rs` gets `pub mod components;` and
+`components::register(app);` in the plugin's `build` the first time, so a
+project made before this layout works too. Everything else in those files
+is yours. The edits go through the code editor, so open tabs, undo and
+rust-analyzer see them.
+
+**The editor reopens itself with new code.** The editor is built from the
+game's code, so it only knows a new component after a rebuild. Code >
+Rebuild and reopen editor (Ctrl+Shift+R, action `editor.reload`) saves the
+open files, builds the editor with Cargo in the background while the
+window keeps working, then closes the window and starts the new build with
+the same scene (unsaved edits included), selection, camera, panel layout
+and open code files. The component and system actions do this on their
+own (`reload: false` skips it). A failed build keeps the window open and
+lists the errors in Problems. When the game's code changes some other way,
+the status line says the editor is out of date. Terminals and undo history
+don't survive the reload.
+
+Agents use the same actions (`code.open`, `code.edit`, `code.write`,
+`code.read`, `code.find`, `code.search`, `code.complete`, `code.hover`,
+`code.definition`, `code.references`, `code.rename`, `code.problems`,
+`build.check`, `code.format`, `terminal.new`/`send`/`read`/`close`) over
+the command line, remote control or MCP.
 
 ## One command list, three front ends
 
@@ -168,6 +244,12 @@ editor.png [--select ID]` and the `screenshot` action render the workbench
 offscreen; the `golden` test keeps reference images of it.
 
 ### The game's renderer in the viewport
+
+A new project needs no rendering code: the scene's `Camera`, `Mesh`,
+`Sprite`, `Light` and `Text` components (from `quasar-components`) are
+drawn by Quasar's standard renderer, which the template adds with
+`StandardRenderPlugin` (see [render-graph.md](render-graph.md#standard-renderer)),
+in the game's window and in the editor's viewport alike.
 
 The viewport draws the scene with **the game's own renderer**, on the
 editor's GPU device, and puts the grid (faded), markers, gizmos and tool
@@ -407,6 +489,10 @@ live code swap. Swapping a dynamic library inside the running editor was
 left out on purpose: Rust has no stable ABI between builds, so any type
 whose layout changed would corrupt memory, and the restart already takes
 only as long as the incremental build plus a scene load.
+
+The editor itself is rebuilt and reopened the same way when it needs the
+new code (new components for the inspector): see
+[Writing the game's code](#writing-the-games-code).
 
 ## Performance
 

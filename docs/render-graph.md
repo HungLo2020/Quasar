@@ -39,6 +39,37 @@ let renderer = Renderer::threaded(SubmitThread::spawn(gpu, Output::Offscreen(tar
 app.world_mut().insert_non_send(renderer);
 ```
 
+## Standard renderer
+
+Feature `standard` adds `standard::StandardRenderPlugin`, which draws the
+scene components of `quasar-components` with no game code:
+
+| Component | Draws |
+|---|---|
+| `Camera` | the view: `Projection::Perspective { fov_y, near, far }` or `Orthographic { height, near, far }`, a clear colour; the active camera with the lowest `order` wins |
+| `Mesh` | `shape`: `Cube`, `Sphere`, `Cylinder`, `Plane`, `Quad` or `Model("models/ship.glb")` (glTF under the asset root); `color`, optional `texture` (PNG), `emissive`, `unlit` |
+| `Sprite` | a PNG `image` on a card of `size`, with `tint`, `layer` and flips |
+| `Light` | `Directional`, `Point` or `Spot`, with `color`, `intensity`, `range` and `angle` |
+| `Text` | a line of text in the world, at `size` and `color` |
+
+A scene without lights gets a default sun; without a camera, a default
+view. Transparent draws are sorted back to front. Textures, models and
+fonts load from the `AssetRoot` resource (default `assets`). Problems (a
+missing file) are printed once each.
+
+Feature `window` presents the composed frame to the game's window
+(`quasar-runtime`'s `PrimaryWindow`), resizing with it and releasing the
+GPU on suspend. The umbrella crate's `render` feature turns both on:
+
+```rust
+app.insert_resource(AssetRoot("assets".into()))
+    .add_plugins(StandardRenderPlugin::default());
+quasar::runtime::run_windowed(app, quasar::app::AppConfig::for_window(window));
+```
+
+The template game does this in `game/src/render.rs`. Games add their own
+render features next to it with `StandardRenderPlugin::with_features`.
+
 ## Shader packs (data-defined pipelines)
 
 `quasar_render_graph::pipeline` loads a pipeline from JSON plus WGSL files,
