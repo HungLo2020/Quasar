@@ -10,6 +10,7 @@ pub use buffer::{Buffer, Pos};
 pub use syntax::{Language, Token};
 pub use view::{CodeCommand, CodeEditor, Diagnostic, Motion, Severity};
 pub mod build;
+pub mod generate;
 pub mod lsp;
 pub mod workspace;
 

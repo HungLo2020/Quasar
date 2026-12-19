@@ -961,6 +961,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
     )?;
     super::lsp::install(editor)?;
     super::build::install(editor)?;
+    super::generate::install(editor)?;
     Ok(())
 }
 

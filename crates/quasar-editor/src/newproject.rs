@@ -59,6 +59,26 @@ pub const TEMPLATE: &[(&str, &str)] = &[
         include_str!("../../../templates/game/game/src/render.rs"),
     ),
     (
+        "game/src/components/mod.rs",
+        include_str!("../../../templates/game/game/src/components/mod.rs"),
+    ),
+    (
+        "game/src/components/pickup.rs",
+        include_str!("../../../templates/game/game/src/components/pickup.rs"),
+    ),
+    (
+        "game/src/components/spin.rs",
+        include_str!("../../../templates/game/game/src/components/spin.rs"),
+    ),
+    (
+        "game/src/systems/mod.rs",
+        include_str!("../../../templates/game/game/src/systems/mod.rs"),
+    ),
+    (
+        "game/src/systems/spin.rs",
+        include_str!("../../../templates/game/game/src/systems/spin.rs"),
+    ),
+    (
         "game/src/main.rs",
         include_str!("../../../templates/game/game/src/main.rs"),
     ),

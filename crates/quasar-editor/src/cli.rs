@@ -127,6 +127,7 @@ struct Args {
     remote: Option<String>,
     stdio: bool,
     script: Option<PathBuf>,
+    restore: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -148,6 +149,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--node" => out.node = Some(value()?),
             "--select" => out.select = Some(value()?),
             "--remote" => out.remote = Some(value()?),
+            "--restore" => out.restore = Some(value()?.into()),
             "--stdio" => out.stdio = true,
             "--headless" => {}
             "--frames" => {
@@ -314,6 +316,7 @@ impl Context {
         editor.set_screenshot_hook(Some(crate::gui::offscreen_hook(self.viewport())));
         crate::tools::install(&mut editor)?;
         crate::code::install(&mut editor)?;
+        crate::reload::install(&mut editor)?;
         #[cfg(feature = "terminal")]
         crate::terminal::install(&mut editor)?;
         if let Some(setup) = &self.setup {
@@ -593,9 +596,32 @@ impl Context {
             },
             #[cfg(feature = "gui")]
             "gui" | "screenshot" => {
-                let path = self.scene_path(&args).ok_or("--scene is required")?;
-                let scene = load_or_new(&path)?;
+                // After a reload (`--restore`): the scene, unsaved edits
+                // included, and the rest of the session.
+                let session = args
+                    .restore
+                    .as_deref()
+                    .map(crate::reload::load_session)
+                    .transpose()?;
+                let path = session
+                    .as_ref()
+                    .and_then(|s| s.state.scene_path.clone())
+                    .or_else(|| self.scene_path(&args))
+                    .ok_or("--scene is required")?;
+                let unsaved = session.as_ref().and_then(|s| s.unsaved_scene.as_deref());
+                let scene = match unsaved {
+                    Some(text) => Scene::from_text(text).map_err(|e| e.to_string())?,
+                    None => load_or_new(&path)?,
+                };
                 let mut editor = self.editor_with(&args, scene, Some(path))?;
+                if let Some(session) = &session {
+                    if unsaved.is_some() {
+                        editor.session_mut().mark_unsaved();
+                    }
+                    for problem in crate::reload::restore(&mut editor, session) {
+                        eprintln!("{}: reload: {problem}", self.program);
+                    }
+                }
                 if let Some(id) = &args.select {
                     editor.perform(crate::ActionRequest::new(
                         "select",

@@ -295,6 +295,10 @@ enum Command {
     AssetReferences,
     ResetLayout,
     Palette,
+    /// Opens the palette with a command line to finish (`ui:palette:LINE`).
+    PaletteWith(String),
+    /// Shows a panel, then performs the request (`ui:show:PANEL:REQUEST`).
+    ShowAct(String, ActionRequest),
     Quit,
 }
 
@@ -305,6 +309,14 @@ impl Command {
             "ui:quit" => Some(Self::Quit),
             "ui:reset_layout" => Some(Self::ResetLayout),
             "ui:palette" => Some(Self::Palette),
+            t if t.starts_with("ui:palette:") => {
+                Some(Self::PaletteWith(t["ui:palette:".len()..].to_owned()))
+            }
+            t if t.starts_with("ui:show:") => {
+                let (panel, line) = t["ui:show:".len()..].split_once(':')?;
+                let request = ActionRequest::parse_command(line).ok()?;
+                Some(Self::ShowAct(panel.to_owned(), request))
+            }
             t if t.starts_with("ui:tab:") => Some(Self::Tab(t["ui:tab:".len()..].to_owned())),
             _ => ActionRequest::parse_command(text).ok().map(Self::Act),
         }
@@ -479,6 +491,12 @@ impl Workbench {
     /// The status line.
     pub fn status(&self) -> &str {
         &self.status
+    }
+
+    /// Shows `status` on the status line.
+    pub fn set_status(&mut self, status: String) {
+        self.status = status;
+        self.generation += 1;
     }
 
     /// The dock layout in use.
@@ -792,6 +810,10 @@ impl Workbench {
             "ctrl+z" => Some(EditorAction::Undo {}),
             "ctrl+shift+z" | "ctrl+y" => Some(EditorAction::Redo {}),
             "ctrl+s" => Some(EditorAction::SceneSave { path: None }),
+            "ctrl+shift+r" => {
+                self.perform(editor, ActionRequest::new("editor.reload", json!({})));
+                return std::mem::take(&mut self.out);
+            }
             "ctrl+d" => Some(EditorAction::NodeDuplicate { ids: None }),
             "ctrl+a" if !typing => Some(EditorAction::SelectAll {}),
             "delete" if !typing => Some(EditorAction::NodeDelete { ids: None }),
@@ -1485,6 +1507,16 @@ impl Workbench {
                 self.commit_layout(editor);
             }
             Command::Palette => self.open_palette(),
+            Command::PaletteWith(line) => {
+                self.palette = Some(line);
+                self.generation += 1;
+            }
+            Command::ShowAct(panel, request) => {
+                if self.layout.activate(&panel) {
+                    self.commit_layout(editor);
+                }
+                self.perform(editor, request);
+            }
             Command::Quit => self.out.quit = true,
             Command::AddNode => {
                 let id = self.text_of(self.parts.new_node).trim().to_owned();
@@ -2201,6 +2233,39 @@ fn menus(view: ViewMode) -> Vec<Menu> {
                         name: "midnight".into(),
                     }),
                 ),
+            ],
+        ),
+        Menu::new(
+            "Code",
+            vec![
+                MenuItem::new("Code editor", format!("ui:tab:{CODE}")),
+                MenuItem::new("Terminal", format!("ui:tab:{TERMINAL}")),
+                MenuItem::new("New terminal", format!("ui:show:{TERMINAL}:terminal.new")),
+                MenuItem::new("Find file", format!("ui:show:{CODE}:code.panel side=files"))
+                    .shortcut("Ctrl+P")
+                    .separated(),
+                MenuItem::new(
+                    "Find in project",
+                    format!("ui:show:{CODE}:code.panel side=search"),
+                )
+                .shortcut("Ctrl+Shift+F"),
+                MenuItem::new(
+                    "Problems",
+                    format!("ui:show:{CODE}:code.panel side=problems"),
+                ),
+                MenuItem::new("Save all", "code.save all=true").separated(),
+                MenuItem::new("Format file", "code.format"),
+                MenuItem::new("Check (cargo check)", format!("ui:show:{CODE}:build.check")),
+                MenuItem::new("New component...", "ui:palette:code.component.new name=")
+                    .separated(),
+                MenuItem::new("New system...", "ui:palette:code.system.new name="),
+                MenuItem::new(
+                    "Add field...",
+                    "ui:palette:code.field.add component= name= type=",
+                ),
+                MenuItem::new("Rebuild and reopen editor", "editor.reload")
+                    .shortcut("Ctrl+Shift+R")
+                    .separated(),
             ],
         ),
         Menu::new(

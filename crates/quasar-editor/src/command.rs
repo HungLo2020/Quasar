@@ -254,6 +254,12 @@ impl EditSession {
         self.saved_revision = self.revision;
     }
 
+    /// Records that the scene differs from its file (a scene with unsaved
+    /// edits reopened after a reload).
+    pub fn mark_unsaved(&mut self) {
+        self.saved_revision = u64::MAX;
+    }
+
     /// The applied commands, oldest first (the command list that rebuilds
     /// the scene from where the session started).
     pub fn history(&self) -> Vec<EditCommand> {

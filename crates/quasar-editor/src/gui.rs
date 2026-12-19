@@ -1044,6 +1044,13 @@ impl Application for WorkbenchApp {
         let mut quit = false;
         {
             let mut editor = self.handle.lock();
+            // A requested reload builds in the background; once built, the
+            // window closes and the new editor opens in its place.
+            let reload = crate::reload::poll(&mut editor);
+            if let Some(status) = reload.status {
+                self.bench.set_status(status);
+            }
+            quit |= reload.reopen;
             let measure: &dyn TextMeasure = if self.view.is_some() {
                 &self.measure
             } else {
@@ -1210,6 +1217,7 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
         }
     };
     let control = crate::serve::control_app(handle.clone(), options.listen, false);
+    let editor = handle.clone();
     let (measure, text) = editor_text()?;
     let mono = crate::mono::MonoFont::new(MONO_SIZE)?;
     let mut bench = Workbench::default();
@@ -1250,5 +1258,10 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
         },
         config,
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    let pending = crate::reload::take_pending(&mut editor.lock());
+    if let Some((exe, session)) = pending {
+        crate::reload::relaunch(&exe, &session)?;
+    }
+    Ok(())
 }

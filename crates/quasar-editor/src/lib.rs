@@ -58,6 +58,7 @@ pub mod play;
 pub mod plugin;
 pub mod project;
 pub mod refs;
+pub mod reload;
 #[cfg(feature = "tools")]
 pub mod remote;
 #[cfg(feature = "gui")]

@@ -21,6 +21,12 @@ fn template_sources_match_the_example() {
     for file in [
         "game/src/lib.rs",
         "game/src/main.rs",
+        "game/src/render.rs",
+        "game/src/components/mod.rs",
+        "game/src/components/pickup.rs",
+        "game/src/components/spin.rs",
+        "game/src/systems/mod.rs",
+        "game/src/systems/spin.rs",
         "editor/src/main.rs",
         "scenes/main.scene.json",
     ] {

@@ -13,43 +13,24 @@
 //! cargo run -p mygame -- --screenshot shot.png  # one frame, offscreen
 //! ```
 //!
+//! Components live in `src/components/` and systems in `src/systems/`,
+//! one per file; the editor's Code menu (or the `code.component.new`,
+//! `code.system.new` and `code.field.add` actions) writes new ones there
+//! and keeps each folder's `mod.rs` list up to date.
+//!
 //! Nothing here draws: the scene's `Camera`, `Mesh`, `Light` and `Text`
 //! components are drawn by Quasar's standard renderer, which the plugin
 //! adds (see [`render`]), so the game window and the editor's viewport show
 //! the same thing.
 use quasar::prelude::*;
 use quasar::scene::{DirAssets, Scene};
-use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+pub mod components;
 pub mod render;
+pub mod systems;
 
-/// Turns an entity about the vertical axis.
-#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Spin {
-    /// Radians per second.
-    pub speed: f32,
-}
-
-/// Something the player can pick up.
-#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Pickup {
-    /// Points it is worth.
-    pub points: u32,
-    /// Colour as linear RGB.
-    pub color: [f32; 3],
-}
-
-impl Default for Pickup {
-    fn default() -> Self {
-        Self {
-            points: 10,
-            color: [1.0, 0.8, 0.2],
-        }
-    }
-}
+pub use components::{Pickup, Spin};
 
 /// The game: its components, registered so scenes and the editor know
 /// them, and its systems.
@@ -58,22 +39,13 @@ pub struct HelloGame;
 
 impl Plugin for HelloGame {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ComponentsPlugin::default())
-            .register_component::<Spin>()
-            .register_component::<Pickup>()
-            .add_systems(FixedTick, spin);
+        app.add_plugins(ComponentsPlugin::default());
+        app.world_mut()
+            .resource_mut::<TypeRegistry>()
+            .with_default::<Transform>();
         render::add_renderer(app, assets_dir());
-        let mut registry = app.world_mut().resource_mut::<TypeRegistry>();
-        registry.with_default::<Spin>();
-        registry.with_default::<Pickup>();
-        registry.with_default::<Transform>();
-    }
-}
-
-fn spin(clock: Res<Clock>, mut q: Query<(&Spin, &mut Transform)>) {
-    let dt = clock.step_duration().as_secs_f32();
-    for (spin, mut t) in &mut q {
-        t.rotation *= quasar::math::Quat::from_rotation_y(spin.speed * dt);
+        components::register(app);
+        systems::register(app);
     }
 }
 
