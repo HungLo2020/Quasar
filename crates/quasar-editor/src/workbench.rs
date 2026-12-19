@@ -3227,6 +3227,16 @@ fn build_inspector(
             Some(quasar_ui::Tooltip::text(format!("Remove {component}"))),
         );
         parts.named.push((format!("button:remove {component}"), b));
+        // Fields the scene file leaves out still show, with the defaults the
+        // game will use (editing one writes it to the file).
+        let filled;
+        let value = match editor.schema().default_value(component) {
+            Some(default) if live.is_none() => {
+                filled = with_defaults(default, value);
+                &filled
+            }
+            _ => value,
+        };
         let rows = property_rows(&id, component, value);
         if let Ok(grid) = PropertyGrid::build(ui, content, rows, label_width, row) {
             parts.grids.push(grid);
@@ -3252,6 +3262,24 @@ fn build_inspector(
             )),
         );
         parts.named.push(("button:Add component".into(), b));
+    }
+}
+
+/// `value` with every field of `default` it leaves out filled in (nested
+/// objects too).
+fn with_defaults(default: Value, value: &Value) -> Value {
+    match (default, value) {
+        (Value::Object(mut base), Value::Object(fields)) => {
+            for (key, field) in fields {
+                let merged = match base.remove(key) {
+                    Some(d) => with_defaults(d, field),
+                    None => field.clone(),
+                };
+                base.insert(key.clone(), merged);
+            }
+            Value::Object(base)
+        }
+        (_, value) => value.clone(),
     }
 }
 

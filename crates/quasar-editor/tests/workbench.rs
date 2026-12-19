@@ -387,3 +387,45 @@ fn panels_move_close_and_reopen_by_pointer() {
     }
     assert!(replay.dock_layout().unwrap().contains("Terminal"));
 }
+
+#[test]
+fn inspector_shows_fields_the_scene_file_leaves_out() {
+    // Like a reflected schema with serde defaults: values may leave fields
+    // out.
+    struct Lenient(SharedSchema);
+    impl quasar_editor::Schema for Lenient {
+        fn known(&self, component: &str) -> bool {
+            self.0.known(component)
+        }
+        fn check(&self, _: &str, _: &serde_json::Value) -> Result<(), String> {
+            Ok(())
+        }
+        fn components(&self) -> Vec<String> {
+            self.0.components()
+        }
+        fn default_value(&self, component: &str) -> Option<serde_json::Value> {
+            self.0.default_value(component)
+        }
+    }
+    let mut p = Person::new();
+    p.editor = Editor::new(Scene::new("level"), Arc::new(Lenient(schema())), ".").unwrap();
+    let request = ActionRequest::parse_command(
+        r#"node.create id=lamp components={"Transform":{"translation":[1.0,2.0,3.0]}}"#,
+    )
+    .unwrap();
+    p.editor.perform(request).unwrap();
+    p.frame(UiInput::default());
+    p.frame(UiInput::default());
+    // Rotation and scale come from the component's defaults.
+    assert!(p.bench.part("field:lamp:Transform.scale").is_some());
+    assert!(p.bench.part("field:lamp:Transform.rotation#euler").is_some());
+    p.type_into("field:lamp:Transform.scale", "2");
+    assert_eq!(
+        p.editor.scene().get("lamp:Transform.scale"),
+        Some(&json!([2.0, 1.0, 1.0]))
+    );
+    assert_eq!(
+        p.editor.scene().get("lamp:Transform.translation"),
+        Some(&json!([1.0, 2.0, 3.0]))
+    );
+}
