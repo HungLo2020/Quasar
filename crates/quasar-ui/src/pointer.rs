@@ -258,7 +258,11 @@ pub struct DragState {
 /// inside the game with no platform code; install a system clipboard (for
 /// example `quasar_window::Clipboard` through [`FnClipboard`]) with
 /// [`crate::Ui::set_clipboard`].
-pub trait Clipboard: Send {
+///
+/// Clipboards are `Send + Sync` so a [`crate::Ui`] can be shared by
+/// reference across threads (every method takes `&mut self`, so a backend
+/// needs no locking of its own for that).
+pub trait Clipboard: Send + Sync {
     fn get(&mut self) -> Option<String>;
     fn set(&mut self, text: String);
 }
@@ -300,8 +304,8 @@ pub struct FnClipboard<G, S> {
 
 impl<G, S> FnClipboard<G, S>
 where
-    G: FnMut() -> Option<String> + Send,
-    S: FnMut(String) + Send,
+    G: FnMut() -> Option<String> + Send + Sync,
+    S: FnMut(String) + Send + Sync,
 {
     pub fn new(get: G, set: S) -> Self {
         Self { get, set }
@@ -310,8 +314,8 @@ where
 
 impl<G, S> Clipboard for FnClipboard<G, S>
 where
-    G: FnMut() -> Option<String> + Send,
-    S: FnMut(String) + Send,
+    G: FnMut() -> Option<String> + Send + Sync,
+    S: FnMut(String) + Send + Sync,
 {
     fn get(&mut self) -> Option<String> {
         (self.get)()

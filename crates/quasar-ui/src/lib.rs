@@ -79,7 +79,7 @@ pub use pointer::{
 };
 pub use sprite::{SliceMode, SlicePiece, SpriteSlice, SpriteStyle, ThemeSprites, nine_slice};
 pub use theme::{Color, TextStyle, Theme};
-pub use ui::{Ui, UiError, UiNode, UiResult};
+pub use ui::{FocusNavigation, HoverPolicy, Ui, UiError, UiNode, UiResult};
 #[allow(deprecated)]
 pub use widget::TextWrap;
 pub use widget::{

@@ -11,11 +11,11 @@
 //! Wire it into `quasar-ui` text fields with `quasar_ui::FnClipboard`:
 //!
 //! ```ignore
-//! let clipboard = std::rc::Rc::new(std::cell::RefCell::new(quasar_window::Clipboard::new()));
+//! let clipboard = std::sync::Arc::new(std::sync::Mutex::new(quasar_window::Clipboard::new()));
 //! let (get, set) = (clipboard.clone(), clipboard.clone());
 //! ui.set_clipboard(Box::new(quasar_ui::FnClipboard::new(
-//!     move || get.borrow_mut().get_text(),
-//!     move |text| { set.borrow_mut().set_text(text); },
+//!     move || get.lock().unwrap().get_text(),
+//!     move |text| { set.lock().unwrap().set_text(text); },
 //! )));
 //! ```
 

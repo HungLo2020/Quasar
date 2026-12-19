@@ -161,12 +161,14 @@ impl Viewport {
             1.0 - (screen.y - self.y) / self.height * 2.0,
         )
     }
-    /// Whether a screen position lies inside the viewport.
+    /// Whether a screen position lies inside the viewport, half-open: the
+    /// right and bottom edges are outside (`x <= p < x + width`), so
+    /// viewports that tile the screen never share a pixel.
     pub fn contains(self, screen: Vec2) -> bool {
         screen.x >= self.x
             && screen.y >= self.y
-            && screen.x <= self.x + self.width
-            && screen.y <= self.y + self.height
+            && screen.x < self.x + self.width
+            && screen.y < self.y + self.height
     }
 }
 

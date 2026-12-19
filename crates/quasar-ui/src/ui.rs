@@ -103,6 +103,36 @@ impl UiNode {
     }
 }
 
+/// How hovering and keyboard focus interact ([`Ui::set_hover_policy`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HoverPolicy {
+    /// Hovering a focusable widget focuses it, and after keyboard
+    /// navigation no widget reports `hovered` until the pointer moves
+    /// again: one selection that mouse and keys both move (console and game
+    /// menus).
+    #[default]
+    FocusFollowsHover,
+    /// Hovering never changes focus (only clicks and keys do), and
+    /// `hovered` always says whether the pointer is over the widget, so the
+    /// hovered and the focused widget can both be highlighted (desktop
+    /// style).
+    Independent,
+}
+
+/// How arrow keys and d-pads move focus ([`Ui::set_focus_navigation`]).
+/// Lists, selects, tabs, sliders and text fields keep using the arrows for
+/// their own values either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FocusNavigation {
+    /// Up and Down move to the previous and next widget in tree order;
+    /// Left and Right do not move focus.
+    #[default]
+    TreeOrder,
+    /// Every arrow moves to the nearest focusable widget in that direction
+    /// on screen (grids, two-column menus, toolbars above lists).
+    Directional,
+}
+
 pub struct Ui {
     pub(crate) nodes: BTreeMap<NodeId, UiNode>,
     /// Accessibility names and descriptions ([`Ui::set_access_name`]).
@@ -147,6 +177,8 @@ pub struct Ui {
     /// [`Ui::apply_events`] can carry them between events.
     pub(crate) held_buttons: [bool; 5],
     pub(crate) last_modifiers: crate::Modifiers,
+    pub(crate) hover_policy: HoverPolicy,
+    pub(crate) focus_navigation: FocusNavigation,
 }
 
 impl Ui {
@@ -189,7 +221,29 @@ impl Ui {
             caret_blink: None,
             held_buttons: [false; 5],
             last_modifiers: crate::Modifiers::NONE,
+            hover_policy: HoverPolicy::FocusFollowsHover,
+            focus_navigation: FocusNavigation::TreeOrder,
         }
+    }
+
+    /// Sets how hovering and focus interact (default
+    /// [`HoverPolicy::FocusFollowsHover`]).
+    pub fn set_hover_policy(&mut self, policy: HoverPolicy) {
+        self.hover_policy = policy;
+    }
+
+    pub fn hover_policy(&self) -> HoverPolicy {
+        self.hover_policy
+    }
+
+    /// Sets how arrow keys move focus (default
+    /// [`FocusNavigation::TreeOrder`]).
+    pub fn set_focus_navigation(&mut self, navigation: FocusNavigation) {
+        self.focus_navigation = navigation;
+    }
+
+    pub fn focus_navigation(&self) -> FocusNavigation {
+        self.focus_navigation
     }
 
     /// Accepts only typed or pasted characters for which `filter` returns
@@ -796,7 +850,12 @@ impl Ui {
         let hit = input
             .pointer
             .and_then(|pointer| self.interactive_at(pointer));
-        let hovered = if self.pointer_active { hit } else { None };
+        let independent = self.hover_policy == HoverPolicy::Independent;
+        let hovered = if self.pointer_active || independent {
+            hit
+        } else {
+            None
+        };
         // Hover follows menu choices, but text fields acquire focus only on click,
         // and moving the mouse while typing must not steal editing focus.
         let editing = self.focus.is_some_and(|id| {
@@ -806,6 +865,7 @@ impl Ui {
         });
         if pointer_moved
             && self.pointer_active
+            && !independent
             && !editing
             && let Some(id) = hovered
             && !matches!(self.nodes[&id].widget, Widget::TextInput { .. })
@@ -958,6 +1018,15 @@ impl Ui {
                 if input.up || input.down {
                     self.adjust_selection(id, if input.down { 1 } else { -1 }, &mut frame);
                 }
+            } else if self.focus_navigation == FocusNavigation::Directional {
+                self.move_focus_directional(
+                    if input.down {
+                        Direction::Down
+                    } else {
+                        Direction::Up
+                    },
+                    &mut frame,
+                );
             } else {
                 self.move_focus(if input.down { 1 } else { -1 }, &mut frame);
             }
@@ -997,6 +1066,29 @@ impl Ui {
                     frame.consumed = true;
                     frame.consumed_keyboard = true;
                 }
+            }
+            let own_arrows = self.focus.is_some_and(|id| {
+                matches!(
+                    self.nodes.get(&id).map(|node| &node.widget),
+                    Some(
+                        Widget::Slider { .. }
+                            | Widget::Select { .. }
+                            | Widget::Tabs { .. }
+                            | Widget::TextInput { .. }
+                    )
+                )
+            });
+            if self.focus_navigation == FocusNavigation::Directional && !own_arrows {
+                self.move_focus_directional(
+                    if input.right {
+                        Direction::Right
+                    } else {
+                        Direction::Left
+                    },
+                    &mut frame,
+                );
+                frame.consumed = true;
+                frame.consumed_keyboard = true;
             }
         }
 
@@ -1081,7 +1173,8 @@ impl Ui {
         let rate = (dt * self.theme.transition_rate).clamp(0.0, 1.0);
         for node in self.nodes.values_mut() {
             let focus_target = if self.focus == Some(node.id)
-                && (!self.pointer_active
+                && (self.hover_policy == HoverPolicy::Independent
+                    || !self.pointer_active
                     || node.state.hovered
                     || matches!(node.widget, Widget::TextInput { .. }))
             {
@@ -1128,6 +1221,64 @@ impl Ui {
             None => 0,
         };
         self.set_focus_internal(Some(order[next]), frame);
+    }
+
+    /// Moves focus to the nearest focusable widget in `direction`: first
+    /// among those that overlap the focused rectangle across the direction
+    /// (nearest edge first, then the smallest centre offset), otherwise the
+    /// nearest by edge distance. With nothing focused it starts from the
+    /// screen edge opposite the arrow. Focus stays put when nothing lies
+    /// that way.
+    fn move_focus_directional(&mut self, direction: Direction, frame: &mut UiFrame) {
+        let rect_of = |id: NodeId| {
+            self.layout
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| entry.rect)
+        };
+        let from = self.focus.and_then(rect_of);
+        // With nothing focused, start from the screen edge opposite the
+        // arrow; ties go to the top-left (reading order).
+        let edge = || {
+            let v = self.viewport;
+            match direction {
+                Direction::Down => Rect::new(v.x, v.y, v.width, 0.0),
+                Direction::Up => Rect::new(v.x, v.bottom(), v.width, 0.0),
+                Direction::Right => Rect::new(v.x, v.y, 0.0, v.height),
+                Direction::Left => Rect::new(v.right(), v.y, 0.0, v.height),
+            }
+        };
+        let candidates = self.focus_order.iter().copied().filter(|id| {
+            Some(*id) != self.focus
+                && self
+                    .modal
+                    .is_none_or(|modal| self.is_descendant_or_self(*id, modal))
+        });
+        let mut best: Option<((bool, f32, f32), NodeId)> = None;
+        for id in candidates {
+            let Some(rect) = rect_of(id) else {
+                continue;
+            };
+            let score = match from {
+                Some(from) => direction_score(from, rect, direction),
+                None => direction_score(edge(), rect, direction).map(|(far, gap, _)| {
+                    let lead = match direction {
+                        Direction::Up | Direction::Down => rect.x,
+                        Direction::Left | Direction::Right => rect.y,
+                    };
+                    (far, gap, lead)
+                }),
+            };
+            let Some(score) = score else {
+                continue;
+            };
+            if best.is_none_or(|(b, _)| score < b) {
+                best = Some((score, id));
+            }
+        }
+        if let Some((_, id)) = best {
+            self.set_focus_internal(Some(id), frame);
+        }
     }
 
     fn first_focusable_in(&self, root: NodeId) -> Option<NodeId> {
@@ -2563,4 +2714,64 @@ fn resolve(length: Length, available: f32, intrinsic: f32, scale: f32) -> f32 {
         Length::Percent(value) => available * value.clamp(0.0, 1.0),
         Length::Fill => available,
     }
+}
+
+/// An arrow direction on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// How good `to` is as the next focus from `from` going `direction`
+/// (smaller is better), or `None` when it does not lie that way. The key is
+/// (does not overlap across the direction, edge gap along it, centre offset
+/// across it).
+fn direction_score(from: Rect, to: Rect, direction: Direction) -> Option<(bool, f32, f32)> {
+    // Along the direction: the edge `to` enters by and the edge `from`
+    // leaves by, as distances that grow in the arrow's direction.
+    let (gap, from_mid, to_mid, across_overlap, offset) = match direction {
+        Direction::Down | Direction::Up => {
+            let gap = if direction == Direction::Down {
+                to.y - from.bottom()
+            } else {
+                from.y - to.bottom()
+            };
+            let overlap = to.x < from.right() && to.right() > from.x;
+            (
+                gap,
+                from.center().y,
+                to.center().y,
+                overlap,
+                (to.center().x - from.center().x).abs(),
+            )
+        }
+        Direction::Left | Direction::Right => {
+            let gap = if direction == Direction::Right {
+                to.x - from.right()
+            } else {
+                from.x - to.right()
+            };
+            let overlap = to.y < from.bottom() && to.bottom() > from.y;
+            (
+                gap,
+                from.center().x,
+                to.center().x,
+                overlap,
+                (to.center().y - from.center().y).abs(),
+            )
+        }
+    };
+    let ahead = match direction {
+        Direction::Down | Direction::Right => to_mid > from_mid,
+        Direction::Up | Direction::Left => to_mid < from_mid,
+    };
+    // Widgets may overlap a little (borders); a centre behind the start or
+    // an edge well behind it is not "that way".
+    if !ahead || gap < -0.5 * (to_mid - from_mid).abs() {
+        return None;
+    }
+    Some((!across_overlap, gap.max(0.0), offset))
 }

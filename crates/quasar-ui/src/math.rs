@@ -83,7 +83,17 @@ impl Rect {
     pub fn center(self) -> Vec2 {
         Vec2::new(self.x + self.width * 0.5, self.y + self.height * 0.5)
     }
+    /// Whether `point` is inside, half-open: the left and top edges are
+    /// inside, the right and bottom edges are not (`x <= p < x + width`).
+    /// Rectangles that tile the plane (adjacent widgets, pixels) then never
+    /// both contain a point on their shared edge. Pointer hit tests and
+    /// clips use this rule.
     pub fn contains(self, point: Vec2) -> bool {
+        point.x >= self.x && point.y >= self.y && point.x < self.right() && point.y < self.bottom()
+    }
+
+    /// Whether `point` is inside or on any edge (closed rectangle).
+    pub fn contains_inclusive(self, point: Vec2) -> bool {
         point.x >= self.x
             && point.y >= self.y
             && point.x <= self.right()
