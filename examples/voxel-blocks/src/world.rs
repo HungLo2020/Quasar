@@ -461,6 +461,31 @@ impl BlockWorld {
         }
     }
 
+    /// Stamps a structure (for example one made with the editor's voxel
+    /// tools) with its origin at `origin`, replacing what is there. Block
+    /// names resolve through the loaded content; returns the cells set.
+    pub fn stamp(
+        &mut self,
+        structure: &quasar_voxel_world::structure::Structure,
+        origin: IVec3,
+    ) -> Result<usize, String> {
+        let mut batch = EditBatch::new();
+        for (cell, name) in structure.cells() {
+            let id = self
+                .content
+                .catalog
+                .find(name)
+                .filter(|&id| id != 0)
+                .ok_or_else(|| format!("structure '{}': unknown block '{name}'", structure.name))?;
+            let at = origin + IVec3::from(cell);
+            batch.set(self.ch.block, at, id);
+            batch.set(self.ch.orientation, at, 0u8);
+            batch.set(self.ch.part, at, 0u32);
+        }
+        self.apply(&batch);
+        Ok(structure.len())
+    }
+
     /// Applies an edit and relights the changed cells.
     pub fn apply(&mut self, batch: &EditBatch) {
         let result = self.volume.apply(batch, EditOptions::default());

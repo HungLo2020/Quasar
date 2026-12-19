@@ -1,0 +1,629 @@
+//! E6: editor plugins. Plugin documents share the scene's undo history,
+//! domain tools edit their files only through actions, and in the window a
+//! tool gesture or a panel button is one action that replays the same.
+use quasar_editor::docs::{Document, DocumentKind};
+use quasar_editor::plugin::{EditorPlugin, Panel, PanelItem, ToolInput, ViewportTool};
+use quasar_editor::workbench::Workbench;
+use quasar_editor::{ActionInfo, ActionRequest, DataSchema, Editor, SharedSchema};
+use quasar_scene::Scene;
+use quasar_ui::{ButtonState, MonospaceMeasure, PointerButton, Rect, UiInput, Vec2};
+use serde_json::{Value, json};
+use std::any::Any;
+use std::path::Path;
+use std::sync::Arc;
+
+fn schema() -> SharedSchema {
+    let mut s = DataSchema::default();
+    s.components.insert(
+        "Transform".into(),
+        json!({"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]}),
+    );
+    s.components.insert("Counter".into(), json!({"n": 0}));
+    Arc::new(s)
+}
+
+fn editor(root: &Path) -> Editor {
+    Editor::new(Scene::new("level"), schema(), root).unwrap()
+}
+
+fn act(e: &mut Editor, name: &str, args: Value) -> Value {
+    e.perform(ActionRequest::new(name, args.clone()))
+        .unwrap_or_else(|err| panic!("{name} {args}: {err}"))
+}
+
+/// A list of numbers in a `.numbers.json` file.
+#[derive(Debug)]
+struct Numbers(Vec<i64>);
+
+impl Document for Numbers {
+    fn apply(&mut self, op: &Value) -> Result<Value, String> {
+        if let Some(n) = op.get("push").and_then(Value::as_i64) {
+            self.0.push(n);
+            Ok(json!({"pop": true}))
+        } else if op.get("pop").is_some() {
+            let n = self.0.pop().ok_or("empty")?;
+            Ok(json!({"push": n}))
+        } else {
+            Err("push or pop".into())
+        }
+    }
+    fn save(&self) -> Result<Vec<u8>, String> {
+        Ok(serde_json::to_vec(&self.0).unwrap())
+    }
+    fn summary(&self) -> Value {
+        json!(self.0.len())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct NumbersPlugin;
+
+impl EditorPlugin for NumbersPlugin {
+    fn name(&self) -> &str {
+        "numbers"
+    }
+    fn build(&self, editor: &mut Editor) -> Result<(), String> {
+        editor.register_document(DocumentKind::new("numbers", ".numbers.json", |_, bytes| {
+            Ok(Box::new(Numbers(
+                serde_json::from_slice(bytes).map_err(|e| e.to_string())?,
+            )) as Box<dyn Document>)
+        }))?;
+        editor.register_action(
+            ActionInfo::new(
+                "numbers.push",
+                "Pushes a number.",
+                json!({"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}),
+                false,
+            ),
+            |editor, args| editor.edit_document(None, &json!({"push": args["n"]})),
+        )?;
+        editor.add_panel(Panel::new("Numbers", |editor| {
+            let n = editor.active_as::<Numbers>().map_or(0, |(_, d)| d.0.len());
+            vec![
+                PanelItem::text(format!("{n} numbers")),
+                PanelItem::button(
+                    "Push 7",
+                    ActionRequest::new("numbers.push", json!({"n": 7})),
+                ),
+            ]
+        }));
+        editor.add_tool(ViewportTool::new(
+            "numbers.click",
+            "Number",
+            |_, input: &ToolInput| {
+                let n = if input.dragged { 2 } else { 1 };
+                Some(ActionRequest::new("numbers.push", json!({"n": n})))
+            },
+        ));
+        editor.add_inspector("Counter", |_, id, value| {
+            vec![PanelItem::button(
+                format!("Bump {id}"),
+                ActionRequest::new(
+                    "edit",
+                    json!({"op": "set_field", "address": format!("{id}:Counter.n"), "value": value["n"].as_i64().unwrap_or(0) + 1}),
+                ),
+            )]
+        });
+        Ok(())
+    }
+}
+
+#[test]
+fn plugin_documents_share_the_undo_history_with_the_scene() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.numbers.json"), "[1]").unwrap();
+    let mut e = editor(dir.path());
+    e.add_plugin(NumbersPlugin).unwrap();
+    assert!(e.add_plugin(NumbersPlugin).is_err());
+    assert!(e.actions().iter().any(|a| a.name == "numbers.push"));
+    act(&mut e, "doc.open", json!({"path": "a.numbers.json"}));
+    act(&mut e, "node.create", json!({"id": "one"}));
+    act(&mut e, "numbers.push", json!({"n": 2}));
+    act(&mut e, "node.create", json!({"id": "two"}));
+    act(&mut e, "numbers.push", json!({"n": 3}));
+    let nums = |e: &Editor| {
+        e.documents()
+            .get_as::<Numbers>("a.numbers.json")
+            .unwrap()
+            .0
+            .clone()
+    };
+    assert_eq!(nums(&e), vec![1, 2, 3]);
+    assert_eq!(e.state_json()["documents_dirty"], true);
+    // Undo walks back through both kinds of edit in order.
+    act(&mut e, "undo", json!({}));
+    assert_eq!(nums(&e), vec![1, 2]);
+    assert!(e.scene().node("two").is_some());
+    act(&mut e, "undo", json!({}));
+    assert!(e.scene().node("two").is_none());
+    act(&mut e, "undo", json!({}));
+    assert_eq!(nums(&e), vec![1]);
+    assert!(e.scene().node("one").is_some());
+    act(&mut e, "redo", json!({}));
+    assert_eq!(nums(&e), vec![1, 2]);
+    act(&mut e, "redo", json!({}));
+    assert!(e.scene().node("two").is_some());
+    // A new edit drops what was left to redo.
+    act(&mut e, "numbers.push", json!({"n": 9}));
+    assert!(e.perform(ActionRequest::new("redo", json!({}))).is_err());
+    // Saving writes the file; closing with changes needs discard.
+    act(&mut e, "doc.save", json!({}));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.numbers.json")).unwrap(),
+        "[1,2,9]"
+    );
+    assert_eq!(e.state_json()["documents_dirty"], false);
+    act(&mut e, "numbers.push", json!({"n": 4}));
+    assert!(
+        e.perform(ActionRequest::new(
+            "doc.close",
+            json!({"path": "a.numbers.json"})
+        ))
+        .is_err()
+    );
+    act(
+        &mut e,
+        "doc.close",
+        json!({"path": "a.numbers.json", "discard": true}),
+    );
+    assert_eq!(e.state().document, None);
+    // Unknown kinds, paths that leave the folder and unknown tools are refused.
+    assert!(
+        e.perform(ActionRequest::new("doc.open", json!({"path": "x.txt"})))
+            .is_err()
+    );
+    assert!(
+        e.perform(ActionRequest::new(
+            "doc.open",
+            json!({"path": "../a.numbers.json"})
+        ))
+        .is_err()
+    );
+    assert!(
+        e.perform(ActionRequest::new("tool.select", json!({"tool": "nope"})))
+            .is_err()
+    );
+}
+
+struct Person {
+    bench: Workbench,
+    editor: Editor,
+    screen: Rect,
+    performed: Vec<ActionRequest>,
+}
+
+impl Person {
+    fn new(editor: Editor) -> Self {
+        let mut p = Self {
+            bench: Workbench::default(),
+            editor,
+            screen: Rect::new(0.0, 0.0, 1600.0, 960.0),
+            performed: Vec::new(),
+        };
+        p.frame(UiInput::default());
+        p
+    }
+
+    fn frame(&mut self, input: UiInput) {
+        let out = self.bench.update(
+            &mut self.editor,
+            &input,
+            self.screen,
+            1.0,
+            &MonospaceMeasure,
+            1.0 / 60.0,
+        );
+        for (request, result) in out.performed {
+            assert!(result.is_ok(), "{request:?} refused: {result:?}");
+            self.performed.push(request);
+        }
+    }
+
+    fn at(&self, part: &str) -> Vec2 {
+        let r = self
+            .bench
+            .part(part)
+            .unwrap_or_else(|| panic!("{part} is not on screen"));
+        Vec2::new(r.x + r.width / 2.0, r.y + r.height / 2.0)
+    }
+
+    fn button(&mut self, at: Vec2, down: bool, pressed: bool, released: bool) {
+        self.frame(
+            UiInput {
+                pointer: Some(at),
+                ..UiInput::default()
+            }
+            .with_button(
+                PointerButton::Primary,
+                ButtonState {
+                    down,
+                    pressed,
+                    released,
+                },
+            ),
+        );
+    }
+
+    fn drag(&mut self, from: Vec2, to: Vec2) {
+        self.frame(UiInput {
+            pointer: Some(from),
+            ..UiInput::default()
+        });
+        self.button(from, true, true, false);
+        for k in 1..=4 {
+            let t = k as f32 / 4.0;
+            self.button(
+                Vec2::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t),
+                true,
+                false,
+                false,
+            );
+        }
+        self.button(to, false, false, true);
+        self.frame(UiInput {
+            pointer: Some(to),
+            ..UiInput::default()
+        });
+    }
+
+    fn click(&mut self, part: &str) {
+        let at = self.at(part);
+        self.drag(at, at);
+    }
+}
+
+#[test]
+fn tools_panels_and_inspectors_act_through_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.numbers.json"), "[]").unwrap();
+    let setup = |e: &mut Editor| {
+        e.add_plugin(NumbersPlugin).unwrap();
+        act(e, "doc.open", json!({"path": "a.numbers.json"}));
+        act(e, "node.create", json!({"id": "c"}));
+        act(
+            e,
+            "edit",
+            json!({"op": "set_component", "id": "c", "component": "Counter", "value": {"n": 0}}),
+        );
+    };
+    let mut e = editor(dir.path());
+    setup(&mut e);
+    let mut p = Person::new(e);
+    // The plugin's panel is a tab beside the Inspector; its button acts.
+    p.click("tab:Numbers");
+    p.click("button:Push 7");
+    // The tool is on the toolbar; a click and a drag are one action each.
+    p.click("button:Number");
+    assert_eq!(p.editor.state().tool.as_deref(), Some("numbers.click"));
+    let v = p.at("viewport");
+    p.drag(v, v);
+    p.drag(v, Vec2::new(v.x + 80.0, v.y + 30.0));
+    p.click("button:Select");
+    assert_eq!(p.editor.state().tool, None);
+    // The inspector row under Counter.
+    p.click("tab:Inspector");
+    p.click("button:Bump c");
+    let nums = |e: &Editor| {
+        e.documents()
+            .get_as::<Numbers>("a.numbers.json")
+            .unwrap()
+            .0
+            .clone()
+    };
+    assert_eq!(nums(&p.editor), vec![7, 1, 2]);
+    assert_eq!(p.editor.scene().get("c:Counter.n"), Some(&json!(1)));
+    // The same requests as a script give the same result.
+    let mut replay = editor(dir.path());
+    setup(&mut replay);
+    for r in &p.performed {
+        replay.perform(r.clone()).unwrap();
+    }
+    assert_eq!(nums(&replay), nums(&p.editor));
+    assert_eq!(replay.scene(), p.editor.scene());
+    assert_eq!(replay.state().tool, p.editor.state().tool);
+}
+
+#[cfg(feature = "voxel")]
+#[test]
+fn voxel_structures_are_edited_with_place_fill_and_remove() {
+    use quasar_editor::tools::voxel::VoxelPlugin;
+    use quasar_voxel_world::structure::Structure;
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = editor(dir.path());
+    e.add_plugin(VoxelPlugin::with_blocks(["stone", "planks"]))
+        .unwrap();
+    act(
+        &mut e,
+        "voxel.create",
+        json!({"path": "huts/hut.structure.json"}),
+    );
+    act(
+        &mut e,
+        "voxel.fill",
+        json!({"from": [0, 0, 0], "to": [2, 0, 2]}),
+    );
+    act(
+        &mut e,
+        "tool.set",
+        json!({"tool": "voxel.place", "settings": {"block": "planks"}}),
+    );
+    act(
+        &mut e,
+        "voxel.place",
+        json!({"cells": [[1, 1, 1], [1, 2, 1]]}),
+    );
+    act(&mut e, "voxel.remove", json!({"cell": [0, 0, 0]}));
+    act(
+        &mut e,
+        "voxel.fill",
+        json!({"from": [2, 0, 0], "to": [2, 0, 2], "air": true}),
+    );
+    let get = |e: &Editor| {
+        e.documents()
+            .get_as::<quasar_editor::tools::voxel::StructureDoc>("huts/hut.structure.json")
+            .unwrap()
+            .structure
+            .clone()
+    };
+    let s = get(&e);
+    assert_eq!(s.len(), 9 - 1 - 3 + 2);
+    assert_eq!(s.get([1, 2, 1]), Some("planks"));
+    assert_eq!(s.get([1, 0, 1]), Some("stone"));
+    act(&mut e, "undo", json!({}));
+    assert_eq!(get(&e).get([2, 0, 2]), Some("stone"));
+    act(&mut e, "doc.save", json!({}));
+    let text = std::fs::read_to_string(dir.path().join("huts/hut.structure.json")).unwrap();
+    assert_eq!(Structure::from_json(&text).unwrap(), get(&e));
+    // Bad requests change nothing.
+    assert!(
+        e.perform(ActionRequest::new(
+            "voxel.fill",
+            json!({"from": [0, 0, 0], "to": [5000, 5000, 0]})
+        ))
+        .is_err()
+    );
+    assert!(
+        e.perform(ActionRequest::new(
+            "voxel.create",
+            json!({"path": "huts/hut.structure.json"})
+        ))
+        .is_err()
+    );
+}
+
+#[cfg(feature = "voxel")]
+#[test]
+fn the_voxel_tool_turns_a_click_into_one_place_action() {
+    use quasar_editor::tools::voxel::{StructureDoc, VoxelPlugin};
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = editor(dir.path());
+    e.add_plugin(VoxelPlugin::with_blocks(["stone"])).unwrap();
+    act(&mut e, "voxel.create", json!({"path": "t.structure.json"}));
+    act(&mut e, "tool.select", json!({"tool": "voxel.place"}));
+    let mut p = Person::new(e);
+    let v = p.at("viewport");
+    p.drag(v, v);
+    let placed = p.performed.last().unwrap().clone();
+    assert_eq!(placed.action, "voxel.place");
+    let doc = p
+        .editor
+        .documents()
+        .get_as::<StructureDoc>("t.structure.json")
+        .unwrap();
+    assert_eq!(doc.structure.len(), 1);
+    // Clicking the same spot again stacks on top of the first block.
+    p.drag(v, v);
+    let doc = p
+        .editor
+        .documents()
+        .get_as::<StructureDoc>("t.structure.json")
+        .unwrap();
+    assert_eq!(doc.structure.len(), 2);
+    // The panel offers the blocks.
+    p.click("tab:Voxels");
+    assert!(p.bench.part("button:stone").is_some());
+}
+
+#[cfg(feature = "tilemap")]
+#[test]
+fn tile_maps_are_painted_erased_and_filled() {
+    use quasar_editor::tools::tilemap::{TileMapDoc, TilemapPlugin, gid_at};
+    let dir = tempfile::tempdir().unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tilequest/assets");
+    std::fs::create_dir_all(dir.path().join("tilesets")).unwrap();
+    for f in ["island.tmj", "atlas.png", "tilesets/island.tsj"] {
+        std::fs::copy(src.join(f), dir.path().join(f)).unwrap();
+    }
+    let mut e = editor(dir.path());
+    e.add_plugin(TilemapPlugin).unwrap();
+    act(&mut e, "doc.open", json!({"path": "island.tmj"}));
+    let map = |e: &Editor| {
+        e.documents()
+            .get_as::<TileMapDoc>("island.tmj")
+            .unwrap()
+            .map
+            .clone()
+    };
+    let before = gid_at(&map(&e), 1, 3, 4);
+    act(
+        &mut e,
+        "tool.set",
+        json!({"tool": "tilemap.paint", "settings": {"gid": 5, "layer": 1}}),
+    );
+    act(&mut e, "tilemap.paint", json!({"cells": [[3, 4], [4, 4]]}));
+    assert_eq!(gid_at(&map(&e), 1, 3, 4), 5);
+    act(
+        &mut e,
+        "tilemap.fill",
+        json!({"from": [10, 10], "to": [12, 11], "gid": 7}),
+    );
+    assert_eq!(gid_at(&map(&e), 1, 12, 11), 7);
+    act(&mut e, "tilemap.erase", json!({"cells": [[12, 11]]}));
+    assert_eq!(gid_at(&map(&e), 1, 12, 11), 0);
+    act(&mut e, "undo", json!({}));
+    act(&mut e, "undo", json!({}));
+    act(&mut e, "undo", json!({}));
+    assert_eq!(gid_at(&map(&e), 1, 3, 4), before);
+    act(&mut e, "redo", json!({}));
+    act(&mut e, "doc.save", json!({}));
+    // The saved file loads with quasar-tilemap, the way the game loads it.
+    let (saved, _) = quasar_tilemap::load(dir.path().join("island.tmj")).unwrap();
+    assert_eq!(gid_at(&saved, 1, 4, 4), 5);
+    assert_eq!(saved, map(&e));
+    // Out-of-bounds cells on a finite map are refused.
+    assert!(
+        e.perform(ActionRequest::new(
+            "tilemap.paint",
+            json!({"cells": [[-1, 0]]})
+        ))
+        .is_err()
+    );
+}
+
+#[cfg(feature = "brush")]
+#[test]
+fn brush_maps_reject_edits_that_would_break_them() {
+    use quasar_editor::tools::brush::{BrushMapDoc, BrushPlugin};
+    let dir = tempfile::tempdir().unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/nightwatch/assets/maps/compound.json");
+    std::fs::copy(&src, dir.path().join("compound.json")).unwrap();
+    let mut e = editor(dir.path());
+    e.add_plugin(BrushPlugin).unwrap();
+    act(
+        &mut e,
+        "doc.open",
+        json!({"path": "compound.json", "kind": "brush-map"}),
+    );
+    let n = |e: &Editor| {
+        e.documents()
+            .get_as::<BrushMapDoc>("compound.json")
+            .unwrap()
+            .file
+            .brushes
+            .len()
+    };
+    let start = n(&e);
+    let r = act(
+        &mut e,
+        "brush.add",
+        json!({"min": [30, 0, 30], "max": [32, 3, 31]}),
+    );
+    assert_eq!(r["index"], start);
+    act(
+        &mut e,
+        "brush.move",
+        json!({"index": start, "offset": [1, 0, 0]}),
+    );
+    let doc = e
+        .documents()
+        .get_as::<BrushMapDoc>("compound.json")
+        .unwrap();
+    assert_eq!(
+        doc.bounds(start),
+        Some(([31.0, 0.0, 30.0], [33.0, 3.0, 31.0]))
+    );
+    // Two cells with one name would break the map: refused, nothing changes.
+    let first = serde_json::to_value(
+        &e.documents()
+            .get_as::<BrushMapDoc>("compound.json")
+            .unwrap()
+            .file
+            .cells[0],
+    )
+    .unwrap();
+    assert!(
+        e.perform(ActionRequest::new(
+            "brush.set",
+            json!({"list": "cells", "index": 1, "value": first})
+        ))
+        .is_err()
+    );
+    assert!(
+        e.perform(ActionRequest::new(
+            "brush.set",
+            json!({"list": "nope", "index": 0, "value": 1})
+        ))
+        .is_err()
+    );
+    assert_eq!(n(&e), start + 1);
+    act(&mut e, "brush.delete", json!({"index": start}));
+    assert_eq!(n(&e), start);
+    act(&mut e, "undo", json!({}));
+    act(&mut e, "undo", json!({}));
+    act(&mut e, "undo", json!({}));
+    assert_eq!(n(&e), start);
+    // Saving the untouched map writes the same bytes back.
+    act(&mut e, "redo", json!({}));
+    act(&mut e, "undo", json!({}));
+    act(&mut e, "doc.save", json!({"path": "compound.json"}));
+    assert_eq!(
+        std::fs::read(&src).unwrap(),
+        std::fs::read(dir.path().join("compound.json")).unwrap()
+    );
+}
+
+#[cfg(feature = "animation")]
+#[test]
+fn timeline_keys_are_added_moved_and_sampled() {
+    use quasar_editor::tools::timeline::{ClipDoc, TimelinePlugin};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("bob.clip.json"),
+        r#"{"name":"bob","duration":1.0,"tracks":[{"property":"y","interpolation":"Linear","keyframes":[{"time":0.0,"value":{"Float":0.0}},{"time":1.0,"value":{"Float":1.0}}]}],"markers":[]}"#,
+    )
+    .unwrap();
+    let mut e = editor(dir.path());
+    e.add_plugin(TimelinePlugin).unwrap();
+    act(&mut e, "doc.open", json!({"path": "bob.clip.json"}));
+    act(
+        &mut e,
+        "timeline.key",
+        json!({"track": "y", "time": 0.5, "value": 4.0}),
+    );
+    act(
+        &mut e,
+        "timeline.key",
+        json!({"track": "visible", "time": 0.0, "value": true}),
+    );
+    let s = act(&mut e, "timeline.sample", json!({"time": 0.25}));
+    assert_eq!(s["y"], json!({"Float": 2.0}));
+    assert_eq!(s["visible"], json!({"Bool": true}));
+    act(
+        &mut e,
+        "timeline.key.move",
+        json!({"track": "y", "from": 0.5, "to": 2.0}),
+    );
+    let clip = |e: &Editor| {
+        e.documents()
+            .get_as::<ClipDoc>("bob.clip.json")
+            .unwrap()
+            .clip
+            .clone()
+    };
+    assert_eq!(clip(&e).duration(), 2.0);
+    act(
+        &mut e,
+        "timeline.key.delete",
+        json!({"track": "visible", "time": 0.0}),
+    );
+    assert_eq!(clip(&e).tracks().len(), 1);
+    // A float key on a bool track is refused.
+    act(&mut e, "undo", json!({}));
+    assert!(
+        e.perform(ActionRequest::new(
+            "timeline.key",
+            json!({"track": "visible", "time": 0.5, "value": 1.0})
+        ))
+        .is_err()
+    );
+    act(&mut e, "timeline.seek", json!({"time": 9.0}));
+    assert_eq!(e.state().tools["timeline"]["time"], 2.0);
+    act(&mut e, "doc.save", json!({}));
+    let saved: quasar_animation::Clip =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("bob.clip.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved, clip(&e));
+}

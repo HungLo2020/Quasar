@@ -38,12 +38,14 @@ pub mod action;
 pub mod assets;
 pub mod cli;
 pub mod command;
+pub mod docs;
 pub mod editor;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod inspect;
 #[cfg(feature = "tools")]
 pub mod play;
+pub mod plugin;
 pub mod project;
 pub mod refs;
 #[cfg(feature = "tools")]
@@ -53,6 +55,7 @@ pub mod schema;
 pub mod serve;
 pub mod shell;
 pub mod state;
+pub mod tools;
 pub mod view;
 pub mod workbench;
 pub mod xform;
@@ -60,11 +63,13 @@ pub mod xform;
 pub use action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog};
 pub use assets::{AssetBrowser, AssetEntry};
 pub use command::{EditCommand, EditError, EditSession};
+pub use docs::{Document, DocumentKind};
 pub use editor::{Editor, LogEntry, PlayHost, SharedSchema};
 pub use inspect::{
     ComponentView, FieldKind, FieldView, HierarchyRow, display_value, hierarchy, inspect,
     parse_input,
 };
+pub use plugin::{EditorPlugin, Panel, PanelItem, ToolInput, ViewportTool};
 pub use project::Project;
 pub use schema::{DataSchema, OpenSchema, Schema};
 pub use shell::{EditorShell, ShellOutput, ShellPart, VIEWPORT_KIND};

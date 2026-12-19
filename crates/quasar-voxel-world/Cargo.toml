@@ -12,6 +12,8 @@ quasar-jobs.workspace = true
 quasar-math.workspace = true
 quasar-voxel.workspace = true
 quasar-world.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

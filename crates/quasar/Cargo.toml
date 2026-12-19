@@ -22,7 +22,7 @@ gles = ["gal", "vulkanic-gal?/gles"]
 # directly), so `physics` is 2D and 3D Rapier and the renderers have their
 # native backends.
 # Everything (renderers with their default native backends).
-full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "text", "ui", "audio", "net", "gal", "frame", "render-2d", "render-3d", "tilemap", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "components", "world", "voxel-world", "brush", "bridge", "render-graph", "replicate", "script", "editor", "editor-gui", "memory", "test", "compat-java"]
+full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "text", "ui", "audio", "net", "gal", "frame", "render-2d", "render-3d", "tilemap", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "components", "world", "voxel-world", "brush", "bridge", "render-graph", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test", "compat-java"]
 core = ["dep:quasar-core"]
 math = ["dep:quasar-math"]
 input = ["dep:quasar-input"]
@@ -67,6 +67,9 @@ memory = ["dep:quasar-memory"]
 editor = ["dep:quasar-editor", "quasar-editor/tools", "scene", "tools", "ui"]
 # The windowed editor (for a project's editor binary).
 editor-gui = ["editor", "quasar-editor/gui"]
+# The editor's domain tools: tile map, voxel structure, brush map and
+# animation timeline plugins.
+editor-tools = ["editor", "quasar-editor/domain-tools"]
 test = ["dep:quasar-test"]
 compat-java = ["dep:quasar-compat-java"]
 

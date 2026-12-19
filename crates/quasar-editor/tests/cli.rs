@@ -67,8 +67,17 @@ fn actions_lists_every_action_with_a_schema() {
     assert!(out.status.success());
     let list: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let list = list.as_array().unwrap();
-    assert_eq!(list.len(), quasar_editor::catalog().len());
+    // The built-ins, plus the domain tools' actions in builds that have them.
+    for builtin in quasar_editor::catalog() {
+        assert!(
+            list.iter().any(|a| a["name"] == builtin.name.as_str()),
+            "{}",
+            builtin.name
+        );
+    }
     assert!(list.iter().all(|a| a["args"]["type"] == "object"));
+    #[cfg(feature = "voxel")]
+    assert!(list.iter().any(|a| a["name"] == "voxel.place"));
 }
 
 #[test]

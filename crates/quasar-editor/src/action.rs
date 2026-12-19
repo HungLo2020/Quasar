@@ -183,6 +183,43 @@ pub enum EditorAction {
         #[serde(default)]
         keep: bool,
     },
+    #[serde(rename = "doc.open")]
+    DocOpen {
+        path: String,
+        /// The document kind, when the file name doesn't say.
+        #[serde(default)]
+        kind: Option<String>,
+        /// Also make it the active document (the one tools edit).
+        #[serde(default = "yes")]
+        activate: bool,
+    },
+    #[serde(rename = "doc.edit")]
+    DocEdit {
+        /// The active document when left out.
+        #[serde(default)]
+        path: Option<String>,
+        op: Value,
+    },
+    #[serde(rename = "doc.save")]
+    DocSave {
+        #[serde(default)]
+        path: Option<String>,
+    },
+    #[serde(rename = "doc.close")]
+    DocClose {
+        path: String,
+        #[serde(default)]
+        discard: bool,
+    },
+    #[serde(rename = "doc.list")]
+    DocList {},
+    #[serde(rename = "tool.select")]
+    ToolSelect {
+        #[serde(default)]
+        tool: Option<String>,
+    },
+    #[serde(rename = "tool.set")]
+    ToolSet { tool: String, settings: Value },
     #[serde(rename = "screenshot")]
     Screenshot {
         path: String,
@@ -195,6 +232,10 @@ pub enum EditorAction {
 
 fn one() -> u64 {
     1
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl EditorAction {
@@ -364,6 +405,23 @@ fn vec3(what: &str) -> Value {
 fn object(props: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": props, "required": required, "additionalProperties": false})
 }
+impl ActionInfo {
+    /// A plugin action's description (`args` is a JSON Schema).
+    pub fn new(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        args: Value,
+        edits_scene: bool,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            args,
+            edits_scene,
+        }
+    }
+}
+
 fn info(name: &str, description: &str, args: Value, edits_scene: bool) -> ActionInfo {
     ActionInfo {
         name: name.into(),
@@ -397,7 +455,12 @@ pub fn catalog() -> Vec<ActionInfo> {
                    "description": "An edit command: add_node {id, parent?, name?}, remove_node {id}, reparent {id, parent}, rename {id, name}, set_component {id, component, value}, remove_component {id, component}, set_field {address: 'node:Component.path', value}, set_instance {id, scene}, set_override {id, key, value}, set_metadata {key, value}, batch {commands}"}),
             true,
         ),
-        info("undo", "Undoes the last scene edit.", none.clone(), false),
+        info(
+            "undo",
+            "Undoes the last edit (of the scene or of a plugin document).",
+            none.clone(),
+            false,
+        ),
         info(
             "redo",
             "Redoes the last undone scene edit.",
@@ -629,6 +692,60 @@ pub fn catalog() -> Vec<ActionInfo> {
             "stop",
             "Ends play mode; with `keep`, play-time changes to scene nodes become undoable edits.",
             object(json!({"keep": {"type": "boolean"}}), &[]),
+            false,
+        ),
+        info(
+            "doc.open",
+            "Opens a plugin document (a tile map, voxel structure, brush map, clip...) by its path under the asset folder (as kind, when the file name doesn't say) and, unless activate is false, makes it the one tools edit.",
+            object(
+                json!({"path": {"type": "string"}, "kind": {"type": "string"}, "activate": {"type": "boolean"}}),
+                &["path"],
+            ),
+            false,
+        ),
+        info(
+            "doc.edit",
+            "Applies one operation to a plugin document (the active one when path is left out); undoable. Each document kind documents its operations.",
+            object(
+                json!({"path": {"type": "string"}, "op": {"type": "object"}}),
+                &["op"],
+            ),
+            false,
+        ),
+        info(
+            "doc.save",
+            "Writes a plugin document, or every changed one when path is left out.",
+            object(json!({"path": {"type": "string"}}), &[]),
+            false,
+        ),
+        info(
+            "doc.close",
+            "Closes a plugin document; refuses unsaved changes unless discard.",
+            object(
+                json!({"path": {"type": "string"}, "discard": {"type": "boolean"}}),
+                &["path"],
+            ),
+            false,
+        ),
+        info(
+            "doc.list",
+            "Lists open plugin documents with their kind, dirty flag and summary.",
+            none.clone(),
+            false,
+        ),
+        info(
+            "tool.select",
+            "Activates a plugin viewport tool by id, or the transform gizmo when tool is left out.",
+            object(json!({"tool": {"type": "string"}}), &[]),
+            false,
+        ),
+        info(
+            "tool.set",
+            "Merges settings (an object) into a tool's settings, such as the tile or block it paints.",
+            object(
+                json!({"tool": {"type": "string"}, "settings": {"type": "object"}}),
+                &["tool", "settings"],
+            ),
             false,
         ),
         info(

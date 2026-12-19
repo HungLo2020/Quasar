@@ -159,6 +159,49 @@ when files change on disk. The `assets` test is the gate: it renames a
 texture and a folder that are used by two scenes and checks that both
 scenes still resolve, then undoes the in-editor part.
 
+## Plugins and domain tools
+
+Games and Quasar crates extend the editor with an `EditorPlugin`
+(`quasar_editor::plugin`), added with `Editor::add_plugin` (in a project's
+editor, from `cli::Context::setup`). A plugin can add:
+
+- **actions** (`Editor::register_action`, each with a JSON Schema), so
+  agents, scripts and the window use it the same way;
+- **documents** (`Editor::register_document`): files other than the scene,
+  changed only through `Document::apply`, one JSON operation at a time.
+  Each operation returns its inverse, so `undo` and `redo` step through
+  scene edits and document edits in the order they happened. `doc.open`,
+  `doc.edit`, `doc.save`, `doc.close` and `doc.list` work on any kind;
+  `Ctrl+S` saves the scene and every changed document;
+- **panels**: dock tabs (beside the Console) built from the editor's
+  state, whose buttons perform actions;
+- **viewport tools**: toolbar buttons (`tool.select`) that turn one pointer
+  gesture (press, drag, release, with Shift and Ctrl) into one action, and
+  draw their document in the viewport; settings such as the brush tile go
+  through `tool.set`;
+- **inspector rows** under a component.
+
+The domain tools are plugins of this kind, behind features of
+`quasar-editor` (all four: `domain-tools`; umbrella: `quasar/editor-tools`).
+A project's editor gets the ones it enables automatically.
+
+| Feature | Files | Actions | Tool |
+|---|---|---|---|
+| `tilemap` | `.tmj` (Tiled), `.tilemap.json` | `tilemap.paint`, `tilemap.erase`, `tilemap.fill` | drag paints, Shift erases, Ctrl+drag fills a rectangle |
+| `voxel` | `.structure.json` (`quasar_voxel_world::structure`) | `voxel.create`, `voxel.place`, `voxel.remove`, `voxel.fill` | click places against a face, Shift+click removes, drag fills a box, Ctrl+drag clears one |
+| `brush` | `quasar-brush` maps (`.brush.json`, or `doc.open` with `kind: "brush-map"`) | `brush.create`, `brush.add`, `brush.move`, `brush.resize`, `brush.delete`, `brush.set`, `brush.insert` | drag adds a box, click selects, Shift+drag moves, Ctrl+click deletes |
+| `animation` | `.clip.json` (`quasar-animation` clips) | `timeline.key`, `timeline.key.delete`, `timeline.key.move`, `timeline.duration`, `timeline.seek`, `timeline.sample` | a Timeline panel with a playhead and per-track keys |
+
+Every edit is validated by the content's own crate (`Map::set_tiles`,
+`BrushMap::build`, `Clip::new`), so a refused edit leaves the file valid.
+The gates are content made only by actions from a script:
+`examples/voxel-blocks/tests/editor.rs` builds
+`assets/structures/hut.structure.json` from `tests/editor/hut.actions` and
+stamps it into the game's world (`BlockWorld::stamp`), and
+`examples/nightwatch/tests/editor.rs` builds `assets/maps/outpost.json`
+from `tests/editor/outpost.actions` and traces it like the compound.
+`QUASAR_BLESS=1` rewrites the committed files after a script changes.
+
 ## Play mode
 
 `play`, `pause`, `step {ticks}` and `stop {keep}` run the game on a copy of

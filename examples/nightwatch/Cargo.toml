@@ -39,5 +39,7 @@ quasar-audio = { workspace = true, optional = true, features = ["native"] }
 
 [dev-dependencies]
 serde_json.workspace = true
+quasar-editor = { workspace = true, features = ["brush"] }
+quasar-scene.workspace = true
 tempfile.workspace = true
 quasar-test.workspace = true

@@ -399,6 +399,7 @@ impl WorkbenchView {
                     if let Some(p) = painter.as_mut() {
                         p.paint(canvas, &view, editor, &world);
                     }
+                    draw_view_paint(canvas, &bench.tool_paint(editor, &view));
                     let mut overlay = crate::view::markers(
                         &view,
                         editor.live_scene().unwrap_or(editor.scene()),

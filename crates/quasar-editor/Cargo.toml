@@ -11,6 +11,12 @@ description = "Quasar's optional editor: scene edits as validated, undoable comm
 default = []
 # Remote-control and console commands over a quasar-runtime world.
 tools = ["dep:quasar-tools", "dep:quasar-runtime", "dep:quasar-ecs", "quasar-scene/ecs"]
+# Domain tools (editor plugins for Quasar content kinds); see src/tools.
+tilemap = ["dep:quasar-tilemap"]
+voxel = ["dep:quasar-voxel-world"]
+brush = ["dep:quasar-brush"]
+animation = ["dep:quasar-animation", "quasar-animation/serde"]
+domain-tools = ["tilemap", "voxel", "brush", "animation"]
 # The windowed editor and offscreen screenshots (`quasar-editor gui`,
 # `quasar-editor screenshot`).
 gui = [
@@ -49,6 +55,10 @@ quasar-input = { workspace = true, optional = true }
 quasar-frame = { workspace = true, optional = true, features = ["vulkan", "png"] }
 quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "vulkan"] }
 vulkanic-gal = { workspace = true, optional = true, features = ["vulkan"] }
+quasar-tilemap = { workspace = true, optional = true }
+quasar-voxel-world = { workspace = true, optional = true }
+quasar-brush = { workspace = true, optional = true }
+quasar-animation = { workspace = true, optional = true }
 
 [dev-dependencies]
 quasar-test.workspace = true
@@ -56,6 +66,9 @@ quasar-frame = { workspace = true, features = ["vulkan"] }
 quasar-render-2d.workspace = true
 quasar-ecs.workspace = true
 tempfile.workspace = true
+quasar-voxel-world.workspace = true
+quasar-tilemap.workspace = true
+quasar-animation = { workspace = true, features = ["serde"] }
 
 [[test]]
 name = "remote"
@@ -67,6 +80,9 @@ required-features = ["gui"]
 
 [[test]]
 name = "assets"
+
+[[test]]
+name = "plugins"
 
 [[test]]
 name = "golden"

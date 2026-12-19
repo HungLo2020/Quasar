@@ -9,12 +9,15 @@
 //! * [`codec`]: a chunk-column codec for `quasar-world` stores.
 //! * [`conformance`]: the Minecraft-policy conformance kit that ports run
 //!   against their own block registry.
+//! * [`structure`]: named-block structures (prefabs) saved as JSON, which
+//!   games stamp into their worlds and the editor's voxel tools edit.
 
 pub mod codec;
 pub mod conformance;
 pub mod generate;
 pub mod light;
 pub mod policy;
+pub mod structure;
 
 pub use codec::{Column, ColumnCodec};
 pub use generate::{Pipeline, Stage, StageCtx, minecraft_stages};

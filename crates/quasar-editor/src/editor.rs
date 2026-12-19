@@ -3,6 +3,8 @@
 //! control all drive an [`Editor`] through [`Editor::perform`].
 use crate::action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog};
 use crate::command::{EditCommand, EditSession};
+use crate::docs::{Document, DocumentKind, Documents, Step};
+use crate::plugin::{EditorPlugin, InspectorBuild, Panel, PanelItem, Plugins, ViewportTool};
 use crate::refs;
 use crate::schema::Schema;
 use crate::state::{EditorState, PlayMode};
@@ -72,6 +74,8 @@ pub struct Editor {
     revision: u64,
     live: Option<Scene>,
     process_play: Option<Box<dyn PlayHost>>,
+    docs: Documents,
+    plugins: Plugins,
 }
 
 impl std::fmt::Debug for Editor {
@@ -108,6 +112,8 @@ impl Editor {
             revision: 0,
             live: None,
             process_play: None,
+            docs: Documents::default(),
+            plugins: Plugins::default(),
         })
     }
 
@@ -149,6 +155,148 @@ impl Editor {
         self.plugin_actions
             .insert(info.name.clone(), (info, Arc::new(handler)));
         Ok(())
+    }
+
+    /// Adds a plugin: its actions, documents, panels, tools and inspectors.
+    pub fn add_plugin(&mut self, plugin: impl EditorPlugin) -> Result<(), String> {
+        let name = plugin.name().to_owned();
+        if self.plugins.names.contains(&name) {
+            return Err(format!("plugin '{name}' is already added"));
+        }
+        plugin.build(self)?;
+        self.plugins.names.push(name);
+        Ok(())
+    }
+
+    /// Everything plugins added (for the window).
+    pub fn plugins(&self) -> &Plugins {
+        &self.plugins
+    }
+
+    /// Adds a dock panel (see [`Panel`]).
+    pub fn add_panel(&mut self, panel: Panel) {
+        self.plugins.panels.retain(|p| p.title != panel.title);
+        self.plugins.panels.push(panel);
+    }
+
+    /// Adds a viewport tool (see [`ViewportTool`]).
+    pub fn add_tool(&mut self, tool: ViewportTool) {
+        self.plugins.tools.retain(|t| t.id != tool.id);
+        self.plugins.tools.push(tool);
+    }
+
+    /// Adds inspector rows under every `component`.
+    pub fn add_inspector(
+        &mut self,
+        component: impl Into<String>,
+        build: impl Fn(&Editor, &str, &Value) -> Vec<PanelItem> + Send + Sync + 'static,
+    ) {
+        let build: InspectorBuild = Arc::new(build);
+        self.plugins.inspectors.push((component.into(), build));
+    }
+
+    /// Lets `doc.*` actions open files of `kind`.
+    pub fn register_document(&mut self, kind: DocumentKind) -> Result<(), String> {
+        self.docs.register(kind)
+    }
+
+    /// Open plugin documents.
+    pub fn documents(&self) -> &crate::docs::Documents {
+        &self.docs
+    }
+
+    /// The active document (`doc.open`), if it is open.
+    pub fn active_document(&self) -> Option<(&str, &dyn Document)> {
+        let path = self.state.document.as_deref()?;
+        Some((path, self.docs.get(path)?))
+    }
+
+    /// The active document as `T`, if it is one.
+    pub fn active_as<T: Document>(&self) -> Option<(&str, &T)> {
+        let (path, doc) = self.active_document()?;
+        Some((path, doc.as_any().downcast_ref()?))
+    }
+
+    /// A plugin tool's settings (`tool.set`), or null.
+    pub fn tool_settings(&self, tool: &str) -> &Value {
+        static NULL: Value = Value::Null;
+        self.state.tools.get(tool).unwrap_or(&NULL)
+    }
+
+    /// Opens `path` (under the asset root) if needed and applies one
+    /// document operation as an undoable step. Plugin actions call this.
+    pub fn edit_document(&mut self, path: Option<&str>, op: &Value) -> Result<Value, String> {
+        let path = match path {
+            Some(p) => p.to_owned(),
+            None => self
+                .state
+                .document
+                .clone()
+                .ok_or("no active document; doc.open one first")?,
+        };
+        let path = self.docs.open(&self.assets_root, &path, None)?;
+        self.docs.reconcile(self.session.undo_len());
+        let undo = self.docs.apply(&path, op, true)?;
+        self.docs.undo.push(Step::Doc {
+            path: path.clone(),
+            op: op.clone(),
+            undo,
+        });
+        self.docs.redo.clear();
+        self.session.clear_redo();
+        self.revision += 1;
+        Ok(json!({"path": path}))
+    }
+
+    fn undo_any(&mut self) -> Result<Value, String> {
+        self.docs.reconcile(self.session.undo_len());
+        match self.docs.undo.pop() {
+            Some(Step::Doc { path, op, undo }) => {
+                let redo = self.docs.apply(&path, &undo, false);
+                let redo = match redo {
+                    Ok(r) => r,
+                    Err(e) => {
+                        self.docs.undo.push(Step::Doc { path, op, undo });
+                        return Err(e);
+                    }
+                };
+                let _ = redo;
+                self.docs.redo.push(Step::Doc {
+                    path: path.clone(),
+                    op,
+                    undo: undo.clone(),
+                });
+                self.revision += 1;
+                Ok(json!({"document": path, "op": undo}))
+            }
+            Some(Step::Scene) | None => {
+                let c = self.session.undo().map_err(|e| e.to_string())?;
+                self.docs.redo.push(Step::Scene);
+                serde_json::to_value(c).map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    fn redo_any(&mut self) -> Result<Value, String> {
+        self.docs.reconcile(self.session.undo_len());
+        match self.docs.redo.pop() {
+            Some(Step::Doc { path, op, .. }) => {
+                let undo = self.docs.apply(&path, &op, true)?;
+                self.docs.undo.push(Step::Doc {
+                    path: path.clone(),
+                    op: op.clone(),
+                    undo,
+                });
+                self.revision += 1;
+                Ok(json!({"document": path, "op": op}))
+            }
+            Some(Step::Scene) | None => {
+                let c = self.session.redo().map_err(|e| e.to_string())?;
+                // The scene step is back on the undo list.
+                self.docs.undo.push(Step::Scene);
+                serde_json::to_value(c).map_err(|e| e.to_string())
+            }
+        }
     }
 
     pub fn session(&self) -> &EditSession {
@@ -455,13 +603,65 @@ impl Editor {
         }
         match action {
             A::Edit(c) => self.edit(vec![c]),
-            A::Undo {} => {
-                let c = self.session.undo().map_err(|e| e.to_string())?;
-                serde_json::to_value(c).map_err(|e| e.to_string())
+            A::Undo {} => self.undo_any(),
+            A::Redo {} => self.redo_any(),
+            A::DocOpen {
+                path,
+                kind,
+                activate,
+            } => {
+                let path = self.docs.open(&self.assets_root, &path, kind.as_deref())?;
+                if activate {
+                    self.state.document = Some(path.clone());
+                }
+                self.revision += 1;
+                Ok(json!({"path": path, "summary": self.docs.get(&path).map(|d| d.summary())}))
             }
-            A::Redo {} => {
-                let c = self.session.redo().map_err(|e| e.to_string())?;
-                serde_json::to_value(c).map_err(|e| e.to_string())
+            A::DocEdit { path, op } => self.edit_document(path.as_deref(), &op),
+            A::DocSave { path } => {
+                let written = self.docs.save(path.as_deref())?;
+                self.revision += 1;
+                Ok(json!(written))
+            }
+            A::DocClose { path, discard } => {
+                self.docs.close(&path, discard)?;
+                let path = crate::docs::clean_path(&path)?;
+                if self.state.document.as_deref() == Some(path.as_str()) {
+                    self.state.document = None;
+                }
+                self.bump()
+            }
+            A::DocList {} => Ok(self.docs.list()),
+            A::ToolSelect { tool } => {
+                if let Some(t) = &tool
+                    && self.plugins.tool(t).is_none()
+                {
+                    return Err(format!("no tool '{t}'"));
+                }
+                self.state.tool = tool;
+                self.bump()
+            }
+            A::ToolSet { tool, settings } => {
+                let Value::Object(new) = settings else {
+                    return Err("settings must be an object".into());
+                };
+                let entry = self
+                    .state
+                    .tools
+                    .entry(tool)
+                    .or_insert_with(|| Value::Object(Default::default()));
+                if !entry.is_object() {
+                    *entry = Value::Object(Default::default());
+                }
+                let map = entry.as_object_mut().expect("made an object");
+                for (k, v) in new {
+                    if v.is_null() {
+                        map.remove(&k);
+                    } else {
+                        map.insert(k, v);
+                    }
+                }
+                self.bump()
             }
             A::SceneNew { name, path } => {
                 let session = EditSession::new(
@@ -1008,9 +1208,16 @@ impl Editor {
         let mut v = serde_json::to_value(&self.state).unwrap_or(Value::Null);
         if let Value::Object(o) = &mut v {
             o.insert("dirty".into(), Value::Bool(self.session.is_dirty()));
+            o.insert("documents_dirty".into(), Value::Bool(self.docs.any_dirty()));
             o.insert("scene".into(), Value::String(self.scene().name.clone()));
-            o.insert("can_undo".into(), Value::Bool(self.session.can_undo()));
-            o.insert("can_redo".into(), Value::Bool(self.session.can_redo()));
+            o.insert(
+                "can_undo".into(),
+                Value::Bool(self.session.can_undo() || !self.docs.undo.is_empty()),
+            );
+            o.insert(
+                "can_redo".into(),
+                Value::Bool(self.session.can_redo() || !self.docs.redo.is_empty()),
+            );
         }
         v
     }

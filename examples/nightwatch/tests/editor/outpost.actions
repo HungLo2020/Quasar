@@ -1,0 +1,17 @@
+{"action": "brush.create", "args": {"path": "maps/outpost.json", "name": "outpost"}}
+{"action": "brush.add", "args": {"min": [-6.5, -1.0, -4.5], "max": [6.5, 0.0, 4.5]}}
+{"action": "brush.add", "args": {"min": [-6.5, 0.0, 4.25], "max": [6.5, 4.0, 4.5]}}
+{"action": "brush.add", "args": {"min": [-6.5, 0.0, -4.5], "max": [6.5, 4.0, -4.25]}}
+{"action": "brush.add", "args": {"min": [-6.5, 0.0, -4.25], "max": [-6.25, 4.0, 4.25]}}
+{"action": "brush.add", "args": {"min": [6.25, 0.0, -4.25], "max": [6.5, 4.0, 4.25]}}
+{"action": "brush.add", "args": {"min": [-0.125, 0.0, -4.25], "max": [0.125, 4.0, -1.0]}}
+{"action": "brush.add", "args": {"min": [-0.125, 0.0, 1.0], "max": [0.125, 4.0, 4.25]}}
+{"action": "brush.add", "args": {"min": [-0.125, 2.5, -1.0], "max": [0.125, 4.0, 1.0]}}
+{"action": "brush.add", "args": {"min": [2.0, 0.0, 2.0], "max": [3.0, 1.0, 3.0]}}
+{"action": "brush.move", "args": {"index": 8, "offset": [1.0, 0.0, 0.0]}}
+{"action": "brush.add", "args": {"min": [-3.0, 0.0, -0.5], "max": [-2.0, 1.0, 0.5]}}
+{"action": "undo"}
+{"action": "brush.insert", "args": {"list": "cells", "value": {"name": "west", "shape": {"box": {"min": [-6.25, 0.0, -4.25], "max": [0.0, 4.0, 4.25]}}}}}
+{"action": "brush.insert", "args": {"list": "cells", "value": {"name": "east", "shape": {"box": {"min": [0.0, 0.0, -4.25], "max": [6.25, 4.0, 4.25]}}}}}
+{"action": "brush.insert", "args": {"list": "portals", "value": {"cells": ["west", "east"], "points": [[0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [0.0, 2.5, 1.0], [0.0, 2.5, -1.0]]}}}
+{"action": "doc.save"}

@@ -33,6 +33,15 @@ pub struct EditorState {
     pub hidden: Vec<String>,
     /// Nodes that can't be picked in the viewport.
     pub locked: Vec<String>,
+    /// The plugin document tools edit (`doc.open`), relative to the asset
+    /// root.
+    pub document: Option<String>,
+    /// The active plugin viewport tool (`tool.select`); none is the
+    /// transform gizmo.
+    pub tool: Option<String>,
+    /// Plugin tools' settings by tool id (`tool.set`), and other plugin
+    /// view state.
+    pub tools: std::collections::BTreeMap<String, Value>,
 }
 
 impl EditorState {

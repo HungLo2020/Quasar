@@ -126,6 +126,26 @@ fn samples() -> Vec<EditorAction> {
         A::Pause {},
         A::Step { ticks: 1 },
         A::Stop { keep: false },
+        A::DocOpen {
+            path: "a.structure.json".into(),
+            kind: None,
+            activate: true,
+        },
+        A::DocEdit {
+            path: None,
+            op: json!({}),
+        },
+        A::DocSave { path: None },
+        A::DocClose {
+            path: "a.structure.json".into(),
+            discard: false,
+        },
+        A::DocList {},
+        A::ToolSelect { tool: None },
+        A::ToolSet {
+            tool: "voxel.place".into(),
+            settings: json!({}),
+        },
         A::Screenshot {
             path: "x.png".into(),
             width: None,

@@ -238,6 +238,7 @@ impl Context {
         }
         #[cfg(feature = "gui")]
         editor.set_screenshot_hook(Some(crate::gui::offscreen_hook(self.painter.clone())));
+        crate::tools::install(&mut editor)?;
         if let Some(setup) = &self.setup {
             setup(&mut editor);
         }

@@ -254,6 +254,16 @@ impl EditSession {
         self.undo.iter().map(|(c, _)| c.clone()).collect()
     }
 
+    /// How many commands `undo` can undo.
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Forgets undone commands (another kind of edit happened after them).
+    pub fn clear_redo(&mut self) {
+        self.redo.clear();
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

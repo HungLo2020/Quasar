@@ -12,6 +12,7 @@
 //! same scene. Only view details (tree folding, scroll positions, the
 //! open menu) stay inside the workbench.
 use crate::action::{ActionRequest, EditorAction, SelectMode};
+use crate::plugin::PanelItem;
 use crate::state::{CameraState, GizmoMode, GizmoSpace, PlayMode, ViewMode};
 use crate::view::{self, GizmoDrag, GizmoHandle, ViewCamera, ViewPaint};
 use crate::xform::{self, Xform};
@@ -52,6 +53,23 @@ pub const THUMB_BASE: u64 = 0x5448_0000_0000; // "TH"
 /// The default arrangement: Scene and Assets on the left, the viewport
 /// above Console and History in the middle, the Inspector on the right.
 pub fn default_layout() -> DockLayout {
+    layout_with(&[])
+}
+
+/// The default layout with plugin panels as tabs beside the Console.
+pub fn default_layout_for(editor: &Editor) -> DockLayout {
+    let panels: Vec<&str> = editor
+        .plugins()
+        .panels
+        .iter()
+        .map(|p| p.title.as_str())
+        .collect();
+    layout_with(&panels)
+}
+
+fn layout_with(extra: &[&str]) -> DockLayout {
+    let mut bottom = vec![CONSOLE, HISTORY];
+    bottom.extend(extra.iter().filter(|p| !PANELS.contains(p)));
     DockLayout::new(DockNode::split(
         DockAxis::Horizontal,
         0.2,
@@ -68,7 +86,7 @@ pub fn default_layout() -> DockLayout {
                 DockAxis::Vertical,
                 0.74,
                 DockNode::tabs(&[VIEWPORT]),
-                DockNode::tabs(&[CONSOLE, HISTORY]),
+                DockNode::tabs(&bottom),
             ),
             DockNode::tabs(&[INSPECTOR]),
         ),
@@ -154,6 +172,12 @@ enum Drag {
         index: usize,
         start: [f32; 2],
         active: bool,
+    },
+    /// A plugin tool gesture: pointer positions so far.
+    Tool {
+        points: Vec<[f32; 2]>,
+        shift: bool,
+        control: bool,
     },
 }
 
@@ -394,11 +418,64 @@ impl Workbench {
         }
     }
 
-    /// What the viewport draws this frame (grid, markers, gizmo).
+    /// What the viewport draws this frame (grid, markers, gizmo, and the
+    /// active plugin tool's drawing).
     pub fn viewport_paint(&self, editor: &Editor) -> Option<(Rect, Vec<ViewPaint>)> {
         let view = self.view(editor)?;
         let world = self.world(editor);
-        Some((view.rect, view::paint(editor, &view, &world, self.hot)))
+        let mut paint = view::paint(editor, &view, &world, self.hot);
+        paint.extend(self.tool_paint(editor, &view));
+        Some((view.rect, paint))
+    }
+
+    /// What plugin tools draw: each tool draws its active document, and
+    /// the active tool also previews the gesture in progress.
+    pub fn tool_paint(&self, editor: &Editor, view: &ViewCamera) -> Vec<ViewPaint> {
+        let gesture = match &self.drag {
+            Some(Drag::Tool {
+                points,
+                shift,
+                control,
+            }) => self.tool_input(editor, points, *shift, *control),
+            _ => None,
+        };
+        let active = editor.state().tool.as_deref();
+        let mut out = Vec::new();
+        for tool in &editor.plugins().tools {
+            if let Some(draw) = &tool.paint {
+                let input = gesture
+                    .as_ref()
+                    .filter(|_| active == Some(tool.id.as_str()));
+                out.extend(draw(editor, view, input));
+            }
+        }
+        out
+    }
+
+    /// A tool gesture's rays and ground points for window points.
+    fn tool_input(
+        &self,
+        editor: &Editor,
+        points: &[[f32; 2]],
+        shift: bool,
+        control: bool,
+    ) -> Option<crate::plugin::ToolInput> {
+        let view = self.view(editor)?;
+        let first = *points.first()?;
+        let dragged = points
+            .iter()
+            .any(|p| (p[0] - first[0]).hypot(p[1] - first[1]) > 4.0);
+        Some(crate::plugin::ToolInput {
+            mode: view.mode,
+            rays: points.iter().map(|p| view.ray(*p)).collect(),
+            ground: points
+                .iter()
+                .map(|p| view::ground_point(&view, *p))
+                .collect(),
+            shift,
+            control,
+            dragged,
+        })
     }
 
     /// The rectangle of a named part, for hosts and tests: `menu:Edit`,
@@ -493,8 +570,13 @@ impl Workbench {
             "f8" => Some(EditorAction::Stop { keep: false }),
             _ => None,
         };
+        let save_docs = matches!(action, Some(EditorAction::SceneSave { .. }))
+            && editor.documents().any_dirty();
         if let Some(action) = action {
             self.perform_action(editor, action);
+        }
+        if save_docs {
+            self.perform_action(editor, EditorAction::DocSave { path: None });
         }
         std::mem::take(&mut self.out)
     }
@@ -577,11 +659,11 @@ impl Workbench {
             return;
         }
         self.layout = if source.is_null() {
-            default_layout()
+            default_layout_for(editor)
         } else {
             serde_json::from_value(source.clone()).unwrap_or_else(|e| {
                 self.status = format!("layout ignored: {e}");
-                default_layout()
+                default_layout_for(editor)
             })
         };
         self.layout_source = Some(source.clone());
@@ -653,6 +735,34 @@ impl Workbench {
                     self.drag = None;
                     if active {
                         self.drop_asset(editor, index, p);
+                    }
+                }
+            }
+            Drag::Tool {
+                mut points,
+                shift,
+                control,
+            } => {
+                let last = *points.last().expect("a gesture starts with a point");
+                if (p[0] - last[0]).hypot(p[1] - last[1]) >= 3.0 {
+                    points.push(p);
+                }
+                if input.primary_down {
+                    self.drag = Some(Drag::Tool {
+                        points,
+                        shift,
+                        control,
+                    });
+                } else {
+                    self.drag = None;
+                    let request = (|| {
+                        let tool = editor.plugins().tool(editor.state().tool.as_deref()?)?;
+                        let gesture = tool.gesture.clone();
+                        let input = self.tool_input(editor, &points, shift, control)?;
+                        gesture(editor, &input)
+                    })();
+                    if let Some(request) = request {
+                        self.perform(editor, request);
                     }
                 }
             }
@@ -852,6 +962,13 @@ impl Workbench {
         };
         let p = [view.rect.x + local.x, view.rect.y + local.y];
         match button {
+            PointerButton::Primary if editor.state().tool.is_some() => {
+                self.drag = Some(Drag::Tool {
+                    points: vec![p],
+                    shift: modifiers.shift,
+                    control: modifiers.control,
+                });
+            }
             PointerButton::Primary => {
                 let world = self.world(editor);
                 if let Some(g) = view::Gizmo::for_editor(editor, &view, &world)
@@ -1235,6 +1352,31 @@ impl Workbench {
                 act(EditorAction::ViewMode { mode }),
                 40.0,
             );
+        }
+        let plugin_tools = &editor.plugins().tools;
+        if !plugin_tools.is_empty() {
+            add(ui, tools, Widget::Spacer, fixed(8.0, row));
+            toggle(
+                ui,
+                &mut parts,
+                "Select",
+                state.tool.is_none(),
+                act(EditorAction::ToolSelect { tool: None }),
+                60.0,
+            );
+            for tool in plugin_tools {
+                let width = tool.label.chars().count() as f32 * self.theme.font_size * 0.6 + 20.0;
+                toggle(
+                    ui,
+                    &mut parts,
+                    &tool.label,
+                    state.tool.as_deref() == Some(tool.id.as_str()),
+                    act(EditorAction::ToolSelect {
+                        tool: Some(tool.id.clone()),
+                    }),
+                    width,
+                );
+            }
         }
         add(
             ui,
@@ -1809,14 +1951,20 @@ fn build_panel(
                 LayoutItem::fill(),
             );
         }
-        _ => {
-            add(
-                ui,
-                content,
-                label(&format!("{panel}: no such panel"), TextStyle::Dim),
-                line,
-            );
-        }
+        _ => match editor.plugins().panel(panel) {
+            Some(p) => {
+                let items = (p.build)(editor);
+                plugin_items(ui, content, &items, parts, cmd, row);
+            }
+            None => {
+                add(
+                    ui,
+                    content,
+                    label(&format!("{panel}: no such panel"), TextStyle::Dim),
+                    line,
+                );
+            }
+        },
     }
     for (name, node) in [
         ("input:filter", parts.filter),
@@ -1827,6 +1975,58 @@ fn build_panel(
             && !parts.named.iter().any(|(n, _)| n == name)
         {
             parts.named.push((name.into(), node));
+        }
+    }
+}
+
+/// Builds plugin panel or inspector items.
+fn plugin_items(
+    ui: &mut Ui,
+    parent: NodeId,
+    items: &[PanelItem],
+    parts: &mut Parts,
+    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
+    row: f32,
+) {
+    let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
+    for item in items {
+        match item {
+            PanelItem::Heading(text) => {
+                add(ui, parent, label(text, TextStyle::Heading), line);
+            }
+            PanelItem::Text(text) => {
+                add(ui, parent, label(text, TextStyle::Small), line);
+            }
+            PanelItem::Button {
+                label: text,
+                request,
+                on,
+            } => {
+                let a = cmd(parts, Command::Act(request.clone()));
+                let b = add(ui, parent, button(text, a), line);
+                if *on {
+                    let _ = ui.set_colors(
+                        b,
+                        Some(WidgetColors {
+                            background: Some(Color::rgb(70, 104, 156)),
+                            ..WidgetColors::default()
+                        }),
+                    );
+                }
+                parts.named.push((format!("button:{text}"), b));
+            }
+            PanelItem::Row(children) => {
+                let r = add(ui, parent, hstack(3.0, Edges::ZERO), line);
+                for child in children {
+                    let cell = add(
+                        ui,
+                        r,
+                        vstack(0.0, Edges::ZERO),
+                        LayoutItem::size(Length::Fill, Length::Fixed(row)),
+                    );
+                    plugin_items(ui, cell, std::slice::from_ref(child), parts, cmd, row);
+                }
+            }
         }
     }
 }
@@ -1944,6 +2144,12 @@ fn build_inspector(
         let rows = property_rows(&id, component, value);
         if let Ok(grid) = PropertyGrid::build(ui, content, rows, 92.0, row) {
             parts.grids.push(grid);
+        }
+        for (name, build) in &editor.plugins().inspectors {
+            if name == component {
+                let items = build(editor, &id, value);
+                plugin_items(ui, content, &items, parts, cmd, row);
+            }
         }
     }
     let components = editor.schema().components();
