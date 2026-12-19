@@ -418,7 +418,11 @@ fn inspector_shows_fields_the_scene_file_leaves_out() {
     p.frame(UiInput::default());
     // Rotation and scale come from the component's defaults.
     assert!(p.bench.part("field:lamp:Transform.scale").is_some());
-    assert!(p.bench.part("field:lamp:Transform.rotation#euler").is_some());
+    assert!(
+        p.bench
+            .part("field:lamp:Transform.rotation#euler")
+            .is_some()
+    );
     p.type_into("field:lamp:Transform.scale", "2");
     assert_eq!(
         p.editor.scene().get("lamp:Transform.scale"),
@@ -428,4 +432,32 @@ fn inspector_shows_fields_the_scene_file_leaves_out() {
         p.editor.scene().get("lamp:Transform.translation"),
         Some(&json!([1.0, 2.0, 3.0]))
     );
+}
+
+#[test]
+fn palette_actions_with_arguments_open_a_form() {
+    let mut p = Person::new();
+    p.bench.open_form(&p.editor, "camera.zoom");
+    p.frame(UiInput::default());
+    let form = p.bench.form().expect("a form");
+    assert_eq!(form.fields[0].key, "factor");
+    // Missing required arguments keep the form open with the reason.
+    p.click("button:form submit");
+    p.frame(UiInput::default());
+    assert!(
+        p.bench
+            .form()
+            .unwrap()
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("required")
+    );
+    p.type_into("form:factor", "0.5");
+    assert!(p.bench.form().is_none(), "Enter submits");
+    assert_eq!(p.performed.last().unwrap().action, "camera.zoom");
+    // Escape cancels.
+    p.bench.open_form(&p.editor, "camera.zoom");
+    p.bench.shortcut(&mut p.editor, "escape");
+    assert!(p.bench.form().is_none());
 }

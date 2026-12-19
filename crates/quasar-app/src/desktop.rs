@@ -1109,7 +1109,10 @@ mod tests {
             report_desktop_error(DesktopErrorPolicy::Fail, &mut last, Some("opaque region")),
             Ok(())
         );
-        assert_eq!(report_desktop_error(DesktopErrorPolicy::Fail, &mut last, None), Ok(()));
+        assert_eq!(
+            report_desktop_error(DesktopErrorPolicy::Fail, &mut last, None),
+            Ok(())
+        );
         assert_eq!(
             report_desktop_error(DesktopErrorPolicy::Fail, &mut last, Some("again")),
             Err("again".to_owned())
@@ -1121,5 +1124,4 @@ mod tests {
         );
         assert_eq!(AppConfig::default().desktop_errors, DesktopErrorPolicy::Log);
     }
-
 }

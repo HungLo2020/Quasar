@@ -302,6 +302,10 @@ enum Command {
     Palette,
     /// Opens the palette with a command line to finish (`ui:palette:LINE`).
     PaletteWith(String),
+    /// Opens a form for an action's arguments (`ui:form:ACTION`).
+    Form(String),
+    FormSubmit,
+    FormCancel,
     /// Shows a panel, then performs the request (`ui:show:PANEL:REQUEST`).
     ShowAct(String, ActionRequest),
     Quit,
@@ -327,6 +331,7 @@ impl Command {
                 Some(Self::ShowAct(panel.to_owned(), request))
             }
             t if t.starts_with("ui:tab:") => Some(Self::Tab(t["ui:tab:".len()..].to_owned())),
+            t if t.starts_with("ui:form:") => Some(Self::Form(t["ui:form:".len()..].to_owned())),
             t if t.starts_with("ui:add_component:") => Some(Self::AddComponentNamed(
                 t["ui:add_component:".len()..].to_owned(),
             )),
@@ -381,6 +386,8 @@ struct Parts {
     rename: Option<NodeId>,
     status: Option<NodeId>,
     palette_input: Option<NodeId>,
+    /// The open form's inputs and the field each edits.
+    form_inputs: Vec<(NodeId, usize)>,
     palette_list: Option<NodeId>,
     /// Plugin panel pictures: image ID and file.
     images: Vec<(u64, std::path::PathBuf)>,
@@ -406,6 +413,10 @@ pub struct Workbench {
     tree: TreeState,
     tree_rows: Vec<TreeRow>,
     tree_scroll: usize,
+    /// An action's arguments being filled in (a dialog).
+    form: Option<crate::form::Form>,
+    /// The form field that had focus, kept across rebuilds.
+    form_focus: usize,
     component_index: usize,
     asset_index: usize,
     asset_items: Vec<AssetItem>,
@@ -464,6 +475,8 @@ impl Workbench {
             tree: TreeState::default(),
             tree_rows: Vec::new(),
             tree_scroll: 0,
+            form: None,
+            form_focus: 0,
             component_index: 0,
             asset_index: 0,
             asset_items: Vec::new(),
@@ -788,7 +801,18 @@ impl Workbench {
         if result.is_err() {
             self.generation += 1;
         }
+        let opened_code = result.is_ok() && opens_code(&request);
         self.out.performed.push((request, result));
+        if opened_code {
+            self.show_panel(editor, CODE);
+        }
+    }
+
+    /// Brings a panel's tab to the front (opening it if closed).
+    fn show_panel(&mut self, editor: &mut Editor, panel: &str) {
+        if self.dock.show(panel) {
+            self.commit_layout(editor);
+        }
     }
 
     fn perform_action(&mut self, editor: &mut Editor, action: EditorAction) {
@@ -805,6 +829,14 @@ impl Workbench {
             .and_then(|id| self.ui.node(id))
             .is_some_and(|n| matches!(n.widget, Widget::TextInput { .. }));
         let chord = normalize_chord(chord).unwrap_or_else(|_| chord.to_ascii_lowercase());
+        if self.form.is_some() {
+            // The dialog owns the keyboard: Escape cancels, the rest types.
+            if chord == "escape" {
+                self.form = None;
+                self.generation += 1;
+            }
+            return std::mem::take(&mut self.out);
+        }
         if !self.code.allows_shortcut(&chord) && self.palette.is_none() {
             return std::mem::take(&mut self.out);
         }
@@ -877,6 +909,94 @@ impl Workbench {
         std::mem::take(&mut self.out)
     }
 
+    /// Opens a form for `action`'s arguments (New component, New system, Add
+    /// field, and any palette action that needs arguments).
+    pub fn open_form(&mut self, editor: &Editor, action: &str) {
+        let Some(info) = editor.actions().into_iter().find(|a| a.name == action) else {
+            self.status = format!("no action {action}");
+            self.generation += 1;
+            return;
+        };
+        let Some(mut form) =
+            crate::form::Form::for_action(&info.name, &info.description, &info.args)
+        else {
+            self.status = format!("{action} takes no arguments: run it from the palette");
+            self.generation += 1;
+            return;
+        };
+        if action == "code.field.add" {
+            let mut components = editor.schema().components();
+            components.retain(|c| !BUILT_IN_COMPONENTS.contains(&c.as_str()));
+            form = form.with_choices("component", components);
+            if let Some(selected) = editor
+                .state()
+                .primary()
+                .and_then(|id| editor.scene().node(id))
+                .and_then(|n| {
+                    n.components
+                        .keys()
+                        .find(|c| !BUILT_IN_COMPONENTS.contains(&c.as_str()))
+                        .cloned()
+                })
+            {
+                form.set("component", &selected);
+            }
+        }
+        self.form = Some(form);
+        self.form_focus = 0;
+        self.generation += 1;
+    }
+
+    /// The open form, if any.
+    pub fn form(&self) -> Option<&crate::form::Form> {
+        self.form.as_ref()
+    }
+
+    /// Fills a field of the open form (for agents and tests).
+    pub fn form_set(&mut self, key: &str, value: &str) {
+        if let Some(form) = &mut self.form {
+            form.set(key, value);
+            self.generation += 1;
+        }
+    }
+
+    /// Performs the open form's action; on an error the form stays open and
+    /// shows it.
+    pub fn submit_form(&mut self, editor: &mut Editor) {
+        let Some(form) = self.form.clone() else {
+            return;
+        };
+        self.generation += 1;
+        let args = match form.args() {
+            Ok(args) => args,
+            Err(e) => {
+                if let Some(f) = &mut self.form {
+                    f.error = Some(e);
+                }
+                return;
+            }
+        };
+        let request = ActionRequest::new(form.action.clone(), args);
+        let result = editor.perform(request.clone());
+        match &result {
+            Ok(_) => {
+                self.form = None;
+                self.status = format!("{} done", request.action);
+            }
+            Err(e) => {
+                if let Some(f) = &mut self.form {
+                    f.error = Some(e.clone());
+                }
+                self.status = format!("{}: {e}", request.action);
+            }
+        }
+        let opened_code = result.is_ok() && opens_code(&request);
+        self.out.performed.push((request, result));
+        if opened_code {
+            self.show_panel(editor, CODE);
+        }
+    }
+
     /// Opens the command palette (Ctrl+Shift+P or F1): every action of the
     /// editor and its plugins, searchable; Enter runs the first match, or a
     /// typed line such as `camera.zoom factor=0.5`.
@@ -943,7 +1063,11 @@ impl Workbench {
     /// keyboard. Returns true when they were taken; the window then skips
     /// its own shortcuts for them.
     pub fn keys(&mut self, editor: &mut Editor, keys: &[crate::keys::KeyPress]) -> bool {
-        if keys.is_empty() || self.palette.is_some() || self.ui_field_focused() {
+        if keys.is_empty()
+            || self.palette.is_some()
+            || self.form.is_some()
+            || self.ui_field_focused()
+        {
             return false;
         }
         let mut done = Vec::new();
@@ -1002,6 +1126,10 @@ impl Workbench {
         if required.is_empty() {
             self.palette = None;
             self.perform(editor, ActionRequest::new(info.name.clone(), json!({})));
+        } else if crate::form::Form::for_action(&info.name, &info.description, &info.args).is_some()
+        {
+            self.palette = None;
+            self.open_form(editor, &info.name);
         } else {
             self.palette = Some(format!("{} ", info.name));
             self.status = format!(
@@ -1438,6 +1566,27 @@ impl Workbench {
                     self.perform_action(editor, EditorAction::Edit(command));
                 }
             }
+            UiEvent::TextChanged { id, text } if p.form_inputs.iter().any(|(n, _)| n == id) => {
+                let i = p.form_inputs.iter().find(|(n, _)| n == id).unwrap().1;
+                if let Some(f) = self.form.as_mut().and_then(|f| f.fields.get_mut(i)) {
+                    f.text = text.clone();
+                }
+                self.form_focus = i;
+            }
+            UiEvent::Changed { id, value } if p.form_inputs.iter().any(|(n, _)| n == id) => {
+                let i = p.form_inputs.iter().find(|(n, _)| n == id).unwrap().1;
+                if let Some(f) = self.form.as_mut().and_then(|f| f.fields.get_mut(i)) {
+                    f.choice = match value {
+                        UiValue::UInt(v) => *v as usize,
+                        UiValue::Bool(b) => usize::from(*b),
+                        _ => f.choice,
+                    };
+                }
+                self.form_focus = i;
+            }
+            UiEvent::Submitted { id, .. } if p.form_inputs.iter().any(|(n, _)| n == id) => {
+                self.submit_form(editor);
+            }
             UiEvent::TextChanged { id, text } if Some(*id) == p.palette_input => {
                 self.palette = Some(text.clone());
                 self.generation += 1;
@@ -1572,6 +1721,12 @@ impl Workbench {
                 self.commit_layout(editor);
             }
             Command::Palette => self.open_palette(),
+            Command::Form(action) => self.open_form(editor, &action),
+            Command::FormSubmit => self.submit_form(editor),
+            Command::FormCancel => {
+                self.form = None;
+                self.generation += 1;
+            }
             Command::PaletteWith(line) => {
                 self.palette = Some(line);
                 self.generation += 1;
@@ -1628,9 +1783,12 @@ impl Workbench {
                     self.generation += 1;
                     return;
                 }
-                let anchor = self
-                    .part("button:Add component")
-                    .unwrap_or(Rect::new(self.rect.x, self.rect.y, 200.0, 0.0));
+                let anchor = self.part("button:Add component").unwrap_or(Rect::new(
+                    self.rect.x,
+                    self.rect.y,
+                    200.0,
+                    0.0,
+                ));
                 self.open_menu_near(items, anchor);
             }
             Command::AddComponentNamed(component) => {
@@ -1885,6 +2043,14 @@ impl Workbench {
         self.ui.set_open_select(open_select);
         if let Some(input) = self.parts.palette_input {
             self.ui.focus(Some(input));
+        } else if let Some((input, _)) = self
+            .parts
+            .form_inputs
+            .iter()
+            .find(|(_, i)| *i == self.form_focus)
+            .or(self.parts.form_inputs.first())
+        {
+            self.ui.focus(Some(*input));
         }
     }
 
@@ -2297,8 +2463,148 @@ impl Workbench {
             parts.named.push(("input:palette".into(), input));
             parts.named.push(("palette".into(), list));
         }
+        if let Some(form) = &self.form {
+            build_form(ui, form, rect, row, &mut parts, &mut cmd);
+        }
         self.parts = parts;
     }
+}
+
+/// The dialog for an action's arguments: a field per argument, the error,
+/// Cancel and the action's button.
+fn build_form(
+    ui: &mut Ui,
+    form: &crate::form::Form,
+    rect: Rect,
+    row: f32,
+    parts: &mut Parts,
+    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
+) {
+    use crate::form::FormKind;
+    let width = (rect.width * 0.4).clamp(420.0, 620.0);
+    let extra = usize::from(form.error.is_some()) + usize::from(!form.description.is_empty());
+    let height =
+        row * (form.fields.len() + extra + 2) as f32 + 6.0 * (form.fields.len() + 4) as f32 + 24.0;
+    // A dim full-window backdrop that takes the clicks behind the dialog.
+    let backdrop = ui.add_root(
+        Widget::Panel {
+            layout: PanelLayout::Absolute,
+            padding: Edges::ZERO,
+            clip: false,
+            scrollable: false,
+        },
+        LayoutItem::fill(),
+        Layer::Overlay,
+        true,
+    );
+    let _ = ui.set_style(
+        backdrop,
+        Some(NodeStyle::filled(quasar_ui::Color::rgba(0, 0, 0, 110))),
+    );
+    let dialog = add(
+        ui,
+        backdrop,
+        vstack(6.0, Edges::all(12.0)),
+        LayoutItem {
+            width: Length::Fixed(width),
+            height: Length::Fixed(height),
+            offset: Vec2::new(
+                (rect.width - width) / 2.0,
+                (rect.height * 0.22).max(MENU_HEIGHT + 8.0),
+            ),
+            ..LayoutItem::auto()
+        },
+    );
+    let theme = ui.theme().clone();
+    let _ = ui.set_style(
+        dialog,
+        Some(NodeStyle {
+            background: Some(theme.panel_alt),
+            border: Some(quasar_ui::Border {
+                width: 1.0,
+                color: theme.accent,
+            }),
+            radius: 6.0,
+        }),
+    );
+    let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
+    add(ui, dialog, label(&form.title, TextStyle::Heading), line);
+    if !form.description.is_empty() {
+        let d = add(
+            ui,
+            dialog,
+            Widget::Label {
+                text: UiText::literal(&form.description),
+                style: TextStyle::Small,
+                wrap: quasar_ui::LabelWrap::None,
+                max_width: None,
+            },
+            line,
+        );
+        let _ = ui.set_tooltip(d, Some(quasar_ui::Tooltip::text(form.description.clone())));
+    }
+    let label_width = 110.0;
+    for (i, field) in form.fields.iter().enumerate() {
+        let r = add(ui, dialog, hstack(6.0, Edges::ZERO), line);
+        let name = if field.required {
+            format!("{} *", field.label)
+        } else {
+            field.label.clone()
+        };
+        add(
+            ui,
+            r,
+            label(&name, TextStyle::Small),
+            fixed(label_width, row).with_align(quasar_ui::Align::Center),
+        );
+        let input = match &field.kind {
+            FormKind::Choice(options) => add(
+                ui,
+                r,
+                Widget::Select {
+                    label: UiText::literal(""),
+                    options: options.iter().map(UiText::literal).collect(),
+                    selected: field.choice.min(options.len().saturating_sub(1)),
+                    action: None,
+                },
+                LayoutItem::fill(),
+            ),
+            FormKind::Bool => add(
+                ui,
+                r,
+                Widget::Checkbox {
+                    label: UiText::literal(""),
+                    checked: field.choice == 1,
+                    action: None,
+                },
+                LayoutItem::fill(),
+            ),
+            _ => add(
+                ui,
+                r,
+                text_input(&field.text, &field.hint),
+                LayoutItem::fill(),
+            ),
+        };
+        if !field.hint.is_empty() {
+            let _ = ui.set_tooltip(input, Some(quasar_ui::Tooltip::text(field.hint.clone())));
+        }
+        parts.form_inputs.push((input, i));
+        parts.named.push((format!("form:{}", field.key), input));
+    }
+    if let Some(error) = &form.error {
+        let e = add(ui, dialog, label(error, TextStyle::Small), line);
+        let _ = ui.set_text_color(e, Some(quasar_ui::Color::rgb(240, 110, 100)));
+    }
+    let buttons = add(ui, dialog, hstack(8.0, Edges::ZERO), line);
+    add(ui, buttons, Widget::Spacer, LayoutItem::fill());
+    let a = cmd(parts, Command::FormCancel);
+    let b = add(ui, buttons, button("Cancel", a), fixed(96.0, row));
+    parts.named.push(("button:form cancel".into(), b));
+    let a = cmd(parts, Command::FormSubmit);
+    let b = add(ui, buttons, button(&form.title, a), fixed(150.0, row));
+    accent_button(ui, b);
+    parts.named.push(("button:form submit".into(), b));
 }
 
 fn apply_camera(cam: &mut CameraState, action: &EditorAction) {
@@ -2428,13 +2734,9 @@ fn menus(view: ViewMode, panels: &[(String, bool)], maximized: bool) -> Vec<Menu
                 MenuItem::new("Save all", "code.save all=true").separated(),
                 MenuItem::new("Format file", "code.format"),
                 MenuItem::new("Check (cargo check)", format!("ui:show:{CODE}:build.check")),
-                MenuItem::new("New component...", "ui:palette:code.component.new name=")
-                    .separated(),
-                MenuItem::new("New system...", "ui:palette:code.system.new name="),
-                MenuItem::new(
-                    "Add field...",
-                    "ui:palette:code.field.add component= name= type=",
-                ),
+                MenuItem::new("New component...", "ui:form:code.component.new").separated(),
+                MenuItem::new("New system...", "ui:form:code.system.new"),
+                MenuItem::new("Add field...", "ui:form:code.field.add"),
                 MenuItem::new("Rebuild and reopen editor", "editor.reload")
                     .shortcut("Ctrl+Shift+R")
                     .separated(),
@@ -3264,6 +3566,30 @@ fn build_inspector(
         parts.named.push(("button:Add component".into(), b));
     }
 }
+
+/// Whether a request shows a file in the code editor (so its tab comes to
+/// the front).
+fn opens_code(request: &ActionRequest) -> bool {
+    match request.action.as_str() {
+        "code.open" | "code.definition" => true,
+        "code.component.new" | "code.system.new" => request.args["open"].as_bool() != Some(false),
+        _ => false,
+    }
+}
+
+/// Components Quasar defines (their code is not in the game, so the code
+/// actions cannot add fields to them).
+const BUILT_IN_COMPONENTS: &[&str] = &[
+    "Transform",
+    "Replicated",
+    "SynchedData",
+    "Persistent",
+    "Camera",
+    "Mesh",
+    "Sprite",
+    "Light",
+    "Text",
+];
 
 /// `value` with every field of `default` it leaves out filled in (nested
 /// objects too).

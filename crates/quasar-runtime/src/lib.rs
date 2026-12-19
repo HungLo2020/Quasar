@@ -110,13 +110,14 @@ pub mod prelude {
     };
     #[cfg(feature = "desktop")]
     pub use crate::{
-        ActionBindings, DesktopErrorPolicy, DeviceEvents, FramePacing, NativeEvent, NativeEvents, PrimaryWindow,
-        WindowEvents, WindowRequests, WindowSize, WindowState, WindowedConfig, run_windowed,
+        ActionBindings, DesktopErrorPolicy, DeviceEvents, FramePacing, NativeEvent, NativeEvents,
+        PrimaryWindow, WindowEvents, WindowRequests, WindowSize, WindowState, WindowedConfig,
+        run_windowed,
     };
     pub use crate::{
         App, AppExit, Backlog, BetweenTicks, BetweenTicksWork, Clock, ClockMode, EngineJobs,
-        Extract, FixedRate, FixedTick, Frame, FramePlanner, FrameTime, FrozenTick, HeadlessRun, Input,
-        InputSchedule, JobsPlugin, ListenServer, ListenServerBuilder, ListenServerPlugin,
+        Extract, FixedRate, FixedTick, Frame, FramePlanner, FrameTime, FrozenTick, HeadlessRun,
+        Input, InputSchedule, JobsPlugin, ListenServer, ListenServerBuilder, ListenServerPlugin,
         LoopStage, PacingContext, PacingDecision, PacingPolicy, Plugin, PostTick, PreTick, Render,
         Role, ScheduleMode, ServerEvent, ServerHandle, ServerIdle, ServerLoopStats, ServerPacing,
         ServerProgress, ServerRun, ServerStatus, Shutdown, SprintReport, Startup, Suspend,

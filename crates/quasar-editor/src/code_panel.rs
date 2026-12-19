@@ -122,6 +122,10 @@ pub struct CodePanels {
     want_field: Option<Field>,
     /// Where the pointer rests over the code, and since when.
     rest: Option<([f32; 2], Instant, bool)>,
+    /// The open hover came from the pointer resting (not Ctrl+K).
+    pointer_hover: bool,
+    /// The side list's width last build (with the gap).
+    side_width: f32,
     pub clipboard: Option<SharedClipboard>,
     /// Rects of the text areas last frame.
     code_rect: Option<quasar_ui::Rect>,
@@ -140,6 +144,8 @@ impl Default for CodePanels {
             rename_open: false,
             want_field: None,
             rest: None,
+            pointer_hover: false,
+            side_width: SIDE_WIDTH + 3.0,
             clipboard: None,
             code_rect: None,
             term_rect: None,
@@ -577,11 +583,18 @@ impl CodePanels {
         // Side list and code area.
         let body = add(ui, content, hstack(3.0), LayoutItem::fill());
         if ws.side != SidePane::Hidden {
+            // Search hits and problems are long lines: give them more room.
+            let total = self.code_rect.map_or(900.0, |r| r.width) + self.side_width;
+            let width = match ws.side {
+                SidePane::Problems | SidePane::Search => (total * 0.42).clamp(SIDE_WIDTH, 620.0),
+                _ => SIDE_WIDTH,
+            };
+            self.side_width = width + 3.0;
             let side = add(
                 ui,
                 body,
                 vstack(3.0, Edges::ZERO),
-                LayoutItem::size(Length::Fixed(SIDE_WIDTH), Length::Fill),
+                LayoutItem::size(Length::Fixed(width), Length::Fill),
             );
             let mut items = Vec::new();
             match ws.side {
@@ -682,9 +695,10 @@ impl CodePanels {
                             _ => "·",
                         };
                         let first = p.diagnostic.message.lines().next().unwrap_or("");
+                        let file = ws.relative(&p.path);
+                        let file = file.rsplit('/').next().unwrap_or(&file).to_owned();
                         items.push(UiText::literal(format!(
-                            "{mark} {}:{} {first}",
-                            ws.relative(&p.path),
+                            "{mark} {first}  ({file}:{})",
                             p.diagnostic.start.line + 1
                         )));
                         self.parts.rows.push(SideRow::Problem {
@@ -708,6 +722,9 @@ impl CodePanels {
                 },
                 LayoutItem::fill(),
             ));
+        }
+        if ws.side == SidePane::Hidden {
+            self.side_width = 0.0;
         }
         let main = add(ui, body, vstack(2.0, Edges::ZERO), LayoutItem::fill());
         self.parts.code = Some(add(
@@ -1312,13 +1329,26 @@ impl CodePanels {
                             *asked = true;
                             if let Some((line, col)) = self.code_cell(editor, p) {
                                 let ws = workspace(editor);
-                                if let (Some(i), Some(lsp)) = (ws.active, ws.lsp.as_mut())
-                                    && ws.completion.is_none()
-                                {
+                                let at = Pos::new(line, col);
+                                // Over an error or warning, show its message
+                                // (what the person wants to read there).
+                                let problem = ws.active.and_then(|i| {
+                                    let f = &ws.files[i];
+                                    (col < f.buffer.line_len(line).max(1))
+                                        .then(|| diagnostics_at(&f.diagnostics, at))
+                                        .flatten()
+                                });
+                                if ws.completion.is_some() {
+                                } else if let Some(text) = problem {
+                                    ws.hover = Some(crate::code::workspace::HoverInfo { at, text });
+                                    ws.touch();
+                                    self.pointer_hover = true;
+                                } else if let (Some(i), Some(lsp)) = (ws.active, ws.lsp.as_mut()) {
                                     let file = &ws.files[i];
                                     // Only over words, not past the line's end.
                                     if col < file.buffer.line_len(line) {
-                                        lsp.hover(file, Pos::new(line, col));
+                                        lsp.hover(file, at);
+                                        self.pointer_hover = true;
                                     }
                                 }
                             }
@@ -1333,7 +1363,17 @@ impl CodePanels {
                     }
                 }
             }
-            _ => self.rest = None,
+            _ => {
+                self.rest = None;
+                // A hover the pointer asked for goes when the pointer leaves.
+                if self.pointer_hover {
+                    self.pointer_hover = false;
+                    let ws = workspace(editor);
+                    if ws.hover.take().is_some() {
+                        ws.touch();
+                    }
+                }
+            }
         }
         #[cfg(feature = "terminal")]
         {
@@ -1707,7 +1747,16 @@ impl CodePanels {
                 }
             }
             "ctrl+k" => {
+                self.pointer_hover = false;
                 let file = ws.files[i].clone();
+                if let Some(text) = diagnostics_at(&file.diagnostics, file.cursor()) {
+                    ws.hover = Some(crate::code::workspace::HoverInfo {
+                        at: file.cursor(),
+                        text,
+                    });
+                    ws.touch();
+                    return;
+                }
                 if let Some(lsp) = ws.lsp.as_mut() {
                     lsp.hover(&file, file.cursor());
                 }
@@ -1969,6 +2018,7 @@ impl CodePanels {
         }
         // Hover and completion popups.
         if let Some(h) = &ws.hover
+            && ws.completion.is_none()
             && h.at.line >= first
             && h.at.line < last
         {
@@ -2283,4 +2333,42 @@ mod tests {
         assert_eq!(gutter_cols(5), 6);
         assert_eq!(gutter_cols(12345), 8);
     }
+}
+
+/// The messages of the diagnostics under `at`, most severe first.
+fn diagnostics_at(diagnostics: &[crate::code::view::Diagnostic], at: Pos) -> Option<String> {
+    let key = |p: Pos| (p.line, p.col);
+    let mut hits: Vec<&crate::code::view::Diagnostic> = diagnostics
+        .iter()
+        .filter(|d| {
+            let end = if d.end == d.start {
+                Pos::new(d.start.line, d.start.col + 1)
+            } else {
+                d.end
+            };
+            key(d.start) <= key(at) && key(at) <= key(end)
+        })
+        .collect();
+    if hits.is_empty() {
+        return None;
+    }
+    hits.sort_by_key(|d| d.severity as u8);
+    let text = hits
+        .iter()
+        .map(|d| {
+            let kind = match d.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+                _ => "note",
+            };
+            let source = if d.source.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", d.source)
+            };
+            format!("{kind}{source}: {}", d.message)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Some(text)
 }

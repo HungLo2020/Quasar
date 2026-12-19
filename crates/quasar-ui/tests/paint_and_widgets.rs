@@ -1037,7 +1037,12 @@ fn selects_open_an_option_list_and_pick_from_it() {
     };
     // A click opens the list instead of stepping to the next option.
     let frame = click(&mut ui, Vec2::new(20.0, 12.0));
-    assert!(!frame.events.iter().any(|e| matches!(e, UiEvent::Changed { .. })));
+    assert!(
+        !frame
+            .events
+            .iter()
+            .any(|e| matches!(e, UiEvent::Changed { .. }))
+    );
     assert_eq!(ui.open_select(), Some(id));
     let texts: Vec<String> = list_texts(&ui);
     assert!(texts.contains(&"fair".to_owned()), "{texts:?}");
