@@ -72,7 +72,7 @@ pub use run::{
 };
 pub use run::{HeadlessRun, run_headless};
 pub use server::{
-    BetweenTicksWork, FixedRate, ListenServer, ListenServerPlugin, LoopStage, PacingContext,
+    BetweenTicksWork, FixedRate, ListenServer, ListenServerBuilder, ListenServerPlugin, LoopStage, PacingContext,
     PacingDecision, PacingPolicy, ServerEvent, ServerHandle, ServerIdle, ServerLoopStats,
     ServerPacing, ServerProgress, ServerRun, ServerStatus, TickDeadline, run_server,
 };
@@ -109,7 +109,7 @@ pub mod prelude {
     pub use crate::{
         App, AppExit, Backlog, BetweenTicks, BetweenTicksWork, Clock, ClockMode, EngineJobs,
         Extract, FixedRate, FixedTick, Frame, FrameTime, FrozenTick, HeadlessRun, Input,
-        InputSchedule, JobsPlugin, ListenServer, ListenServerPlugin, LoopStage, PacingContext,
+        InputSchedule, JobsPlugin, ListenServer, ListenServerBuilder, ListenServerPlugin, LoopStage, PacingContext,
         PacingDecision, PacingPolicy, Plugin, PostTick, PreTick, Render, Role, ScheduleMode,
         ServerEvent, ServerHandle, ServerIdle, ServerLoopStats, ServerPacing, ServerProgress,
         ServerRun, ServerStatus, Shutdown, SprintReport, Startup, Suspend, TickDeadline, TickEnd,

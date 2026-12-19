@@ -20,6 +20,11 @@ pub enum Backlog {
     Drop,
     /// Keep it and run it in later frames.
     Keep,
+    /// Discard the whole ticks past the cap but keep the fraction into the
+    /// next tick, so [`Clock::interpolation`] and the next tick's phase stay
+    /// continuous with wall time after a stall (Minecraft's client timer
+    /// runs at most 10 ticks and keeps its partial tick this way).
+    DropWhole,
 }
 
 /// The fixed-rate simulation clock (a resource).
@@ -276,7 +281,7 @@ impl Clock {
             let take = ready.min(u64::from(self.max_catch_up));
             self.accumulator -= self.step * take as u32;
             if ready > take {
-                self.accumulator = Duration::ZERO;
+                self.drop_backlog();
             }
             let steps = take.min(self.pending_steps);
             self.frozen_ticks_this_frame = (take - steps) as u32;
@@ -286,8 +291,8 @@ impl Clock {
             let ready = (self.accumulator.as_nanos() / self.step.as_nanos().max(1)) as u64;
             let take = ready.min(u64::from(self.max_catch_up));
             self.accumulator -= self.step * take as u32;
-            if ready > take && self.backlog == Backlog::Drop {
-                self.accumulator = Duration::ZERO;
+            if ready > take && self.backlog != Backlog::Keep {
+                self.drop_backlog();
             }
             due = take as u32;
         }
@@ -303,6 +308,17 @@ impl Clock {
             0.0
         };
         due
+    }
+
+    /// Discards the backlog past the catch-up cap as the policy says
+    /// (frozen ticks are never kept: they are upkeep, not simulation).
+    fn drop_backlog(&mut self) {
+        self.accumulator = match self.backlog {
+            Backlog::DropWhole => Duration::from_nanos(
+                (self.accumulator.as_nanos() % self.step.as_nanos().max(1)) as u64,
+            ),
+            Backlog::Drop | Backlog::Keep => Duration::ZERO,
+        };
     }
 
     /// Consumes one sprint tick if any remain. Once none remain the sprint

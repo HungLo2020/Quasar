@@ -251,3 +251,27 @@ fn systems_borrow_world_data_in_scoped_engine_jobs() {
         assert_eq!(sums.iter().sum::<u32>(), 499_500);
     }
 }
+
+#[test]
+fn drop_whole_skips_whole_ticks_but_keeps_the_fraction() {
+    let mut app = App::new();
+    let mut clock = Clock::new(20.0, 10);
+    clock.set_backlog(Backlog::DropWhole);
+    app.set_clock(clock);
+    app.frame(Duration::from_millis(5025)); // 100.5 ticks due, cap 10
+    let clock = app.world().resource::<Clock>();
+    assert_eq!(clock.tick(), 10);
+    assert!((clock.interpolation() - 0.5).abs() < 1e-9);
+    app.frame(Duration::from_millis(25));
+    assert_eq!(app.world().resource::<Clock>().tick(), 11, "phase kept");
+    assert!(app.world().resource::<Clock>().interpolation().abs() < 1e-9);
+
+    // Frozen-tick pacing keeps the fraction the same way.
+    let mut frozen = Clock::new(20.0, 10);
+    frozen.set_backlog(Backlog::DropWhole);
+    frozen.freeze();
+    frozen.plan(Duration::from_millis(5025));
+    assert_eq!(frozen.frozen_ticks_this_frame(), 10);
+    frozen.plan(Duration::from_millis(25));
+    assert_eq!(frozen.frozen_ticks_this_frame(), 1);
+}

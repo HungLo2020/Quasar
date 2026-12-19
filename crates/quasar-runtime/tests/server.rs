@@ -474,3 +474,62 @@ fn client_shutdown_stops_the_server_after_it_saves() {
     assert!(*saved.lock().unwrap());
     assert_eq!(handle.status(), ServerStatus::Stopped(0));
 }
+
+#[test]
+fn fixed_rate_drop_whole_skips_past_the_cap_and_keeps_the_phase() {
+    let mut clock = Clock::new(20.0, 10);
+    clock.set_backlog(Backlog::DropWhole);
+    let start = Instant::now();
+    let now = start + Duration::from_millis(5025);
+    let mut policy = FixedRate::default();
+    let ctx = |ran| PacingContext {
+        now,
+        next_tick: start,
+        clock: &clock,
+        ticks_this_iteration: ran,
+    };
+    // 101 ticks due (the one at `start` plus 100 whole steps behind): skip
+    // 91 of them so exactly the cap remains due, 25 ms into a step.
+    assert_eq!(
+        policy.decide(&ctx(0)),
+        PacingDecision::SkipTo(start + Duration::from_millis(91 * 50))
+    );
+    let skipped = PacingContext {
+        now,
+        next_tick: start + Duration::from_millis(91 * 50),
+        clock: &clock,
+        ticks_this_iteration: 0,
+    };
+    assert_eq!(policy.decide(&skipped), PacingDecision::Tick);
+}
+
+#[test]
+fn listen_server_builder_names_the_thread_and_sets_its_stack() {
+    let seen = Arc::new(Mutex::new(None));
+    let record = seen.clone();
+    let server = ListenServer::builder()
+        .thread_name("game-server")
+        .stack_size(8 << 20)
+        .spawn(
+            move || {
+                *record.lock().unwrap() = thread::current().name().map(str::to_owned);
+                // Deep enough to overflow a 2 MiB stack, fine in 8 MiB.
+                fn deep(n: u32) -> u64 {
+                    let pad = std::hint::black_box([n as u8; 4096]);
+                    if n == 0 { pad[0] as u64 } else { deep(n - 1) + pad[1] as u64 }
+                }
+                std::hint::black_box(deep(1000));
+                counting_app(20.0)
+            },
+            ServerRun {
+                max_ticks: Some(1),
+                ..ServerRun::default()
+            },
+        )
+        .unwrap();
+    while !server.status().is_finished() {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(server.status(), ServerStatus::Stopped(0));
+    assert_eq!(seen.lock().unwrap().as_deref(), Some("game-server"));
+}

@@ -89,7 +89,9 @@ pub trait PacingPolicy: Send + Sync + 'static {
 /// The built-in fixed-rate policy: tick whenever the next tick is due, at
 /// most the clock's catch-up cap per iteration. With [`Backlog::Drop`] a
 /// server more than the cap behind skips ahead instead of replaying; with
-/// [`Backlog::Keep`] it catches up over later iterations.
+/// [`Backlog::DropWhole`] it skips the whole ticks past the cap, runs the
+/// cap and keeps its phase; with [`Backlog::Keep`] it catches up over later
+/// iterations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FixedRate {
     /// Background work always gets at least this long after the ticks,
@@ -105,8 +107,23 @@ impl PacingPolicy for FixedRate {
         }
         let step = ctx.clock.step_duration();
         let cap = ctx.clock.max_catch_up();
-        if ctx.clock.backlog() == Backlog::Drop && ctx.behind() >= step * cap {
-            return PacingDecision::SkipTo(ctx.now);
+        match ctx.clock.backlog() {
+            Backlog::Drop if ctx.behind() >= step * cap => {
+                return PacingDecision::SkipTo(ctx.now);
+            }
+            Backlog::DropWhole if ctx.ticks_this_iteration == 0 => {
+                // Due now: the tick at `next_tick` plus every whole step
+                // behind it. Skip all but the cap, keeping the phase.
+                let step_ns = step.as_nanos().max(1);
+                let due = ctx.behind().as_nanos() / step_ns + 1;
+                if due > u128::from(cap) {
+                    let skip = (due - u128::from(cap)) * step_ns;
+                    return PacingDecision::SkipTo(
+                        ctx.next_tick + Duration::from_nanos(skip as u64),
+                    );
+                }
+            }
+            _ => {}
         }
         if ctx.ticks_this_iteration >= cap {
             return PacingDecision::WaitUntil(ctx.now);
@@ -778,29 +795,22 @@ impl ListenServer {
     where
         F: FnOnce() -> App + Send + 'static,
     {
-        let server = handle.clone();
-        let thread = thread::Builder::new()
-            .name("quasar-server".into())
-            .spawn(move || {
-                let result = catch_unwind(AssertUnwindSafe(|| {
-                    let mut app = build();
-                    app.insert_resource(server.clone());
-                    run_server(app, run)
-                }));
-                if let Err(panic) = result {
-                    let message = panic
-                        .downcast_ref::<&str>()
-                        .map(|s| (*s).to_owned())
-                        .or_else(|| panic.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "server thread panicked".to_owned());
-                    server.set_status(ServerStatus::Failed(message));
-                }
-            })?;
-        Ok(Self {
-            handle,
-            thread: Some(thread),
-            reported: false,
-        })
+        Self::builder().handle(handle).spawn(build, run)
+    }
+
+    /// Configures the server thread (name, stack size, handle) before
+    /// spawning it.
+    ///
+    /// ```no_run
+    /// # use quasar_runtime::prelude::*;
+    /// let server = ListenServer::builder()
+    ///     .thread_name("game-server")
+    ///     .stack_size(8 << 20)
+    ///     .spawn(App::new, ServerRun::default())?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn builder() -> ListenServerBuilder {
+        ListenServerBuilder::default()
     }
 
     /// The server's control handle.
@@ -861,6 +871,73 @@ pub enum ServerEvent {
     Stopped(i32),
     /// The server failed: a panic or an `AppExit::fail` error.
     Failed(String),
+}
+
+/// Settings for the [`ListenServer`] thread ([`ListenServer::builder`]).
+///
+/// Defaults: thread name `quasar-server`, the platform's default stack size
+/// for spawned threads (2 MiB on Linux; a dedicated server on the process
+/// main thread usually has 8 MiB), and a new [`ServerHandle`].
+#[derive(Default)]
+pub struct ListenServerBuilder {
+    name: Option<String>,
+    stack_size: Option<usize>,
+    handle: Option<ServerHandle>,
+}
+
+impl ListenServerBuilder {
+    /// Names the server thread (profilers, crash reports and logs show it).
+    pub fn thread_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Sets the server thread's stack size in bytes.
+    pub fn stack_size(mut self, bytes: usize) -> Self {
+        self.stack_size = Some(bytes);
+        self
+    }
+
+    /// Uses a handle made beforehand (for example to start paused).
+    pub fn handle(mut self, handle: ServerHandle) -> Self {
+        self.handle = Some(handle);
+        self
+    }
+
+    /// Starts the thread: it builds the server app with `build` and runs it
+    /// with `run` (see [`ListenServer::spawn`]).
+    pub fn spawn<F>(self, build: F, run: ServerRun) -> io::Result<ListenServer>
+    where
+        F: FnOnce() -> App + Send + 'static,
+    {
+        let handle = self.handle.unwrap_or_default();
+        let server = handle.clone();
+        let mut builder =
+            thread::Builder::new().name(self.name.unwrap_or_else(|| "quasar-server".into()));
+        if let Some(bytes) = self.stack_size {
+            builder = builder.stack_size(bytes);
+        }
+        let thread = builder.spawn(move || {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let mut app = build();
+                app.insert_resource(server.clone());
+                run_server(app, run)
+            }));
+            if let Err(panic) = result {
+                let message = panic
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_owned())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "server thread panicked".to_owned());
+                server.set_status(ServerStatus::Failed(message));
+            }
+        })?;
+        Ok(ListenServer {
+            handle,
+            thread: Some(thread),
+            reported: false,
+        })
+    }
 }
 
 /// Adds a [`ListenServer`] to a client app: the server becomes a resource,
