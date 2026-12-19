@@ -95,6 +95,38 @@ impl Default for CameraState {
 }
 
 impl CameraState {
+    /// Turns the 3D camera (pitch stays within the poles).
+    pub fn orbit(&mut self, yaw: f32, pitch: f32) {
+        self.yaw = (self.yaw + yaw).rem_euclid(std::f32::consts::TAU);
+        self.pitch = (self.pitch + pitch).clamp(-1.55, 1.55);
+    }
+
+    /// Moves the target `right` and `up` in fractions of the view height.
+    pub fn pan(&mut self, right: f32, up: f32) {
+        use crate::xform::{add, cross, mul, normalize, sub};
+        match self.mode {
+            ViewMode::TwoD => {
+                self.target[0] += right * self.height;
+                self.target[1] += up * self.height;
+            }
+            ViewMode::ThreeD => {
+                let scale = self.distance * (self.fov * 0.5).tan() * 2.0;
+                let (sy, cy) = self.yaw.sin_cos();
+                let r = [cy, 0.0, -sy];
+                let fwd = normalize(sub(self.target, self.eye()));
+                let u = cross(r, fwd);
+                let d = add(mul(r, right * scale), mul(u, up * scale));
+                self.target = add(self.target, d);
+            }
+        }
+    }
+
+    /// Multiplies the distance (3D) and view height (2D) by `factor`.
+    pub fn zoom(&mut self, factor: f32) {
+        self.distance = (self.distance * factor).clamp(0.05, 1e6);
+        self.height = (self.height * factor).clamp(0.05, 1e6);
+    }
+
     /// The 3D eye position.
     pub fn eye(&self) -> [f32; 3] {
         let (sy, cy) = self.yaw.sin_cos();

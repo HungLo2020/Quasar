@@ -159,6 +159,26 @@ impl Xform {
     }
 }
 
+/// Euler angles in degrees `[x, y, z]` of a rotation (applied X, then Y,
+/// then Z: `q = qz * qy * qx`), as the inspector shows rotations.
+pub fn quat_to_euler_degrees(q: Q) -> V3 {
+    let [x, y, z, w] = quat_normalize(q);
+    let rx = (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y));
+    let sy = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0);
+    let ry = sy.asin();
+    let rz = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z));
+    [rx.to_degrees(), ry.to_degrees(), rz.to_degrees()]
+}
+
+/// The rotation of Euler angles in degrees (see [`quat_to_euler_degrees`]).
+pub fn quat_from_euler_degrees(e: V3) -> Q {
+    let q = |axis: V3, deg: f32| quat_axis_angle(axis, deg.to_radians());
+    quat_normalize(quat_mul(
+        q([0.0, 0.0, 1.0], e[2]),
+        quat_mul(q([0.0, 1.0, 0.0], e[1]), q([1.0, 0.0, 0.0], e[0])),
+    ))
+}
+
 /// A node's local transform, if it has a `Transform`.
 pub fn local(scene: &Scene, id: &str) -> Option<Xform> {
     scene
@@ -208,6 +228,16 @@ pub fn parent_world(scene: &Scene, id: &str) -> Xform {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn euler_round_trip() {
+        for e in [[0.0, 0.0, 0.0], [30.0, -45.0, 120.0], [-170.0, 80.0, 10.0]] {
+            let back = super::quat_to_euler_degrees(super::quat_from_euler_degrees(e));
+            for i in 0..3 {
+                assert!((back[i] - e[i]).abs() < 1e-2, "{e:?} -> {back:?}");
+            }
+        }
+    }
+
     use super::*;
 
     fn close(a: V3, b: V3) -> bool {

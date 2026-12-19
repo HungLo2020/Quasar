@@ -13,9 +13,10 @@
 //! * **remote control** (feature `tools`, `remote::EditorExt`): the
 //!   `editor.*` queries and console commands for agents and scripts.
 //!
-//! Feature `gui` adds the windowed editor (`quasar-editor gui`), which
-//! draws the shell with `quasar-render-2d` beside a schematic top-down
-//! viewport, and offscreen screenshots (`quasar-editor screenshot`).
+//! Feature `gui` adds the windowed editor: the dockable
+//! [`workbench::Workbench`] (scene tree, viewport with gizmos, inspector,
+//! assets, console, history) where every gesture is one [`EditorAction`],
+//! plus offscreen screenshots.
 //!
 //! A level built in the shell and the same command list replayed on the
 //! command line produce byte-identical scene files.
@@ -49,6 +50,8 @@ pub mod schema;
 pub mod serve;
 pub mod shell;
 pub mod state;
+pub mod view;
+pub mod workbench;
 pub mod xform;
 
 pub use action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog};
@@ -114,7 +117,6 @@ pub fn game_context(game: impl quasar_runtime::Plugin) -> Result<cli::Context, S
         registry: Some(registry),
         project,
         program,
-        play: None,
-        setup: None,
+        ..Default::default()
     })
 }

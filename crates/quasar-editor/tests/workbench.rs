@@ -1,0 +1,307 @@
+//! E3 gate: a person driving the workbench (pointer and keys only) and the
+//! same requests replayed as an action script end with the same scene and
+//! editor state.
+use quasar_editor::workbench::Workbench;
+use quasar_editor::{ActionRequest, DataSchema, Editor, SharedSchema, ViewMode};
+use quasar_scene::Scene;
+use quasar_ui::{ButtonState, MonospaceMeasure, PointerButton, Rect, UiInput, Vec2};
+use serde_json::json;
+use std::sync::Arc;
+
+fn schema() -> SharedSchema {
+    let mut s = DataSchema::default();
+    s.components.insert(
+        "Transform".into(),
+        json!({"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]}),
+    );
+    s.components.insert("Spin".into(), json!({"speed": 1.0}));
+    Arc::new(s)
+}
+
+fn editor() -> Editor {
+    Editor::new(Scene::new("level"), schema(), ".").unwrap()
+}
+
+struct Person {
+    bench: Workbench,
+    editor: Editor,
+    screen: Rect,
+    performed: Vec<ActionRequest>,
+}
+
+impl Person {
+    fn new() -> Self {
+        let mut p = Self {
+            bench: Workbench::default(),
+            editor: editor(),
+            screen: Rect::new(0.0, 0.0, 1600.0, 960.0),
+            performed: Vec::new(),
+        };
+        p.frame(UiInput::default());
+        p
+    }
+
+    fn frame(&mut self, input: UiInput) {
+        let out = self.bench.update(
+            &mut self.editor,
+            &input,
+            self.screen,
+            1.0,
+            &MonospaceMeasure,
+            1.0 / 60.0,
+        );
+        for (request, result) in out.performed {
+            assert!(result.is_ok(), "{request:?} refused: {result:?}");
+            self.performed.push(request);
+        }
+    }
+
+    fn at(&self, part: &str) -> Vec2 {
+        let r = self
+            .bench
+            .part(part)
+            .unwrap_or_else(|| panic!("{part} is not on screen"));
+        Vec2::new(r.x + r.width / 2.0, r.y + r.height / 2.0)
+    }
+
+    fn press(&mut self, at: Vec2, button: PointerButton) {
+        let down = ButtonState {
+            down: true,
+            pressed: true,
+            released: false,
+        };
+        self.frame(UiInput {
+            pointer: Some(at),
+            ..UiInput::default()
+        });
+        self.frame(
+            UiInput {
+                pointer: Some(at),
+                ..UiInput::default()
+            }
+            .with_button(button, down),
+        );
+    }
+
+    fn release(&mut self, at: Vec2, button: PointerButton) {
+        let up = ButtonState {
+            down: false,
+            pressed: false,
+            released: true,
+        };
+        self.frame(
+            UiInput {
+                pointer: Some(at),
+                ..UiInput::default()
+            }
+            .with_button(button, up),
+        );
+        self.frame(UiInput {
+            pointer: Some(at),
+            ..UiInput::default()
+        });
+    }
+
+    fn click_at(&mut self, at: Vec2) {
+        self.press(at, PointerButton::Primary);
+        self.release(at, PointerButton::Primary);
+    }
+
+    fn click(&mut self, part: &str) {
+        let at = self.at(part);
+        self.click_at(at);
+    }
+
+    fn drag(&mut self, from: Vec2, to: Vec2, button: PointerButton) {
+        self.press(from, button);
+        let held = ButtonState {
+            down: true,
+            pressed: false,
+            released: false,
+        };
+        for k in 1..=4 {
+            let t = k as f32 / 4.0;
+            let p = Vec2::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+            self.frame(
+                UiInput {
+                    pointer: Some(p),
+                    ..UiInput::default()
+                }
+                .with_button(button, held),
+            );
+        }
+        self.release(to, button);
+    }
+
+    fn type_into(&mut self, part: &str, text: &str) {
+        self.click(part);
+        self.frame(UiInput {
+            select_all: true,
+            ..UiInput::default()
+        });
+        self.frame(UiInput {
+            text: text.to_owned(),
+            ..UiInput::default()
+        });
+        self.frame(UiInput {
+            activate: true,
+            ..UiInput::default()
+        });
+    }
+
+    fn key(&mut self, chord: &str) {
+        let out = self.bench.shortcut(&mut self.editor, chord);
+        for (request, result) in out.performed {
+            assert!(result.is_ok(), "{request:?} refused: {result:?}");
+            self.performed.push(request);
+        }
+        self.frame(UiInput::default());
+    }
+
+    fn select_row(&mut self, id: &str) {
+        let at = self.bench.tree_row_point(id).unwrap();
+        self.click_at(at);
+        assert_eq!(self.editor.state().primary(), Some(id));
+    }
+
+    /// Where a node's marker is on screen.
+    fn marker(&self, id: &str) -> Vec2 {
+        let view = self.bench.view(&self.editor).unwrap();
+        let world = self.bench.world(&self.editor);
+        let p = view.project(world[id].translation).unwrap();
+        Vec2::new(p[0], p[1])
+    }
+}
+
+#[test]
+fn clicks_and_scripts_agree() {
+    let mut p = Person::new();
+    // Two nodes, the second a child of the first.
+    p.type_into("input:new_node", "spinner");
+    assert_eq!(p.editor.state().primary(), Some("spinner"));
+    p.type_into("input:new_node", "coin");
+    assert_eq!(
+        p.editor.scene().node("coin").unwrap().parent.as_deref(),
+        Some("spinner")
+    );
+    // A component from the inspector, and a field typed into it.
+    p.click("button:Add component");
+    // The chooser starts at the first component, Spin.
+    assert_eq!(p.editor.scene().get("coin:Spin.speed"), Some(&json!(1.0)));
+    p.type_into("field:coin:Spin.speed", "2.5");
+    assert_eq!(p.editor.scene().get("coin:Spin.speed"), Some(&json!(2.5)));
+    // In 2D, drag the coin's gizmo along X by about two units.
+    p.click("button:2D");
+    assert_eq!(p.editor.state().camera.mode, ViewMode::TwoD);
+    p.select_row("coin");
+    let o = p.marker("coin");
+    let view = p.bench.view(&p.editor).unwrap();
+    let px = view.pixels_per_unit([0.0; 3]);
+    let handle = Vec2::new(o.x + 60.0, o.y);
+    p.drag(
+        handle,
+        Vec2::new(handle.x + 2.0 * px, handle.y + 5.0),
+        PointerButton::Primary,
+    );
+    let x = p.editor.scene().get("coin:Transform.translation").unwrap()[0]
+        .as_f64()
+        .unwrap();
+    assert!((x - 2.0).abs() < 0.05, "dragged to {x}");
+    // One action for the whole drag.
+    assert_eq!(
+        p.performed
+            .iter()
+            .filter(|r| r.action == "transform.translate")
+            .count(),
+        1
+    );
+    // Clicking empty space clears the selection; clicking the marker
+    // selects again.
+    let empty = Vec2::new(o.x - 150.0, o.y + 150.0);
+    p.click_at(empty);
+    assert!(p.editor.state().selection.is_empty());
+    let m = p.marker("coin");
+    p.click_at(m);
+    assert_eq!(p.editor.state().primary(), Some("coin"));
+    // Pan the camera with the middle button: one camera action.
+    let before = p.editor.state().camera;
+    p.drag(
+        empty,
+        Vec2::new(empty.x + 40.0, empty.y),
+        PointerButton::Middle,
+    );
+    assert_ne!(p.editor.state().camera.target, before.target);
+    // Shortcuts: rotate mode, then undo the translate and redo it.
+    p.key("e");
+    p.key("ctrl+z");
+    p.key("ctrl+shift+z");
+    // The console runs typed actions.
+    p.type_into("input:console", "camera.zoom factor=0.5");
+    // A splitter drag sets the layout once.
+    let s = p.at("splitter:0");
+    p.drag(s, Vec2::new(s.x + 80.0, s.y), PointerButton::Primary);
+    assert_eq!(
+        p.performed
+            .iter()
+            .filter(|r| r.action == "layout.set")
+            .count(),
+        1
+    );
+    // A tab click activates the History panel.
+    p.click("tab:History");
+    assert!(p.bench.dock().content_of("History").is_some());
+
+    // The same requests as a script on a fresh editor.
+    let script: String = p
+        .performed
+        .iter()
+        .map(|r| serde_json::to_string(r).unwrap() + "\n")
+        .collect();
+    let mut replay = editor();
+    for r in ActionRequest::parse_lines(&script).unwrap() {
+        replay.perform(r).unwrap();
+    }
+    assert_eq!(replay.scene().to_text(), p.editor.scene().to_text());
+    assert_eq!(replay.state(), p.editor.state());
+}
+
+#[test]
+fn inspector_edits_are_field_actions() {
+    let mut p = Person::new();
+    p.type_into("input:new_node", "lamp");
+    p.type_into("field:lamp:Transform.translation", "4");
+    assert_eq!(
+        p.editor.scene().get("lamp:Transform.translation"),
+        Some(&json!([4.0, 0.0, 0.0]))
+    );
+    p.type_into("field:lamp:Transform.rotation#euler", "90");
+    let q = p
+        .editor
+        .scene()
+        .get("lamp:Transform.rotation")
+        .unwrap()
+        .clone();
+    assert!(
+        (q[0].as_f64().unwrap() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-4,
+        "{q}"
+    );
+    let last = p.performed.last().unwrap();
+    assert_eq!(last.action, "edit");
+    assert_eq!(last.args["op"], "set_field");
+}
+
+#[test]
+fn agents_set_the_layout_the_window_shows() {
+    let mut p = Person::new();
+    let layout = json!({"root": {"tabs": {"panels": ["Viewport", "Console"], "active": 1}}});
+    p.editor
+        .perform(ActionRequest::new(
+            "layout.set",
+            json!({ "layout": layout }),
+        ))
+        .unwrap();
+    p.frame(UiInput::default());
+    assert_eq!(p.bench.layout().panels(), vec!["Viewport", "Console"]);
+    assert!(p.bench.dock().content_of("Console").is_some());
+    assert!(p.bench.viewport_rect().is_none());
+}

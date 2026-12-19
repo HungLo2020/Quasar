@@ -208,21 +208,7 @@ impl EditorExt for App {
                     let [name, rest @ ..] = args else {
                         return Err("editor.do ACTION [key=value ...]".into());
                     };
-                    let mut map = Map::new();
-                    for pair in rest {
-                        let (key, value) = pair
-                            .split_once('=')
-                            .ok_or_else(|| format!("'{pair}' is not key=value"))?;
-                        let value = serde_json::from_str(value).unwrap_or_else(|_| {
-                            if value.contains(',') || key == "ids" {
-                                Value::Array(value.split(',').map(|v| Value::String(v.to_owned())).collect())
-                            } else {
-                                Value::String(value.to_owned())
-                            }
-                        });
-                        map.insert(key.to_owned(), value);
-                    }
-                    let out = perform(world, ActionRequest::new(name.clone(), Value::Object(map)))?;
+                    let out = perform(world, ActionRequest::from_words(name, rest)?)?;
                     Ok(out.to_string())
                 },
             )

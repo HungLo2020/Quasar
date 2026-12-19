@@ -96,10 +96,44 @@ same through remote control.
 
 ## Windowed editor
 
-With feature `gui`, `quasar-editor gui --scene level.scene.json --schema
-schema.json --assets assets` opens a window: the shell drawn with
-`quasar-render-2d` and a top-down schematic of every node with a
-`Transform.translation` (click a marker to select its node). Save writes
-the scene file. `quasar-editor screenshot --scene ... --out editor.png
-[--select ID]` renders the same view offscreen. Games embedding the shell
-draw their own scene into `ShellOutput::viewport` instead.
+With feature `gui` (a project's `cargo editor`, or `quasar-editor gui
+--scene level.scene.json`) the window is the **workbench**
+(`quasar_editor::workbench`): a menu bar (File, Edit, View, Play), a
+toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
+/ Step / Stop) and dockable panels:
+
+| Panel | What it does |
+|---|---|
+| Scene | node tree with folding and a filter; `+ Node` adds a child of the selection; right-click for Duplicate, Delete, Hide, Lock, Focus |
+| Viewport | grid, node markers, parent links and labels; click to select (Shift/Ctrl toggles), drag gizmo handles, right-drag orbits, middle-drag (or Shift+right) pans, wheel zooms |
+| Inspector | the primary selection's name and components as a property grid (vectors, colours, numbers, text, assets; rotations as Euler degrees), Add / remove component |
+| Assets | the asset folder: double-click a folder to enter it, a scene to instance it |
+| Console | the action log, and a line that runs typed actions (`camera.zoom factor=0.5` or JSON) |
+| History | the undo stack with Undo / Redo |
+
+Shortcuts: Ctrl+Z, Ctrl+Shift+Z (or Ctrl+Y), Ctrl+S, Ctrl+D, Ctrl+A,
+Delete, Esc, W / E / R (gizmo mode), F (focus), F5 to F8 (play controls).
+
+Every gesture is **one** editor action, the same one an agent would send:
+a click is `select`, a whole gizmo drag is one `transform.translate`,
+`transform.rotate` or `transform.scale` (the drag itself only previews), a
+whole camera drag is one `camera.orbit` or `camera.pan`, a splitter drag
+or tab click is one `layout.set`, and an inspector edit is an `edit` with
+`set_field`. `Workbench::update` returns what it performed, and the
+`workbench` test replays those requests as a script and gets the same
+scene and editor state. Agents can set the layout, camera, gizmo and
+selection the window shows with the same actions.
+
+`gui --remote ADDR` serves remote control while the window is open, so an
+agent and a person can work on the same editor. `screenshot --out
+editor.png [--select ID]` and the `screenshot` action render the workbench
+offscreen; the `golden` test keeps reference images of it.
+
+Games draw their own content in the viewport with a
+`gui::ViewportPainter` (set as `cli::Context::painter`); it is called after
+the grid and before markers and gizmos. Text uses DejaVu Sans, embedded in
+the editor.
+
+The older `EditorShell` (one fixed layout with a schematic view) remains
+for games that embed an editor in their own window; it draws into
+`ShellOutput::viewport` and `gui::screenshot` renders it.

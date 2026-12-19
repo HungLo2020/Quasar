@@ -1,0 +1,1882 @@
+//! The editor window's interface: a menu bar, a toolbar and dockable
+//! panels (Scene, Viewport, Inspector, Assets, Console, History) on
+//! `quasar-ui`, working on an [`Editor`].
+//!
+//! The workbench owns no window or renderer. The host feeds it a
+//! [`UiInput`] per frame, draws [`Workbench::ui`] and the viewport's
+//! [`Workbench::viewport_paint`], and turns key presses into
+//! [`Workbench::shortcut`] chords. Every change a person makes is one
+//! [`ActionRequest`] performed on the editor, the same request an agent
+//! sends over remote control or a script lists, so
+//! [`WorkbenchOutput::performed`] replayed with `editor run` gives the
+//! same scene. Only view details (tree folding, scroll positions, the
+//! open menu) stay inside the workbench.
+use crate::action::{ActionRequest, EditorAction, SelectMode};
+use crate::state::{CameraState, GizmoMode, GizmoSpace, PlayMode, ViewMode};
+use crate::view::{self, GizmoDrag, GizmoHandle, ViewCamera, ViewPaint};
+use crate::xform::{self, Xform};
+use crate::{AssetBrowser, EditCommand, Editor};
+use quasar_ui::dock::{DockAxis, DockFrame, DockLayout, DockMetrics, DockNode};
+use quasar_ui::menu::{ContextMenu, Menu, MenuBar, MenuEvent, MenuItem};
+use quasar_ui::property::{PropertyGrid, PropertyRow, PropertyValue};
+use quasar_ui::tree::{TreeItem, TreeRow, TreeState};
+use quasar_ui::{
+    ActionId, Color, Edges, Layer, LayoutItem, Length, NodeId, PanelLayout, PointerButton, Rect,
+    StackDirection, TextMeasure, TextStyle, Theme, Ui, UiEvent, UiInput, UiText, UiValue, Vec2,
+    Widget, WidgetColors,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+pub const SCENE: &str = "Scene";
+pub const VIEWPORT: &str = "Viewport";
+pub const INSPECTOR: &str = "Inspector";
+pub const ASSETS: &str = "Assets";
+pub const CONSOLE: &str = "Console";
+pub const HISTORY: &str = "History";
+/// Every panel.
+pub const PANELS: [&str; 6] = [SCENE, VIEWPORT, INSPECTOR, ASSETS, CONSOLE, HISTORY];
+
+/// `Widget::Custom` kind of the viewport.
+pub const VIEWPORT_KIND: u64 = 0x5155_4544_5650; // "QUEDVP"
+/// `Widget::Custom` kind of dock splitters.
+pub const SPLITTER_KIND: u64 = 0x5155_4544_5350; // "QUEDSP"
+
+const MENU_HEIGHT: f32 = 26.0;
+const TOOLBAR_HEIGHT: f32 = 34.0;
+const STATUS_HEIGHT: f32 = 26.0;
+const COMMAND_BASE: u64 = 0x5745_0000_0000; // "WE"
+
+/// The default arrangement: Scene and Assets on the left, the viewport
+/// above Console and History in the middle, the Inspector on the right.
+pub fn default_layout() -> DockLayout {
+    DockLayout::new(DockNode::split(
+        DockAxis::Horizontal,
+        0.2,
+        DockNode::split(
+            DockAxis::Vertical,
+            0.6,
+            DockNode::tabs(&[SCENE]),
+            DockNode::tabs(&[ASSETS]),
+        ),
+        DockNode::split(
+            DockAxis::Horizontal,
+            0.74,
+            DockNode::split(
+                DockAxis::Vertical,
+                0.74,
+                DockNode::tabs(&[VIEWPORT]),
+                DockNode::tabs(&[CONSOLE, HISTORY]),
+            ),
+            DockNode::tabs(&[INSPECTOR]),
+        ),
+    ))
+}
+
+/// The editor's compact dark theme.
+pub fn editor_theme() -> Theme {
+    let mut t = Theme::modern();
+    t.name = "editor".into();
+    t.background = Color::rgb(30, 33, 40);
+    t.panel = Color::rgb(37, 41, 50);
+    t.panel_alt = Color::rgb(44, 49, 60);
+    t.button = Color::rgb(52, 58, 71);
+    t.button_hover = Color::rgb(64, 73, 90);
+    t.button_active = Color::rgb(74, 98, 140);
+    t.font_size = 14.0;
+    t.heading_size = 16.0;
+    t.small_size = 12.0;
+    t.row_height = 24.0;
+    t.padding = 6.0;
+    t.gap = 4.0;
+    t.modal_outline = false;
+    t.control_inset = 3.0;
+    t
+}
+
+/// What one frame did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkbenchOutput {
+    /// The requests performed this frame, in order, with their results.
+    pub performed: Vec<(ActionRequest, Result<Value, String>)>,
+    /// The person chose File > Quit.
+    pub quit: bool,
+}
+
+/// Something a button or menu item does.
+#[derive(Clone, Debug)]
+enum Command {
+    Act(ActionRequest),
+    Tab(String),
+    AddNode,
+    AddComponent,
+    RemoveComponent(String),
+    Instance,
+    AssetsUp,
+    ResetLayout,
+    Quit,
+}
+
+impl Command {
+    /// Menu items carry commands as text.
+    fn from_text(text: &str) -> Option<Self> {
+        match text {
+            "ui:quit" => Some(Self::Quit),
+            "ui:reset_layout" => Some(Self::ResetLayout),
+            _ => ActionRequest::parse_command(text).ok().map(Self::Act),
+        }
+    }
+}
+
+fn act(action: EditorAction) -> Command {
+    Command::Act(action.into())
+}
+
+fn act_text(action: EditorAction) -> String {
+    serde_json::to_string(&ActionRequest::from(action)).expect("requests serialize")
+}
+
+#[derive(Clone, Debug)]
+enum Drag {
+    Splitter(usize),
+    Gizmo(GizmoDrag),
+    Camera {
+        pan: bool,
+        start: [f32; 2],
+        button: PointerButton,
+    },
+}
+
+#[derive(Default)]
+struct Parts {
+    commands: Vec<Command>,
+    named: Vec<(String, NodeId)>,
+    splitters: Vec<NodeId>,
+    viewport: Option<NodeId>,
+    tree: Option<NodeId>,
+    filter: Option<NodeId>,
+    new_node: Option<NodeId>,
+    name: Option<NodeId>,
+    grids: Vec<PropertyGrid>,
+    component_choice: Option<NodeId>,
+    console: Option<NodeId>,
+    assets: Option<NodeId>,
+    status: Option<NodeId>,
+}
+
+/// One entry of the asset panel: a folder or a file.
+#[derive(Clone, Debug, PartialEq)]
+struct AssetItem {
+    path: String,
+    folder: bool,
+    scene: bool,
+}
+
+/// See the module docs.
+pub struct Workbench {
+    ui: Ui,
+    theme: Theme,
+    metrics: DockMetrics,
+    layout: DockLayout,
+    layout_source: Option<Value>,
+    frame: DockFrame,
+    menubar: MenuBar,
+    context: Option<ContextMenu>,
+    tree: TreeState,
+    tree_rows: Vec<TreeRow>,
+    tree_scroll: usize,
+    component_index: usize,
+    asset_index: usize,
+    asset_items: Vec<AssetItem>,
+    browser: Option<AssetBrowser>,
+    parts: Parts,
+    built: Option<(u64, u64, usize, u64)>,
+    generation: u64,
+    rect: Rect,
+    scale: f32,
+    drag: Option<Drag>,
+    preview: Option<EditorAction>,
+    camera_preview: Option<CameraState>,
+    hot: Option<GizmoHandle>,
+    status: String,
+    out: WorkbenchOutput,
+}
+
+impl Default for Workbench {
+    fn default() -> Self {
+        Self::new(editor_theme())
+    }
+}
+
+impl Workbench {
+    pub fn new(theme: Theme) -> Self {
+        Self {
+            ui: Ui::new(theme.clone()),
+            theme,
+            metrics: DockMetrics::default(),
+            layout: default_layout(),
+            layout_source: None,
+            frame: DockFrame::default(),
+            menubar: MenuBar::default(),
+            context: None,
+            tree: TreeState::default(),
+            tree_rows: Vec::new(),
+            tree_scroll: 0,
+            component_index: 0,
+            asset_index: 0,
+            asset_items: Vec::new(),
+            browser: None,
+            parts: Parts::default(),
+            built: None,
+            generation: 0,
+            rect: Rect::new(0.0, 0.0, 1600.0, 960.0),
+            scale: 1.0,
+            drag: None,
+            preview: None,
+            camera_preview: None,
+            hot: None,
+            status: "ready".into(),
+            out: WorkbenchOutput::default(),
+        }
+    }
+
+    /// The UI, for painting.
+    pub fn ui(&self) -> &Ui {
+        &self.ui
+    }
+
+    /// The status line.
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    /// The dock layout in use.
+    pub fn layout(&self) -> &DockLayout {
+        &self.layout
+    }
+
+    /// The arranged dock (panel rectangles) after the last update.
+    pub fn dock(&self) -> &DockFrame {
+        &self.frame
+    }
+
+    /// The viewport's rectangle, when the viewport panel is showing.
+    pub fn viewport_rect(&self) -> Option<Rect> {
+        self.node_rect(self.parts.viewport?)
+    }
+
+    /// The gizmo handle under the pointer.
+    pub fn hot(&self) -> Option<GizmoHandle> {
+        self.hot
+    }
+
+    /// The camera the viewport shows: the editor's, or the one a camera
+    /// drag in progress previews.
+    pub fn camera(&self, editor: &Editor) -> CameraState {
+        self.camera_preview.unwrap_or(editor.state().camera)
+    }
+
+    /// The viewport camera for this frame.
+    pub fn view(&self, editor: &Editor) -> Option<ViewCamera> {
+        Some(ViewCamera::new(&self.camera(editor), self.viewport_rect()?))
+    }
+
+    /// Nodes as the viewport shows them, with a gizmo drag's preview.
+    pub fn world(&self, editor: &Editor) -> BTreeMap<String, Xform> {
+        let world = view::shown(editor.scene(), &editor.state().hidden);
+        match &self.preview {
+            Some(action) => view::preview(editor.scene(), &world, action),
+            None => world,
+        }
+    }
+
+    /// What the viewport draws this frame (grid, markers, gizmo).
+    pub fn viewport_paint(&self, editor: &Editor) -> Option<(Rect, Vec<ViewPaint>)> {
+        let view = self.view(editor)?;
+        let world = self.world(editor);
+        Some((view.rect, view::paint(editor, &view, &world, self.hot)))
+    }
+
+    /// The rectangle of a named part, for hosts and tests: `menu:Edit`,
+    /// `button:Play`, `tab:Console`, `panel:Scene`, `field:ADDRESS`,
+    /// `input:filter`, `input:new_node`, `input:name`, `input:console`,
+    /// `tree`, `assets`, `viewport`, `splitter:N`.
+    pub fn part(&self, name: &str) -> Option<Rect> {
+        if let Some(panel) = name.strip_prefix("panel:") {
+            return self.frame.content_of(panel);
+        }
+        if let Some(field) = name.strip_prefix("field:") {
+            let node = self
+                .parts
+                .grids
+                .iter()
+                .find_map(|g| g.editor_node(field).or_else(|| g.element_node(field, 0)))?;
+            return self.node_rect(node);
+        }
+        let node = match name {
+            "viewport" => self.parts.viewport?,
+            "tree" => self.parts.tree?,
+            "assets" => self.parts.assets?,
+            _ => self.parts.named.iter().find(|(n, _)| n == name)?.1,
+        };
+        self.node_rect(node)
+    }
+
+    /// The centre of a tree row (by node ID), if it is in view.
+    pub fn tree_row_point(&self, id: &str) -> Option<Vec2> {
+        let rect = self.part("tree")?;
+        let row = self.tree_rows.iter().position(|r| r.id == id)?;
+        let row = row.checked_sub(self.tree_scroll)?;
+        let h = self.theme.row_height * self.scale;
+        Some(Vec2::new(
+            rect.x + rect.width / 2.0,
+            rect.y + h * (row as f32 + 0.5),
+        ))
+    }
+
+    fn node_rect(&self, id: NodeId) -> Option<Rect> {
+        self.ui
+            .layout_entries()
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.rect)
+    }
+
+    fn perform(&mut self, editor: &mut Editor, request: ActionRequest) {
+        let result = editor.perform(request.clone());
+        self.status = match &result {
+            Ok(_) => format!("{} done", request.action),
+            Err(e) => format!("{}: {e}", request.action),
+        };
+        if result.is_err() {
+            self.generation += 1;
+        }
+        self.out.performed.push((request, result));
+    }
+
+    fn perform_action(&mut self, editor: &mut Editor, action: EditorAction) {
+        self.perform(editor, action.into());
+    }
+
+    /// Runs a keyboard chord such as `ctrl+z`, `delete`, `w` or `f5`.
+    /// Single keys are ignored while a text field has focus. Returns what
+    /// was performed.
+    pub fn shortcut(&mut self, editor: &mut Editor, chord: &str) -> WorkbenchOutput {
+        let typing = self
+            .ui
+            .focused()
+            .and_then(|id| self.ui.node(id))
+            .is_some_and(|n| matches!(n.widget, Widget::TextInput { .. }));
+        let chord = chord.to_ascii_lowercase();
+        let action = match chord.as_str() {
+            "ctrl+z" => Some(EditorAction::Undo {}),
+            "ctrl+shift+z" | "ctrl+y" => Some(EditorAction::Redo {}),
+            "ctrl+s" => Some(EditorAction::SceneSave { path: None }),
+            "ctrl+d" => Some(EditorAction::NodeDuplicate { ids: None }),
+            "ctrl+a" if !typing => Some(EditorAction::SelectAll {}),
+            "delete" if !typing => Some(EditorAction::NodeDelete { ids: None }),
+            "escape" if !typing => Some(EditorAction::SelectNone {}),
+            "w" if !typing => Some(gizmo_mode(GizmoMode::Move)),
+            "e" if !typing => Some(gizmo_mode(GizmoMode::Rotate)),
+            "r" if !typing => Some(gizmo_mode(GizmoMode::Scale)),
+            "f" if !typing => Some(EditorAction::CameraFocus { ids: None }),
+            "f5" => Some(EditorAction::Play {}),
+            "f6" => Some(EditorAction::Pause {}),
+            "f7" => Some(EditorAction::Step { ticks: 1 }),
+            "f8" => Some(EditorAction::Stop { keep: false }),
+            _ => None,
+        };
+        if let Some(action) = action {
+            self.perform_action(editor, action);
+        }
+        std::mem::take(&mut self.out)
+    }
+
+    /// Lays the workbench out for `editor` without input (for screenshots
+    /// and the first frame).
+    pub fn prepare(&mut self, editor: &Editor, rect: Rect, scale: f32, measure: &dyn TextMeasure) {
+        if self.rect != rect || self.scale != scale {
+            self.generation += 1;
+        }
+        self.rect = rect;
+        self.scale = scale;
+        self.sync_layout(editor);
+        self.ensure_built(editor, measure);
+        if let Some(status) = self.parts.status {
+            let _ = self
+                .ui
+                .set_text(status, UiText::literal(self.status_text(editor)));
+        }
+    }
+
+    /// Runs one frame: handles `input`, performs what it asks on `editor`,
+    /// and rebuilds the panels when the editor changed.
+    pub fn update(
+        &mut self,
+        editor: &mut Editor,
+        input: &UiInput,
+        rect: Rect,
+        scale: f32,
+        measure: &dyn TextMeasure,
+        dt: f32,
+    ) -> WorkbenchOutput {
+        if self.rect != rect || self.scale != scale {
+            self.generation += 1;
+        }
+        self.rect = rect;
+        self.scale = scale;
+        self.sync_layout(editor);
+        self.ensure_built(editor, measure);
+        let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
+        self.continue_drag(editor, input);
+        for event in &frame.events {
+            self.handle(editor, event, frame.modifiers);
+        }
+        self.hover(editor, input);
+        self.sync_layout(editor);
+        self.ensure_built(editor, measure);
+        if let Some(status) = self.parts.status {
+            let _ = self
+                .ui
+                .set_text(status, UiText::literal(self.status_text(editor)));
+        }
+        std::mem::take(&mut self.out)
+    }
+
+    fn status_text(&self, editor: &Editor) -> String {
+        let scene = editor
+            .state()
+            .scene_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "unsaved scene".into());
+        let dirty = if editor.session().is_dirty() {
+            " *"
+        } else {
+            ""
+        };
+        let play = match editor.state().play.mode {
+            PlayMode::Stopped => String::new(),
+            PlayMode::Playing => format!("   playing, tick {}", editor.state().play.tick),
+            PlayMode::Paused => format!("   paused, tick {}", editor.state().play.tick),
+        };
+        format!("{}{dirty}{play}   |   {}", scene, self.status)
+    }
+
+    /// Takes the editor's layout when it changed (an agent may set it).
+    fn sync_layout(&mut self, editor: &Editor) {
+        let source = &editor.state().layout;
+        if self.layout_source.as_ref() == Some(source) {
+            return;
+        }
+        self.layout = if source.is_null() {
+            default_layout()
+        } else {
+            serde_json::from_value(source.clone()).unwrap_or_else(|e| {
+                self.status = format!("layout ignored: {e}");
+                default_layout()
+            })
+        };
+        self.layout_source = Some(source.clone());
+        self.generation += 1;
+    }
+
+    fn commit_layout(&mut self, editor: &mut Editor) {
+        let layout = serde_json::to_value(&self.layout).expect("layouts serialize");
+        self.perform_action(editor, EditorAction::LayoutSet { layout });
+    }
+
+    fn pointer(&self, input: &UiInput) -> Option<[f32; 2]> {
+        input.pointer.map(|p| [p.x, p.y])
+    }
+
+    fn continue_drag(&mut self, editor: &mut Editor, input: &UiInput) {
+        let Some(drag) = self.drag.clone() else {
+            return;
+        };
+        let Some(p) = self.pointer(input) else {
+            return;
+        };
+        match drag {
+            Drag::Splitter(i) => {
+                if input.primary_down {
+                    let frame = self.frame.clone();
+                    if self
+                        .layout
+                        .drag_splitter(&frame, i, Vec2::new(p[0], p[1]), self.metrics)
+                    {
+                        self.generation += 1;
+                    }
+                } else {
+                    self.drag = None;
+                    self.commit_layout(editor);
+                }
+            }
+            Drag::Gizmo(g) => {
+                let Some(view) = self.view(editor) else {
+                    self.drag = None;
+                    return;
+                };
+                let action = g.action(&view, p, &editor.state().gizmo);
+                if input.primary_down {
+                    self.preview = action;
+                } else {
+                    self.drag = None;
+                    self.preview = None;
+                    if let Some(action) = action {
+                        self.perform_action(editor, action);
+                    }
+                }
+            }
+            Drag::Camera { pan, start, button } => {
+                let height = self.viewport_rect().map_or(600.0, |r| r.height);
+                let action = view::camera_drag(
+                    &editor.state().camera,
+                    [p[0] - start[0], p[1] - start[1]],
+                    height,
+                    pan,
+                );
+                if input.button(button).down {
+                    let mut cam = editor.state().camera;
+                    apply_camera(&mut cam, &action);
+                    self.camera_preview = Some(cam);
+                } else {
+                    self.drag = None;
+                    self.camera_preview = None;
+                    if p != start {
+                        self.perform_action(editor, action);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Highlights the gizmo handle under the pointer.
+    fn hover(&mut self, editor: &Editor, input: &UiInput) {
+        if matches!(self.drag, Some(Drag::Gizmo(_))) {
+            return;
+        }
+        let hot = (|| {
+            let view = self.view(editor)?;
+            let p = self.pointer(input)?;
+            if !view.rect.contains(Vec2::new(p[0], p[1])) {
+                return None;
+            }
+            let world = self.world(editor);
+            view::Gizmo::for_editor(editor, &view, &world)?.hit(&view, p)
+        })();
+        self.hot = hot;
+    }
+
+    fn handle(&mut self, editor: &mut Editor, event: &UiEvent, modifiers: quasar_ui::Modifiers) {
+        if let Some(menu) = self.menubar.handle(event) {
+            self.generation += 1;
+            if let MenuEvent::Chosen(text) = menu
+                && let Some(command) = Command::from_text(&text)
+            {
+                self.run(editor, command);
+            }
+            return;
+        }
+        if let Some(context) = &self.context
+            && let Some(menu) = context.handle(event)
+        {
+            self.context = None;
+            self.generation += 1;
+            if let MenuEvent::Chosen(text) = menu
+                && let Some(command) = Command::from_text(&text)
+            {
+                self.run(editor, command);
+            }
+            return;
+        }
+        for i in 0..self.parts.grids.len() {
+            if let Some(change) = self.parts.grids[i].handle(event) {
+                match change {
+                    Ok(change) if change.commit => {
+                        if let Some(request) = property_request(editor, &change.path, &change.value)
+                        {
+                            self.perform(editor, request);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.status = e;
+                        self.generation += 1;
+                    }
+                }
+                return;
+            }
+        }
+        let p = &self.parts;
+        match event {
+            UiEvent::Pressed(ActionId(id)) if id & !0xFFFF == COMMAND_BASE => {
+                if let Some(command) = p.commands.get((id & 0xFFFF) as usize).cloned() {
+                    self.run(editor, command);
+                }
+            }
+            UiEvent::Changed {
+                id,
+                value: UiValue::UInt(row),
+            } if Some(*id) == p.tree => {
+                if let Some(r) = self.tree_rows.get(*row as usize) {
+                    let mode = if modifiers.control || modifiers.shift {
+                        SelectMode::Toggle
+                    } else {
+                        SelectMode::Replace
+                    };
+                    let ids = vec![r.id.clone()];
+                    self.perform_action(editor, EditorAction::Select { ids, mode });
+                }
+            }
+            UiEvent::DoubleClicked { id, .. } if Some(*id) == p.tree => {
+                if let Some(primary) = editor.state().primary() {
+                    self.tree.toggle(primary);
+                    self.generation += 1;
+                }
+            }
+            UiEvent::Changed {
+                id,
+                value: UiValue::UInt(row),
+            } if Some(*id) == p.assets => {
+                self.asset_index = *row as usize;
+            }
+            UiEvent::DoubleClicked { id, .. } if Some(*id) == p.assets => {
+                let item = self.asset_items.get(self.asset_index).cloned();
+                match item {
+                    Some(i) if i.folder => {
+                        self.perform_action(editor, EditorAction::AssetsFolder { path: i.path });
+                    }
+                    Some(i) if i.scene => self.run(editor, Command::Instance),
+                    _ => {}
+                }
+            }
+            UiEvent::Changed {
+                id,
+                value: UiValue::UInt(row),
+            } if Some(*id) == p.component_choice => {
+                self.component_index = *row as usize;
+            }
+            UiEvent::Submitted { id, text } if Some(*id) == p.filter => {
+                let text = text.clone();
+                self.perform_action(editor, EditorAction::FilterSet { text });
+            }
+            UiEvent::Submitted { id, .. } if Some(*id) == p.new_node => {
+                self.run(editor, Command::AddNode);
+            }
+            UiEvent::Submitted { id, text } if Some(*id) == p.name => {
+                if let Some(node) = editor.state().primary().map(str::to_owned) {
+                    let command = EditCommand::Rename {
+                        id: node,
+                        name: text.clone(),
+                    };
+                    self.perform_action(editor, EditorAction::Edit(command));
+                }
+            }
+            UiEvent::Submitted { id, text } if Some(*id) == p.console => {
+                match ActionRequest::parse_command(text) {
+                    Ok(request) => self.perform(editor, request),
+                    Err(e) => {
+                        self.status = format!("console: {e}");
+                    }
+                }
+                self.generation += 1;
+            }
+            UiEvent::PointerPressed {
+                id,
+                button,
+                position,
+                modifiers,
+                ..
+            } => {
+                if let Some(i) = p.splitters.iter().position(|s| s == id) {
+                    if *button == PointerButton::Primary {
+                        self.drag = Some(Drag::Splitter(i));
+                    }
+                } else if Some(*id) == p.viewport {
+                    self.viewport_press(editor, *button, *position, *modifiers);
+                }
+            }
+            UiEvent::Scrolled { id, delta, .. } if Some(*id) == p.viewport && delta.y != 0.0 => {
+                self.perform_action(editor, view::wheel_zoom(delta.y));
+            }
+            _ => {}
+        }
+    }
+
+    fn viewport_press(
+        &mut self,
+        editor: &mut Editor,
+        button: PointerButton,
+        local: Vec2,
+        modifiers: quasar_ui::Modifiers,
+    ) {
+        let Some(view) = self.view(editor) else {
+            return;
+        };
+        let p = [view.rect.x + local.x, view.rect.y + local.y];
+        match button {
+            PointerButton::Primary => {
+                let world = self.world(editor);
+                if let Some(g) = view::Gizmo::for_editor(editor, &view, &world)
+                    && let Some(handle) = g.hit(&view, p)
+                {
+                    self.drag = Some(Drag::Gizmo(g.begin(handle, p)));
+                    return;
+                }
+                let picked = view::pick(&view, &world, &editor.state().locked, p);
+                let additive = modifiers.shift || modifiers.control;
+                if picked.is_some() || !editor.state().selection.is_empty() {
+                    self.perform_action(editor, view::click_action(picked, additive));
+                }
+            }
+            PointerButton::Secondary | PointerButton::Middle => {
+                let pan = button == PointerButton::Middle || modifiers.shift;
+                self.drag = Some(Drag::Camera {
+                    pan,
+                    start: p,
+                    button,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn run(&mut self, editor: &mut Editor, command: Command) {
+        match command {
+            Command::Act(request) => self.perform(editor, request),
+            Command::Tab(panel) => {
+                if self.layout.activate(&panel) {
+                    self.commit_layout(editor);
+                }
+            }
+            Command::ResetLayout => {
+                self.layout = default_layout();
+                self.commit_layout(editor);
+            }
+            Command::Quit => self.out.quit = true,
+            Command::AddNode => {
+                let id = self.text_of(self.parts.new_node).trim().to_owned();
+                let parent = editor.state().primary().map(str::to_owned);
+                let mut args = json!({"components": {}});
+                // A transform, so the node shows in the viewport: the
+                // schema's default, or identity when any component goes.
+                let transform = editor.schema().default_value(xform::TRANSFORM).or_else(|| {
+                    editor
+                        .schema()
+                        .components()
+                        .is_empty()
+                        .then(|| Xform::IDENTITY.write(None))
+                });
+                if let Some(t) = transform {
+                    args["components"][xform::TRANSFORM] = t;
+                }
+                if !id.is_empty() {
+                    args["id"] = json!(id);
+                }
+                if let Some(parent) = parent {
+                    args["parent"] = json!(parent);
+                }
+                self.perform(editor, ActionRequest::new("node.create", args));
+            }
+            Command::AddComponent => {
+                let Some(id) = editor.state().primary().map(str::to_owned) else {
+                    return;
+                };
+                let components = editor.schema().components();
+                let Some(component) = components.get(self.component_index).cloned() else {
+                    return;
+                };
+                let value = editor
+                    .schema()
+                    .default_value(&component)
+                    .unwrap_or_else(|| json!({}));
+                let command = EditCommand::SetComponent {
+                    id,
+                    component,
+                    value,
+                };
+                self.perform_action(editor, EditorAction::Edit(command));
+            }
+            Command::RemoveComponent(component) => {
+                if let Some(id) = editor.state().primary().map(str::to_owned) {
+                    let command = EditCommand::RemoveComponent { id, component };
+                    self.perform_action(editor, EditorAction::Edit(command));
+                }
+            }
+            Command::Instance => {
+                let Some(item) = self.asset_items.get(self.asset_index).cloned() else {
+                    return;
+                };
+                if !item.scene {
+                    self.status = "choose a scene asset to instance".into();
+                    self.generation += 1;
+                    return;
+                }
+                let base = item
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("instance")
+                    .trim_end_matches(".scene.json")
+                    .to_owned();
+                let mut id = base.clone();
+                let mut n = 2;
+                while editor.scene().node(&id).is_some() {
+                    id = format!("{base}{n}");
+                    n += 1;
+                }
+                let parent = editor.state().primary().map(str::to_owned);
+                let command = EditCommand::Batch {
+                    commands: vec![
+                        EditCommand::AddNode {
+                            id: id.clone(),
+                            parent,
+                            name: String::new(),
+                        },
+                        EditCommand::SetInstance {
+                            id: id.clone(),
+                            scene: Some(item.path),
+                        },
+                    ],
+                };
+                self.perform_action(editor, EditorAction::Edit(command));
+            }
+            Command::AssetsUp => {
+                let folder = editor.state().asset_folder.clone();
+                let up = folder.rsplit_once('/').map_or("", |(a, _)| a).to_owned();
+                self.perform_action(editor, EditorAction::AssetsFolder { path: up });
+            }
+        }
+    }
+
+    /// Opens the scene tree's context menu at `at` for the selection.
+    pub fn open_context_menu(&mut self, at: Vec2) {
+        let items = vec![
+            MenuItem::new("Add child node", "node.create components={}"),
+            MenuItem::new(
+                "Duplicate",
+                act_text(EditorAction::NodeDuplicate { ids: None }),
+            )
+            .shortcut("Ctrl+D"),
+            MenuItem::new("Delete", act_text(EditorAction::NodeDelete { ids: None }))
+                .shortcut("Del"),
+            MenuItem::new(
+                "Hide",
+                act_text(EditorAction::NodeHide {
+                    ids: None,
+                    hidden: true,
+                }),
+            )
+            .separated(),
+            MenuItem::new(
+                "Show",
+                act_text(EditorAction::NodeHide {
+                    ids: None,
+                    hidden: false,
+                }),
+            ),
+            MenuItem::new(
+                "Lock",
+                act_text(EditorAction::NodeLock {
+                    ids: None,
+                    locked: true,
+                }),
+            ),
+            MenuItem::new(
+                "Unlock",
+                act_text(EditorAction::NodeLock {
+                    ids: None,
+                    locked: false,
+                }),
+            ),
+            MenuItem::new("Focus", act_text(EditorAction::CameraFocus { ids: None }))
+                .shortcut("F")
+                .separated(),
+            MenuItem::new(
+                "Move to top level",
+                act_text(EditorAction::NodeReparent {
+                    ids: None,
+                    parent: None,
+                }),
+            ),
+        ];
+        self.context = Some(ContextMenu::new(items, at));
+        self.generation += 1;
+    }
+
+    fn text_of(&self, id: Option<NodeId>) -> String {
+        match id.and_then(|id| self.ui.node(id)).map(|n| &n.widget) {
+            Some(Widget::TextInput { text, .. }) => text.clone(),
+            _ => String::new(),
+        }
+    }
+
+    fn ensure_built(&mut self, editor: &Editor, measure: &dyn TextMeasure) {
+        let state = editor.state();
+        let mut view_state = serde_json::to_value(state).unwrap_or_default();
+        if let Some(o) = view_state.as_object_mut() {
+            o.remove("camera");
+            o.remove("layout");
+        }
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            view_state.to_string().hash(&mut h);
+            h.finish()
+        };
+        let key = (
+            editor.session().revision(),
+            hash,
+            editor.log().len(),
+            self.generation,
+        );
+        if self.built == Some(key) {
+            return;
+        }
+        // Keep the tree's scroll position across rebuilds.
+        if let Some(Widget::List { scroll, .. }) = self
+            .parts
+            .tree
+            .and_then(|t| self.ui.node(t))
+            .map(|n| &n.widget)
+        {
+            self.tree_scroll = *scroll;
+        }
+        self.build(editor);
+        self.built = Some(key);
+        self.ui.layout(self.rect, self.scale, Edges::ZERO, measure);
+    }
+
+    fn build(&mut self, editor: &Editor) {
+        let old = std::mem::replace(&mut self.ui, Ui::new(self.theme.clone()));
+        let mut parts = Parts::default();
+        let ui = &mut self.ui;
+        let rect = self.rect;
+        let row = self.theme.row_height;
+        let root = ui.add_root(
+            Widget::Panel {
+                layout: PanelLayout::Absolute,
+                padding: Edges::ZERO,
+                clip: true,
+                scrollable: false,
+            },
+            LayoutItem::fill(),
+            Layer::Normal,
+            false,
+        );
+        let place = |r: Rect| LayoutItem {
+            width: Length::Fixed(r.width.max(0.0)),
+            height: Length::Fixed(r.height.max(0.0)),
+            offset: Vec2::new(r.x - rect.x, r.y - rect.y),
+            ..LayoutItem::auto()
+        };
+        let mut cmd = |parts: &mut Parts, c: Command| {
+            parts.commands.push(c);
+            ActionId::new(COMMAND_BASE | (parts.commands.len() as u64 - 1))
+        };
+        // Menu bar.
+        let menu_row = Rect::new(rect.x, rect.y, rect.width, MENU_HEIGHT);
+        let bar = add(
+            ui,
+            root,
+            hstack(2.0, Edges::new(4.0, 0.0, 4.0, 0.0)),
+            place(menu_row),
+        );
+        let state = editor.state();
+        let play = state.play.mode;
+        self.menubar.menus = menus(state.camera.mode);
+        let _ = self.menubar.build(
+            ui,
+            bar,
+            MENU_HEIGHT,
+            Some(&|n: NodeId| {
+                old.layout_entries()
+                    .iter()
+                    .find(|e| e.id == n)
+                    .map(|e| e.rect)
+            }),
+        );
+        for (menu, node) in self.menubar.menus.iter().zip(self.menubar.title_nodes()) {
+            parts.named.push((format!("menu:{}", menu.title), *node));
+        }
+        // Toolbar.
+        let tool_row = Rect::new(rect.x, rect.y + MENU_HEIGHT, rect.width, TOOLBAR_HEIGHT);
+        let tools = add(ui, root, hstack(4.0, Edges::all(4.0)), place(tool_row));
+        let toggle = |ui: &mut Ui,
+                      parts: &mut Parts,
+                      label: &str,
+                      on: bool,
+                      command: Command,
+                      width: f32| {
+            let action = cmd(parts, command);
+            let node = add(
+                ui,
+                tools,
+                button(label, action),
+                LayoutItem::size(Length::Fixed(width), Length::Fill),
+            );
+            if on {
+                let _ = ui.set_colors(
+                    node,
+                    Some(WidgetColors {
+                        background: Some(Color::rgb(70, 104, 156)),
+                        ..WidgetColors::default()
+                    }),
+                );
+            }
+            parts.named.push((format!("button:{label}"), node));
+        };
+        let g = state.gizmo;
+        for (label, mode) in [
+            ("Move", GizmoMode::Move),
+            ("Rotate", GizmoMode::Rotate),
+            ("Scale", GizmoMode::Scale),
+        ] {
+            toggle(
+                ui,
+                &mut parts,
+                label,
+                g.mode == mode,
+                act(gizmo_mode(mode)),
+                64.0,
+            );
+        }
+        add(ui, tools, Widget::Spacer, fixed(8.0, row));
+        for (label, space) in [("World", GizmoSpace::World), ("Local", GizmoSpace::Local)] {
+            let a = EditorAction::GizmoSet {
+                mode: None,
+                space: Some(space),
+                snap: None,
+            };
+            toggle(ui, &mut parts, label, g.space == space, act(a), 58.0);
+        }
+        let snap = EditorAction::GizmoSet {
+            mode: None,
+            space: None,
+            snap: Some(!g.snap),
+        };
+        toggle(ui, &mut parts, "Snap", g.snap, act(snap), 52.0);
+        add(ui, tools, Widget::Spacer, fixed(8.0, row));
+        for (label, mode) in [("2D", ViewMode::TwoD), ("3D", ViewMode::ThreeD)] {
+            toggle(
+                ui,
+                &mut parts,
+                label,
+                state.camera.mode == mode,
+                act(EditorAction::ViewMode { mode }),
+                40.0,
+            );
+        }
+        add(
+            ui,
+            tools,
+            Widget::Spacer,
+            LayoutItem::size(Length::Fill, Length::Fixed(row)),
+        );
+        toggle(
+            ui,
+            &mut parts,
+            "Play",
+            play == PlayMode::Playing,
+            act(EditorAction::Play {}),
+            56.0,
+        );
+        toggle(
+            ui,
+            &mut parts,
+            "Pause",
+            play == PlayMode::Paused,
+            act(EditorAction::Pause {}),
+            60.0,
+        );
+        toggle(
+            ui,
+            &mut parts,
+            "Step",
+            false,
+            act(EditorAction::Step { ticks: 1 }),
+            52.0,
+        );
+        toggle(
+            ui,
+            &mut parts,
+            "Stop",
+            false,
+            act(EditorAction::Stop { keep: false }),
+            52.0,
+        );
+        add(ui, tools, Widget::Spacer, fixed(4.0, row));
+        // Dock.
+        let dock_rect = Rect::new(
+            rect.x,
+            rect.y + MENU_HEIGHT + TOOLBAR_HEIGHT,
+            rect.width,
+            (rect.height - MENU_HEIGHT - TOOLBAR_HEIGHT - STATUS_HEIGHT).max(0.0),
+        );
+        let theme = &self.theme;
+        let tab_width = |title: &str| title.chars().count() as f32 * theme.font_size * 0.6;
+        self.frame = self.layout.arrange(dock_rect, self.metrics, &tab_width);
+        for stack in self.frame.stacks.clone() {
+            let bar = add(
+                ui,
+                root,
+                Widget::Panel {
+                    layout: PanelLayout::Absolute,
+                    padding: Edges::ZERO,
+                    clip: true,
+                    scrollable: false,
+                },
+                place(stack.tab_bar),
+            );
+            let _ = ui.set_colors(
+                bar,
+                Some(WidgetColors {
+                    background: Some(Color::rgb(26, 29, 36)),
+                    ..WidgetColors::default()
+                }),
+            );
+            for tab in &stack.tabs {
+                let action = cmd(&mut parts, Command::Tab(tab.panel.clone()));
+                let r = tab.rect;
+                let node = add(
+                    ui,
+                    bar,
+                    button(&tab.panel, action),
+                    LayoutItem {
+                        width: Length::Fixed(r.width),
+                        height: Length::Fixed(r.height),
+                        offset: Vec2::new(r.x - stack.tab_bar.x, r.y - stack.tab_bar.y),
+                        ..LayoutItem::auto()
+                    },
+                );
+                let colors = if tab.active {
+                    WidgetColors {
+                        background: Some(Color::rgb(37, 41, 50)),
+                        ..WidgetColors::default()
+                    }
+                } else {
+                    WidgetColors {
+                        background: Some(Color::rgb(30, 33, 40)),
+                        text: Some(Color::rgb(160, 168, 182)),
+                        ..WidgetColors::default()
+                    }
+                };
+                let _ = ui.set_colors(node, Some(colors));
+                parts.named.push((format!("tab:{}", tab.panel), node));
+            }
+            let Some(panel) = stack.active.clone() else {
+                continue;
+            };
+            let pad = if panel == VIEWPORT {
+                Edges::ZERO
+            } else {
+                Edges::all(4.0)
+            };
+            let content = add(ui, root, vstack(3.0, pad), place(stack.content));
+            build_panel(
+                ui,
+                content,
+                &panel,
+                editor,
+                &mut parts,
+                &mut cmd,
+                PanelState {
+                    tree: &mut self.tree,
+                    tree_rows: &mut self.tree_rows,
+                    tree_scroll: self.tree_scroll,
+                    component_index: &mut self.component_index,
+                    asset_index: &mut self.asset_index,
+                    asset_items: &mut self.asset_items,
+                    browser: &mut self.browser,
+                    row,
+                },
+            );
+        }
+        for s in &self.frame.splitters {
+            let node = add(
+                ui,
+                root,
+                Widget::Custom {
+                    kind: SPLITTER_KIND,
+                    size: Vec2::new(s.rect.width, s.rect.height),
+                    focusable: false,
+                },
+                place(s.rect),
+            );
+            parts
+                .named
+                .push((format!("splitter:{}", parts.splitters.len()), node));
+            parts.splitters.push(node);
+        }
+        // Status bar.
+        let status_row = Rect::new(
+            rect.x,
+            rect.y + rect.height - STATUS_HEIGHT,
+            rect.width,
+            STATUS_HEIGHT,
+        );
+        let status_bar = add(
+            ui,
+            root,
+            hstack(0.0, Edges::new(8.0, 0.0, 8.0, 0.0)),
+            place(status_row),
+        );
+        parts.status = Some(add(
+            ui,
+            status_bar,
+            label(&self.status, TextStyle::Small),
+            LayoutItem::fill(),
+        ));
+        if let Some(context) = &self.context {
+            let _ = context.build(ui, row);
+        }
+        self.parts = parts;
+    }
+}
+
+fn apply_camera(cam: &mut CameraState, action: &EditorAction) {
+    match *action {
+        EditorAction::CameraOrbit { yaw, pitch } => cam.orbit(yaw, pitch),
+        EditorAction::CameraPan { right, up } => cam.pan(right, up),
+        EditorAction::CameraZoom { factor } => cam.zoom(factor),
+        _ => {}
+    }
+}
+
+fn gizmo_mode(mode: GizmoMode) -> EditorAction {
+    EditorAction::GizmoSet {
+        mode: Some(mode),
+        space: None,
+        snap: None,
+    }
+}
+
+fn menus(view: ViewMode) -> Vec<Menu> {
+    let a = act_text;
+    vec![
+        Menu::new(
+            "File",
+            vec![
+                MenuItem::new(
+                    "New scene",
+                    a(EditorAction::SceneNew {
+                        name: "untitled".into(),
+                        path: None,
+                    }),
+                ),
+                MenuItem::new("Save", a(EditorAction::SceneSave { path: None })).shortcut("Ctrl+S"),
+                MenuItem::new("Quit", "ui:quit").separated(),
+            ],
+        ),
+        Menu::new(
+            "Edit",
+            vec![
+                MenuItem::new("Undo", a(EditorAction::Undo {})).shortcut("Ctrl+Z"),
+                MenuItem::new("Redo", a(EditorAction::Redo {})).shortcut("Ctrl+Shift+Z"),
+                MenuItem::new("Duplicate", a(EditorAction::NodeDuplicate { ids: None }))
+                    .shortcut("Ctrl+D")
+                    .separated(),
+                MenuItem::new("Delete", a(EditorAction::NodeDelete { ids: None })).shortcut("Del"),
+                MenuItem::new("Select all", a(EditorAction::SelectAll {}))
+                    .shortcut("Ctrl+A")
+                    .separated(),
+                MenuItem::new("Select none", a(EditorAction::SelectNone {})).shortcut("Esc"),
+            ],
+        ),
+        Menu::new(
+            "View",
+            vec![
+                MenuItem::new(
+                    "2D",
+                    a(EditorAction::ViewMode {
+                        mode: ViewMode::TwoD,
+                    }),
+                )
+                .checked(view == ViewMode::TwoD),
+                MenuItem::new(
+                    "3D",
+                    a(EditorAction::ViewMode {
+                        mode: ViewMode::ThreeD,
+                    }),
+                )
+                .checked(view == ViewMode::ThreeD),
+                MenuItem::new(
+                    "Focus selection",
+                    a(EditorAction::CameraFocus { ids: None }),
+                )
+                .shortcut("F")
+                .separated(),
+                MenuItem::new("Reset layout", "ui:reset_layout").separated(),
+            ],
+        ),
+        Menu::new(
+            "Play",
+            vec![
+                MenuItem::new("Play", a(EditorAction::Play {})).shortcut("F5"),
+                MenuItem::new("Pause", a(EditorAction::Pause {})).shortcut("F6"),
+                MenuItem::new("Step", a(EditorAction::Step { ticks: 1 })).shortcut("F7"),
+                MenuItem::new("Stop", a(EditorAction::Stop { keep: false })).shortcut("F8"),
+            ],
+        ),
+    ]
+}
+
+struct PanelState<'a> {
+    tree: &'a mut TreeState,
+    tree_rows: &'a mut Vec<TreeRow>,
+    tree_scroll: usize,
+    component_index: &'a mut usize,
+    asset_index: &'a mut usize,
+    asset_items: &'a mut Vec<AssetItem>,
+    browser: &'a mut Option<AssetBrowser>,
+    row: f32,
+}
+
+fn build_panel(
+    ui: &mut Ui,
+    content: NodeId,
+    panel: &str,
+    editor: &Editor,
+    parts: &mut Parts,
+    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
+    s: PanelState<'_>,
+) {
+    let row = s.row;
+    let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
+    let state = editor.state();
+    match panel {
+        VIEWPORT => {
+            parts.viewport = Some(add(
+                ui,
+                content,
+                quasar_ui::viewport::viewport_widget(VIEWPORT_KIND, Vec2::new(64.0, 64.0)),
+                LayoutItem::fill(),
+            ));
+        }
+        SCENE => {
+            let tools = add(ui, content, hstack(3.0, Edges::ZERO), line);
+            parts.new_node = Some(add(
+                ui,
+                tools,
+                text_input("", "new node id"),
+                LayoutItem::fill(),
+            ));
+            let a = cmd(parts, Command::AddNode);
+            let b = add(ui, tools, button("+ Node", a), fixed(64.0, row));
+            parts.named.push(("button:+ Node".into(), b));
+            parts.filter = Some(add(
+                ui,
+                content,
+                text_input(&state.filter, "filter nodes"),
+                line,
+            ));
+            let items: Vec<TreeItem> = editor
+                .scene()
+                .nodes
+                .iter()
+                .map(|n| {
+                    let label = if n.name.is_empty() || n.name == n.id {
+                        n.id.clone()
+                    } else {
+                        format!("{} ({})", n.name, n.id)
+                    };
+                    TreeItem::new(n.id.clone(), n.parent.as_deref(), label)
+                })
+                .collect();
+            s.tree.filter = state.filter.clone();
+            for id in &state.selection {
+                s.tree.reveal(&items, id);
+            }
+            *s.tree_rows = s.tree.rows(&items);
+            let text: Vec<UiText> = s
+                .tree_rows
+                .iter()
+                .map(|r| {
+                    let arrow = match (r.has_children, r.expanded) {
+                        (true, true) => "▾ ",
+                        (true, false) => "▸ ",
+                        _ => "   ",
+                    };
+                    let mut t = format!("{}{arrow}{}", "    ".repeat(r.depth), r.label);
+                    if state.hidden.contains(&r.id) {
+                        t.push_str("  (hidden)");
+                    }
+                    if state.locked.contains(&r.id) {
+                        t.push_str("  (locked)");
+                    }
+                    UiText::literal(t)
+                })
+                .collect();
+            let selected = state
+                .primary()
+                .and_then(|p| s.tree_rows.iter().position(|r| r.id == p))
+                .unwrap_or(s.tree_rows.len());
+            parts.tree = Some(add(
+                ui,
+                content,
+                Widget::List {
+                    items: text,
+                    selected,
+                    scroll: s.tree_scroll.min(s.tree_rows.len().saturating_sub(1)),
+                    action: None,
+                },
+                LayoutItem::fill(),
+            ));
+        }
+        INSPECTOR => build_inspector(ui, content, editor, parts, cmd, *s.component_index, row),
+        ASSETS => {
+            let browser = s
+                .browser
+                .get_or_insert_with(|| AssetBrowser::new(editor.assets_root()));
+            if browser.root() != editor.assets_root() {
+                *browser = AssetBrowser::new(editor.assets_root());
+            } else {
+                browser.refresh();
+            }
+            let folder = state.asset_folder.trim_matches('/');
+            *s.asset_items = asset_items(browser, folder);
+            let tools = add(ui, content, hstack(3.0, Edges::ZERO), line);
+            let up = cmd(parts, Command::AssetsUp);
+            let b = add(ui, tools, button("Up", up), fixed(40.0, row));
+            parts.named.push(("button:Up".into(), b));
+            let shown = if folder.is_empty() { "assets/" } else { folder };
+            add(
+                ui,
+                tools,
+                label(shown, TextStyle::Small),
+                LayoutItem::fill(),
+            );
+            let inst = cmd(parts, Command::Instance);
+            let b = add(ui, tools, button("Instance", inst), fixed(72.0, row));
+            parts.named.push(("button:Instance".into(), b));
+            *s.asset_index = (*s.asset_index).min(s.asset_items.len().saturating_sub(1));
+            let items = s
+                .asset_items
+                .iter()
+                .map(|i| {
+                    let name = i.path.rsplit('/').next().unwrap_or(&i.path);
+                    UiText::literal(if i.folder {
+                        format!("[{name}]")
+                    } else {
+                        name.to_owned()
+                    })
+                })
+                .collect();
+            parts.assets = Some(add(
+                ui,
+                content,
+                Widget::List {
+                    items,
+                    selected: *s.asset_index,
+                    scroll: 0,
+                    action: None,
+                },
+                LayoutItem::fill(),
+            ));
+        }
+        CONSOLE => {
+            let log = editor.log();
+            let items: Vec<UiText> = log
+                .iter()
+                .skip(log.len().saturating_sub(300))
+                .map(|e| {
+                    let args = if e.args.is_null() || e.args == json!({}) {
+                        String::new()
+                    } else {
+                        format!(" {}", e.args)
+                    };
+                    UiText::literal(match &e.error {
+                        None => format!("✓ {}{args}", e.action),
+                        Some(err) => format!("✗ {}{args}: {err}", e.action),
+                    })
+                })
+                .collect();
+            let n = items.len();
+            add(
+                ui,
+                content,
+                Widget::List {
+                    items,
+                    selected: n,
+                    scroll: n.saturating_sub(8),
+                    action: None,
+                },
+                LayoutItem::fill(),
+            );
+            let input = add(
+                ui,
+                content,
+                text_input("", "action, e.g. camera.zoom factor=0.5"),
+                line,
+            );
+            parts.console = Some(input);
+            parts.named.push(("input:console".into(), input));
+        }
+        HISTORY => {
+            let tools = add(ui, content, hstack(3.0, Edges::ZERO), line);
+            for (text, action) in [
+                ("Undo", EditorAction::Undo {}),
+                ("Redo", EditorAction::Redo {}),
+            ] {
+                let a = cmd(parts, act(action));
+                let b = add(ui, tools, button(text, a), fixed(56.0, row));
+                parts.named.push((format!("button:{text}"), b));
+            }
+            let history = editor.session().history();
+            let items: Vec<UiText> = history
+                .iter()
+                .map(|c| UiText::literal(c.to_line()))
+                .collect();
+            let n = items.len();
+            add(
+                ui,
+                content,
+                Widget::List {
+                    items,
+                    selected: n.saturating_sub(1),
+                    scroll: n.saturating_sub(8),
+                    action: None,
+                },
+                LayoutItem::fill(),
+            );
+        }
+        _ => {
+            add(
+                ui,
+                content,
+                label(&format!("{panel}: no such panel"), TextStyle::Dim),
+                line,
+            );
+        }
+    }
+    for (name, node) in [
+        ("input:filter", parts.filter),
+        ("input:new_node", parts.new_node),
+        ("input:name", parts.name),
+    ] {
+        if let Some(node) = node
+            && !parts.named.iter().any(|(n, _)| n == name)
+        {
+            parts.named.push((name.into(), node));
+        }
+    }
+}
+
+fn asset_items(browser: &AssetBrowser, folder: &str) -> Vec<AssetItem> {
+    let prefix = if folder.is_empty() {
+        String::new()
+    } else {
+        format!("{folder}/")
+    };
+    let mut folders = Vec::new();
+    let mut files = Vec::new();
+    for e in browser.entries() {
+        let Some(rest) = e.path.strip_prefix(&prefix) else {
+            continue;
+        };
+        match rest.split_once('/') {
+            Some((sub, _)) => {
+                let path = format!("{prefix}{sub}");
+                if !folders.iter().any(|f: &AssetItem| f.path == path) {
+                    folders.push(AssetItem {
+                        path,
+                        folder: true,
+                        scene: false,
+                    });
+                }
+            }
+            None => files.push(AssetItem {
+                path: e.path.clone(),
+                folder: false,
+                scene: e.scene,
+            }),
+        }
+    }
+    folders.extend(files);
+    folders
+}
+
+fn build_inspector(
+    ui: &mut Ui,
+    content: NodeId,
+    editor: &Editor,
+    parts: &mut Parts,
+    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
+    component_index: usize,
+    row: f32,
+) {
+    let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
+    let state = editor.state();
+    let Some(id) = state.primary().map(str::to_owned) else {
+        add(
+            ui,
+            content,
+            label("Select a node to inspect it.", TextStyle::Dim),
+            line,
+        );
+        return;
+    };
+    let Some(node) = editor.scene().node(&id) else {
+        return;
+    };
+    let header = if state.selection.len() > 1 {
+        format!("{id}   (+{} more selected)", state.selection.len() - 1)
+    } else {
+        id.clone()
+    };
+    add(ui, content, label(&header, TextStyle::Heading), line);
+    let name_row = add(ui, content, hstack(4.0, Edges::ZERO), line);
+    add(
+        ui,
+        name_row,
+        label("name", TextStyle::Small),
+        fixed(92.0, row),
+    );
+    parts.name = Some(add(
+        ui,
+        name_row,
+        text_input(&node.name, "display name"),
+        LayoutItem::fill(),
+    ));
+    if let Some(instance) = &node.instance {
+        add(
+            ui,
+            content,
+            label(&format!("instance of {}", instance.scene), TextStyle::Small),
+            line,
+        );
+    }
+    for (component, value) in &node.components {
+        let head = add(ui, content, hstack(4.0, Edges::ZERO), line);
+        let title = add(
+            ui,
+            head,
+            label(component, TextStyle::Body),
+            LayoutItem::fill(),
+        );
+        let _ = ui.set_text_color(title, Some(Color::rgb(140, 190, 255)));
+        let a = cmd(parts, Command::RemoveComponent(component.clone()));
+        let b = add(ui, head, button("✕", a), fixed(28.0, row));
+        parts.named.push((format!("button:remove {component}"), b));
+        let rows = property_rows(&id, component, value);
+        if let Ok(grid) = PropertyGrid::build(ui, content, rows, 92.0, row) {
+            parts.grids.push(grid);
+        }
+    }
+    let components = editor.schema().components();
+    if !components.is_empty() {
+        let index = component_index.min(components.len() - 1);
+        let add_row = add(ui, content, hstack(4.0, Edges::ZERO), line);
+        parts.component_choice = Some(add(
+            ui,
+            add_row,
+            Widget::Select {
+                label: UiText::literal(""),
+                options: components.iter().map(UiText::literal).collect(),
+                selected: index,
+                action: None,
+            },
+            LayoutItem::fill(),
+        ));
+        let a = cmd(parts, Command::AddComponent);
+        let b = add(ui, add_row, button("Add component", a), fixed(120.0, row));
+        parts.named.push(("button:Add component".into(), b));
+    }
+}
+
+/// Inspector rows for a component value. Paths are field addresses
+/// (`node:Component.field`); `Transform.rotation` shows as Euler degrees
+/// under the path `node:Transform.rotation#euler`.
+pub fn property_rows(node: &str, component: &str, value: &Value) -> Vec<PropertyRow> {
+    fn walk(prefix: &str, key: &str, value: &Value, depth: usize, out: &mut Vec<PropertyRow>) {
+        let path = format!("{prefix}.{key}");
+        let mut push = |v: PropertyValue| {
+            let mut r = PropertyRow::new(path.clone(), key, v);
+            r.depth = depth;
+            out.push(r);
+        };
+        match value {
+            Value::Number(n) => {
+                let integer = n.is_i64() || n.is_u64();
+                push(PropertyValue::Number {
+                    value: n.as_f64().unwrap_or(0.0),
+                    speed: if integer { 1.0 } else { 0.05 },
+                    integer,
+                });
+            }
+            Value::Bool(b) => push(PropertyValue::Bool(*b)),
+            Value::String(s) => push(PropertyValue::Text(s.clone())),
+            Value::Object(o) if o.len() == 1 && o.get("$asset").is_some_and(Value::is_string) => {
+                push(PropertyValue::Asset(
+                    o["$asset"].as_str().unwrap_or_default().to_owned(),
+                ));
+            }
+            Value::Array(a) if (2..=4).contains(&a.len()) && a.iter().all(Value::is_number) => {
+                push(PropertyValue::Numbers {
+                    values: a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect(),
+                    speed: 0.05,
+                    color: key.contains("color") || key.contains("colour"),
+                });
+            }
+            Value::Object(o) if !o.is_empty() && depth < 6 => {
+                push(PropertyValue::ReadOnly(String::new()));
+                for (k, v) in o {
+                    walk(&path, k, v, depth + 1, out);
+                }
+            }
+            other => push(PropertyValue::ReadOnly(other.to_string())),
+        }
+    }
+    let mut out = Vec::new();
+    let prefix = format!("{node}:{component}");
+    match value {
+        Value::Object(o) => {
+            for (k, v) in o {
+                if component == xform::TRANSFORM && k == "rotation" {
+                    let q = Xform::from_value(value).rotation;
+                    let e = xform::quat_to_euler_degrees(q);
+                    let mut r = PropertyRow::new(
+                        format!("{prefix}.rotation#euler"),
+                        "rotation°",
+                        PropertyValue::Numbers {
+                            values: e
+                                .iter()
+                                .map(|v| (f64::from(*v) * 1000.0).round() / 1000.0)
+                                .collect(),
+                            speed: 1.0,
+                            color: false,
+                        },
+                    );
+                    r.depth = 0;
+                    out.push(r);
+                    continue;
+                }
+                walk(&prefix, k, v, 0, &mut out);
+            }
+        }
+        other => {
+            let mut r = PropertyRow::new(
+                prefix.clone(),
+                "value",
+                PropertyValue::ReadOnly(other.to_string()),
+            );
+            r.depth = 0;
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// The request an inspector edit makes: an `edit` action setting the field.
+pub fn property_request(
+    editor: &Editor,
+    path: &str,
+    value: &PropertyValue,
+) -> Option<ActionRequest> {
+    let (address, euler) = match path.strip_suffix("#euler") {
+        Some(a) => (a, true),
+        None => (path, false),
+    };
+    let json = match value {
+        PropertyValue::Number { value, integer, .. } => {
+            if *integer {
+                json!(value.round() as i64)
+            } else {
+                json!(value)
+            }
+        }
+        PropertyValue::Bool(b) => json!(b),
+        PropertyValue::Text(t) => json!(t),
+        PropertyValue::Asset(a) => json!({ "$asset": a }),
+        PropertyValue::Choice { selected, .. } => json!(selected),
+        PropertyValue::Numbers { values, .. } if euler => {
+            let e = [0, 1, 2].map(|i| values.get(i).copied().unwrap_or(0.0) as f32);
+            let q = xform::quat_from_euler_degrees(e);
+            json!(q.map(|v| (f64::from(v) * 1e6).round() / 1e6))
+        }
+        PropertyValue::Numbers { values, .. } => {
+            // Keep integer arrays integer.
+            let old = editor.scene().get(address);
+            let ints = old
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.iter().all(|v| v.is_i64() || v.is_u64()));
+            if ints {
+                json!(values.iter().map(|v| v.round() as i64).collect::<Vec<_>>())
+            } else {
+                json!(values)
+            }
+        }
+        PropertyValue::ReadOnly(_) => return None,
+    };
+    Some(
+        EditorAction::Edit(EditCommand::SetField {
+            address: address.to_owned(),
+            value: json,
+        })
+        .into(),
+    )
+}
+
+// Small widget helpers. Every add targets a node just created, so it
+// cannot fail.
+fn add(ui: &mut Ui, parent: NodeId, widget: Widget, item: LayoutItem) -> NodeId {
+    ui.add_child(parent, widget, item)
+        .expect("workbench parent")
+}
+
+fn fixed(w: f32, h: f32) -> LayoutItem {
+    LayoutItem::size(Length::Fixed(w), Length::Fixed(h))
+}
+
+fn hstack(gap: f32, padding: Edges) -> Widget {
+    Widget::Panel {
+        layout: PanelLayout::Stack {
+            direction: StackDirection::Horizontal,
+            gap,
+        },
+        padding,
+        clip: true,
+        scrollable: false,
+    }
+}
+
+fn vstack(gap: f32, padding: Edges) -> Widget {
+    Widget::Panel {
+        layout: PanelLayout::Stack {
+            direction: StackDirection::Vertical,
+            gap,
+        },
+        padding,
+        clip: true,
+        scrollable: false,
+    }
+}
+
+fn label(text: &str, style: TextStyle) -> Widget {
+    Widget::Label {
+        text: UiText::literal(text),
+        style,
+        wrap: quasar_ui::LabelWrap::None,
+        max_width: None,
+    }
+}
+
+fn button(text: &str, action: ActionId) -> Widget {
+    Widget::Button {
+        text: UiText::literal(text),
+        action: Some(action),
+    }
+}
+
+fn text_input(text: &str, placeholder: &str) -> Widget {
+    Widget::TextInput {
+        text: text.to_owned(),
+        placeholder: UiText::literal(placeholder),
+        cursor: text.chars().count(),
+        anchor: text.chars().count(),
+        max_len: 4096,
+        password: false,
+        action: None,
+    }
+}

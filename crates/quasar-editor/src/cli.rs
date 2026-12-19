@@ -11,7 +11,7 @@
 //! <editor> actions
 //! <editor> run SCRIPT [--scene FILE | --new NAME] [--out FILE]
 //! <editor> serve [--scene FILE] [--remote ADDR] [--stdio]           (feature tools)
-//! <editor> gui    [--scene FILE] [--schema FILE] [--assets DIR]   (feature gui)
+//! <editor> gui    [--scene FILE] [--schema FILE] [--assets DIR] [--remote ADDR] (feature gui)
 //! <editor> screenshot [--scene FILE] --out PNG [--select ID]      (feature gui)
 //! ```
 //!
@@ -48,7 +48,7 @@ pub const USAGE: &str = "usage:
   actions
   run SCRIPT [--scene FILE | --new NAME] [--out FILE] [--schema FILE] [--assets DIR]
   serve [--scene FILE] [--remote ADDR] [--stdio]   (also: --headless)
-  gui [--scene FILE] [--schema FILE] [--assets DIR] [--frames N]
+  gui [--scene FILE] [--schema FILE] [--assets DIR] [--frames N] [--remote ADDR]
   screenshot [--scene FILE] --out PNG [--select ID] [--schema FILE] [--assets DIR]";
 
 /// Makes a play host for an editor (the game, for play mode).
@@ -70,6 +70,9 @@ pub struct Context {
     pub play: Option<PlayFactory>,
     /// Extra setup for every editor this context makes.
     pub setup: Option<EditorSetup>,
+    /// Draws the game's content in the window's viewport.
+    #[cfg(feature = "gui")]
+    pub painter: Option<crate::gui::PainterFactory>,
 }
 
 impl std::fmt::Debug for Context {
@@ -225,7 +228,7 @@ impl Context {
             editor.set_play_host(Some(play()));
         }
         #[cfg(feature = "gui")]
-        editor.set_screenshot_hook(Some(crate::gui::offscreen_hook()));
+        editor.set_screenshot_hook(Some(crate::gui::offscreen_hook(self.painter.clone())));
         if let Some(setup) = &self.setup {
             setup(&mut editor);
         }
@@ -388,18 +391,26 @@ impl Context {
             },
             #[cfg(feature = "gui")]
             "gui" | "screenshot" => {
-                use crate::{AssetBrowser, EditorShell};
                 let path = self.scene_path(&args).ok_or("--scene is required")?;
                 let scene = load_or_new(&path)?;
-                let mut session = self.session(&args, scene, Some(&path))?;
-                let mut shell = EditorShell::new(quasar_ui::Theme::modern());
-                shell.set_assets(AssetBrowser::new(self.assets_root(&args, Some(&path))));
-                shell.select(args.select.as_deref());
+                let mut editor = self.editor_with(&args, scene, Some(path))?;
+                if let Some(id) = &args.select {
+                    editor.perform(crate::ActionRequest::new(
+                        "select",
+                        serde_json::json!({"ids": [id]}),
+                    ))?;
+                }
                 if command == "gui" {
-                    crate::gui::run(shell, session, Some(path), args.frames)?;
+                    let options = crate::gui::WindowOptions {
+                        quit_after: args.frames,
+                        listen: args.remote.clone(),
+                        painter: self.painter.as_ref().map(|f| f()),
+                    };
+                    crate::gui::run(editor, options)?;
                 } else {
                     let out = args.out.clone().ok_or("--out is required")?;
-                    crate::gui::screenshot(&mut shell, &mut session, (1600, 960), &out)?;
+                    let painter = self.painter.as_ref().map(|f| f());
+                    crate::gui::workbench_screenshot(&editor, (1600, 960), &out, painter)?;
                     println!("wrote {}", out.display());
                 }
             }

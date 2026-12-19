@@ -254,6 +254,48 @@ impl ActionRequest {
             .map_err(|e| format!("{}: {e}", self.action))
     }
 
+    /// A request from words: an action name and `key=value` pairs. Values
+    /// that parse as JSON are JSON (`delta=[1,0,0]`); values with commas,
+    /// and any value of `ids`, are string lists; anything else is a string.
+    pub fn from_words<S: AsRef<str>>(name: &str, pairs: &[S]) -> Result<Self, String> {
+        let mut map = serde_json::Map::new();
+        for pair in pairs {
+            let pair = pair.as_ref();
+            let (key, value) = pair
+                .split_once('=')
+                .ok_or_else(|| format!("'{pair}' is not key=value"))?;
+            let value = serde_json::from_str(value).unwrap_or_else(|_| {
+                if value.contains(',') || key == "ids" {
+                    Value::Array(
+                        value
+                            .split(',')
+                            .filter(|v| !v.is_empty())
+                            .map(|v| Value::String(v.to_owned()))
+                            .collect(),
+                    )
+                } else {
+                    Value::String(value.to_owned())
+                }
+            });
+            map.insert(key.to_owned(), value);
+        }
+        Ok(Self::new(name, Value::Object(map)))
+    }
+
+    /// Parses a typed command: a JSON request (`{"action": ...}` or a bare
+    /// edit command), or `ACTION key=value ...` (see [`Self::from_words`]).
+    pub fn parse_command(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        if text.starts_with('{') {
+            let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+            return Self::from_value(value);
+        }
+        let mut words = text.split_whitespace();
+        let name = words.next().ok_or("type an action, such as: undo")?;
+        let rest: Vec<&str> = words.collect();
+        Self::from_words(name, &rest)
+    }
+
     /// Parses an action script: one JSON request per line, `#` comments
     /// and blank lines ignored.
     pub fn parse_lines(text: &str) -> Result<Vec<Self>, String> {

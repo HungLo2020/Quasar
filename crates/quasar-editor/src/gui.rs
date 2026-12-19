@@ -1,10 +1,10 @@
-//! The windowed editor (feature `gui`): the [`EditorShell`] drawn with
-//! `quasar-render-2d`, plus a top-down schematic viewport of every node with
-//! a `Transform.translation` (click a marker to select its node).
+//! The windowed editor (feature `gui`): the [`Workbench`] drawn with
+//! `quasar-render-2d` and shaped text, its viewport (grid, markers,
+//! gizmos, and whatever the game's [`ViewportPainter`] draws), remote
+//! control while the window is open, and offscreen screenshots.
 //!
-//! Games that embed the shell draw their own scene into
-//! [`crate::ShellOutput::viewport`] instead; this view is what the
-//! standalone `quasar-editor gui` and `quasar-editor screenshot` show.
+//! [`EditorView`] and [`screenshot`] draw the older, embeddable
+//! [`EditorShell`] with a top-down schematic of the scene.
 use crate::{EditSession, EditorShell, ShellPart};
 use quasar_app::{
     AppConfig, AppContext, Application, DesktopApplication, Flow, RenderPolicy, TimingConfig,
@@ -16,7 +16,7 @@ use quasar_scene::Scene;
 use quasar_ui::{BitmapTextMeasure, PaintCommand, UiBindings, UiRenderer, from_frame_input};
 use quasar_window::{DesktopConfig, WindowConfig};
 use serde_json::Value;
-use std::path::PathBuf;
+
 use std::time::Duration;
 use vulkanic_gal::CommandBuffer;
 
@@ -204,6 +204,207 @@ pub fn screenshot(
     gpu.wait().map_err(|e| e.to_string())
 }
 
+// ---------------------------------------------------------------------
+// The workbench window.
+
+use crate::Editor;
+use crate::remote::EditorHandle;
+use crate::view::{ViewCamera, ViewPaint};
+use crate::workbench::{VIEWPORT_KIND, Workbench};
+use crate::xform::Xform;
+use quasar_ui::{ShapedTextMeasure, TextMeasure, TextRenderer};
+use std::collections::BTreeMap;
+
+const FONT: &[u8] = include_bytes!("../assets/fonts/DejaVuSans.ttf");
+
+/// The editor's text: DejaVu Sans (embedded) shaped with `quasar-text`.
+pub fn editor_text() -> Result<(ShapedTextMeasure, TextRenderer), String> {
+    use quasar_text::{FontData, FontStack};
+    let mut stack = FontStack::new();
+    stack.add_font(
+        FontData::new("DejaVuSans.ttf", FONT.to_vec())
+            .with_license("Bitstream Vera / public-domain changes"),
+    );
+    stack.with_default_family("DejaVu Sans");
+    let engine = stack.build("en-US").map_err(|e| format!("fonts: {e}"))?;
+    let engine = std::rc::Rc::new(std::cell::RefCell::new(engine));
+    let renderer = TextRenderer::new(
+        engine,
+        quasar_ui::UiTextStyles::new("DejaVu Sans"),
+        quasar_ui::TextRendererOptions::default(),
+    )
+    .map_err(|e| format!("text renderer: {e}"))?;
+    Ok((renderer.measure(), renderer))
+}
+
+/// Draws game content into the editor's viewport: called each frame after
+/// the grid and before markers and gizmos, with the canvas clipped to the
+/// viewport. `world` holds the shown nodes' world transforms (with a gizmo
+/// drag's preview applied).
+pub trait ViewportPainter {
+    fn paint(
+        &mut self,
+        canvas: &mut Canvas,
+        view: &ViewCamera,
+        editor: &Editor,
+        world: &BTreeMap<String, Xform>,
+    );
+}
+
+/// Makes a viewport painter (from a project's editor, for its game).
+pub type PainterFactory = std::sync::Arc<dyn Fn() -> Box<dyn ViewportPainter> + Send + Sync>;
+
+fn rgba(c: [u8; 4]) -> Color {
+    Color(c)
+}
+
+/// Draws [`ViewPaint`]s onto a canvas.
+pub fn draw_view_paint(canvas: &mut Canvas, paint: &[ViewPaint]) {
+    for p in paint {
+        match p {
+            ViewPaint::Line { a, b, width, color } => canvas.line(*a, *b, *width, rgba(*color)),
+            ViewPaint::Polyline {
+                points,
+                width,
+                color,
+            } => canvas.polyline(points, *width, rgba(*color)),
+            ViewPaint::Marker { at, size, color } => canvas.rect(
+                Rect::new(at[0] - size / 2.0, at[1] - size / 2.0, *size, *size),
+                rgba(*color),
+            ),
+            // The canvas font has capitals only.
+            ViewPaint::Text { at, text, color } => {
+                canvas.text(*at, &text.to_uppercase(), 1.0, rgba(*color))
+            }
+        }
+    }
+}
+
+/// Renders a [`Workbench`] and its viewport.
+pub struct WorkbenchView {
+    state: RenderState2D,
+    textures: Textures,
+    ui: UiRenderer,
+    painter: Option<Box<dyn ViewportPainter>>,
+}
+
+impl WorkbenchView {
+    pub fn new(gpu: &Gpu, text: Option<TextRenderer>) -> GraphicsResult<Self> {
+        let mut ui = UiRenderer::new();
+        if let Some(text) = text {
+            ui.enable_text(text);
+        }
+        Ok(Self {
+            state: RenderState2D::new(gpu)?,
+            textures: Textures::default(),
+            ui,
+            painter: None,
+        })
+    }
+
+    pub fn set_painter(&mut self, painter: Option<Box<dyn ViewportPainter>>) {
+        self.painter = painter;
+    }
+
+    /// Records a frame into `target`.
+    pub fn commands(
+        &mut self,
+        gpu: &Gpu,
+        target: &RenderTarget,
+        bench: &Workbench,
+        editor: &Editor,
+    ) -> GraphicsResult<Vec<CommandBuffer>> {
+        self.ui
+            .prepare_text(&mut self.state, gpu, &mut self.textures, bench.ui())?;
+        let mut canvas = Canvas::new(target.width, target.height)
+            .map_err(|e| quasar_frame::error(e.to_string()))?;
+        canvas.clear = BACKGROUND;
+        let painter = &mut self.painter;
+        self.ui
+            .draw_with(&mut canvas, bench.ui(), |canvas, command| {
+                if let PaintCommand::Custom { kind, .. } = command
+                    && *kind == VIEWPORT_KIND
+                    && let Some(view) = bench.view(editor)
+                {
+                    let r = view.rect;
+                    canvas.rect(
+                        Rect::new(r.x, r.y, r.width, r.height),
+                        rgba(crate::view::BACKGROUND),
+                    );
+                    draw_view_paint(canvas, &view.grid());
+                    let world = bench.world(editor);
+                    if let Some(p) = painter.as_mut() {
+                        p.paint(canvas, &view, editor, &world);
+                    }
+                    let mut overlay = crate::view::markers(
+                        &view,
+                        editor.scene(),
+                        &world,
+                        &editor.state().selection,
+                    );
+                    if let Some(g) = crate::view::Gizmo::for_editor(editor, &view, &world) {
+                        overlay.extend(g.paint(&view, bench.hot()));
+                    }
+                    draw_view_paint(canvas, &overlay);
+                    let mode = match editor.state().camera.mode {
+                        crate::ViewMode::TwoD => "2D",
+                        crate::ViewMode::ThreeD => "3D PERSPECTIVE",
+                    };
+                    canvas.text([r.x + 8.0, r.y + 8.0], mode, 1.0, rgba(crate::view::LABEL));
+                }
+            });
+        let prepared = self.state.prepare(
+            gpu,
+            &canvas,
+            &self.textures,
+            target,
+            DisplayOptions::default(),
+            LoadOp::Clear,
+        )?;
+        Ok(vec![prepared.commands])
+    }
+
+    pub fn release_targets(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        self.state.release_targets(gpu)
+    }
+}
+
+/// Renders the workbench for `editor` offscreen to a PNG.
+pub fn workbench_screenshot(
+    editor: &Editor,
+    size: (u32, u32),
+    path: &std::path::Path,
+    painter: Option<Box<dyn ViewportPainter>>,
+) -> Result<(), String> {
+    let gpu = Gpu::headless().map_err(|e| e.to_string())?;
+    let target =
+        quasar_frame::OffscreenTarget::new(&gpu, size.0, size.1).map_err(|e| e.to_string())?;
+    let (measure, text) = editor_text()?;
+    let mut bench = Workbench::default();
+    let rect = quasar_ui::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+    bench.prepare(editor, rect, 1.0, &measure);
+    let mut view = WorkbenchView::new(&gpu, Some(text)).map_err(|e| e.to_string())?;
+    view.set_painter(painter);
+    let report = target
+        .render(&gpu, |gpu, t| view.commands(gpu, t, &bench, editor))
+        .map_err(|e| e.to_string())?;
+    let image = quasar_frame::Image::new(size.0, size.1, report.rgba).map_err(|e| e.to_string())?;
+    image.write_png(path).map_err(|e| e.to_string())?;
+    drop(view);
+    target.release(&gpu).map_err(|e| e.to_string())?;
+    gpu.wait().map_err(|e| e.to_string())
+}
+
+/// A screenshot hook for [`Editor`]: renders the workbench offscreen
+/// (headless GPU) as the window would show it.
+pub fn offscreen_hook(painter: Option<PainterFactory>) -> crate::editor::ScreenshotHook {
+    Box::new(
+        move |editor: &Editor, path: &std::path::Path, size: (u32, u32)| {
+            workbench_screenshot(editor, size, path, painter.as_ref().map(|f| f()))
+        },
+    )
+}
+
 #[derive(Debug)]
 pub struct GuiError(pub String);
 
@@ -215,17 +416,67 @@ impl std::fmt::Display for GuiError {
 
 impl std::error::Error for GuiError {}
 
-struct EditorApp {
-    shell: EditorShell,
-    session: EditSession,
-    path: Option<PathBuf>,
+/// How the window runs.
+#[derive(Default)]
+pub struct WindowOptions {
+    /// Close after this many frames (smoke tests).
+    pub quit_after: Option<u64>,
+    /// Serve remote control on this address while the window is open.
+    pub listen: Option<String>,
+    /// Draws the game's content in the viewport.
+    pub painter: Option<Box<dyn ViewportPainter>>,
+}
+
+struct WorkbenchApp {
+    handle: EditorHandle,
+    bench: Workbench,
+    control: quasar_runtime::App,
+    measure: ShapedTextMeasure,
+    text: Option<TextRenderer>,
+    painter: Option<Box<dyn ViewportPainter>>,
     gpu: Option<Gpu>,
     surface: Option<FrameSurface>,
-    view: Option<EditorView>,
+    view: Option<WorkbenchView>,
     quit_after: Option<u64>,
 }
 
-impl EditorApp {
+/// Keyboard chords for [`Workbench::shortcut`] pressed this frame.
+fn chords(input: &quasar_input::FrameInput) -> Vec<String> {
+    let m = input.modifiers();
+    let keys = [
+        (Key::KeyZ, "z"),
+        (Key::KeyY, "y"),
+        (Key::KeyS, "s"),
+        (Key::KeyD, "d"),
+        (Key::KeyA, "a"),
+        (Key::KeyW, "w"),
+        (Key::KeyE, "e"),
+        (Key::KeyR, "r"),
+        (Key::KeyF, "f"),
+        (Key::Delete, "delete"),
+        (Key::Escape, "escape"),
+        (Key::F5, "f5"),
+        (Key::F6, "f6"),
+        (Key::F7, "f7"),
+        (Key::F8, "f8"),
+    ];
+    keys.iter()
+        .filter(|(k, _)| input.pressed(*k))
+        .map(|(_, name)| {
+            let mut chord = String::new();
+            if m.control || m.super_key {
+                chord.push_str("ctrl+");
+            }
+            if m.shift {
+                chord.push_str("shift+");
+            }
+            chord.push_str(name);
+            chord
+        })
+        .collect()
+}
+
+impl WorkbenchApp {
     fn init(&mut self, context: &mut AppContext<'_>) -> Result<(), GuiError> {
         if self.view.is_some() {
             return Ok(());
@@ -235,7 +486,10 @@ impl EditorApp {
         let (gpu, surface) =
             FrameSurface::for_window(window.shared_native(), size.width, size.height)
                 .map_err(|e| GuiError(e.to_string()))?;
-        self.view = Some(EditorView::new(&gpu).map_err(|e| GuiError(e.to_string()))?);
+        let mut view =
+            WorkbenchView::new(&gpu, self.text.take()).map_err(|e| GuiError(e.to_string()))?;
+        view.set_painter(self.painter.take());
+        self.view = Some(view);
         self.gpu = Some(gpu);
         self.surface = Some(surface);
         Ok(())
@@ -249,18 +503,9 @@ impl EditorApp {
         }
         Ok(())
     }
-
-    fn save(&mut self) {
-        if let Some(path) = &self.path {
-            match std::fs::write(path, self.session.scene().to_text()) {
-                Ok(()) => self.session.mark_saved(),
-                Err(e) => eprintln!("quasar-editor: save {}: {e}", path.display()),
-            }
-        }
-    }
 }
 
-impl Application for EditorApp {
+impl Application for WorkbenchApp {
     type Error = GuiError;
 
     fn setup(&mut self, context: &mut AppContext<'_>) -> Result<(), GuiError> {
@@ -268,29 +513,41 @@ impl Application for EditorApp {
     }
 
     fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, GuiError> {
+        // Remote requests and play mode first, then the person's input.
+        self.control.frame(context.timing.frame_elapsed);
+        if self.control.exit_requested().is_some() {
+            return Ok(Flow::Exit);
+        }
         let input = from_frame_input(context.input, &UiBindings::default());
         let rect = quasar_ui::Rect::new(0.0, 0.0, context.size.0 as f32, context.size.1 as f32);
-        let out = self.shell.update(
-            &mut self.session,
-            &input,
-            rect,
-            1.0,
-            &BitmapTextMeasure,
-            context.elapsed.as_secs_f32(),
-        );
-        if out.save_requested {
-            self.save();
-        }
-        if let (Some(v), Some(click)) = (out.viewport, out.viewport_clicks.last()) {
-            let viewport = Rect::new(v.x, v.y, v.width, v.height);
-            let picked = pick(
-                self.session.scene(),
-                viewport,
-                [v.x + click.x, v.y + click.y],
+        let mut quit = false;
+        {
+            let mut editor = self.handle.lock();
+            let measure: &dyn TextMeasure = if self.view.is_some() {
+                &self.measure
+            } else {
+                &BitmapTextMeasure
+            };
+            let out = self.bench.update(
+                &mut editor,
+                &input,
+                rect,
+                1.0,
+                measure,
+                context.timing.frame_elapsed.as_secs_f32(),
             );
-            self.shell.select(picked.as_deref());
+            quit |= out.quit;
+            if input.secondary.pressed
+                && let (Some(p), Some(tree)) = (input.pointer, self.bench.part("tree"))
+                && tree.contains(p)
+            {
+                self.bench.open_context_menu(p);
+            }
+            for chord in chords(context.input) {
+                quit |= self.bench.shortcut(&mut editor, &chord).quit;
+            }
         }
-        if self.quit_after.is_some_and(|n| context.frame >= n) {
+        if quit || self.quit_after.is_some_and(|n| context.frame >= n) {
             return Ok(Flow::Exit);
         }
         Ok(Flow::Continue)
@@ -300,10 +557,11 @@ impl Application for EditorApp {
         if let (Some(gpu), Some(surface), Some(view)) =
             (&mut self.gpu, &mut self.surface, &mut self.view)
         {
-            let (shell, session) = (&self.shell, &self.session);
+            let editor = self.handle.lock();
+            let bench = &self.bench;
             surface
                 .render(gpu, CompletionPolicy::Poll, |gpu, target| {
-                    view.commands(gpu, target, shell, session)
+                    view.commands(gpu, target, bench, &editor)
                 })
                 .map_err(|e| GuiError(e.to_string()))?;
         }
@@ -319,7 +577,7 @@ impl Application for EditorApp {
     }
 }
 
-impl DesktopApplication for EditorApp {
+impl DesktopApplication for WorkbenchApp {
     fn resumed(&mut self, context: &mut AppContext<'_>) -> Result<(), GuiError> {
         self.init(context)
     }
@@ -366,17 +624,22 @@ impl DesktopApplication for EditorApp {
     }
 }
 
-/// Opens the editor window on `session`; Save writes `path`.
-/// `quit_after` closes it after that many frames (smoke tests).
-pub fn run(
-    shell: EditorShell,
-    session: EditSession,
-    path: Option<PathBuf>,
-    quit_after: Option<u64>,
-) -> Result<(), String> {
+/// Opens the editor window on `editor`. Agents can drive the same editor
+/// over remote control while it is open (`options.listen`).
+pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
+    let handle = EditorHandle::new(editor);
+    let title = {
+        let e = handle.lock();
+        match &e.state().scene_path {
+            Some(p) => format!("Quasar Editor - {}", p.display()),
+            None => "Quasar Editor".into(),
+        }
+    };
+    let control = crate::serve::control_app(handle.clone(), options.listen, false);
+    let (measure, text) = editor_text()?;
     let config = AppConfig {
         window: WindowConfig {
-            title: "Quasar Editor".into(),
+            title,
             application_id: "quasar-editor".into(),
             size: (1600, 960),
             minimum_size: (960, 600),
@@ -390,34 +653,19 @@ pub fn run(
         frame_interval: None,
     };
     quasar_app::run(
-        EditorApp {
-            shell,
-            session,
-            path,
+        WorkbenchApp {
+            handle,
+            bench: Workbench::default(),
+            control,
+            measure,
+            text: Some(text),
+            painter: options.painter,
             gpu: None,
             surface: None,
             view: None,
-            quit_after,
+            quit_after: options.quit_after,
         },
         config,
     )
     .map_err(|e| e.to_string())
-}
-
-/// A screenshot hook for [`crate::Editor`]: renders the editor offscreen
-/// (headless GPU) with the editor's scene and selection.
-pub fn offscreen_hook() -> crate::editor::ScreenshotHook {
-    Box::new(
-        |editor: &crate::Editor, path: &std::path::Path, size: (u32, u32)| {
-            let mut session = EditSession::new(
-                editor.scene().clone(),
-                crate::OpenSchema,
-                quasar_scene::DirAssets(editor.assets_root().to_path_buf()),
-            )
-            .map_err(|e| e.to_string())?;
-            let mut shell = EditorShell::new(quasar_ui::Theme::modern());
-            shell.select(editor.state().primary());
-            screenshot(&mut shell, &mut session, size, path)
-        },
-    )
 }

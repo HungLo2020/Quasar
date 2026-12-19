@@ -4,7 +4,7 @@
 use crate::action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog};
 use crate::command::{EditCommand, EditSession};
 use crate::schema::Schema;
-use crate::state::{EditorState, PlayMode, ViewMode};
+use crate::state::{EditorState, PlayMode};
 use crate::xform::{self, TRANSFORM, Xform};
 use quasar_scene::{DirAssets, Scene};
 use serde::{Deserialize, Serialize};
@@ -635,37 +635,18 @@ impl Editor {
                 self.bump()
             }
             A::CameraOrbit { yaw, pitch } => {
-                let cam = &mut self.state.camera;
-                cam.yaw = (cam.yaw + yaw).rem_euclid(std::f32::consts::TAU);
-                cam.pitch = (cam.pitch + pitch).clamp(-1.55, 1.55);
+                self.state.camera.orbit(yaw, pitch);
                 self.bump()
             }
             A::CameraPan { right, up } => {
-                let cam = &mut self.state.camera;
-                match cam.mode {
-                    ViewMode::TwoD => {
-                        cam.target[0] += right * cam.height;
-                        cam.target[1] += up * cam.height;
-                    }
-                    ViewMode::ThreeD => {
-                        let scale = cam.distance * (cam.fov * 0.5).tan() * 2.0;
-                        let (sy, cy) = cam.yaw.sin_cos();
-                        let r = [cy, 0.0, -sy];
-                        let fwd = xform::normalize(xform::sub(cam.target, cam.eye()));
-                        let u = xform::cross(r, fwd);
-                        let d = xform::add(xform::mul(r, right * scale), xform::mul(u, up * scale));
-                        cam.target = xform::add(cam.target, d);
-                    }
-                }
+                self.state.camera.pan(right, up);
                 self.bump()
             }
             A::CameraZoom { factor } => {
                 if !(factor > 0.0 && factor.is_finite()) {
                     return Err("zoom factor must be positive".into());
                 }
-                let cam = &mut self.state.camera;
-                cam.distance = (cam.distance * factor).clamp(0.05, 1e6);
-                cam.height = (cam.height * factor).clamp(0.05, 1e6);
+                self.state.camera.zoom(factor);
                 self.bump()
             }
             A::ViewMode { mode } => {

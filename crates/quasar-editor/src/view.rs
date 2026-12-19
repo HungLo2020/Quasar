@@ -1,0 +1,1043 @@
+//! The viewport without a GPU: the camera's projection, picking, the grid,
+//! node markers and transform gizmos.
+//!
+//! Everything the viewport shows is described here as a [`ViewPaint`] list
+//! that the window draws (or a test reads), and every gesture on it ends
+//! as one [`EditorAction`]: clicking selects with `select`, dragging a
+//! gizmo handle gives one `transform.translate`, `transform.rotate` or
+//! `transform.scale` on release (the drag itself only previews), and
+//! orbiting, panning and zooming are `camera.*` actions. A person dragging
+//! a handle and an agent sending the same action end with the same scene.
+use crate::Editor;
+use crate::action::{EditorAction, SelectMode};
+use crate::state::{CameraState, GizmoMode, GizmoSpace, GizmoState, ViewMode};
+use crate::xform::{self, V3, Xform};
+use quasar_scene::Scene;
+use quasar_ui::Rect;
+use std::collections::BTreeMap;
+
+/// An RGBA colour.
+pub type Rgba = [u8; 4];
+
+pub const AXIS_COLORS: [Rgba; 3] = [[235, 80, 80, 255], [120, 210, 90, 255], [80, 140, 240, 255]];
+pub const HOT: Rgba = [255, 220, 90, 255];
+pub const GRID_MINOR: Rgba = [44, 48, 58, 255];
+pub const GRID_MAJOR: Rgba = [62, 68, 82, 255];
+pub const MARKER: Rgba = [120, 200, 255, 255];
+pub const SELECTED: Rgba = [255, 176, 60, 255];
+pub const LINK: Rgba = [90, 110, 140, 255];
+pub const LABEL: Rgba = [205, 215, 230, 255];
+pub const BACKGROUND: Rgba = [30, 33, 40, 255];
+
+/// Pixels within which a click picks a marker.
+pub const PICK_RADIUS: f32 = 12.0;
+/// On-screen length of gizmo axes, in pixels.
+pub const GIZMO_PIXELS: f32 = 90.0;
+
+/// One thing to draw in the viewport, in window pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ViewPaint {
+    Line {
+        a: [f32; 2],
+        b: [f32; 2],
+        width: f32,
+        color: Rgba,
+    },
+    Polyline {
+        points: Vec<[f32; 2]>,
+        width: f32,
+        color: Rgba,
+    },
+    /// A filled square marker centred on `at`.
+    Marker {
+        at: [f32; 2],
+        size: f32,
+        color: Rgba,
+    },
+    Text {
+        at: [f32; 2],
+        text: String,
+        color: Rgba,
+    },
+}
+
+/// The viewport camera for one frame: [`CameraState`] fitted to a
+/// rectangle of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewCamera {
+    pub rect: Rect,
+    pub mode: ViewMode,
+    pub eye: V3,
+    pub target: V3,
+    pub forward: V3,
+    pub right: V3,
+    pub up: V3,
+    /// 3D: pixels per unit at depth 1. 2D: pixels per world unit.
+    pub focal: f32,
+}
+
+const NEAR: f32 = 0.05;
+
+impl ViewCamera {
+    pub fn new(camera: &CameraState, rect: Rect) -> Self {
+        let h = rect.height.max(1.0);
+        match camera.mode {
+            ViewMode::ThreeD => {
+                let eye = camera.eye();
+                let forward = xform::normalize(xform::sub(camera.target, eye));
+                let mut right = xform::normalize(xform::cross(forward, [0.0, 1.0, 0.0]));
+                if xform::length(right) < 0.5 {
+                    let (s, c) = camera.yaw.sin_cos();
+                    right = [c, 0.0, -s];
+                }
+                let up = xform::cross(right, forward);
+                Self {
+                    rect,
+                    mode: camera.mode,
+                    eye,
+                    target: camera.target,
+                    forward,
+                    right,
+                    up,
+                    focal: (h / 2.0) / (camera.fov.clamp(0.05, 3.0) / 2.0).tan(),
+                }
+            }
+            ViewMode::TwoD => Self {
+                rect,
+                mode: camera.mode,
+                eye: xform::add(camera.target, [0.0, 0.0, 1000.0]),
+                target: camera.target,
+                forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
+                focal: h / camera.height.max(1e-3),
+            },
+        }
+    }
+
+    fn centre(&self) -> [f32; 2] {
+        [
+            self.rect.x + self.rect.width / 2.0,
+            self.rect.y + self.rect.height / 2.0,
+        ]
+    }
+
+    /// Camera-space coordinates (right, up, depth) of a world point.
+    pub fn to_camera(&self, p: V3) -> V3 {
+        let v = match self.mode {
+            ViewMode::ThreeD => xform::sub(p, self.eye),
+            ViewMode::TwoD => xform::sub(p, self.target),
+        };
+        [
+            xform::dot(v, self.right),
+            xform::dot(v, self.up),
+            xform::dot(v, self.forward),
+        ]
+    }
+
+    fn camera_to_screen(&self, c: V3) -> Option<[f32; 2]> {
+        let [cx, cy] = self.centre();
+        match self.mode {
+            ViewMode::ThreeD => (c[2] > NEAR)
+                .then(|| [cx + c[0] / c[2] * self.focal, cy - c[1] / c[2] * self.focal]),
+            ViewMode::TwoD => Some([cx + c[0] * self.focal, cy - c[1] * self.focal]),
+        }
+    }
+
+    /// Where a world point appears (window pixels), or `None` behind the
+    /// camera.
+    pub fn project(&self, p: V3) -> Option<[f32; 2]> {
+        self.camera_to_screen(self.to_camera(p))
+    }
+
+    /// Depth of a point along the view (larger is farther).
+    pub fn depth(&self, p: V3) -> f32 {
+        self.to_camera(p)[2]
+    }
+
+    /// The world segment `a`..`b` on screen, clipped at the near plane.
+    pub fn project_segment(&self, a: V3, b: V3) -> Option<([f32; 2], [f32; 2])> {
+        let (mut ca, mut cb) = (self.to_camera(a), self.to_camera(b));
+        if self.mode == ViewMode::ThreeD {
+            if ca[2] <= NEAR && cb[2] <= NEAR {
+                return None;
+            }
+            let clip = |p: V3, q: V3| {
+                let t = (NEAR * 1.01 - p[2]) / (q[2] - p[2]);
+                xform::add(p, xform::mul(xform::sub(q, p), t))
+            };
+            if ca[2] <= NEAR {
+                ca = clip(ca, cb);
+            } else if cb[2] <= NEAR {
+                cb = clip(cb, ca);
+            }
+        }
+        Some((self.camera_to_screen(ca)?, self.camera_to_screen(cb)?))
+    }
+
+    /// The world ray under a window pixel: origin and unit direction.
+    pub fn ray(&self, s: [f32; 2]) -> (V3, V3) {
+        let [cx, cy] = self.centre();
+        let (x, y) = ((s[0] - cx) / self.focal, (cy - s[1]) / self.focal);
+        match self.mode {
+            ViewMode::ThreeD => {
+                let d = xform::add(
+                    self.forward,
+                    xform::add(xform::mul(self.right, x), xform::mul(self.up, y)),
+                );
+                (self.eye, xform::normalize(d))
+            }
+            ViewMode::TwoD => {
+                let o = xform::add(
+                    self.target,
+                    xform::add(xform::mul(self.right, x), xform::mul(self.up, y)),
+                );
+                (xform::add(o, [0.0, 0.0, 1000.0]), self.forward)
+            }
+        }
+    }
+
+    /// Pixels one world unit covers at `p`.
+    pub fn pixels_per_unit(&self, p: V3) -> f32 {
+        match self.mode {
+            ViewMode::ThreeD => self.focal / self.depth(p).max(NEAR),
+            ViewMode::TwoD => self.focal,
+        }
+    }
+
+    /// Grid lines: the XZ plane in 3D, the XY plane in 2D, with major
+    /// lines every tenth step and the two axes coloured.
+    pub fn grid(&self) -> Vec<ViewPaint> {
+        let span = match self.mode {
+            ViewMode::ThreeD => xform::length(xform::sub(self.eye, self.target)) * 2.0,
+            ViewMode::TwoD => self.rect.height.max(self.rect.width) / self.focal,
+        }
+        .max(1e-3);
+        let step = 10f32.powf((span / 10.0).log10().floor());
+        let count = ((span / step).ceil() as i32 + 2).min(200);
+        let (u, v, a, b) = match self.mode {
+            ViewMode::ThreeD => (0, 2, 0, 2),
+            ViewMode::TwoD => (0, 1, 0, 1),
+        };
+        let base = [
+            (self.target[u] / step).round() as i32,
+            (self.target[v] / step).round() as i32,
+        ];
+        let mut out = Vec::new();
+        let point = |s: f32, t: f32| {
+            let mut p = [0.0; 3];
+            p[a] = s;
+            p[b] = t;
+            p
+        };
+        for axis in 0..2 {
+            for k in -count..=count {
+                let i = base[axis] + k;
+                let fixed = i as f32 * step;
+                let lo = (base[1 - axis] - count) as f32 * step;
+                let hi = (base[1 - axis] + count) as f32 * step;
+                let (p, q) = if axis == 0 {
+                    (point(fixed, lo), point(fixed, hi))
+                } else {
+                    (point(lo, fixed), point(hi, fixed))
+                };
+                let Some((sa, sb)) = self.project_segment(p, q) else {
+                    continue;
+                };
+                // The line through 0 along the other axis is that axis.
+                let color = if i == 0 {
+                    let along = if axis == 0 { b } else { a };
+                    let mut c = AXIS_COLORS[along];
+                    c[3] = 200;
+                    c
+                } else if i % 10 == 0 {
+                    GRID_MAJOR
+                } else {
+                    GRID_MINOR
+                };
+                out.push(ViewPaint::Line {
+                    a: sa,
+                    b: sb,
+                    width: 1.0,
+                    color,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// Nodes the viewport shows: those with a `Transform`, by world transform.
+pub fn shown(scene: &Scene, hidden: &[String]) -> BTreeMap<String, Xform> {
+    let mut world = xform::world_transforms(scene);
+    world.retain(|id, _| {
+        !hidden.iter().any(|h| h == id)
+            && scene
+                .node(id)
+                .is_some_and(|n| n.components.contains_key(xform::TRANSFORM))
+    });
+    world
+}
+
+/// The node under `point`: the nearest marker within [`PICK_RADIUS`]
+/// pixels (nearer to the camera on ties), skipping hidden and locked nodes.
+pub fn pick(
+    view: &ViewCamera,
+    world: &BTreeMap<String, Xform>,
+    locked: &[String],
+    point: [f32; 2],
+) -> Option<String> {
+    world
+        .iter()
+        .filter(|(id, _)| !locked.contains(id))
+        .filter_map(|(id, x)| {
+            let s = view.project(x.translation)?;
+            let d = (s[0] - point[0]).hypot(s[1] - point[1]);
+            (d <= PICK_RADIUS).then(|| (id, d, view.depth(x.translation)))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
+        .map(|(id, _, _)| id.clone())
+}
+
+/// The selection action for a click: `select` (replace, or toggle with
+/// Shift / Ctrl), or `select.none` on empty space.
+pub fn click_action(picked: Option<String>, additive: bool) -> EditorAction {
+    match (picked, additive) {
+        (Some(id), add) => EditorAction::Select {
+            ids: vec![id],
+            mode: if add {
+                SelectMode::Toggle
+            } else {
+                SelectMode::Replace
+            },
+        },
+        (None, true) => EditorAction::Select {
+            ids: Vec::new(),
+            mode: SelectMode::Add,
+        },
+        (None, false) => EditorAction::SelectNone {},
+    }
+}
+
+/// Markers, parent links and labels for the shown nodes.
+pub fn markers(
+    view: &ViewCamera,
+    scene: &Scene,
+    world: &BTreeMap<String, Xform>,
+    selection: &[String],
+) -> Vec<ViewPaint> {
+    let mut out = Vec::new();
+    for (id, x) in world {
+        if let Some(parent) = scene.node(id).and_then(|n| n.parent.as_ref())
+            && let Some(px) = world.get(parent)
+            && let Some((a, b)) = view.project_segment(px.translation, x.translation)
+        {
+            out.push(ViewPaint::Line {
+                a,
+                b,
+                width: 1.0,
+                color: LINK,
+            });
+        }
+    }
+    let mut ordered: Vec<_> = world.iter().collect();
+    // Far to near, selected last, so near and selected markers are on top.
+    ordered.sort_by(|a, b| {
+        let sel = |id: &String| selection.contains(id);
+        sel(a.0).cmp(&sel(b.0)).then(
+            view.depth(b.1.translation)
+                .total_cmp(&view.depth(a.1.translation)),
+        )
+    });
+    for (id, x) in ordered {
+        let Some(at) = view.project(x.translation) else {
+            continue;
+        };
+        let selected = selection.contains(id);
+        let color = if selected { SELECTED } else { MARKER };
+        out.push(ViewPaint::Marker {
+            at,
+            size: if selected { 12.0 } else { 9.0 },
+            color,
+        });
+        let name = scene
+            .node(id)
+            .map(|n| {
+                if n.name.is_empty() {
+                    id.as_str()
+                } else {
+                    n.name.as_str()
+                }
+            })
+            .unwrap_or(id);
+        out.push(ViewPaint::Text {
+            at: [at[0] + 10.0, at[1] - 4.0],
+            text: name.to_owned(),
+            color: if selected { SELECTED } else { LABEL },
+        });
+    }
+    out
+}
+
+/// A gizmo handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GizmoHandle {
+    /// Along (move, scale) or about (rotate) one axis.
+    Axis(usize),
+    /// Move in the plane whose normal is this axis.
+    Plane(usize),
+    /// Move in the view plane, scale uniformly, or rotate about the view
+    /// direction.
+    Free,
+}
+
+/// The gizmo of the selection, placed for one frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gizmo {
+    pub mode: GizmoMode,
+    /// The primary selection's world position.
+    pub origin: V3,
+    /// Unit axes (world or the node's own).
+    pub axes: [V3; 3],
+    /// World length of an axis handle ([`GIZMO_PIXELS`] on screen).
+    pub length: f32,
+    /// The nodes it moves (the selection).
+    pub ids: Vec<String>,
+}
+
+const RING_SEGMENTS: usize = 48;
+
+impl Gizmo {
+    /// The gizmo for the editor's selection, if any selected node is shown
+    /// and not locked.
+    pub fn for_editor(
+        editor: &Editor,
+        view: &ViewCamera,
+        world: &BTreeMap<String, Xform>,
+    ) -> Option<Self> {
+        let state = editor.state();
+        let ids: Vec<String> = state
+            .selection
+            .iter()
+            .filter(|id| world.contains_key(*id) && !state.locked.contains(id))
+            .cloned()
+            .collect();
+        let primary = world.get(ids.last()?)?;
+        Some(Self::new(&state.gizmo, view, primary, ids))
+    }
+
+    pub fn new(gizmo: &GizmoState, view: &ViewCamera, at: &Xform, ids: Vec<String>) -> Self {
+        let mut axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        if gizmo.space == GizmoSpace::Local || gizmo.mode == GizmoMode::Scale {
+            for a in &mut axes {
+                *a = xform::normalize(xform::quat_rotate(at.rotation, *a));
+            }
+        }
+        let length = GIZMO_PIXELS / view.pixels_per_unit(at.translation).max(1e-6);
+        Self {
+            mode: gizmo.mode,
+            origin: at.translation,
+            axes,
+            length,
+            ids,
+        }
+    }
+
+    /// Axes drawn and picked: in 2D the Z axis (pointing at the camera) is
+    /// left out.
+    fn axis_shown(&self, view: &ViewCamera, i: usize) -> bool {
+        xform::dot(self.axes[i], view.forward).abs() < 0.98
+    }
+
+    /// Rotation rings seen edge-on are left out.
+    fn ring_shown(&self, view: &ViewCamera, i: usize) -> bool {
+        xform::dot(self.axes[i], view.forward).abs() > 0.05
+    }
+
+    fn ring(&self, view: &ViewCamera, i: usize) -> Vec<[f32; 2]> {
+        let (u, v) = (self.axes[(i + 1) % 3], self.axes[(i + 2) % 3]);
+        (0..=RING_SEGMENTS)
+            .filter_map(|k| {
+                let t = k as f32 / RING_SEGMENTS as f32 * std::f32::consts::TAU;
+                let p = xform::add(
+                    self.origin,
+                    xform::add(
+                        xform::mul(u, t.cos() * self.length),
+                        xform::mul(v, t.sin() * self.length),
+                    ),
+                );
+                view.project(p)
+            })
+            .collect()
+    }
+
+    fn plane_square(&self, view: &ViewCamera, i: usize) -> Option<[[f32; 2]; 4]> {
+        let (u, v) = (self.axes[(i + 1) % 3], self.axes[(i + 2) % 3]);
+        let (a, b) = (self.length * 0.25, self.length * 0.45);
+        let at = |s: f32, t: f32| {
+            view.project(xform::add(
+                self.origin,
+                xform::add(xform::mul(u, s), xform::mul(v, t)),
+            ))
+        };
+        Some([at(a, a)?, at(b, a)?, at(b, b)?, at(a, b)?])
+    }
+
+    /// The handle under `point`, if any.
+    pub fn hit(&self, view: &ViewCamera, point: [f32; 2]) -> Option<GizmoHandle> {
+        let o = view.project(self.origin)?;
+        let near = |p: [f32; 2], r: f32| (p[0] - point[0]).hypot(p[1] - point[1]) <= r;
+        match self.mode {
+            GizmoMode::Move | GizmoMode::Scale => {
+                if near(o, 9.0) {
+                    return Some(GizmoHandle::Free);
+                }
+                if self.mode == GizmoMode::Move {
+                    for i in 0..3 {
+                        let shown = (0..3).filter(|&k| k != i).all(|k| self.axis_shown(view, k));
+                        if shown
+                            && let Some(q) = self.plane_square(view, i)
+                            && inside(&q, point)
+                        {
+                            return Some(GizmoHandle::Plane(i));
+                        }
+                    }
+                }
+                (0..3)
+                    .filter(|&i| self.axis_shown(view, i))
+                    .filter_map(|i| {
+                        let (a, b) = view.project_segment(
+                            self.origin,
+                            xform::add(self.origin, xform::mul(self.axes[i], self.length)),
+                        )?;
+                        let d = segment_distance(point, a, b);
+                        (d <= 7.0).then_some((i, d))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(i, _)| GizmoHandle::Axis(i))
+            }
+            GizmoMode::Rotate => {
+                let best = (0..3)
+                    .filter(|&i| self.ring_shown(view, i))
+                    .filter_map(|i| {
+                        let ring = self.ring(view, i);
+                        let d = ring
+                            .windows(2)
+                            .map(|w| segment_distance(point, w[0], w[1]))
+                            .fold(f32::INFINITY, f32::min);
+                        (d <= 6.0).then_some((i, d))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((i, _)) = best {
+                    return Some(GizmoHandle::Axis(i));
+                }
+                let r = (point[0] - o[0]).hypot(point[1] - o[1]);
+                ((r - GIZMO_PIXELS * 1.2).abs() <= 6.0).then_some(GizmoHandle::Free)
+            }
+        }
+    }
+
+    /// The gizmo's lines, with `hot` highlighted.
+    pub fn paint(&self, view: &ViewCamera, hot: Option<GizmoHandle>) -> Vec<ViewPaint> {
+        let mut out = Vec::new();
+        let Some(o) = view.project(self.origin) else {
+            return out;
+        };
+        let color = |h: GizmoHandle, base: Rgba| if hot == Some(h) { HOT } else { base };
+        match self.mode {
+            GizmoMode::Move | GizmoMode::Scale => {
+                #[allow(clippy::needless_range_loop)]
+                for i in 0..3 {
+                    if !self.axis_shown(view, i) {
+                        continue;
+                    }
+                    let end = xform::add(self.origin, xform::mul(self.axes[i], self.length));
+                    let Some((a, b)) = view.project_segment(self.origin, end) else {
+                        continue;
+                    };
+                    let c = color(GizmoHandle::Axis(i), AXIS_COLORS[i]);
+                    out.push(ViewPaint::Line {
+                        a,
+                        b,
+                        width: 3.0,
+                        color: c,
+                    });
+                    out.push(ViewPaint::Marker {
+                        at: b,
+                        size: if self.mode == GizmoMode::Scale {
+                            9.0
+                        } else {
+                            7.0
+                        },
+                        color: c,
+                    });
+                    if self.mode == GizmoMode::Move
+                        && (0..3).filter(|&k| k != i).all(|k| self.axis_shown(view, k))
+                        && let Some(q) = self.plane_square(view, i)
+                    {
+                        let mut points = q.to_vec();
+                        points.push(q[0]);
+                        out.push(ViewPaint::Polyline {
+                            points,
+                            width: 2.0,
+                            color: color(GizmoHandle::Plane(i), AXIS_COLORS[i]),
+                        });
+                    }
+                }
+                out.push(ViewPaint::Marker {
+                    at: o,
+                    size: 10.0,
+                    color: color(GizmoHandle::Free, [230, 230, 230, 255]),
+                });
+            }
+            GizmoMode::Rotate => {
+                for i in (0..3).filter(|&i| self.ring_shown(view, i)) {
+                    out.push(ViewPaint::Polyline {
+                        points: self.ring(view, i),
+                        width: 2.0,
+                        color: color(GizmoHandle::Axis(i), AXIS_COLORS[i]),
+                    });
+                }
+                let r = GIZMO_PIXELS * 1.2;
+                let points = (0..=RING_SEGMENTS)
+                    .map(|k| {
+                        let t = k as f32 / RING_SEGMENTS as f32 * std::f32::consts::TAU;
+                        [o[0] + r * t.cos(), o[1] + r * t.sin()]
+                    })
+                    .collect();
+                out.push(ViewPaint::Polyline {
+                    points,
+                    width: 2.0,
+                    color: color(GizmoHandle::Free, [200, 200, 200, 255]),
+                });
+            }
+        }
+        out
+    }
+
+    /// Starts dragging `handle` from `start` (window pixels).
+    pub fn begin(&self, handle: GizmoHandle, start: [f32; 2]) -> GizmoDrag {
+        GizmoDrag {
+            gizmo: self.clone(),
+            handle,
+            start,
+        }
+    }
+}
+
+/// A gizmo drag in progress (see the module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GizmoDrag {
+    pub gizmo: Gizmo,
+    pub handle: GizmoHandle,
+    pub start: [f32; 2],
+}
+
+fn snap(value: f32, step: f32, on: bool) -> f32 {
+    if on && step > 0.0 {
+        (value / step).round() * step
+    } else {
+        value
+    }
+}
+
+/// Where the ray meets the plane through `origin` with `normal`.
+fn ray_plane(ray: (V3, V3), origin: V3, normal: V3) -> Option<V3> {
+    let denom = xform::dot(ray.1, normal);
+    if denom.abs() < 1e-4 {
+        return None;
+    }
+    let t = xform::dot(xform::sub(origin, ray.0), normal) / denom;
+    Some(xform::add(ray.0, xform::mul(ray.1, t)))
+}
+
+/// The parameter along the line `origin + t * axis` closest to the ray.
+fn ray_axis(ray: (V3, V3), origin: V3, axis: V3) -> Option<f32> {
+    let (o, d) = ray;
+    let w = xform::sub(origin, o);
+    let (a, b, c) = (
+        xform::dot(axis, axis),
+        xform::dot(axis, d),
+        xform::dot(d, d),
+    );
+    let (dd, e) = (xform::dot(axis, w), xform::dot(d, w));
+    let denom = a * c - b * b;
+    if denom.abs() < 1e-6 {
+        return None;
+    }
+    Some((b * e - c * dd) / denom)
+}
+
+impl GizmoDrag {
+    /// The action the drag makes with the pointer at `now`, or `None`
+    /// while it would change nothing.
+    pub fn action(
+        &self,
+        view: &ViewCamera,
+        now: [f32; 2],
+        gizmo: &GizmoState,
+    ) -> Option<EditorAction> {
+        let g = &self.gizmo;
+        let ids = Some(g.ids.clone());
+        let (r0, r1) = (view.ray(self.start), view.ray(now));
+        let action = match (g.mode, self.handle) {
+            (GizmoMode::Move, GizmoHandle::Axis(i)) => {
+                let a = g.axes[i];
+                let t = ray_axis(r1, g.origin, a)? - ray_axis(r0, g.origin, a)?;
+                let t = snap(t, gizmo.snap_translate, gizmo.snap);
+                EditorAction::Translate {
+                    ids,
+                    delta: xform::mul(a, t),
+                }
+            }
+            (GizmoMode::Move, h) => {
+                let normal = match h {
+                    GizmoHandle::Plane(i) => g.axes[i],
+                    _ => view.forward,
+                };
+                let d = xform::sub(
+                    ray_plane(r1, g.origin, normal)?,
+                    ray_plane(r0, g.origin, normal)?,
+                );
+                let d = d.map(|v| snap(v, gizmo.snap_translate, gizmo.snap));
+                EditorAction::Translate { ids, delta: d }
+            }
+            (GizmoMode::Rotate, h) => {
+                let axis = match h {
+                    GizmoHandle::Axis(i) => g.axes[i],
+                    _ => xform::mul(view.forward, -1.0),
+                };
+                let degrees = match (ray_plane(r0, g.origin, axis), ray_plane(r1, g.origin, axis)) {
+                    (Some(p0), Some(p1)) => {
+                        let (u, v) = (xform::sub(p0, g.origin), xform::sub(p1, g.origin));
+                        let angle = xform::dot(axis, xform::cross(u, v)).atan2(xform::dot(u, v));
+                        angle.to_degrees()
+                    }
+                    // The ring is edge-on: turn by horizontal movement.
+                    _ => (now[0] - self.start[0]) * 0.5,
+                };
+                let degrees = snap(degrees, gizmo.snap_rotate, gizmo.snap);
+                EditorAction::Rotate { ids, axis, degrees }
+            }
+            (GizmoMode::Scale, GizmoHandle::Axis(i)) => {
+                let a = g.axes[i];
+                let t0 = ray_axis(r0, g.origin, a)?;
+                let t1 = ray_axis(r1, g.origin, a)?;
+                if t0.abs() < 1e-6 {
+                    return None;
+                }
+                let f = snap((t1 / t0).max(0.01), gizmo.snap_scale, gizmo.snap).max(0.01);
+                let mut factor = [1.0; 3];
+                factor[i] = f;
+                EditorAction::Scale { ids, factor }
+            }
+            (GizmoMode::Scale, _) => {
+                let d = (now[0] - self.start[0]) - (now[1] - self.start[1]);
+                let f = snap((1.0 + d / 100.0).max(0.01), gizmo.snap_scale, gizmo.snap).max(0.01);
+                EditorAction::Scale {
+                    ids,
+                    factor: [f; 3],
+                }
+            }
+        };
+        let unchanged = match &action {
+            EditorAction::Translate { delta, .. } => delta.iter().all(|v| *v == 0.0),
+            EditorAction::Rotate { degrees, .. } => *degrees == 0.0,
+            EditorAction::Scale { factor, .. } => factor.iter().all(|v| *v == 1.0),
+            _ => false,
+        };
+        (!unchanged).then_some(action)
+    }
+}
+
+/// World transforms as they would be after a transform action on `ids`
+/// (and their descendants): what the viewport draws during a gizmo drag.
+pub fn preview(
+    scene: &Scene,
+    world: &BTreeMap<String, Xform>,
+    action: &EditorAction,
+) -> BTreeMap<String, Xform> {
+    type Move = Box<dyn Fn(V3, V3) -> V3>;
+    let (ids, f): (&Option<Vec<String>>, Move) = match action {
+        EditorAction::Translate { ids, delta } => {
+            let d = *delta;
+            (ids, Box::new(move |p, _| xform::add(p, d)))
+        }
+        EditorAction::Rotate { ids, axis, degrees } => {
+            let q = xform::quat_axis_angle(*axis, degrees.to_radians());
+            (
+                ids,
+                Box::new(move |p, o| xform::add(o, xform::quat_rotate(q, xform::sub(p, o)))),
+            )
+        }
+        EditorAction::Scale { ids, factor } => {
+            let s = *factor;
+            (
+                ids,
+                Box::new(move |p, o| xform::add(o, xform::mul3(xform::sub(p, o), s))),
+            )
+        }
+        _ => return world.clone(),
+    };
+    let Some(ids) = ids else {
+        return world.clone();
+    };
+    let mut out = world.clone();
+    for (id, x) in out.iter_mut() {
+        // The nearest moved ancestor (or the node itself) is the pivot.
+        let mut cur = Some(id.clone());
+        let mut guard = 0;
+        while let Some(c) = cur
+            && guard < 256
+        {
+            if ids.contains(&c) {
+                if let Some(pivot) = world.get(&c) {
+                    x.translation = f(x.translation, pivot.translation);
+                }
+                break;
+            }
+            cur = scene.node(&c).and_then(|n| n.parent.clone());
+            guard += 1;
+        }
+    }
+    out
+}
+
+/// A camera drag: orbit (3D) or pan, as the action for a pointer move of
+/// `delta` pixels in a view `height` pixels tall.
+pub fn camera_drag(camera: &CameraState, delta: [f32; 2], height: f32, pan: bool) -> EditorAction {
+    let h = height.max(1.0);
+    if pan || camera.mode == ViewMode::TwoD {
+        EditorAction::CameraPan {
+            right: -delta[0] / h,
+            up: delta[1] / h,
+        }
+    } else {
+        EditorAction::CameraOrbit {
+            yaw: -delta[0] * 0.008,
+            pitch: delta[1] * 0.008,
+        }
+    }
+}
+
+/// The zoom action for `lines` of wheel scroll (positive zooms in).
+pub fn wheel_zoom(lines: f32) -> EditorAction {
+    EditorAction::CameraZoom {
+        factor: 0.85f32.powf(lines.clamp(-10.0, 10.0)),
+    }
+}
+
+/// Everything the viewport draws for `editor`, in order: grid, links,
+/// markers, gizmo. `world` may be a [`preview`].
+pub fn paint(
+    editor: &Editor,
+    view: &ViewCamera,
+    world: &BTreeMap<String, Xform>,
+    hot: Option<GizmoHandle>,
+) -> Vec<ViewPaint> {
+    let mut out = view.grid();
+    out.extend(markers(
+        view,
+        editor.scene(),
+        world,
+        &editor.state().selection,
+    ));
+    if let Some(g) = Gizmo::for_editor(editor, view, world) {
+        out.extend(g.paint(view, hot));
+    }
+    out
+}
+
+fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx * dx + dy * dy;
+    let t = if len > 0.0 {
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p[0] - (a[0] + t * dx)).hypot(p[1] - (a[1] + t * dy))
+}
+
+fn inside(q: &[[f32; 2]; 4], p: [f32; 2]) -> bool {
+    let mut sign = 0.0f32;
+    for i in 0..4 {
+        let (a, b) = (q[i], q[(i + 1) % 4]);
+        let c = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+        if c != 0.0 {
+            if sign != 0.0 && c.signum() != sign {
+                return false;
+            }
+            sign = c.signum();
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect() -> Rect {
+        Rect::new(100.0, 50.0, 800.0, 600.0)
+    }
+
+    #[test]
+    fn project_and_ray_round_trip() {
+        for mode in [ViewMode::ThreeD, ViewMode::TwoD] {
+            let cam = CameraState {
+                mode,
+                target: [1.0, 2.0, -3.0],
+                ..CameraState::default()
+            };
+            let view = ViewCamera::new(&cam, rect());
+            let p = [2.5, 1.0, -2.0];
+            let s = view.project(p).unwrap();
+            let (o, d) = view.ray(s);
+            // The point lies on its own ray.
+            let along = xform::dot(xform::sub(p, o), d);
+            let closest = xform::add(o, xform::mul(d, along));
+            let err = xform::length(xform::sub(closest, p));
+            assert!(err < 1e-3, "{mode:?}: {err}");
+            // The target is at the centre.
+            let c = view.project(cam.target).unwrap();
+            assert!((c[0] - 500.0).abs() < 1e-3 && (c[1] - 350.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn two_d_is_x_right_y_up() {
+        let cam = CameraState {
+            mode: ViewMode::TwoD,
+            height: 10.0,
+            ..CameraState::default()
+        };
+        let view = ViewCamera::new(&cam, rect());
+        let s = view.project([1.0, 1.0, 0.0]).unwrap();
+        assert_eq!(s, [560.0, 290.0]);
+        assert!(view.project_segment([0.0; 3], [1.0, 0.0, 5.0]).is_some());
+    }
+
+    #[test]
+    fn behind_the_camera_is_clipped() {
+        let view = ViewCamera::new(&CameraState::default(), rect());
+        let behind = xform::add(view.eye, xform::mul(view.forward, -2.0));
+        assert!(view.project(behind).is_none());
+        let (a, b) = view.project_segment(behind, view.target).unwrap();
+        assert!(a[0].is_finite() && b[0].is_finite());
+        assert!(!view.grid().is_empty());
+    }
+
+    #[test]
+    fn translate_drag_follows_the_axis() {
+        let cam = CameraState {
+            mode: ViewMode::TwoD,
+            height: 10.0,
+            ..CameraState::default()
+        };
+        let view = ViewCamera::new(&cam, rect());
+        let g = Gizmo::new(
+            &GizmoState::default(),
+            &view,
+            &Xform::IDENTITY,
+            vec!["a".into()],
+        );
+        let o = view.project([0.0; 3]).unwrap();
+        // On the X axis handle, halfway along.
+        let on_x = [o[0] + GIZMO_PIXELS / 2.0, o[1]];
+        assert_eq!(g.hit(&view, on_x), Some(GizmoHandle::Axis(0)));
+        assert_eq!(g.hit(&view, o), Some(GizmoHandle::Free));
+        // Z points at the 2D camera: not offered.
+        assert!(g.paint(&view, None).len() > 2);
+        let drag = g.begin(GizmoHandle::Axis(0), on_x);
+        let px = view.pixels_per_unit([0.0; 3]);
+        let a = drag
+            .action(
+                &view,
+                [on_x[0] + 2.0 * px, on_x[1] + 30.0],
+                &GizmoState::default(),
+            )
+            .unwrap();
+        let EditorAction::Translate { delta, .. } = a else {
+            panic!("{a:?}")
+        };
+        assert!((delta[0] - 2.0).abs() < 1e-3 && delta[1] == 0.0 && delta[2] == 0.0);
+        // Snapped.
+        let snapping = GizmoState {
+            snap: true,
+            ..GizmoState::default()
+        };
+        let a = drag
+            .action(&view, [on_x[0] + 1.3 * px, on_x[1]], &snapping)
+            .unwrap();
+        assert!(
+            matches!(a, EditorAction::Translate { delta, .. } if (delta[0] - 1.5).abs() < 1e-4)
+        );
+        assert_eq!(drag.action(&view, on_x, &GizmoState::default()), None);
+    }
+
+    #[test]
+    fn rotate_and_scale_drags() {
+        let cam = CameraState {
+            mode: ViewMode::TwoD,
+            height: 10.0,
+            ..CameraState::default()
+        };
+        let view = ViewCamera::new(&cam, rect());
+        let o = view.project([0.0; 3]).unwrap();
+        let rot = GizmoState {
+            mode: GizmoMode::Rotate,
+            ..GizmoState::default()
+        };
+        let g = Gizmo::new(&rot, &view, &Xform::IDENTITY, vec!["a".into()]);
+        // The Z ring faces the 2D camera: a quarter turn counter-clockwise
+        // on screen is +90 degrees about Z.
+        let start = [o[0] + GIZMO_PIXELS, o[1]];
+        assert_eq!(g.hit(&view, start), Some(GizmoHandle::Axis(2)));
+        let a = g
+            .begin(GizmoHandle::Axis(2), start)
+            .action(&view, [o[0], o[1] - GIZMO_PIXELS], &rot)
+            .unwrap();
+        assert!(
+            matches!(a, EditorAction::Rotate { degrees, axis, .. } if (degrees - 90.0).abs() < 1e-2 && axis == [0.0, 0.0, 1.0]),
+            "{a:?}"
+        );
+        let sc = GizmoState {
+            mode: GizmoMode::Scale,
+            ..GizmoState::default()
+        };
+        let g = Gizmo::new(&sc, &view, &Xform::IDENTITY, vec!["a".into()]);
+        let end = [o[0] + GIZMO_PIXELS, o[1]];
+        let a = g
+            .begin(GizmoHandle::Axis(0), end)
+            .action(&view, [o[0] + GIZMO_PIXELS * 2.0, o[1]], &sc)
+            .unwrap();
+        assert!(
+            matches!(a, EditorAction::Scale { factor, .. } if (factor[0] - 2.0).abs() < 1e-3 && factor[1] == 1.0)
+        );
+    }
+
+    #[test]
+    fn picking_prefers_the_nearest_marker_and_skips_locked() {
+        let cam = CameraState {
+            mode: ViewMode::TwoD,
+            height: 10.0,
+            ..CameraState::default()
+        };
+        let view = ViewCamera::new(&cam, rect());
+        let mut world = BTreeMap::new();
+        world.insert("a".to_owned(), Xform::IDENTITY);
+        world.insert(
+            "b".to_owned(),
+            Xform {
+                translation: [0.2, 0.0, 0.0],
+                ..Xform::IDENTITY
+            },
+        );
+        let b = view.project([0.2, 0.0, 0.0]).unwrap();
+        assert_eq!(pick(&view, &world, &[], b).as_deref(), Some("b"));
+        assert_eq!(pick(&view, &world, &["b".into()], b).as_deref(), Some("a"));
+        assert_eq!(pick(&view, &world, &[], [0.0, 0.0]), None);
+        assert_eq!(click_action(None, false), EditorAction::SelectNone {});
+    }
+}

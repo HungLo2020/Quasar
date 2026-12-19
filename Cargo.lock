@@ -3296,6 +3296,8 @@ dependencies = [
  "quasar-render-2d",
  "quasar-runtime",
  "quasar-scene",
+ "quasar-test",
+ "quasar-text",
  "quasar-tools",
  "quasar-ui",
  "quasar-window",

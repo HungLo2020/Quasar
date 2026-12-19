@@ -14,6 +14,9 @@ tools = ["dep:quasar-tools", "dep:quasar-runtime", "dep:quasar-ecs"]
 # The windowed editor and offscreen screenshots (`quasar-editor gui`,
 # `quasar-editor screenshot`).
 gui = [
+    "tools",
+    "dep:quasar-text",
+    "quasar-ui/text-render2d",
     "dep:quasar-app",
     "quasar-app/desktop",
     "dep:quasar-window",
@@ -28,7 +31,7 @@ gui = [
 [dependencies]
 quasar-scene.workspace = true
 quasar-reflect.workspace = true
-quasar-ui.workspace = true
+quasar-ui = { workspace = true, features = ["serde"] }
 quasar-config = { workspace = true, features = ["toml"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -36,6 +39,7 @@ quasar-tools = { workspace = true, optional = true }
 quasar-runtime = { workspace = true, optional = true }
 quasar-ecs = { workspace = true, optional = true }
 quasar-app = { workspace = true, optional = true }
+quasar-text = { workspace = true, optional = true }
 quasar-window = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
 quasar-frame = { workspace = true, optional = true, features = ["vulkan", "png"] }
@@ -43,6 +47,7 @@ quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "vulk
 vulkanic-gal = { workspace = true, optional = true, features = ["vulkan"] }
 
 [dev-dependencies]
+quasar-test.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan"] }
 quasar-render-2d.workspace = true
 quasar-ecs.workspace = true
@@ -54,6 +59,10 @@ required-features = ["tools"]
 
 [[test]]
 name = "gui"
+required-features = ["gui"]
+
+[[test]]
+name = "golden"
 required-features = ["gui"]
 
 [[test]]
