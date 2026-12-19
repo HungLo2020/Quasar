@@ -1005,3 +1005,63 @@ fn lists_fill_their_height_scroll_with_the_wheel_and_follow_the_keyboard() {
     let scroll = ui.list_scroll(id).unwrap();
     assert!((scroll..scroll + 20).contains(&25), "scroll {scroll}");
 }
+
+#[test]
+fn selects_open_an_option_list_and_pick_from_it() {
+    let mut ui = Ui::new(Theme::retro());
+    let id = ui.add_root(
+        Widget::Select {
+            label: UiText::literal("Mode"),
+            options: ["fast", "fancy", "fair"]
+                .into_iter()
+                .map(UiText::literal)
+                .collect(),
+            selected: 0,
+            action: Some(ActionId(9)),
+        },
+        LayoutItem::size(Length::fixed(160.0), Length::fixed(24.0)),
+        Layer::Normal,
+        false,
+    );
+    update(&mut ui, UiInput::default());
+    let click = |ui: &mut Ui, at: Vec2| {
+        update(
+            ui,
+            UiInput {
+                pointer: Some(at),
+                primary_down: true,
+                primary_pressed: true,
+                ..UiInput::default()
+            },
+        )
+    };
+    // A click opens the list instead of stepping to the next option.
+    let frame = click(&mut ui, Vec2::new(20.0, 12.0));
+    assert!(!frame.events.iter().any(|e| matches!(e, UiEvent::Changed { .. })));
+    assert_eq!(ui.open_select(), Some(id));
+    let texts: Vec<String> = list_texts(&ui);
+    assert!(texts.contains(&"fair".to_owned()), "{texts:?}");
+    // Choosing an option sets it, fires the action and closes the list.
+    let fair = ui.select_option_rect(id, 2).unwrap();
+    let frame = click(&mut ui, Vec2::new(fair.x + 5.0, fair.y + fair.height / 2.0));
+    assert!(frame.events.contains(&UiEvent::Changed {
+        id,
+        value: UiValue::UInt(2)
+    }));
+    assert!(frame.events.contains(&UiEvent::Pressed(ActionId(9))));
+    assert_eq!(ui.open_select(), None);
+    // A click outside closes it without a change; Escape does too.
+    click(&mut ui, Vec2::new(20.0, 12.0));
+    let frame = click(&mut ui, Vec2::new(390.0, 290.0));
+    assert!(frame.events.is_empty());
+    assert_eq!(ui.open_select(), None);
+    click(&mut ui, Vec2::new(20.0, 12.0));
+    update(
+        &mut ui,
+        UiInput {
+            cancel: true,
+            ..UiInput::default()
+        },
+    );
+    assert_eq!(ui.open_select(), None);
+}

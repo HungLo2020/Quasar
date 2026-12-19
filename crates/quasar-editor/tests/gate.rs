@@ -125,12 +125,15 @@ impl Person {
     fn add_component(&mut self, name: &str) {
         let components = quasar_editor::Schema::components(&schema());
         let want = components.iter().position(|c| c == name).unwrap();
-        for _ in 0..=components.len() {
-            if self.shell.component_choice() == want {
-                break;
-            }
-            self.click(ShellPart::ComponentChoice);
-        }
+        // A click opens the option list; a second click picks from it.
+        self.click(ShellPart::ComponentChoice);
+        let ui = self.shell.ui();
+        let list = ui.open_select().expect("the component list opened");
+        let option = ui.select_option_rect(list, want).unwrap();
+        self.click_at(Vec2::new(
+            option.x + option.width / 2.0,
+            option.y + option.height / 2.0,
+        ));
         assert_eq!(self.shell.component_choice(), want, "choosing {name}");
         self.click(ShellPart::AddComponent);
     }

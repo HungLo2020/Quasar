@@ -957,6 +957,88 @@ impl Ui {
 
     /// The tooltip and the drag preview.
     pub(crate) fn paint_overlays(&self, measure: &dyn TextMeasure, out: &mut Vec<PaintCommand>) {
+        self.paint_tooltip(measure, out);
+        self.paint_select_dropdown(measure, out);
+    }
+
+    /// The open [`Widget::Select`] option list, over everything else.
+    fn paint_select_dropdown(&self, measure: &dyn TextMeasure, out: &mut Vec<PaintCommand>) {
+        let Some((id, rect, row)) = self.select_dropdown() else {
+            return;
+        };
+        let Some(Widget::Select {
+            options, selected, ..
+        }) = self.nodes.get(&id).map(|node| &node.widget)
+        else {
+            return;
+        };
+        let theme = &self.theme;
+        let scale = self.scale;
+        let font = theme.font_size * scale;
+        let padding = theme.padding * scale;
+        let pad = 4.0 * scale;
+        out.push(PaintCommand::PushClip(self.viewport));
+        // A soft shadow, the list, its border.
+        out.push(PaintCommand::Rect {
+            rect: Rect::new(
+                rect.x + 2.0 * scale,
+                rect.y + 3.0 * scale,
+                rect.width,
+                rect.height,
+            ),
+            color: Color::rgba(0, 0, 0, 70),
+        });
+        out.push(PaintCommand::Rect {
+            rect,
+            color: theme.panel_alt,
+        });
+        out.push(PaintCommand::Border {
+            rect,
+            width: theme.border_width.max(1.0) * scale,
+            color: theme.button_hover,
+        });
+        let hover = self.last_pointer.filter(|p| rect.contains(*p));
+        let paint = Paint::new(theme, None, None);
+        let _ = measure;
+        for (index, option) in options.iter().enumerate() {
+            let row_rect = Rect::new(
+                rect.x + pad,
+                rect.y + pad + index as f32 * row,
+                rect.width - pad * 2.0,
+                row,
+            );
+            let hovered = hover.is_some_and(|p| p.y >= row_rect.y && p.y < row_rect.y + row);
+            if hovered || index == *selected {
+                out.push(PaintCommand::Rect {
+                    rect: row_rect,
+                    color: if hovered {
+                        theme.selection
+                    } else {
+                        theme.button_hover
+                    },
+                });
+            }
+            self.text(
+                out,
+                row_rect.x + padding,
+                row_rect.y + (row - font).max(0.0) * 0.5,
+                self.resolve_text(option),
+                font,
+                TextStyle::Body,
+                if index == *selected {
+                    paint.accent
+                } else {
+                    paint.text
+                },
+            );
+        }
+        out.push(PaintCommand::PopClip);
+    }
+
+    fn paint_tooltip(&self, measure: &dyn TextMeasure, out: &mut Vec<PaintCommand>) {
+        if self.select_open.is_some() {
+            return;
+        }
         if let Some(tooltip) = &self.active_tooltip {
             let scale = self.scale;
             let theme = &self.theme;

@@ -1875,12 +1875,14 @@ impl Workbench {
             .filter_map(|e| Some((e.id, self.ui.list_scroll(e.id)?)))
             .filter(|(_, scroll)| *scroll > 0)
             .collect();
+        let open_select = self.ui.open_select();
         self.build(editor, measure);
         self.built = Some(key);
         self.ui.layout(self.rect, self.scale, Edges::ZERO, measure);
         for (id, scroll) in list_scrolls {
             let _ = self.ui.set_list_scroll(id, scroll);
         }
+        self.ui.set_open_select(open_select);
         if let Some(input) = self.parts.palette_input {
             self.ui.focus(Some(input));
         }

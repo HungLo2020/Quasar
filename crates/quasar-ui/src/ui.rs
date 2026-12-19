@@ -179,6 +179,8 @@ pub struct Ui {
     pub(crate) last_modifiers: crate::Modifiers,
     pub(crate) hover_policy: HoverPolicy,
     pub(crate) focus_navigation: FocusNavigation,
+    /// The [`Widget::Select`] whose option list is open.
+    pub(crate) select_open: Option<NodeId>,
 }
 
 impl Ui {
@@ -223,6 +225,7 @@ impl Ui {
             last_modifiers: crate::Modifiers::NONE,
             hover_policy: HoverPolicy::FocusFollowsHover,
             focus_navigation: FocusNavigation::TreeOrder,
+            select_open: None,
         }
     }
 
@@ -594,6 +597,131 @@ impl Ui {
             _ => Err(UiError::InvalidValue),
         }
     }
+    /// The [`Widget::Select`] whose option list is open, if any.
+    pub fn open_select(&self) -> Option<NodeId> {
+        self.select_open
+    }
+
+    /// Opens a [`Widget::Select`]'s option list, or closes it with `None`.
+    /// Games that rebuild their UI carry it over with
+    /// [`open_select`](Self::open_select) and this.
+    pub fn set_open_select(&mut self, id: Option<NodeId>) {
+        self.select_open = id.filter(|id| {
+            matches!(
+                self.nodes.get(id).map(|node| &node.widget),
+                Some(Widget::Select { options, .. }) if !options.is_empty()
+            )
+        });
+    }
+
+    /// The open option list's rectangle and its option row height, in
+    /// physical pixels.
+    pub(crate) fn select_dropdown(&self) -> Option<(NodeId, Rect, f32)> {
+        let id = self.select_open?;
+        let node = self.nodes.get(&id)?;
+        let Widget::Select { options, .. } = &node.widget else {
+            return None;
+        };
+        let entry = self.layout.iter().find(|entry| entry.id == id)?;
+        let row = self.theme.row_height * self.scale;
+        let pad = 4.0 * self.scale;
+        let width = entry.rect.width.max(120.0 * self.scale);
+        let height = options.len() as f32 * row + pad * 2.0;
+        let view = self.viewport;
+        let below = entry.rect.y + entry.rect.height;
+        let y = if below + height <= view.y + view.height || entry.rect.y - height < view.y {
+            below.min((view.y + view.height - height).max(view.y))
+        } else {
+            entry.rect.y - height
+        };
+        let x = entry.rect.x.min(view.x + view.width - width).max(view.x);
+        Some((id, Rect::new(x, y, width, height), row))
+    }
+
+    /// Where option `index` of the open option list is (physical pixels).
+    pub fn select_option_rect(&self, id: NodeId, index: usize) -> Option<Rect> {
+        let (open, rect, row) = self.select_dropdown()?;
+        if open != id {
+            return None;
+        }
+        let pad = 4.0 * self.scale;
+        let y = rect.y + pad + index as f32 * row;
+        (y + row <= rect.y + rect.height).then(|| Rect::new(rect.x, y, rect.width, row))
+    }
+
+    /// Input while a Select's option list is open. `true` when the list
+    /// took the input (nothing else sees it this frame).
+    fn select_dropdown_input(&mut self, input: &UiInput, frame: &mut UiFrame) -> bool {
+        let Some((id, rect, row)) = self.select_dropdown() else {
+            self.select_open = None;
+            return false;
+        };
+        let visible = self
+            .nodes
+            .get(&id)
+            .is_some_and(|node| node.visible && node.enabled);
+        if !visible {
+            self.select_open = None;
+            return false;
+        }
+        if input.pointer.is_some() {
+            self.last_pointer = input.pointer;
+        }
+        let any_button = crate::PointerButton::ALL
+            .iter()
+            .any(|button| input.button(*button).pressed);
+        if input.cancel {
+            self.select_open = None;
+        } else if input.activate {
+            self.select_open = None;
+        } else if any_button {
+            self.select_open = None;
+            if input.primary_pressed
+                && let Some(pointer) = input.pointer
+                && rect.contains(pointer)
+            {
+                let pad = 4.0 * self.scale;
+                let index = ((pointer.y - rect.y - pad) / row).floor();
+                if index >= 0.0 {
+                    let index = index as usize;
+                    let mut chosen = None;
+                    if let Some(node) = self.nodes.get_mut(&id)
+                        && let Widget::Select {
+                            options,
+                            selected,
+                            action,
+                            ..
+                        } = &mut node.widget
+                        && index < options.len()
+                    {
+                        *selected = index;
+                        chosen = Some(*action);
+                    }
+                    if let Some(action) = chosen {
+                        frame.events.push(UiEvent::Changed {
+                            id,
+                            value: UiValue::UInt(index as u32),
+                        });
+                        if let Some(action) = action {
+                            frame.events.push(UiEvent::Pressed(action));
+                        }
+                    }
+                }
+            }
+        } else if input.up || input.down {
+            self.adjust_selection(id, if input.down { 1 } else { -1 }, frame);
+        } else {
+            // Pointer moves repaint the hover highlight; the rest waits.
+            frame.consumed_pointer = input.pointer.is_some_and(|p| rect.contains(p));
+            frame.consumed = frame.consumed_pointer;
+            return true;
+        }
+        frame.consumed = true;
+        frame.consumed_pointer = true;
+        frame.consumed_keyboard = true;
+        true
+    }
+
     /// The first row a [`Widget::List`] shows.
     pub fn list_scroll(&self, id: NodeId) -> Option<usize> {
         match &self.nodes.get(&id)?.widget {
@@ -836,6 +964,12 @@ impl Ui {
                 self.cancel_rebind();
                 frame.events.push(UiEvent::Cancelled);
             }
+            frame.focus = self.focus;
+            self.animate(dt);
+            return frame;
+        }
+
+        if self.select_open.is_some() && self.select_dropdown_input(input, &mut frame) {
             frame.focus = self.focus;
             self.animate(dt);
             return frame;
@@ -1450,8 +1584,14 @@ impl Ui {
                 self.slider_drag = Some(id);
                 self.drag_slider(id, pointer, frame);
             }
-            Some(Widget::Select { .. }) => {
-                self.adjust_selection(id, 1, frame);
+            Some(Widget::Select { ref options, .. }) => {
+                // A click opens the option list (the arrow keys still step
+                // through the options without it).
+                if !options.is_empty() {
+                    self.select_open = Some(id);
+                    self.active_tooltip = None;
+                    frame.consumed = true;
+                }
             }
             Some(Widget::Tabs {
                 tabs,
