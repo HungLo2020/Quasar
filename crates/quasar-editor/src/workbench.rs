@@ -289,7 +289,9 @@ enum Command {
     /// Maximizes the viewport's (or the hovered panel's) stack, or restores.
     Maximize,
     AddNode,
+    /// Opens the list of components the selected node can add.
     AddComponent,
+    AddComponentNamed(String),
     RemoveComponent(String),
     Instance,
     AssetsUp,
@@ -325,6 +327,9 @@ impl Command {
                 Some(Self::ShowAct(panel.to_owned(), request))
             }
             t if t.starts_with("ui:tab:") => Some(Self::Tab(t["ui:tab:".len()..].to_owned())),
+            t if t.starts_with("ui:add_component:") => Some(Self::AddComponentNamed(
+                t["ui:add_component:".len()..].to_owned(),
+            )),
             _ => ActionRequest::parse_command(text).ok().map(Self::Act),
         }
     }
@@ -588,7 +593,7 @@ impl Workbench {
         {
             if item.scene {
                 let h = self.theme.row_height * self.scale;
-                let row = ((p[1] - tree.y) / h).floor().max(0.0) as usize + self.tree_scroll;
+                let row = ((p[1] - tree.y) / h).floor().max(0.0) as usize + self.tree_scroll();
                 let parent = self.tree_rows.get(row).map(|r| r.id.clone());
                 let action = EditorAction::AssetInstance {
                     path: item.path,
@@ -743,11 +748,19 @@ impl Workbench {
         self.node_rect(node)
     }
 
+    /// The scene tree's first visible row (it scrolls with the wheel).
+    fn tree_scroll(&self) -> usize {
+        self.parts
+            .tree
+            .and_then(|t| self.ui.list_scroll(t))
+            .unwrap_or(self.tree_scroll)
+    }
+
     /// The centre of a tree row (by node ID), if it is in view.
     pub fn tree_row_point(&self, id: &str) -> Option<Vec2> {
         let rect = self.part("tree")?;
         let row = self.tree_rows.iter().position(|r| r.id == id)?;
-        let row = row.checked_sub(self.tree_scroll)?;
+        let row = row.checked_sub(self.tree_scroll())?;
         let h = self.theme.row_height * self.scale;
         Some(Vec2::new(
             rect.x + rect.width / 2.0,
@@ -1598,8 +1611,30 @@ impl Workbench {
                 let Some(id) = editor.state().primary().map(str::to_owned) else {
                     return;
                 };
-                let components = editor.schema().components();
-                let Some(component) = components.get(self.component_index).cloned() else {
+                let have: Vec<String> = editor
+                    .scene()
+                    .node(&id)
+                    .map(|n| n.components.keys().cloned().collect())
+                    .unwrap_or_default();
+                let items: Vec<MenuItem> = editor
+                    .schema()
+                    .components()
+                    .into_iter()
+                    .filter(|c| !have.contains(c))
+                    .map(|c| MenuItem::new(c.clone(), format!("ui:add_component:{c}")))
+                    .collect();
+                if items.is_empty() {
+                    self.status = "This node already has every component".into();
+                    self.generation += 1;
+                    return;
+                }
+                let anchor = self
+                    .part("button:Add component")
+                    .unwrap_or(Rect::new(self.rect.x, self.rect.y, 200.0, 0.0));
+                self.open_menu_near(items, anchor);
+            }
+            Command::AddComponentNamed(component) => {
+                let Some(id) = editor.state().primary().map(str::to_owned) else {
                     return;
                 };
                 let value = editor
@@ -1697,6 +1732,46 @@ impl Workbench {
         }
     }
 
+    /// Opens a popup menu under `anchor` (or above it when there is no room
+    /// below), kept inside the window.
+    fn open_menu_near(&mut self, items: Vec<MenuItem>, anchor: Rect) {
+        let row = self.theme.row_height;
+        let height = items.len() as f32 * row + 12.0;
+        let width = 240.0;
+        let below = anchor.y + anchor.height + 2.0;
+        let y = if below + height <= self.rect.y + self.rect.height {
+            below
+        } else {
+            (anchor.y - height - 2.0).max(self.rect.y)
+        };
+        let x = anchor
+            .x
+            .min(self.rect.x + self.rect.width - width)
+            .max(self.rect.x);
+        self.context = Some(ContextMenu::new(items, Vec2::new(x, y)));
+        self.generation += 1;
+    }
+
+    /// Where a popup menu item is on screen (for tests and agents that drive
+    /// the window by pointer).
+    pub fn menu_item_point(&self, label: &str) -> Option<Vec2> {
+        let context = self.context.as_ref()?;
+        let mut y = context.at.y + 5.0;
+        for item in &context.items {
+            if item.separator {
+                y += 9.0;
+            }
+            if item.label == label {
+                return Some(Vec2::new(
+                    context.at.x + 40.0,
+                    y + self.theme.row_height / 2.0,
+                ));
+            }
+            y += self.theme.row_height;
+        }
+        None
+    }
+
     /// Opens the scene tree's context menu at `at` for the selection.
     pub fn open_context_menu(&mut self, at: Vec2) {
         let items = vec![
@@ -1790,17 +1865,22 @@ impl Workbench {
             return;
         }
         // Keep the tree's scroll position across rebuilds.
-        if let Some(Widget::List { scroll, .. }) = self
-            .parts
-            .tree
-            .and_then(|t| self.ui.node(t))
-            .map(|n| &n.widget)
-        {
-            self.tree_scroll = *scroll;
-        }
+        self.tree_scroll = self.tree_scroll();
+        // Every list keeps its scroll position across rebuilds (node IDs are
+        // stable while the layout is).
+        let list_scrolls: Vec<(NodeId, usize)> = self
+            .ui
+            .layout_entries()
+            .iter()
+            .filter_map(|e| Some((e.id, self.ui.list_scroll(e.id)?)))
+            .filter(|(_, scroll)| *scroll > 0)
+            .collect();
         self.build(editor, measure);
         self.built = Some(key);
         self.ui.layout(self.rect, self.scale, Edges::ZERO, measure);
+        for (id, scroll) in list_scrolls {
+            let _ = self.ui.set_list_scroll(id, scroll);
+        }
         if let Some(input) = self.parts.palette_input {
             self.ui.focus(Some(input));
         }
@@ -3158,23 +3238,17 @@ fn build_inspector(
     }
     let components = editor.schema().components();
     if !components.is_empty() {
-        let index = component_index.min(components.len() - 1);
+        let _ = component_index;
         add(ui, content, Widget::Spacer, fixed(1.0, 6.0));
-        let add_row = add(ui, content, hstack(4.0, Edges::ZERO), line);
-        parts.component_choice = Some(add(
-            ui,
-            add_row,
-            Widget::Select {
-                label: UiText::literal(""),
-                options: components.iter().map(UiText::literal).collect(),
-                selected: index,
-                action: None,
-            },
-            LayoutItem::fill(),
-        ));
         let a = cmd(parts, Command::AddComponent);
-        let b = add(ui, add_row, button("+ Add component", a), fixed(132.0, row));
+        let b = add(ui, content, button("+ Add component…", a), line);
         accent_button(ui, b);
+        let _ = ui.set_tooltip(
+            b,
+            Some(quasar_ui::Tooltip::text(
+                "Choose a component to add to this node",
+            )),
+        );
         parts.named.push(("button:Add component".into(), b));
     }
 }

@@ -741,7 +741,8 @@ impl Ui {
                     }),
                 }
                 let row = theme.row_height * scale;
-                for (index, item) in items.iter().enumerate().skip(*scroll).take(8) {
+                let visible = crate::ui::list_visible_rows(rect.height, row);
+                for (index, item) in items.iter().enumerate().skip(*scroll).take(visible) {
                     let row_rect = Rect::new(
                         rect.x,
                         rect.y + (index - *scroll) as f32 * row,

@@ -186,7 +186,10 @@ fn clicks_and_scripts_agree() {
     );
     // A component from the inspector, and a field typed into it.
     p.click("button:Add component");
-    // The chooser starts at the first component, Spin.
+    // The button opens a list of components; choose Spin.
+    assert!(p.editor.scene().get("coin:Spin.speed").is_none());
+    let spin = p.bench.menu_item_point("Spin").expect("Spin is offered");
+    p.click_at(spin);
     assert_eq!(p.editor.scene().get("coin:Spin.speed"), Some(&json!(1.0)));
     p.type_into("field:coin:Spin.speed", "2.5");
     assert_eq!(p.editor.scene().get("coin:Spin.speed"), Some(&json!(2.5)));

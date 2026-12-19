@@ -930,3 +930,78 @@ fn input_adapter_maps_buttons_modifiers_repeats_and_clipboard_keys() {
     let input = from_frame_input(&state.frame(3), &bindings);
     assert!(input.secondary.released);
 }
+
+fn plain_list(items: usize, height: f32) -> (Ui, NodeId) {
+    let mut ui = Ui::new(Theme::retro());
+    let id = ui.add_root(
+        Widget::List {
+            items: (0..items)
+                .map(|i| UiText::literal(format!("item {i}")))
+                .collect(),
+            selected: 0,
+            scroll: 0,
+            action: None,
+        },
+        LayoutItem::size(Length::fixed(200.0), Length::fixed(height)),
+        Layer::Normal,
+        false,
+    );
+    update(&mut ui, UiInput::default());
+    (ui, id)
+}
+
+fn list_texts(ui: &Ui) -> Vec<String> {
+    ui.paint_list(&MonospaceMeasure)
+        .iter()
+        .filter_map(|c| match c {
+            PaintCommand::Text { text, .. } => Some(text.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn lists_fill_their_height_scroll_with_the_wheel_and_follow_the_keyboard() {
+    let row = Theme::retro().row_height;
+    let (mut ui, id) = plain_list(40, row * 20.0);
+    // Every row that fits is painted (lists used to stop at 8).
+    let texts = list_texts(&ui);
+    assert_eq!(texts.len(), 20, "{texts:?}");
+    assert_eq!(texts[19], "item 19");
+    // The wheel scrolls by rows and stops with the list full.
+    update(
+        &mut ui,
+        UiInput {
+            pointer: Some(Vec2::new(10.0, 10.0)),
+            scroll: Vec2::new(0.0, -3.0),
+            ..UiInput::default()
+        },
+    );
+    assert_eq!(ui.list_scroll(id), Some(3));
+    for _ in 0..20 {
+        update(
+            &mut ui,
+            UiInput {
+                pointer: Some(Vec2::new(10.0, 10.0)),
+                scroll: Vec2::new(0.0, -3.0),
+                ..UiInput::default()
+            },
+        );
+    }
+    assert_eq!(ui.list_scroll(id), Some(20));
+    assert_eq!(list_texts(&ui).last().map(String::as_str), Some("item 39"));
+    // Keyboard selection scrolls the selected row into view.
+    ui.set_list_scroll(id, 0).unwrap();
+    ui.focus(Some(id));
+    for _ in 0..25 {
+        update(
+            &mut ui,
+            UiInput {
+                down: true,
+                ..UiInput::default()
+            },
+        );
+    }
+    let scroll = ui.list_scroll(id).unwrap();
+    assert!((scroll..scroll + 20).contains(&25), "scroll {scroll}");
+}

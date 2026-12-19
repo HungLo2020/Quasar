@@ -594,6 +594,52 @@ impl Ui {
             _ => Err(UiError::InvalidValue),
         }
     }
+    /// The first row a [`Widget::List`] shows.
+    pub fn list_scroll(&self, id: NodeId) -> Option<usize> {
+        match &self.nodes.get(&id)?.widget {
+            Widget::List { scroll, .. } => Some(*scroll),
+            _ => None,
+        }
+    }
+
+    /// Sets the first row a [`Widget::List`] shows (clamped so the list
+    /// stays full). Games that rebuild their UI carry the scroll over with
+    /// [`list_scroll`](Self::list_scroll) and this.
+    pub fn set_list_scroll(&mut self, id: NodeId, row: usize) -> UiResult<()> {
+        let visible = self.list_visible(id);
+        let node = self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?;
+        let Widget::List { items, scroll, .. } = &mut node.widget else {
+            return Err(UiError::InvalidValue);
+        };
+        *scroll = row.min(items.len().saturating_sub(visible.unwrap_or(1)));
+        Ok(())
+    }
+
+    /// Scrolls a [`Widget::List`] the least amount that shows `row`.
+    pub fn scroll_list_to(&mut self, id: NodeId, row: usize) -> UiResult<()> {
+        let visible = self.list_visible(id).unwrap_or(1);
+        let node = self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?;
+        let Widget::List { items, scroll, .. } = &mut node.widget else {
+            return Err(UiError::InvalidValue);
+        };
+        let row = row.min(items.len().saturating_sub(1));
+        if row < *scroll {
+            *scroll = row;
+        } else if row >= *scroll + visible {
+            *scroll = row + 1 - visible;
+        }
+        Ok(())
+    }
+
+    /// Whole rows a [`Widget::List`] shows at its last layout.
+    fn list_visible(&self, id: NodeId) -> Option<usize> {
+        let entry = self.layout.iter().find(|entry| entry.id == id)?;
+        Some(list_visible_rows(
+            entry.rect.height,
+            self.theme.row_height * self.scale,
+        ))
+    }
+
     pub fn set_scroll(&mut self, id: NodeId, offset: Vec2) -> UiResult<()> {
         let content = self.content_sizes.get(&id).copied().unwrap_or(Vec2::ZERO);
         let viewport = self
@@ -802,24 +848,48 @@ impl Ui {
                 && let Some(id) = self.scrollable_at(pointer)
             {
                 let step = self.theme.row_height * scale;
-                let node = self.nodes.get_mut(&id).unwrap();
-                let content = self.content_sizes.get(&id).copied().unwrap_or(Vec2::ZERO);
-                let panel_size = self
+                let list_height = self
                     .layout
                     .iter()
                     .find(|entry| entry.id == id)
-                    .map_or(Vec2::ZERO, |entry| {
-                        Vec2::new(entry.rect.width, entry.rect.height)
-                    });
-                let before = node.scroll;
-                node.scroll.y = (node.scroll.y - input.scroll.y * step)
-                    .clamp(0.0, (content.y - panel_size.y).max(0.0));
-                node.scroll.x = (node.scroll.x - input.scroll.x * step)
-                    .clamp(0.0, (content.x - panel_size.x).max(0.0));
-                if node.scroll != before {
-                    self.layout(viewport, scale, safe_area, measure_in);
-                    frame.consumed = true;
-                    frame.consumed_pointer = true;
+                    .map_or(0.0, |entry| entry.rect.height);
+                let node = self.nodes.get_mut(&id).unwrap();
+                if let Widget::List { items, scroll, .. } = &mut node.widget {
+                    // Lists scroll by whole rows: at least one per wheel
+                    // notch, so small trackpad deltas still move.
+                    let delta = -input.scroll.y;
+                    let rows = if delta.abs() < 1.0 {
+                        delta.signum() as i64
+                    } else {
+                        delta.round() as i64
+                    };
+                    let visible = list_visible_rows(list_height, step);
+                    let max = items.len().saturating_sub(visible) as i64;
+                    let next = (*scroll as i64 + rows).clamp(0, max.max(0)) as usize;
+                    if next != *scroll {
+                        *scroll = next;
+                        frame.consumed = true;
+                        frame.consumed_pointer = true;
+                    }
+                } else {
+                    let content = self.content_sizes.get(&id).copied().unwrap_or(Vec2::ZERO);
+                    let panel_size = self
+                        .layout
+                        .iter()
+                        .find(|entry| entry.id == id)
+                        .map_or(Vec2::ZERO, |entry| {
+                            Vec2::new(entry.rect.width, entry.rect.height)
+                        });
+                    let before = node.scroll;
+                    node.scroll.y = (node.scroll.y - input.scroll.y * step)
+                        .clamp(0.0, (content.y - panel_size.y).max(0.0));
+                    node.scroll.x = (node.scroll.x - input.scroll.x * step)
+                        .clamp(0.0, (content.x - panel_size.x).max(0.0));
+                    if node.scroll != before {
+                        self.layout(viewport, scale, safe_area, measure_in);
+                        frame.consumed = true;
+                        frame.consumed_pointer = true;
+                    }
                 }
             }
         }
@@ -1332,6 +1402,7 @@ impl Ui {
                                     scrollable: true,
                                     ..
                                 } | Widget::VirtualList { .. }
+                                    | Widget::List { .. }
                             )
                             && self
                                 .modal
@@ -1820,6 +1891,8 @@ impl Ui {
                 if let Some(action) = *action {
                     frame.events.push(UiEvent::Pressed(action));
                 }
+                let row = *selected;
+                let _ = self.scroll_list_to(id, row);
             }
             _ => {}
         }
@@ -2774,4 +2847,12 @@ fn direction_score(from: Rect, to: Rect, direction: Direction) -> Option<(bool, 
         return None;
     }
     Some((!across_overlap, gap.max(0.0), offset))
+}
+
+/// Whole rows of `row` height that fit in `height` (at least one).
+pub(crate) fn list_visible_rows(height: f32, row: f32) -> usize {
+    if row <= 0.0 || !height.is_finite() {
+        return 1;
+    }
+    ((height + 0.5) / row).floor().max(1.0) as usize
 }
