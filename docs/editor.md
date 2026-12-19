@@ -352,6 +352,14 @@ Limitations: the scene itself has no recovery copy yet (only plugin
 documents); tile images are drawn in 2D only; isometric and hexagonal maps
 are not supported by `quasar-tilemap`.
 
+### Screen readers
+
+The editor window speaks to the platform's screen reader (Orca, Narrator,
+VoiceOver) through AccessKit: every panel, button, field, list and dialog is
+announced with its name, value and state, and the reader can focus, press
+and set them. Only what changed is sent after the first tree, and nothing is
+built while no reader is listening.
+
 ## Play mode
 
 `play`, `pause`, `step {ticks}` and `stop {keep}` run the game on a copy of

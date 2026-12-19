@@ -2,7 +2,8 @@
 //! renderer, GAL or editor and is never required by lower-level crates.
 //!
 //! With the default `desktop` feature, [`run`] creates an ordinary winit event
-//! loop, owns one [`quasar_window::GameWindow`], forwards native/device events,
+//! loop, owns a main [`quasar_window::GameWindow`] (and any secondary windows the
+//! application opens, see [`windows`]), forwards native/device events,
 //! and drives an explicit callback order each frame: capture input, call
 //! [`Application::frame_update`] once, run zero or more fixed
 //! [`Application::tick`] steps, then [`Application::render`] after the tick
@@ -49,6 +50,8 @@ mod app;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod headless;
+#[cfg(feature = "desktop")]
+pub mod windows;
 
 #[cfg(feature = "desktop")]
 pub use app::DesktopApplication;
@@ -56,3 +59,5 @@ pub use app::{AppContext, AppPhase, Application, Flow, RenderPolicy, TimingConfi
 #[cfg(feature = "desktop")]
 pub use desktop::{AppConfig, run};
 pub use headless::{HeadlessConfig, run as run_headless};
+#[cfg(feature = "desktop")]
+pub use windows::{WindowKey, Windows};

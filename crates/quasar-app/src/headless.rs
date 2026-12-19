@@ -196,6 +196,8 @@ fn context<'a>(
         phase,
         focused: true,
         focus_changed: None,
+        #[cfg(feature = "desktop")]
+        windows: None,
     }
 }
 

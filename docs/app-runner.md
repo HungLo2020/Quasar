@@ -173,6 +173,27 @@ application without a window, winit or rendering:
 Use it for deterministic replay, CI simulation and performance work. For native
 visual validation use a windowed `--frames`/`--exercise-window` path.
 
+## Secondary windows
+
+A desktop application can open more windows from any callback with
+`context.open_window(WindowConfig)`, which returns a `WindowKey` at once. The
+runner creates the window before the next frame and calls
+`DesktopApplication::window_opened(context, key)`; create that window's surface
+there with `context.secondary_window(key)`. Each frame, its input snapshot is in
+`context.window_input(key)` (the main window's stays in `context.input()`),
+raw events go to `secondary_window_event`, and `context.secondary_windows()`
+iterates over every open one.
+
+`context.close_window(key)` closes a window; the person closing it, the
+application suspending and the runner exiting close it too. Each case calls
+`window_closing(context, key)` first, so release its surface there. Headless
+runs have no secondary windows: `open_window` returns `None`.
+
+With feature `accesskit`, the main window gets an AccessKit adapter
+(`GameWindow::screen_reader()`), so a `quasar-ui` tree built with
+`quasar_ui::AccessBridge` reaches the platform's screen reader and its requests
+come back as `UiInput::access`.
+
 ## Ownership and lower-level exceptions
 
 Applications own their VulkanicGAL device, renderer, presenter, audio and assets.
@@ -233,6 +254,8 @@ the frame-to-tick ratio depends on presentation rate.
 ```sh
 cargo test -p quasar-app
 cargo test -p quasar-app --no-default-features
+xvfb-run -a env QUASAR_X11_TESTS=1 cargo test -p quasar-app --test windows_x11
+xvfb-run -a env QUASAR_X11_TESTS=1 cargo test -p quasar-app --features accesskit --test windows_x11
 cargo clippy -p quasar-app --all-targets -- -D warnings
 cargo run -p quasar-app --example desktop
 cargo run -p quasar-app --example desktop -- --headless
@@ -256,7 +279,8 @@ and `FrameInput`.
 
 ## Limitations
 
-- One window per runner. Multiple windows require lower-level winit code.
+- Secondary windows share the main window's event loop and frame cadence; they
+  have no tick or render phase of their own.
 - No automatic GPU device-loss recovery, audio ownership or asset reloading.
 - No built-in pause/menu policy: use `Flow::Deferred`, `focus_changed` and
   explicit input consumption.

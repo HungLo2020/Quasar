@@ -110,6 +110,9 @@ pub struct AppContext<'a> {
     pub focused: bool,
     /// `Some` on callbacks associated with a focus transition.
     pub focus_changed: Option<bool>,
+    /// The runner's secondary windows (see [`crate::windows`]).
+    #[cfg(feature = "desktop")]
+    pub windows: Option<&'a crate::Windows>,
 }
 
 impl AppContext<'_> {
@@ -128,6 +131,43 @@ impl AppContext<'_> {
     }
     pub fn focused(&self) -> bool {
         self.focused
+    }
+
+    /// Asks for another window; it opens at the start of the next frame
+    /// ([`DesktopApplication::window_opened`]). `None` without a desktop
+    /// runner.
+    #[cfg(feature = "desktop")]
+    pub fn open_window(&self, config: quasar_window::WindowConfig) -> Option<crate::WindowKey> {
+        self.windows.map(|w| w.request_open(config))
+    }
+
+    /// Closes a secondary window at the start of the next frame (after
+    /// [`DesktopApplication::window_closing`]).
+    #[cfg(feature = "desktop")]
+    pub fn close_window(&self, key: crate::WindowKey) {
+        if let Some(w) = self.windows {
+            w.request_close(key);
+        }
+    }
+
+    /// A secondary window, while it is open.
+    #[cfg(feature = "desktop")]
+    pub fn secondary_window(&self, key: crate::WindowKey) -> Option<&quasar_window::GameWindow> {
+        self.windows?.get(key)
+    }
+
+    /// A secondary window's input snapshot for this frame.
+    #[cfg(feature = "desktop")]
+    pub fn window_input(&self, key: crate::WindowKey) -> Option<&FrameInput> {
+        self.windows?.input(key)
+    }
+
+    /// The open secondary windows.
+    #[cfg(feature = "desktop")]
+    pub fn secondary_windows(
+        &self,
+    ) -> impl Iterator<Item = (crate::WindowKey, &quasar_window::GameWindow)> {
+        self.windows.into_iter().flat_map(|w| w.iter())
     }
 }
 
@@ -218,6 +258,37 @@ pub trait DesktopApplication: Application {
     /// Called after `setup` on the first window and after every recreation
     /// following a suspend. Create window/surface-bound graphics here.
     fn resumed(&mut self, _context: &mut AppContext<'_>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// A secondary window asked for with [`AppContext::open_window`] is
+    /// open ([`AppContext::secondary_window`]): create its surface here.
+    fn window_opened(
+        &mut self,
+        _context: &mut AppContext<'_>,
+        _key: crate::WindowKey,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// A secondary window is about to close (asked for, closed by the
+    /// person, or the application suspending): release its surface here.
+    fn window_closing(
+        &mut self,
+        _context: &mut AppContext<'_>,
+        _key: crate::WindowKey,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// A native event for a secondary window (its input is already in
+    /// [`AppContext::window_input`]).
+    fn secondary_window_event(
+        &mut self,
+        _context: &mut AppContext<'_>,
+        _key: crate::WindowKey,
+        _event: &quasar_window::winit::event::WindowEvent,
+    ) -> Result<(), Self::Error> {
         Ok(())
     }
 }

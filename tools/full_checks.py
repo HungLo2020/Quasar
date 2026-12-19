@@ -266,6 +266,10 @@ SECTIONS: list[list] = [
                 "xvfb-run -a sh -c 'QUASAR_X11_TESTS=1 cargo test --locked -p quasar-window --test x11_native -- --test-threads=1'\nxvfb-run -a sh -c 'QUASAR_X11_TESTS=1 cargo test --locked -p quasar-window --features diagnostics --test x11_native -- --test-threads=1'"
             ],
             [
+                "Run quasar-app secondary windows and screen-reader bridge on X11",
+                "xvfb-run -a env QUASAR_X11_TESTS=1 cargo test --locked -p quasar-app --test windows_x11\nxvfb-run -a env QUASAR_X11_TESTS=1 cargo test --locked -p quasar-app --features accesskit --test windows_x11\ncargo clippy --locked -p quasar-app --all-targets --features accesskit -- -D warnings\ncargo clippy --locked -p quasar-window --all-targets --features accesskit -- -D warnings"
+            ],
+            [
                 "Run quasar-window clipboard tests headless and on X11",
                 "cargo clippy --locked -p quasar-window --all-targets --features clipboard -- -D warnings\ncargo test --locked -p quasar-window --features clipboard --test clipboard\nxvfb-run -a cargo test --locked -p quasar-window --features clipboard --test clipboard"
             ],

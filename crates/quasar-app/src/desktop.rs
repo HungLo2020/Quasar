@@ -1,3 +1,4 @@
+use crate::windows::{Request, Secondary, WindowKey, Windows};
 use crate::{
     AppContext, AppPhase, DesktopApplication, Flow, RenderPolicy, TimingConfig, TimingInfo,
 };
@@ -98,6 +99,7 @@ pub fn run<A: DesktopApplication>(application: A, config: AppConfig) -> Result<(
         config,
         clock,
         window: None,
+        windows: Windows::default(),
         frame_input: FrameInput::default(),
         last_frame: None,
         last_elapsed: Duration::ZERO,
@@ -128,6 +130,7 @@ struct Runner<A> {
     config: AppConfig,
     clock: Clock,
     window: Option<GameWindow>,
+    windows: Windows,
     frame_input: FrameInput,
     last_frame: Option<Instant>,
     last_elapsed: Duration,
@@ -195,6 +198,116 @@ impl<A: DesktopApplication> Runner<A> {
 
     fn fail_application(&mut self, event_loop: &ActiveEventLoop, error: impl Error + 'static) {
         self.fail(event_loop, Box::new(error));
+    }
+
+    /// Tells the application a secondary window is closing, then drops it.
+    fn close_secondary(&mut self, key: WindowKey) -> Result<(), A::Error> {
+        if !self.windows.open.contains_key(&key) {
+            return Ok(());
+        }
+        let timing = self.timing(0, None);
+        let result = {
+            let mut context = make_context(
+                self.window.as_ref(),
+                &mut self.frame_input,
+                timing,
+                AppPhase::Frame,
+                self.focus_changed,
+                Some(&self.windows),
+            );
+            self.application.window_closing(&mut context, key)
+        };
+        self.windows.open.remove(&key);
+        result
+    }
+
+    /// Opens and closes the secondary windows the application asked for.
+    fn serve_window_requests(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+    ) -> Result<(), Box<dyn Error>> {
+        let requests = std::mem::take(&mut *self.windows.requests.borrow_mut());
+        for request in requests {
+            match request {
+                Request::Open(key, config) => {
+                    let desktop = DesktopConfig::for_application(config.application_id.clone());
+                    let window = GameWindow::create_with_desktop(event_loop, &config, &desktop)?;
+                    self.windows.open.insert(
+                        key,
+                        Secondary {
+                            window,
+                            input: FrameInput::default(),
+                        },
+                    );
+                    let timing = self.timing(0, None);
+                    let mut context = make_context(
+                        self.window.as_ref(),
+                        &mut self.frame_input,
+                        timing,
+                        AppPhase::Frame,
+                        self.focus_changed,
+                        Some(&self.windows),
+                    );
+                    self.application
+                        .window_opened(&mut context, key)
+                        .map_err(|e| Box::new(e) as Box<dyn Error>)?;
+                }
+                Request::Close(key) => self
+                    .close_secondary(key)
+                    .map_err(|e| Box::new(e) as Box<dyn Error>)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn close_all_secondary(&mut self) -> Result<(), A::Error> {
+        self.windows.requests.borrow_mut().clear();
+        let keys: Vec<WindowKey> = self.windows.open.keys().copied().collect();
+        let mut first = Ok(());
+        for key in keys {
+            let result = self.close_secondary(key);
+            if first.is_ok() {
+                first = result;
+            }
+        }
+        first
+    }
+
+    fn secondary_window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        key: WindowKey,
+        event: &WindowEvent,
+    ) {
+        let update = {
+            let secondary = self.windows.open.get_mut(&key).expect("an open window");
+            secondary.window.process(event)
+        };
+        if update.redraw_requested {
+            self.redraw_pending = true;
+        }
+        let timing = self.timing(0, None);
+        let result = {
+            let mut context = make_context(
+                self.window.as_ref(),
+                &mut self.frame_input,
+                timing,
+                AppPhase::Frame,
+                self.focus_changed,
+                Some(&self.windows),
+            );
+            self.application
+                .secondary_window_event(&mut context, key, event)
+        };
+        if let Err(error) = result {
+            self.fail_application(event_loop, error);
+            return;
+        }
+        if update.close_requested
+            && let Err(error) = self.close_secondary(key)
+        {
+            self.fail_application(event_loop, error);
+        }
     }
 }
 
@@ -280,6 +393,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
                     timing,
                     AppPhase::Frame,
                     self.focus_changed,
+                    Some(&self.windows),
                 );
                 self.application.setup(&mut context)
             };
@@ -295,6 +409,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
                 timing,
                 AppPhase::Frame,
                 self.focus_changed,
+                Some(&self.windows),
             );
             self.application.resumed(&mut context)
         };
@@ -313,6 +428,10 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(key) = self.windows.key_of(id) {
+            self.secondary_window_event(event_loop, key, &event);
+            return;
+        }
         let update = {
             let Some(window) = &mut self.window else {
                 return;
@@ -344,6 +463,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
                 timing,
                 AppPhase::Frame,
                 self.focus_changed,
+                Some(&self.windows),
             );
             self.application.window_event(&mut context, &event)
         };
@@ -374,6 +494,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
                 timing,
                 AppPhase::Frame,
                 self.focus_changed,
+                Some(&self.windows),
             );
             self.application.device_event(&mut context, &event)
         };
@@ -385,6 +506,12 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.error.is_some() {
             event_loop.exit();
+            return;
+        }
+        if self.window.is_some()
+            && let Err(error) = self.serve_window_requests(event_loop)
+        {
+            self.fail(event_loop, error);
             return;
         }
         let Some(window) = &mut self.window else {
@@ -406,6 +533,9 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
         let (report, ticks_this_frame) = plan_frame(&mut self.clock, self.last_elapsed);
 
         self.frame_input.capture(&window.input, self.frame);
+        for secondary in self.windows.open.values_mut() {
+            secondary.input.capture(&secondary.window.input, self.frame);
+        }
         // UI/frame consumers may consume actions before fixed simulation.
         let frame_timing = self.timing(ticks_this_frame, report);
         let frame_flow = {
@@ -415,11 +545,16 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
                 frame_timing,
                 AppPhase::Frame,
                 self.focus_changed,
+                Some(&self.windows),
             );
             self.application.frame_update(&mut context)
         };
         self.frame_input
             .apply_consumption(&mut self.window.as_mut().unwrap().input);
+        // Secondary windows have no fixed ticks: their edges last one frame.
+        for secondary in self.windows.open.values_mut() {
+            secondary.window.input.consume_edges();
+        }
         if let Some(bindings) = self.application.take_bindings()
             && let Err(error) = self.window.as_mut().unwrap().input.set_bindings(bindings)
         {
@@ -460,6 +595,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
                     tick_timing,
                     AppPhase::Tick,
                     self.focus_changed,
+                    Some(&self.windows),
                 );
                 self.application.tick(&mut context)
             };
@@ -513,6 +649,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
                         render_timing,
                         AppPhase::Render,
                         self.focus_changed,
+                        Some(&self.windows),
                     );
                     self.application.render(&mut context)
                 };
@@ -548,6 +685,10 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
         if self.window.is_none() {
             return;
         }
+        if let Err(error) = self.close_all_secondary() {
+            self.error = Some(Box::new(error));
+            event_loop.exit();
+        }
         let timing = self.timing(0, None);
         let suspend_result = {
             let mut context = make_context(
@@ -556,6 +697,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
                 timing,
                 AppPhase::Suspended,
                 self.focus_changed,
+                Some(&self.windows),
             );
             self.application.suspended(&mut context)
         };
@@ -575,6 +717,11 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Err(error) = self.close_all_secondary()
+            && self.error.is_none()
+        {
+            self.error = Some(Box::new(error));
+        }
         if self.setup_attempted && self.lifecycle != Lifecycle::Shutdown {
             let timing = self.timing(0, None);
             let shutdown_result = {
@@ -584,6 +731,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
                     timing,
                     AppPhase::Shutdown,
                     self.focus_changed,
+                    Some(&self.windows),
                 );
                 self.application.shutdown(&mut context)
             };
@@ -625,6 +773,7 @@ fn make_context<'a>(
     timing: TimingInfo,
     phase: AppPhase,
     focus_changed: Option<bool>,
+    windows: Option<&'a Windows>,
 ) -> AppContext<'a> {
     let (size, scale_factor, focused) = window.map_or(((0, 0), 1.0, false), |window| {
         let size = window.native().inner_size();
@@ -647,6 +796,7 @@ fn make_context<'a>(
         phase,
         focused,
         focus_changed,
+        windows,
     }
 }
 

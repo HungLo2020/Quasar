@@ -25,3 +25,8 @@ path = "examples/headless.rs"
 name = "desktop"
 path = "examples/desktop.rs"
 required-features = ["desktop"]
+
+[[test]]
+name = "windows_x11"
+harness = false
+required-features = ["desktop"]

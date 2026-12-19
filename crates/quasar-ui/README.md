@@ -186,6 +186,17 @@ Widgets expose hover and press transition amounts and immediate focus state
 focus as mouse users do. Labels are literal or
 localized text; no widget depends on colour alone to convey state.
 
+`Ui::access_tree` describes the interface for assistive technology: every
+visible widget with its role (button, checkbox, slider, text input, list,
+dialog, ...), name, value, state and bounds. `Ui::set_access_name` and
+`set_access_description` override what is read out; tooltips are the default
+description. Requests from a screen reader (`AccessRequest::Focus`, `Click`,
+`SetValue`, `Increment`, `Decrement`) go in `UiInput::access` and act like the
+same input from a person, respecting modals and disabled widgets. Feature
+`accesskit` adds `AccessBridge`, which turns the tree into AccessKit updates
+(only what changed after the first) and AccessKit actions back into requests;
+`quasar-window`'s `accesskit` feature connects it to the platform.
+
 ### Pointer input, custom nodes and game-facing widgets
 
 - Every pointer button (`PointerButton::{Primary, Secondary, Middle, Back,
@@ -296,9 +307,8 @@ claim. Layout is O(nodes) per update and allocates only event/measure buffers.
 - No built-in persistence, validation or translation loading; `config` only
   bridges values. Games own schema, validation and file format (both demos use
   game-owned TOML).
-- No accessibility tree or screen-reader bridge; contrast and focus visibility
-  are provided as primitives.
 - `List` draws all items; use `Widget::VirtualList` for long lists.
 - Docking, split panes, trees, tables and property inspectors remain planned
   shared-UI extensions.
-- No multi-window support: one `Ui` targets one viewport.
+- One `Ui` targets one viewport; a second window (`quasar-app`'s
+  `open_window`) uses its own `Ui`.
