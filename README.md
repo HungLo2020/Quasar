@@ -163,6 +163,7 @@ state every tick so two runs can be compared tick by tick.
 
 ```sh
 cargo run -p engine-hello                      # the integrated path in 60 lines
+cargo run -p editor-hello-editor               # a game project's own editor (templates/game)
 cargo run -p quasar-runtime --example runtime-headless
 ```
 

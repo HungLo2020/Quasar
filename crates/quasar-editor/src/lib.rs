@@ -34,10 +34,12 @@
 //! ```
 
 pub mod assets;
+pub mod cli;
 pub mod command;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod inspect;
+pub mod project;
 #[cfg(feature = "tools")]
 pub mod remote;
 pub mod schema;
@@ -49,5 +51,57 @@ pub use inspect::{
     ComponentView, FieldKind, FieldView, HierarchyRow, display_value, hierarchy, inspect,
     parse_input,
 };
+pub use project::Project;
 pub use schema::{DataSchema, OpenSchema, Schema};
 pub use shell::{EditorShell, ShellOutput, ShellPart, VIEWPORT_KIND};
+
+/// The entry point of a project's editor binary: the editor for `game`.
+///
+/// A project's `editor/src/main.rs` is
+///
+/// ```no_run
+/// # struct MyGame;
+/// # impl quasar_runtime::Plugin for MyGame { fn build(&self, _: &mut quasar_runtime::App) {} }
+/// fn main() -> std::process::ExitCode {
+///     quasar_editor::run(MyGame)
+/// }
+/// ```
+///
+/// `game` is built into an app that never runs, to read the types it
+/// registers with `quasar-reflect`; scene values are then checked against
+/// those Rust types. The project is found from `quasar.toml` in the working
+/// directory or above (or `QUASAR_PROJECT`). See [`cli`] for the command
+/// line; with no arguments the window opens on the project's main scene.
+#[cfg(feature = "tools")]
+pub fn run(game: impl quasar_runtime::Plugin) -> std::process::ExitCode {
+    let context = match game_context(game) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("editor: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    context.main()
+}
+
+/// The command-line context for `game`: its registered types and the
+/// project found from the working directory.
+#[cfg(feature = "tools")]
+pub fn game_context(game: impl quasar_runtime::Plugin) -> Result<cli::Context, String> {
+    let mut app = quasar_runtime::App::new();
+    app.add_plugins(game);
+    let registry = app
+        .world_mut()
+        .remove_resource::<quasar_reflect::TypeRegistry>()
+        .unwrap_or_default();
+    let project = Project::discover().transpose()?;
+    let program = project
+        .as_ref()
+        .map(|p| format!("{} editor", p.name))
+        .unwrap_or_else(|| "editor".into());
+    Ok(cli::Context {
+        registry: Some(registry),
+        project,
+        program,
+    })
+}

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "examples/pong", "examples/composition", "examples/tilequest", "examples/framebuffer", "examples/audio", "examples/starfall", "examples/falling-sand", "examples/physics-playground", "examples/app-stress", "examples/nightwatch", "examples/voxel-blocks", "examples/voxel-drift", "examples/graveyard", "examples/engine-hello", "examples/host-driven"]
+members = ["crates/*", "examples/pong", "examples/composition", "examples/tilequest", "examples/framebuffer", "examples/audio", "examples/starfall", "examples/falling-sand", "examples/physics-playground", "examples/app-stress", "examples/nightwatch", "examples/voxel-blocks", "examples/voxel-drift", "examples/graveyard", "examples/engine-hello", "examples/host-driven", "examples/editor-hello/game", "examples/editor-hello/editor"]
 default-members = ["examples/pong"]
 resolver = "3"
 

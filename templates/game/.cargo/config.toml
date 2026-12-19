@@ -1,0 +1,4 @@
+[alias]
+# `cargo editor` opens the editor; `cargo editor show`, `cargo editor apply ...`
+# and the other subcommands run it without a window.
+editor = "run -p mygame-editor --"

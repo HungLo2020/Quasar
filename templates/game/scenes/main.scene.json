@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "name": "main",
+  "nodes": [
+    {
+      "id": "spinner",
+      "components": {
+        "Transform": { "translation": [0.0, 0.0, 0.0] },
+        "Spin": { "speed": 1.5 }
+      }
+    },
+    {
+      "id": "coin",
+      "parent": "spinner",
+      "components": {
+        "Transform": { "translation": [2.0, 0.0, 0.0] },
+        "Pickup": { "points": 25, "color": [1.0, 0.85, 0.1] }
+      }
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+[package]
+name = "mygame-editor"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "editor"
+path = "src/main.rs"
+
+[dependencies]
+mygame = { path = "../game" }
+quasar = { workspace = true, features = ["editor-gui"] }

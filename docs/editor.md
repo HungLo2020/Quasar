@@ -4,6 +4,33 @@
 (`quasar-scene`) and nothing else needs it: games that never open an
 editor never link it.
 
+## Projects: the editor is a binary your game builds
+
+A game made from `templates/game` (copy of `examples/editor-hello`) is a
+two-package Cargo workspace:
+
+```text
+mygame/
+  Cargo.toml          workspace, default-members = ["game"]
+  .cargo/config.toml  alias: cargo editor = run -p mygame-editor --
+  quasar.toml         name, main_scene, assets
+  game/               library (the game's Plugin) + game binary; never names the editor
+  editor/             fn main() { quasar::editor::run(mygame::HelloGame) }
+  scenes/  assets/
+```
+
+`cargo editor` builds and opens the editor; nothing is installed. The
+editor builds the game's plugin into an app that never runs and reads the
+types it registered with `quasar-reflect`, so scene values are checked
+against the game's real Rust types. `cargo build --release` builds only the
+game, which never compiles `quasar-editor`. The editor binary has every
+subcommand of the generic `quasar-editor` below, takes its defaults from
+`quasar.toml` (found in the working directory or above, or
+`QUASAR_PROJECT`), and adds `schema` (the game's components and defaults as
+a data schema) and `project`. Build times are in
+[measurements/editor-build.md](measurements/editor-build.md): the editor
+relinks in about 1.4 s after a game change.
+
 ## One command list, three front ends
 
 Every change is an `EditCommand`, one JSON object:

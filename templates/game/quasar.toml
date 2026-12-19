@@ -1,0 +1,4 @@
+# The project file the editor looks for (in this folder or above).
+name = "mygame"
+main_scene = "scenes/main.scene.json"
+assets = "assets"

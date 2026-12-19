@@ -1,0 +1,8 @@
+[package]
+name = "mygame"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+quasar = { workspace = true, features = ["desktop", "multi_threaded", "components", "math", "scene", "tools", "render-2d", "ui"] }
+serde.workspace = true

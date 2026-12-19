@@ -1,0 +1,20 @@
+[package]
+name = "editor-hello-editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The project template's editor binary: the Quasar editor for editor-hello. Never part of the shipped game."
+
+[[bin]]
+name = "editor"
+path = "src/main.rs"
+
+[dependencies]
+editor-hello = { path = "../game" }
+quasar = { workspace = true, features = ["editor-gui"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

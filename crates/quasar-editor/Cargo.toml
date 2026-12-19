@@ -29,6 +29,7 @@ gui = [
 quasar-scene.workspace = true
 quasar-reflect.workspace = true
 quasar-ui.workspace = true
+quasar-config = { workspace = true, features = ["toml"] }
 serde.workspace = true
 serde_json.workspace = true
 quasar-tools = { workspace = true, optional = true }

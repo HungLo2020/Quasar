@@ -1,0 +1,31 @@
+# A Quasar game made from Quasar's project template (templates/game in the
+# Quasar repository). Two packages:
+#
+#   game/    the game: a library exporting its plugin, and the game binary
+#   editor/  the editor for this game (never part of the shipped game)
+#
+#   cargo run                     run the game
+#   cargo editor                  open the editor (alias in .cargo/config.toml)
+#   cargo build --release         build the shipped game (the editor is not built)
+[workspace]
+members = ["game", "editor"]
+# Plain `cargo build` / `cargo run` only touch the game.
+default-members = ["game"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+# Pin a release for reproducible builds: add `tag = "vX.Y.Z"`.
+quasar = { git = "https://github.com/HungLo2020/Quasar", default-features = false }
+serde = { version = "1", features = ["derive"] }
+
+# Quasar and the editor are optimized even in dev builds, so the editor and
+# the game stay fast while your own code still compiles quickly.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
