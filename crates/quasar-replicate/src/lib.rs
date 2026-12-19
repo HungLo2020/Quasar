@@ -25,6 +25,11 @@
 //! * Listen mode ([`ListenLink`]): server and local client in one process
 //!   over an in-memory link, with the same code as a dedicated server.
 //!
+//! * Byte-stream connections ([`stream`]): the plumbing under a game's own
+//!   wire protocol (game-defined framing, stages, stream ciphers and packet
+//!   transforms, with no engine handshake or keepalive), for speaking an
+//!   existing protocol byte for byte.
+//!
 //! Endpoints create no threads: call `update(now_ms)` each tick.
 mod endpoint;
 pub mod lagcomp;
@@ -32,6 +37,7 @@ mod link;
 mod listen;
 pub mod prediction;
 pub mod replication;
+pub mod stream;
 mod tcp;
 mod wire;
 
@@ -50,6 +56,11 @@ pub use replication::{
     ApplyStats, Change, Codec, ComponentKind, Decoded, Everyone, Interest, QuasarCodec, Registry,
     Replica, Replicate, ReplicateError, ReplicationClient, ReplicationPriority, ReplicationServer,
     Value, ViewStats,
+};
+pub use stream::{
+    ByteStream, Framing, LengthPrefix, LengthPrefixed, MemoryConnector, MemoryListener,
+    MemoryStream, PacketTransform, StreamCipher, StreamConfig, StreamConnection, StreamEvent,
+    StreamListener, StreamServer, StreamStats, memory_stream_pair,
 };
 pub use tcp::{TcpClientTransport, TcpServerTransport};
 pub use wire::{Reader, Writer};
