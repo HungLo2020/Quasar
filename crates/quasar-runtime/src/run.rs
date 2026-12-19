@@ -64,8 +64,8 @@ pub fn run_headless(mut app: App, run: HeadlessRun) -> i32 {
 
 #[cfg(feature = "desktop")]
 pub use desktop::{
-    ActionBindings, PrimaryWindow, WindowEvents, WindowRequests, WindowSize, WindowState,
-    run_windowed,
+    ActionBindings, DeviceEvents, NativeEvent, NativeEvents, PrimaryWindow, WindowEvents,
+    WindowRequests, WindowSize, WindowState, run_windowed,
 };
 
 #[cfg(feature = "desktop")]
@@ -77,7 +77,7 @@ mod desktop {
     use quasar_ecs::prelude::*;
     use quasar_input::Bindings;
     use quasar_window::GameWindow;
-    use quasar_window::winit::event::WindowEvent;
+    use quasar_window::winit::event::{DeviceEvent, WindowEvent};
     use quasar_window::winit::window::Window;
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -160,6 +160,30 @@ mod desktop {
     /// notifications, keys that must work while menus consume input).
     #[derive(Resource, Clone, Debug, Default)]
     pub struct WindowEvents(pub Vec<WindowEvent>);
+
+    /// Raw device events since the previous frame (a resource): raw mouse
+    /// motion (`DeviceEvent::MouseMotion`, the usual first-person look input
+    /// while the cursor is captured), raw buttons and wheel. Device events
+    /// arrive whether or not the window has focus; check
+    /// [`WindowState::focused`].
+    #[derive(Resource, Clone, Debug, Default)]
+    pub struct DeviceEvents(pub Vec<DeviceEvent>);
+
+    /// One native event, window or device.
+    #[derive(Clone, Debug)]
+    pub enum NativeEvent {
+        /// An event for the window.
+        Window(WindowEvent),
+        /// A raw device event.
+        Device(DeviceEvent),
+    }
+
+    /// Window and device events since the previous frame in the order they
+    /// arrived (a resource), for systems that need their relative order
+    /// (a click between two raw motions). [`WindowEvents`] and
+    /// [`DeviceEvents`] hold the same events split by kind.
+    #[derive(Resource, Clone, Debug, Default)]
+    pub struct NativeEvents(pub Vec<NativeEvent>);
 
     /// Action bindings for the window's input (a resource). Installed when the
     /// window is created; [`ActionBindings::set`] installs new bindings from
@@ -310,11 +334,10 @@ mod desktop {
                 .world_mut()
                 .resource_mut::<WindowState>()
                 .focus_changed = None;
-            self.app
-                .world_mut()
-                .resource_mut::<WindowEvents>()
-                .0
-                .clear();
+            let world = self.app.world_mut();
+            world.resource_mut::<WindowEvents>().0.clear();
+            world.resource_mut::<DeviceEvents>().0.clear();
+            world.resource_mut::<NativeEvents>().0.clear();
             self.apply_requests(context);
             context.request_redraw();
             Ok(self.flow())
@@ -375,11 +398,26 @@ mod desktop {
             if matches!(event, WindowEvent::RedrawRequested) {
                 return Ok(());
             }
-            self.app
-                .world_mut()
-                .resource_mut::<WindowEvents>()
+            let world = self.app.world_mut();
+            world.resource_mut::<WindowEvents>().0.push(event.clone());
+            world
+                .resource_mut::<NativeEvents>()
                 .0
-                .push(event.clone());
+                .push(NativeEvent::Window(event.clone()));
+            Ok(())
+        }
+
+        fn device_event(
+            &mut self,
+            _context: &mut AppContext<'_>,
+            event: &DeviceEvent,
+        ) -> Result<(), WindowedError> {
+            let world = self.app.world_mut();
+            world.resource_mut::<DeviceEvents>().0.push(event.clone());
+            world
+                .resource_mut::<NativeEvents>()
+                .0
+                .push(NativeEvent::Device(event.clone()));
             Ok(())
         }
     }
@@ -399,6 +437,8 @@ mod desktop {
         app.init_resource::<WindowState>();
         app.init_resource::<WindowRequests>();
         app.init_resource::<WindowEvents>();
+        app.init_resource::<DeviceEvents>();
+        app.init_resource::<NativeEvents>();
         let code = Arc::new(AtomicI32::new(0));
         let error = Arc::new(Mutex::new(None));
         let windowed = Windowed {

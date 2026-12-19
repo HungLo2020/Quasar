@@ -292,3 +292,80 @@ pub trait DesktopApplication: Application {
         Ok(())
     }
 }
+
+/// A borrowed application runs like the application itself, so a host can
+/// keep it and read its state after the run: `run(&mut game, config)`.
+impl<A: Application + ?Sized> Application for &mut A {
+    type Error = A::Error;
+
+    fn setup(&mut self, context: &mut AppContext<'_>) -> Result<(), Self::Error> {
+        (**self).setup(context)
+    }
+    fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
+        (**self).frame_update(context)
+    }
+    fn tick(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
+        (**self).tick(context)
+    }
+    fn render(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
+        (**self).render(context)
+    }
+    fn suspended(&mut self, context: &mut AppContext<'_>) -> Result<(), Self::Error> {
+        (**self).suspended(context)
+    }
+    fn shutdown(&mut self, context: &mut AppContext<'_>) -> Result<(), Self::Error> {
+        (**self).shutdown(context)
+    }
+}
+
+#[cfg(feature = "desktop")]
+impl<A: DesktopApplication + ?Sized> DesktopApplication for &mut A {
+    fn configure_window(
+        &mut self,
+        window: &mut quasar_window::GameWindow,
+    ) -> Result<(), Self::Error> {
+        (**self).configure_window(window)
+    }
+    fn take_bindings(&mut self) -> Option<quasar_input::Bindings> {
+        (**self).take_bindings()
+    }
+    fn window_event(
+        &mut self,
+        context: &mut AppContext<'_>,
+        event: &quasar_window::winit::event::WindowEvent,
+    ) -> Result<(), Self::Error> {
+        (**self).window_event(context, event)
+    }
+    fn device_event(
+        &mut self,
+        context: &mut AppContext<'_>,
+        event: &quasar_window::winit::event::DeviceEvent,
+    ) -> Result<(), Self::Error> {
+        (**self).device_event(context, event)
+    }
+    fn resumed(&mut self, context: &mut AppContext<'_>) -> Result<(), Self::Error> {
+        (**self).resumed(context)
+    }
+    fn window_opened(
+        &mut self,
+        context: &mut AppContext<'_>,
+        key: crate::WindowKey,
+    ) -> Result<(), Self::Error> {
+        (**self).window_opened(context, key)
+    }
+    fn window_closing(
+        &mut self,
+        context: &mut AppContext<'_>,
+        key: crate::WindowKey,
+    ) -> Result<(), Self::Error> {
+        (**self).window_closing(context, key)
+    }
+    fn secondary_window_event(
+        &mut self,
+        context: &mut AppContext<'_>,
+        key: crate::WindowKey,
+        event: &quasar_window::winit::event::WindowEvent,
+    ) -> Result<(), Self::Error> {
+        (**self).secondary_window_event(context, key, event)
+    }
+}

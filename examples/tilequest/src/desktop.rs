@@ -69,6 +69,7 @@ pub fn run(options: Options, session: Session, controls: tilequest::controls::Co
         render: RenderPolicy::EveryFrame,
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
+        pacing: quasar_app::FramePacing::Wait,
     };
     let app = App {
         options,
@@ -123,7 +124,7 @@ impl App {
         let window = context
             .window
             .ok_or("desktop runner did not provide a window")?;
-        let size = window.native().inner_size();
+        let size = window.inner_size();
         let (gal, mut surface) =
             FrameSurface::for_window(window.shared_native(), size.width, size.height)?;
         if self.options.benchmark.is_some() {
@@ -230,7 +231,7 @@ impl App {
                 if self.surface.as_mut().unwrap().acquire(gal)?.is_some() {
                     return Err("zero-sized surface must defer".into());
                 }
-                let size = window.native().inner_size();
+                let size = window.inner_size();
                 self.surface
                     .as_mut()
                     .unwrap()

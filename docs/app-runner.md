@@ -231,6 +231,7 @@ AppConfig {
     render: RenderPolicy::EveryFrame,
     max_frame_wait: Duration::from_millis(16),
     frame_interval: None,
+    pacing: FramePacing::Wait, // or Poll: never wait between frames
 }
 ```
 

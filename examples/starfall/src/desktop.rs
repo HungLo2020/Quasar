@@ -111,6 +111,7 @@ pub fn run(settings: GameSettings, diagnostics: Diagnostics) -> Result<(), GameE
         render: RenderPolicy::EveryFrame,
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
+        pacing: quasar_app::FramePacing::Wait,
     };
     let initial = saved.unwrap_or(Options {
         fullscreen: settings.fullscreen,

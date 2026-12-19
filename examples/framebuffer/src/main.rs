@@ -241,7 +241,7 @@ impl App {
                 if presenter.present(&self.pixels)? != PresentOutcome::Deferred {
                     return Err("zero-sized framebuffer must defer presentation".into());
                 }
-                let size = window.native().inner_size();
+                let size = window.inner_size();
                 presenter.resize(size.width.max(1), size.height.max(1));
                 self.stage = 4;
             }
@@ -288,7 +288,7 @@ impl ApplicationHandler for App {
                     ..Default::default()
                 },
             )?;
-            let size = window.native().inner_size();
+            let size = window.inner_size();
             let mut presenter = FramebufferPresenter::new(
                 window.shared_native(),
                 (size.width.max(1), size.height.max(1)),

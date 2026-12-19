@@ -511,6 +511,11 @@ pub struct GameWindow {
     occluded: bool,
     desktop: DesktopManager,
     desktop_size: Option<(u32, u32)>,
+    /// The inner size as last reported by the platform (creation,
+    /// `Resized`, `ScaleFactorChanged`, [`GameWindow::refresh_size`]).
+    /// Querying it is a synchronous server round trip on X11, so hot paths
+    /// read this instead.
+    size: std::cell::Cell<PhysicalSize<u32>>,
     desktop_error: Option<String>,
     platform: WindowPlatform,
     capture: std::cell::Cell<CursorCapture>,
@@ -664,6 +669,7 @@ impl GameWindow {
             occluded: false,
             desktop: desktop_manager,
             desktop_size,
+            size: std::cell::Cell::new(size),
             desktop_error: None,
             platform,
             capture: std::cell::Cell::new(CursorCapture::None),
@@ -777,8 +783,26 @@ impl GameWindow {
     pub fn focused(&self) -> bool {
         self.focused
     }
-    pub fn drawable(&self) -> bool {
+    /// The window's inner size in physical pixels, as last reported by
+    /// the platform. Cached: it is kept up to date from `Resized` and
+    /// `ScaleFactorChanged` in [`process`](Self::process), so reading it
+    /// costs nothing (unlike `native().inner_size()`, a server round trip
+    /// on X11).
+    pub fn inner_size(&self) -> PhysicalSize<u32> {
+        self.size.get()
+    }
+
+    /// Queries the platform for the inner size and caches it. Call after
+    /// resuming or changing the size outside the event stream; events keep
+    /// it current otherwise.
+    pub fn refresh_size(&self) -> PhysicalSize<u32> {
         let size = self.window.inner_size();
+        self.size.set(size);
+        size
+    }
+
+    pub fn drawable(&self) -> bool {
+        let size = self.size.get();
         !self.occluded && size.width != 0 && size.height != 0
     }
     pub fn fullscreen(&self) -> bool {
@@ -824,10 +848,8 @@ impl GameWindow {
         if self.fullscreen_mode.get() == FullscreenMode::Windowed
             && mode != FullscreenMode::Windowed
         {
-            self.windowed_geometry.set(Some((
-                self.window.outer_position().ok(),
-                self.window.inner_size(),
-            )));
+            self.windowed_geometry
+                .set(Some((self.window.outer_position().ok(), self.size.get())));
         }
         let mut outcome = FullscreenOutcome {
             requested: mode,
@@ -905,7 +927,7 @@ impl GameWindow {
     }
 
     fn reconcile_desktop(&mut self) {
-        let size = self.window.inner_size();
+        let size = self.size.get();
         if size.width == 0 || size.height == 0 {
             // Minimized/zero-sized surfaces keep their last valid opaque region;
             // the restore resize will replace it.
@@ -975,7 +997,7 @@ impl GameWindow {
     }
 
     fn window_centre(&self) -> Option<(f64, f64)> {
-        let size = self.window.inner_size();
+        let size = self.size.get();
         (size.width > 0 && size.height > 0)
             .then(|| (f64::from(size.width / 2), f64::from(size.height / 2)))
     }
@@ -997,10 +1019,11 @@ impl GameWindow {
         match event {
             WindowEvent::CloseRequested => update.close_requested = true,
             WindowEvent::RedrawRequested => update.redraw_requested = true,
-            WindowEvent::Resized(size) => update.resized = Some(*size),
-            WindowEvent::ScaleFactorChanged { .. } => {
-                update.resized = Some(self.window.inner_size())
+            WindowEvent::Resized(size) => {
+                self.size.set(*size);
+                update.resized = Some(*size);
             }
+            WindowEvent::ScaleFactorChanged { .. } => update.resized = Some(self.refresh_size()),
             WindowEvent::Focused(focused) => {
                 self.focused = *focused;
                 update.focus_changed = Some(*focused);

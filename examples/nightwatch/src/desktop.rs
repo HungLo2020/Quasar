@@ -33,6 +33,7 @@ pub fn run(settings: Settings) -> Result<()> {
         render: RenderPolicy::EveryFrame,
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
+        pacing: quasar_app::FramePacing::Wait,
     };
     let world = World::new(settings.seed);
     let profile = BenchmarkSession::new(settings.benchmark_config)?;
@@ -85,7 +86,7 @@ impl App {
             return Ok(());
         }
         let window = c.window.ok_or("missing desktop window")?;
-        let size = window.native().inner_size();
+        let size = window.inner_size();
         let mut descriptor = InstanceDescriptor::new_without_display_handle_from_env();
         if let Some(enabled) = self.settings.validation {
             descriptor.flags.set(InstanceFlags::VALIDATION, enabled);
@@ -432,7 +433,7 @@ impl DesktopApplication for App {
             surface.finish(gal)?;
             graphics.release_targets(gal)?;
             if let Some(window) = c.window {
-                let size = window.native().inner_size();
+                let size = window.inner_size();
                 surface.resize(size.width, size.height);
             }
         }

@@ -48,6 +48,7 @@ pub fn run(settings: Settings, diagnostics: quasar_diagnostics::Diagnostics) -> 
         render: RenderPolicy::EveryFrame,
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
+        pacing: quasar_app::FramePacing::Wait,
     };
     run_app(BlocksApp::new(settings, diagnostics), config)
         .map_err(|e| BlocksError::invalid(e.to_string()))
@@ -107,7 +108,7 @@ impl BlocksApp {
         let window = context
             .window
             .ok_or_else(|| BlocksError::invalid("desktop runner did not provide a window"))?;
-        let size = window.native().inner_size();
+        let size = window.inner_size();
         let (gal, mut surface) =
             FrameSurface::for_window(window.shared_native(), size.width, size.height)
                 .map_err(|e| BlocksError::invalid(format!("create graphics: {e}")))?;
@@ -323,7 +324,7 @@ impl DesktopApplication for BlocksApp {
         ) {
             let size = context
                 .window
-                .map(|window| window.native().inner_size())
+                .map(|window| window.inner_size())
                 .unwrap_or(quasar_window::winit::dpi::PhysicalSize::new(1, 1));
             if let (Some(surface), Some(graphics), Some(gal)) =
                 (&mut self.surface, &mut self.graphics, &mut self.gal)

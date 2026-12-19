@@ -18,6 +18,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// How the runner waits between frames.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FramePacing {
+    /// Wait for native events, the next tick or `max_frame_wait`
+    /// (`ControlFlow::WaitUntil`). Saves power; frames follow ticks, VSync
+    /// and input.
+    #[default]
+    Wait,
+    /// Never wait: start the next frame as soon as this one ends
+    /// (`ControlFlow::Poll`). For games that render as fast as they can
+    /// (VSync off, their own frame limiter, benchmarks). A
+    /// [`AppConfig::frame_interval`] still pads frames to that interval.
+    Poll,
+}
+
 #[derive(Clone, Debug)]
 pub struct AppConfig {
     pub window: WindowConfig,
@@ -31,6 +46,8 @@ pub struct AppConfig {
     /// updates without changing the fixed simulation rate. `None` lets winit
     /// and VSync determine cadence.
     pub frame_interval: Option<Duration>,
+    /// Wait between frames (the default) or poll for an uncapped loop.
+    pub pacing: FramePacing,
 }
 impl Default for AppConfig {
     fn default() -> Self {
@@ -51,6 +68,7 @@ impl AppConfig {
             render: RenderPolicy::default(),
             max_frame_wait: Duration::from_millis(16),
             frame_interval: None,
+            pacing: FramePacing::Wait,
         }
     }
 }
@@ -78,6 +96,10 @@ enum Lifecycle {
 /// one `FrameInput` snapshot is captured per application frame, and fixed ticks
 /// consume the snapshot's transient edges exactly once. With
 /// [`TimingConfig::Variable`] (no ticks) the edges last one frame instead.
+///
+/// To read the application's state after the run (an exit code, a fatal
+/// render error kept outside the ECS), pass it by reference:
+/// `run(&mut game, config)` (`&mut A` is an application too).
 pub fn run<A: DesktopApplication>(application: A, config: AppConfig) -> Result<(), Box<dyn Error>> {
     if config.max_frame_wait.is_zero() {
         return Err("max_frame_wait must be nonzero".into());
@@ -349,10 +371,14 @@ fn defer_tick(clock: &mut Clock) {
 
 /// Wait until the next tick/deadline, bounded by `max_frame_wait`, and padded to
 /// the configured minimum frame interval.
+/// With [`FramePacing::Poll`] only the frame interval pads.
 fn next_wait(clock: &Clock, last_elapsed: Duration, config: &AppConfig) -> Duration {
-    let wait = match clock {
-        Clock::Fixed(clock) => clock.until_next_tick().min(config.max_frame_wait),
-        Clock::Variable => config.max_frame_wait,
+    let wait = match (config.pacing, clock) {
+        (FramePacing::Poll, _) => Duration::ZERO,
+        (FramePacing::Wait, Clock::Fixed(clock)) => {
+            clock.until_next_tick().min(config.max_frame_wait)
+        }
+        (FramePacing::Wait, Clock::Variable) => config.max_frame_wait,
     };
     config.frame_interval.map_or(wait, |interval| {
         wait.max(interval.saturating_sub(last_elapsed))
@@ -687,7 +713,11 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
         self.focus_changed = None;
 
         let wait = next_wait(&self.clock, self.last_elapsed, &self.config);
-        event_loop.set_control_flow(ControlFlow::WaitUntil(now + wait));
+        event_loop.set_control_flow(if wait.is_zero() {
+            ControlFlow::Poll
+        } else {
+            ControlFlow::WaitUntil(now + wait)
+        });
     }
 
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
@@ -785,7 +815,7 @@ fn make_context<'a>(
     windows: Option<&'a Windows>,
 ) -> AppContext<'a> {
     let (size, scale_factor, focused) = window.map_or(((0, 0), 1.0, false), |window| {
-        let size = window.native().inner_size();
+        let size = window.inner_size();
         (
             (size.width, size.height),
             window.native().scale_factor(),
@@ -928,6 +958,28 @@ mod tests {
         assert_eq!(due, 1);
         complete_tick(&mut clock);
         assert!(!tick_due(&clock));
+    }
+
+    #[test]
+    fn poll_pacing_never_waits_but_keeps_the_frame_interval() {
+        let clock = fixed(60.0, 8);
+        let poll = AppConfig {
+            pacing: FramePacing::Poll,
+            ..AppConfig::default()
+        };
+        assert_eq!(next_wait(&clock, Duration::ZERO, &poll), Duration::ZERO);
+        assert_eq!(
+            next_wait(&Clock::Variable, Duration::ZERO, &poll),
+            Duration::ZERO
+        );
+        let limited = AppConfig {
+            frame_interval: Some(Duration::from_millis(4)),
+            ..poll
+        };
+        assert_eq!(
+            next_wait(&clock, Duration::from_millis(1), &limited),
+            Duration::from_millis(3)
+        );
     }
 
     #[test]

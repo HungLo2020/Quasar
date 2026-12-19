@@ -64,17 +64,18 @@ pub use clock::{Backlog, Clock, ClockMode, FrameTime, SprintReport, TimeSource};
 pub use input::Input;
 pub use jobs::{EngineJobs, JobsPlugin, split_workers};
 #[cfg(feature = "desktop")]
-pub use quasar_app::AppConfig as WindowedConfig;
+pub use quasar_app::{AppConfig as WindowedConfig, FramePacing};
 #[cfg(feature = "desktop")]
 pub use run::{
-    ActionBindings, PrimaryWindow, WindowEvents, WindowRequests, WindowSize, WindowState,
-    run_windowed,
+    ActionBindings, DeviceEvents, NativeEvent, NativeEvents, PrimaryWindow, WindowEvents,
+    WindowRequests, WindowSize, WindowState, run_windowed,
 };
 pub use run::{HeadlessRun, run_headless};
 pub use server::{
-    BetweenTicksWork, FixedRate, ListenServer, ListenServerBuilder, ListenServerPlugin, LoopStage, PacingContext,
-    PacingDecision, PacingPolicy, ServerEvent, ServerHandle, ServerIdle, ServerLoopStats,
-    ServerPacing, ServerProgress, ServerRun, ServerStatus, TickDeadline, run_server,
+    BetweenTicksWork, FixedRate, ListenServer, ListenServerBuilder, ListenServerPlugin, LoopStage,
+    PacingContext, PacingDecision, PacingPolicy, ServerEvent, ServerHandle, ServerIdle,
+    ServerLoopStats, ServerPacing, ServerProgress, ServerRun, ServerStatus, TickDeadline,
+    run_server,
 };
 
 pub use quasar_ecs as ecs;
@@ -103,17 +104,17 @@ pub mod prelude {
     };
     #[cfg(feature = "desktop")]
     pub use crate::{
-        ActionBindings, PrimaryWindow, WindowEvents, WindowRequests, WindowSize, WindowState,
-        WindowedConfig, run_windowed,
+        ActionBindings, DeviceEvents, FramePacing, NativeEvent, NativeEvents, PrimaryWindow,
+        WindowEvents, WindowRequests, WindowSize, WindowState, WindowedConfig, run_windowed,
     };
     pub use crate::{
         App, AppExit, Backlog, BetweenTicks, BetweenTicksWork, Clock, ClockMode, EngineJobs,
         Extract, FixedRate, FixedTick, Frame, FrameTime, FrozenTick, HeadlessRun, Input,
-        InputSchedule, JobsPlugin, ListenServer, ListenServerBuilder, ListenServerPlugin, LoopStage, PacingContext,
-        PacingDecision, PacingPolicy, Plugin, PostTick, PreTick, Render, Role, ScheduleMode,
-        ServerEvent, ServerHandle, ServerIdle, ServerLoopStats, ServerPacing, ServerProgress,
-        ServerRun, ServerStatus, Shutdown, SprintReport, Startup, Suspend, TickDeadline, TickEnd,
-        TimeSource, run_headless, run_server,
+        InputSchedule, JobsPlugin, ListenServer, ListenServerBuilder, ListenServerPlugin,
+        LoopStage, PacingContext, PacingDecision, PacingPolicy, Plugin, PostTick, PreTick, Render,
+        Role, ScheduleMode, ServerEvent, ServerHandle, ServerIdle, ServerLoopStats, ServerPacing,
+        ServerProgress, ServerRun, ServerStatus, Shutdown, SprintReport, Startup, Suspend,
+        TickDeadline, TickEnd, TimeSource, run_headless, run_server,
     };
     pub use quasar_ecs::prelude::*;
 }

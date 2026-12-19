@@ -516,7 +516,11 @@ fn listen_server_builder_names_the_thread_and_sets_its_stack() {
                 // Deep enough to overflow a 2 MiB stack, fine in 8 MiB.
                 fn deep(n: u32) -> u64 {
                     let pad = std::hint::black_box([n as u8; 4096]);
-                    if n == 0 { pad[0] as u64 } else { deep(n - 1) + pad[1] as u64 }
+                    if n == 0 {
+                        pad[0] as u64
+                    } else {
+                        deep(n - 1) + pad[1] as u64
+                    }
                 }
                 std::hint::black_box(deep(1000));
                 counting_app(20.0)

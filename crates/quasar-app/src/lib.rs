@@ -57,7 +57,7 @@ pub mod windows;
 pub use app::DesktopApplication;
 pub use app::{AppContext, AppPhase, Application, Flow, RenderPolicy, TimingConfig, TimingInfo};
 #[cfg(feature = "desktop")]
-pub use desktop::{AppConfig, run};
+pub use desktop::{AppConfig, FramePacing, run};
 pub use headless::{HeadlessConfig, run as run_headless};
 #[cfg(feature = "desktop")]
 pub use windows::{WindowKey, Windows};

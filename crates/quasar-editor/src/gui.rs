@@ -1118,7 +1118,7 @@ impl WorkbenchApp {
             return Ok(());
         }
         let window = context.window.ok_or_else(|| GuiError("no window".into()))?;
-        let size = window.native().inner_size();
+        let size = window.inner_size();
         let (gpu, surface) =
             FrameSurface::for_window(window.shared_native(), size.width, size.height)
                 .map_err(|e| GuiError(e.to_string()))?;
@@ -1334,7 +1334,7 @@ impl DesktopApplication for WorkbenchApp {
             &mut self.view,
             &mut self.gpu,
         ) {
-            let size = window.native().inner_size();
+            let size = window.inner_size();
             let _ = surface.finish(gpu);
             let _ = view.release_targets(gpu);
             surface.resize(size.width, size.height);
@@ -1392,6 +1392,7 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
         render: RenderPolicy::Manual,
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
+        pacing: quasar_app::FramePacing::Wait,
     };
     quasar_app::run(
         WorkbenchApp {

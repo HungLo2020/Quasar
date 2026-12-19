@@ -151,7 +151,7 @@ impl App {
                 ..Default::default()
             },
         )?;
-        let size = window.native().inner_size();
+        let size = window.inner_size();
         let (gal, mut surface) =
             FrameSurface::for_window(window.shared_native(), size.width, size.height)?;
         if self.options.benchmark.is_some() {
@@ -253,7 +253,7 @@ impl App {
                 {
                     return Err("zero size must defer".into());
                 }
-                let s = window.native().inner_size();
+                let s = window.inner_size();
                 self.surface.as_mut().unwrap().resize(s.width, s.height);
                 self.stage = 4;
             }

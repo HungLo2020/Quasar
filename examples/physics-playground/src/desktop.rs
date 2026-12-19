@@ -35,6 +35,7 @@ pub fn run(settings: Settings, diagnostics: quasar_diagnostics::Diagnostics) -> 
         render: RenderPolicy::EveryFrame,
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
+        pacing: quasar_app::FramePacing::Wait,
     };
     run_app(PlaygroundApp::new(settings, diagnostics), config)
         .map_err(|error| PlaygroundError::invalid(error.to_string()))
@@ -80,7 +81,7 @@ impl PlaygroundApp {
         let window = context
             .window
             .ok_or_else(|| PlaygroundError::invalid("desktop runner did not provide a window"))?;
-        let size = window.native().inner_size();
+        let size = window.inner_size();
         let (gal, mut surface) =
             FrameSurface::for_window(window.shared_native(), size.width, size.height)
                 .map_err(|e| PlaygroundError::invalid(format!("create graphics: {e}")))?;
@@ -299,7 +300,7 @@ impl DesktopApplication for PlaygroundApp {
         ) {
             let size = context
                 .window
-                .map(|window| window.native().inner_size())
+                .map(|window| window.inner_size())
                 .unwrap_or(quasar_window::winit::dpi::PhysicalSize::new(1, 1));
             if let Some(surface) = &mut self.surface
                 && let Some(graphics) = &mut self.graphics

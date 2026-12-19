@@ -33,6 +33,7 @@ pub fn run(width: u32, height: u32) -> Result<()> {
         render: RenderPolicy::EveryFrame,
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
+        pacing: quasar_app::FramePacing::Wait,
     };
     run_app(GraveyardApp::default(), config).map_err(GraveError::new)
 }
@@ -55,7 +56,7 @@ impl GraveyardApp {
         let window = context
             .window
             .ok_or_else(|| GraveError::new("desktop runner did not provide a window"))?;
-        let size = window.native().inner_size();
+        let size = window.inner_size();
         let (gal, surface) =
             FrameSurface::for_window(window.shared_native(), size.width, size.height)
                 .map_err(GraveError::new)?;
@@ -156,7 +157,7 @@ impl DesktopApplication for GraveyardApp {
         ) && let (Some(surface), Some(gal), Some(window)) =
             (&mut self.surface, &mut self.gal, context.window)
         {
-            let size = window.native().inner_size();
+            let size = window.inner_size();
             let _ = surface.finish(gal);
             surface.resize(size.width.max(1), size.height.max(1));
         }

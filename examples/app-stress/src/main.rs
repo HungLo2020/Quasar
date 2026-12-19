@@ -460,6 +460,7 @@ fn main() -> Result<()> {
             render: quasar_app::RenderPolicy::EveryFrame,
             max_frame_wait: Duration::from_millis(16),
             frame_interval: None,
+            pacing: quasar_app::FramePacing::Wait,
         },
     )?;
     Ok(())
