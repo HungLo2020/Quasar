@@ -21,7 +21,6 @@ standard = [
     "dep:quasar-assets",
     "quasar-assets/gltf",
     "dep:quasar-text",
-    "dep:png",
 ]
 # Composes into the window of `quasar_runtime::run_windowed`.
 window = ["runtime", "quasar-runtime/desktop"]
@@ -39,7 +38,7 @@ quasar-reflect = { workspace = true, optional = true }
 quasar-render-3d = { workspace = true, optional = true }
 quasar-assets = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
-png = { workspace = true, optional = true }
+png.workspace = true
 
 [dev-dependencies]
 quasar-frame = { workspace = true, features = ["vulkan"] }

@@ -1,6 +1,8 @@
 //! Data-defined pipelines on a GPU (`--include-ignored` on a Vulkan device).
 use quasar_frame::{Gpu, GraphicsResult, OffscreenTarget};
-use quasar_render_graph::pipeline::{DataPipeline, PipelineDesc, PostInputs};
+use quasar_render_graph::pipeline::{
+    DataPipeline, ImageData, OptionValue, PackFiles, PipelineDesc, PostInputs,
+};
 use quasar_render_graph::*;
 use vulkanic_gal::*;
 
@@ -290,4 +292,148 @@ fn passes_read_the_sun_shadow_map_and_gbuffers() {
     assert_eq!(lit, [255, 255, 255, 255], "lit, normal.y = 1, shadow on");
     assert_eq!(shadowed, [0, 255, 255, 255], "in shadow");
     assert!(pipeline.gbuffer("missing").is_none());
+}
+
+/// A pack with an image, options, a compute pass, multiple render targets,
+/// a ping-pong accumulator, a mipmapped target and a conditional pass.
+const PACK: &str = r#"{
+  "format": 1,
+  "name": "pack",
+  "scene_format": "rgba8unorm",
+  "images": [{ "name": "lut", "path": "lut.png" }],
+  "options": [{ "name": "boost", "value": false }, { "name": "gain", "value": 0.5 }],
+  "targets": [
+    { "name": "noise", "format": "rgba8unorm", "size": [4, 4] },
+    { "name": "a", "format": "rgba8unorm" },
+    { "name": "b", "format": "rgba8unorm" },
+    { "name": "acc", "format": "rgba16float", "ping_pong": true },
+    { "name": "mip", "format": "rgba16float", "size": [8, 8], "mipmaps": true },
+    { "name": "flag", "format": "rgba8unorm" }
+  ],
+  "passes": [
+    { "name": "noise", "compute": {}, "inputs": ["lut"], "output": "noise",
+      "shader": { "source": "@compute @workgroup_size(QUASAR_WORKGROUP_X, QUASAR_WORKGROUP_Y) fn cs(@builtin(global_invocation_id) id: vec3<u32>) { textureStore(noise_out, id.xy, textureLoad(lut, vec2<i32>(0, 0), 0)); }" } },
+    { "name": "split", "inputs": ["noise"], "outputs": ["a", "b"],
+      "shader": { "source": "struct Out { @location(0) a: vec4<f32>, @location(1) b: vec4<f32> }; @fragment fn fs(in: QuasarVertex) -> Out { return Out(textureSample(noise, quasar_point_sampler, in.uv), vec4<f32>(gain, 0.0, 0.0, 1.0)); }" } },
+    { "name": "accumulate", "inputs": ["acc"], "output": "acc",
+      "shader": { "source": "@fragment fn fs(in: QuasarVertex) -> @location(0) vec4<f32> { return textureSample(acc, quasar_sampler, in.uv) + vec4<f32>(0.25); }" } },
+    { "name": "checker", "output": "mip",
+      "shader": { "source": "@fragment fn fs(in: QuasarVertex) -> @location(0) vec4<f32> { return vec4<f32>(select(0.0, 1.0, in.uv.x < 0.5)); }" } },
+    { "name": "boosted", "condition": "boost", "output": "flag",
+      "shader": { "source": "@fragment fn fs(in: QuasarVertex) -> @location(0) vec4<f32> { return vec4<f32>(select(0.0, 1.0, boost)); }" } },
+    { "name": "final", "inputs": ["a", "b", "acc", "mip", "flag"], "output": "output",
+      "shader": { "source": "@fragment fn fs(in: QuasarVertex) -> @location(0) vec4<f32> { let m = textureSampleLevel(mip, quasar_point_sampler, in.uv, 3.0).r; return vec4<f32>(textureSample(acc, quasar_sampler, in.uv).r, textureSample(b, quasar_sampler, in.uv).r, m, 0.5 * textureSample(flag, quasar_sampler, in.uv).r + 0.5 * textureSample(a, quasar_sampler, in.uv).g); }" } }
+  ]
+}"#;
+
+struct Files;
+impl PackFiles for Files {
+    fn shader(&self, path: &str) -> GraphicsResult<String> {
+        panic!("no shader files: {path}")
+    }
+    fn image(&self, path: &str) -> GraphicsResult<ImageData> {
+        assert_eq!(path, "lut.png");
+        Ok(ImageData {
+            width: 2,
+            height: 1,
+            rgba: vec![0, 255, 0, 255, 255, 0, 0, 255],
+        })
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn packs_use_compute_mrt_ping_pong_mipmaps_images_and_options() {
+    let gpu = Gpu::headless().unwrap();
+    let mut pipeline =
+        DataPipeline::with_files(&gpu, PipelineDesc::from_json(PACK).unwrap(), &Files).unwrap();
+    assert_eq!(
+        pipeline.enabled_passes(),
+        ["noise", "split", "accumulate", "checker", "final"]
+    );
+    let target = OffscreenTarget::new(&gpu, 16, 16).unwrap();
+    let mut frame = |pipeline: &mut DataPipeline| {
+        let rgba = target
+            .render(&gpu, |gpu, t| {
+                pipeline.scene_target(gpu, t.width, t.height, t.format)?;
+                Ok(vec![pipeline.run(gpu, t)?])
+            })
+            .unwrap()
+            .rgba;
+        pixel(&rgba, 16, 8, 8)
+    };
+    let near = |got: [u8; 4], want: [u8; 4]| {
+        assert!(
+            got.iter()
+                .zip(want)
+                .all(|(g, w)| (*g as i32 - w as i32).abs() <= 2),
+            "{got:?} != {want:?}"
+        );
+    };
+    // acc 0.25; gain 0.5 through the second render target; the mip
+    // chain's last level averages the checker to 0.5; the image's green
+    // reached the frame through the compute pass and the first target.
+    near(frame(&mut pipeline), [64, 128, 128, 128]);
+    // The accumulator keeps last frame's result.
+    near(frame(&mut pipeline), [128, 128, 128, 128]);
+    // Options: the conditional pass runs, and constants recompile.
+    pipeline
+        .set_option("boost", OptionValue::Bool(true))
+        .unwrap();
+    pipeline
+        .set_option("gain", OptionValue::Number(1.0))
+        .unwrap();
+    assert!(
+        pipeline
+            .set_option("gain", OptionValue::Bool(true))
+            .is_err()
+    );
+    assert!(
+        pipeline
+            .set_option("nope", OptionValue::Bool(true))
+            .is_err()
+    );
+    assert_eq!(pipeline.enabled_passes().len(), 6);
+    near(frame(&mut pipeline), [191, 255, 128, 255]);
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn geometry_programs_come_with_their_gbuffers() {
+    let gpu = Gpu::headless().unwrap();
+    let desc = r#"{"format":1,"name":"p",
+        "gbuffers":[{"name":"normal"},{"name":"material","format":"rgba8unorm"}],
+        "options":[{"name":"waving","value":true}],
+        "programs":[{"kind":"terrain_solid","outputs":["material","normal"],"shader":{"source":"// terrain"}}],
+        "passes":[{"name":"f","inputs":["scene"],"output":"output","shader":{"source":"@fragment fn fs(in: QuasarVertex) -> @location(0) vec4<f32> { return textureSample(scene, quasar_sampler, in.uv); }"}}]}"#;
+    let mut pipeline = DataPipeline::new(
+        &gpu,
+        PipelineDesc::from_json(desc).unwrap(),
+        |_| unreachable!(),
+    )
+    .unwrap();
+    assert!(
+        pipeline.geometry_program("terrain_solid").is_none(),
+        "no G-buffers before scene_target"
+    );
+    pipeline
+        .scene_target(&gpu, 8, 8, TextureFormat::Rgba8Unorm)
+        .unwrap();
+    let program = pipeline.geometry_program("terrain_solid").unwrap();
+    let names: Vec<_> = program
+        .outputs
+        .iter()
+        .map(|o| (o.0.as_str(), o.2))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("material", TextureFormat::Rgba8Unorm),
+            ("normal", TextureFormat::Rgba16Float)
+        ]
+    );
+    assert!(program.source.starts_with("const waving: bool = true;"));
+    assert!(program.source.ends_with("// terrain"));
+    assert!(pipeline.geometry_program("entities").is_none());
+    assert_eq!(pipeline.program_kinds(), ["terrain_solid"]);
 }
