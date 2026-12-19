@@ -2,10 +2,10 @@
 //!
 //! | Feature | Plugin | Edits |
 //! |---|---|---|
-//! | `tilemap` | [`tilemap::TilemapPlugin`] | `quasar-tilemap` maps (`.tmj`, `.tilemap.json`): paint, erase, rectangle fill |
-//! | `voxel` | [`voxel::VoxelPlugin`] | `quasar-voxel-world` structures (`.structure.json`): place, remove, box fill |
-//! | `brush` | [`brush::BrushPlugin`] | `quasar-brush` maps (`.brush.json`, or `kind: "brush-map"`): add, move, resize, delete brushes |
-//! | `animation` | [`timeline::TimelinePlugin`] | `quasar-animation` clips (`.clip.json`): keys on a basic timeline |
+//! | `tilemap` | `tilemap::TilemapPlugin` | `quasar-tilemap` maps (`.tmj`, `.tilemap.json`): paint, erase, rectangle fill |
+//! | `voxel` | `voxel::VoxelPlugin` | `quasar-voxel-world` structures (`.structure.json`): place, remove, box fill |
+//! | `brush` | `brush::BrushPlugin` | `quasar-brush` maps (`.brush.json`, or `kind: "brush-map"`): add, move, resize, delete brushes |
+//! | `animation` | `timeline::TimelinePlugin` | `quasar-animation` clips (`.clip.json`): keys on a basic timeline |
 //!
 //! Each is an ordinary [`crate::EditorPlugin`]: named actions with schemas,
 //! a document kind (so edits are undoable with the scene's history), a

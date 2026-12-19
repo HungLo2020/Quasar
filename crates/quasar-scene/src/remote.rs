@@ -3,7 +3,7 @@
 //! play mode, a test, an agent) can read the play world as a scene.
 //!
 //! * `scene.capture` `{"name"?: string}`: every entity with a
-//!   [`SceneId`](crate::ecs::SceneId), as a scene document (see
+//!   [`SceneId`], as a scene document (see
 //!   [`crate::ecs::capture`]).
 //! * `scene.inspect` `{"id": string}`: the registered components of one
 //!   scene node (by authoring path, `~` or `/` separated).
