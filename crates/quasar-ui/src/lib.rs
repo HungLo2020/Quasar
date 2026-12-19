@@ -43,16 +43,21 @@
 //! # Ok::<(), quasar_ui::UiError>(())
 //! ```
 pub mod console;
+pub mod dock;
 mod events;
 mod interact;
 mod line;
 mod locale;
 mod math;
+pub mod menu;
 mod paint;
 mod pointer;
+pub mod property;
 mod sprite;
 mod theme;
+pub mod tree;
 mod ui;
+pub mod viewport;
 mod widget;
 
 pub use events::{UiInputEvent, UiKey};

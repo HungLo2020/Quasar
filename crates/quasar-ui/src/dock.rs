@@ -1,0 +1,658 @@
+//! Docking: panels in tab stacks, arranged by resizable splits.
+//!
+//! A [`DockLayout`] is plain data (serializable with the `serde` feature),
+//! so a tool saves it, an agent sets it and tests compare it. Each frame
+//! [`DockLayout::arrange`] turns it into rectangles ([`DockFrame`]): one
+//! [`DockStack`] per tab stack (its tab bar, its tabs and the content area
+//! of the active panel) and one [`DockSplitter`] per split. The host builds
+//! its panels into those rectangles and feeds pointer positions back:
+//! [`DockFrame::hit`] says what is under the pointer, [`DockLayout::drag_splitter`]
+//! resizes, [`DockLayout::activate`] switches tabs, [`DockLayout::dock`]
+//! moves a panel next to or into another stack (with
+//! [`DockFrame::drop_side`] choosing the side), and [`DockLayout::remove`]
+//! closes one, collapsing empty splits.
+use crate::math::{Rect, Vec2};
+
+/// How a split divides its rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum DockAxis {
+    /// `first` on the left, `second` on the right.
+    Horizontal,
+    /// `first` above, `second` below.
+    Vertical,
+}
+
+/// A node of the layout tree.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum DockNode {
+    /// Two children sharing a rectangle; `ratio` is `first`'s share (0..1).
+    Split {
+        axis: DockAxis,
+        ratio: f32,
+        first: Box<DockNode>,
+        second: Box<DockNode>,
+    },
+    /// Panels shown one at a time behind a tab bar.
+    Tabs { panels: Vec<String>, active: usize },
+}
+
+impl DockNode {
+    /// A tab stack.
+    pub fn tabs(panels: &[&str]) -> Self {
+        Self::Tabs {
+            panels: panels.iter().map(|p| (*p).to_owned()).collect(),
+            active: 0,
+        }
+    }
+
+    /// A split.
+    pub fn split(axis: DockAxis, ratio: f32, first: DockNode, second: DockNode) -> Self {
+        Self::Split {
+            axis,
+            ratio,
+            first: Box::new(first),
+            second: Box::new(second),
+        }
+    }
+
+    fn panels_into(&self, out: &mut Vec<String>) {
+        match self {
+            Self::Split { first, second, .. } => {
+                first.panels_into(out);
+                second.panels_into(out);
+            }
+            Self::Tabs { panels, .. } => out.extend(panels.iter().cloned()),
+        }
+    }
+
+    fn at_mut(&mut self, path: &[u8]) -> Option<&mut DockNode> {
+        match (path.split_first(), self) {
+            (None, node) => Some(node),
+            (Some((0, rest)), Self::Split { first, .. }) => first.at_mut(rest),
+            (Some((1, rest)), Self::Split { second, .. }) => second.at_mut(rest),
+            _ => None,
+        }
+    }
+
+    fn stack_path(&self, panel: &str, path: &mut Vec<u8>) -> bool {
+        match self {
+            Self::Tabs { panels, .. } => panels.iter().any(|p| p == panel),
+            Self::Split { first, second, .. } => {
+                path.push(0);
+                if first.stack_path(panel, path) {
+                    return true;
+                }
+                path.pop();
+                path.push(1);
+                if second.stack_path(panel, path) {
+                    return true;
+                }
+                path.pop();
+                false
+            }
+        }
+    }
+
+    /// Removes `panel`; returns whether it was found. Empty stacks collapse
+    /// into their sibling.
+    fn remove(&mut self, panel: &str) -> bool {
+        match self {
+            Self::Tabs { panels, active } => {
+                let Some(i) = panels.iter().position(|p| p == panel) else {
+                    return false;
+                };
+                panels.remove(i);
+                if *active > i || *active >= panels.len() {
+                    *active = active.saturating_sub(1);
+                }
+                true
+            }
+            Self::Split { first, second, .. } => {
+                let found = first.remove(panel) || second.remove(panel);
+                if found {
+                    if first.is_empty() {
+                        *self = std::mem::replace(second.as_mut(), DockNode::tabs(&[]));
+                    } else if second.is_empty() {
+                        *self = std::mem::replace(first.as_mut(), DockNode::tabs(&[]));
+                    }
+                }
+                found
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Tabs { panels, .. } if panels.is_empty())
+    }
+}
+
+/// Where a panel goes relative to a stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum DockSide {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    /// Into the stack as a new tab.
+    Center,
+}
+
+/// Sizes used to arrange a layout, in the units of the rectangle given.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DockMetrics {
+    /// Width of the gap between split children (the splitter handle).
+    pub splitter: f32,
+    /// Height of a tab bar.
+    pub tab_height: f32,
+    /// Smallest size a splitter drag leaves either side.
+    pub min_size: f32,
+    /// Horizontal padding inside a tab, each side.
+    pub tab_padding: f32,
+}
+
+impl Default for DockMetrics {
+    fn default() -> Self {
+        Self {
+            splitter: 4.0,
+            tab_height: 24.0,
+            min_size: 60.0,
+            tab_padding: 10.0,
+        }
+    }
+}
+
+/// One tab of a stack.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DockTab {
+    pub panel: String,
+    pub rect: Rect,
+    pub active: bool,
+}
+
+/// A tab stack's rectangles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DockStack {
+    /// The stack's place in the tree (0 = first, 1 = second at each split).
+    pub path: Vec<u8>,
+    /// The whole stack.
+    pub rect: Rect,
+    pub tab_bar: Rect,
+    pub tabs: Vec<DockTab>,
+    /// Where the active panel draws.
+    pub content: Rect,
+    /// The active panel.
+    pub active: Option<String>,
+}
+
+/// A split's handle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DockSplitter {
+    pub path: Vec<u8>,
+    pub axis: DockAxis,
+    /// The handle.
+    pub rect: Rect,
+    /// The split's whole rectangle (for converting a pointer to a ratio).
+    pub span: Rect,
+}
+
+/// What is under a point.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DockHit {
+    Splitter(usize),
+    Tab(String),
+    Content(String),
+}
+
+/// A layout arranged in a rectangle.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DockFrame {
+    pub stacks: Vec<DockStack>,
+    pub splitters: Vec<DockSplitter>,
+}
+
+impl DockFrame {
+    /// The stack showing `panel` (active or not).
+    pub fn stack_of(&self, panel: &str) -> Option<&DockStack> {
+        self.stacks
+            .iter()
+            .find(|s| s.tabs.iter().any(|t| t.panel == panel))
+    }
+
+    /// Where `panel` draws, if it is the active tab of its stack.
+    pub fn content_of(&self, panel: &str) -> Option<Rect> {
+        self.stacks
+            .iter()
+            .find(|s| s.active.as_deref() == Some(panel))
+            .map(|s| s.content)
+    }
+
+    /// What is under `point`: splitters first, then tabs, then contents.
+    pub fn hit(&self, point: Vec2) -> Option<DockHit> {
+        if let Some(i) = self.splitters.iter().position(|s| s.rect.contains(point)) {
+            return Some(DockHit::Splitter(i));
+        }
+        for stack in &self.stacks {
+            if let Some(tab) = stack.tabs.iter().find(|t| t.rect.contains(point)) {
+                return Some(DockHit::Tab(tab.panel.clone()));
+            }
+            if stack.content.contains(point) || stack.tab_bar.contains(point) {
+                return stack.active.clone().map(DockHit::Content);
+            }
+        }
+        None
+    }
+
+    /// The stack under `point` and the side a dropped panel would take:
+    /// the middle third is the stack itself, otherwise the nearest edge.
+    pub fn drop_side(&self, point: Vec2) -> Option<(String, DockSide)> {
+        let stack = self.stacks.iter().find(|s| s.rect.contains(point))?;
+        let target = stack.tabs.first()?.panel.clone();
+        let r = stack.rect;
+        let fx = (point.x - r.x) / r.width.max(1.0);
+        let fy = (point.y - r.y) / r.height.max(1.0);
+        let side = if (1.0 / 3.0..=2.0 / 3.0).contains(&fx) && (1.0 / 3.0..=2.0 / 3.0).contains(&fy)
+            || stack.tab_bar.contains(point)
+        {
+            DockSide::Center
+        } else {
+            let d = [
+                (fx, DockSide::Left),
+                (1.0 - fx, DockSide::Right),
+                (fy, DockSide::Top),
+                (1.0 - fy, DockSide::Bottom),
+            ];
+            d.iter()
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, s)| *s)
+                .unwrap_or(DockSide::Center)
+        };
+        Some((target, side))
+    }
+}
+
+/// Why a dock change was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DockError {
+    UnknownPanel(String),
+    /// A panel can't be docked relative to itself alone in its stack.
+    SelfDock(String),
+}
+
+impl std::fmt::Display for DockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownPanel(p) => write!(f, "no panel '{p}' in the layout"),
+            Self::SelfDock(p) => write!(f, "'{p}' can't be docked against itself"),
+        }
+    }
+}
+
+impl std::error::Error for DockError {}
+
+/// See the module docs.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DockLayout {
+    pub root: DockNode,
+}
+
+impl DockLayout {
+    pub fn new(root: DockNode) -> Self {
+        Self { root }
+    }
+
+    /// Every panel, in tree order.
+    pub fn panels(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.root.panels_into(&mut out);
+        out
+    }
+
+    pub fn contains(&self, panel: &str) -> bool {
+        self.panels().iter().any(|p| p == panel)
+    }
+
+    /// Arranges the layout in `rect`. `tab_width` measures a tab title.
+    pub fn arrange(
+        &self,
+        rect: Rect,
+        metrics: DockMetrics,
+        tab_width: &dyn Fn(&str) -> f32,
+    ) -> DockFrame {
+        let mut frame = DockFrame::default();
+        arrange(
+            &self.root,
+            rect,
+            metrics,
+            tab_width,
+            &mut Vec::new(),
+            &mut frame,
+        );
+        frame
+    }
+
+    /// Sets a split's ratio (clamped to 0.05..0.95).
+    pub fn set_ratio(&mut self, path: &[u8], value: f32) -> bool {
+        match self.root.at_mut(path) {
+            Some(DockNode::Split { ratio, .. }) => {
+                *ratio = value.clamp(0.05, 0.95);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Moves splitter `index` of `frame` to `pointer`, keeping at least
+    /// `metrics.min_size` either side.
+    pub fn drag_splitter(
+        &mut self,
+        frame: &DockFrame,
+        index: usize,
+        pointer: Vec2,
+        metrics: DockMetrics,
+    ) -> bool {
+        let Some(s) = frame.splitters.get(index) else {
+            return false;
+        };
+        let (pos, start, len) = match s.axis {
+            DockAxis::Horizontal => (pointer.x, s.span.x, s.span.width),
+            DockAxis::Vertical => (pointer.y, s.span.y, s.span.height),
+        };
+        let usable = (len - metrics.splitter).max(1.0);
+        let lo = (metrics.min_size / usable).min(0.5);
+        let ratio = ((pos - start - metrics.splitter / 2.0) / usable).clamp(lo, 1.0 - lo);
+        self.set_ratio(&s.path.clone(), ratio)
+    }
+
+    /// Shows `panel` in its stack.
+    pub fn activate(&mut self, panel: &str) -> bool {
+        let mut path = Vec::new();
+        if !self.root.stack_path(panel, &mut path) {
+            return false;
+        }
+        if let Some(DockNode::Tabs { panels, active }) = self.root.at_mut(&path) {
+            *active = panels.iter().position(|p| p == panel).unwrap_or(0);
+        }
+        true
+    }
+
+    /// Closes `panel`.
+    pub fn remove(&mut self, panel: &str) -> bool {
+        self.root.remove(panel)
+    }
+
+    /// Adds `panel` (taking it out of its current place, if any) next to
+    /// the stack holding `target`, or into it with [`DockSide::Center`].
+    /// New splits take half the stack's room.
+    pub fn dock(&mut self, panel: &str, target: &str, side: DockSide) -> Result<(), DockError> {
+        if !self.contains(target) {
+            return Err(DockError::UnknownPanel(target.into()));
+        }
+        if panel == target {
+            let mut path = Vec::new();
+            self.root.stack_path(target, &mut path);
+            let alone = matches!(self.root.at_mut(&path), Some(DockNode::Tabs { panels, .. }) if panels.len() == 1);
+            if alone || side == DockSide::Center {
+                return Err(DockError::SelfDock(panel.into()));
+            }
+        }
+        let before = self.clone();
+        self.root.remove(panel);
+        let mut path = Vec::new();
+        if !self.root.stack_path(target, &mut path) {
+            // `target` was the only other panel of a collapsed stack.
+            *self = before;
+            return Err(DockError::SelfDock(panel.into()));
+        }
+        let node = self.root.at_mut(&path).expect("stack path");
+        match side {
+            DockSide::Center => {
+                if let DockNode::Tabs { panels, active } = node {
+                    panels.push(panel.to_owned());
+                    *active = panels.len() - 1;
+                }
+            }
+            side => {
+                let new = DockNode::tabs(&[panel]);
+                let old = std::mem::replace(node, DockNode::tabs(&[]));
+                let (axis, first, second) = match side {
+                    DockSide::Left => (DockAxis::Horizontal, new, old),
+                    DockSide::Right => (DockAxis::Horizontal, old, new),
+                    DockSide::Top => (DockAxis::Vertical, new, old),
+                    _ => (DockAxis::Vertical, old, new),
+                };
+                *node = DockNode::split(axis, 0.5, first, second);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn arrange(
+    node: &DockNode,
+    rect: Rect,
+    m: DockMetrics,
+    tab_width: &dyn Fn(&str) -> f32,
+    path: &mut Vec<u8>,
+    frame: &mut DockFrame,
+) {
+    match node {
+        DockNode::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let (a, handle, b) = match axis {
+                DockAxis::Horizontal => {
+                    let usable = (rect.width - m.splitter).max(0.0);
+                    let w = (usable * ratio).round();
+                    (
+                        Rect::new(rect.x, rect.y, w, rect.height),
+                        Rect::new(rect.x + w, rect.y, m.splitter, rect.height),
+                        Rect::new(rect.x + w + m.splitter, rect.y, usable - w, rect.height),
+                    )
+                }
+                DockAxis::Vertical => {
+                    let usable = (rect.height - m.splitter).max(0.0);
+                    let h = (usable * ratio).round();
+                    (
+                        Rect::new(rect.x, rect.y, rect.width, h),
+                        Rect::new(rect.x, rect.y + h, rect.width, m.splitter),
+                        Rect::new(rect.x, rect.y + h + m.splitter, rect.width, usable - h),
+                    )
+                }
+            };
+            frame.splitters.push(DockSplitter {
+                path: path.clone(),
+                axis: *axis,
+                rect: handle,
+                span: rect,
+            });
+            path.push(0);
+            arrange(first, a, m, tab_width, path, frame);
+            path.pop();
+            path.push(1);
+            arrange(second, b, m, tab_width, path, frame);
+            path.pop();
+        }
+        DockNode::Tabs { panels, active } => {
+            let tab_bar = Rect::new(rect.x, rect.y, rect.width, m.tab_height.min(rect.height));
+            let mut x = rect.x;
+            let tabs = panels
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let w = tab_width(p) + 2.0 * m.tab_padding;
+                    let tab = DockTab {
+                        panel: p.clone(),
+                        rect: Rect::new(x, rect.y, w, tab_bar.height),
+                        active: i == *active,
+                    };
+                    x += w;
+                    tab
+                })
+                .collect();
+            frame.stacks.push(DockStack {
+                path: path.clone(),
+                rect,
+                tab_bar,
+                tabs,
+                content: Rect::new(
+                    rect.x,
+                    rect.y + tab_bar.height,
+                    rect.width,
+                    (rect.height - tab_bar.height).max(0.0),
+                ),
+                active: panels.get(*active).cloned(),
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> DockLayout {
+        DockLayout::new(DockNode::split(
+            DockAxis::Horizontal,
+            0.2,
+            DockNode::tabs(&["scene"]),
+            DockNode::split(
+                DockAxis::Horizontal,
+                0.75,
+                DockNode::split(
+                    DockAxis::Vertical,
+                    0.7,
+                    DockNode::tabs(&["viewport"]),
+                    DockNode::tabs(&["assets", "console"]),
+                ),
+                DockNode::tabs(&["inspector"]),
+            ),
+        ))
+    }
+
+    fn w(s: &str) -> f32 {
+        s.len() as f32 * 7.0
+    }
+
+    #[test]
+    fn arranges_without_overlap_and_fills_the_rect() {
+        let rect = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        let frame = editor().arrange(rect, DockMetrics::default(), &w);
+        assert_eq!(frame.stacks.len(), 4);
+        assert_eq!(frame.splitters.len(), 3);
+        let area: f32 = frame
+            .stacks
+            .iter()
+            .map(|s| s.rect.width * s.rect.height)
+            .sum::<f32>()
+            + frame
+                .splitters
+                .iter()
+                .map(|s| s.rect.width * s.rect.height)
+                .sum::<f32>();
+        assert!((area - 600_000.0).abs() < 1.0, "{area}");
+        assert_eq!(
+            frame.content_of("assets").unwrap().y,
+            frame.stack_of("console").unwrap().tab_bar.y + 24.0
+        );
+        assert!(
+            frame.content_of("console").is_none(),
+            "behind the assets tab"
+        );
+    }
+
+    #[test]
+    fn splitter_drag_tabs_and_hits() {
+        let rect = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        let m = DockMetrics::default();
+        let mut layout = editor();
+        let frame = layout.arrange(rect, m, &w);
+        assert_eq!(
+            frame.hit(Vec2::new(frame.splitters[0].rect.x + 1.0, 300.0)),
+            Some(DockHit::Splitter(0))
+        );
+        assert!(layout.drag_splitter(&frame, 0, Vec2::new(300.0, 10.0), m));
+        let frame = layout.arrange(rect, m, &w);
+        assert!((frame.stack_of("scene").unwrap().rect.width - 298.0).abs() < 1.5);
+        assert!(layout.drag_splitter(&frame, 0, Vec2::new(-50.0, 10.0), m));
+        let frame = layout.arrange(rect, m, &w);
+        assert!(frame.stack_of("scene").unwrap().rect.width >= m.min_size - 1.0);
+        let console = frame.stack_of("console").unwrap().tabs[1].rect;
+        assert_eq!(
+            frame.hit(Vec2::new(console.x + 2.0, console.y + 2.0)),
+            Some(DockHit::Tab("console".into()))
+        );
+        assert!(layout.activate("console"));
+        let frame = layout.arrange(rect, m, &w);
+        assert!(frame.content_of("console").is_some());
+    }
+
+    #[test]
+    fn dock_and_remove_keep_the_tree_tidy() {
+        let mut layout = editor();
+        layout
+            .dock("console", "inspector", DockSide::Bottom)
+            .unwrap();
+        assert_eq!(
+            layout.panels(),
+            ["scene", "viewport", "assets", "inspector", "console"]
+        );
+        layout
+            .dock("console", "viewport", DockSide::Center)
+            .unwrap();
+        let frame = layout.arrange(
+            Rect::new(0.0, 0.0, 1000.0, 600.0),
+            DockMetrics::default(),
+            &w,
+        );
+        assert!(
+            frame.content_of("console").is_some(),
+            "a docked tab becomes active"
+        );
+        assert_eq!(frame.stacks.len(), 4, "the emptied split collapsed");
+        assert!(layout.remove("assets"));
+        assert!(!layout.remove("assets"));
+        assert_eq!(
+            layout.panels(),
+            ["scene", "viewport", "console", "inspector"]
+        );
+        assert_eq!(
+            layout.dock("scene", "nope", DockSide::Left),
+            Err(DockError::UnknownPanel("nope".into()))
+        );
+        assert_eq!(
+            layout.dock("scene", "scene", DockSide::Left),
+            Err(DockError::SelfDock("scene".into()))
+        );
+    }
+
+    #[test]
+    fn drop_side_picks_the_nearest_edge_or_centre() {
+        let frame = DockLayout::new(DockNode::tabs(&["a"])).arrange(
+            Rect::new(0.0, 0.0, 300.0, 300.0),
+            DockMetrics::default(),
+            &w,
+        );
+        assert_eq!(
+            frame.drop_side(Vec2::new(150.0, 150.0)),
+            Some(("a".into(), DockSide::Center))
+        );
+        assert_eq!(
+            frame.drop_side(Vec2::new(10.0, 150.0)),
+            Some(("a".into(), DockSide::Left))
+        );
+        assert_eq!(
+            frame.drop_side(Vec2::new(150.0, 290.0)),
+            Some(("a".into(), DockSide::Bottom))
+        );
+    }
+}
