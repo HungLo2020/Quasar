@@ -39,6 +39,8 @@ struct Parts {
     source: Option<NodeId>,
     open_path: Option<NodeId>,
     status: Option<NodeId>,
+    /// What Create will make (package name and folder).
+    plan: Option<NodeId>,
     log: Vec<NodeId>,
 }
 
@@ -145,6 +147,16 @@ pub fn parse_source(text: &str) -> QuasarSource {
     }
 }
 
+/// `path` with the home folder as `~`.
+fn tilde(path: &Path) -> String {
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        return format!("~/{}", rest.display());
+    }
+    path.display().to_string()
+}
+
 /// A project's name: `name` in its `quasar.toml`, else the folder's.
 fn project_name(root: &Path) -> String {
     crate::Project::load(root)
@@ -207,10 +219,10 @@ impl Launcher {
 
     /// Makes a project from the form.
     pub fn create(&mut self) -> Result<PathBuf, String> {
-        if self.folder.trim().is_empty() {
-            return Err("type the folder for the new project".into());
-        }
-        let path = std::path::absolute(expand(&self.folder)).map_err(|e| e.to_string())?;
+        let Some(folder) = self.new_folder() else {
+            return Err("type a name or a folder for the new project".into());
+        };
+        let path = std::path::absolute(folder).map_err(|e| e.to_string())?;
         let made = newproject::create(&NewProject {
             path,
             name: Some(self.name.trim().to_owned()).filter(|n| !n.is_empty()),
@@ -223,6 +235,37 @@ impl Launcher {
         self.status = format!("made {} in {}", made.name, made.root.display());
         self.generation += 1;
         Ok(made.root)
+    }
+
+    /// The folder Create makes: the typed one, else `~/games/<package>`.
+    fn new_folder(&self) -> Option<PathBuf> {
+        if !self.folder.trim().is_empty() {
+            return Some(expand(&self.folder));
+        }
+        let package = newproject::package_name(&self.name);
+        if package.is_empty() {
+            return None;
+        }
+        Some(expand(&format!("~/games/{package}")))
+    }
+
+    /// One line saying what Create will make.
+    fn plan_text(&self) -> String {
+        let folder = self.new_folder();
+        let package = if self.name.trim().is_empty() {
+            folder
+                .as_deref()
+                .and_then(|f| f.file_name())
+                .map(|n| newproject::package_name(&n.to_string_lossy()))
+                .unwrap_or_default()
+        } else {
+            newproject::package_name(&self.name)
+        };
+        match (folder, package.is_empty()) {
+            (None, _) => "Type a name: the folder can come from it".into(),
+            (Some(_), true) => "The name needs a letter or digit".into(),
+            (Some(f), false) => format!("Makes package {package} in {}", tilde(&f)),
+        }
     }
 
     /// Starts building the project at `root`'s editor; it opens when built.
@@ -328,6 +371,9 @@ impl Launcher {
             } if Some(*id) == p.list => {
                 self.selected = *i as usize;
             }
+            UiEvent::DoubleClicked { id, .. } if Some(*id) == p.list => {
+                self.act(OPEN_SELECTED);
+            }
             UiEvent::TextChanged { id, text } => {
                 let id = Some(*id);
                 if id == p.folder {
@@ -379,6 +425,8 @@ impl Launcher {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.generation.hash(&mut h);
         self.status.hash(&mut h);
+        self.folder.hash(&mut h);
+        self.name.hash(&mut h);
         self.log.len().hash(&mut h);
         self.log.last().hash(&mut h);
         h.finish()
@@ -387,6 +435,9 @@ impl Launcher {
     fn refresh_text(&mut self) {
         if let Some(status) = self.parts.status {
             let _ = self.ui.set_text(status, UiText::literal(&self.status));
+        }
+        if let Some(plan) = self.parts.plan {
+            let _ = self.ui.set_text(plan, UiText::literal(self.plan_text()));
         }
         let start = self.log.len().saturating_sub(LOG_LINES);
         for (i, node) in self.parts.log.iter().enumerate() {
@@ -424,11 +475,26 @@ impl Launcher {
         let add = |ui: &mut Ui, parent: NodeId, w: Widget, item: LayoutItem| {
             ui.add_child(parent, w, item).expect("launcher parent")
         };
-        add(
+        let head = add(
             &mut ui,
             root,
-            label("Quasar", TextStyle::Heading),
+            panel(Horizontal, 10.0, Edges::ZERO),
             row(r + 6.0),
+        );
+        add(
+            &mut ui,
+            head,
+            label("Quasar", TextStyle::Heading),
+            LayoutItem::auto().with_align(quasar_ui::Align::Center),
+        );
+        add(
+            &mut ui,
+            head,
+            label(
+                &format!("{} · project launcher", env!("CARGO_PKG_VERSION")),
+                TextStyle::Dim,
+            ),
+            LayoutItem::fill().with_align(quasar_ui::Align::Center),
         );
         let body = add(
             &mut ui,
@@ -443,7 +509,12 @@ impl Launcher {
             panel(Vertical, 6.0, Edges::ZERO),
             LayoutItem::size(Length::Fill, Length::Fill),
         );
-        add(&mut ui, left, label("Projects", TextStyle::Body), row(r));
+        add(
+            &mut ui,
+            left,
+            label("Recent projects (double-click to open)", TextStyle::Body),
+            row(r),
+        );
         let items: Vec<UiText> = self
             .recent
             .projects
@@ -454,7 +525,7 @@ impl Launcher {
                 } else {
                     "  (missing)"
                 };
-                UiText::literal(format!("{}   {}{missing}", project_name(p), p.display()))
+                UiText::literal(format!("{}   {}{missing}", project_name(p), tilde(p)))
             })
             .collect();
         let empty = items.is_empty();
@@ -477,12 +548,15 @@ impl Launcher {
             parts.list = Some(list);
         }
         let buttons = add(&mut ui, left, panel(Horizontal, 6.0, Edges::ZERO), row(r));
-        add(
+        let open_button = add(
             &mut ui,
             buttons,
             button("Open", OPEN_SELECTED),
             sized(90.0, r),
         );
+        if !empty {
+            crate::workbench::accent_button(&mut ui, open_button);
+        }
         add(
             &mut ui,
             buttons,
@@ -524,22 +598,25 @@ impl Launcher {
         add(
             &mut ui,
             right,
-            label("Folder (new or empty)", TextStyle::Dim),
+            label("Name (any title, e.g. Space Game)", TextStyle::Dim),
+            row(r),
+        );
+        parts.name = Some(add(&mut ui, right, input(&self.name, "Space Game"), row(r)));
+        add(
+            &mut ui,
+            right,
+            label(
+                "Folder (new or empty; ~/games/<name> when blank)",
+                TextStyle::Dim,
+            ),
             row(r),
         );
         parts.folder = Some(add(
             &mut ui,
             right,
-            input(&self.folder, "~/games/spacegame"),
+            input(&self.folder, "~/games/space-game"),
             row(r),
         ));
-        add(
-            &mut ui,
-            right,
-            label("Name (the folder's name when empty)", TextStyle::Dim),
-            row(r),
-        );
-        parts.name = Some(add(&mut ui, right, input(&self.name, "spacegame"), row(r)));
         add(
             &mut ui,
             right,
@@ -555,12 +632,14 @@ impl Launcher {
             input(&self.source, &format!("v{}", env!("CARGO_PKG_VERSION"))),
             row(r),
         ));
-        add(
+        parts.plan = Some(add(&mut ui, right, label("", TextStyle::Small), row(r)));
+        let create = add(
             &mut ui,
             right,
             button("Create and open", CREATE),
             sized(160.0, r),
         );
+        crate::workbench::accent_button(&mut ui, create);
         // Status and build output.
         let status_row = add(&mut ui, root, panel(Horizontal, 8.0, Edges::ZERO), row(r));
         parts.status = Some(add(

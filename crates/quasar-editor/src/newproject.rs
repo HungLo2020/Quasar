@@ -152,6 +152,32 @@ pub struct Created {
     pub git: bool,
 }
 
+/// A Cargo package name for a project called `name`: `Space Game` is
+/// `space-game`. Lowercase ASCII letters and digits are kept, `_` too, and
+/// anything else separates words with `-`. A name that starts with a digit
+/// gets `game-` in front. Empty when `name` has no letters or digits.
+pub fn package_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut gap = false;
+    for c in name.trim().chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            if gap && !out.is_empty() {
+                out.push('-');
+            }
+            gap = false;
+            out.push(c.to_ascii_lowercase());
+        } else {
+            gap = true;
+        }
+    }
+    let out = out.trim_matches(['-', '_']).to_owned();
+    if out.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("game-{out}")
+    } else {
+        out
+    }
+}
+
 /// Checks a package name: lowercase ASCII letters, digits, `-` and `_`,
 /// starting with a letter, and not a Rust keyword once `-` is `_`.
 pub fn check_name(name: &str) -> Result<(), String> {
@@ -246,14 +272,22 @@ pub fn rename(text: &str, name: &str) -> String {
 /// Makes the project. Refuses a folder that has files in it.
 pub fn create(new: &NewProject) -> Result<Created, String> {
     let root = &new.path;
-    let name = match &new.name {
-        Some(n) => n.clone(),
+    // The name as typed is the game's title; the package name is made from
+    // it (`Space Game` -> `space-game`).
+    let title = match &new.name {
+        Some(n) => n.trim().to_owned(),
         None => root
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| format!("{}: give the project a name", root.display()))?
             .to_owned(),
     };
+    let name = package_name(&title);
+    if name.is_empty() {
+        return Err(format!(
+            "'{title}': a project name needs at least one letter or digit"
+        ));
+    }
     check_name(&name)?;
     if root.exists() {
         let mut entries =
@@ -277,11 +311,24 @@ pub fn create(new: &NewProject) -> Result<Created, String> {
         }
         if *path == "README.md" {
             text = text.replace("mygame", &name);
+            if title != name {
+                text = text.replacen(&format!("# {name}"), &format!("# {title}"), 1);
+            }
+        }
+        if *path == "game/src/main.rs" && title != name {
+            text = text.replacen(
+                &format!("title: \"{name}\".into()"),
+                &format!("title: \"{}\".into()", escape(&title)),
+                1,
+            );
         }
         write(root, path, &text)?;
         files.push((*path).to_owned());
     }
     let git = !new.no_git && git_init(root);
+    if git {
+        git_first_commit(root);
+    }
     Ok(Created {
         root: root.clone(),
         name,
@@ -334,6 +381,21 @@ fn git_init(root: &Path) -> bool {
             .is_ok_and(|s| s.success())
     };
     run(&["init", "-q"])
+}
+
+/// Commits the new project, so the first change shows as a diff. Skipped
+/// quietly when git has no user name and email set up.
+fn git_first_commit(root: &Path) -> bool {
+    let run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    run(&["add", "-A"]) && run(&["commit", "-q", "-m", "New Quasar project"])
 }
 
 /// The project list the launcher shows, kept in the user's config folder
@@ -669,6 +731,59 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn package_names_come_from_any_title() {
+        assert_eq!(package_name("Space Game"), "space-game");
+        assert_eq!(package_name("  My  Cool_Game! 2 "), "my-cool_game-2");
+        assert_eq!(package_name("2048"), "game-2048");
+        assert_eq!(package_name("spacegame"), "spacegame");
+        assert_eq!(package_name("!!!"), "");
+    }
+
+    #[test]
+    fn a_titled_project_keeps_its_title_and_gets_a_first_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sg");
+        let made = create(&NewProject {
+            path: root.clone(),
+            name: Some("Space Game".into()),
+            quasar: Some(QuasarSource::Tag("v9.9.9".into())),
+            no_git: false,
+        })
+        .unwrap();
+        assert_eq!(made.name, "space-game");
+        let main = std::fs::read_to_string(root.join("game/src/main.rs")).unwrap();
+        assert!(main.contains("title: \"Space Game\".into()"), "{main}");
+        let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+        assert!(readme.starts_with("# Space Game"));
+        assert!(
+            create(&NewProject {
+                path: dir.path().join("x"),
+                name: Some("???".into()),
+                quasar: None,
+                no_git: true,
+            })
+            .unwrap_err()
+            .contains("letter or digit")
+        );
+        // The first commit, where git can commit here.
+        if made.git {
+            let log = std::process::Command::new("git")
+                .args(["log", "--oneline"])
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            let committed = std::process::Command::new("git")
+                .args(["config", "user.email"])
+                .current_dir(&root)
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if committed {
+                assert!(String::from_utf8_lossy(&log.stdout).contains("New Quasar project"));
+            }
+        }
     }
 
     #[test]

@@ -3757,7 +3757,7 @@ fn flat_button(ui: &mut Ui, node: NodeId) {
 }
 
 /// The panel's main button, in the accent colour.
-fn accent_button(ui: &mut Ui, node: NodeId) {
+pub(crate) fn accent_button(ui: &mut Ui, node: NodeId) {
     let theme = ui.theme().clone();
     let _ = ui.set_style(node, Some(NodeStyle::transparent().with_radius(4.0)));
     let _ = ui.set_colors(
