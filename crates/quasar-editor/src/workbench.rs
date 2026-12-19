@@ -18,7 +18,7 @@ use crate::state::{CameraState, GizmoMode, GizmoSpace, PlayMode, ViewMode};
 use crate::view::{self, GizmoDrag, GizmoHandle, ViewCamera, ViewPaint};
 use crate::xform::{self, Xform};
 use crate::{AssetBrowser, EditCommand, Editor};
-use quasar_ui::dock::{DockAxis, DockFrame, DockLayout, DockMetrics, DockNode};
+use quasar_ui::dock::{DockArea, DockAreaEvent, DockAxis, DockFrame, DockLayout, DockNode};
 use quasar_ui::menu::{ContextMenu, Menu, MenuBar, MenuEvent, MenuItem};
 use quasar_ui::property::{PropertyGrid, PropertyRow, PropertyValue};
 use quasar_ui::tree::{TreeItem, TreeRow, TreeState};
@@ -46,8 +46,6 @@ pub const PANELS: [&str; 10] = [
 
 /// `Widget::Custom` kind of the viewport.
 pub const VIEWPORT_KIND: u64 = 0x5155_4544_5650; // "QUEDVP"
-/// `Widget::Custom` kind of dock splitters.
-pub const SPLITTER_KIND: u64 = 0x5155_4544_5350; // "QUEDSP"
 
 const MENU_HEIGHT: f32 = 26.0;
 const TOOLBAR_HEIGHT: f32 = 34.0;
@@ -97,6 +95,13 @@ fn layout_with(extra: &[&str]) -> DockLayout {
             DockNode::tabs(&[INSPECTOR]),
         ),
     ))
+}
+
+/// A dock for the editor's panels: the viewport can't be closed.
+fn new_dock(layout: DockLayout) -> DockArea {
+    let mut dock = DockArea::new(layout);
+    dock.set_fixed(&[VIEWPORT]);
+    dock
 }
 
 /// The editor's built-in themes (`theme.set {"name": ..}`).
@@ -207,12 +212,6 @@ fn required_args(info: &crate::ActionInfo) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A darker or lighter shade of `c` (`f` below 1 darkens).
-fn shade(c: Color, f: f32) -> Color {
-    let s = |v: u8| (v as f32 * f).clamp(0.0, 255.0) as u8;
-    Color::rgb(s(c.r), s(c.g), s(c.b))
-}
-
 /// The editor's compact dark theme.
 pub fn editor_theme() -> Theme {
     let mut t = Theme::modern();
@@ -285,6 +284,10 @@ pub struct WorkbenchOutput {
 enum Command {
     Act(ActionRequest),
     Tab(String),
+    /// Closes an open panel or reopens a closed one (`ui:panel:NAME`).
+    TogglePanel(String),
+    /// Maximizes the viewport's (or the hovered panel's) stack, or restores.
+    Maximize,
     AddNode,
     AddComponent,
     RemoveComponent(String),
@@ -308,6 +311,10 @@ impl Command {
         match text {
             "ui:quit" => Some(Self::Quit),
             "ui:reset_layout" => Some(Self::ResetLayout),
+            "ui:maximize" => Some(Self::Maximize),
+            t if t.starts_with("ui:panel:") => {
+                Some(Self::TogglePanel(t["ui:panel:".len()..].to_owned()))
+            }
             "ui:palette" => Some(Self::Palette),
             t if t.starts_with("ui:palette:") => {
                 Some(Self::PaletteWith(t["ui:palette:".len()..].to_owned()))
@@ -333,7 +340,6 @@ fn act_text(action: EditorAction) -> String {
 
 #[derive(Clone, Debug)]
 enum Drag {
-    Splitter(usize),
     Gizmo(GizmoDrag),
     Camera {
         pan: bool,
@@ -357,7 +363,6 @@ enum Drag {
 struct Parts {
     commands: Vec<Command>,
     named: Vec<(String, NodeId)>,
-    splitters: Vec<NodeId>,
     viewport: Option<NodeId>,
     tree: Option<NodeId>,
     filter: Option<NodeId>,
@@ -388,10 +393,9 @@ struct AssetItem {
 pub struct Workbench {
     ui: Ui,
     theme: Theme,
-    metrics: DockMetrics,
-    layout: DockLayout,
+    /// The panels' dock: tab bars, splitters, moving and closing panels.
+    dock: DockArea,
     layout_source: Option<Value>,
-    frame: DockFrame,
     menubar: MenuBar,
     context: Option<ContextMenu>,
     tree: TreeState,
@@ -428,6 +432,8 @@ pub struct Workbench {
     world_cache: std::cell::RefCell<Option<(WorldKey, SharedWorld)>>,
     /// The Code and Terminal panels.
     code: crate::code_panel::CodePanels,
+    /// The pointer at the last update.
+    last_pointer: Option<Vec2>,
     /// [`crate::code_panel::CodePanels::ui_key`] when last built.
     code_key: u64,
 }
@@ -446,10 +452,8 @@ impl Workbench {
         Self {
             ui: Ui::new(theme.clone()),
             theme,
-            metrics: DockMetrics::default(),
-            layout: default_layout(),
+            dock: new_dock(default_layout()),
             layout_source: None,
-            frame: DockFrame::default(),
             menubar: MenuBar::default(),
             context: None,
             tree: TreeState::default(),
@@ -480,6 +484,7 @@ impl Workbench {
             world_cache: Default::default(),
             code: Default::default(),
             code_key: 0,
+            last_pointer: None,
         }
     }
 
@@ -501,12 +506,17 @@ impl Workbench {
 
     /// The dock layout in use.
     pub fn layout(&self) -> &DockLayout {
-        &self.layout
+        self.dock.layout()
     }
 
     /// The arranged dock (panel rectangles) after the last update.
     pub fn dock(&self) -> &DockFrame {
-        &self.frame
+        self.dock.frame()
+    }
+
+    /// The pointer shape the dock asks for (resize arrows over splitters).
+    pub fn cursor(&self) -> quasar_ui::dock::DockCursor {
+        self.dock.cursor()
     }
 
     /// The viewport's rectangle, when the viewport panel is showing.
@@ -710,10 +720,11 @@ impl Workbench {
     /// The rectangle of a named part, for hosts and tests: `menu:Edit`,
     /// `button:Play`, `tab:Console`, `panel:Scene`, `field:ADDRESS`,
     /// `input:filter`, `input:new_node`, `input:name`, `input:console`,
-    /// `tree`, `assets`, `viewport`, `splitter:N`.
+    /// `tree`, `assets`, `viewport`, `splitter:N`, `close:PANEL` (a tab's
+    /// close button, shown on the active or hovered tab).
     pub fn part(&self, name: &str) -> Option<Rect> {
         if let Some(panel) = name.strip_prefix("panel:") {
-            return self.frame.content_of(panel);
+            return self.dock.frame().content_of(panel);
         }
         if let Some(field) = name.strip_prefix("field:") {
             let node = self
@@ -790,6 +801,14 @@ impl Workbench {
         }
         if chord == "ctrl+shift+p" || chord == "f1" {
             self.open_palette();
+            return std::mem::take(&mut self.out);
+        }
+        if chord == "escape" && self.dock.cancel_drag() {
+            self.generation += 1;
+            return std::mem::take(&mut self.out);
+        }
+        if chord == "ctrl+m" {
+            self.run(editor, Command::Maximize);
             return std::mem::take(&mut self.out);
         }
         // Keys without Ctrl or Alt type text while a field has focus.
@@ -1044,7 +1063,8 @@ impl Workbench {
         if self.stats_age >= 0.5 {
             self.stats_age = 0.0;
             if self
-                .frame
+                .dock
+                .frame()
                 .stacks
                 .iter()
                 .any(|s| matches!(s.active.as_deref(), Some(PROFILER | MEMORY)))
@@ -1070,10 +1090,20 @@ impl Workbench {
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
         self.code_pointer(editor, &frame.events);
         self.continue_drag(editor, input);
+        if input.cancel && self.dock.cancel_drag() {
+            self.generation += 1;
+        }
         for event in &frame.events {
-            if !self.code_event(editor, event) {
+            if let Some(change) = self.dock.event(event) {
+                self.dock_changed(editor, change);
+            } else if !self.code_event(editor, event) {
                 self.handle(editor, event, frame.modifiers);
             }
+        }
+        let pointer = input.pointer;
+        self.last_pointer = pointer;
+        if let Some(change) = self.dock.pointer(pointer, input.primary_down) {
+            self.dock_changed(editor, change);
         }
         self.code.update(editor, &self.ui, input.pointer);
         if let Some(status) = self.code.status.take() {
@@ -1141,7 +1171,7 @@ impl Workbench {
         if self.layout_source.as_ref() == Some(source) {
             return;
         }
-        self.layout = if source.is_null() {
+        let layout = if source.is_null() {
             default_layout_for(editor)
         } else {
             serde_json::from_value(source.clone()).unwrap_or_else(|e| {
@@ -1149,13 +1179,33 @@ impl Workbench {
                 default_layout_for(editor)
             })
         };
+        self.dock.set_layout(layout);
         self.layout_source = Some(source.clone());
         self.generation += 1;
     }
 
+    fn dock_changed(&mut self, editor: &mut Editor, change: DockAreaEvent) {
+        match change {
+            DockAreaEvent::Redraw | DockAreaEvent::Maximized(_) => self.generation += 1,
+            DockAreaEvent::Changed | DockAreaEvent::Activated(_) | DockAreaEvent::Closed(_) => {
+                self.commit_layout(editor)
+            }
+        }
+    }
+
+    /// The panel under the pointer last frame, else the viewport.
+    fn focused_panel(&self) -> Option<String> {
+        self.last_pointer
+            .and_then(|p| self.dock.panel_at(p))
+            .or_else(|| self.dock.is_open(VIEWPORT).then(|| VIEWPORT.to_owned()))
+    }
+
     fn commit_layout(&mut self, editor: &mut Editor) {
-        let layout = serde_json::to_value(&self.layout).expect("layouts serialize");
+        let layout = serde_json::to_value(self.dock.layout()).expect("layouts serialize");
         self.perform_action(editor, EditorAction::LayoutSet { layout });
+        // The dock already shows it (and may be mid-drag).
+        self.layout_source = Some(editor.state().layout.clone());
+        self.generation += 1;
     }
 
     fn pointer(&self, input: &UiInput) -> Option<[f32; 2]> {
@@ -1170,20 +1220,6 @@ impl Workbench {
             return;
         };
         match drag {
-            Drag::Splitter(i) => {
-                if input.primary_down {
-                    let frame = self.frame.clone();
-                    if self
-                        .layout
-                        .drag_splitter(&frame, i, Vec2::new(p[0], p[1]), self.metrics)
-                    {
-                        self.generation += 1;
-                    }
-                } else {
-                    self.drag = None;
-                    self.commit_layout(editor);
-                }
-            }
             Drag::Gizmo(g) => {
                 let Some(view) = self.view(editor) else {
                     self.drag = None;
@@ -1434,10 +1470,6 @@ impl Workbench {
                             active: false,
                         });
                     }
-                } else if let Some(i) = p.splitters.iter().position(|s| s == id) {
-                    if *button == PointerButton::Primary {
-                        self.drag = Some(Drag::Splitter(i));
-                    }
                 } else if Some(*id) == p.viewport {
                     self.viewport_press(editor, *button, *position, *modifiers);
                 }
@@ -1498,12 +1530,32 @@ impl Workbench {
         match command {
             Command::Act(request) => self.perform(editor, request),
             Command::Tab(panel) => {
-                if self.layout.activate(&panel) {
+                if self.dock.show(&panel) {
                     self.commit_layout(editor);
                 }
             }
+            Command::TogglePanel(panel) => {
+                if self.dock.is_open(&panel) {
+                    if self.dock.close(&panel) {
+                        self.commit_layout(editor);
+                    }
+                } else if self.dock.show(&panel) {
+                    self.commit_layout(editor);
+                }
+            }
+            Command::Maximize => {
+                let panel = self
+                    .dock
+                    .maximized()
+                    .map(str::to_owned)
+                    .or_else(|| self.focused_panel());
+                if let Some(panel) = panel {
+                    self.dock.toggle_maximize(&panel);
+                    self.generation += 1;
+                }
+            }
             Command::ResetLayout => {
-                self.layout = default_layout_for(editor);
+                self.dock.set_layout(default_layout_for(editor));
                 self.commit_layout(editor);
             }
             Command::Palette => self.open_palette(),
@@ -1512,7 +1564,7 @@ impl Workbench {
                 self.generation += 1;
             }
             Command::ShowAct(panel, request) => {
-                if self.layout.activate(&panel) {
+                if self.dock.show(&panel) {
                     self.commit_layout(editor);
                 }
                 self.perform(editor, request);
@@ -1746,7 +1798,7 @@ impl Workbench {
         {
             self.tree_scroll = *scroll;
         }
-        self.build(editor);
+        self.build(editor, measure);
         self.built = Some(key);
         self.ui.layout(self.rect, self.scale, Edges::ZERO, measure);
         if let Some(input) = self.parts.palette_input {
@@ -1754,7 +1806,7 @@ impl Workbench {
         }
     }
 
-    fn build(&mut self, editor: &Editor) {
+    fn build(&mut self, editor: &Editor, measure: &dyn TextMeasure) {
         let old = std::mem::replace(&mut self.ui, Ui::new(self.theme.clone()));
         if let Some(shared) = &self.code.clipboard {
             self.ui
@@ -1796,7 +1848,24 @@ impl Workbench {
         );
         let state = editor.state();
         let play = state.play.mode;
-        self.menubar.menus = menus(state.camera.mode);
+        let mut all_panels: Vec<String> = PANELS.iter().map(|p| (*p).to_owned()).collect();
+        for p in &editor.plugins().panels {
+            if !all_panels.contains(&p.title) {
+                all_panels.push(p.title.clone());
+            }
+        }
+        let panel_items: Vec<(String, bool)> = all_panels
+            .into_iter()
+            .map(|p| {
+                let open = self.dock.is_open(&p);
+                (p, open)
+            })
+            .collect();
+        self.menubar.menus = menus(
+            state.camera.mode,
+            &panel_items,
+            self.dock.maximized().is_some(),
+        );
         let _ = self.menubar.build(
             ui,
             bar,
@@ -1811,35 +1880,63 @@ impl Workbench {
         for (menu, node) in self.menubar.menus.iter().zip(self.menubar.title_nodes()) {
             parts.named.push((format!("menu:{}", menu.title), *node));
         }
-        // Toolbar.
+        // Toolbar: segmented groups on the left, play controls in the middle.
         let tool_row = Rect::new(rect.x, rect.y + MENU_HEIGHT, rect.width, TOOLBAR_HEIGHT);
-        let tools = add(ui, root, hstack(4.0, Edges::all(4.0)), place(tool_row));
-        let toggle = |ui: &mut Ui,
-                      parts: &mut Parts,
-                      label: &str,
-                      on: bool,
-                      command: Command,
-                      width: f32| {
-            let action = cmd(parts, command);
-            let node = add(
+        let tools = add(
+            ui,
+            root,
+            hstack(10.0, Edges::new(6.0, 4.0, 6.0, 4.0)),
+            place(tool_row),
+        );
+        let theme = self.theme.clone();
+        let _ = ui.set_style(tools, Some(NodeStyle::filled(theme.background)));
+        let group = |ui: &mut Ui| {
+            let g = add(
                 ui,
                 tools,
-                button(label, action),
+                hstack(2.0, Edges::all(2.0)),
+                LayoutItem::size(Length::Auto, Length::Fill),
+            );
+            let _ = ui.set_style(g, Some(NodeStyle::filled(theme.panel).with_radius(5.0)));
+            g
+        };
+        let font = theme.font_size;
+        let toggle = |ui: &mut Ui,
+                      parts: &mut Parts,
+                      group: NodeId,
+                      label: &str,
+                      text: &str,
+                      on: bool,
+                      command: Command| {
+            let action = cmd(parts, command);
+            let width = text.chars().count() as f32 * font * 0.62 + 18.0;
+            let node = add(
+                ui,
+                group,
+                button(text, action),
                 LayoutItem::size(Length::Fixed(width), Length::Fill),
             );
-            if on {
-                let active = ui.theme().button_active;
-                let _ = ui.set_colors(
-                    node,
-                    Some(WidgetColors {
-                        background: Some(active),
-                        ..WidgetColors::default()
+            let _ = ui.set_style(node, Some(NodeStyle::transparent().with_radius(4.0)));
+            let _ = ui.set_colors(
+                node,
+                Some(WidgetColors {
+                    background: Some(if on {
+                        theme.button_active
+                    } else {
+                        Color::TRANSPARENT
                     }),
-                );
-            }
+                    text: Some(if on {
+                        theme.text
+                    } else {
+                        theme.dim_text.lerp(theme.text, 0.5)
+                    }),
+                    ..WidgetColors::default()
+                }),
+            );
             parts.named.push((format!("button:{label}"), node));
         };
         let g = state.gizmo;
+        let gizmo = group(ui);
         for (label, mode) in [
             ("Move", GizmoMode::Move),
             ("Rotate", GizmoMode::Rotate),
@@ -1848,60 +1945,63 @@ impl Workbench {
             toggle(
                 ui,
                 &mut parts,
+                gizmo,
+                label,
                 label,
                 g.mode == mode,
                 act(gizmo_mode(mode)),
-                64.0,
             );
         }
-        add(ui, tools, Widget::Spacer, fixed(8.0, row));
-        for (label, space) in [("World", GizmoSpace::World), ("Local", GizmoSpace::Local)] {
+        let space = group(ui);
+        for (label, sp) in [("World", GizmoSpace::World), ("Local", GizmoSpace::Local)] {
             let a = EditorAction::GizmoSet {
                 mode: None,
-                space: Some(space),
+                space: Some(sp),
                 snap: None,
             };
-            toggle(ui, &mut parts, label, g.space == space, act(a), 58.0);
+            toggle(ui, &mut parts, space, label, label, g.space == sp, act(a));
         }
         let snap = EditorAction::GizmoSet {
             mode: None,
             space: None,
             snap: Some(!g.snap),
         };
-        toggle(ui, &mut parts, "Snap", g.snap, act(snap), 52.0);
-        add(ui, tools, Widget::Spacer, fixed(8.0, row));
+        toggle(ui, &mut parts, space, "Snap", "Snap", g.snap, act(snap));
+        let views = group(ui);
         for (label, mode) in [("2D", ViewMode::TwoD), ("3D", ViewMode::ThreeD)] {
             toggle(
                 ui,
                 &mut parts,
+                views,
+                label,
                 label,
                 state.camera.mode == mode,
                 act(EditorAction::ViewMode { mode }),
-                40.0,
             );
         }
         let plugin_tools = &editor.plugins().tools;
         if !plugin_tools.is_empty() {
-            add(ui, tools, Widget::Spacer, fixed(8.0, row));
+            let tg = group(ui);
             toggle(
                 ui,
                 &mut parts,
+                tg,
+                "Select",
                 "Select",
                 state.tool.is_none(),
                 act(EditorAction::ToolSelect { tool: None }),
-                60.0,
             );
             for tool in plugin_tools {
-                let width = tool.label.chars().count() as f32 * self.theme.font_size * 0.6 + 20.0;
                 toggle(
                     ui,
                     &mut parts,
+                    tg,
+                    &tool.label,
                     &tool.label,
                     state.tool.as_deref() == Some(tool.id.as_str()),
                     act(EditorAction::ToolSelect {
                         tool: Some(tool.id.clone()),
                     }),
-                    width,
                 );
             }
         }
@@ -1911,39 +2011,68 @@ impl Workbench {
             Widget::Spacer,
             LayoutItem::size(Length::Fill, Length::Fixed(row)),
         );
+        let playing = group(ui);
         toggle(
             ui,
             &mut parts,
+            playing,
             "Play",
+            "▶  Play",
             play == PlayMode::Playing,
             act(EditorAction::Play { process: false }),
-            56.0,
         );
         toggle(
             ui,
             &mut parts,
+            playing,
             "Pause",
+            "❚❚  Pause",
             play == PlayMode::Paused,
             act(EditorAction::Pause {}),
-            60.0,
         );
         toggle(
             ui,
             &mut parts,
+            playing,
             "Step",
+            "▸❚  Step",
             false,
             act(EditorAction::Step { ticks: 1 }),
-            52.0,
         );
         toggle(
             ui,
             &mut parts,
+            playing,
             "Stop",
+            "■  Stop",
             false,
             act(EditorAction::Stop { keep: false }),
-            52.0,
         );
-        add(ui, tools, Widget::Spacer, fixed(4.0, row));
+        add(
+            ui,
+            tools,
+            Widget::Spacer,
+            LayoutItem::size(Length::Fill, Length::Fixed(row)),
+        );
+        // The command palette, for everything else.
+        let commands = group(ui);
+        let palette = cmd(&mut parts, Command::Palette);
+        let node = add(
+            ui,
+            commands,
+            button("Commands  Ctrl+Shift+P", palette),
+            LayoutItem::size(Length::Fixed(23.0 * font * 0.62 + 18.0), Length::Fill),
+        );
+        let _ = ui.set_style(node, Some(NodeStyle::transparent().with_radius(4.0)));
+        let _ = ui.set_colors(
+            node,
+            Some(WidgetColors {
+                background: Some(Color::TRANSPARENT),
+                text: Some(theme.dim_text),
+                ..WidgetColors::default()
+            }),
+        );
+        parts.named.push(("button:Commands".into(), node));
         // Dock.
         let dock_rect = Rect::new(
             rect.x,
@@ -1951,66 +2080,20 @@ impl Workbench {
             rect.width,
             (rect.height - MENU_HEIGHT - TOOLBAR_HEIGHT - STATUS_HEIGHT).max(0.0),
         );
-        let theme = &self.theme;
-        let tab_width = |title: &str| title.chars().count() as f32 * theme.font_size * 0.6;
-        self.frame = self.layout.arrange(dock_rect, self.metrics, &tab_width);
-        for stack in self.frame.stacks.clone() {
-            let bar = add(
-                ui,
-                root,
-                Widget::Panel {
-                    layout: PanelLayout::Absolute,
-                    padding: Edges::ZERO,
-                    clip: true,
-                    scrollable: false,
-                },
-                place(stack.tab_bar),
-            );
-            let _ = ui.set_colors(
-                bar,
-                Some(WidgetColors {
-                    background: Some(shade(self.theme.background, 0.87)),
-                    ..WidgetColors::default()
-                }),
-            );
-            for tab in &stack.tabs {
-                let action = cmd(&mut parts, Command::Tab(tab.panel.clone()));
-                let r = tab.rect;
-                let node = add(
-                    ui,
-                    bar,
-                    button(&tab.panel, action),
-                    LayoutItem {
-                        width: Length::Fixed(r.width),
-                        height: Length::Fixed(r.height),
-                        offset: Vec2::new(r.x - stack.tab_bar.x, r.y - stack.tab_bar.y),
-                        ..LayoutItem::auto()
-                    },
-                );
-                let colors = if tab.active {
-                    WidgetColors {
-                        background: Some(self.theme.panel),
-                        ..WidgetColors::default()
-                    }
-                } else {
-                    WidgetColors {
-                        background: Some(self.theme.background),
-                        text: Some(self.theme.dim_text),
-                        ..WidgetColors::default()
-                    }
-                };
-                let _ = ui.set_colors(node, Some(colors));
-                parts.named.push((format!("tab:{}", tab.panel), node));
-            }
-            let Some(panel) = stack.active.clone() else {
-                continue;
-            };
+        let font = self.theme.font_size;
+        let tab_width = |title: &str| measure.measure_style(title, TextStyle::Body, font).x;
+        let origin = Vec2::new(rect.x, rect.y);
+        let shown = self.dock.build(ui, root, origin, dock_rect, &tab_width);
+        for (name, node) in self.dock.part_nodes() {
+            parts.named.push((name, node));
+        }
+        for (panel, content_rect) in shown {
             let pad = if matches!(panel.as_str(), VIEWPORT | CODE | TERMINAL) {
                 Edges::ZERO
             } else {
-                Edges::all(4.0)
+                Edges::all(6.0)
             };
-            let content = add(ui, root, vstack(3.0, pad), place(stack.content));
+            let content = add(ui, root, vstack(4.0, pad), place(content_rect));
             if panel == CODE || panel == TERMINAL {
                 self.code.build(
                     ui,
@@ -2039,26 +2122,16 @@ impl Workbench {
                     browser: &mut self.browser,
                     assets_dirty: &mut self.assets_dirty,
                     thumbs: &mut self.thumbs,
-                    width: stack.content.width,
+                    width: content_rect.width,
                     row,
                 },
             );
         }
-        for s in &self.frame.splitters {
-            let node = add(
-                ui,
-                root,
-                Widget::Custom {
-                    kind: SPLITTER_KIND,
-                    size: Vec2::new(s.rect.width, s.rect.height),
-                    focusable: false,
-                },
-                place(s.rect),
-            );
-            parts
-                .named
-                .push((format!("splitter:{}", parts.splitters.len()), node));
-            parts.splitters.push(node);
+        self.dock.finish(ui, root, origin);
+        for (name, node) in self.dock.part_nodes() {
+            if name.starts_with("splitter:") {
+                parts.named.push((name, node));
+            }
         }
         // Status bar.
         let status_row = Rect::new(
@@ -2072,6 +2145,12 @@ impl Workbench {
             root,
             hstack(0.0, Edges::new(8.0, 0.0, 8.0, 0.0)),
             place(status_row),
+        );
+        let _ = ui.set_style(
+            status_bar,
+            Some(NodeStyle::filled(
+                self.theme.background.lerp(Color::BLACK, 0.18),
+            )),
         );
         parts.status = Some(add(
             ui,
@@ -2157,8 +2236,18 @@ fn gizmo_mode(mode: GizmoMode) -> EditorAction {
     }
 }
 
-fn menus(view: ViewMode) -> Vec<Menu> {
+fn menus(view: ViewMode, panels: &[(String, bool)], maximized: bool) -> Vec<Menu> {
     let a = act_text;
+    let mut window = vec![
+        MenuItem::new("Maximize panel", "ui:maximize")
+            .shortcut("Ctrl+M")
+            .checked(maximized),
+        MenuItem::new("Reset layout", "ui:reset_layout"),
+    ];
+    for (i, (panel, open)) in panels.iter().enumerate() {
+        let item = MenuItem::new(panel.clone(), format!("ui:panel:{panel}")).checked(*open);
+        window.push(if i == 0 { item.separated() } else { item });
+    }
     vec![
         Menu::new(
             "File",
@@ -2212,8 +2301,9 @@ fn menus(view: ViewMode) -> Vec<Menu> {
                 )
                 .shortcut("F")
                 .separated(),
-                MenuItem::new("Reset layout", "ui:reset_layout").separated(),
-                MenuItem::new("Command palette", "ui:palette").shortcut("Ctrl+Shift+P"),
+                MenuItem::new("Command palette", "ui:palette")
+                    .shortcut("Ctrl+Shift+P")
+                    .separated(),
                 MenuItem::new(
                     "Dark theme",
                     a(EditorAction::ThemeSet {
@@ -2281,6 +2371,7 @@ fn menus(view: ViewMode) -> Vec<Menu> {
                 MenuItem::new("Stop", a(EditorAction::Stop { keep: false })).shortcut("F8"),
             ],
         ),
+        Menu::new("Window", window),
     ]
 }
 
@@ -2320,20 +2411,10 @@ fn build_panel(
             ));
         }
         SCENE => {
-            let tools = add(ui, content, hstack(3.0, Edges::ZERO), line);
-            parts.new_node = Some(add(
-                ui,
-                tools,
-                text_input("", "new node id"),
-                LayoutItem::fill(),
-            ));
-            let a = cmd(parts, Command::AddNode);
-            let b = add(ui, tools, button("+ Node", a), fixed(64.0, row));
-            parts.named.push(("button:+ Node".into(), b));
             parts.filter = Some(add(
                 ui,
                 content,
-                text_input(&state.filter, "filter nodes"),
+                text_input(&state.filter, "Filter nodes…"),
                 line,
             ));
             let items: Vec<TreeItem> = editor
@@ -2388,8 +2469,29 @@ fn build_panel(
                 },
                 LayoutItem::fill(),
             ));
+            // Add a node: under the selection, with the id typed (or a
+            // fresh one).
+            let tools = add(ui, content, hstack(4.0, Edges::ZERO), line);
+            let hint = match state.primary() {
+                Some(p) => format!("New child of {p}…"),
+                None => "New node…".to_owned(),
+            };
+            parts.new_node = Some(add(ui, tools, text_input("", &hint), LayoutItem::fill()));
+            let a = cmd(parts, Command::AddNode);
+            let b = add(ui, tools, button("+ Node", a), fixed(70.0, row));
+            accent_button(ui, b);
+            parts.named.push(("button:+ Node".into(), b));
         }
-        INSPECTOR => build_inspector(ui, content, editor, parts, cmd, *s.component_index, row),
+        INSPECTOR => build_inspector(
+            ui,
+            content,
+            editor,
+            parts,
+            cmd,
+            *s.component_index,
+            row,
+            s.width - 12.0,
+        ),
         ASSETS => {
             let root_changed = s
                 .browser
@@ -2406,42 +2508,28 @@ fn build_panel(
             let browser = s.browser.as_ref().expect("browser");
             let folder = state.asset_folder.trim_matches('/');
             *s.asset_items = asset_items(browser, folder);
-            let tools = add(ui, content, hstack(3.0, Edges::ZERO), line);
-            for (text, command, width) in [
-                ("Up", Command::AssetsUp, 34.0),
-                ("Refresh", Command::RefreshAssets, 64.0),
+            let tools = add(ui, content, hstack(4.0, Edges::ZERO), line);
+            for (name, text, command) in [
+                ("Up", "↑", Command::AssetsUp),
+                ("Refresh", "↻", Command::RefreshAssets),
             ] {
                 let a = cmd(parts, command);
-                let b = add(ui, tools, button(text, a), fixed(width, row));
-                parts.named.push((format!("button:{text}"), b));
+                let b = add(ui, tools, button(text, a), fixed(30.0, row));
+                flat_button(ui, b);
+                parts.named.push((format!("button:{name}"), b));
             }
-            let shown = format!("assets/{folder}");
-            add(
+            let shown = if folder.is_empty() {
+                "assets".to_owned()
+            } else {
+                format!("assets / {}", folder.replace('/', " / "))
+            };
+            let path = add(
                 ui,
                 tools,
                 label(&shown, TextStyle::Small),
-                LayoutItem::fill(),
+                LayoutItem::fill().with_align(quasar_ui::Align::Center),
             );
-            let inst = cmd(parts, Command::Instance);
-            let b = add(ui, tools, button("Instance", inst), fixed(72.0, row));
-            parts.named.push(("button:Instance".into(), b));
-            let tools = add(ui, content, hstack(3.0, Edges::ZERO), line);
-            let rename = add(
-                ui,
-                tools,
-                text_input("", "new name or path"),
-                LayoutItem::fill(),
-            );
-            parts.rename = Some(rename);
-            parts.named.push(("input:rename".into(), rename));
-            for (text, command, width) in [
-                ("Rename", Command::RenameAsset, 64.0),
-                ("References", Command::AssetReferences, 88.0),
-            ] {
-                let a = cmd(parts, command);
-                let b = add(ui, tools, button(text, a), fixed(width, row));
-                parts.named.push((format!("button:{text}"), b));
-            }
+            let _ = path;
             *s.asset_index = (*s.asset_index).min(s.asset_items.len().saturating_sub(1));
             const TILE: (f32, f32) = (84.0, 96.0);
             let columns = ((s.width - 12.0) / (TILE.0 + 4.0)).floor().max(1.0) as u32;
@@ -2529,6 +2617,34 @@ fn build_panel(
                 parts.asset_tiles.push((tile, i));
                 parts.named.push((format!("asset:{}", item.path), tile));
             }
+            // What to do with the selected asset.
+            let selected = s.asset_items.get(*s.asset_index);
+            let name = selected.map_or("", |i| i.path.rsplit('/').next().unwrap_or(&i.path));
+            let tools = add(ui, content, hstack(4.0, Edges::ZERO), line);
+            let rename = add(
+                ui,
+                tools,
+                text_input("", &format!("Rename {name} to…")),
+                LayoutItem::fill(),
+            );
+            parts.rename = Some(rename);
+            parts.named.push(("input:rename".into(), rename));
+            let a = cmd(parts, Command::RenameAsset);
+            let b = add(ui, tools, button("Rename", a), fixed(66.0, row));
+            parts.named.push(("button:Rename".into(), b));
+            let tools = add(ui, content, hstack(4.0, Edges::ZERO), line);
+            let inst = cmd(parts, Command::Instance);
+            let b = add(
+                ui,
+                tools,
+                button("Instance in scene", inst),
+                LayoutItem::fill(),
+            );
+            accent_button(ui, b);
+            parts.named.push(("button:Instance".into(), b));
+            let a = cmd(parts, Command::AssetReferences);
+            let b = add(ui, tools, button("Find uses", a), fixed(84.0, row));
+            parts.named.push(("button:References".into(), b));
         }
         CONSOLE => {
             let log = editor.log();
@@ -2581,7 +2697,8 @@ fn build_panel(
             let history = editor.session().history();
             let items: Vec<UiText> = history
                 .iter()
-                .map(|c| UiText::literal(c.to_line()))
+                .enumerate()
+                .map(|(i, c)| UiText::literal(format!("{:>3}   {}", i + 1, c.summary())))
                 .collect();
             let n = items.len();
             add(
@@ -2921,6 +3038,7 @@ fn asset_items(browser: &AssetBrowser, folder: &str) -> Vec<AssetItem> {
     folders
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_inspector(
     ui: &mut Ui,
     content: NodeId,
@@ -2929,6 +3047,7 @@ fn build_inspector(
     cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
     component_index: usize,
     row: f32,
+    width: f32,
 ) {
     let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
     let state = editor.state();
@@ -2958,7 +3077,7 @@ fn build_inspector(
         ui,
         name_row,
         label("name", TextStyle::Small),
-        fixed(92.0, row),
+        fixed((width * 0.32).clamp(64.0, 110.0), row).with_align(quasar_ui::Align::Center),
     );
     parts.name = Some(add(
         ui,
@@ -2985,21 +3104,49 @@ fn build_inspector(
             line,
         );
     }
+    let label_width = (width * 0.32).clamp(64.0, 110.0);
     for (component, value) in components {
-        let head = add(ui, content, hstack(4.0, Edges::ZERO), line);
-        let title = add(
+        add(ui, content, Widget::Spacer, fixed(1.0, 2.0));
+        // A header band per component.
+        let head = add(
+            ui,
+            content,
+            hstack(4.0, Edges::new(8.0, 0.0, 2.0, 0.0)),
+            line,
+        );
+        let theme = ui.theme().clone();
+        let _ = ui.set_style(
+            head,
+            Some(NodeStyle::filled(theme.panel_alt).with_radius(4.0)),
+        );
+        let dot = add(
+            ui,
+            head,
+            label("●", TextStyle::Small),
+            LayoutItem::auto().with_align(quasar_ui::Align::Center),
+        );
+        let _ = ui.set_text_color(dot, Some(theme.accent));
+        add(
             ui,
             head,
             label(component, TextStyle::Body),
-            LayoutItem::fill(),
+            LayoutItem::fill().with_align(quasar_ui::Align::Center),
         );
-        let accent = ui.theme().accent;
-        let _ = ui.set_text_color(title, Some(accent));
         let a = cmd(parts, Command::RemoveComponent(component.clone()));
-        let b = add(ui, head, button("✕", a), fixed(28.0, row));
+        let b = add(
+            ui,
+            head,
+            button("✕", a),
+            fixed(24.0, row - 4.0).with_align(quasar_ui::Align::Center),
+        );
+        flat_button(ui, b);
+        let _ = ui.set_tooltip(
+            b,
+            Some(quasar_ui::Tooltip::text(format!("Remove {component}"))),
+        );
         parts.named.push((format!("button:remove {component}"), b));
         let rows = property_rows(&id, component, value);
-        if let Ok(grid) = PropertyGrid::build(ui, content, rows, 92.0, row) {
+        if let Ok(grid) = PropertyGrid::build(ui, content, rows, label_width, row) {
             parts.grids.push(grid);
         }
         for (name, build) in &editor.plugins().inspectors {
@@ -3012,6 +3159,7 @@ fn build_inspector(
     let components = editor.schema().components();
     if !components.is_empty() {
         let index = component_index.min(components.len() - 1);
+        add(ui, content, Widget::Spacer, fixed(1.0, 6.0));
         let add_row = add(ui, content, hstack(4.0, Edges::ZERO), line);
         parts.component_choice = Some(add(
             ui,
@@ -3025,7 +3173,8 @@ fn build_inspector(
             LayoutItem::fill(),
         ));
         let a = cmd(parts, Command::AddComponent);
-        let b = add(ui, add_row, button("Add component", a), fixed(120.0, row));
+        let b = add(ui, add_row, button("+ Add component", a), fixed(132.0, row));
+        accent_button(ui, b);
         parts.named.push(("button:Add component".into(), b));
     }
 }
@@ -3165,6 +3314,34 @@ pub fn property_request(
 
 // Small widget helpers. Every add targets a node just created, so it
 // cannot fail.
+/// A button that shows only its text until hovered.
+fn flat_button(ui: &mut Ui, node: NodeId) {
+    let _ = ui.set_style(node, Some(NodeStyle::transparent().with_radius(4.0)));
+    let _ = ui.set_colors(
+        node,
+        Some(WidgetColors {
+            background: Some(Color::TRANSPARENT),
+            ..WidgetColors::default()
+        }),
+    );
+}
+
+/// The panel's main button, in the accent colour.
+fn accent_button(ui: &mut Ui, node: NodeId) {
+    let theme = ui.theme().clone();
+    let _ = ui.set_style(node, Some(NodeStyle::transparent().with_radius(4.0)));
+    let _ = ui.set_colors(
+        node,
+        Some(WidgetColors {
+            background: Some(theme.button_active),
+            hover: Some(theme.button_active.lerp(Color::WHITE, 0.12)),
+            active: Some(theme.accent),
+            text: Some(Color::WHITE),
+            ..WidgetColors::default()
+        }),
+    );
+}
+
 fn add(ui: &mut Ui, parent: NodeId, widget: Widget, item: LayoutItem) -> NodeId {
     ui.add_child(parent, widget, item)
         .expect("workbench parent")

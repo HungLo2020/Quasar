@@ -11,7 +11,17 @@
 //! moves a panel next to or into another stack (with
 //! [`DockFrame::drop_side`] choosing the side), and [`DockLayout::remove`]
 //! closes one, collapsing empty splits.
+//!
+//! [`DockArea`] is the ready-made interactive dock built on this data: it
+//! adds tab bars, splitters and drop previews to a [`crate::Ui`] and turns
+//! pointer input into layout changes, so a game or tool gets resizable,
+//! movable, closable and maximizable panels by calling `build`, `finish`,
+//! `event` and `pointer` once a frame (see its docs).
 use crate::math::{Rect, Vec2};
+
+#[path = "dock_area.rs"]
+mod area;
+pub use area::{DockArea, DockAreaEvent, DockCursor, DockStyle};
 
 /// How a split divides its rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +137,24 @@ impl DockNode {
 
     fn is_empty(&self) -> bool {
         matches!(self, Self::Tabs { panels, .. } if panels.is_empty())
+    }
+
+    fn first_panel(&self) -> Option<&str> {
+        match self {
+            Self::Tabs { panels, .. } => panels.first().map(String::as_str),
+            Self::Split { first, second, .. } => {
+                first.first_panel().or_else(|| second.first_panel())
+            }
+        }
+    }
+
+    fn at(&self, path: &[u8]) -> Option<&DockNode> {
+        match (path.split_first(), self) {
+            (None, node) => Some(node),
+            (Some((0, rest)), Self::Split { first, .. }) => first.at(rest),
+            (Some((1, rest)), Self::Split { second, .. }) => second.at(rest),
+            _ => None,
+        }
     }
 }
 
@@ -273,6 +301,113 @@ impl DockFrame {
                 .unwrap_or(DockSide::Center)
         };
         Some((target, side))
+    }
+}
+
+/// Where a dragged panel would land (see [`DockFrame::drop_at`] and
+/// [`DockLayout::apply_drop`]).
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum DockDrop {
+    /// Beside the stack holding `target`, or into it ([`DockSide::Center`]).
+    Stack { target: String, side: DockSide },
+    /// Into the stack holding `target` as tab number `index`.
+    Tab { target: String, index: usize },
+    /// Along a whole edge of the dock area.
+    Edge(DockSide),
+}
+
+/// Share of the dock area a panel dropped on an outer edge takes.
+pub const EDGE_SHARE: f32 = 0.25;
+
+impl DockFrame {
+    /// Where a panel dropped at `point` would go: a tab bar (between
+    /// tabs), an outer edge of `area` within `edge` units, or a side or
+    /// the middle of the stack under the point.
+    pub fn drop_at(&self, point: Vec2, area: Rect, edge: f32) -> Option<DockDrop> {
+        if !area.contains(point) {
+            return None;
+        }
+        // Tab bars win over the outer edge (the top row's bars touch it).
+        for stack in &self.stacks {
+            if stack.tab_bar.contains(point)
+                && let Some(first) = stack.tabs.first()
+            {
+                let index = stack
+                    .tabs
+                    .iter()
+                    .filter(|t| t.rect.x + t.rect.width / 2.0 < point.x)
+                    .count();
+                return Some(DockDrop::Tab {
+                    target: first.panel.clone(),
+                    index,
+                });
+            }
+        }
+        let near = [
+            (point.x - area.x, DockSide::Left),
+            (area.x + area.width - point.x, DockSide::Right),
+            (point.y - area.y, DockSide::Top),
+            (area.y + area.height - point.y, DockSide::Bottom),
+        ];
+        if let Some((_, side)) = near
+            .iter()
+            .filter(|(d, _)| *d < edge)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+        {
+            return Some(DockDrop::Edge(*side));
+        }
+        self.drop_side(point)
+            .map(|(target, side)| DockDrop::Stack { target, side })
+    }
+
+    /// The rectangle a drop would fill, for drawing a preview: the half of
+    /// a stack, its content area, an edge strip, or a thin insertion mark
+    /// in a tab bar.
+    pub fn drop_preview(&self, drop: &DockDrop, area: Rect) -> Option<Rect> {
+        match drop {
+            DockDrop::Edge(side) => {
+                let w = area.width * EDGE_SHARE;
+                let h = area.height * EDGE_SHARE;
+                Some(match side {
+                    DockSide::Left => Rect::new(area.x, area.y, w, area.height),
+                    DockSide::Right => Rect::new(area.x + area.width - w, area.y, w, area.height),
+                    DockSide::Top => Rect::new(area.x, area.y, area.width, h),
+                    DockSide::Bottom => Rect::new(area.x, area.y + area.height - h, area.width, h),
+                    DockSide::Center => area,
+                })
+            }
+            DockDrop::Stack { target, side } => {
+                let s = self.stack_of(target)?;
+                let r = s.rect;
+                Some(match side {
+                    DockSide::Left => Rect::new(r.x, r.y, r.width / 2.0, r.height),
+                    DockSide::Right => Rect::new(r.x + r.width / 2.0, r.y, r.width / 2.0, r.height),
+                    DockSide::Top => Rect::new(r.x, r.y, r.width, r.height / 2.0),
+                    DockSide::Bottom => {
+                        Rect::new(r.x, r.y + r.height / 2.0, r.width, r.height / 2.0)
+                    }
+                    DockSide::Center => s.content,
+                })
+            }
+            DockDrop::Tab { target, index } => {
+                let s = self.stack_of(target)?;
+                let x = match s.tabs.get(*index) {
+                    Some(t) => t.rect.x,
+                    None => s
+                        .tabs
+                        .last()
+                        .map_or(s.tab_bar.x, |t| t.rect.x + t.rect.width),
+                };
+                Some(Rect::new(
+                    x - 1.5,
+                    s.tab_bar.y + 2.0,
+                    3.0,
+                    s.tab_bar.height - 4.0,
+                ))
+            }
+        }
     }
 }
 
@@ -431,6 +566,151 @@ impl DockLayout {
             }
         }
         Ok(())
+    }
+
+    /// Moves `panel` to a whole edge of the layout, taking `share` (0..1)
+    /// of the room.
+    pub fn dock_edge(&mut self, panel: &str, side: DockSide, share: f32) -> Result<(), DockError> {
+        if self.panels().iter().all(|p| p == panel) {
+            if self.contains(panel) {
+                return Err(DockError::SelfDock(panel.into()));
+            }
+            self.root = DockNode::tabs(&[panel]);
+            return Ok(());
+        }
+        self.root.remove(panel);
+        if self.root.is_empty() {
+            self.root = DockNode::tabs(&[panel]);
+            return Ok(());
+        }
+        let new = DockNode::tabs(&[panel]);
+        let old = std::mem::replace(&mut self.root, DockNode::tabs(&[]));
+        let share = share.clamp(0.05, 0.95);
+        self.root = match side {
+            DockSide::Left => DockNode::split(DockAxis::Horizontal, share, new, old),
+            DockSide::Right => DockNode::split(DockAxis::Horizontal, 1.0 - share, old, new),
+            DockSide::Top => DockNode::split(DockAxis::Vertical, share, new, old),
+            DockSide::Bottom => DockNode::split(DockAxis::Vertical, 1.0 - share, old, new),
+            DockSide::Center => {
+                self.root = old;
+                return self.dock_center_anywhere(panel);
+            }
+        };
+        Ok(())
+    }
+
+    fn dock_center_anywhere(&mut self, panel: &str) -> Result<(), DockError> {
+        match self.root.first_panel().map(str::to_owned) {
+            Some(first) => self.dock(panel, &first, DockSide::Center),
+            None => {
+                self.root = DockNode::tabs(&[panel]);
+                Ok(())
+            }
+        }
+    }
+
+    /// Puts `panel` into the stack holding `target` as tab `index` (moving
+    /// it within that stack when it is already there) and shows it.
+    pub fn insert_tab(&mut self, panel: &str, target: &str, index: usize) -> Result<(), DockError> {
+        if !self.contains(target) {
+            return Err(DockError::UnknownPanel(target.into()));
+        }
+        let mut path = Vec::new();
+        self.root.stack_path(target, &mut path);
+        let same = matches!(self.root.at(&path), Some(DockNode::Tabs { panels, .. }) if panels.iter().any(|p| p == panel));
+        let mut index = index;
+        if same {
+            if let Some(DockNode::Tabs { panels, .. }) = self.root.at(&path)
+                && let Some(old) = panels.iter().position(|p| p == panel)
+                && old < index
+            {
+                index -= 1;
+            }
+        } else if panel == target {
+            return Err(DockError::SelfDock(panel.into()));
+        }
+        let before = self.clone();
+        self.root.remove(panel);
+        let mut path = Vec::new();
+        if !self.root.stack_path(target, &mut path) {
+            *self = before;
+            return Err(DockError::SelfDock(panel.into()));
+        }
+        if let Some(DockNode::Tabs { panels, active }) = self.root.at_mut(&path) {
+            let i = index.min(panels.len());
+            panels.insert(i, panel.to_owned());
+            *active = i;
+        }
+        Ok(())
+    }
+
+    /// Applies a drop (see [`DockFrame::drop_at`]); edges take
+    /// [`EDGE_SHARE`] of the room.
+    pub fn apply_drop(&mut self, panel: &str, drop: &DockDrop) -> Result<(), DockError> {
+        match drop {
+            DockDrop::Stack { target, side } => self.dock(panel, target, *side),
+            DockDrop::Tab { target, index } => self.insert_tab(panel, target, *index),
+            DockDrop::Edge(side) => self.dock_edge(panel, *side, EDGE_SHARE),
+        }
+    }
+
+    /// Where `panel` sits, as a place to put it back after closing it: a
+    /// panel of its stack (with [`DockSide::Center`]), or the first panel
+    /// beside its stack and the side it was on. `None` when it is alone
+    /// or not in the layout.
+    pub fn placement(&self, panel: &str) -> Option<(String, DockSide)> {
+        let mut path = Vec::new();
+        if !self.root.stack_path(panel, &mut path) {
+            return None;
+        }
+        if let Some(DockNode::Tabs { panels, .. }) = self.root.at(&path)
+            && let Some(other) = panels.iter().find(|p| *p != panel)
+        {
+            return Some((other.clone(), DockSide::Center));
+        }
+        let last = path.pop()?;
+        let DockNode::Split {
+            axis,
+            first,
+            second,
+            ..
+        } = self.root.at(&path)?
+        else {
+            return None;
+        };
+        let (sibling, side) = match (axis, last) {
+            (DockAxis::Horizontal, 0) => (second, DockSide::Left),
+            (DockAxis::Horizontal, _) => (first, DockSide::Right),
+            (DockAxis::Vertical, 0) => (second, DockSide::Top),
+            (DockAxis::Vertical, _) => (first, DockSide::Bottom),
+        };
+        sibling.first_panel().map(|p| (p.to_owned(), side))
+    }
+
+    /// The stack holding `panel`, alone (for showing it maximized).
+    pub fn stack_alone(&self, panel: &str) -> Option<DockLayout> {
+        let mut path = Vec::new();
+        if !self.root.stack_path(panel, &mut path) {
+            return None;
+        }
+        self.root.at(&path).cloned().map(DockLayout::new)
+    }
+
+    /// Puts `panel` back: next to the panel and side given (when that
+    /// panel is still there), otherwise as a tab of the first stack.
+    /// Shows it if it is already in the layout.
+    pub fn restore(&mut self, panel: &str, near: Option<&(String, DockSide)>) {
+        if self.contains(panel) {
+            self.activate(panel);
+            return;
+        }
+        if let Some((target, side)) = near
+            && self.contains(target)
+            && self.dock(panel, target, *side).is_ok()
+        {
+            return;
+        }
+        let _ = self.dock_center_anywhere(panel);
     }
 }
 

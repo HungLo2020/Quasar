@@ -164,6 +164,27 @@ pub enum EditorAction {
     },
     #[serde(rename = "layout.set")]
     LayoutSet { layout: Value },
+    /// Shows a panel: brings its tab to the front, or opens it (beside
+    /// `target` on `side`, else as a tab of the first stack).
+    #[serde(rename = "panel.open")]
+    PanelOpen {
+        panel: String,
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        side: Option<quasar_ui::dock::DockSide>,
+    },
+    #[serde(rename = "panel.close")]
+    PanelClose { panel: String },
+    /// Moves a panel next to (or, with side `center`, into the stack of)
+    /// `target`, or along a whole edge of the window without `target`.
+    #[serde(rename = "panel.move")]
+    PanelMove {
+        panel: String,
+        #[serde(default)]
+        target: Option<String>,
+        side: quasar_ui::dock::DockSide,
+    },
     #[serde(rename = "play")]
     Play {
         /// Run the game as its own process (the project's `play_command`)
@@ -461,6 +482,10 @@ fn info(name: &str, description: &str, args: Value, edits_scene: bool) -> Action
     }
 }
 
+fn side_schema() -> Value {
+    json!({"type": "string", "enum": ["left", "right", "top", "bottom", "center"]})
+}
+
 /// Every built-in action.
 pub fn catalog() -> Vec<ActionInfo> {
     let none = object(json!({}), &[]);
@@ -698,6 +723,30 @@ pub fn catalog() -> Vec<ActionInfo> {
             "layout.set",
             "Replaces the dock layout.",
             object(json!({"layout": {"type": "object"}}), &["layout"]),
+            false,
+        ),
+        info(
+            "panel.open",
+            "Shows a panel (Scene, Viewport, Inspector, Assets, Console, Terminal, Code, History, Profiler, Memory or a plugin panel): brings its tab to the front, or opens a closed one beside `target` on `side` (left, right, top, bottom or center), else as a tab of the first stack.",
+            object(
+                json!({"panel": {"type": "string"}, "target": {"type": "string"}, "side": side_schema()}),
+                &["panel"],
+            ),
+            false,
+        ),
+        info(
+            "panel.close",
+            "Closes a panel (the Viewport stays). `panel.open` brings it back.",
+            object(json!({"panel": {"type": "string"}}), &["panel"]),
+            false,
+        ),
+        info(
+            "panel.move",
+            "Moves a panel beside another panel's stack (`side` left, right, top or bottom), into it as a tab (`center`), or, without `target`, along a whole edge of the window (e.g. the Terminal to the right: {\"panel\": \"Terminal\", \"side\": \"right\"}).",
+            object(
+                json!({"panel": {"type": "string"}, "target": {"type": "string"}, "side": side_schema()}),
+                &["panel", "side"],
+            ),
             false,
         ),
         info(

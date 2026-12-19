@@ -295,12 +295,52 @@ measurable rather than anecdotal.
   both demos own their TOML schema.
 - No accessibility tree or screen-reader bridge.
 - No virtualized list recycling; `List` draws all items.
-- No docking, split panes, trees, tables, property inspectors, clipboard
-  adapter or live embedded viewport widget yet; these extend the same shared
-  UI foundation rather than a separate editor toolkit.
+- No tables yet. Docking (`dock`), trees (`tree`), property inspectors
+  (`property`) and embedded viewports (`viewport`) exist; see
+  [Docking](#docking).
 - One `Ui` targets one viewport; multi-window is not modelled.
 - Audits are read-only and cover MicroMages, Jackal, MissileCommand and MattMC.
   BlackOps was unavailable locally and was not inspected.
+
+## Docking
+
+`quasar_ui::dock` arranges panels in tab stacks divided by resizable splits.
+`DockLayout` is plain data (serializable with the `serde` feature), so a
+game saves it in its settings and an agent or test sets it. `DockArea` is the
+interactive dock on top of it:
+
+```rust
+use quasar_ui::dock::{DockArea, DockAxis, DockLayout, DockNode};
+
+let mut dock = DockArea::new(DockLayout::new(DockNode::split(
+    DockAxis::Horizontal,
+    0.75,
+    DockNode::tabs(&["Map"]),
+    DockNode::tabs(&["Party", "Log"]),
+)));
+dock.set_fixed(&["Map"]); // no close button
+
+// Each frame: `root` is an absolute-layout panel at `origin`.
+for (panel, rect) in dock.build(&mut ui, root, origin, area, &|t| measure(t)) {
+    // add the panel's widgets at `rect`
+}
+dock.finish(&mut ui, root, origin); // splitters and drag preview on top
+// After `ui.update`:
+for event in &frame.events {
+    if let Some(change) = dock.event(event) { /* rebuild; save on Changed */ }
+}
+if let Some(change) = dock.pointer(input.pointer, input.primary_down) { /* same */ }
+```
+
+People drag splitters to resize, drag tabs to move panels (onto a tab bar, a
+side or the middle of a stack, or an outer edge of the dock, with a preview),
+close tabs with × or a middle-click, double-click a tab to maximize its
+stack, and the host reopens panels with `DockArea::show` (they return where
+they were). `DockArea::cursor` says which pointer shape suits (resize arrows
+over splitters). The same changes are available as data operations on
+`DockLayout`: `dock`, `dock_edge`, `insert_tab`, `remove`, `restore` and
+`apply_drop`. Colours come from the theme (`DockStyle::from_theme`) unless
+`DockArea::style` is set.
 
 ## Localisation
 

@@ -121,3 +121,7 @@ required-features = ["gui"]
 [[test]]
 name = "cli"
 required-features = ["tools"]
+
+[[test]]
+name = "ui_tour"
+required-features = ["gui"]

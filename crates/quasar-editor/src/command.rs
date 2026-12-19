@@ -66,6 +66,53 @@ pub enum EditCommand {
 }
 
 impl EditCommand {
+    /// A short description for people (the History panel): "Add node
+    /// coin under spinner", "Set coin:Transform.scale = [1,1,1]".
+    pub fn summary(&self) -> String {
+        fn short(v: &Value) -> String {
+            let t = v.to_string();
+            if t.chars().count() > 40 {
+                format!("{}…", t.chars().take(39).collect::<String>())
+            } else {
+                t
+            }
+        }
+        match self {
+            Self::AddNode { id, parent, .. } => match parent {
+                Some(p) => format!("Add node {id} under {p}"),
+                None => format!("Add node {id}"),
+            },
+            Self::RemoveNode { id } => format!("Delete {id}"),
+            Self::Reparent { id, parent } => match parent {
+                Some(p) => format!("Move {id} under {p}"),
+                None => format!("Move {id} to the top level"),
+            },
+            Self::Rename { id, name } => format!("Rename {id} to \"{name}\""),
+            Self::SetComponent { id, component, .. } => format!("Set {component} on {id}"),
+            Self::RemoveComponent { id, component } => format!("Remove {component} from {id}"),
+            Self::SetField { address, value } => format!("Set {address} = {}", short(value)),
+            Self::SetInstance { id, scene } => match scene {
+                Some(s) => format!("Make {id} an instance of {s}"),
+                None => format!("Unpack instance {id}"),
+            },
+            Self::SetOverride { id, key, .. } => format!("Override {key} on {id}"),
+            Self::SetMetadata { key, .. } => format!("Set scene metadata {key}"),
+            Self::Batch { commands } => match commands.as_slice() {
+                [] => "Nothing".to_owned(),
+                [one] => one.summary(),
+                // A new node and its components reads as the new node.
+                [Self::AddNode { id, .. }, rest @ ..]
+                    if rest
+                        .iter()
+                        .all(|c| matches!(c, Self::SetComponent { id: i, .. } if i == id)) =>
+                {
+                    commands[0].summary()
+                }
+                [first, ..] => format!("{} and {} more", first.summary(), commands.len() - 1),
+            },
+        }
+    }
+
     /// Parses one command, or a JSON array of them.
     pub fn parse_many(text: &str) -> Result<Vec<Self>, EditError> {
         let value: Value =

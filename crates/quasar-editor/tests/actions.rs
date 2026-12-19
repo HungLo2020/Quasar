@@ -122,6 +122,19 @@ fn samples() -> Vec<EditorAction> {
         A::LayoutSet {
             layout: Value::Null,
         },
+        A::PanelOpen {
+            panel: "Terminal".into(),
+            target: Some("Inspector".into()),
+            side: Some(quasar_ui::dock::DockSide::Bottom),
+        },
+        A::PanelClose {
+            panel: "Terminal".into(),
+        },
+        A::PanelMove {
+            panel: "Terminal".into(),
+            target: None,
+            side: quasar_ui::dock::DockSide::Right,
+        },
         A::Play { process: false },
         A::Pause {},
         A::Step { ticks: 1 },
@@ -368,4 +381,39 @@ fn save_and_open_resolve_against_the_project() {
         5,
         "the history log replays as an action script"
     );
+}
+
+#[test]
+fn panels_open_close_and_move_by_action() {
+    use quasar_ui::dock::DockSide;
+    let mut e = Editor::new(
+        Scene::new("level"),
+        Arc::new(DataSchema::default()),
+        std::env::temp_dir(),
+    )
+    .unwrap();
+    let mut go = |line: &str| e.perform(ActionRequest::parse_command(line).unwrap());
+    // The Terminal to the right edge of the window.
+    go("panel.move panel=Terminal side=right").unwrap();
+    let layout = go("panel.close panel=History").unwrap();
+    assert!(
+        !layout["panels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "History")
+    );
+    assert!(go("panel.close panel=Viewport").is_err());
+    assert!(go("panel.close panel=History").is_err(), "already closed");
+    go("panel.open panel=History target=Inspector side=top").unwrap();
+    assert!(go("panel.move panel=Scene target=Nope side=left").is_err());
+    let layout = e.dock_layout().unwrap();
+    assert_eq!(
+        layout.placement("History"),
+        Some(("Inspector".into(), DockSide::Top))
+    );
+    let quasar_ui::dock::DockNode::Split { second, .. } = &layout.root else {
+        panic!("a split");
+    };
+    assert_eq!(**second, quasar_ui::dock::DockNode::tabs(&["Terminal"]));
 }

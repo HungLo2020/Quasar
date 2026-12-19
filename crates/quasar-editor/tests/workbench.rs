@@ -331,3 +331,56 @@ fn screen_readers_see_and_use_the_workbench() {
     });
     assert_eq!(p.editor.state().camera.mode, ViewMode::TwoD);
 }
+
+/// Panels move, close and come back with the pointer alone, each change
+/// one `layout.set` that replays.
+#[test]
+fn panels_move_close_and_reopen_by_pointer() {
+    let mut p = Person::new();
+    // Drag the Terminal tab to the right edge of the window.
+    let from = p.at("tab:Terminal");
+    let edge = Vec2::new(p.screen.width - 4.0, p.screen.height / 2.0);
+    p.drag(from, edge, PointerButton::Primary);
+    let layout = p.bench.layout().clone();
+    let quasar_ui::dock::DockNode::Split { second, .. } = &layout.root else {
+        panic!("a split at the root");
+    };
+    assert_eq!(**second, quasar_ui::dock::DockNode::tabs(&["Terminal"]));
+    let sets = |p: &Person| {
+        p.performed
+            .iter()
+            .filter(|r| r.action == "layout.set")
+            .count()
+    };
+    assert_eq!(sets(&p), 2, "one for showing the tab, one for the drop");
+    // Close History with its × (shown once its tab is the active one).
+    p.click("tab:History");
+    p.click("close:History");
+    assert!(!p.bench.layout().contains("History"));
+    // Ctrl+M maximizes the viewport's stack and restores it.
+    let out = p.bench.shortcut(&mut p.editor, "ctrl+m");
+    assert!(out.performed.is_empty(), "maximizing is a view detail");
+    p.frame(UiInput::default());
+    assert!(
+        p.bench.dock().stacks.len() == 1,
+        "the viewport fills the dock"
+    );
+    p.bench.shortcut(&mut p.editor, "ctrl+m");
+    p.frame(UiInput::default());
+    assert!(p.bench.dock().stacks.len() > 1);
+    // An agent (or the Window menu) brings History back.
+    p.editor
+        .perform(ActionRequest::new(
+            "panel.open",
+            json!({"panel": "History"}),
+        ))
+        .unwrap();
+    p.frame(UiInput::default());
+    assert!(p.bench.layout().contains("History"));
+    // Replaying the requests gives the same layout.
+    let mut replay = editor();
+    for r in &p.performed {
+        replay.perform(r.clone()).unwrap();
+    }
+    assert!(replay.dock_layout().unwrap().contains("Terminal"));
+}

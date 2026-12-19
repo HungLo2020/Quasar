@@ -10,6 +10,7 @@ use crate::schema::Schema;
 use crate::state::{EditorState, PlayMode};
 use crate::xform::{self, TRANSFORM, Xform};
 use quasar_scene::{DirAssets, Scene};
+use quasar_ui::dock::DockSide;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -704,6 +705,20 @@ impl Editor {
         Ok(Value::Null)
     }
 
+    /// The dock layout the window shows (the default when none is set).
+    pub fn dock_layout(&self) -> Result<quasar_ui::dock::DockLayout, String> {
+        if self.state.layout.is_null() {
+            return Ok(crate::workbench::default_layout_for(self));
+        }
+        serde_json::from_value(self.state.layout.clone()).map_err(|e| format!("layout: {e}"))
+    }
+
+    fn set_dock_layout(&mut self, layout: &quasar_ui::dock::DockLayout) -> Result<Value, String> {
+        self.state.layout = serde_json::to_value(layout).map_err(|e| e.to_string())?;
+        self.bump()?;
+        Ok(json!({"panels": layout.panels()}))
+    }
+
     fn builtin(&mut self, action: EditorAction) -> Result<Value, String> {
         use EditorAction as A;
         if self.state.play.mode != PlayMode::Stopped
@@ -1222,6 +1237,44 @@ impl Editor {
             A::LayoutSet { layout } => {
                 self.state.layout = layout;
                 self.bump()
+            }
+            A::PanelOpen {
+                panel,
+                target,
+                side,
+            } => {
+                let mut layout = self.dock_layout()?;
+                let near = target.map(|t| (t, side.unwrap_or(DockSide::Center)));
+                if let Some((t, _)) = &near
+                    && !layout.contains(t)
+                {
+                    return Err(format!("no panel '{t}' is open"));
+                }
+                layout.restore(&panel, near.as_ref());
+                self.set_dock_layout(&layout)
+            }
+            A::PanelClose { panel } => {
+                if panel == crate::workbench::VIEWPORT {
+                    return Err("the Viewport can't be closed".into());
+                }
+                let mut layout = self.dock_layout()?;
+                if !layout.remove(&panel) {
+                    return Err(format!("no panel '{panel}' is open"));
+                }
+                self.set_dock_layout(&layout)
+            }
+            A::PanelMove {
+                panel,
+                target,
+                side,
+            } => {
+                let mut layout = self.dock_layout()?;
+                let result = match &target {
+                    Some(t) => layout.dock(&panel, t, side),
+                    None => layout.dock_edge(&panel, side, quasar_ui::dock::EDGE_SHARE),
+                };
+                result.map_err(|e| e.to_string())?;
+                self.set_dock_layout(&layout)
             }
             A::Play { process } => {
                 match self.state.play.mode {

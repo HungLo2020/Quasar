@@ -832,11 +832,27 @@ pub fn workbench_screenshot(
     path: &std::path::Path,
     content: &ViewportContent,
 ) -> Result<(), String> {
+    let mut bench = Workbench::default();
+    let (measure, _) = editor_text()?;
+    let rect = quasar_ui::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+    bench.prepare(editor, rect, 1.0, &measure);
+    render_workbench(&mut bench, editor, size, path, content)
+}
+
+/// Renders a workbench as it stands (menus open, a drag under way) for
+/// `editor` offscreen to a PNG. Drive it with [`Workbench::update`] at
+/// `size` first.
+pub fn render_workbench(
+    bench: &mut Workbench,
+    editor: &Editor,
+    size: (u32, u32),
+    path: &std::path::Path,
+    content: &ViewportContent,
+) -> Result<(), String> {
     let gpu = Gpu::headless().map_err(|e| e.to_string())?;
     let target =
         quasar_frame::OffscreenTarget::new(&gpu, size.0, size.1).map_err(|e| e.to_string())?;
     let (measure, text) = editor_text()?;
-    let mut bench = Workbench::default();
     let mono = crate::mono::MonoFont::new(MONO_SIZE)?;
     bench.code_mut().cell = mono.cell();
     let rect = quasar_ui::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
@@ -845,7 +861,7 @@ pub fn workbench_screenshot(
     view.set_mono(mono);
     view.set_content(&gpu, content).map_err(|e| e.to_string())?;
     let report = target
-        .render(&gpu, |gpu, t| view.commands(gpu, t, &bench, editor))
+        .render(&gpu, |gpu, t| view.commands(gpu, t, bench, editor))
         .map_err(|e| e.to_string())?;
     let image = quasar_frame::Image::new(size.0, size.1, report.rgba).map_err(|e| e.to_string())?;
     image.write_png(path).map_err(|e| e.to_string())?;

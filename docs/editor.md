@@ -194,6 +194,30 @@ Delete, Esc, W / E / R (gizmo mode), F (focus), F5 to F8 (play controls),
 Ctrl+Shift+P or F1 (command palette). Your own bindings come first (see
 below).
 
+### Arranging panels
+
+Every panel sits in a dock (`quasar_ui::dock::DockArea`, the same one games
+can use):
+
+- **Resize**: drag the gap between two panels; it lights up under the
+  pointer.
+- **Move**: drag a panel's tab. Drop it on another tab bar (between tabs) to
+  join that stack, on a side of a panel to split it, on the middle of a panel
+  to add it as a tab, or on an outer edge of the window to give it a whole
+  column or row. A blue preview shows where it lands; Escape cancels.
+- **Close and reopen**: press a tab's × or middle-click it; the Window menu
+  lists every panel with a check mark and reopens a closed one where it was.
+  The Viewport always stays.
+- **Maximize**: double-click a tab, or Window > Maximize panel (Ctrl+M), to
+  give its stack the whole window; again to restore. Window > Reset layout
+  brings back the default arrangement.
+
+The layout is saved with the editor session. Agents arrange panels with
+`panel.move {"panel": "Terminal", "side": "right"}` (a window edge),
+`panel.move {"panel": "History", "target": "Inspector", "side": "bottom"}`,
+`panel.close` and `panel.open`, or replace the whole layout with
+`layout.set`.
+
 ### Command palette, shortcuts and themes
 
 The **command palette** (Ctrl+Shift+P, F1, or View > Command palette)
@@ -231,8 +255,8 @@ project's editor binary can do the same with
 Every gesture is **one** editor action, the same one an agent would send:
 a click is `select`, a whole gizmo drag is one `transform.translate`,
 `transform.rotate` or `transform.scale` (the drag itself only previews), a
-whole camera drag is one `camera.orbit` or `camera.pan`, a splitter drag
-or tab click is one `layout.set`, and an inspector edit is an `edit` with
+whole camera drag is one `camera.orbit` or `camera.pan`, a splitter drag,
+tab click, tab move or tab close is one `layout.set`, and an inspector edit is an `edit` with
 `set_field`. `Workbench::update` returns what it performed, and the
 `workbench` test replays those requests as a script and gets the same
 scene and editor state. Agents can set the layout, camera, gizmo and

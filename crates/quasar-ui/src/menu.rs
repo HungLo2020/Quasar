@@ -59,11 +59,11 @@ impl MenuItem {
         self
     }
 
+    /// The item as one line (what screen readers hear).
     fn text(&self) -> String {
         let tick = match self.checked {
-            Some(true) => "[x] ",
-            Some(false) => "[ ] ",
-            None => "",
+            Some(true) => "✓ ",
+            Some(false) | None => "",
         };
         match &self.shortcut {
             Some(s) => format!("{tick}{}    {s}", self.label),
@@ -111,9 +111,9 @@ fn popup_panel(
     items: &[MenuItem],
     row: f32,
 ) -> UiResult<NodeId> {
-    let height = items.len() as f32 * (row + 2.0)
-        + items.iter().filter(|i| i.separator).count() as f32 * 6.0
-        + 8.0;
+    let height = items.len() as f32 * row
+        + items.iter().filter(|i| i.separator).count() as f32 * SEPARATOR
+        + 10.0;
     // A transparent full-screen catcher closes the menu on an outside click.
     let catcher = ui.add_root(
         Widget::Panel {
@@ -154,49 +154,135 @@ fn popup_panel(
         Widget::Panel {
             layout: PanelLayout::Stack {
                 direction: StackDirection::Vertical,
-                gap: 2.0,
+                gap: 0.0,
             },
-            padding: Edges::all(4.0),
+            padding: Edges::all(5.0),
             clip: true,
             scrollable: false,
         },
         item,
     )?;
+    let theme = ui.theme().clone();
+    ui.set_style(
+        panel,
+        Some(
+            crate::NodeStyle::filled(theme.panel_alt)
+                .with_border(1.0, theme.button_hover)
+                .with_radius(5.0),
+        ),
+    )?;
     Ok(panel)
 }
 
+/// Height of a separator line's row.
+const SEPARATOR: f32 = 9.0;
+/// Room for the check mark left of an item's label.
+const CHECK_ROOM: f32 = 26.0;
+
 fn add_items(ui: &mut Ui, panel: NodeId, items: &[MenuItem], row: f32) -> UiResult<()> {
+    let theme = ui.theme().clone();
+    let absolute = || Widget::Panel {
+        layout: PanelLayout::Absolute,
+        padding: Edges::ZERO,
+        clip: false,
+        scrollable: false,
+    };
     for (i, item) in items.iter().enumerate() {
         if item.separator {
-            ui.add_child(
+            let gap = ui.add_child(
                 panel,
-                Widget::Spacer,
-                LayoutItem::size(Length::Fill, Length::Fixed(4.0)),
+                absolute(),
+                LayoutItem::size(Length::Fill, Length::Fixed(SEPARATOR)),
             )?;
+            ui.set_style(gap, Some(crate::NodeStyle::transparent()))?;
+            let line = ui.add_child(
+                gap,
+                absolute(),
+                LayoutItem::size(Length::Fill, Length::Fixed(1.0))
+                    .with_anchor(crate::Anchor::Center),
+            )?;
+            ui.set_style(line, Some(crate::NodeStyle::filled(theme.button_hover)))?;
         }
-        let node = ui.add_child(
+        // A row: a flat button (click and hover) under the check mark,
+        // the label on the left and the shortcut on the right.
+        let row_node = ui.add_child(
             panel,
+            absolute(),
+            LayoutItem::size(Length::Fill, Length::Fixed(row)),
+        )?;
+        ui.set_style(row_node, Some(crate::NodeStyle::transparent()))?;
+        let node = ui.add_child(
+            row_node,
             Widget::Button {
                 text: UiText::literal(item.text()),
                 action: Some(ActionId::new(MENU_ACTION_BASE | i as u64)),
             },
-            LayoutItem::size(Length::Fill, Length::Fixed(row)),
+            LayoutItem::fill(),
+        )?;
+        ui.set_style(node, Some(crate::NodeStyle::transparent().with_radius(3.0)))?;
+        ui.set_colors(
+            node,
+            Some(crate::WidgetColors {
+                // The button's own text is for screen readers only.
+                text: Some(crate::Color::TRANSPARENT),
+                background: Some(crate::Color::TRANSPARENT),
+                hover: Some(theme.selection),
+                active: Some(theme.button_active),
+                ..Default::default()
+            }),
         )?;
         if !item.enabled {
             ui.set_enabled(node, false)?;
+        }
+        let text = if item.enabled {
+            theme.text
+        } else {
+            theme.disabled
+        };
+        let mut label = |content: String, item: LayoutItem, color: crate::Color| -> UiResult<()> {
+            let l = ui.add_child(
+                row_node,
+                Widget::label(UiText::literal(content), crate::TextStyle::Body),
+                item,
+            )?;
+            ui.set_text_color(l, Some(color))
+        };
+        if item.checked == Some(true) {
+            label(
+                "✓".into(),
+                LayoutItem::anchored(crate::Anchor::Left).with_offset(Vec2::new(8.0, 0.0)),
+                theme.accent,
+            )?;
+        }
+        label(
+            item.label.clone(),
+            LayoutItem::anchored(crate::Anchor::Left).with_offset(Vec2::new(CHECK_ROOM, 0.0)),
+            text,
+        )?;
+        if let Some(keys) = &item.shortcut {
+            label(
+                keys.clone(),
+                LayoutItem::anchored(crate::Anchor::Right).with_offset(Vec2::new(-10.0, 0.0)),
+                theme.dim_text,
+            )?;
         }
     }
     Ok(())
 }
 
 fn popup_width(items: &[MenuItem]) -> f32 {
-    items
+    let label = items
         .iter()
-        .map(|i| i.text().chars().count())
+        .map(|i| i.label.chars().count())
         .max()
-        .unwrap_or(8) as f32
-        * 7.0
-        + 32.0
+        .unwrap_or(8);
+    let keys = items
+        .iter()
+        .filter_map(|i| i.shortcut.as_ref())
+        .map(|k| k.chars().count())
+        .max()
+        .unwrap_or(0);
+    (label + keys) as f32 * 7.6 + CHECK_ROOM + if keys > 0 { 48.0 } else { 24.0 }
 }
 
 /// A menu bar (see the module docs).
@@ -230,14 +316,32 @@ impl MenuBar {
     ) -> UiResult<()> {
         let old = std::mem::take(&mut self.titles);
         for (i, menu) in self.menus.iter().enumerate() {
-            let width = menu.title.chars().count() as f32 * 7.0 + 20.0;
+            let width = menu.title.chars().count() as f32 * 7.5 + 20.0;
             let node = ui.add_child(
                 parent,
                 Widget::Button {
                     text: UiText::literal(menu.title.clone()),
                     action: Some(ActionId::new(MENU_ACTION_BASE | TITLE_BIT | i as u64)),
                 },
-                LayoutItem::size(Length::Fixed(width), Length::Fixed(row)),
+                LayoutItem::size(Length::Fixed(width), Length::Fixed(row - 4.0))
+                    .with_align(crate::Align::Center),
+            )?;
+            // Flat titles: only the hovered or open one is tinted.
+            let theme = ui.theme().clone();
+            ui.set_style(node, Some(crate::NodeStyle::transparent().with_radius(4.0)))?;
+            let open = self.open == Some(i);
+            ui.set_colors(
+                node,
+                Some(crate::WidgetColors {
+                    background: Some(if open {
+                        theme.selection
+                    } else {
+                        crate::Color::TRANSPARENT
+                    }),
+                    hover: Some(theme.button_hover),
+                    active: Some(theme.selection),
+                    ..Default::default()
+                }),
             )?;
             self.titles.push(node);
         }
