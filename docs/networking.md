@@ -114,6 +114,14 @@ server endpoint and a client endpoint that is already connecting;
 The game code is the one it uses for a dedicated server and remote clients,
 and the server app sets `Role::Listen`.
 
+For a server on its own thread (`quasar_runtime::ListenServer`, as in
+Minecraft's integrated server), `ListenLink::threaded(name, config)` returns
+a server and client endpoint on a perfect in-memory link with no shared
+pump: each side updates its own endpoint from its own loop and clock, and
+datagrams arrive as they are sent. `cargo test -p voxel-blocks --test
+server_loop` runs the voxel server that way at 20 Hz next to a client
+rendering at 4 fps, and checks that the client hears every tick.
+
 The voxel fixture (`examples/voxel-blocks/src/net.rs`) runs its 20 Hz
 server behind an endpoint. The client named `player` drives the player and
 other clients are bots with avatar entities. The server steps tick `t` only

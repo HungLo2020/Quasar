@@ -65,8 +65,24 @@ Exclusive systems (`fn(&mut World)`) work in every mode.
   `run_headless`.
 * Host-driven (transitional): a game's existing loop calls `App::frame` or
   `App::fixed_tick`.
+* Server loop: `run_server` for dedicated servers. There are no frames:
+  each iteration runs a configurable order of stages (`Input`, due ticks,
+  `BetweenTicks` background work until a deadline) and sleeps until the next
+  tick. A `PacingPolicy` (default `FixedRate`) decides when to tick, when a
+  server that fell behind skips ahead, and the background-work deadline.
+  While the clock is frozen `FrozenTick` runs instead of ticks; `ServerIdle`
+  with `idle_pause_after` stops ticking when the game reports idle; sprints
+  run ticks back to back without waits and end with a `SprintReport` (#124).
+* Listen server on its own thread: `ListenServer::spawn` runs a server app
+  with `run_server` on a thread with its own world and clock, so client
+  frames and server ticks never wait for each other. Its `ServerHandle`
+  pauses (no replay on resume) and stops it (finish the stage, run
+  `Shutdown`, report saving progress); panics and `AppExit::fail` errors
+  arrive in the client as `ServerEvent`s through `ListenServerPlugin` (#123).
 * Roles: standalone, client, server, listen (server and client in one
-  process over an in-memory transport).
+  process and one app over an in-memory transport). An integrated server on
+  its own thread uses `Role::Server`, so it runs the dedicated server's
+  plugins.
 
 ### Determinism
 

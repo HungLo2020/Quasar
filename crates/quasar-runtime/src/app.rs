@@ -30,6 +30,18 @@ pub struct PostTick;
 /// Games normally use `PostTick`.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TickEnd;
+/// Runs in place of `PreTick`/`FixedTick`/`PostTick` for each step of time
+/// that passes while the [`Clock`] is frozen: the subset of work that must
+/// keep going while the simulation stands still (connection upkeep, keep
+/// alives, chunk sending). The tick counter does not advance.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FrozenTick;
+/// Background work between ticks of a server loop ([`run_server`](crate::run_server)):
+/// task queues, streaming, network handling. It runs repeatedly until the
+/// [`TickDeadline`](crate::TickDeadline) while systems report more work
+/// through [`BetweenTicksWork`](crate::BetweenTicksWork).
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BetweenTicks;
 /// Variable-rate work once per frame: cameras, UI, animation, audio.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Frame;
@@ -247,6 +259,8 @@ impl App {
             FixedTick.intern(),
             PostTick.intern(),
             TickEnd.intern(),
+            FrozenTick.intern(),
+            BetweenTicks.intern(),
             Frame.intern(),
             Extract.intern(),
             Render.intern(),
@@ -465,6 +479,10 @@ impl App {
         for _ in 0..due {
             self.fixed_tick();
         }
+        let frozen = self.world.resource::<Clock>().frozen_ticks_this_frame();
+        for _ in 0..frozen {
+            self.frozen_tick();
+        }
         let start = Instant::now();
         loop {
             let budget = self.world.resource::<Clock>().sprint_budget();
@@ -509,6 +527,13 @@ impl App {
         self.world.run_schedule(FixedTick);
         self.world.run_schedule(PostTick);
         self.world.run_schedule(TickEnd);
+    }
+
+    /// Runs the `FrozenTick` schedule once (the work that continues while the
+    /// clock is frozen). The tick counter does not advance.
+    pub fn frozen_tick(&mut self) {
+        self.startup();
+        self.world.run_schedule(FrozenTick);
     }
 
     /// Runs `n` fixed ticks.

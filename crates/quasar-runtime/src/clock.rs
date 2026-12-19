@@ -1,7 +1,7 @@
 //! The simulation clock.
 
 use quasar_ecs::prelude::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How the clock turns frame time into fixed ticks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +43,27 @@ pub struct Clock {
     backlog: Backlog,
     interpolation: f64,
     ticks_this_frame: u32,
+    frozen_ticks_this_frame: u32,
+    sprint_start: Option<SprintStart>,
+    last_sprint: Option<SprintReport>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SprintStart {
+    at: Instant,
+    tick: u64,
+    mode: ClockMode,
+}
+
+/// What a finished sprint did ([`Clock::last_sprint`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SprintReport {
+    /// Ticks run by the sprint.
+    pub ticks: u64,
+    /// Wall time from [`Clock::sprint`] until the last sprint tick was taken.
+    pub elapsed: Duration,
+    /// Whether [`Clock::stop_sprint`] ended it before every tick ran.
+    pub stopped: bool,
 }
 
 impl Clock {
@@ -70,6 +91,9 @@ impl Clock {
             backlog: Backlog::Drop,
             interpolation: 0.0,
             ticks_this_frame: 0,
+            frozen_ticks_this_frame: 0,
+            sprint_start: None,
+            last_sprint: None,
         }
     }
 
@@ -113,6 +137,14 @@ impl Clock {
         self.ticks_this_frame
     }
 
+    /// Frozen ticks scheduled in the current frame: while the clock is
+    /// frozen, each step of elapsed time runs the `FrozenTick` schedule once
+    /// (connection upkeep and other work that must not stop) instead of a
+    /// full tick.
+    pub fn frozen_ticks_this_frame(&self) -> u32 {
+        self.frozen_ticks_this_frame
+    }
+
     /// Running or frozen.
     pub fn mode(&self) -> ClockMode {
         self.mode
@@ -143,9 +175,57 @@ impl Clock {
     }
 
     /// Runs `ticks` ticks as fast as the frame budget allows, ignoring the
-    /// tick rate (Minecraft's `/tick sprint`).
+    /// tick rate and freeze (Minecraft's `/tick sprint`). When the sprint
+    /// ends the clock returns to the mode it had before, without replaying
+    /// the time the sprint took, and [`last_sprint`](Self::last_sprint)
+    /// reports the ticks run and the time taken.
     pub fn sprint(&mut self, ticks: u64) {
+        if ticks == 0 {
+            self.stop_sprint();
+            return;
+        }
+        if self.sprint_start.is_none() {
+            self.sprint_start = Some(SprintStart {
+                at: Instant::now(),
+                tick: self.tick,
+                mode: self.mode,
+            });
+        }
         self.sprint_remaining = ticks;
+    }
+
+    /// Ends the current sprint early (its report has `stopped` set).
+    pub fn stop_sprint(&mut self) {
+        let stopped = self.sprint_remaining > 0;
+        self.sprint_remaining = 0;
+        self.finish_sprint(stopped);
+    }
+
+    /// Whether a sprint is running.
+    pub fn is_sprinting(&self) -> bool {
+        self.sprint_remaining > 0
+    }
+
+    /// The report of the last finished sprint.
+    pub fn last_sprint(&self) -> Option<SprintReport> {
+        self.last_sprint
+    }
+
+    /// Takes the report of the last finished sprint, so it is seen once.
+    pub fn take_sprint_report(&mut self) -> Option<SprintReport> {
+        self.last_sprint.take()
+    }
+
+    fn finish_sprint(&mut self, stopped: bool) {
+        if let Some(start) = self.sprint_start.take() {
+            self.mode = start.mode;
+            self.accumulator = Duration::ZERO;
+            self.last_sprint = Some(SprintReport {
+                ticks: self.tick - start.tick,
+                elapsed: start.at.elapsed(),
+                stopped,
+            });
+        }
     }
 
     /// Ticks of the current sprint still to run.
@@ -169,6 +249,11 @@ impl Clock {
         self.max_catch_up
     }
 
+    /// The backlog policy.
+    pub fn backlog(&self) -> Backlog {
+        self.backlog
+    }
+
     /// Sets the backlog policy.
     pub fn set_backlog(&mut self, backlog: Backlog) {
         self.backlog = backlog;
@@ -178,7 +263,24 @@ impl Clock {
     /// time. While sprinting this returns 0; the runtime then runs sprint
     /// ticks until the budget is spent (see [`take_sprint_tick`](Self::take_sprint_tick)).
     pub fn plan(&mut self, elapsed: Duration) -> u32 {
+        if self.sprint_remaining == 0 {
+            self.finish_sprint(false);
+        }
         let mut due = 0u32;
+        self.frozen_ticks_this_frame = 0;
+        if self.sprint_remaining == 0 && self.mode == ClockMode::Frozen {
+            // Frozen time still paces the frozen ticks; requested steps
+            // take the place of frozen ticks.
+            self.accumulator += elapsed;
+            let ready = (self.accumulator.as_nanos() / self.step.as_nanos().max(1)) as u64;
+            let take = ready.min(u64::from(self.max_catch_up));
+            self.accumulator -= self.step * take as u32;
+            if ready > take {
+                self.accumulator = Duration::ZERO;
+            }
+            let steps = take.min(self.pending_steps);
+            self.frozen_ticks_this_frame = (take - steps) as u32;
+        }
         if self.sprint_remaining == 0 && self.mode == ClockMode::Running {
             self.accumulator += elapsed;
             let ready = (self.accumulator.as_nanos() / self.step.as_nanos().max(1)) as u64;
@@ -203,14 +305,30 @@ impl Clock {
         due
     }
 
-    /// Consumes one sprint tick if any remain.
+    /// Consumes one sprint tick if any remain. Once none remain the sprint
+    /// is finished and reported.
     pub fn take_sprint_tick(&mut self) -> bool {
         if self.sprint_remaining == 0 {
+            self.finish_sprint(false);
             return false;
         }
         self.sprint_remaining -= 1;
         self.ticks_this_frame += 1;
         true
+    }
+
+    /// Consumes one requested step ([`Clock::step`]) if any remain.
+    pub fn take_step(&mut self) -> bool {
+        if self.pending_steps == 0 {
+            return false;
+        }
+        self.pending_steps -= 1;
+        true
+    }
+
+    /// Requested steps not yet run.
+    pub fn pending_steps(&self) -> u64 {
+        self.pending_steps
     }
 
     /// Advances the tick counter and simulated time (called by the runtime

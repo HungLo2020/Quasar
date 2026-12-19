@@ -12,11 +12,21 @@
 //!
 //! 1. `Input`
 //! 2. For every due tick: `PreTick`, `FixedTick`, `PostTick`, then the
-//!    engine's `TickEnd` (state hashing in deterministic mode)
+//!    engine's `TickEnd` (state hashing in deterministic mode); while the
+//!    clock is frozen, `FrozenTick` once per step instead
 //! 3. `Frame`, `Extract`, `Render`
 //!
 //! The [`Clock`] decides how many ticks are due: fixed rate (20 Hz by
 //! default) with a catch-up cap, plus freeze, single-step and sprint.
+//!
+//! # Server loops
+//!
+//! [`run_server`] is the loop for servers: instead of frames it runs a
+//! configurable order of stages per iteration (`Input`, due ticks,
+//! `BetweenTicks` background work until a deadline), paced by a
+//! [`PacingPolicy`]. It supports idle pause and sprints without waits.
+//! [`ListenServer`] runs the same loop on its own thread with its own world
+//! and clock, for singleplayer (an integrated server) next to a client app.
 //!
 //! # Executors
 //!
@@ -43,12 +53,14 @@ pub mod determinism;
 mod input;
 mod jobs;
 mod run;
+mod server;
 
 pub use app::{
-    App, AppExit, Extract, FixedTick, Frame, Input as InputSchedule, Plugin, Plugins, PostTick,
-    PreTick, Render, Role, ScheduleMode, Shutdown, Startup, Suspend, TickEnd,
+    App, AppExit, BetweenTicks, Extract, FixedTick, Frame, FrozenTick, Input as InputSchedule,
+    Plugin, Plugins, PostTick, PreTick, Render, Role, ScheduleMode, Shutdown, Startup, Suspend,
+    TickEnd,
 };
-pub use clock::{Backlog, Clock, ClockMode, FrameTime, TimeSource};
+pub use clock::{Backlog, Clock, ClockMode, FrameTime, SprintReport, TimeSource};
 pub use input::Input;
 pub use jobs::{EngineJobs, JobsPlugin, split_workers};
 #[cfg(feature = "desktop")]
@@ -59,6 +71,11 @@ pub use run::{
     run_windowed,
 };
 pub use run::{HeadlessRun, run_headless};
+pub use server::{
+    BetweenTicksWork, FixedRate, ListenServer, ListenServerPlugin, LoopStage, PacingContext,
+    PacingDecision, PacingPolicy, ServerEvent, ServerHandle, ServerIdle, ServerLoopStats,
+    ServerPacing, ServerProgress, ServerRun, ServerStatus, TickDeadline, run_server,
+};
 
 pub use quasar_ecs as ecs;
 
@@ -90,9 +107,13 @@ pub mod prelude {
         WindowedConfig, run_windowed,
     };
     pub use crate::{
-        App, AppExit, Backlog, Clock, ClockMode, EngineJobs, Extract, FixedTick, Frame, FrameTime,
-        HeadlessRun, Input, InputSchedule, JobsPlugin, Plugin, PostTick, PreTick, Render, Role,
-        ScheduleMode, Shutdown, Startup, Suspend, TickEnd, TimeSource, run_headless,
+        App, AppExit, Backlog, BetweenTicks, BetweenTicksWork, Clock, ClockMode, EngineJobs,
+        Extract, FixedRate, FixedTick, Frame, FrameTime, FrozenTick, HeadlessRun, Input,
+        InputSchedule, JobsPlugin, ListenServer, ListenServerPlugin, LoopStage, PacingContext,
+        PacingDecision, PacingPolicy, Plugin, PostTick, PreTick, Render, Role, ScheduleMode,
+        ServerEvent, ServerHandle, ServerIdle, ServerLoopStats, ServerPacing, ServerProgress,
+        ServerRun, ServerStatus, Shutdown, SprintReport, Startup, Suspend, TickDeadline, TickEnd,
+        TimeSource, run_headless, run_server,
     };
     pub use quasar_ecs::prelude::*;
 }
