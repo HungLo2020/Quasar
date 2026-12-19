@@ -42,6 +42,8 @@ pub mod editor;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod inspect;
+#[cfg(feature = "tools")]
+pub mod play;
 pub mod project;
 #[cfg(feature = "tools")]
 pub mod remote;
@@ -74,7 +76,7 @@ pub use state::{
 /// A project's `editor/src/main.rs` is
 ///
 /// ```no_run
-/// # struct MyGame;
+/// # #[derive(Clone)] struct MyGame;
 /// # impl quasar_runtime::Plugin for MyGame { fn build(&self, _: &mut quasar_runtime::App) {} }
 /// fn main() -> std::process::ExitCode {
 ///     quasar_editor::run(MyGame)
@@ -87,7 +89,7 @@ pub use state::{
 /// directory or above (or `QUASAR_PROJECT`). See [`cli`] for the command
 /// line; with no arguments the window opens on the project's main scene.
 #[cfg(feature = "tools")]
-pub fn run(game: impl quasar_runtime::Plugin) -> std::process::ExitCode {
+pub fn run(game: impl quasar_runtime::Plugin + Clone) -> std::process::ExitCode {
     let context = match game_context(game) {
         Ok(c) => c,
         Err(e) => {
@@ -101,9 +103,9 @@ pub fn run(game: impl quasar_runtime::Plugin) -> std::process::ExitCode {
 /// The command-line context for `game`: its registered types and the
 /// project found from the working directory.
 #[cfg(feature = "tools")]
-pub fn game_context(game: impl quasar_runtime::Plugin) -> Result<cli::Context, String> {
+pub fn game_context(game: impl quasar_runtime::Plugin + Clone) -> Result<cli::Context, String> {
     let mut app = quasar_runtime::App::new();
-    app.add_plugins(game);
+    app.add_plugins(game.clone());
     let registry = app
         .world_mut()
         .remove_resource::<quasar_reflect::TypeRegistry>()
@@ -113,10 +115,23 @@ pub fn game_context(game: impl quasar_runtime::Plugin) -> Result<cli::Context, S
         .as_ref()
         .map(|p| format!("{} editor", p.name))
         .unwrap_or_else(|| "editor".into());
+    let assets = project
+        .as_ref()
+        .map(Project::assets_path)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let make: play::AppFactory = std::sync::Arc::new(move || {
+        let mut app = quasar_runtime::App::new();
+        app.add_plugins(game.clone());
+        app
+    });
+    let play: cli::PlayFactory = std::sync::Arc::new(move || {
+        Box::new(play::GamePlay::new(make.clone(), assets.clone())) as Box<dyn PlayHost>
+    });
     Ok(cli::Context {
         registry: Some(registry),
         project,
         program,
+        play: Some(play),
         ..Default::default()
     })
 }

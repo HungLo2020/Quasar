@@ -227,6 +227,15 @@ impl Context {
         if let Some(play) = &self.play {
             editor.set_play_host(Some(play()));
         }
+        #[cfg(feature = "tools")]
+        if let Some(p) = &self.project
+            && let Some(command) = &p.play_command
+        {
+            editor.set_process_play_host(Some(Box::new(crate::play::ProcessPlay::new(
+                command.clone(),
+                p.root.clone(),
+            ))));
+        }
         #[cfg(feature = "gui")]
         editor.set_screenshot_hook(Some(crate::gui::offscreen_hook(self.painter.clone())));
         if let Some(setup) = &self.setup {

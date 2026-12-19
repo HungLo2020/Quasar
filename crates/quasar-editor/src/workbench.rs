@@ -283,7 +283,8 @@ impl Workbench {
 
     /// Nodes as the viewport shows them, with a gizmo drag's preview.
     pub fn world(&self, editor: &Editor) -> BTreeMap<String, Xform> {
-        let world = view::shown(editor.scene(), &editor.state().hidden);
+        let scene = editor.live_scene().unwrap_or(editor.scene());
+        let world = view::shown(scene, &editor.state().hidden);
         match &self.preview {
             Some(action) => view::preview(editor.scene(), &world, action),
             None => world,
@@ -380,7 +381,7 @@ impl Workbench {
             "e" if !typing => Some(gizmo_mode(GizmoMode::Rotate)),
             "r" if !typing => Some(gizmo_mode(GizmoMode::Scale)),
             "f" if !typing => Some(EditorAction::CameraFocus { ids: None }),
-            "f5" => Some(EditorAction::Play {}),
+            "f5" => Some(EditorAction::Play { process: false }),
             "f6" => Some(EditorAction::Pause {}),
             "f7" => Some(EditorAction::Step { ticks: 1 }),
             "f8" => Some(EditorAction::Stop { keep: false }),
@@ -1079,7 +1080,7 @@ impl Workbench {
             &mut parts,
             "Play",
             play == PlayMode::Playing,
-            act(EditorAction::Play {}),
+            act(EditorAction::Play { process: false }),
             56.0,
         );
         toggle(
@@ -1313,7 +1314,11 @@ fn menus(view: ViewMode) -> Vec<Menu> {
         Menu::new(
             "Play",
             vec![
-                MenuItem::new("Play", a(EditorAction::Play {})).shortcut("F5"),
+                MenuItem::new("Play", a(EditorAction::Play { process: false })).shortcut("F5"),
+                MenuItem::new(
+                    "Play as separate process",
+                    a(EditorAction::Play { process: true }),
+                ),
                 MenuItem::new("Pause", a(EditorAction::Pause {})).shortcut("F6"),
                 MenuItem::new("Step", a(EditorAction::Step { ticks: 1 })).shortcut("F7"),
                 MenuItem::new("Stop", a(EditorAction::Stop { keep: false })).shortcut("F8"),
@@ -1620,6 +1625,9 @@ fn build_inspector(
     let Some(node) = editor.scene().node(&id) else {
         return;
     };
+    // In play mode the inspector shows the play world's values.
+    let live = editor.live_scene().and_then(|s| s.node(&id));
+    let components = live.map_or(&node.components, |n| &n.components);
     let header = if state.selection.len() > 1 {
         format!("{id}   (+{} more selected)", state.selection.len() - 1)
     } else {
@@ -1647,7 +1655,18 @@ fn build_inspector(
             line,
         );
     }
-    for (component, value) in &node.components {
+    if live.is_some() {
+        add(
+            ui,
+            content,
+            label(
+                "Live values from the play world (stop to edit)",
+                TextStyle::Small,
+            ),
+            line,
+        );
+    }
+    for (component, value) in components {
         let head = add(ui, content, hstack(4.0, Edges::ZERO), line);
         let title = add(
             ui,

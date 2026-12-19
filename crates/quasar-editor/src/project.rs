@@ -4,6 +4,8 @@
 //! name = "editor-hello"
 //! main_scene = "scenes/main.scene.json"   # default
 //! assets = "assets"                       # default
+//! # Separate-process play: `{scene}` and `{addr}` are filled in.
+//! play_command = ["cargo", "run", "-p", "editor-hello", "--", "--scene", "{scene}", "--remote", "{addr}"]
 //! ```
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -23,6 +25,8 @@ pub struct Project {
     pub main_scene: PathBuf,
     /// The asset root, relative to `root`.
     pub assets: PathBuf,
+    /// The command that runs the game for separate-process play.
+    pub play_command: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +35,7 @@ struct File {
     name: Option<String>,
     main_scene: Option<PathBuf>,
     assets: Option<PathBuf>,
+    play_command: Option<Vec<String>>,
 }
 
 impl Project {
@@ -58,6 +63,7 @@ impl Project {
                 .main_scene
                 .unwrap_or_else(|| PathBuf::from("scenes/main.scene.json")),
             assets: file.assets.unwrap_or_else(|| PathBuf::from("assets")),
+            play_command: file.play_command,
         })
     }
 

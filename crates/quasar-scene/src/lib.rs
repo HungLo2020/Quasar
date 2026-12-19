@@ -37,6 +37,8 @@
 
 #[cfg(feature = "ecs")]
 pub mod ecs;
+#[cfg(feature = "tools")]
+pub mod remote;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

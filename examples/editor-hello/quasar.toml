@@ -2,3 +2,6 @@
 name = "editor-hello"
 main_scene = "scenes/main.scene.json"
 assets = "assets"
+# Play as a separate process (Play menu, or the `play` action with
+# process=true): the editor fills in {scene} and {addr}.
+play_command = ["cargo", "run", "-p", "editor-hello", "--", "--scene", "{scene}", "--remote", "{addr}"]

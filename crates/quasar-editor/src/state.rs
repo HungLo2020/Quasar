@@ -208,4 +208,6 @@ pub struct PlayState {
     pub mode: PlayMode,
     /// Ticks the play world has run.
     pub tick: u64,
+    /// The game runs as its own process.
+    pub process: bool,
 }

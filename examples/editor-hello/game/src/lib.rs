@@ -44,6 +44,7 @@ impl Default for Pickup {
 
 /// The game: its components, registered so scenes and the editor know
 /// them, and its systems.
+#[derive(Clone)]
 pub struct HelloGame;
 
 impl Plugin for HelloGame {

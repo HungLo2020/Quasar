@@ -69,6 +69,8 @@ pub struct Editor {
     play: Option<Box<dyn PlayHost>>,
     screenshot: Option<ScreenshotHook>,
     revision: u64,
+    live: Option<Scene>,
+    process_play: Option<Box<dyn PlayHost>>,
 }
 
 impl std::fmt::Debug for Editor {
@@ -103,6 +105,8 @@ impl Editor {
             play: None,
             screenshot: None,
             revision: 0,
+            live: None,
+            process_play: None,
         })
     }
 
@@ -198,21 +202,43 @@ impl Editor {
         all
     }
 
-    /// The play host, while one is set.
+    /// The play host in use (in-process, or the separate process while
+    /// playing with `process`), if one is set.
     pub fn play_host(&mut self) -> Option<&mut (dyn PlayHost + 'static)> {
-        self.play.as_deref_mut()
+        if self.state.play.process {
+            self.process_play.as_deref_mut()
+        } else {
+            self.play.as_deref_mut()
+        }
     }
 
     /// Advances play mode by `seconds` of real time (the window and the
     /// headless loop call this every frame).
     pub fn advance(&mut self, seconds: f64) -> Result<(), String> {
         if self.state.play.mode == PlayMode::Playing
-            && let Some(play) = self.play.as_mut()
+            && let Some(play) = self.play_host()
         {
             play.advance(seconds)?;
-            self.state.play.tick = play.tick();
+            let tick = play.tick();
+            if tick != self.state.play.tick {
+                self.state.play.tick = tick;
+                self.refresh_live();
+            }
         }
         Ok(())
+    }
+
+    /// The play world as a scene, while playing or paused (refreshed every
+    /// tick): what the viewport and inspector show in play mode.
+    pub fn live_scene(&self) -> Option<&Scene> {
+        self.live.as_ref()
+    }
+
+    fn refresh_live(&mut self) {
+        self.live = match (self.state.play.mode, self.play_host()) {
+            (PlayMode::Stopped, _) | (_, None) => None,
+            (_, Some(play)) => play.capture().ok(),
+        };
     }
 
     /// Performs a built-in action.
@@ -703,27 +729,36 @@ impl Editor {
                 self.state.layout = layout;
                 self.bump()
             }
-            A::Play {} => {
+            A::Play { process } => {
                 match self.state.play.mode {
                     PlayMode::Playing => {}
                     PlayMode::Paused => {
                         self.play_host_mut()?.set_paused(false)?;
                     }
                     PlayMode::Stopped => {
+                        self.state.play.process = process;
                         let scene = self.scene().clone();
-                        self.play_host_mut()?.start(&scene)?;
+                        if let Err(e) = self.play_host_mut().and_then(|h| h.start(&scene)) {
+                            self.state.play.process = false;
+                            return Err(e);
+                        }
                         self.state.play.tick = 0;
                     }
                 }
                 self.state.play.mode = PlayMode::Playing;
+                self.refresh_live();
                 self.bump()
             }
             A::Pause {} => {
                 if self.state.play.mode == PlayMode::Stopped {
                     return Err("not playing".into());
                 }
-                self.play_host_mut()?.set_paused(true)?;
+                let host = self.play_host_mut()?;
+                host.set_paused(true)?;
+                let tick = host.tick();
                 self.state.play.mode = PlayMode::Paused;
+                self.state.play.tick = tick;
+                self.refresh_live();
                 self.bump()
             }
             A::Step { ticks } => {
@@ -738,6 +773,7 @@ impl Editor {
                 let tick = host.tick();
                 self.state.play.mode = PlayMode::Paused;
                 self.state.play.tick = tick;
+                self.refresh_live();
                 self.revision += 1;
                 Ok(json!({"tick": tick}))
             }
@@ -749,6 +785,7 @@ impl Editor {
                 let captured = if keep { Some(host.capture()?) } else { None };
                 host.stop();
                 self.state.play = Default::default();
+                self.live = None;
                 self.revision += 1;
                 match captured {
                     Some(scene) => {
@@ -780,9 +817,20 @@ impl Editor {
     }
 
     fn play_host_mut(&mut self) -> Result<&mut Box<dyn PlayHost>, String> {
+        if self.state.play.process {
+            return self
+                .process_play
+                .as_mut()
+                .ok_or_else(|| "separate-process play needs `play_command` in quasar.toml".into());
+        }
         self.play.as_mut().ok_or_else(|| {
-            "play mode needs the game: run the project's own editor (quasar_editor::run)".into()
+            "play mode needs the game: run the project's own editor (quasar_editor::run), or play with process=true".into()
         })
+    }
+
+    /// The host for separate-process play (`play` with `process`).
+    pub fn set_process_play_host(&mut self, host: Option<Box<dyn PlayHost>>) {
+        self.process_play = host;
     }
 
     fn open_session(&mut self, session: EditSession, path: Option<PathBuf>) {
@@ -798,7 +846,7 @@ impl Editor {
         if self.state.play.mode == PlayMode::Stopped {
             return None;
         }
-        self.play.as_mut()?.inspect(id)
+        self.play_host()?.inspect(id)
     }
 
     /// The state as JSON, with play tick and dirty flag (for `editor.state`).

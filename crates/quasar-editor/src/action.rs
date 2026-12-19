@@ -150,7 +150,12 @@ pub enum EditorAction {
     #[serde(rename = "layout.set")]
     LayoutSet { layout: Value },
     #[serde(rename = "play")]
-    Play {},
+    Play {
+        /// Run the game as its own process (the project's `play_command`)
+        /// instead of inside the editor.
+        #[serde(default)]
+        process: bool,
+    },
     #[serde(rename = "pause")]
     Pause {},
     #[serde(rename = "step")]
@@ -563,8 +568,8 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "play",
-            "Starts (or resumes) play mode: the game runs on a copy of the scene.",
-            none.clone(),
+            "Starts (or resumes) play mode: the game runs on a copy of the scene, inside the editor or, with `process`, as its own process (the project's play_command) attached over remote control.",
+            object(json!({"process": {"type": "boolean"}}), &[]),
             false,
         ),
         info(

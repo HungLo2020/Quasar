@@ -1,4 +1,7 @@
-//! The mygame game: loads the main scene and runs it headless.
+//! The mygame game: loads the main scene and runs it headless for
+//! `--ticks` ticks, or, with `--remote ADDR`, in real time under remote
+//! control until a `quit` request (how the editor plays it as a separate
+//! process).
 use quasar::prelude::*;
 use quasar::scene::Scene;
 use std::path::PathBuf;
@@ -20,6 +23,16 @@ fn main() {
     let scene = Scene::from_text(&text).expect("parse the scene");
     let mut app =
         mygame::app_with_scene(&scene, &root.join("assets")).expect("load the scene");
+    if let Some(addr) = value("--remote") {
+        app.add_plugins((
+            quasar::tools::RemoteControlPlugin {
+                listen: Some(addr.clone()),
+                stdio: false,
+            },
+            quasar::scene::remote::SceneRemotePlugin,
+        ));
+        std::process::exit(run_headless(app, HeadlessRun::default()));
+    }
     app.startup();
     for _ in 0..ticks {
         app.frame(Duration::from_millis(50));

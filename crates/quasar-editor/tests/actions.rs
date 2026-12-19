@@ -109,7 +109,7 @@ fn samples() -> Vec<EditorAction> {
         A::LayoutSet {
             layout: Value::Null,
         },
-        A::Play {},
+        A::Play { process: false },
         A::Pause {},
         A::Step { ticks: 1 },
         A::Stop { keep: false },

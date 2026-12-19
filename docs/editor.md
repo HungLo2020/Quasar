@@ -137,3 +137,33 @@ the editor.
 The older `EditorShell` (one fixed layout with a schematic view) remains
 for games that embed an editor in their own window; it draws into
 `ShellOutput::viewport` and `gui::screenshot` renders it.
+
+## Play mode
+
+`play`, `pause`, `step {ticks}` and `stop {keep}` run the game on a copy of
+the scene; the document is never touched by a game system (the edit world
+is the document, the play world is dropped on `stop`). In a project's
+editor (`quasar_editor::run(MyGame)`, where the plugin is `Clone`) the play
+world is a fresh `quasar-runtime` app with the game's plugin, built from the
+edited scene and run in the editor's frames; `pause` freezes its clock and
+`step` runs exact ticks. While playing, the viewport and Inspector show the
+play world's values (`Editor::live_scene`, `editor.inspect` adds `live`),
+and scene edits are refused. `stop {"keep": true}` writes the play world's
+changed values back as one undoable edit.
+
+`play {"process": true}` runs the game as its own process instead, so a
+crash or hitch in the game never takes the editor down and it runs exactly
+as it ships. The command comes from `quasar.toml`:
+
+```toml
+play_command = ["cargo", "run", "-p", "mygame", "--", "--scene", "{scene}", "--remote", "{addr}"]
+```
+
+The editor writes the scene to a temporary file, fills in `{scene}` and
+`{addr}`, starts the command in the project folder and drives the game over
+remote control (`freeze`, `unfreeze`, `step`, `tick`, and the
+`scene.capture` / `scene.inspect` queries that
+`quasar_scene::remote::SceneRemotePlugin` adds). The template's
+`game/src/main.rs` shows the `--remote` mode a game needs. The `play` gate
+(`editor-hello-editor` tests) plays, steps and stops both ways and checks
+the document is byte-identical afterwards.

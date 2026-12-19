@@ -80,3 +80,60 @@ fn schema_lists_registered_components_with_defaults() {
     );
     assert_eq!(schema["components"]["Pickup"]["points"], 10);
 }
+
+#[test]
+fn play_step_stop_leaves_the_document_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("play.actions");
+    let out_scene = dir.path().join("out.scene.json");
+    std::fs::write(
+        &script,
+        "{\"action\":\"play\"}\n{\"action\":\"step\",\"args\":{\"ticks\":20}}\n{\"action\":\"stop\"}\n",
+    )
+    .unwrap();
+    let out = editor(&[
+        "run",
+        script.to_str().unwrap(),
+        "--out",
+        out_scene.to_str().unwrap(),
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("{\"tick\":20}"), "{stdout}");
+    assert!(stdout.contains("performed 3 actions\n"), "{stdout}");
+    assert!(!out_scene.exists());
+
+    // `stop` with `keep` writes the play world's values back as one edit.
+    std::fs::write(
+        &script,
+        "{\"action\":\"step\",\"args\":{\"ticks\":20}}\n{\"action\":\"stop\",\"args\":{\"keep\":true}}\n",
+    )
+    .unwrap();
+    let out = editor(&[
+        "run",
+        script.to_str().unwrap(),
+        "--out",
+        out_scene.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let scene: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out_scene).unwrap()).unwrap();
+    let spinner = scene["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "spinner")
+        .unwrap();
+    let y = spinner["components"]["Transform"]["rotation"][1]
+        .as_f64()
+        .unwrap();
+    assert!(y > 0.05, "the spinner turned: {spinner}");
+}

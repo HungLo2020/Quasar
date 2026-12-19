@@ -416,6 +416,9 @@ impl Gizmo {
         world: &BTreeMap<String, Xform>,
     ) -> Option<Self> {
         let state = editor.state();
+        if state.play.mode != crate::PlayMode::Stopped {
+            return None;
+        }
         let ids: Vec<String> = state
             .selection
             .iter()
@@ -838,7 +841,7 @@ pub fn paint(
     let mut out = view.grid();
     out.extend(markers(
         view,
-        editor.scene(),
+        editor.live_scene().unwrap_or(editor.scene()),
         world,
         &editor.state().selection,
     ));

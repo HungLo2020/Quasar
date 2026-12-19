@@ -3495,6 +3495,8 @@ version = "0.2.28"
 dependencies = [
  "quasar-ecs",
  "quasar-reflect",
+ "quasar-runtime",
+ "quasar-tools",
  "serde",
  "serde_json",
 ]

@@ -10,7 +10,7 @@ description = "Quasar's optional editor: scene edits as validated, undoable comm
 [features]
 default = []
 # Remote-control and console commands over a quasar-runtime world.
-tools = ["dep:quasar-tools", "dep:quasar-runtime", "dep:quasar-ecs"]
+tools = ["dep:quasar-tools", "dep:quasar-runtime", "dep:quasar-ecs", "quasar-scene/ecs"]
 # The windowed editor and offscreen screenshots (`quasar-editor gui`,
 # `quasar-editor screenshot`).
 gui = [

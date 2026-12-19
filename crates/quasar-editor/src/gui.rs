@@ -338,7 +338,7 @@ impl WorkbenchView {
                     }
                     let mut overlay = crate::view::markers(
                         &view,
-                        editor.scene(),
+                        editor.live_scene().unwrap_or(editor.scene()),
                         &world,
                         &editor.state().selection,
                     );
