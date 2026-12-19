@@ -1,0 +1,667 @@
+//! Making a new game project from Quasar's project template
+//! (`templates/game`, embedded in the editor), so a game starts from an
+//! empty folder with one command:
+//!
+//! ```text
+//! quasar-editor new spacegame                 # ./spacegame, Quasar pinned to this editor's release
+//! quasar-editor new games/spacegame --name space_game --quasar-path ~/src/Quasar
+//! ```
+//!
+//! The template's `mygame` becomes the project's name (`mygame-editor`
+//! becomes `<name>-editor`, Rust paths use the name with `-` as `_`), the
+//! Quasar dependency is pinned to a release tag (or a branch, or a local
+//! checkout) and a git repository is started unless `git` is missing or
+//! `no_git` is set. The same function backs the `project.new` action.
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// The template's files: path in the project, contents.
+pub const TEMPLATE: &[(&str, &str)] = &[
+    (
+        ".cargo/config.toml",
+        include_str!("../../../templates/game/.cargo/config.toml"),
+    ),
+    (
+        "Cargo.toml",
+        include_str!("../../../templates/game/Cargo.toml"),
+    ),
+    (
+        "README.md",
+        include_str!("../../../templates/game/README.md"),
+    ),
+    (
+        "quasar.toml",
+        include_str!("../../../templates/game/quasar.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../../templates/game/.gitignore"),
+    ),
+    ("assets/.gitkeep", ""),
+    (
+        "editor/Cargo.toml",
+        include_str!("../../../templates/game/editor/Cargo.toml"),
+    ),
+    (
+        "editor/src/main.rs",
+        include_str!("../../../templates/game/editor/src/main.rs"),
+    ),
+    (
+        "game/Cargo.toml",
+        include_str!("../../../templates/game/game/Cargo.toml"),
+    ),
+    (
+        "game/src/lib.rs",
+        include_str!("../../../templates/game/game/src/lib.rs"),
+    ),
+    (
+        "game/src/render.rs",
+        include_str!("../../../templates/game/game/src/render.rs"),
+    ),
+    (
+        "game/src/main.rs",
+        include_str!("../../../templates/game/game/src/main.rs"),
+    ),
+    (
+        "scenes/main.scene.json",
+        include_str!("../../../templates/game/scenes/main.scene.json"),
+    ),
+];
+
+/// Where the new project gets Quasar from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuasarSource {
+    /// A release tag of the Quasar repository (`v0.2.31`).
+    Tag(String),
+    /// A branch of the Quasar repository.
+    Branch(String),
+    /// A local checkout of the Quasar repository.
+    Path(PathBuf),
+}
+
+impl QuasarSource {
+    /// The release this editor was built from.
+    pub fn this_release() -> Self {
+        Self::Tag(format!("v{}", env!("CARGO_PKG_VERSION")))
+    }
+
+    fn dependency(&self) -> String {
+        const GIT: &str = "https://github.com/HungLo2020/Quasar";
+        match self {
+            Self::Tag(tag) => format!("git = \"{GIT}\", tag = \"{}\"", escape(tag)),
+            Self::Branch(branch) => format!("git = \"{GIT}\", branch = \"{}\"", escape(branch)),
+            Self::Path(path) => {
+                let crate_dir = path.join("crates/quasar");
+                format!(
+                    "path = \"{}\"",
+                    escape(&crate_dir.to_string_lossy().replace('\\', "/"))
+                )
+            }
+        }
+    }
+}
+
+fn escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// What to make.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewProject {
+    /// The folder to make. It may exist if it is empty.
+    pub path: PathBuf,
+    /// The game's package name; the folder's name when left out.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Where Quasar comes from; this editor's release when left out.
+    #[serde(default)]
+    pub quasar: Option<QuasarSource>,
+    /// Skip `git init`.
+    #[serde(default)]
+    pub no_git: bool,
+}
+
+/// What [`create`] made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Created {
+    pub root: PathBuf,
+    pub name: String,
+    pub files: Vec<String>,
+    /// Whether a git repository was started.
+    pub git: bool,
+}
+
+/// Checks a package name: lowercase ASCII letters, digits, `-` and `_`,
+/// starting with a letter, and not a Rust keyword once `-` is `_`.
+pub fn check_name(name: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    let first = chars.next().ok_or("the name is empty")?;
+    if !first.is_ascii_lowercase() {
+        return Err(format!(
+            "'{name}': a project name starts with a lowercase letter"
+        ));
+    }
+    if let Some(bad) = name
+        .chars()
+        .find(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-' || *c == '_'))
+    {
+        return Err(format!(
+            "'{name}': use lowercase letters, digits, '-' and '_' only (found '{bad}')"
+        ));
+    }
+    const KEYWORDS: &[&str] = &[
+        "as",
+        "async",
+        "await",
+        "break",
+        "const",
+        "continue",
+        "crate",
+        "dyn",
+        "else",
+        "enum",
+        "extern",
+        "false",
+        "fn",
+        "for",
+        "gen",
+        "if",
+        "impl",
+        "in",
+        "let",
+        "loop",
+        "match",
+        "mod",
+        "move",
+        "mut",
+        "pub",
+        "ref",
+        "return",
+        "self",
+        "static",
+        "struct",
+        "super",
+        "trait",
+        "true",
+        "type",
+        "unsafe",
+        "use",
+        "where",
+        "while",
+        "abstract",
+        "become",
+        "box",
+        "do",
+        "final",
+        "macro",
+        "override",
+        "priv",
+        "try",
+        "typeof",
+        "unsized",
+        "virtual",
+        "yield",
+        "test",
+        "core",
+        "std",
+        "alloc",
+        "proc_macro",
+        "quasar",
+    ];
+    if KEYWORDS.contains(&name.replace('-', "_").as_str()) {
+        return Err(format!("'{name}' is reserved; pick another name"));
+    }
+    Ok(())
+}
+
+/// The template's text with `mygame` renamed to `name`.
+pub fn rename(text: &str, name: &str) -> String {
+    let ident = name.replace('-', "_");
+    text.replace("mygame-editor", &format!("{name}-editor"))
+        .replace("mygame::", &format!("{ident}::"))
+        .replace("mygame", name)
+}
+
+/// Makes the project. Refuses a folder that has files in it.
+pub fn create(new: &NewProject) -> Result<Created, String> {
+    let root = &new.path;
+    let name = match &new.name {
+        Some(n) => n.clone(),
+        None => root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| format!("{}: give the project a name", root.display()))?
+            .to_owned(),
+    };
+    check_name(&name)?;
+    if root.exists() {
+        let mut entries =
+            std::fs::read_dir(root).map_err(|e| format!("{}: {e}", root.display()))?;
+        if entries.next().is_some() {
+            return Err(format!(
+                "{} is not empty; a new project needs an empty or new folder",
+                root.display()
+            ));
+        }
+    }
+    let source = new
+        .quasar
+        .clone()
+        .unwrap_or_else(QuasarSource::this_release);
+    let mut files = Vec::new();
+    for (path, text) in TEMPLATE {
+        let mut text = rename(text, &name);
+        if *path == "Cargo.toml" {
+            text = pin(&text, &source)?;
+        }
+        if *path == "README.md" {
+            text = text.replace("mygame", &name);
+        }
+        write(root, path, &text)?;
+        files.push((*path).to_owned());
+    }
+    let git = !new.no_git && git_init(root);
+    Ok(Created {
+        root: root.clone(),
+        name,
+        files,
+        git,
+    })
+}
+
+/// Points the workspace's `quasar` dependency at `source`.
+fn pin(cargo_toml: &str, source: &QuasarSource) -> Result<String, String> {
+    let mut out = String::with_capacity(cargo_toml.len() + 64);
+    let mut done = false;
+    for line in cargo_toml.lines() {
+        if !done && line.starts_with("quasar = {") {
+            let rest = line
+                .split_once("default-features")
+                .map(|(_, r)| format!("default-features{r}"))
+                .ok_or("the template's quasar dependency has no default-features")?;
+            out.push_str(&format!("quasar = {{ {}, {rest}", source.dependency()));
+            done = true;
+        } else if line.starts_with("# Pin a release") {
+            out.push_str("# Where Quasar comes from: a release tag, a branch or a local checkout.");
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    if !done {
+        return Err("the template's Cargo.toml has no quasar dependency".into());
+    }
+    Ok(out)
+}
+
+fn write(root: &Path, rel: &str, text: &str) -> Result<(), String> {
+    let path = root.join(rel);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn git_init(root: &Path) -> bool {
+    let run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    run(&["init", "-q"])
+}
+
+/// The project list the launcher shows, kept in the user's config folder
+/// (`$XDG_CONFIG_HOME/quasar/projects.json`, `~/.config/...`, or
+/// `%APPDATA%\quasar\projects.json`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentProjects {
+    /// Most recently opened first.
+    pub projects: Vec<PathBuf>,
+}
+
+impl RecentProjects {
+    /// The default file.
+    pub fn default_path() -> Option<PathBuf> {
+        if let Some(dir) = std::env::var_os("QUASAR_CONFIG_DIR") {
+            return Some(PathBuf::from(dir).join("projects.json"));
+        }
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        Some(base.join("quasar").join("projects.json"))
+    }
+
+    /// Reads the list; a missing or unreadable file is an empty list.
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Puts `root` first (once).
+    pub fn touch(&mut self, root: &Path) {
+        self.projects.retain(|p| p != root);
+        self.projects.insert(0, root.to_path_buf());
+        self.projects.truncate(32);
+    }
+
+    pub fn remove(&mut self, root: &Path) -> bool {
+        let before = self.projects.len();
+        self.projects.retain(|p| p != root);
+        before != self.projects.len()
+    }
+}
+
+/// Whether `root` holds a Quasar game project (a `quasar.toml` and an
+/// `editor` package).
+pub fn is_project(root: &Path) -> bool {
+    root.join("quasar.toml").is_file() && root.join("editor/Cargo.toml").is_file()
+}
+
+/// The package name of the project's editor (`editor/Cargo.toml`).
+pub fn editor_package(root: &Path) -> Result<String, String> {
+    let path = root.join("editor/Cargo.toml");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // The `name` of the `[package]` table.
+    let mut in_package = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+        } else if in_package
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "name"
+        {
+            return Ok(value.trim().trim_matches('"').to_owned());
+        }
+    }
+    Err(format!("{}: no package name", path.display()))
+}
+
+/// What a running [`EditorBuild`] reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuildEvent {
+    /// A line of Cargo's progress (`Compiling quasar-ui v0.2.31`).
+    Line(String),
+    /// The editor built: its executable.
+    Built(PathBuf),
+    Failed(String),
+}
+
+/// `cargo build` of a project's editor on background threads.
+pub struct EditorBuild {
+    pub root: PathBuf,
+    events: std::sync::mpsc::Receiver<BuildEvent>,
+    child: Option<std::process::Child>,
+}
+
+impl EditorBuild {
+    /// Starts building the editor of the project at `root`.
+    pub fn start(root: &Path) -> Result<Self, String> {
+        use std::io::BufRead;
+        let package = editor_package(root)?;
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let mut child = std::process::Command::new(cargo)
+            .args([
+                "build",
+                "-p",
+                &package,
+                "--message-format=json-render-diagnostics",
+            ])
+            .current_dir(root)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cargo: {e}"))?;
+        let (tx, events) = std::sync::mpsc::channel();
+        let stderr = child.stderr.take().expect("piped");
+        let progress = tx.clone();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stderr)
+                .lines()
+                .map_while(Result::ok)
+            {
+                let line = line.trim_end().to_owned();
+                if !line.is_empty() && progress.send(BuildEvent::Line(line)).is_err() {
+                    break;
+                }
+            }
+        });
+        let stdout = child.stdout.take().expect("piped");
+        let editor_manifest = std::fs::canonicalize(root.join("editor/Cargo.toml")).ok();
+        std::thread::spawn(move || {
+            let mut exe = None;
+            for line in std::io::BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+            {
+                let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
+                if msg["reason"] != "compiler-artifact" {
+                    continue;
+                }
+                let manifest = msg["manifest_path"].as_str().map(PathBuf::from);
+                let ours = match (&manifest, &editor_manifest) {
+                    (Some(m), Some(e)) => std::fs::canonicalize(m).ok().as_ref() == Some(e),
+                    _ => false,
+                };
+                if ours && let Some(path) = msg["executable"].as_str() {
+                    exe = Some(PathBuf::from(path));
+                }
+            }
+            let _ = tx.send(match exe {
+                Some(exe) => BuildEvent::Built(exe),
+                None => BuildEvent::Failed("the editor did not build; see the output above".into()),
+            });
+        });
+        Ok(Self {
+            root: root.to_path_buf(),
+            events,
+            child: Some(child),
+        })
+    }
+
+    /// Events since the last call. A failed build ends with `Failed`.
+    pub fn poll(&mut self) -> Vec<BuildEvent> {
+        let mut out: Vec<BuildEvent> = self.events.try_iter().collect();
+        if let Some(i) = out.iter().position(|e| matches!(e, BuildEvent::Built(_))) {
+            // Cargo may still be writing; the exit status decides.
+            let status = self.child.take().and_then(|mut c| c.wait().ok());
+            if !status.is_some_and(|s| s.success()) {
+                out[i] = BuildEvent::Failed("cargo build failed".into());
+            }
+        } else if out.iter().any(|e| matches!(e, BuildEvent::Failed(_)))
+            && let Some(mut c) = self.child.take()
+        {
+            let _ = c.wait();
+        }
+        out
+    }
+
+    /// Waits for the build, passing each event to `on_event`; the executable.
+    pub fn wait(mut self, mut on_event: impl FnMut(&BuildEvent)) -> Result<PathBuf, String> {
+        loop {
+            for event in self.poll() {
+                on_event(&event);
+                match event {
+                    BuildEvent::Built(exe) => return Ok(exe),
+                    BuildEvent::Failed(e) => return Err(e),
+                    BuildEvent::Line(_) => {}
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    }
+
+    /// Stops the build.
+    pub fn cancel(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Drop for EditorBuild {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Starts the built editor `exe` in the project at `root`, with `args`,
+/// as its own process (it outlives the launcher).
+pub fn launch_editor(
+    exe: &Path,
+    root: &Path,
+    args: &[String],
+) -> Result<std::process::Child, String> {
+    std::process::Command::new(exe)
+        .args(args)
+        .current_dir(root)
+        .spawn()
+        .map_err(|e| format!("{}: {e}", exe.display()))
+}
+
+/// Records `root` in the launcher's project list.
+pub fn remember(root: &Path) {
+    if let Some(path) = RecentProjects::default_path() {
+        let mut list = RecentProjects::load(&path);
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        list.touch(&root);
+        let _ = list.save(&path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        assert!(check_name("spacegame").is_ok());
+        assert!(check_name("space-game_2").is_ok());
+        assert!(check_name("").is_err());
+        assert!(check_name("2fast").is_err());
+        assert!(check_name("Space").is_err());
+        assert!(check_name("space game").is_err());
+        assert!(check_name("crate").is_err());
+        assert!(check_name("quasar").is_err());
+    }
+
+    #[test]
+    fn renames_packages_and_paths() {
+        let main = rename("fn main() { mygame::HelloGame }", "space-game");
+        assert_eq!(main, "fn main() { space_game::HelloGame }");
+        assert_eq!(
+            rename("run -p mygame-editor --", "space-game"),
+            "run -p space-game-editor --"
+        );
+    }
+
+    #[test]
+    fn pins_quasar() {
+        let toml = "[workspace.dependencies]\n# Pin a release for reproducible builds: add `tag = \"vX.Y.Z\"`.\nquasar = { git = \"https://github.com/HungLo2020/Quasar\", default-features = false }\n";
+        let pinned = pin(toml, &QuasarSource::Tag("v1.2.3".into())).unwrap();
+        assert!(pinned.contains(
+            "quasar = { git = \"https://github.com/HungLo2020/Quasar\", tag = \"v1.2.3\", default-features = false }"
+        ));
+        let local = pin(toml, &QuasarSource::Path("/src/Quasar".into())).unwrap();
+        assert!(local.contains(
+            "quasar = { path = \"/src/Quasar/crates/quasar\", default-features = false }"
+        ));
+    }
+
+    #[test]
+    fn template_list_matches_the_folder() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/game");
+        let mut on_disk = Vec::new();
+        fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, base, out);
+                } else {
+                    out.push(
+                        p.strip_prefix(base)
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace('\\', "/"),
+                    );
+                }
+            }
+        }
+        walk(&dir, &dir, &mut on_disk);
+        on_disk.sort();
+        let mut listed: Vec<String> = TEMPLATE.iter().map(|(p, _)| (*p).to_owned()).collect();
+        listed.sort();
+        assert_eq!(
+            listed, on_disk,
+            "templates/game changed: update newproject::TEMPLATE"
+        );
+    }
+
+    #[test]
+    fn creates_a_project_in_an_empty_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("spacegame");
+        let made = create(&NewProject {
+            path: root.clone(),
+            name: None,
+            quasar: Some(QuasarSource::Tag("v9.9.9".into())),
+            no_git: true,
+        })
+        .unwrap();
+        assert_eq!(made.name, "spacegame");
+        let editor = std::fs::read_to_string(root.join("editor/src/main.rs")).unwrap();
+        assert!(editor.contains("spacegame::HelloGame"));
+        let alias = std::fs::read_to_string(root.join(".cargo/config.toml")).unwrap();
+        assert!(alias.contains("run -p spacegame-editor --"));
+        let ws = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        assert!(ws.contains("tag = \"v9.9.9\""));
+        assert!(!ws.contains("mygame"));
+        let project = crate::Project::load(&root).unwrap();
+        assert_eq!(project.name, "spacegame");
+        // A folder with files is refused.
+        assert!(
+            create(&NewProject {
+                path: root,
+                name: None,
+                quasar: None,
+                no_git: true,
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn recent_projects() {
+        let mut r = RecentProjects::default();
+        r.touch(Path::new("/a"));
+        r.touch(Path::new("/b"));
+        r.touch(Path::new("/a"));
+        assert_eq!(r.projects, vec![PathBuf::from("/a"), PathBuf::from("/b")]);
+        assert!(r.remove(Path::new("/b")));
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("p.json");
+        r.save(&f).unwrap();
+        assert_eq!(RecentProjects::load(&f), r);
+    }
+}

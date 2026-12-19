@@ -12,6 +12,7 @@
 //! same scene. Only view details (tree folding, scroll positions, the
 //! open menu) stay inside the workbench.
 use crate::action::{ActionRequest, EditorAction, SelectMode};
+use crate::code_panel::KeyFocus;
 use crate::plugin::PanelItem;
 use crate::state::{CameraState, GizmoMode, GizmoSpace, PlayMode, ViewMode};
 use crate::view::{self, GizmoDrag, GizmoHandle, ViewCamera, ViewPaint};
@@ -38,8 +39,9 @@ pub const HISTORY: &str = "History";
 /// Every panel.
 pub const PROFILER: &str = "Profiler";
 pub const MEMORY: &str = "Memory";
-pub const PANELS: [&str; 8] = [
-    SCENE, VIEWPORT, INSPECTOR, ASSETS, CONSOLE, HISTORY, PROFILER, MEMORY,
+pub use crate::code_panel::{CODE, TERMINAL};
+pub const PANELS: [&str; 10] = [
+    SCENE, VIEWPORT, INSPECTOR, ASSETS, CONSOLE, HISTORY, PROFILER, MEMORY, CODE, TERMINAL,
 ];
 
 /// `Widget::Custom` kind of the viewport.
@@ -72,7 +74,7 @@ pub fn default_layout_for(editor: &Editor) -> DockLayout {
 }
 
 fn layout_with(extra: &[&str]) -> DockLayout {
-    let mut bottom = vec![CONSOLE, HISTORY, PROFILER, MEMORY];
+    let mut bottom = vec![CONSOLE, TERMINAL, HISTORY, PROFILER, MEMORY];
     bottom.extend(extra.iter().filter(|p| !PANELS.contains(p)));
     DockLayout::new(DockNode::split(
         DockAxis::Horizontal,
@@ -89,7 +91,7 @@ fn layout_with(extra: &[&str]) -> DockLayout {
             DockNode::split(
                 DockAxis::Vertical,
                 0.74,
-                DockNode::tabs(&[VIEWPORT]),
+                DockNode::tabs(&[VIEWPORT, CODE]),
                 DockNode::tabs(&bottom),
             ),
             DockNode::tabs(&[INSPECTOR]),
@@ -303,6 +305,7 @@ impl Command {
             "ui:quit" => Some(Self::Quit),
             "ui:reset_layout" => Some(Self::ResetLayout),
             "ui:palette" => Some(Self::Palette),
+            t if t.starts_with("ui:tab:") => Some(Self::Tab(t["ui:tab:".len()..].to_owned())),
             _ => ActionRequest::parse_command(text).ok().map(Self::Act),
         }
     }
@@ -411,6 +414,10 @@ pub struct Workbench {
     /// [`Workbench::world`] without a drag preview, for the scene it was
     /// computed from ([`Editor::scene_key`] and the hidden nodes).
     world_cache: std::cell::RefCell<Option<(WorldKey, SharedWorld)>>,
+    /// The Code and Terminal panels.
+    code: crate::code_panel::CodePanels,
+    /// [`crate::code_panel::CodePanels::ui_key`] when last built.
+    code_key: u64,
 }
 
 type WorldKey = ((u64, u64), Vec<String>);
@@ -459,6 +466,8 @@ impl Workbench {
             disk_age: 0.0,
             autosave_age: 0.0,
             world_cache: Default::default(),
+            code: Default::default(),
+            code_key: 0,
         }
     }
 
@@ -754,6 +763,9 @@ impl Workbench {
             .and_then(|id| self.ui.node(id))
             .is_some_and(|n| matches!(n.widget, Widget::TextInput { .. }));
         let chord = normalize_chord(chord).unwrap_or_else(|_| chord.to_ascii_lowercase());
+        if !self.code.allows_shortcut(&chord) && self.palette.is_none() {
+            return std::mem::take(&mut self.out);
+        }
         if self.palette.is_some() && chord == "escape" {
             self.close_palette();
             return std::mem::take(&mut self.out);
@@ -828,6 +840,85 @@ impl Workbench {
         self.palette.is_some()
     }
 
+    fn refresh_code_key(&mut self, editor: &Editor) {
+        let k = self.code.ui_key(editor);
+        if k != self.code_key {
+            self.code_key = k;
+            self.generation += 1;
+        }
+    }
+
+    /// Whether a text field of the workbench (not the code area) has focus.
+    fn ui_field_focused(&self) -> bool {
+        self.ui
+            .focused()
+            .and_then(|id| self.ui.node(id))
+            .is_some_and(|n| matches!(n.widget, Widget::TextInput { .. }))
+    }
+
+    fn code_pointer(&mut self, editor: &mut Editor, events: &[UiEvent]) {
+        let before = self.code.focus;
+        self.code.pointer(editor, &self.ui, events);
+        if self.code.focus != before {
+            self.generation += 1;
+        }
+    }
+
+    /// Gives a widget event to the code panels; true when it was theirs.
+    fn code_event(&mut self, editor: &mut Editor, event: &UiEvent) -> bool {
+        let mut done = Vec::new();
+        let taken = self.code.handle(editor, event, &mut |ed, r| {
+            let res = ed.perform(r.clone());
+            done.push((r, res));
+        });
+        self.record(done);
+        taken
+    }
+
+    fn record(&mut self, done: Vec<(ActionRequest, Result<Value, String>)>) {
+        for (request, result) in done {
+            if let Err(e) = &result {
+                self.status = format!("{}: {e}", request.action);
+                self.generation += 1;
+            }
+            self.out.performed.push((request, result));
+        }
+    }
+
+    /// Gives key presses to the code editor or terminal when one has the
+    /// keyboard. Returns true when they were taken; the window then skips
+    /// its own shortcuts for them.
+    pub fn keys(&mut self, editor: &mut Editor, keys: &[crate::keys::KeyPress]) -> bool {
+        if keys.is_empty() || self.palette.is_some() || self.ui_field_focused() {
+            return false;
+        }
+        let mut done = Vec::new();
+        let taken = self.code.keys(editor, keys, &mut |ed, r| {
+            let res = ed.perform(r.clone());
+            done.push((r, res));
+        });
+        self.record(done);
+        if let Some(status) = self.code.status.take() {
+            self.status = status;
+        }
+        self.refresh_code_key(editor);
+        taken
+    }
+
+    /// The code editor and terminal panels.
+    pub fn code(&self) -> &crate::code_panel::CodePanels {
+        &self.code
+    }
+
+    pub fn code_mut(&mut self) -> &mut crate::code_panel::CodePanels {
+        &mut self.code
+    }
+
+    /// Sets the clipboard used by text fields and the code panels.
+    pub fn set_clipboard(&mut self, clipboard: crate::code_panel::SharedClipboard) {
+        self.code.clipboard = Some(clipboard);
+    }
+
     /// Changes whenever what the window shows changes: the panels were
     /// rebuilt, the status line changed, or a viewport drag is under way.
     /// The window redraws only when this (or the input) changes, so an
@@ -839,6 +930,7 @@ impl Workbench {
         self.status_text(editor).hash(&mut h);
         self.drag.is_some().hash(&mut h);
         self.hot.is_some().hash(&mut h);
+        self.code.paint_key(editor).hash(&mut h);
         // Animated tool drawing (such as animated tiles) changes with time.
         let now = crate::plugin::preview_ms();
         for tool in &editor.plugins().tools {
@@ -939,13 +1031,33 @@ impl Workbench {
             }
         }
         self.watch_documents(editor, dt);
+        self.refresh_code_key(editor);
         self.sync_layout(editor);
         self.ensure_built(editor, measure);
+        // While the code editor or terminal has the keyboard, keys reach
+        // them through [`Workbench::keys`], not the widgets' focus.
+        let sanitized;
+        let input = if self.code.focus != KeyFocus::None && !self.ui_field_focused() {
+            let mut i = input.clone();
+            strip_keys(&mut i);
+            sanitized = i;
+            &sanitized
+        } else {
+            input
+        };
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
+        self.code_pointer(editor, &frame.events);
         self.continue_drag(editor, input);
         for event in &frame.events {
-            self.handle(editor, event, frame.modifiers);
+            if !self.code_event(editor, event) {
+                self.handle(editor, event, frame.modifiers);
+            }
         }
+        self.code.update(editor, &self.ui, input.pointer);
+        if let Some(status) = self.code.status.take() {
+            self.status = status;
+        }
+        self.refresh_code_key(editor);
         self.hover(editor, input);
         self.sync_layout(editor);
         self.ensure_built(editor, measure);
@@ -1612,7 +1724,12 @@ impl Workbench {
 
     fn build(&mut self, editor: &Editor) {
         let old = std::mem::replace(&mut self.ui, Ui::new(self.theme.clone()));
+        if let Some(shared) = &self.code.clipboard {
+            self.ui
+                .set_clipboard(crate::code_panel::ui_clipboard(shared));
+        }
         let mut parts = Parts::default();
+        self.code.begin_build();
         let ui = &mut self.ui;
         let rect = self.rect;
         let row = self.theme.row_height;
@@ -1856,12 +1973,23 @@ impl Workbench {
             let Some(panel) = stack.active.clone() else {
                 continue;
             };
-            let pad = if panel == VIEWPORT {
+            let pad = if matches!(panel.as_str(), VIEWPORT | CODE | TERMINAL) {
                 Edges::ZERO
             } else {
                 Edges::all(4.0)
             };
             let content = add(ui, root, vstack(3.0, pad), place(stack.content));
+            if panel == CODE || panel == TERMINAL {
+                self.code.build(
+                    ui,
+                    content,
+                    &panel,
+                    editor,
+                    &mut |r| cmd(&mut parts, Command::Act(r)),
+                    row,
+                );
+                continue;
+            }
             build_panel(
                 ui,
                 content,
@@ -3031,4 +3159,28 @@ fn text_input(text: &str, placeholder: &str) -> Widget {
         password: false,
         action: None,
     }
+}
+
+/// Clears the keyboard part of `input`, leaving pointer and modifiers.
+fn strip_keys(input: &mut UiInput) {
+    input.up = false;
+    input.down = false;
+    input.left = false;
+    input.right = false;
+    input.next = false;
+    input.previous = false;
+    input.activate = false;
+    input.cancel = false;
+    input.text.clear();
+    input.backspace = false;
+    input.delete = false;
+    input.home = false;
+    input.end = false;
+    input.preedit.clear();
+    input.select_all = false;
+    input.copy = false;
+    input.cut = false;
+    input.paste = false;
+    input.page_up = false;
+    input.page_down = false;
 }

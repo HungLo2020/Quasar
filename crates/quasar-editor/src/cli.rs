@@ -15,7 +15,18 @@
 //! <editor> serve [--scene FILE] [--remote ADDR] [--stdio]           (feature tools)
 //! <editor> gui    [--scene FILE] [--schema FILE] [--assets DIR] [--remote ADDR] (feature gui)
 //! <editor> screenshot [--scene FILE] --out PNG [--select ID]      (feature gui)
+//! <editor> new PATH [--name NAME] [--quasar-tag TAG | --quasar-branch B | --quasar-path DIR] [--no-git]
+//! <editor> open PATH [ARGS...]
+//! <editor> projects
+//! <editor> launcher [--screenshot PNG] [--frames N]                 (feature gui)
 //! ```
+//!
+//! `new` makes a game project from Quasar's template in an empty or new
+//! folder (see [`crate::newproject`]). `open` builds a project's own
+//! editor (showing Cargo's progress) and runs it there with `ARGS`
+//! (none opens its window). `projects` prints the launcher's project list.
+//! With no subcommand outside a project, the windowed editor opens the
+//! project launcher ([`crate::launcher`]).
 //!
 //! `--commands` is one JSON command per line (`-` reads stdin). Values are
 //! checked against, in order: `--schema` (a data schema,
@@ -57,7 +68,11 @@ pub const USAGE: &str = "usage:
   run SCRIPT [--scene FILE | --new NAME] [--out FILE] [--schema FILE] [--assets DIR]
   serve [--scene FILE] [--remote ADDR] [--stdio]   (also: --headless)
   gui [--scene FILE] [--schema FILE] [--assets DIR] [--frames N] [--remote ADDR]
-  screenshot [--scene FILE] --out PNG [--select ID] [--schema FILE] [--assets DIR]";
+  screenshot [--scene FILE] --out PNG [--select ID] [--schema FILE] [--assets DIR]
+  new PATH [--name NAME] [--quasar-tag TAG | --quasar-branch BRANCH | --quasar-path DIR] [--no-git]
+  open PATH [ARGS...]
+  projects
+  launcher [--screenshot PNG] [--frames N]";
 
 /// Makes a play host for an editor (the game, for play mode).
 pub type PlayFactory = std::sync::Arc<dyn Fn() -> Box<dyn crate::PlayHost> + Send + Sync>;
@@ -145,6 +160,53 @@ fn parse(args: &[String]) -> Result<Args, String> {
         }
     }
     Ok(out)
+}
+
+fn parse_new(args: &[String]) -> Result<crate::newproject::NewProject, String> {
+    use crate::newproject::{NewProject, QuasarSource};
+    let mut path = None;
+    let mut new = NewProject {
+        path: PathBuf::new(),
+        name: None,
+        quasar: None,
+        no_git: false,
+    };
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let mut value = || {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{flag} needs a value"))
+        };
+        let source = match flag.as_str() {
+            "--name" => {
+                new.name = Some(value()?);
+                None
+            }
+            "--quasar-tag" => Some(QuasarSource::Tag(value()?)),
+            "--quasar-branch" => Some(QuasarSource::Branch(value()?)),
+            "--quasar-path" => Some(QuasarSource::Path(
+                std::path::absolute(value()?).map_err(|e| e.to_string())?,
+            )),
+            "--no-git" => {
+                new.no_git = true;
+                None
+            }
+            other if !other.starts_with("--") && path.is_none() => {
+                path = Some(PathBuf::from(other));
+                None
+            }
+            other => return Err(format!("unknown argument {other}")),
+        };
+        if let Some(source) = source {
+            if new.quasar.is_some() {
+                return Err("give only one of --quasar-tag, --quasar-branch, --quasar-path".into());
+            }
+            new.quasar = Some(source);
+        }
+    }
+    new.path = path.ok_or("new needs a PATH")?;
+    Ok(new)
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -251,6 +313,9 @@ impl Context {
         #[cfg(feature = "gui")]
         editor.set_screenshot_hook(Some(crate::gui::offscreen_hook(self.viewport())));
         crate::tools::install(&mut editor)?;
+        crate::code::install(&mut editor)?;
+        #[cfg(feature = "terminal")]
+        crate::terminal::install(&mut editor)?;
         if let Some(setup) = &self.setup {
             setup(&mut editor);
         }
@@ -295,10 +360,87 @@ impl Context {
         let (command, rest) = match argv.split_first() {
             _ if argv.iter().any(|a| a == "--headless") => ("serve", argv),
             Some((c, rest)) if !c.starts_with("--") => (c.as_str(), rest),
-            // No subcommand: open the window in a project, else usage.
+            // No subcommand: open the window in a project, the launcher
+            // outside one, else usage.
             _ if self.project.is_some() && cfg!(feature = "gui") => ("gui", argv),
+            _ if argv.is_empty() && cfg!(feature = "gui") => ("launcher", argv),
             _ => return Err(USAGE.into()),
         };
+        if command == "new" {
+            let made = crate::newproject::create(&parse_new(rest)?)?;
+            println!(
+                "made {} in {} ({} files{})",
+                made.name,
+                made.root.display(),
+                made.files.len(),
+                if made.git { ", git repository" } else { "" }
+            );
+            crate::newproject::remember(&made.root);
+            println!("next: cd {} && cargo editor", made.root.display());
+            return Ok(());
+        }
+        if command == "open" {
+            let (root, args) = rest.split_first().ok_or("usage: open PATH [ARGS...]")?;
+            let root = std::path::absolute(root).map_err(|e| e.to_string())?;
+            if !crate::newproject::is_project(&root) {
+                return Err(format!("{} is not a Quasar project", root.display()));
+            }
+            crate::newproject::remember(&root);
+            let exe = crate::newproject::EditorBuild::start(&root)?.wait(|e| {
+                if let crate::newproject::BuildEvent::Line(line) = e {
+                    eprintln!("{line}");
+                }
+            })?;
+            let status = std::process::Command::new(&exe)
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .map_err(|e| format!("{}: {e}", exe.display()))?;
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(format!("the editor exited with {status}"))
+            };
+        }
+        if command == "projects" {
+            let list = crate::newproject::RecentProjects::default_path()
+                .map(|p| crate::newproject::RecentProjects::load(&p))
+                .unwrap_or_default();
+            for root in &list.projects {
+                let state = if crate::newproject::is_project(root) {
+                    ""
+                } else {
+                    "\t(missing)"
+                };
+                println!("{}{state}", root.display());
+            }
+            return Ok(());
+        }
+        #[cfg(feature = "gui")]
+        if command == "launcher" {
+            let mut options = crate::launcher::LauncherOptions::default();
+            let mut shot = None;
+            let mut it = rest.iter();
+            while let Some(flag) = it.next() {
+                match flag.as_str() {
+                    "--screenshot" => {
+                        shot = Some(PathBuf::from(it.next().ok_or("--screenshot needs a path")?))
+                    }
+                    "--frames" => {
+                        options.quit_after = Some(
+                            it.next()
+                                .and_then(|n| n.parse().ok())
+                                .ok_or("--frames needs a number")?,
+                        )
+                    }
+                    other => return Err(format!("unknown argument {other}")),
+                }
+            }
+            return match shot {
+                Some(path) => crate::launcher::screenshot(&options, (1100, 700), &path),
+                None => crate::launcher::run(options),
+            };
+        }
         let args = parse(rest)?;
         match command {
             "apply" => {

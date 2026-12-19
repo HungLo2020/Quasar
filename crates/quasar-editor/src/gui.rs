@@ -26,6 +26,8 @@ const GRID: Color = Color([36, 40, 50, 255]);
 const MARKER: Color = Color([120, 200, 255, 255]);
 const SELECTED: Color = Color([255, 200, 80, 255]);
 const LABEL: Color = Color([210, 220, 235, 255]);
+/// Pixel size of the code editor's and terminal's font.
+const MONO_SIZE: f32 = 13.0;
 
 /// World positions (x, z) of nodes with a `Transform.translation`,
 /// including their parents' translations.
@@ -458,6 +460,8 @@ pub struct WorkbenchView {
     pointer: Option<[f32; 2]>,
     /// Why the game's renderer could not be made.
     scene_error: Option<String>,
+    /// Monospace glyphs for the code editor and terminal.
+    mono: Option<crate::mono::MonoFont>,
 }
 
 /// Longest side of a thumbnail texture.
@@ -505,7 +509,13 @@ impl WorkbenchView {
             panel_images: Vec::new(),
             pointer: None,
             scene_error: None,
+            mono: None,
         })
+    }
+
+    /// Sets the monospace font of the code editor and terminal.
+    pub fn set_mono(&mut self, mono: crate::mono::MonoFont) {
+        self.mono = Some(mono);
     }
 
     /// Where the pointer is (for drawing a dragged asset's label).
@@ -687,6 +697,28 @@ impl WorkbenchView {
         let problem = self.scene_error().map(str::to_owned);
         self.ui
             .prepare_text(&mut self.state, gpu, &mut self.textures, bench.ui())?;
+        // The code editor's and terminal's cells.
+        let rect_of = |node: Option<quasar_ui::NodeId>| {
+            node.and_then(|n| {
+                bench
+                    .ui()
+                    .layout_entries()
+                    .iter()
+                    .find(|e| e.id == n)
+                    .map(|e| e.rect)
+            })
+        };
+        let code_paint = rect_of(bench.code().code_node())
+            .map(|r| bench.code().paint_code(editor, r))
+            .unwrap_or_default();
+        let term_paint = rect_of(bench.code().term_node())
+            .map(|r| bench.code().paint_term(editor, r))
+            .unwrap_or_default();
+        if let Some(mono) = self.mono.as_mut() {
+            mono.prepare(&mut self.textures, &code_paint);
+            mono.prepare(&mut self.textures, &term_paint);
+        }
+        let mono = self.mono.as_ref();
         let mut canvas = Canvas::new(target.width, target.height)
             .map_err(|e| quasar_frame::error(e.to_string()))?;
         canvas.clear = BACKGROUND;
@@ -694,6 +726,20 @@ impl WorkbenchView {
         let (images, textures) = (&mut self.images, &mut self.textures);
         self.ui
             .draw_with(&mut canvas, bench.ui(), |canvas, command| {
+                if let PaintCommand::Custom { kind, .. } = command
+                    && (*kind == crate::code_panel::CODE_KIND
+                        || *kind == crate::code_panel::TERM_KIND)
+                {
+                    let paint = if *kind == crate::code_panel::CODE_KIND {
+                        &code_paint
+                    } else {
+                        &term_paint
+                    };
+                    if let Some(mono) = mono {
+                        mono.draw(canvas, paint);
+                    }
+                    return;
+                }
                 if let PaintCommand::Custom { kind, .. } = command
                     && *kind == VIEWPORT_KIND
                     && let Some(view) = bench.view(editor)
@@ -791,9 +837,12 @@ pub fn workbench_screenshot(
         quasar_frame::OffscreenTarget::new(&gpu, size.0, size.1).map_err(|e| e.to_string())?;
     let (measure, text) = editor_text()?;
     let mut bench = Workbench::default();
+    let mono = crate::mono::MonoFont::new(MONO_SIZE)?;
+    bench.code_mut().cell = mono.cell();
     let rect = quasar_ui::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
     bench.prepare(editor, rect, 1.0, &measure);
     let mut view = WorkbenchView::new(&gpu, Some(text)).map_err(|e| e.to_string())?;
+    view.set_mono(mono);
     view.set_content(&gpu, content).map_err(|e| e.to_string())?;
     let report = target
         .render(&gpu, |gpu, t| view.commands(gpu, t, &bench, editor))
@@ -856,6 +905,8 @@ struct WorkbenchApp {
     frame_start: Option<std::time::Instant>,
     /// The workbench as the platform screen reader sees it.
     access: quasar_ui::access::AccessBridge,
+    /// The monospace font, until the view takes it.
+    mono: Option<crate::mono::MonoFont>,
 }
 
 /// The keys shortcuts can use, with their chord names: letters, digits,
@@ -920,6 +971,9 @@ impl WorkbenchApp {
             WorkbenchView::new(&gpu, self.text.take()).map_err(|e| GuiError(e.to_string()))?;
         if let Err(e) = view.set_content(&gpu, &self.content) {
             eprintln!("editor: game renderer: {e}");
+        }
+        if let Some(mono) = self.mono.take() {
+            view.set_mono(mono);
         }
         self.view = Some(view);
         self.gpu = Some(gpu);
@@ -1010,7 +1064,14 @@ impl Application for WorkbenchApp {
             {
                 self.bench.open_context_menu(p);
             }
+            // The code editor or terminal takes the keys when it has the
+            // keyboard; the workbench's own shortcuts get the rest.
+            let keys = crate::keys::from_frame_input(context.input);
+            let taken = self.bench.keys(&mut editor, &keys);
             for chord in chords(context.input) {
+                if taken && !matches!(chord.as_str(), "f1" | "f5" | "f6" | "f7" | "f8") {
+                    continue;
+                }
                 quit |= self.bench.shortcut(&mut editor, &chord).quit;
             }
             // Draw only when something on screen may have changed: new
@@ -1120,6 +1181,23 @@ impl DesktopApplication for WorkbenchApp {
     }
 }
 
+/// The system clipboard (in process when there is none), shared by the
+/// workbench's text fields and the code panels.
+pub(crate) fn system_clipboard() -> crate::code_panel::SharedClipboard {
+    let system = std::sync::Arc::new(std::sync::Mutex::new(quasar_window::Clipboard::new()));
+    let (get, set) = (system.clone(), system);
+    std::sync::Arc::new(std::sync::Mutex::new(Box::new(
+        quasar_ui::FnClipboard::new(
+            move || get.lock().ok()?.get_text(),
+            move |text: String| {
+                if let Ok(mut c) = set.lock() {
+                    c.set_text(text);
+                }
+            },
+        ),
+    )))
+}
+
 /// Opens the editor window on `editor`. Agents can drive the same editor
 /// over remote control while it is open (`options.listen`).
 pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
@@ -1133,6 +1211,10 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
     };
     let control = crate::serve::control_app(handle.clone(), options.listen, false);
     let (measure, text) = editor_text()?;
+    let mono = crate::mono::MonoFont::new(MONO_SIZE)?;
+    let mut bench = Workbench::default();
+    bench.code_mut().cell = mono.cell();
+    bench.set_clipboard(system_clipboard());
     let config = AppConfig {
         window: WindowConfig {
             title,
@@ -1152,7 +1234,7 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
         WorkbenchApp {
             watcher: None,
             handle,
-            bench: Workbench::default(),
+            bench,
             control,
             measure,
             text: Some(text),
@@ -1164,6 +1246,7 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
             gate: Default::default(),
             access: Default::default(),
             frame_start: None,
+            mono: Some(mono),
         },
         config,
     )

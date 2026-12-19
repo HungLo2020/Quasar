@@ -80,6 +80,9 @@ pub struct Editor {
     docs: Documents,
     plugins: Plugins,
     stats: crate::stats::EditorStats,
+    /// State kept by built-in subsystems and plugins, one value per type
+    /// (the code editor's open files, terminals).
+    extensions: BTreeMap<std::any::TypeId, Box<dyn std::any::Any + Send>>,
 }
 
 impl std::fmt::Debug for Editor {
@@ -125,6 +128,7 @@ impl Editor {
             },
             plugins: Plugins::default(),
             stats: Default::default(),
+            extensions: BTreeMap::new(),
         })
     }
 
@@ -192,6 +196,26 @@ impl Editor {
         self.plugin_actions
             .insert(info.name.clone(), (info, Arc::new(handler)));
         Ok(())
+    }
+
+    /// The extension value of type `T`, if one was set.
+    pub fn extension<T: std::any::Any + Send>(&self) -> Option<&T> {
+        self.extensions
+            .get(&std::any::TypeId::of::<T>())
+            .and_then(|b| b.downcast_ref())
+    }
+
+    /// The extension value of type `T`, if one was set.
+    pub fn extension_mut<T: std::any::Any + Send>(&mut self) -> Option<&mut T> {
+        self.extensions
+            .get_mut(&std::any::TypeId::of::<T>())
+            .and_then(|b| b.downcast_mut())
+    }
+
+    /// Sets the extension value of type `T` (replacing an earlier one).
+    pub fn set_extension<T: std::any::Any + Send>(&mut self, value: T) {
+        self.extensions
+            .insert(std::any::TypeId::of::<T>(), Box::new(value));
     }
 
     /// Adds a plugin: its actions, documents, panels, tools and inspectors.

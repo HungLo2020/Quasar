@@ -79,3 +79,20 @@ fn workbench_goldens() {
     }
     check(&mut e, "workbench_2d_rotate");
 }
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn code_panel_golden() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/code");
+    let mut e = editor();
+    e.set_project_root(Some(root.into()));
+    quasar_editor::code::install(&mut e).unwrap();
+    for line in [
+        r#"{"action": "code.open", "args": {"path": "src/player.rs", "line": 7, "col": 9}}"#,
+        r#"{"action": "layout.set", "args": {"layout": {"root": {"split": {"axis": "horizontal", "ratio": 0.8, "first": {"tabs": {"panels": ["Viewport", "Code"], "active": 1}}, "second": {"tabs": {"panels": ["Inspector"], "active": 0}}}}}}}"#,
+    ] {
+        e.perform(ActionRequest::from_value(serde_json::from_str(line).unwrap()).unwrap())
+            .unwrap();
+    }
+    check(&mut e, "code_panel");
+}

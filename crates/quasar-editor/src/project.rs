@@ -9,6 +9,7 @@
 //! # Restart separate-process play (rebuilding the game) when these change.
 //! play_watch = ["game/src"]
 //! theme = "dark"                          # dark, light or midnight
+//! format_on_save = true                   # rustfmt Rust files the code editor saves
 //!
 //! [shortcuts]                             # chord = action line
 //! "ctrl+shift+b" = "brush.delete"
@@ -41,6 +42,8 @@ pub struct Project {
     pub theme: Option<String>,
     /// Keyboard shortcuts: chord to action line.
     pub shortcuts: std::collections::BTreeMap<String, String>,
+    /// Format Rust files with rustfmt when the code editor saves them.
+    pub format_on_save: bool,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +58,8 @@ struct File {
     theme: Option<String>,
     #[serde(default)]
     shortcuts: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    format_on_save: bool,
 }
 
 impl Project {
@@ -86,6 +91,7 @@ impl Project {
             play_watch: file.play_watch,
             theme: file.theme,
             shortcuts: file.shortcuts,
+            format_on_save: file.format_on_save,
         })
     }
 
