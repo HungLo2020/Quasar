@@ -3723,6 +3723,7 @@ dependencies = [
  "quasar-profile",
  "quasar-reflect",
  "quasar-render-2d",
+ "quasar-render-3d",
  "quasar-render-graph",
  "quasar-runtime",
  "quasar-scene",

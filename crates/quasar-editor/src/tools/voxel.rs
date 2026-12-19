@@ -255,8 +255,12 @@ fn paint(
             .any(|d| s.get([c[0] + d[0], c[1] + d[1], c[2] + d[2]]).is_none())
         });
         for (c, block) in surface.take(MAX_DRAWN) {
-            let (a, b) = cell_box(c);
-            wire_box(view, a, b, color_of(block), &mut out);
+            let (min, max) = cell_box(c);
+            out.push(ViewPaint::Solid {
+                min,
+                max,
+                color: color_of(block),
+            });
         }
     }
     if let Some(input) = input
