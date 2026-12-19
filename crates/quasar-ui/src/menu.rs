@@ -126,7 +126,7 @@ fn popup_panel(
         Layer::Overlay,
         true,
     );
-    ui.add_child(
+    let close = ui.add_child(
         catcher,
         Widget::Button {
             text: UiText::literal(""),
@@ -134,7 +134,19 @@ fn popup_panel(
         },
         LayoutItem::fill(),
     )?;
-    let _ = ui.set_style(catcher, None);
+    ui.set_style(catcher, Some(crate::NodeStyle::transparent()))?;
+    // The catcher is a button only to take the click: it must not paint
+    // over the window behind the menu.
+    let clear = crate::Color::TRANSPARENT;
+    ui.set_colors(
+        close,
+        Some(crate::WidgetColors {
+            background: Some(clear),
+            hover: Some(clear),
+            active: Some(clear),
+            ..Default::default()
+        }),
+    )?;
     let mut item = LayoutItem::size(Length::Fixed(width), Length::Fixed(height));
     item.offset = at;
     let panel = ui.add_child(
@@ -441,6 +453,39 @@ mod tests {
         let events = click(&mut ui, Vec2::new(700.0, 500.0));
         let closed: Vec<_> = events.iter().filter_map(|e| bar.handle(e)).collect();
         assert_eq!(closed, [MenuEvent::Closed]);
+    }
+
+    /// The click catcher behind an open menu is invisible: only the popup
+    /// paints, so the window stays visible around it (also when hovered).
+    #[test]
+    fn an_open_menu_paints_only_its_popup() {
+        let mut bar = bar();
+        bar.open = Some(0);
+        let mut ui = build(&mut bar);
+        // Hover the catcher, well away from the popup.
+        let _ = click(&mut ui, Vec2::new(700.0, 500.0));
+        bar.open = Some(0);
+        let mut ui = build(&mut bar);
+        let _ = ui.update(
+            &UiInput {
+                pointer: Some(Vec2::new(700.0, 500.0)),
+                ..Default::default()
+            },
+            Rect::new(0.0, 0.0, 800.0, 600.0),
+            1.0,
+            Edges::ZERO,
+            &crate::MonospaceMeasure,
+            0.0,
+        );
+        let mut paint = Vec::new();
+        ui.paint(&crate::MonospaceMeasure, &mut paint);
+        let big = paint.iter().any(|c| match c {
+            crate::PaintCommand::Rect { rect, color } => {
+                color.a > 0 && rect.width >= 400.0 && rect.height >= 300.0
+            }
+            _ => false,
+        });
+        assert!(!big, "something paints over the whole window: {paint:?}");
     }
 
     #[test]

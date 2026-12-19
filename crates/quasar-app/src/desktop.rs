@@ -76,7 +76,8 @@ enum Lifecycle {
 /// The runner owns one `GameWindow`; applications own their GAL, renderer,
 /// audio and asset state. Native events are forwarded into `GameWindow` input,
 /// one `FrameInput` snapshot is captured per application frame, and fixed ticks
-/// consume the snapshot's transient edges exactly once.
+/// consume the snapshot's transient edges exactly once. With
+/// [`TimingConfig::Variable`] (no ticks) the edges last one frame instead.
 pub fn run<A: DesktopApplication>(application: A, config: AppConfig) -> Result<(), Box<dyn Error>> {
     if config.max_frame_wait.is_zero() {
         return Err("max_frame_wait must be nonzero".into());
@@ -561,6 +562,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
             self.fail(event_loop, std::io::Error::other(error.to_string()));
             return;
         }
+        let frame_deferred = matches!(frame_flow, Ok(Flow::Deferred));
         match frame_flow {
             Ok(Flow::Continue | Flow::Deferred) => {}
             Ok(Flow::Exit) => {
@@ -665,6 +667,13 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
                     }
                 }
             }
+        }
+
+        // Variable timing has no ticks to consume edges: a press is seen by
+        // one frame (and its render), unless that frame deferred it.
+        if matches!(self.clock, Clock::Variable) && !frame_deferred {
+            self.frame_input.clear_transient();
+            self.window.as_mut().unwrap().input.consume_edges();
         }
 
         let request_redraw = match self.config.render {
