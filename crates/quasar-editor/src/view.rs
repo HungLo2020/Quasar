@@ -806,6 +806,18 @@ pub fn preview(
     out
 }
 
+/// Where the pointer meets the ground: the XZ plane (y = 0) in 3D, the
+/// XY plane (z = 0) in 2D.
+pub fn ground_point(view: &ViewCamera, s: [f32; 2]) -> Option<V3> {
+    let normal = match view.mode {
+        ViewMode::ThreeD => [0.0, 1.0, 0.0],
+        ViewMode::TwoD => [0.0, 0.0, 1.0],
+    };
+    let p = ray_plane(view.ray(s), [0.0; 3], normal)?;
+    let behind = xform::dot(xform::sub(p, view.ray(s).0), view.ray(s).1) < 0.0;
+    (!behind).then(|| p.map(|v| (v * 1000.0).round() / 1000.0))
+}
+
 /// A camera drag: orbit (3D) or pan, as the action for a pointer move of
 /// `delta` pixels in a view `height` pixels tall.
 pub fn camera_drag(camera: &CameraState, delta: [f32; 2], height: f32, pan: bool) -> EditorAction {

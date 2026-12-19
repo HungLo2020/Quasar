@@ -147,6 +147,21 @@ pub enum EditorAction {
     FilterSet { text: String },
     #[serde(rename = "assets.folder")]
     AssetsFolder { path: String },
+    #[serde(rename = "asset.references")]
+    AssetReferences { path: String },
+    #[serde(rename = "asset.rename")]
+    AssetRename { from: String, to: String },
+    #[serde(rename = "asset.instance")]
+    AssetInstance {
+        path: String,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        parent: Option<String>,
+        /// World position for the new node's `Transform`.
+        #[serde(default)]
+        at: Option<[f32; 3]>,
+    },
     #[serde(rename = "layout.set")]
     LayoutSet { layout: Value },
     #[serde(rename = "play")]
@@ -207,6 +222,8 @@ impl EditorAction {
                 | Self::Translate { .. }
                 | Self::Rotate { .. }
                 | Self::Scale { .. }
+                | Self::AssetRename { .. }
+                | Self::AssetInstance { .. }
         )
     }
 
@@ -559,6 +576,30 @@ pub fn catalog() -> Vec<ActionInfo> {
             "Shows a folder of the asset root in the asset browser.",
             object(json!({"path": {"type": "string"}}), &["path"]),
             false,
+        ),
+        info(
+            "asset.references",
+            "Lists every reference to an asset (file or folder) in the open scene and in every scene file of the project.",
+            object(json!({"path": {"type": "string"}}), &["path"]),
+            false,
+        ),
+        info(
+            "asset.rename",
+            "Renames (moves) an asset file or folder under the asset root and fixes every reference: scene files on disk are rewritten, the open scene changes by one undoable edit (the move itself is not undone).",
+            object(
+                json!({"from": {"type": "string"}, "to": {"type": "string"}}),
+                &["from", "to"],
+            ),
+            true,
+        ),
+        info(
+            "asset.instance",
+            "Adds a node that instances a scene asset (a prefab), optionally under `parent` and at world position `at`; selects it.",
+            object(
+                json!({"path": {"type": "string"}, "id": {"type": "string"}, "parent": {"type": "string"}, "at": vec3("world position")}),
+                &["path"],
+            ),
+            true,
         ),
         info(
             "layout.set",

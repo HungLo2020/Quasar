@@ -45,6 +45,7 @@ pub mod inspect;
 #[cfg(feature = "tools")]
 pub mod play;
 pub mod project;
+pub mod refs;
 #[cfg(feature = "tools")]
 pub mod remote;
 pub mod schema;

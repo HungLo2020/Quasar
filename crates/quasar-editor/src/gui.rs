@@ -286,6 +286,38 @@ pub struct WorkbenchView {
     textures: Textures,
     ui: UiRenderer,
     painter: Option<Box<dyn ViewportPainter>>,
+    /// Loaded thumbnails: image ID to texture (`None` when the file could
+    /// not be read as a PNG).
+    thumbs: BTreeMap<u64, Option<quasar_render_2d::TextureId>>,
+    pointer: Option<[f32; 2]>,
+}
+
+/// Longest side of a thumbnail texture.
+const THUMB_SIZE: u32 = 128;
+
+/// A PNG scaled down (nearest) so its longest side is at most `max`.
+fn thumbnail(path: &std::path::Path, max: u32) -> Option<quasar_render_2d::Image> {
+    let image = quasar_render_2d::Image::load_png(path).ok()?;
+    let (w, h) = (image.width(), image.height());
+    if w <= max && h <= max {
+        return Some(image);
+    }
+    let scale = max as f32 / w.max(h) as f32;
+    let (tw, th) = (
+        ((w as f32 * scale) as u32).max(1),
+        ((h as f32 * scale) as u32).max(1),
+    );
+    let src = image.rgba();
+    let mut out = Vec::with_capacity((tw * th * 4) as usize);
+    for y in 0..th {
+        let sy = (y as f32 / scale) as u32;
+        for x in 0..tw {
+            let sx = (x as f32 / scale) as u32;
+            let i = ((sy.min(h - 1) * w + sx.min(w - 1)) * 4) as usize;
+            out.extend_from_slice(&src[i..i + 4]);
+        }
+    }
+    quasar_render_2d::Image::new(tw, th, out).ok()
 }
 
 impl WorkbenchView {
@@ -299,7 +331,37 @@ impl WorkbenchView {
             textures: Textures::default(),
             ui,
             painter: None,
+            thumbs: BTreeMap::new(),
+            pointer: None,
         })
+    }
+
+    /// Where the pointer is (for drawing a dragged asset's label).
+    pub fn set_pointer(&mut self, pointer: Option<[f32; 2]>) {
+        self.pointer = pointer;
+    }
+
+    /// Drops thumbnails so they load again (after files changed).
+    pub fn forget_thumbnails(&mut self) {
+        for (id, texture) in std::mem::take(&mut self.thumbs) {
+            self.ui.remove_texture(id);
+            if let Some(t) = texture {
+                self.textures.remove(t);
+            }
+        }
+    }
+
+    fn load_thumbnails(&mut self, bench: &Workbench, editor: &Editor) {
+        for (id, path) in bench.thumbnails(editor) {
+            if self.thumbs.contains_key(&id) {
+                continue;
+            }
+            let texture = thumbnail(&path, THUMB_SIZE).map(|image| self.textures.insert(image));
+            if let Some(t) = texture {
+                self.ui.set_texture(id, t);
+            }
+            self.thumbs.insert(id, texture);
+        }
     }
 
     pub fn set_painter(&mut self, painter: Option<Box<dyn ViewportPainter>>) {
@@ -314,6 +376,7 @@ impl WorkbenchView {
         bench: &Workbench,
         editor: &Editor,
     ) -> GraphicsResult<Vec<CommandBuffer>> {
+        self.load_thumbnails(bench, editor);
         self.ui
             .prepare_text(&mut self.state, gpu, &mut self.textures, bench.ui())?;
         let mut canvas = Canvas::new(target.width, target.height)
@@ -353,6 +416,20 @@ impl WorkbenchView {
                     canvas.text([r.x + 8.0, r.y + 8.0], mode, 1.0, rgba(crate::view::LABEL));
                 }
             });
+        if let (Some(path), Some(p)) = (bench.asset_drag(), self.pointer) {
+            let name = path.rsplit('/').next().unwrap_or(path).to_uppercase();
+            let w = name.chars().count() as f32 * 6.0 + 12.0;
+            canvas.rect(
+                Rect::new(p[0] + 12.0, p[1] + 8.0, w, 16.0),
+                Color([62, 91, 132, 230]),
+            );
+            canvas.text(
+                [p[0] + 18.0, p[1] + 12.0],
+                &name,
+                1.0,
+                Color([240, 244, 250, 255]),
+            );
+        }
         let prepared = self.state.prepare(
             gpu,
             &canvas,
@@ -428,6 +505,7 @@ pub struct WindowOptions {
 }
 
 struct WorkbenchApp {
+    watcher: Option<quasar_assets::AssetWatcher>,
     handle: EditorHandle,
     bench: Workbench,
     control: quasar_runtime::App,
@@ -519,6 +597,20 @@ impl Application for WorkbenchApp {
             return Ok(Flow::Exit);
         }
         let input = from_frame_input(context.input, &UiBindings::default());
+        // Files changed on disk: rescan the asset panel and its thumbnails.
+        if self.watcher.is_none() {
+            let root = self.handle.lock().assets_root().to_path_buf();
+            self.watcher = quasar_assets::AssetWatcher::new(&root, "").ok();
+        }
+        if self.watcher.as_ref().is_some_and(|w| !w.poll().is_empty()) {
+            self.bench.refresh_assets();
+            if let Some(view) = self.view.as_mut() {
+                view.forget_thumbnails();
+            }
+        }
+        if let Some(view) = self.view.as_mut() {
+            view.set_pointer(input.pointer.map(|p| [p.x, p.y]));
+        }
         let rect = quasar_ui::Rect::new(0.0, 0.0, context.size.0 as f32, context.size.1 as f32);
         let mut quit = false;
         {
@@ -654,6 +746,7 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
     };
     quasar_app::run(
         WorkbenchApp {
+            watcher: None,
             handle,
             bench: Workbench::default(),
             control,

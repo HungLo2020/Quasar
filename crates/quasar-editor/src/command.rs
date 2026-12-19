@@ -177,6 +177,8 @@ pub struct EditSession {
     redo: Vec<EditCommand>,
     revision: u64,
     saved_revision: u64,
+    /// Inside a batch: validation waits for its end.
+    deferring: bool,
 }
 
 impl fmt::Debug for EditSession {
@@ -205,6 +207,7 @@ impl EditSession {
             redo: Vec::new(),
             revision: 0,
             saved_revision: 0,
+            deferring: false,
         };
         session.validate()?;
         for node in &session.scene.nodes {
@@ -356,6 +359,9 @@ impl EditSession {
     }
 
     fn validate(&self) -> Result<(), EditError> {
+        if self.deferring {
+            return Ok(());
+        }
         let schema = &self.schema;
         self.scene
             .validate_with(self.assets.as_ref(), |name| schema.known(name))
@@ -393,17 +399,32 @@ impl EditSession {
     fn apply_inner(&mut self, command: &EditCommand) -> Result<Restore, EditError> {
         match command {
             EditCommand::Batch { commands } => {
+                // The scene is checked once, after the whole batch: a batch
+                // may pass through states that are only valid together
+                // (renaming every reference to a moved asset).
+                let outer = std::mem::replace(&mut self.deferring, true);
                 let mut done = Vec::with_capacity(commands.len());
+                let mut failed = None;
                 for c in commands {
                     match self.apply_inner(c) {
                         Ok(r) => done.push(r),
                         Err(e) => {
-                            while let Some(r) = done.pop() {
-                                self.restore(r);
-                            }
-                            return Err(e);
+                            failed = Some(e);
+                            break;
                         }
                     }
+                }
+                self.deferring = outer;
+                if failed.is_none()
+                    && let Err(e) = self.validate()
+                {
+                    failed = Some(e);
+                }
+                if let Some(e) = failed {
+                    while let Some(r) = done.pop() {
+                        self.restore(r);
+                    }
+                    return Err(e);
                 }
                 done.reverse();
                 Ok(Restore::Many(done))

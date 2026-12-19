@@ -3288,6 +3288,7 @@ name = "quasar-editor"
 version = "0.2.28"
 dependencies = [
  "quasar-app",
+ "quasar-assets",
  "quasar-config",
  "quasar-ecs",
  "quasar-frame",

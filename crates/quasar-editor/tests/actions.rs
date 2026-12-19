@@ -106,6 +106,19 @@ fn samples() -> Vec<EditorAction> {
         A::AssetsFolder {
             path: String::new(),
         },
+        A::AssetReferences {
+            path: "a.png".into(),
+        },
+        A::AssetRename {
+            from: "a.png".into(),
+            to: "b.png".into(),
+        },
+        A::AssetInstance {
+            path: "p.scene.json".into(),
+            id: None,
+            parent: None,
+            at: None,
+        },
         A::LayoutSet {
             layout: Value::Null,
         },

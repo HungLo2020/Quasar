@@ -21,9 +21,9 @@ use quasar_ui::menu::{ContextMenu, Menu, MenuBar, MenuEvent, MenuItem};
 use quasar_ui::property::{PropertyGrid, PropertyRow, PropertyValue};
 use quasar_ui::tree::{TreeItem, TreeRow, TreeState};
 use quasar_ui::{
-    ActionId, Color, Edges, Layer, LayoutItem, Length, NodeId, PanelLayout, PointerButton, Rect,
-    StackDirection, TextMeasure, TextStyle, Theme, Ui, UiEvent, UiInput, UiText, UiValue, Vec2,
-    Widget, WidgetColors,
+    ActionId, Color, Edges, Layer, LayoutItem, Length, NodeId, NodeStyle, PanelLayout,
+    PointerButton, Rect, StackDirection, TextMeasure, TextStyle, Theme, Ui, UiEvent, UiInput,
+    UiText, UiValue, Vec2, Widget, WidgetColors,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -46,6 +46,8 @@ const MENU_HEIGHT: f32 = 26.0;
 const TOOLBAR_HEIGHT: f32 = 34.0;
 const STATUS_HEIGHT: f32 = 26.0;
 const COMMAND_BASE: u64 = 0x5745_0000_0000; // "WE"
+/// Image IDs of asset thumbnails start here.
+pub const THUMB_BASE: u64 = 0x5448_0000_0000; // "TH"
 
 /// The default arrangement: Scene and Assets on the left, the viewport
 /// above Console and History in the middle, the Inspector on the right.
@@ -113,6 +115,9 @@ enum Command {
     RemoveComponent(String),
     Instance,
     AssetsUp,
+    RefreshAssets,
+    RenameAsset,
+    AssetReferences,
     ResetLayout,
     Quit,
 }
@@ -145,6 +150,11 @@ enum Drag {
         start: [f32; 2],
         button: PointerButton,
     },
+    Asset {
+        index: usize,
+        start: [f32; 2],
+        active: bool,
+    },
 }
 
 #[derive(Default)]
@@ -161,6 +171,8 @@ struct Parts {
     component_choice: Option<NodeId>,
     console: Option<NodeId>,
     assets: Option<NodeId>,
+    asset_tiles: Vec<(NodeId, usize)>,
+    rename: Option<NodeId>,
     status: Option<NodeId>,
 }
 
@@ -189,6 +201,8 @@ pub struct Workbench {
     asset_index: usize,
     asset_items: Vec<AssetItem>,
     browser: Option<AssetBrowser>,
+    assets_dirty: bool,
+    thumbs: BTreeMap<String, u64>,
     parts: Parts,
     built: Option<(u64, u64, usize, u64)>,
     generation: u64,
@@ -226,6 +240,8 @@ impl Workbench {
             asset_index: 0,
             asset_items: Vec::new(),
             browser: None,
+            assets_dirty: true,
+            thumbs: BTreeMap::new(),
             parts: Parts::default(),
             built: None,
             generation: 0,
@@ -263,6 +279,93 @@ impl Workbench {
     /// The viewport's rectangle, when the viewport panel is showing.
     pub fn viewport_rect(&self) -> Option<Rect> {
         self.node_rect(self.parts.viewport?)
+    }
+
+    /// The asset being dragged and the pointer, while an asset drag is on
+    /// (for drawing its label).
+    pub fn asset_drag(&self) -> Option<&str> {
+        match &self.drag {
+            Some(Drag::Asset {
+                index,
+                active: true,
+                ..
+            }) => self.asset_items.get(*index).map(|i| i.path.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Image IDs and files of the thumbnails the asset panel shows: the
+    /// host loads each into its renderer (`UiRenderer::set_texture`).
+    pub fn thumbnails(&self, editor: &Editor) -> Vec<(u64, std::path::PathBuf)> {
+        self.thumbs
+            .iter()
+            .map(|(path, id)| (*id, editor.assets_root().join(path)))
+            .collect()
+    }
+
+    /// Rescans the asset folder (after files changed on disk).
+    pub fn refresh_assets(&mut self) {
+        self.assets_dirty = true;
+        self.generation += 1;
+    }
+
+    /// Drops the asset `index` at window point `p`: a scene into the
+    /// viewport (at the ground point) or onto a tree row (as its child),
+    /// any asset onto an inspector asset or text field.
+    fn drop_asset(&mut self, editor: &mut Editor, index: usize, p: [f32; 2]) {
+        let Some(item) = self.asset_items.get(index).cloned() else {
+            return;
+        };
+        if item.folder {
+            return;
+        }
+        let point = Vec2::new(p[0], p[1]);
+        if let Some(view) = self.view(editor)
+            && view.rect.contains(point)
+        {
+            if item.scene {
+                let at = view::ground_point(&view, p);
+                let action = EditorAction::AssetInstance {
+                    path: item.path,
+                    id: None,
+                    parent: None,
+                    at,
+                };
+                self.perform_action(editor, action);
+            }
+            return;
+        }
+        if let Some(tree) = self.part("tree")
+            && tree.contains(point)
+        {
+            if item.scene {
+                let h = self.theme.row_height * self.scale;
+                let row = ((p[1] - tree.y) / h).floor().max(0.0) as usize + self.tree_scroll;
+                let parent = self.tree_rows.get(row).map(|r| r.id.clone());
+                let action = EditorAction::AssetInstance {
+                    path: item.path,
+                    id: None,
+                    parent,
+                    at: None,
+                };
+                self.perform_action(editor, action);
+            }
+            return;
+        }
+        let field = self.parts.grids.iter().find_map(|g| {
+            g.rows().find_map(|r| {
+                let fits = matches!(r.value, PropertyValue::Asset(_) | PropertyValue::Text(_));
+                let node = g.editor_node(&r.path)?;
+                (fits && self.node_rect(node)?.contains(point)).then(|| r.path.clone())
+            })
+        });
+        if let Some(address) = field {
+            let command = EditCommand::SetField {
+                address,
+                value: json!({ "$asset": item.path }),
+            };
+            self.perform_action(editor, EditorAction::Edit(command));
+        }
     }
 
     /// The gizmo handle under the pointer.
@@ -345,6 +448,9 @@ impl Workbench {
 
     fn perform(&mut self, editor: &mut Editor, request: ActionRequest) {
         let result = editor.perform(request.clone());
+        if request.action.starts_with("asset") {
+            self.assets_dirty = true;
+        }
         self.status = match &result {
             Ok(_) => format!("{} done", request.action),
             Err(e) => format!("{}: {e}", request.action),
@@ -529,6 +635,27 @@ impl Workbench {
                     }
                 }
             }
+            Drag::Asset {
+                index,
+                start,
+                active,
+            } => {
+                if input.primary_down {
+                    let moved = (p[0] - start[0]).hypot(p[1] - start[1]) > 6.0;
+                    if moved && !active {
+                        self.drag = Some(Drag::Asset {
+                            index,
+                            start,
+                            active: true,
+                        });
+                    }
+                } else {
+                    self.drag = None;
+                    if active {
+                        self.drop_asset(editor, index, p);
+                    }
+                }
+            }
             Drag::Camera { pan, start, button } => {
                 let height = self.viewport_rect().map_or(600.0, |r| r.height);
                 let action = view::camera_drag(
@@ -636,14 +763,9 @@ impl Workbench {
                     self.generation += 1;
                 }
             }
-            UiEvent::Changed {
-                id,
-                value: UiValue::UInt(row),
-            } if Some(*id) == p.assets => {
-                self.asset_index = *row as usize;
-            }
-            UiEvent::DoubleClicked { id, .. } if Some(*id) == p.assets => {
+            UiEvent::DoubleClicked { id, .. } if p.asset_tiles.iter().any(|(n, _)| n == id) => {
                 let item = self.asset_items.get(self.asset_index).cloned();
+                self.drag = None;
                 match item {
                     Some(i) if i.folder => {
                         self.perform_action(editor, EditorAction::AssetsFolder { path: i.path });
@@ -690,7 +812,20 @@ impl Workbench {
                 modifiers,
                 ..
             } => {
-                if let Some(i) = p.splitters.iter().position(|s| s == id) {
+                if let Some(&(_, index)) = p.asset_tiles.iter().find(|(n, _)| n == id) {
+                    if *button == PointerButton::Primary {
+                        if self.asset_index != index {
+                            self.asset_index = index;
+                            self.generation += 1;
+                        }
+                        let r = self.node_rect(*id).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+                        self.drag = Some(Drag::Asset {
+                            index,
+                            start: [r.x + position.x, r.y + position.y],
+                            active: false,
+                        });
+                    }
+                } else if let Some(i) = p.splitters.iter().position(|s| s == id) {
                     if *button == PointerButton::Primary {
                         self.drag = Some(Drag::Splitter(i));
                     }
@@ -814,34 +949,66 @@ impl Workbench {
                     self.generation += 1;
                     return;
                 }
-                let base = item
-                    .path
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("instance")
-                    .trim_end_matches(".scene.json")
-                    .to_owned();
-                let mut id = base.clone();
-                let mut n = 2;
-                while editor.scene().node(&id).is_some() {
-                    id = format!("{base}{n}");
-                    n += 1;
-                }
                 let parent = editor.state().primary().map(str::to_owned);
-                let command = EditCommand::Batch {
-                    commands: vec![
-                        EditCommand::AddNode {
-                            id: id.clone(),
-                            parent,
-                            name: String::new(),
-                        },
-                        EditCommand::SetInstance {
-                            id: id.clone(),
-                            scene: Some(item.path),
-                        },
-                    ],
+                self.perform_action(
+                    editor,
+                    EditorAction::AssetInstance {
+                        path: item.path,
+                        id: None,
+                        parent,
+                        at: None,
+                    },
+                );
+            }
+            Command::RefreshAssets => {
+                self.assets_dirty = true;
+                self.generation += 1;
+            }
+            Command::RenameAsset => {
+                let Some(item) = self.asset_items.get(self.asset_index).cloned() else {
+                    return;
                 };
-                self.perform_action(editor, EditorAction::Edit(command));
+                let text = self.text_of(self.parts.rename).trim().to_owned();
+                if text.is_empty() {
+                    self.status = "type the new name first".into();
+                    self.generation += 1;
+                    return;
+                }
+                // A bare name stays in the same folder.
+                let to = match (text.contains('/'), item.path.rsplit_once('/')) {
+                    (false, Some((dir, _))) => format!("{dir}/{text}"),
+                    _ => text,
+                };
+                self.perform_action(
+                    editor,
+                    EditorAction::AssetRename {
+                        from: item.path,
+                        to,
+                    },
+                );
+            }
+            Command::AssetReferences => {
+                let Some(item) = self.asset_items.get(self.asset_index).cloned() else {
+                    return;
+                };
+                let request: ActionRequest = EditorAction::AssetReferences {
+                    path: item.path.clone(),
+                }
+                .into();
+                let result = editor.perform(request.clone());
+                self.status = match &result {
+                    Ok(v) => {
+                        let open = v["open"].as_array().map_or(0, Vec::len);
+                        let files = v["files"].as_array().map_or(0, Vec::len);
+                        format!(
+                            "{}: {open} in this scene, used by {files} other scene files",
+                            item.path
+                        )
+                    }
+                    Err(e) => e.clone(),
+                };
+                self.generation += 1;
+                self.out.performed.push((request, result));
             }
             Command::AssetsUp => {
                 let folder = editor.state().asset_folder.clone();
@@ -1190,6 +1357,9 @@ impl Workbench {
                     asset_index: &mut self.asset_index,
                     asset_items: &mut self.asset_items,
                     browser: &mut self.browser,
+                    assets_dirty: &mut self.assets_dirty,
+                    thumbs: &mut self.thumbs,
+                    width: stack.content.width,
                     row,
                 },
             );
@@ -1335,6 +1505,9 @@ struct PanelState<'a> {
     asset_index: &'a mut usize,
     asset_items: &'a mut Vec<AssetItem>,
     browser: &'a mut Option<AssetBrowser>,
+    assets_dirty: &'a mut bool,
+    thumbs: &'a mut BTreeMap<String, u64>,
+    width: f32,
     row: f32,
 }
 
@@ -1431,54 +1604,144 @@ fn build_panel(
         }
         INSPECTOR => build_inspector(ui, content, editor, parts, cmd, *s.component_index, row),
         ASSETS => {
-            let browser = s
+            let root_changed = s
                 .browser
-                .get_or_insert_with(|| AssetBrowser::new(editor.assets_root()));
-            if browser.root() != editor.assets_root() {
-                *browser = AssetBrowser::new(editor.assets_root());
-            } else {
-                browser.refresh();
+                .as_ref()
+                .is_some_and(|b| b.root() != editor.assets_root());
+            if s.browser.is_none() || root_changed {
+                *s.browser = Some(AssetBrowser::new(editor.assets_root()));
+            } else if *s.assets_dirty
+                && let Some(b) = s.browser.as_mut()
+            {
+                b.refresh();
             }
+            *s.assets_dirty = false;
+            let browser = s.browser.as_ref().expect("browser");
             let folder = state.asset_folder.trim_matches('/');
             *s.asset_items = asset_items(browser, folder);
             let tools = add(ui, content, hstack(3.0, Edges::ZERO), line);
-            let up = cmd(parts, Command::AssetsUp);
-            let b = add(ui, tools, button("Up", up), fixed(40.0, row));
-            parts.named.push(("button:Up".into(), b));
-            let shown = if folder.is_empty() { "assets/" } else { folder };
+            for (text, command, width) in [
+                ("Up", Command::AssetsUp, 34.0),
+                ("Refresh", Command::RefreshAssets, 64.0),
+            ] {
+                let a = cmd(parts, command);
+                let b = add(ui, tools, button(text, a), fixed(width, row));
+                parts.named.push((format!("button:{text}"), b));
+            }
+            let shown = format!("assets/{folder}");
             add(
                 ui,
                 tools,
-                label(shown, TextStyle::Small),
+                label(&shown, TextStyle::Small),
                 LayoutItem::fill(),
             );
             let inst = cmd(parts, Command::Instance);
             let b = add(ui, tools, button("Instance", inst), fixed(72.0, row));
             parts.named.push(("button:Instance".into(), b));
+            let tools = add(ui, content, hstack(3.0, Edges::ZERO), line);
+            let rename = add(
+                ui,
+                tools,
+                text_input("", "new name or path"),
+                LayoutItem::fill(),
+            );
+            parts.rename = Some(rename);
+            parts.named.push(("input:rename".into(), rename));
+            for (text, command, width) in [
+                ("Rename", Command::RenameAsset, 64.0),
+                ("References", Command::AssetReferences, 88.0),
+            ] {
+                let a = cmd(parts, command);
+                let b = add(ui, tools, button(text, a), fixed(width, row));
+                parts.named.push((format!("button:{text}"), b));
+            }
             *s.asset_index = (*s.asset_index).min(s.asset_items.len().saturating_sub(1));
-            let items = s
-                .asset_items
-                .iter()
-                .map(|i| {
-                    let name = i.path.rsplit('/').next().unwrap_or(&i.path);
-                    UiText::literal(if i.folder {
-                        format!("[{name}]")
-                    } else {
-                        name.to_owned()
-                    })
-                })
-                .collect();
-            parts.assets = Some(add(
+            const TILE: (f32, f32) = (84.0, 96.0);
+            let columns = ((s.width - 12.0) / (TILE.0 + 4.0)).floor().max(1.0) as u32;
+            let grid = add(
                 ui,
                 content,
-                Widget::List {
-                    items,
-                    selected: *s.asset_index,
-                    scroll: 0,
-                    action: None,
+                Widget::Panel {
+                    layout: PanelLayout::Grid { columns, gap: 4.0 },
+                    padding: Edges::ZERO,
+                    clip: true,
+                    scrollable: true,
                 },
                 LayoutItem::fill(),
-            ));
+            );
+            parts.assets = Some(grid);
+            for (i, item) in s.asset_items.iter().enumerate() {
+                let tile = add(
+                    ui,
+                    grid,
+                    vstack(2.0, Edges::all(4.0)),
+                    fixed(TILE.0, TILE.1),
+                );
+                let _ = ui.set_pointer_events(tile, true);
+                let _ = ui.set_style(
+                    tile,
+                    Some(NodeStyle {
+                        background: Some(if i == *s.asset_index {
+                            Color::rgb(62, 91, 132)
+                        } else {
+                            Color::rgb(44, 49, 60)
+                        }),
+                        border: None,
+                        radius: 4.0,
+                    }),
+                );
+                let name = item.path.rsplit('/').next().unwrap_or(&item.path);
+                let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+                let image = matches!(ext.as_deref(), Some("png"));
+                if image {
+                    let next = THUMB_BASE + s.thumbs.len() as u64;
+                    let id = *s.thumbs.entry(item.path.clone()).or_insert(next);
+                    let node = add(
+                        ui,
+                        tile,
+                        Widget::Image {
+                            image: id,
+                            source: None,
+                            size: Vec2::new(TILE.0 - 8.0, 64.0),
+                        },
+                        fixed(TILE.0 - 8.0, 64.0),
+                    );
+                    let _ = node;
+                } else {
+                    let (badge, color) = if item.folder {
+                        ("folder".to_owned(), Color::rgb(170, 140, 70))
+                    } else if item.scene {
+                        ("scene".to_owned(), Color::rgb(70, 120, 180))
+                    } else {
+                        (
+                            ext.unwrap_or_else(|| "file".into()),
+                            Color::rgb(80, 88, 104),
+                        )
+                    };
+                    let node = add(
+                        ui,
+                        tile,
+                        label(&badge, TextStyle::Body),
+                        fixed(TILE.0 - 8.0, 64.0),
+                    );
+                    let _ = ui.set_style(
+                        node,
+                        Some(NodeStyle {
+                            background: Some(color),
+                            border: None,
+                            radius: 3.0,
+                        }),
+                    );
+                }
+                add(
+                    ui,
+                    tile,
+                    label(name, TextStyle::Small),
+                    fixed(TILE.0 - 8.0, 18.0),
+                );
+                parts.asset_tiles.push((tile, i));
+                parts.named.push((format!("asset:{}", item.path), tile));
+            }
         }
         CONSOLE => {
             let log = editor.log();

@@ -148,6 +148,19 @@ impl Xform {
         )
     }
 
+    /// Maps a point in the parent space back to local space.
+    pub fn inverse_point(&self, p: V3) -> V3 {
+        let inv = [
+            -self.rotation[0],
+            -self.rotation[1],
+            -self.rotation[2],
+            self.rotation[3],
+        ];
+        let local = quat_rotate(inv, sub(p, self.translation));
+        let s = self.scale.map(|v| if v.abs() > 1e-12 { v } else { 1.0 });
+        [local[0] / s[0], local[1] / s[1], local[2] / s[2]]
+    }
+
     /// `self` (parent) then `child`: the child's transform in this one's
     /// parent space (exact for uniform scale).
     pub fn then(&self, child: &Xform) -> Xform {

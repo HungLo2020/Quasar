@@ -1,0 +1,233 @@
+//! Asset references in scenes: finding them and renaming assets with every
+//! reference fixed.
+//!
+//! A scene refers to an asset in two ways: a value `{"$asset": "path"}`
+//! anywhere inside a component (or a prefab override), and a prefab
+//! instance's `scene` path. Paths are relative to the asset root, with `/`
+//! separators. Renaming a folder renames every path under it.
+use crate::command::EditCommand;
+use quasar_scene::Scene;
+use serde::Serialize;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+/// Where a scene refers to an asset.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Reference {
+    /// The node.
+    pub node: String,
+    /// `Component.field.path`, `instance`, or `override KEY`.
+    pub place: String,
+    /// The path referred to (under the asset, for a folder).
+    pub path: String,
+}
+
+/// `path` renamed from `from` to `to`, if `path` is `from` or under it.
+pub fn renamed(path: &str, from: &str, to: &str) -> Option<String> {
+    let from = from.trim_matches('/');
+    if path == from {
+        return Some(to.trim_matches('/').to_owned());
+    }
+    path.strip_prefix(from)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .map(|rest| format!("{}/{rest}", to.trim_matches('/')))
+}
+
+fn asset_of(v: &Value) -> Option<&str> {
+    match v {
+        Value::Object(o) if o.len() == 1 => o.get("$asset")?.as_str(),
+        _ => None,
+    }
+}
+
+fn find(v: &Value, asset: &str, place: &str, node: &str, out: &mut Vec<Reference>) {
+    if let Some(p) = asset_of(v) {
+        if renamed(p, asset, asset).is_some() {
+            out.push(Reference {
+                node: node.to_owned(),
+                place: place.to_owned(),
+                path: p.to_owned(),
+            });
+        }
+        return;
+    }
+    match v {
+        Value::Object(o) => {
+            for (k, v) in o {
+                find(v, asset, &format!("{place}.{k}"), node, out);
+            }
+        }
+        Value::Array(a) => {
+            for (i, v) in a.iter().enumerate() {
+                find(v, asset, &format!("{place}.{i}"), node, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Every reference to `asset` (a file or a folder) in `scene`.
+pub fn references(scene: &Scene, asset: &str) -> Vec<Reference> {
+    let mut out = Vec::new();
+    for node in &scene.nodes {
+        for (name, value) in &node.components {
+            find(value, asset, name, &node.id, &mut out);
+        }
+        if let Some(instance) = &node.instance {
+            if renamed(&instance.scene, asset, asset).is_some() {
+                out.push(Reference {
+                    node: node.id.clone(),
+                    place: "instance".into(),
+                    path: instance.scene.clone(),
+                });
+            }
+            for (key, value) in &instance.overrides {
+                find(value, asset, &format!("override {key}"), &node.id, &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// Rewrites `{"$asset"}` values under `v`; returns how many changed.
+pub fn rewrite_value(v: &mut Value, from: &str, to: &str) -> usize {
+    if let Some(p) = asset_of(v) {
+        return match renamed(p, from, to) {
+            Some(new) => {
+                *v = serde_json::json!({ "$asset": new });
+                1
+            }
+            None => 0,
+        };
+    }
+    match v {
+        Value::Object(o) => o.values_mut().map(|v| rewrite_value(v, from, to)).sum(),
+        Value::Array(a) => a.iter_mut().map(|v| rewrite_value(v, from, to)).sum(),
+        _ => 0,
+    }
+}
+
+/// Renames references in a scene in place; returns how many changed.
+pub fn rename_in_scene(scene: &mut Scene, from: &str, to: &str) -> usize {
+    let mut n = 0;
+    for node in &mut scene.nodes {
+        for value in node.components.values_mut() {
+            n += rewrite_value(value, from, to);
+        }
+        if let Some(instance) = &mut node.instance {
+            if let Some(new) = renamed(&instance.scene, from, to) {
+                instance.scene = new;
+                n += 1;
+            }
+            for value in instance.overrides.values_mut() {
+                n += rewrite_value(value, from, to);
+            }
+        }
+    }
+    n
+}
+
+/// The edit commands that rename references in an open document.
+pub fn rename_commands(scene: &Scene, from: &str, to: &str) -> Vec<EditCommand> {
+    let mut out = Vec::new();
+    for node in &scene.nodes {
+        for (name, value) in &node.components {
+            let mut v = value.clone();
+            if rewrite_value(&mut v, from, to) > 0 {
+                out.push(EditCommand::SetComponent {
+                    id: node.id.clone(),
+                    component: name.clone(),
+                    value: v,
+                });
+            }
+        }
+        if let Some(instance) = &node.instance {
+            if let Some(new) = renamed(&instance.scene, from, to) {
+                out.push(EditCommand::SetInstance {
+                    id: node.id.clone(),
+                    scene: Some(new),
+                });
+            }
+            for (key, value) in &instance.overrides {
+                let mut v = value.clone();
+                if rewrite_value(&mut v, from, to) > 0 {
+                    out.push(EditCommand::SetOverride {
+                        id: node.id.clone(),
+                        key: key.clone(),
+                        value: Some(v),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Scene files (`*.scene.json`) under `root`, skipping hidden folders,
+/// `target` and `node_modules`; sorted.
+pub fn scene_files(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in read.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                if depth < 32 && name != "target" && name != "node_modules" {
+                    walk(&path, depth + 1, out);
+                }
+            } else if name.ends_with(".scene.json") {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 0, &mut out);
+    out.sort();
+    out
+}
+
+/// Checks an asset path given to an action: relative, `/`-separated,
+/// without `..`.
+pub fn clean_asset_path(path: &str) -> Result<String, String> {
+    let clean = path.trim().trim_matches('/').replace('\\', "/");
+    if clean.is_empty() {
+        return Err("an asset path is required".into());
+    }
+    if clean
+        .split('/')
+        .any(|p| p == ".." || p == "." || p.is_empty())
+        || Path::new(&clean).is_absolute()
+    {
+        return Err(format!("'{path}' must be a path inside the asset root"));
+    }
+    Ok(clean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn renames_files_and_folders_but_not_lookalikes() {
+        assert_eq!(
+            renamed("props/a.png", "props", "models").as_deref(),
+            Some("models/a.png")
+        );
+        assert_eq!(
+            renamed("props", "props", "models").as_deref(),
+            Some("models")
+        );
+        assert_eq!(renamed("propsx/a.png", "props", "models"), None);
+        let mut v = json!({"list": [{"$asset": "props/a.png"}, {"$asset": "other.png"}], "n": 3});
+        assert_eq!(rewrite_value(&mut v, "props", "models"), 1);
+        assert_eq!(v["list"][0], json!({"$asset": "models/a.png"}));
+        assert!(clean_asset_path("../x").is_err());
+        assert_eq!(clean_asset_path("/a/b.png/").unwrap(), "a/b.png");
+    }
+}

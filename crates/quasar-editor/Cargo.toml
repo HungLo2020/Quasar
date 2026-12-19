@@ -15,6 +15,8 @@ tools = ["dep:quasar-tools", "dep:quasar-runtime", "dep:quasar-ecs", "quasar-sce
 # `quasar-editor screenshot`).
 gui = [
     "tools",
+    "dep:quasar-assets",
+    "quasar-assets/hot-reload",
     "dep:quasar-text",
     "quasar-ui/text-render2d",
     "dep:quasar-app",
@@ -23,6 +25,7 @@ gui = [
     "dep:quasar-input",
     "dep:quasar-frame",
     "dep:quasar-render-2d",
+    "quasar-render-2d/png",
     "dep:vulkanic-gal",
     "quasar-ui/input",
     "quasar-ui/render2d",
@@ -40,6 +43,7 @@ quasar-runtime = { workspace = true, optional = true }
 quasar-ecs = { workspace = true, optional = true }
 quasar-app = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
+quasar-assets = { workspace = true, optional = true }
 quasar-window = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
 quasar-frame = { workspace = true, optional = true, features = ["vulkan", "png"] }
@@ -60,6 +64,9 @@ required-features = ["tools"]
 [[test]]
 name = "gui"
 required-features = ["gui"]
+
+[[test]]
+name = "assets"
 
 [[test]]
 name = "golden"

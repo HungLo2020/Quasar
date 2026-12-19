@@ -3,6 +3,7 @@
 //! control all drive an [`Editor`] through [`Editor::perform`].
 use crate::action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog};
 use crate::command::{EditCommand, EditSession};
+use crate::refs;
 use crate::schema::Schema;
 use crate::state::{EditorState, PlayMode};
 use crate::xform::{self, TRANSFORM, Xform};
@@ -337,6 +338,40 @@ impl Editor {
             .collect()
     }
 
+    /// Folders searched for scene files: the project, or the asset root
+    /// and the open scene's folder.
+    fn scene_files(&self) -> Vec<PathBuf> {
+        let mut roots = match &self.project_root {
+            Some(r) => vec![r.clone()],
+            None => {
+                let mut v = vec![self.assets_root.clone()];
+                if let Some(dir) = self.state.scene_path.as_ref().and_then(|p| p.parent()) {
+                    v.push(dir.to_path_buf());
+                }
+                v
+            }
+        };
+        roots.dedup();
+        let open = self
+            .state
+            .scene_path
+            .as_ref()
+            .and_then(|p| std::fs::canonicalize(p).ok());
+        let mut out: Vec<PathBuf> = roots.iter().flat_map(|r| refs::scene_files(r)).collect();
+        out.sort();
+        out.dedup();
+        out.retain(|f| std::fs::canonicalize(f).ok() != open || open.is_none());
+        out
+    }
+
+    fn display_path(&self, file: &Path) -> String {
+        let base = self.project_root.as_deref().unwrap_or(&self.assets_root);
+        file.strip_prefix(base)
+            .unwrap_or(file)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
     fn unused_id(&self, base: &str, taken: &[String]) -> String {
         let clean: String = base
             .chars()
@@ -522,6 +557,125 @@ impl Editor {
                         id: id.clone(),
                         component,
                         value,
+                    });
+                }
+                self.edit(commands)?;
+                self.state.selection = vec![id.clone()];
+                Ok(json!({"id": id, "revision": self.session.revision()}))
+            }
+            A::AssetReferences { path } => {
+                let path = refs::clean_asset_path(&path)?;
+                let open = refs::references(self.scene(), &path);
+                let mut files = Vec::new();
+                for file in self.scene_files() {
+                    let Ok(scene) =
+                        Scene::from_text(&std::fs::read_to_string(&file).unwrap_or_default())
+                    else {
+                        continue;
+                    };
+                    let found = refs::references(&scene, &path);
+                    if !found.is_empty() {
+                        files.push(json!({"file": self.display_path(&file), "references": found}));
+                    }
+                }
+                Ok(json!({"open": open, "files": files}))
+            }
+            A::AssetRename { from, to } => {
+                let (from, to) = (refs::clean_asset_path(&from)?, refs::clean_asset_path(&to)?);
+                if refs::renamed(&to, &from, &from).is_some() {
+                    return Err(format!("cannot move '{from}' into itself"));
+                }
+                let (src, dst) = (self.assets_root.join(&from), self.assets_root.join(&to));
+                if !src.exists() {
+                    return Err(format!("no asset '{from}'"));
+                }
+                if dst.exists() {
+                    return Err(format!("'{to}' already exists"));
+                }
+                // Read every other scene first, so a bad file stops the
+                // rename before anything moves.
+                let mut rewrites = Vec::new();
+                for file in self.scene_files() {
+                    let text = std::fs::read_to_string(&file)
+                        .map_err(|e| format!("{}: {e}", file.display()))?;
+                    let Ok(mut scene) = Scene::from_text(&text) else {
+                        continue;
+                    };
+                    let n = refs::rename_in_scene(&mut scene, &from, &to);
+                    if n > 0 {
+                        // A scene inside the renamed folder moves with it.
+                        let target = file
+                            .strip_prefix(&self.assets_root)
+                            .ok()
+                            .and_then(|rel| rel.to_str())
+                            .and_then(|rel| refs::renamed(&rel.replace('\\', "/"), &from, &to))
+                            .map(|rel| self.assets_root.join(rel))
+                            .unwrap_or_else(|| file.clone());
+                        rewrites.push((file, target, scene, n));
+                    }
+                }
+                if let Some(parent) = dst.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::rename(&src, &dst).map_err(|e| format!("rename {from}: {e}"))?;
+                let mut references: usize = 0;
+                let files = rewrites.len();
+                for (_, target, scene, n) in rewrites {
+                    std::fs::write(&target, scene.to_text())
+                        .map_err(|e| format!("{}: {e}", target.display()))?;
+                    references += n;
+                }
+                let commands = refs::rename_commands(self.scene(), &from, &to);
+                references += commands.len();
+                self.edit(commands)?;
+                Ok(json!({"from": from, "to": to, "files": files, "references": references}))
+            }
+            A::AssetInstance {
+                path,
+                id,
+                parent,
+                at,
+            } => {
+                let path = refs::clean_asset_path(&path)?;
+                if !path.ends_with(".scene.json") {
+                    return Err(format!("'{path}' is not a scene asset"));
+                }
+                let base = path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("instance")
+                    .trim_end_matches(".scene.json")
+                    .to_owned();
+                let id = match id {
+                    Some(id) => id,
+                    None => self.unused_id(&base, &[]),
+                };
+                let mut commands = vec![
+                    EditCommand::AddNode {
+                        id: id.clone(),
+                        parent: parent.clone(),
+                        name: String::new(),
+                    },
+                    EditCommand::SetInstance {
+                        id: id.clone(),
+                        scene: Some(path),
+                    },
+                ];
+                if let Some(at) = at {
+                    let parent_world = parent
+                        .as_deref()
+                        .and_then(|p| xform::world_transforms(self.scene()).get(p).copied())
+                        .unwrap_or_default();
+                    let local = parent_world.inverse_point(at);
+                    let base = self.schema.default_value(TRANSFORM);
+                    let x = Xform {
+                        translation: local,
+                        ..base.as_ref().map(Xform::from_value).unwrap_or_default()
+                    };
+                    commands.push(EditCommand::SetComponent {
+                        id: id.clone(),
+                        component: TRANSFORM.into(),
+                        value: x.write(base.as_ref()),
                     });
                 }
                 self.edit(commands)?;

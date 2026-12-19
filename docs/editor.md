@@ -107,7 +107,7 @@ toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
 | Scene | node tree with folding and a filter; `+ Node` adds a child of the selection; right-click for Duplicate, Delete, Hide, Lock, Focus |
 | Viewport | grid, node markers, parent links and labels; click to select (Shift/Ctrl toggles), drag gizmo handles, right-drag orbits, middle-drag (or Shift+right) pans, wheel zooms |
 | Inspector | the primary selection's name and components as a property grid (vectors, colours, numbers, text, assets; rotations as Euler degrees), Add / remove component |
-| Assets | the asset folder: double-click a folder to enter it, a scene to instance it |
+| Assets | the asset folder as tiles with PNG thumbnails: double-click a folder to enter it or a scene to instance it; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and References (see Assets below) |
 | Console | the action log, and a line that runs typed actions (`camera.zoom factor=0.5` or JSON) |
 | History | the undo stack with Undo / Redo |
 
@@ -137,6 +137,27 @@ the editor.
 The older `EditorShell` (one fixed layout with a schematic view) remains
 for games that embed an editor in their own window; it draws into
 `ShellOutput::viewport` and `gui::screenshot` renders it.
+
+## Assets
+
+Asset paths are relative to the project's asset root and always use `/`.
+Three actions work on them, from the window, the console, a script or an
+agent alike:
+
+| Action | What it does |
+|---|---|
+| `asset.instance {path, id?, parent?, at?}` | adds a node that instances the scene `path` (as a child of `parent`), placed at world point `at`, and selects it; one undoable edit |
+| `asset.references {path}` | every component field, instance and override in the open scene and in the project's other scene files that names `path` (or a file inside the folder `path`) |
+| `asset.rename {from, to}` | renames a file or folder on disk and rewrites every reference to it: other scene files are rewritten on disk, and the open scene changes as one undoable edit. It refuses a missing source, an existing target and a folder moved into itself |
+
+Dropping a tile is one of these actions: in the viewport it is
+`asset.instance` at the point under the cursor on the ground plane, on a
+tree row it is `asset.instance` with that node as `parent`, and on an
+inspector field it is an `edit` that sets `{"$asset": path}`. The panel
+watches the asset folder (`quasar_assets::AssetWatcher`) and refreshes
+when files change on disk. The `assets` test is the gate: it renames a
+texture and a folder that are used by two scenes and checks that both
+scenes still resolve, then undoes the in-editor part.
 
 ## Play mode
 
