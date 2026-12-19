@@ -1,0 +1,556 @@
+//! Editor actions: every operation the editor offers, by name.
+//!
+//! A click in the window, a line of an action script, a remote
+//! `editor.do` request and a CLI call all become the same
+//! [`EditorAction`], so anything a person can do, an agent can do too.
+//! JSON form: `{"action": "select", "args": {"ids": ["lamp"]}}` (`args`
+//! may be left out when every argument is optional).
+//!
+//! [`catalog`] describes every built-in action with a JSON Schema for its
+//! arguments; plugin actions add their own entries
+//! ([`crate::Editor::register_action`]).
+use crate::command::EditCommand;
+use crate::state::{CameraState, GizmoMode, GizmoSpace, ViewMode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// How `select` combines with the current selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectMode {
+    #[default]
+    Replace,
+    Add,
+    Toggle,
+    Remove,
+}
+
+/// Every built-in editor action (see the module docs). Fields named `ids`
+/// default to the selection when left out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", content = "args")]
+pub enum EditorAction {
+    /// One scene edit command (`args` is the command, such as
+    /// `{"op": "add_node", "id": "lamp"}`).
+    #[serde(rename = "edit")]
+    Edit(EditCommand),
+    #[serde(rename = "undo")]
+    Undo {},
+    #[serde(rename = "redo")]
+    Redo {},
+    #[serde(rename = "scene.new")]
+    SceneNew {
+        name: String,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    #[serde(rename = "scene.open")]
+    SceneOpen { path: String },
+    #[serde(rename = "scene.save")]
+    SceneSave {
+        #[serde(default)]
+        path: Option<String>,
+    },
+    #[serde(rename = "select")]
+    Select {
+        ids: Vec<String>,
+        #[serde(default)]
+        mode: SelectMode,
+    },
+    #[serde(rename = "select.all")]
+    SelectAll {},
+    #[serde(rename = "select.none")]
+    SelectNone {},
+    #[serde(rename = "node.create")]
+    NodeCreate {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        parent: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        components: serde_json::Map<String, Value>,
+    },
+    #[serde(rename = "node.delete")]
+    NodeDelete {
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+    },
+    #[serde(rename = "node.duplicate")]
+    NodeDuplicate {
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+    },
+    #[serde(rename = "node.reparent")]
+    NodeReparent {
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+        parent: Option<String>,
+    },
+    #[serde(rename = "transform.translate")]
+    Translate {
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+        delta: [f32; 3],
+    },
+    #[serde(rename = "transform.rotate")]
+    Rotate {
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+        axis: [f32; 3],
+        degrees: f32,
+    },
+    #[serde(rename = "transform.scale")]
+    Scale {
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+        factor: [f32; 3],
+    },
+    #[serde(rename = "camera.set")]
+    CameraSet { camera: CameraState },
+    #[serde(rename = "camera.focus")]
+    CameraFocus {
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+    },
+    #[serde(rename = "camera.orbit")]
+    CameraOrbit { yaw: f32, pitch: f32 },
+    #[serde(rename = "camera.pan")]
+    CameraPan { right: f32, up: f32 },
+    #[serde(rename = "camera.zoom")]
+    CameraZoom { factor: f32 },
+    #[serde(rename = "view.mode")]
+    ViewMode { mode: ViewMode },
+    #[serde(rename = "gizmo.set")]
+    GizmoSet {
+        #[serde(default)]
+        mode: Option<GizmoMode>,
+        #[serde(default)]
+        space: Option<GizmoSpace>,
+        #[serde(default)]
+        snap: Option<bool>,
+    },
+    #[serde(rename = "node.hide")]
+    NodeHide {
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+        hidden: bool,
+    },
+    #[serde(rename = "node.lock")]
+    NodeLock {
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+        locked: bool,
+    },
+    #[serde(rename = "filter.set")]
+    FilterSet { text: String },
+    #[serde(rename = "assets.folder")]
+    AssetsFolder { path: String },
+    #[serde(rename = "layout.set")]
+    LayoutSet { layout: Value },
+    #[serde(rename = "play")]
+    Play {},
+    #[serde(rename = "pause")]
+    Pause {},
+    #[serde(rename = "step")]
+    Step {
+        #[serde(default = "one")]
+        ticks: u64,
+    },
+    #[serde(rename = "stop")]
+    Stop {
+        #[serde(default)]
+        keep: bool,
+    },
+    #[serde(rename = "screenshot")]
+    Screenshot {
+        path: String,
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
+    },
+}
+
+fn one() -> u64 {
+    1
+}
+
+impl EditorAction {
+    /// The action's name (`"select"`, `"scene.save"`, ...).
+    pub fn name(&self) -> String {
+        match serde_json::to_value(self) {
+            Ok(Value::Object(o)) => o
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            _ => String::new(),
+        }
+    }
+
+    /// Whether the action changes the scene (and so is undoable).
+    pub fn edits_scene(&self) -> bool {
+        matches!(
+            self,
+            Self::Edit(_)
+                | Self::NodeCreate { .. }
+                | Self::NodeDelete { .. }
+                | Self::NodeDuplicate { .. }
+                | Self::NodeReparent { .. }
+                | Self::Translate { .. }
+                | Self::Rotate { .. }
+                | Self::Scale { .. }
+        )
+    }
+
+    /// One JSON line (`{"action": .., "args": ..}`).
+    pub fn to_line(&self) -> String {
+        serde_json::to_string(self).expect("actions serialize")
+    }
+}
+
+/// An action as it arrives: a name and JSON arguments. Built-in names
+/// parse into [`EditorAction`]; other names go to plugin actions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionRequest {
+    pub action: String,
+    #[serde(default)]
+    pub args: Value,
+}
+
+impl ActionRequest {
+    pub fn new(action: impl Into<String>, args: Value) -> Self {
+        Self {
+            action: action.into(),
+            args,
+        }
+    }
+
+    /// Parses a request from JSON. A bare edit command
+    /// (`{"op": "add_node", ...}`) is accepted as the `edit` action, so
+    /// command lists are action scripts too.
+    pub fn from_value(value: Value) -> Result<Self, String> {
+        if value.get("op").is_some() && value.get("action").is_none() {
+            return Ok(Self::new("edit", value));
+        }
+        serde_json::from_value(value).map_err(|e| e.to_string())
+    }
+
+    /// The built-in action, `Ok(None)` for a name that is not built in, or
+    /// the error for bad arguments to a built-in.
+    pub fn builtin(&self) -> Result<Option<EditorAction>, String> {
+        if !catalog().iter().any(|a| a.name == self.action) {
+            return Ok(None);
+        }
+        let args = if self.args.is_null() {
+            json!({})
+        } else {
+            self.args.clone()
+        };
+        serde_json::from_value(json!({"action": self.action, "args": args}))
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", self.action))
+    }
+
+    /// Parses an action script: one JSON request per line, `#` comments
+    /// and blank lines ignored.
+    pub fn parse_lines(text: &str) -> Result<Vec<Self>, String> {
+        let mut out = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let value: Value =
+                serde_json::from_str(line).map_err(|e| format!("line {}: {e}", n + 1))?;
+            out.push(Self::from_value(value).map_err(|e| format!("line {}: {e}", n + 1))?);
+        }
+        Ok(out)
+    }
+}
+
+impl From<EditorAction> for ActionRequest {
+    fn from(action: EditorAction) -> Self {
+        serde_json::from_value(serde_json::to_value(action).expect("actions serialize"))
+            .expect("an action is a request")
+    }
+}
+
+/// One action's description.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionInfo {
+    /// The dotted name.
+    pub name: String,
+    /// What it does, one sentence.
+    pub description: String,
+    /// JSON Schema of `args`.
+    pub args: Value,
+    /// Undoable scene edit.
+    pub edits_scene: bool,
+}
+
+fn ids() -> Value {
+    json!({"type": "array", "items": {"type": "string"}, "description": "Node IDs; the selection when left out"})
+}
+fn vec3(what: &str) -> Value {
+    json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": what})
+}
+fn object(props: Value, required: &[&str]) -> Value {
+    json!({"type": "object", "properties": props, "required": required, "additionalProperties": false})
+}
+fn info(name: &str, description: &str, args: Value, edits_scene: bool) -> ActionInfo {
+    ActionInfo {
+        name: name.into(),
+        description: description.into(),
+        args,
+        edits_scene,
+    }
+}
+
+/// Every built-in action.
+pub fn catalog() -> Vec<ActionInfo> {
+    let none = object(json!({}), &[]);
+    let edit_ops = [
+        "add_node",
+        "remove_node",
+        "reparent",
+        "rename",
+        "set_component",
+        "remove_component",
+        "set_field",
+        "set_instance",
+        "set_override",
+        "set_metadata",
+        "batch",
+    ];
+    vec![
+        info(
+            "edit",
+            "Applies one scene edit command (the same JSON as command lists).",
+            json!({"type": "object", "required": ["op"], "properties": {"op": {"enum": edit_ops}},
+                   "description": "An edit command: add_node {id, parent?, name?}, remove_node {id}, reparent {id, parent}, rename {id, name}, set_component {id, component, value}, remove_component {id, component}, set_field {address: 'node:Component.path', value}, set_instance {id, scene}, set_override {id, key, value}, set_metadata {key, value}, batch {commands}"}),
+            true,
+        ),
+        info("undo", "Undoes the last scene edit.", none.clone(), false),
+        info(
+            "redo",
+            "Redoes the last undone scene edit.",
+            none.clone(),
+            false,
+        ),
+        info(
+            "scene.new",
+            "Starts a new empty scene, optionally with a file to save to.",
+            object(
+                json!({"name": {"type": "string"}, "path": {"type": "string"}}),
+                &["name"],
+            ),
+            false,
+        ),
+        info(
+            "scene.open",
+            "Opens a scene file (relative paths are from the project root).",
+            object(json!({"path": {"type": "string"}}), &["path"]),
+            false,
+        ),
+        info(
+            "scene.save",
+            "Saves the scene to its file, or to `path`.",
+            object(json!({"path": {"type": "string"}}), &[]),
+            false,
+        ),
+        info(
+            "select",
+            "Changes the selection.",
+            object(
+                json!({"ids": {"type": "array", "items": {"type": "string"}}, "mode": {"enum": ["replace", "add", "toggle", "remove"]}}),
+                &["ids"],
+            ),
+            false,
+        ),
+        info("select.all", "Selects every node.", none.clone(), false),
+        info("select.none", "Clears the selection.", none.clone(), false),
+        info(
+            "node.create",
+            "Adds a node (under `parent`, with `components`) and selects it; the ID is generated when left out.",
+            object(
+                json!({"id": {"type": "string"}, "parent": {"type": "string"}, "name": {"type": "string"}, "components": {"type": "object"}}),
+                &[],
+            ),
+            true,
+        ),
+        info(
+            "node.delete",
+            "Removes nodes and everything under them.",
+            object(json!({"ids": ids()}), &[]),
+            true,
+        ),
+        info(
+            "node.duplicate",
+            "Copies nodes with their subtrees next to the originals and selects the copies.",
+            object(json!({"ids": ids()}), &[]),
+            true,
+        ),
+        info(
+            "node.reparent",
+            "Moves nodes under `parent` (null: to the top level).",
+            object(
+                json!({"ids": ids(), "parent": {"type": ["string", "null"]}}),
+                &["parent"],
+            ),
+            true,
+        ),
+        info(
+            "transform.translate",
+            "Moves nodes by `delta` (their Transform.translation).",
+            object(json!({"ids": ids(), "delta": vec3("x, y, z")}), &["delta"]),
+            true,
+        ),
+        info(
+            "transform.rotate",
+            "Rotates nodes about `axis` by `degrees` (their Transform.rotation).",
+            object(
+                json!({"ids": ids(), "axis": vec3("axis"), "degrees": {"type": "number"}}),
+                &["axis", "degrees"],
+            ),
+            true,
+        ),
+        info(
+            "transform.scale",
+            "Multiplies nodes' Transform.scale by `factor`.",
+            object(
+                json!({"ids": ids(), "factor": vec3("x, y, z")}),
+                &["factor"],
+            ),
+            true,
+        ),
+        info(
+            "camera.set",
+            "Sets the whole viewport camera.",
+            object(
+                json!({"camera": {"type": "object", "properties": {"mode": {"enum": ["two_d", "three_d"]}, "target": vec3("point"), "yaw": {"type": "number"}, "pitch": {"type": "number"}, "distance": {"type": "number"}, "fov": {"type": "number"}, "height": {"type": "number"}}}}),
+                &["camera"],
+            ),
+            false,
+        ),
+        info(
+            "camera.focus",
+            "Centres the camera on nodes (the selection when left out).",
+            object(json!({"ids": ids()}), &[]),
+            false,
+        ),
+        info(
+            "camera.orbit",
+            "Turns the 3D camera by `yaw` and `pitch` radians.",
+            object(
+                json!({"yaw": {"type": "number"}, "pitch": {"type": "number"}}),
+                &["yaw", "pitch"],
+            ),
+            false,
+        ),
+        info(
+            "camera.pan",
+            "Moves the camera target `right` and `up` in view units (fractions of the view height).",
+            object(
+                json!({"right": {"type": "number"}, "up": {"type": "number"}}),
+                &["right", "up"],
+            ),
+            false,
+        ),
+        info(
+            "camera.zoom",
+            "Multiplies the camera distance (3D) or view height (2D) by `factor`.",
+            object(
+                json!({"factor": {"type": "number", "exclusiveMinimum": 0}}),
+                &["factor"],
+            ),
+            false,
+        ),
+        info(
+            "view.mode",
+            "Switches the viewport between 2D and 3D.",
+            object(json!({"mode": {"enum": ["two_d", "three_d"]}}), &["mode"]),
+            false,
+        ),
+        info(
+            "gizmo.set",
+            "Changes the gizmo's mode, space or snapping.",
+            object(
+                json!({"mode": {"enum": ["move", "rotate", "scale"]}, "space": {"enum": ["local", "world"]}, "snap": {"type": "boolean"}}),
+                &[],
+            ),
+            false,
+        ),
+        info(
+            "node.hide",
+            "Hides or shows nodes in the viewport (not saved in the scene).",
+            object(
+                json!({"ids": ids(), "hidden": {"type": "boolean"}}),
+                &["hidden"],
+            ),
+            false,
+        ),
+        info(
+            "node.lock",
+            "Stops or allows picking nodes in the viewport.",
+            object(
+                json!({"ids": ids(), "locked": {"type": "boolean"}}),
+                &["locked"],
+            ),
+            false,
+        ),
+        info(
+            "filter.set",
+            "Filters the scene tree by text.",
+            object(json!({"text": {"type": "string"}}), &["text"]),
+            false,
+        ),
+        info(
+            "assets.folder",
+            "Shows a folder of the asset root in the asset browser.",
+            object(json!({"path": {"type": "string"}}), &["path"]),
+            false,
+        ),
+        info(
+            "layout.set",
+            "Replaces the dock layout.",
+            object(json!({"layout": {"type": "object"}}), &["layout"]),
+            false,
+        ),
+        info(
+            "play",
+            "Starts (or resumes) play mode: the game runs on a copy of the scene.",
+            none.clone(),
+            false,
+        ),
+        info(
+            "pause",
+            "Freezes the play world's clock.",
+            none.clone(),
+            false,
+        ),
+        info(
+            "step",
+            "Runs the paused play world for `ticks` ticks (default 1).",
+            object(json!({"ticks": {"type": "integer", "minimum": 1}}), &[]),
+            false,
+        ),
+        info(
+            "stop",
+            "Ends play mode; with `keep`, play-time changes to scene nodes become undoable edits.",
+            object(json!({"keep": {"type": "boolean"}}), &[]),
+            false,
+        ),
+        info(
+            "screenshot",
+            "Writes a PNG of the editor window.",
+            object(
+                json!({"path": {"type": "string"}, "width": {"type": "integer"}, "height": {"type": "integer"}}),
+                &["path"],
+            ),
+            false,
+        ),
+    ]
+}

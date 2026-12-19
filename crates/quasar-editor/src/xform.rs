@@ -1,0 +1,242 @@
+//! Transforms as the editor sees them: read from and written to scene JSON
+//! (`Transform` with `translation`, `rotation` as `[x, y, z, w]` and
+//! `scale`), composed through parents for the viewport, picking and
+//! gizmos. Plain `f32` math so the editor core needs no math crate.
+use quasar_scene::Scene;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// The component the editor treats as the node transform.
+pub const TRANSFORM: &str = "Transform";
+
+/// A 3-vector.
+pub type V3 = [f32; 3];
+/// A quaternion `[x, y, z, w]`.
+pub type Q = [f32; 4];
+
+pub fn add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+pub fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+pub fn mul(a: V3, s: f32) -> V3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+pub fn mul3(a: V3, b: V3) -> V3 {
+    [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
+}
+pub fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+pub fn cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+pub fn length(a: V3) -> f32 {
+    dot(a, a).sqrt()
+}
+pub fn normalize(a: V3) -> V3 {
+    let l = length(a);
+    if l > 1e-12 {
+        mul(a, 1.0 / l)
+    } else {
+        [0.0, 0.0, 0.0]
+    }
+}
+
+/// The identity rotation.
+pub const QID: Q = [0.0, 0.0, 0.0, 1.0];
+
+/// Rotation of `radians` about `axis`.
+pub fn quat_axis_angle(axis: V3, radians: f32) -> Q {
+    let a = normalize(axis);
+    let (s, c) = (radians * 0.5).sin_cos();
+    [a[0] * s, a[1] * s, a[2] * s, c]
+}
+
+/// `a * b` (apply `b`, then `a`).
+pub fn quat_mul(a: Q, b: Q) -> Q {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+pub fn quat_normalize(q: Q) -> Q {
+    let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if l > 1e-12 {
+        [q[0] / l, q[1] / l, q[2] / l, q[3] / l]
+    } else {
+        QID
+    }
+}
+
+/// Rotates `v` by `q`.
+pub fn quat_rotate(q: Q, v: V3) -> V3 {
+    let u = [q[0], q[1], q[2]];
+    let t = mul(cross(u, v), 2.0);
+    add(add(v, mul(t, q[3])), cross(u, t))
+}
+
+/// A node's local transform.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Xform {
+    pub translation: V3,
+    pub rotation: Q,
+    pub scale: V3,
+}
+
+impl Default for Xform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+fn read_n<const N: usize>(v: Option<&Value>, default: [f32; N]) -> [f32; N] {
+    let mut out = default;
+    if let Some(Value::Array(a)) = v {
+        for (i, x) in a.iter().take(N).enumerate() {
+            if let Some(f) = x.as_f64() {
+                out[i] = f as f32;
+            }
+        }
+    }
+    out
+}
+
+impl Xform {
+    pub const IDENTITY: Self = Self {
+        translation: [0.0; 3],
+        rotation: QID,
+        scale: [1.0; 3],
+    };
+
+    /// Reads a `Transform` component value (missing fields default).
+    pub fn from_value(v: &Value) -> Self {
+        Self {
+            translation: read_n(v.get("translation"), [0.0; 3]),
+            rotation: read_n(v.get("rotation"), QID),
+            scale: read_n(v.get("scale"), [1.0; 3]),
+        }
+    }
+
+    /// Writes into a `Transform` component value, keeping any other fields
+    /// it has.
+    pub fn write(&self, base: Option<&Value>) -> Value {
+        let mut out = match base {
+            Some(Value::Object(o)) => o.clone(),
+            _ => serde_json::Map::new(),
+        };
+        let r = |x: f32| (f64::from(x) * 1e6).round() / 1e6;
+        out.insert("translation".into(), json!(self.translation.map(r)));
+        out.insert("rotation".into(), json!(self.rotation.map(r)));
+        out.insert("scale".into(), json!(self.scale.map(r)));
+        Value::Object(out)
+    }
+
+    /// Maps a local point to the parent space.
+    pub fn apply(&self, p: V3) -> V3 {
+        add(
+            quat_rotate(self.rotation, mul3(p, self.scale)),
+            self.translation,
+        )
+    }
+
+    /// `self` (parent) then `child`: the child's transform in this one's
+    /// parent space (exact for uniform scale).
+    pub fn then(&self, child: &Xform) -> Xform {
+        Xform {
+            translation: self.apply(child.translation),
+            rotation: quat_normalize(quat_mul(self.rotation, child.rotation)),
+            scale: mul3(self.scale, child.scale),
+        }
+    }
+}
+
+/// A node's local transform, if it has a `Transform`.
+pub fn local(scene: &Scene, id: &str) -> Option<Xform> {
+    scene
+        .node(id)?
+        .components
+        .get(TRANSFORM)
+        .map(Xform::from_value)
+}
+
+/// World transforms of every node (identity for nodes without a
+/// `Transform`), composed through parents.
+pub fn world_transforms(scene: &Scene) -> BTreeMap<String, Xform> {
+    let mut out: BTreeMap<String, Xform> = BTreeMap::new();
+    fn resolve(scene: &Scene, id: &str, out: &mut BTreeMap<String, Xform>, depth: u32) -> Xform {
+        if let Some(x) = out.get(id) {
+            return *x;
+        }
+        let Some(node) = scene.node(id) else {
+            return Xform::IDENTITY;
+        };
+        let own = node
+            .components
+            .get(TRANSFORM)
+            .map(Xform::from_value)
+            .unwrap_or_default();
+        let world = match &node.parent {
+            Some(p) if depth < 256 => resolve(scene, p, out, depth + 1).then(&own),
+            _ => own,
+        };
+        out.insert(id.to_owned(), world);
+        world
+    }
+    for node in &scene.nodes {
+        resolve(scene, &node.id, &mut out, 0);
+    }
+    out
+}
+
+/// The world transform of a node's parent (identity at the top level).
+pub fn parent_world(scene: &Scene, id: &str) -> Xform {
+    scene
+        .node(id)
+        .and_then(|n| n.parent.clone())
+        .map(|p| world_transforms(scene).get(&p).copied().unwrap_or_default())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: V3, b: V3) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4)
+    }
+
+    #[test]
+    fn rotation_and_composition() {
+        let q = quat_axis_angle([0.0, 1.0, 0.0], std::f32::consts::FRAC_PI_2);
+        assert!(close(quat_rotate(q, [1.0, 0.0, 0.0]), [0.0, 0.0, -1.0]));
+        let parent = Xform {
+            translation: [10.0, 0.0, 0.0],
+            rotation: q,
+            scale: [2.0; 3],
+        };
+        let child = Xform {
+            translation: [1.0, 0.0, 0.0],
+            ..Xform::IDENTITY
+        };
+        assert!(close(parent.then(&child).translation, [10.0, 0.0, -2.0]));
+    }
+
+    #[test]
+    fn reads_partial_values_and_keeps_extra_fields() {
+        let v = json!({"translation": [1, 2, 3], "yaw": 0.5});
+        let x = Xform::from_value(&v);
+        assert_eq!(x.scale, [1.0; 3]);
+        let w = x.write(Some(&v));
+        assert_eq!(w["yaw"], 0.5);
+        assert_eq!(w["rotation"], json!([0.0, 0.0, 0.0, 1.0]));
+    }
+}

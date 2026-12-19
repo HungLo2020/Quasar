@@ -1,0 +1,179 @@
+//! Everything the editor shows besides the scene, as plain data.
+//!
+//! The window only draws this state and the scene; it changes through
+//! [`crate::EditorAction`]s like everything else, so an agent can read it
+//! (`editor.state`) and set it exactly as a person can.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::PathBuf;
+
+/// The editor's state (see the module docs).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorState {
+    /// The open scene's file, if it has one.
+    pub scene_path: Option<PathBuf>,
+    /// Selected node IDs; the last one is the primary selection (the
+    /// inspector shows it).
+    pub selection: Vec<String>,
+    /// The viewport camera.
+    pub camera: CameraState,
+    /// The transform gizmo.
+    pub gizmo: GizmoState,
+    /// Play mode.
+    pub play: PlayState,
+    /// The dock layout (`quasar_ui::dock::DockLayout` as JSON), or null for
+    /// the default.
+    pub layout: Value,
+    /// Text in the scene tree's search box.
+    pub filter: String,
+    /// The folder shown in the asset browser, relative to the asset root.
+    pub asset_folder: String,
+    /// Nodes hidden in the viewport (editor only, not saved in the scene).
+    pub hidden: Vec<String>,
+    /// Nodes that can't be picked in the viewport.
+    pub locked: Vec<String>,
+}
+
+impl EditorState {
+    /// The primary selection.
+    pub fn primary(&self) -> Option<&str> {
+        self.selection.last().map(String::as_str)
+    }
+
+    /// Drops selected, hidden and locked IDs that no longer exist.
+    pub fn retain_nodes(&mut self, exists: impl Fn(&str) -> bool) {
+        self.selection.retain(|id| exists(id));
+        self.hidden.retain(|id| exists(id));
+        self.locked.retain(|id| exists(id));
+    }
+}
+
+/// 2D or 3D viewing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewMode {
+    /// Orthographic, looking down the Z axis (X right, Y up).
+    TwoD,
+    /// Perspective orbit camera.
+    #[default]
+    ThreeD,
+}
+
+/// The viewport camera: an orbit camera around `target` in 3D, a pan and
+/// zoom in 2D.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraState {
+    pub mode: ViewMode,
+    /// The point the 3D camera orbits and the 2D view centres on.
+    pub target: [f32; 3],
+    /// Radians about +Y (3D).
+    pub yaw: f32,
+    /// Radians above the horizon (3D).
+    pub pitch: f32,
+    /// Distance from the target (3D).
+    pub distance: f32,
+    /// Vertical field of view in radians (3D).
+    pub fov: f32,
+    /// World units across the view's height (2D).
+    pub height: f32,
+}
+
+impl Default for CameraState {
+    fn default() -> Self {
+        Self {
+            mode: ViewMode::ThreeD,
+            target: [0.0; 3],
+            yaw: 0.6,
+            pitch: 0.5,
+            distance: 12.0,
+            fov: 1.0,
+            height: 20.0,
+        }
+    }
+}
+
+impl CameraState {
+    /// The 3D eye position.
+    pub fn eye(&self) -> [f32; 3] {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        [
+            self.target[0] + self.distance * cp * sy,
+            self.target[1] + self.distance * sp,
+            self.target[2] + self.distance * cp * cy,
+        ]
+    }
+}
+
+/// What the gizmo does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GizmoMode {
+    #[default]
+    Move,
+    Rotate,
+    Scale,
+}
+
+/// The gizmo's axes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GizmoSpace {
+    /// The node's own axes.
+    Local,
+    #[default]
+    World,
+}
+
+/// Gizmo settings.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GizmoState {
+    pub mode: GizmoMode,
+    pub space: GizmoSpace,
+    /// Snapping on.
+    pub snap: bool,
+    /// Translation step in world units.
+    pub snap_translate: f32,
+    /// Rotation step in degrees.
+    pub snap_rotate: f32,
+    /// Scale step.
+    pub snap_scale: f32,
+}
+
+impl Default for GizmoState {
+    fn default() -> Self {
+        Self {
+            mode: GizmoMode::Move,
+            space: GizmoSpace::World,
+            snap: false,
+            snap_translate: 0.5,
+            snap_rotate: 15.0,
+            snap_scale: 0.1,
+        }
+    }
+}
+
+/// Play mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayMode {
+    /// Editing; no play world.
+    #[default]
+    Stopped,
+    /// The play world runs.
+    Playing,
+    /// The play world exists but its clock is frozen.
+    Paused,
+}
+
+/// Play-mode state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlayState {
+    pub mode: PlayMode,
+    /// Ticks the play world has run.
+    pub tick: u64,
+}

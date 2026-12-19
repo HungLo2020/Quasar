@@ -15,6 +15,21 @@ pub trait Schema {
     fn default_value(&self, component: &str) -> Option<Value>;
 }
 
+impl<S: Schema + ?Sized> Schema for std::sync::Arc<S> {
+    fn known(&self, component: &str) -> bool {
+        (**self).known(component)
+    }
+    fn check(&self, component: &str, value: &Value) -> Result<(), String> {
+        (**self).check(component, value)
+    }
+    fn components(&self) -> Vec<String> {
+        (**self).components()
+    }
+    fn default_value(&self, component: &str) -> Option<Value> {
+        (**self).default_value(component)
+    }
+}
+
 /// Accepts any component name and value (scenes for games that register
 /// nothing).
 #[derive(Clone, Copy, Debug, Default)]

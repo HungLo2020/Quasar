@@ -33,9 +33,11 @@
 //! assert_eq!(session.scene().get("lamp:Light.range"), None);
 //! ```
 
+pub mod action;
 pub mod assets;
 pub mod cli;
 pub mod command;
+pub mod editor;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod inspect;
@@ -43,10 +45,16 @@ pub mod project;
 #[cfg(feature = "tools")]
 pub mod remote;
 pub mod schema;
+#[cfg(feature = "tools")]
+pub mod serve;
 pub mod shell;
+pub mod state;
+pub mod xform;
 
+pub use action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog};
 pub use assets::{AssetBrowser, AssetEntry};
 pub use command::{EditCommand, EditError, EditSession};
+pub use editor::{Editor, LogEntry, PlayHost, SharedSchema};
 pub use inspect::{
     ComponentView, FieldKind, FieldView, HierarchyRow, display_value, hierarchy, inspect,
     parse_input,
@@ -54,6 +62,9 @@ pub use inspect::{
 pub use project::Project;
 pub use schema::{DataSchema, OpenSchema, Schema};
 pub use shell::{EditorShell, ShellOutput, ShellPart, VIEWPORT_KIND};
+pub use state::{
+    CameraState, EditorState, GizmoMode, GizmoSpace, GizmoState, PlayMode, PlayState, ViewMode,
+};
 
 /// The entry point of a project's editor binary: the editor for `game`.
 ///
@@ -103,5 +114,7 @@ pub fn game_context(game: impl quasar_runtime::Plugin) -> Result<cli::Context, S
         registry: Some(registry),
         project,
         program,
+        play: None,
+        setup: None,
     })
 }

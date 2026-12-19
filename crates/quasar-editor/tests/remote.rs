@@ -1,6 +1,6 @@
 //! The same command list through the remote-control API and the console.
-use quasar_editor::remote::{EditorDocument, EditorExt};
-use quasar_editor::{DataSchema, EditCommand, EditSession};
+use quasar_editor::remote::{EditorExt, EditorHandle};
+use quasar_editor::{DataSchema, EditCommand, EditSession, Editor};
 use quasar_runtime::prelude::*;
 use quasar_scene::{DirAssets, Scene};
 use quasar_tools::{RemoteControl, ToolsPlugin, console::execute};
@@ -15,17 +15,14 @@ fn app() -> App {
     let schema =
         DataSchema::from_json(&std::fs::read_to_string(fixture().join("schema.json")).unwrap())
             .unwrap();
-    let session = EditSession::new(
+    let editor = Editor::new(
         Scene::new("fixture"),
-        schema,
-        DirAssets(fixture().join("assets")),
+        std::sync::Arc::new(schema),
+        fixture().join("assets"),
     )
     .unwrap();
     let mut app = App::new();
-    app.add_plugins(ToolsPlugin).add_editor(EditorDocument {
-        session,
-        path: None,
-    });
+    app.add_plugins(ToolsPlugin).add_editor(editor);
     app
 }
 
@@ -111,11 +108,64 @@ fn console_commands_edit_undo_and_redo() {
         out[0].is_ok() && out[1].is_ok() && out[2].is_err(),
         "{out:?}"
     );
-    let doc = app.world().resource::<EditorDocument>();
-    assert_eq!(doc.session.history().len(), 2);
+    let doc = app.world().resource::<EditorHandle>().lock();
+    assert_eq!(doc.session().history().len(), 2);
+    drop(doc);
     let out = execute(app.world_mut(), "edit.undo; edit.undo; edit.redo");
     assert!(out.iter().all(Result::is_ok), "{out:?}");
-    let doc = app.world().resource::<EditorDocument>();
-    assert!(doc.session.scene().node("room").is_some());
-    assert!(doc.session.scene().node("torch").is_none());
+    let doc = app.world().resource::<EditorHandle>().lock();
+    assert!(doc.scene().node("room").is_some());
+    assert!(doc.scene().node("torch").is_none());
+}
+
+#[test]
+fn actions_state_and_log_through_remote_control() {
+    let mut app = app();
+    let actions = call(&mut app, json!({"cmd": "query", "name": "editor.actions"}));
+    let names: Vec<&str> = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"node.create") && names.contains(&"play"));
+    let out = call(
+        &mut app,
+        json!({"cmd": "query", "name": "editor.do", "args": [
+            {"action": "node.create", "args": {"id": "room"}},
+            {"action": "node.create", "args": {"id": "torch", "parent": "room"}},
+            {"action": "select", "args": {"ids": ["room"]}},
+            {"action": "gizmo.set", "args": {"mode": "scale"}}
+        ]}),
+    );
+    assert_eq!(out[1]["id"], "torch");
+    let state = call(&mut app, json!({"cmd": "query", "name": "editor.state"}));
+    assert_eq!(state["selection"], json!(["room"]));
+    assert_eq!(state["gizmo"]["mode"], "scale");
+    let log = call(
+        &mut app,
+        json!({"cmd": "query", "name": "editor.log", "args": {"since": 2}}),
+    );
+    assert_eq!(log.as_array().unwrap().len(), 2);
+    let line = RemoteControl::handle_now(
+        app.world_mut(),
+        &json!({"cmd": "query", "name": "editor.screenshot", "args": {"path": "x.png"}})
+            .to_string(),
+    );
+    assert!(
+        line.contains("\"ok\":false") && line.contains("screenshots need"),
+        "{line}"
+    );
+    let out = execute(
+        app.world_mut(),
+        "editor.do node.duplicate ids=room; editor.do transform.translate ids=room delta=[1,0,0]",
+    );
+    assert!(
+        out[0].as_ref().is_ok_and(|o| o.contains("room_copy")),
+        "{out:?}"
+    );
+    assert!(
+        out[1].as_ref().is_err_and(|e| e.contains("Transform")),
+        "{out:?}"
+    );
 }

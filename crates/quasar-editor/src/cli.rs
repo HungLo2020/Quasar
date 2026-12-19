@@ -8,6 +8,9 @@
 //! <editor> inspect --scene FILE --node ID
 //! <editor> schema [--out FILE]
 //! <editor> project
+//! <editor> actions
+//! <editor> run SCRIPT [--scene FILE | --new NAME] [--out FILE]
+//! <editor> serve [--scene FILE] [--remote ADDR] [--stdio]           (feature tools)
 //! <editor> gui    [--scene FILE] [--schema FILE] [--assets DIR]   (feature gui)
 //! <editor> screenshot [--scene FILE] --out PNG [--select ID]      (feature gui)
 //! ```
@@ -20,6 +23,14 @@
 //! asset root, then the scene's folder. In a project, `--scene` defaults to
 //! the project's main scene and running with no subcommand opens the
 //! window.
+//!
+//! `run` performs an action script (one `{"action", "args"}` per line;
+//! bare edit commands are accepted) on a headless editor and saves the
+//! scene to `--out` (or back to `--scene`) when it changed. `serve` runs a
+//! headless editor that agents drive through remote control (`editor.do`
+//! and friends, see [`crate::remote`]) until a `quit` request; `--headless`
+//! is accepted as its alias. `actions` prints every action with its
+//! description and argument schema as JSON.
 use crate::project::Project;
 use crate::{DataSchema, EditCommand, EditSession, OpenSchema, hierarchy, inspect};
 use quasar_reflect::TypeRegistry;
@@ -34,11 +45,20 @@ pub const USAGE: &str = "usage:
   inspect [--scene FILE] --node ID
   schema [--out FILE]
   project
+  actions
+  run SCRIPT [--scene FILE | --new NAME] [--out FILE] [--schema FILE] [--assets DIR]
+  serve [--scene FILE] [--remote ADDR] [--stdio]   (also: --headless)
   gui [--scene FILE] [--schema FILE] [--assets DIR] [--frames N]
   screenshot [--scene FILE] --out PNG [--select ID] [--schema FILE] [--assets DIR]";
 
+/// Makes a play host for an editor (the game, for play mode).
+pub type PlayFactory = std::sync::Arc<dyn Fn() -> Box<dyn crate::PlayHost> + Send + Sync>;
+
+/// Sets up an editor after it is made (plugin actions, hooks).
+pub type EditorSetup = std::sync::Arc<dyn Fn(&mut crate::Editor) + Send + Sync>;
+
 /// What the command line knows beyond its arguments.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Context {
     /// The game's registered types, in a project's editor.
     pub registry: Option<TypeRegistry>,
@@ -46,6 +66,21 @@ pub struct Context {
     pub project: Option<Project>,
     /// The program name for messages.
     pub program: String,
+    /// Play mode for the game, in a project's editor.
+    pub play: Option<PlayFactory>,
+    /// Extra setup for every editor this context makes.
+    pub setup: Option<EditorSetup>,
+}
+
+impl std::fmt::Debug for Context {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Context")
+            .field("registry", &self.registry.as_ref().map(|r| r.len()))
+            .field("project", &self.project)
+            .field("program", &self.program)
+            .field("play", &self.play.is_some())
+            .finish()
+    }
 }
 
 #[derive(Default)]
@@ -59,6 +94,9 @@ struct Args {
     node: Option<String>,
     select: Option<String>,
     frames: Option<u64>,
+    remote: Option<String>,
+    stdio: bool,
+    script: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -79,8 +117,14 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--assets" => out.assets = Some(value()?.into()),
             "--node" => out.node = Some(value()?),
             "--select" => out.select = Some(value()?),
+            "--remote" => out.remote = Some(value()?),
+            "--stdio" => out.stdio = true,
+            "--headless" => {}
             "--frames" => {
                 out.frames = Some(value()?.parse().map_err(|_| "--frames needs a number")?)
+            }
+            other if !other.starts_with("--") && out.script.is_none() => {
+                out.script = Some(other.into())
             }
             other => return Err(format!("unknown argument {other}")),
         }
@@ -144,6 +188,50 @@ impl Context {
         .map_err(|e| e.to_string())
     }
 
+    fn shared_schema(&self, args: &Args) -> Result<crate::SharedSchema, String> {
+        Ok(match (&args.schema, &self.registry) {
+            (Some(file), _) => std::sync::Arc::new(DataSchema::from_json(&read(file)?)?),
+            (None, Some(registry)) => std::sync::Arc::new(registry.clone()),
+            (None, None) => std::sync::Arc::new(OpenSchema),
+        })
+    }
+
+    /// A headless editor on `scene` (saved to `path`), with this context's
+    /// schema, project, play mode and setup.
+    pub fn editor(&self, scene: Scene, path: Option<PathBuf>) -> Result<crate::Editor, String> {
+        self.editor_with(&Args::default(), scene, path)
+    }
+
+    fn editor_with(
+        &self,
+        args: &Args,
+        scene: Scene,
+        path: Option<PathBuf>,
+    ) -> Result<crate::Editor, String> {
+        let mut editor = crate::Editor::new(
+            scene,
+            self.shared_schema(args)?,
+            self.assets_root(args, path.as_deref()),
+        )
+        .map_err(|e| match &path {
+            Some(p) => format!("{}: {e}", p.display()),
+            None => e,
+        })?;
+        editor.state_mut().scene_path = path;
+        if let Some(p) = &self.project {
+            editor.set_project_root(Some(p.root.clone()));
+        }
+        if let Some(play) = &self.play {
+            editor.set_play_host(Some(play()));
+        }
+        #[cfg(feature = "gui")]
+        editor.set_screenshot_hook(Some(crate::gui::offscreen_hook()));
+        if let Some(setup) = &self.setup {
+            setup(&mut editor);
+        }
+        Ok(editor)
+    }
+
     /// The data schema of the game's registered components (their default
     /// values, or `null` for components without one), for tools that run
     /// without the game's Rust types.
@@ -166,6 +254,7 @@ impl Context {
         // `cargo editor -- show` passes a separator through the alias.
         let argv = argv.strip_prefix(&["--".to_owned()]).unwrap_or(argv);
         let (command, rest) = match argv.split_first() {
+            _ if argv.iter().any(|a| a == "--headless") => ("serve", argv),
             Some((c, rest)) if !c.starts_with("--") => (c.as_str(), rest),
             // No subcommand: open the window in a project, else usage.
             _ if self.project.is_some() && cfg!(feature = "gui") => ("gui", argv),
@@ -224,6 +313,68 @@ impl Context {
                         println!("wrote {}", out.display());
                     }
                     None => println!("{text}"),
+                }
+            }
+            "actions" => {
+                let editor = self.editor_with(&args, Scene::new("actions"), None)?;
+                let text =
+                    serde_json::to_string_pretty(&editor.actions()).map_err(|e| e.to_string())?;
+                println!("{text}");
+            }
+            "run" => {
+                let script = args.script.clone().ok_or("run needs a SCRIPT")?;
+                let text = match script.to_str() {
+                    Some("-") => {
+                        std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?
+                    }
+                    _ => read(&script)?,
+                };
+                let requests = crate::ActionRequest::parse_lines(&text)?;
+                let (scene, path) = match (&args.new, self.scene_path(&args)) {
+                    (Some(name), _) => (Scene::new(name), None),
+                    (None, Some(path)) => (load_or_new(&path)?, Some(path)),
+                    (None, None) => return Err("give --scene or --new".into()),
+                };
+                let mut editor = self.editor_with(&args, scene, path.clone())?;
+                let results = editor
+                    .perform_all(requests)
+                    .map_err(|(n, e)| format!("action {}: {e}", n + 1))?;
+                for r in &results {
+                    if !r.is_null() {
+                        println!("{r}");
+                    }
+                }
+                let out = args.out.clone().or(editor.state().scene_path.clone());
+                if editor.session().is_dirty() {
+                    let out = out.ok_or("the scene changed; give --out")?;
+                    std::fs::write(&out, editor.scene().to_text())
+                        .map_err(|e| format!("{}: {e}", out.display()))?;
+                    println!(
+                        "performed {} actions, wrote {}",
+                        results.len(),
+                        out.display()
+                    );
+                } else {
+                    println!("performed {} actions", results.len());
+                }
+            }
+            #[cfg(feature = "tools")]
+            "serve" => {
+                let path = self.scene_path(&args);
+                let scene = match &path {
+                    Some(p) => load_or_new(p)?,
+                    None => Scene::new("untitled"),
+                };
+                let editor = self.editor_with(&args, scene, path)?;
+                if args.remote.is_none() && !args.stdio {
+                    return Err("serve needs --remote ADDR and/or --stdio".into());
+                }
+                if let Some(addr) = &args.remote {
+                    eprintln!("{}: serving remote control on {addr}", self.program);
+                }
+                let code = crate::serve::serve(editor, args.remote.clone(), args.stdio);
+                if code != 0 {
+                    return Err(format!("exit code {code}"));
                 }
             }
             "project" => match &self.project {

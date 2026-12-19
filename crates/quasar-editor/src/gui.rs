@@ -403,3 +403,21 @@ pub fn run(
     )
     .map_err(|e| e.to_string())
 }
+
+/// A screenshot hook for [`crate::Editor`]: renders the editor offscreen
+/// (headless GPU) with the editor's scene and selection.
+pub fn offscreen_hook() -> crate::editor::ScreenshotHook {
+    Box::new(
+        |editor: &crate::Editor, path: &std::path::Path, size: (u32, u32)| {
+            let mut session = EditSession::new(
+                editor.scene().clone(),
+                crate::OpenSchema,
+                quasar_scene::DirAssets(editor.assets_root().to_path_buf()),
+            )
+            .map_err(|e| e.to_string())?;
+            let mut shell = EditorShell::new(quasar_ui::Theme::modern());
+            shell.select(editor.state().primary());
+            screenshot(&mut shell, &mut session, size, path)
+        },
+    )
+}

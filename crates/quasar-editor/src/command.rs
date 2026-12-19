@@ -60,6 +60,9 @@ pub enum EditCommand {
         #[serde(default)]
         value: Option<Value>,
     },
+    /// Several commands applied all or none, and undone as one step
+    /// (duplicating a subtree, moving several nodes with a gizmo).
+    Batch { commands: Vec<EditCommand> },
 }
 
 impl EditCommand {
@@ -158,6 +161,8 @@ enum Restore {
     Node(usize, Node),
     /// Put a metadata entry back.
     Metadata(String, Option<Value>),
+    /// Restore several, in this order (the reverse of applying).
+    Many(Vec<Restore>),
 }
 
 /// A scene being edited: every change is a validated [`EditCommand`] with
@@ -299,6 +304,11 @@ impl EditSession {
 
     fn restore(&mut self, restore: Restore) {
         match restore {
+            Restore::Many(all) => {
+                for r in all {
+                    self.restore(r);
+                }
+            }
             Restore::Remove(index) => {
                 self.scene.nodes.remove(index);
             }
@@ -382,6 +392,22 @@ impl EditSession {
 
     fn apply_inner(&mut self, command: &EditCommand) -> Result<Restore, EditError> {
         match command {
+            EditCommand::Batch { commands } => {
+                let mut done = Vec::with_capacity(commands.len());
+                for c in commands {
+                    match self.apply_inner(c) {
+                        Ok(r) => done.push(r),
+                        Err(e) => {
+                            while let Some(r) = done.pop() {
+                                self.restore(r);
+                            }
+                            return Err(e);
+                        }
+                    }
+                }
+                done.reverse();
+                Ok(Restore::Many(done))
+            }
             EditCommand::AddNode { id, parent, name } => {
                 if id.is_empty() || id.contains(['/', ':']) || self.scene.node(id).is_some() {
                     return Err(EditError::BadId(id.clone()));

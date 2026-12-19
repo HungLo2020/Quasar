@@ -16,6 +16,7 @@ fn main() -> ExitCode {
         registry: None,
         project,
         program: "quasar-editor".into(),
+        ..Default::default()
     }
     .main()
 }

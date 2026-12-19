@@ -55,3 +55,7 @@ required-features = ["tools"]
 [[test]]
 name = "gui"
 required-features = ["gui"]
+
+[[test]]
+name = "cli"
+required-features = ["tools"]

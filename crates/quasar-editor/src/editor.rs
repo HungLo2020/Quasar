@@ -1,0 +1,858 @@
+//! The editor without a window: the scene session, the editor state and
+//! every action. The window, the command line, action scripts and remote
+//! control all drive an [`Editor`] through [`Editor::perform`].
+use crate::action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog};
+use crate::command::{EditCommand, EditSession};
+use crate::schema::Schema;
+use crate::state::{EditorState, PlayMode, ViewMode};
+use crate::xform::{self, TRANSFORM, Xform};
+use quasar_scene::{DirAssets, Scene};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// A schema shared by every scene the editor opens.
+pub type SharedSchema = Arc<dyn Schema + Send + Sync>;
+
+/// A plugin action's handler.
+pub type ActionHandler = Arc<dyn Fn(&mut Editor, &Value) -> Result<Value, String> + Send + Sync>;
+
+/// Writes a PNG of the editor (window or offscreen) for `screenshot`.
+pub type ScreenshotHook = Box<dyn FnMut(&Editor, &Path, (u32, u32)) -> Result<(), String> + Send>;
+
+/// Runs the game for play mode (see `crate::play`).
+pub trait PlayHost: Send {
+    /// Builds a play world from `scene` and starts it.
+    fn start(&mut self, scene: &Scene) -> Result<(), String>;
+    /// Freezes or unfreezes the play world's clock.
+    fn set_paused(&mut self, paused: bool) -> Result<(), String>;
+    /// Runs `ticks` ticks now (paused play).
+    fn step(&mut self, ticks: u64) -> Result<(), String>;
+    /// Advances real time by `seconds` (called by the window or the
+    /// headless loop every frame while playing).
+    fn advance(&mut self, seconds: f64) -> Result<(), String>;
+    /// Ticks the play world has run.
+    fn tick(&self) -> u64;
+    /// The play world written back as a scene (for `stop` with `keep`).
+    fn capture(&mut self) -> Result<Scene, String>;
+    /// Drops the play world.
+    fn stop(&mut self);
+    /// Live component values of a scene node in the play world.
+    fn inspect(&mut self, id: &str) -> Option<BTreeMap<String, Value>>;
+}
+
+/// One performed action, as recorded in the history log.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub seq: u64,
+    pub action: String,
+    #[serde(default)]
+    pub args: Value,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// See the module docs.
+pub struct Editor {
+    session: EditSession,
+    state: EditorState,
+    schema: SharedSchema,
+    assets_root: PathBuf,
+    project_root: Option<PathBuf>,
+    log: Vec<LogEntry>,
+    log_file: Option<PathBuf>,
+    plugin_actions: BTreeMap<String, (ActionInfo, ActionHandler)>,
+    play: Option<Box<dyn PlayHost>>,
+    screenshot: Option<ScreenshotHook>,
+    revision: u64,
+}
+
+impl std::fmt::Debug for Editor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Editor")
+            .field("session", &self.session)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Editor {
+    /// An editor on `scene`, checking values against `schema` and asset
+    /// references under `assets_root`.
+    pub fn new(
+        scene: Scene,
+        schema: SharedSchema,
+        assets_root: impl Into<PathBuf>,
+    ) -> Result<Self, String> {
+        let assets_root = assets_root.into();
+        let session = EditSession::new(scene, schema.clone(), DirAssets(assets_root.clone()))
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            session,
+            state: EditorState::default(),
+            schema,
+            assets_root,
+            project_root: None,
+            log: Vec::new(),
+            log_file: None,
+            plugin_actions: BTreeMap::new(),
+            play: None,
+            screenshot: None,
+            revision: 0,
+        })
+    }
+
+    /// Relative scene paths resolve against `root` (the project folder).
+    pub fn set_project_root(&mut self, root: Option<PathBuf>) {
+        self.project_root = root;
+    }
+
+    /// Appends every performed action to `path` (JSON lines), so what a
+    /// person did can be read and replayed by an agent.
+    pub fn set_log_file(&mut self, path: Option<PathBuf>) {
+        if let Some(p) = &path
+            && let Some(dir) = p.parent()
+        {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        self.log_file = path;
+    }
+
+    /// Gives the editor a way to run the game (play mode).
+    pub fn set_play_host(&mut self, host: Option<Box<dyn PlayHost>>) {
+        self.play = host;
+    }
+
+    /// Gives the editor a way to take screenshots.
+    pub fn set_screenshot_hook(&mut self, hook: Option<ScreenshotHook>) {
+        self.screenshot = hook;
+    }
+
+    /// Adds a plugin action. Its name must not be a built-in's.
+    pub fn register_action(
+        &mut self,
+        info: ActionInfo,
+        handler: impl Fn(&mut Editor, &Value) -> Result<Value, String> + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        if catalog().iter().any(|a| a.name == info.name) {
+            return Err(format!("'{}' is a built-in action", info.name));
+        }
+        self.plugin_actions
+            .insert(info.name.clone(), (info, Arc::new(handler)));
+        Ok(())
+    }
+
+    pub fn session(&self) -> &EditSession {
+        &self.session
+    }
+
+    /// The session, for plugins that apply edit commands themselves.
+    pub fn session_mut(&mut self) -> &mut EditSession {
+        &mut self.session
+    }
+
+    pub fn scene(&self) -> &Scene {
+        self.session.scene()
+    }
+
+    pub fn state(&self) -> &EditorState {
+        &self.state
+    }
+
+    /// The state, for plugins and the window's transient changes that are
+    /// not actions (hover). Prefer actions.
+    pub fn state_mut(&mut self) -> &mut EditorState {
+        &mut self.state
+    }
+
+    pub fn schema(&self) -> &SharedSchema {
+        &self.schema
+    }
+
+    pub fn assets_root(&self) -> &Path {
+        &self.assets_root
+    }
+
+    pub fn project_root(&self) -> Option<&Path> {
+        self.project_root.as_deref()
+    }
+
+    /// The action log, oldest first.
+    pub fn log(&self) -> &[LogEntry] {
+        &self.log
+    }
+
+    /// Bumped by every performed action that changed anything.
+    pub fn revision(&self) -> u64 {
+        self.revision + self.session.revision()
+    }
+
+    /// Every action this editor offers: the built-ins and plugin actions.
+    pub fn actions(&self) -> Vec<ActionInfo> {
+        let mut all = catalog();
+        all.extend(self.plugin_actions.values().map(|(i, _)| i.clone()));
+        all
+    }
+
+    /// The play host, while one is set.
+    pub fn play_host(&mut self) -> Option<&mut (dyn PlayHost + 'static)> {
+        self.play.as_deref_mut()
+    }
+
+    /// Advances play mode by `seconds` of real time (the window and the
+    /// headless loop call this every frame).
+    pub fn advance(&mut self, seconds: f64) -> Result<(), String> {
+        if self.state.play.mode == PlayMode::Playing
+            && let Some(play) = self.play.as_mut()
+        {
+            play.advance(seconds)?;
+            self.state.play.tick = play.tick();
+        }
+        Ok(())
+    }
+
+    /// Performs a built-in action.
+    pub fn act(&mut self, action: EditorAction) -> Result<Value, String> {
+        self.perform(action.into())
+    }
+
+    /// Performs one action and records it in the log. A refused action
+    /// changes nothing.
+    pub fn perform(&mut self, request: ActionRequest) -> Result<Value, String> {
+        let result = match request.builtin() {
+            Ok(Some(action)) => self.builtin(action),
+            Ok(None) => match self.plugin_actions.get(&request.action) {
+                Some((_, handler)) => {
+                    let handler = handler.clone();
+                    handler(self, &request.args)
+                }
+                None => Err(format!("unknown action '{}'", request.action)),
+            },
+            Err(e) => Err(e),
+        };
+        let scene = self.session.scene();
+        self.state.retain_nodes(|id| scene.node(id).is_some());
+        let entry = LogEntry {
+            seq: self.log.len() as u64 + 1,
+            action: request.action,
+            args: request.args,
+            ok: result.is_ok(),
+            error: result.as_ref().err().cloned(),
+        };
+        if let Some(path) = &self.log_file
+            && let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+        {
+            let _ = writeln!(f, "{}", serde_json::to_string(&entry).unwrap_or_default());
+        }
+        self.log.push(entry);
+        result
+    }
+
+    /// Performs requests in order, stopping at the first refused one.
+    /// Returns the results.
+    pub fn perform_all(
+        &mut self,
+        requests: impl IntoIterator<Item = ActionRequest>,
+    ) -> Result<Vec<Value>, (usize, String)> {
+        let mut out = Vec::new();
+        for (n, r) in requests.into_iter().enumerate() {
+            out.push(self.perform(r).map_err(|e| (n, e))?);
+        }
+        Ok(out)
+    }
+
+    fn resolve(&self, path: &str) -> PathBuf {
+        let p = PathBuf::from(path);
+        match (&self.project_root, p.is_relative()) {
+            (Some(root), true) => root.join(p),
+            _ => p,
+        }
+    }
+
+    fn ids(&self, ids: Option<Vec<String>>) -> Result<Vec<String>, String> {
+        let ids = ids.unwrap_or_else(|| self.state.selection.clone());
+        for id in &ids {
+            if self.scene().node(id).is_none() {
+                return Err(format!("no node '{id}'"));
+            }
+        }
+        Ok(ids)
+    }
+
+    /// `ids` without nodes that have an ancestor in `ids`, in document order.
+    fn roots_of(&self, ids: &[String]) -> Vec<String> {
+        let scene = self.scene();
+        let under = |id: &str| {
+            let mut p = scene.node(id).and_then(|n| n.parent.clone());
+            let mut guard = 0;
+            while let Some(pid) = p
+                && guard < 256
+            {
+                if ids.contains(&pid) {
+                    return true;
+                }
+                p = scene.node(&pid).and_then(|n| n.parent.clone());
+                guard += 1;
+            }
+            false
+        };
+        scene
+            .nodes
+            .iter()
+            .filter(|n| ids.contains(&n.id) && !under(&n.id))
+            .map(|n| n.id.clone())
+            .collect()
+    }
+
+    fn unused_id(&self, base: &str, taken: &[String]) -> String {
+        let clean: String = base
+            .chars()
+            .map(|c| {
+                if c == '/' || c == ':' || c.is_whitespace() {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let base = if clean.is_empty() {
+            "node".to_owned()
+        } else {
+            clean
+        };
+        let free = |s: &str| self.scene().node(s).is_none() && !taken.iter().any(|t| t == s);
+        if free(&base) {
+            return base;
+        }
+        (2..)
+            .map(|n| format!("{base}{n}"))
+            .find(|s| free(s))
+            .expect("an unused id")
+    }
+
+    fn edit(&mut self, commands: Vec<EditCommand>) -> Result<Value, String> {
+        let command = match <[EditCommand; 1]>::try_from(commands) {
+            Ok([one]) => one,
+            Err(many) if many.is_empty() => {
+                return Ok(json!({"revision": self.session.revision()}));
+            }
+            Err(many) => EditCommand::Batch { commands: many },
+        };
+        self.session.apply(command).map_err(|e| e.to_string())?;
+        Ok(json!({"revision": self.session.revision()}))
+    }
+
+    fn transform_edit(
+        &mut self,
+        ids: Option<Vec<String>>,
+        f: impl Fn(&mut Xform, &Xform),
+    ) -> Result<Value, String> {
+        let ids = self.ids(ids)?;
+        if ids.is_empty() {
+            return Err("nothing selected".into());
+        }
+        let roots = self.roots_of(&ids);
+        let mut commands = Vec::new();
+        for id in roots {
+            let node = self.scene().node(&id).expect("checked");
+            let base = node.components.get(TRANSFORM).cloned();
+            let mut x = base.as_ref().map(Xform::from_value).unwrap_or_default();
+            let parent = xform::parent_world(self.scene(), &id);
+            f(&mut x, &parent);
+            let value = x.write(base.as_ref());
+            commands.push(EditCommand::SetComponent {
+                id,
+                component: TRANSFORM.into(),
+                value,
+            });
+        }
+        self.edit(commands)
+    }
+
+    fn bump(&mut self) -> Result<Value, String> {
+        self.revision += 1;
+        Ok(Value::Null)
+    }
+
+    fn builtin(&mut self, action: EditorAction) -> Result<Value, String> {
+        use EditorAction as A;
+        if self.state.play.mode != PlayMode::Stopped
+            && (action.edits_scene()
+                || matches!(
+                    action,
+                    A::Undo {} | A::Redo {} | A::SceneOpen { .. } | A::SceneNew { .. }
+                ))
+        {
+            return Err("stop play mode before editing the scene".into());
+        }
+        match action {
+            A::Edit(c) => self.edit(vec![c]),
+            A::Undo {} => {
+                let c = self.session.undo().map_err(|e| e.to_string())?;
+                serde_json::to_value(c).map_err(|e| e.to_string())
+            }
+            A::Redo {} => {
+                let c = self.session.redo().map_err(|e| e.to_string())?;
+                serde_json::to_value(c).map_err(|e| e.to_string())
+            }
+            A::SceneNew { name, path } => {
+                let session = EditSession::new(
+                    Scene::new(&name),
+                    self.schema.clone(),
+                    DirAssets(self.assets_root.clone()),
+                )
+                .map_err(|e| e.to_string())?;
+                self.open_session(session, path.map(|p| self.resolve(&p)));
+                self.bump()
+            }
+            A::SceneOpen { path } => {
+                let path = self.resolve(&path);
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let scene =
+                    Scene::from_text(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+                let session = EditSession::new(
+                    scene,
+                    self.schema.clone(),
+                    DirAssets(self.assets_root.clone()),
+                )
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+                self.open_session(session, Some(path));
+                self.bump()
+            }
+            A::SceneSave { path } => {
+                let path = path
+                    .map(|p| self.resolve(&p))
+                    .or_else(|| self.state.scene_path.clone())
+                    .ok_or("the scene has no file yet; give a path")?;
+                if let Some(dir) = path.parent()
+                    && !dir.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&path, self.scene().to_text())
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                self.session.mark_saved();
+                self.state.scene_path = Some(path.clone());
+                self.revision += 1;
+                Ok(Value::String(path.display().to_string()))
+            }
+            A::Select { ids, mode } => {
+                let ids = self.ids(Some(ids))?;
+                let sel = &mut self.state.selection;
+                match mode {
+                    SelectMode::Replace => *sel = ids,
+                    SelectMode::Add => {
+                        for id in ids {
+                            sel.retain(|s| *s != id);
+                            sel.push(id);
+                        }
+                    }
+                    SelectMode::Toggle => {
+                        for id in ids {
+                            if sel.contains(&id) {
+                                sel.retain(|s| *s != id);
+                            } else {
+                                sel.push(id);
+                            }
+                        }
+                    }
+                    SelectMode::Remove => sel.retain(|s| !ids.contains(s)),
+                }
+                self.bump()
+            }
+            A::SelectAll {} => {
+                self.state.selection = self.scene().nodes.iter().map(|n| n.id.clone()).collect();
+                self.bump()
+            }
+            A::SelectNone {} => {
+                self.state.selection.clear();
+                self.bump()
+            }
+            A::NodeCreate {
+                id,
+                parent,
+                name,
+                components,
+            } => {
+                let id = match id {
+                    Some(id) => id,
+                    None => self.unused_id(name.as_deref().unwrap_or("node"), &[]),
+                };
+                let mut commands = vec![EditCommand::AddNode {
+                    id: id.clone(),
+                    parent,
+                    name: name.unwrap_or_default(),
+                }];
+                for (component, value) in components {
+                    commands.push(EditCommand::SetComponent {
+                        id: id.clone(),
+                        component,
+                        value,
+                    });
+                }
+                self.edit(commands)?;
+                self.state.selection = vec![id.clone()];
+                Ok(json!({"id": id, "revision": self.session.revision()}))
+            }
+            A::NodeDelete { ids } => {
+                let ids = self.ids(ids)?;
+                let commands = self
+                    .roots_of(&ids)
+                    .into_iter()
+                    .map(|id| EditCommand::RemoveNode { id })
+                    .collect();
+                self.edit(commands)
+            }
+            A::NodeDuplicate { ids } => {
+                let ids = self.ids(ids)?;
+                let roots = self.roots_of(&ids);
+                let scene = self.scene().clone();
+                let mut map: BTreeMap<String, String> = BTreeMap::new();
+                let mut commands = Vec::new();
+                let mut copies = Vec::new();
+                for root in &roots {
+                    // The subtree in document order.
+                    let mut members = vec![root.clone()];
+                    for n in &scene.nodes {
+                        if n.parent.as_ref().is_some_and(|p| members.contains(p))
+                            && !members.contains(&n.id)
+                        {
+                            members.push(n.id.clone());
+                        }
+                    }
+                    for n in scene.nodes.iter().filter(|n| members.contains(&n.id)) {
+                        let taken: Vec<String> = map.values().cloned().collect();
+                        let new_id = self.unused_id(&format!("{}_copy", n.id), &taken);
+                        let parent = if n.id == *root {
+                            n.parent.clone()
+                        } else {
+                            n.parent.as_ref().and_then(|p| map.get(p).cloned())
+                        };
+                        map.insert(n.id.clone(), new_id.clone());
+                        if n.id == *root {
+                            copies.push(new_id.clone());
+                        }
+                        commands.push(EditCommand::AddNode {
+                            id: new_id.clone(),
+                            parent,
+                            name: n.name.clone(),
+                        });
+                        for (component, value) in &n.components {
+                            commands.push(EditCommand::SetComponent {
+                                id: new_id.clone(),
+                                component: component.clone(),
+                                value: value.clone(),
+                            });
+                        }
+                        if let Some(instance) = &n.instance {
+                            commands.push(EditCommand::SetInstance {
+                                id: new_id.clone(),
+                                scene: Some(instance.scene.clone()),
+                            });
+                            for (key, value) in &instance.overrides {
+                                commands.push(EditCommand::SetOverride {
+                                    id: new_id.clone(),
+                                    key: key.clone(),
+                                    value: Some(value.clone()),
+                                });
+                            }
+                        }
+                    }
+                }
+                self.edit(commands)?;
+                self.state.selection = copies.clone();
+                Ok(json!({"ids": copies, "revision": self.session.revision()}))
+            }
+            A::NodeReparent { ids, parent } => {
+                let ids = self.ids(ids)?;
+                let commands = self
+                    .roots_of(&ids)
+                    .into_iter()
+                    .map(|id| EditCommand::Reparent {
+                        id,
+                        parent: parent.clone(),
+                    })
+                    .collect();
+                self.edit(commands)
+            }
+            A::Translate { ids, delta } => self.transform_edit(ids, |x, parent| {
+                // `delta` is in world space; convert to the parent's space.
+                let inv = [
+                    -parent.rotation[0],
+                    -parent.rotation[1],
+                    -parent.rotation[2],
+                    parent.rotation[3],
+                ];
+                let local = xform::quat_rotate(inv, delta);
+                let s = parent.scale;
+                let local = [local[0] / s[0], local[1] / s[1], local[2] / s[2]];
+                x.translation = xform::add(x.translation, local);
+            }),
+            A::Rotate { ids, axis, degrees } => self.transform_edit(ids, |x, _| {
+                let q = xform::quat_axis_angle(axis, degrees.to_radians());
+                x.rotation = xform::quat_normalize(xform::quat_mul(q, x.rotation));
+            }),
+            A::Scale { ids, factor } => self.transform_edit(ids, |x, _| {
+                x.scale = xform::mul3(x.scale, factor);
+            }),
+            A::CameraSet { camera } => {
+                self.state.camera = camera;
+                self.bump()
+            }
+            A::CameraFocus { ids } => {
+                let ids = self.ids(ids)?;
+                let world = xform::world_transforms(self.scene());
+                let points: Vec<_> = if ids.is_empty() {
+                    world.values().map(|x| x.translation).collect()
+                } else {
+                    ids.iter()
+                        .filter_map(|id| world.get(id))
+                        .map(|x| x.translation)
+                        .collect()
+                };
+                if points.is_empty() {
+                    return Err("nothing to focus on".into());
+                }
+                let n = points.len() as f32;
+                let centre = points.iter().fold([0.0; 3], |a, p| xform::add(a, *p));
+                let centre = xform::mul(centre, 1.0 / n);
+                let radius = points
+                    .iter()
+                    .map(|p| xform::length(xform::sub(*p, centre)))
+                    .fold(0.0f32, f32::max);
+                let cam = &mut self.state.camera;
+                cam.target = centre;
+                cam.distance = (radius * 2.5).max(4.0);
+                cam.height = (radius * 3.0).max(6.0);
+                self.bump()
+            }
+            A::CameraOrbit { yaw, pitch } => {
+                let cam = &mut self.state.camera;
+                cam.yaw = (cam.yaw + yaw).rem_euclid(std::f32::consts::TAU);
+                cam.pitch = (cam.pitch + pitch).clamp(-1.55, 1.55);
+                self.bump()
+            }
+            A::CameraPan { right, up } => {
+                let cam = &mut self.state.camera;
+                match cam.mode {
+                    ViewMode::TwoD => {
+                        cam.target[0] += right * cam.height;
+                        cam.target[1] += up * cam.height;
+                    }
+                    ViewMode::ThreeD => {
+                        let scale = cam.distance * (cam.fov * 0.5).tan() * 2.0;
+                        let (sy, cy) = cam.yaw.sin_cos();
+                        let r = [cy, 0.0, -sy];
+                        let fwd = xform::normalize(xform::sub(cam.target, cam.eye()));
+                        let u = xform::cross(r, fwd);
+                        let d = xform::add(xform::mul(r, right * scale), xform::mul(u, up * scale));
+                        cam.target = xform::add(cam.target, d);
+                    }
+                }
+                self.bump()
+            }
+            A::CameraZoom { factor } => {
+                if !(factor > 0.0 && factor.is_finite()) {
+                    return Err("zoom factor must be positive".into());
+                }
+                let cam = &mut self.state.camera;
+                cam.distance = (cam.distance * factor).clamp(0.05, 1e6);
+                cam.height = (cam.height * factor).clamp(0.05, 1e6);
+                self.bump()
+            }
+            A::ViewMode { mode } => {
+                self.state.camera.mode = mode;
+                self.bump()
+            }
+            A::GizmoSet { mode, space, snap } => {
+                let g = &mut self.state.gizmo;
+                if let Some(m) = mode {
+                    g.mode = m;
+                }
+                if let Some(s) = space {
+                    g.space = s;
+                }
+                if let Some(s) = snap {
+                    g.snap = s;
+                }
+                self.bump()
+            }
+            A::NodeHide { ids, hidden } => {
+                let ids = self.ids(ids)?;
+                let list = &mut self.state.hidden;
+                list.retain(|h| !ids.contains(h));
+                if hidden {
+                    list.extend(ids);
+                }
+                self.bump()
+            }
+            A::NodeLock { ids, locked } => {
+                let ids = self.ids(ids)?;
+                let list = &mut self.state.locked;
+                list.retain(|h| !ids.contains(h));
+                if locked {
+                    list.extend(ids);
+                }
+                self.bump()
+            }
+            A::FilterSet { text } => {
+                self.state.filter = text;
+                self.bump()
+            }
+            A::AssetsFolder { path } => {
+                let clean = path.trim_matches('/').to_owned();
+                if clean.split('/').any(|p| p == "..") {
+                    return Err("the folder must be inside the asset root".into());
+                }
+                if !self.assets_root.join(&clean).is_dir() {
+                    return Err(format!("no asset folder '{clean}'"));
+                }
+                self.state.asset_folder = clean;
+                self.bump()
+            }
+            A::LayoutSet { layout } => {
+                self.state.layout = layout;
+                self.bump()
+            }
+            A::Play {} => {
+                match self.state.play.mode {
+                    PlayMode::Playing => {}
+                    PlayMode::Paused => {
+                        self.play_host_mut()?.set_paused(false)?;
+                    }
+                    PlayMode::Stopped => {
+                        let scene = self.scene().clone();
+                        self.play_host_mut()?.start(&scene)?;
+                        self.state.play.tick = 0;
+                    }
+                }
+                self.state.play.mode = PlayMode::Playing;
+                self.bump()
+            }
+            A::Pause {} => {
+                if self.state.play.mode == PlayMode::Stopped {
+                    return Err("not playing".into());
+                }
+                self.play_host_mut()?.set_paused(true)?;
+                self.state.play.mode = PlayMode::Paused;
+                self.bump()
+            }
+            A::Step { ticks } => {
+                if self.state.play.mode == PlayMode::Stopped {
+                    let scene = self.scene().clone();
+                    self.play_host_mut()?.start(&scene)?;
+                    self.state.play.tick = 0;
+                }
+                let host = self.play_host_mut()?;
+                host.set_paused(true)?;
+                host.step(ticks)?;
+                let tick = host.tick();
+                self.state.play.mode = PlayMode::Paused;
+                self.state.play.tick = tick;
+                self.revision += 1;
+                Ok(json!({"tick": tick}))
+            }
+            A::Stop { keep } => {
+                if self.state.play.mode == PlayMode::Stopped {
+                    return Ok(Value::Null);
+                }
+                let host = self.play_host_mut()?;
+                let captured = if keep { Some(host.capture()?) } else { None };
+                host.stop();
+                self.state.play = Default::default();
+                self.revision += 1;
+                match captured {
+                    Some(scene) => {
+                        let commands = keep_commands(self.scene(), &scene);
+                        let n = commands.len();
+                        self.edit(commands)?;
+                        Ok(json!({"kept": n}))
+                    }
+                    None => Ok(Value::Null),
+                }
+            }
+            A::Screenshot {
+                path,
+                width,
+                height,
+            } => {
+                let path = self.resolve(&path);
+                let size = (width.unwrap_or(1600), height.unwrap_or(960));
+                let mut hook = self
+                    .screenshot
+                    .take()
+                    .ok_or("screenshots need the gui feature and a GPU")?;
+                let result = hook(self, &path, size);
+                self.screenshot = Some(hook);
+                result?;
+                Ok(Value::String(path.display().to_string()))
+            }
+        }
+    }
+
+    fn play_host_mut(&mut self) -> Result<&mut Box<dyn PlayHost>, String> {
+        self.play.as_mut().ok_or_else(|| {
+            "play mode needs the game: run the project's own editor (quasar_editor::run)".into()
+        })
+    }
+
+    fn open_session(&mut self, session: EditSession, path: Option<PathBuf>) {
+        self.session = session;
+        self.state.scene_path = path;
+        self.state.selection.clear();
+        self.state.hidden.clear();
+        self.state.locked.clear();
+    }
+
+    /// The selected node's live component values while playing.
+    pub fn live_components(&mut self, id: &str) -> Option<BTreeMap<String, Value>> {
+        if self.state.play.mode == PlayMode::Stopped {
+            return None;
+        }
+        self.play.as_mut()?.inspect(id)
+    }
+
+    /// The state as JSON, with play tick and dirty flag (for `editor.state`).
+    pub fn state_json(&self) -> Value {
+        let mut v = serde_json::to_value(&self.state).unwrap_or(Value::Null);
+        if let Value::Object(o) = &mut v {
+            o.insert("dirty".into(), Value::Bool(self.session.is_dirty()));
+            o.insert("scene".into(), Value::String(self.scene().name.clone()));
+            o.insert("can_undo".into(), Value::Bool(self.session.can_undo()));
+            o.insert("can_redo".into(), Value::Bool(self.session.can_redo()));
+        }
+        v
+    }
+}
+
+/// Edit commands that copy every component value that differs between
+/// `from` (the edited scene) and `to` (the play world written back), for
+/// nodes in both.
+pub fn keep_commands(from: &Scene, to: &Scene) -> Vec<EditCommand> {
+    let mut out = Vec::new();
+    for node in &from.nodes {
+        let Some(other) = to.node(&node.id) else {
+            continue;
+        };
+        for (component, value) in &other.components {
+            if node.components.get(component) != Some(value)
+                && node.components.contains_key(component)
+            {
+                out.push(EditCommand::SetComponent {
+                    id: node.id.clone(),
+                    component: component.clone(),
+                    value: value.clone(),
+                });
+            }
+        }
+    }
+    out
+}
