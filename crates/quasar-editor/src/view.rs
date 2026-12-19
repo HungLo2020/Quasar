@@ -386,6 +386,7 @@ pub fn markers(
                 .total_cmp(&view.depth(a.1.translation)),
         )
     });
+    let mut labels: Vec<([f32; 2], String, bool)> = Vec::new();
     for (id, x) in ordered {
         let Some(at) = view.project(x.translation) else {
             continue;
@@ -416,13 +417,43 @@ pub fn markers(
                 }
             })
             .unwrap_or(id);
-        out.push(ViewPaint::Text {
-            at: [at[0] + 10.0, at[1] - 4.0],
-            text: name.to_owned(),
+        labels.push((at, name.to_owned(), selected));
+    }
+    // Labels, placed nearest (and selected) first so they win; one that
+    // would overlap a placed label moves down a line or two, else is left
+    // out (its marker still shows).
+    let mut placed: Vec<[f32; 4]> = Vec::new();
+    let mut shown = Vec::new();
+    for (at, text, selected) in labels.into_iter().rev() {
+        let w = text.chars().count() as f32 * LABEL_CHAR + 4.0;
+        let spot = (0..3)
+            .map(|k| [at[0] + 10.0, at[1] - 4.0 + k as f32 * LABEL_LINE])
+            .find(|p| {
+                let rect = [p[0], p[1] - LABEL_LINE + 2.0, w, LABEL_LINE];
+                !placed.iter().any(|o| overlaps(o, &rect))
+            });
+        let Some(spot) = spot.or(selected.then_some([at[0] + 10.0, at[1] - 4.0])) else {
+            continue;
+        };
+        placed.push([spot[0], spot[1] - LABEL_LINE + 2.0, w, LABEL_LINE]);
+        shown.push(ViewPaint::Text {
+            at: spot,
+            text,
             color: if selected { SELECTED } else { LABEL },
         });
     }
+    // Far labels first, so near ones draw on top.
+    out.extend(shown.into_iter().rev());
     out
+}
+
+/// Approximate size of a marker label's characters and line (the view's
+/// small font), for keeping labels apart.
+const LABEL_CHAR: f32 = 7.0;
+const LABEL_LINE: f32 = 13.0;
+
+fn overlaps(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
 }
 
 /// A gizmo handle.
