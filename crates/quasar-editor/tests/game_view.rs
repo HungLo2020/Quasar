@@ -296,3 +296,50 @@ fn a_scene_the_game_refuses_is_reported_in_the_viewport() {
     view.release(&gpu).unwrap();
     gpu.wait().unwrap();
 }
+
+#[cfg(feature = "voxel")]
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn voxel_blocks_are_drawn_solid_without_a_game_renderer() {
+    use quasar_editor::tools::voxel::VoxelPlugin;
+    let dir = tempfile::tempdir().unwrap();
+    let scene =
+        Scene::from_text(&json!({"format": 1, "name": "s", "nodes": []}).to_string()).unwrap();
+    let mut editor = Editor::new(scene, Arc::new(quasar_editor::OpenSchema), dir.path()).unwrap();
+    editor
+        .add_plugin(VoxelPlugin::with_blocks(["stone"]))
+        .unwrap();
+    for (action, args) in [
+        ("voxel.create", json!({"path": "hut.structure.json"})),
+        ("voxel.fill", json!({"from": [-1, 0, -1], "to": [1, 0, 1]})),
+    ] {
+        editor.perform(ActionRequest::new(action, args)).unwrap();
+    }
+    let gpu = Gpu::headless().unwrap();
+    // No game renderer: the solid pass makes its own target.
+    let mut view = WorkbenchView::new(&gpu, None).unwrap();
+    let mut bench = Workbench::default();
+    let size = (1280, 800);
+    let (rgba, rect) = frame(&gpu, &mut view, &mut bench, &editor, size);
+    assert!(view.scene_target_size().is_some());
+    // The middle of the top face is filled with the block's colour, not
+    // the background showing through an outline.
+    let camera = bench.view(&editor).unwrap();
+    let at = camera.project([0.5, 1.0, 0.5]).unwrap();
+    assert!(at[0] > rect.x && at[0] < rect.x + rect.width);
+    assert!(at[1] > rect.y && at[1] < rect.y + rect.height);
+    let p = pixel(&rgba, size.0, at[0], at[1]);
+    let spread = p[..3].iter().max().unwrap() - p[..3].iter().min().unwrap();
+    assert!(spread > 40, "{p:?} is not a block colour");
+    // An empty structure draws nothing and keeps the plain viewport.
+    editor
+        .perform(ActionRequest::new(
+            "voxel.fill",
+            json!({"from": [-1, 0, -1], "to": [1, 0, 1], "air": true}),
+        ))
+        .unwrap();
+    frame(&gpu, &mut view, &mut bench, &editor, size);
+    assert_eq!(view.scene_target_size(), None);
+    view.release(&gpu).unwrap();
+    gpu.wait().unwrap();
+}

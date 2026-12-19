@@ -77,6 +77,14 @@ pub enum ViewPaint {
         tint: Rgba,
         flip: ImageFlip,
     },
+    /// A solid, lit box in world space from `min` to `max` (a voxel
+    /// block, say). The window draws it on the GPU with depth, under the
+    /// 2D overlay; a viewport without a GPU leaves it out.
+    Solid {
+        min: [f32; 3],
+        max: [f32; 3],
+        color: Rgba,
+    },
 }
 
 /// How a [`ViewPaint::Image`] is mirrored: `transpose` swaps its axes

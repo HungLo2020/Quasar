@@ -275,15 +275,103 @@ impl ViewportContent {
     }
 }
 
-/// The scene layer of a [`WorkbenchView`]: the renderer, its target, and
-/// why it is not drawing (shown in the viewport).
+/// The scene layer of a [`WorkbenchView`]: the game's renderer (if
+/// any), the solid boxes tools draw ([`ViewPaint::Solid`]), their target,
+/// and why it is not drawing (shown in the viewport).
 struct SceneLayer {
-    renderer: Box<dyn crate::scene_view::ViewportRenderer>,
+    renderer: Option<Box<dyn crate::scene_view::ViewportRenderer>>,
+    solids: Option<SolidPass>,
     target: Option<quasar_ui::viewport_target::ViewportTarget>,
     /// The last frame's error, if it failed.
     error: Option<String>,
     /// Whether the last frame drew into the target.
     drawn: bool,
+}
+
+/// Side of the [`SolidPass`] face texture.
+const EDGE: u32 = 16;
+
+/// A white face with a darker rim, so neighbouring boxes of one colour
+/// still read as separate blocks.
+fn edged() -> Vec<u8> {
+    (0..EDGE * EDGE)
+        .flat_map(|i| {
+            let (x, y) = (i % EDGE, i / EDGE);
+            let rim = x == 0 || y == 0 || x == EDGE - 1 || y == EDGE - 1;
+            let v = if rim { 150 } else { 255 };
+            [v, v, v, 255]
+        })
+        .collect()
+}
+
+/// Draws [`ViewPaint::Solid`] boxes: one shared cube mesh, tinted per
+/// box, depth-tested against what the game's renderer drew.
+struct SolidPass {
+    state: quasar_render_3d::RenderState3D,
+    cube: quasar_render_3d::Mesh,
+    /// The face texture ([`edged`]).
+    white: (vulkanic_gal::Texture, vulkanic_gal::TextureView),
+}
+
+impl SolidPass {
+    fn new(gpu: &Gpu) -> GraphicsResult<Self> {
+        let cube = quasar_render_3d::MeshData::cube();
+        Ok(Self {
+            state: quasar_render_3d::RenderState3D::new(gpu)?,
+            cube: quasar_render_3d::Mesh::upload(gpu, &cube.vertices, &cube.indices)?,
+            white: quasar_frame::rgba8_texture(gpu, "viewport solid", EDGE, EDGE, &edged())?,
+        })
+    }
+
+    fn render(
+        &mut self,
+        gpu: &Gpu,
+        target: &RenderTarget,
+        camera: &quasar_render_graph::CameraOverride,
+        solids: &[ViewPaint],
+    ) -> GraphicsResult<CommandBuffer> {
+        use quasar_render_3d::{Camera3D, Draw3D, Mat4, Material, PassOptions};
+        let draws: Vec<_> = solids
+            .iter()
+            .filter_map(|p| match p {
+                ViewPaint::Solid { min, max, color } => Some((min, max, color)),
+                _ => None,
+            })
+            .map(|(min, max, color)| {
+                let c = |i: usize| (min[i] + max[i]) / 2.0;
+                // The cube is two units wide.
+                let h = |i: usize| (max[i] - min[i]).abs() / 2.0;
+                let mut material = Material::textured(&self.white.1);
+                material.tint = color.map(|v| f32::from(v) / 255.0);
+                material.transparent = color[3] < 255;
+                material.depth_write = !material.transparent;
+                Draw3D {
+                    mesh: &self.cube,
+                    model: Mat4::translation(c(0), c(1), c(2)) * Mat4::scale(h(0), h(1), h(2)),
+                    material,
+                }
+            })
+            .collect();
+        let camera = Camera3D {
+            view_projection: Mat4::from_glam(camera.view_projection()),
+            // Towards the light: above, a little to +X and +Z, so each
+            // face of a block shades differently.
+            light_direction: [0.5, 1.0, 0.3],
+        };
+        let options = PassOptions {
+            clear_color: None,
+            clear_depth: false,
+        };
+        Ok(self
+            .state
+            .prepare(gpu, target, camera, &draws, options)?
+            .commands)
+    }
+
+    fn release(mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        self.cube.release(gpu)?;
+        self.state.release(gpu)
+    }
 }
 
 /// Clears a viewport target (color and depth) before the game's renderer
@@ -393,6 +481,8 @@ pub fn draw_view_paint_with(
                     );
                 }
             }
+            // Drawn on the GPU by the viewport's scene pass.
+            ViewPaint::Solid { .. } => {}
         }
     }
 }
@@ -436,7 +526,8 @@ fn fade(mut paint: Vec<ViewPaint>, alpha: f32) -> Vec<ViewPaint> {
             | ViewPaint::Marker { color, .. }
             | ViewPaint::Text { color, .. }
             | ViewPaint::Rect { color, .. }
-            | ViewPaint::Image { tint: color, .. } => color,
+            | ViewPaint::Image { tint: color, .. }
+            | ViewPaint::Solid { color, .. } => color,
         };
         color[3] = (f32::from(color[3]) * alpha) as u8;
     }
@@ -575,7 +666,8 @@ impl WorkbenchView {
     ) -> GraphicsResult<()> {
         self.release_scene(gpu)?;
         self.scene = renderer.map(|renderer| SceneLayer {
-            renderer,
+            renderer: Some(renderer),
+            solids: None,
             target: None,
             error: None,
             drawn: false,
@@ -610,7 +702,10 @@ impl WorkbenchView {
     pub fn scene_error(&self) -> Option<&str> {
         self.scene_error.as_deref().or_else(|| {
             let layer = self.scene.as_ref()?;
-            layer.error.as_deref().or_else(|| layer.renderer.problem())
+            layer
+                .error
+                .as_deref()
+                .or_else(|| layer.renderer.as_ref()?.problem())
         })
     }
 
@@ -619,22 +714,41 @@ impl WorkbenchView {
             if let Some(t) = layer.target.take() {
                 t.release(&mut self.state, &mut self.textures)?;
             }
-            layer.renderer.release(gpu)?;
+            if let Some(solids) = layer.solids.take() {
+                solids.release(gpu)?;
+            }
+            if let Some(mut renderer) = layer.renderer.take() {
+                renderer.release(gpu)?;
+            }
         }
         Ok(())
     }
 
-    /// Records the game's renderer into the viewport target.
+    /// Records the game's renderer and the tools' solid boxes into the
+    /// viewport target.
     fn render_scene(
         &mut self,
         gpu: &Gpu,
         bench: &Workbench,
         editor: &Editor,
+        solids: &[ViewPaint],
     ) -> Vec<CommandBuffer> {
+        if self.scene.is_none() && !solids.is_empty() {
+            self.scene = Some(SceneLayer {
+                renderer: None,
+                solids: None,
+                target: None,
+                error: None,
+                drawn: false,
+            });
+        }
         let Some(layer) = self.scene.as_mut() else {
             return Vec::new();
         };
         layer.drawn = false;
+        if layer.renderer.is_none() && solids.is_empty() {
+            return Vec::new();
+        }
         let Some(view) = bench.view(editor) else {
             return Vec::new();
         };
@@ -661,8 +775,23 @@ impl WorkbenchView {
                 camera: crate::scene_view::camera_override(&view, target.size()),
                 world: &world,
             };
-            let mut commands = vec![clear_target(gpu, target.target(), crate::view::BACKGROUND)];
-            commands.extend(layer.renderer.render(gpu, target.target(), &frame)?);
+            // Without a game renderer the target only holds the solids,
+            // drawn over the full grid, so the rest stays transparent.
+            let clear = match layer.renderer {
+                Some(_) => crate::view::BACKGROUND,
+                None => [0; 4],
+            };
+            let mut commands = vec![clear_target(gpu, target.target(), clear)];
+            if let Some(renderer) = layer.renderer.as_mut() {
+                commands.extend(renderer.render(gpu, target.target(), &frame)?);
+            }
+            if !solids.is_empty() {
+                let pass = match layer.solids.as_mut() {
+                    Some(p) => p,
+                    None => layer.solids.insert(SolidPass::new(gpu)?),
+                };
+                commands.push(pass.render(gpu, target.target(), &frame.camera, solids)?);
+            }
             Ok(commands)
         })();
         match result {
@@ -687,13 +816,20 @@ impl WorkbenchView {
         editor: &Editor,
     ) -> GraphicsResult<Vec<CommandBuffer>> {
         self.load_thumbnails(bench, editor);
-        let mut commands = self.render_scene(gpu, bench, editor);
+        // Tools' drawing: solid boxes go to the GPU scene pass, the rest
+        // onto the canvas.
+        let (solids, tool_paint): (Vec<_>, Vec<_>) = bench
+            .view(editor)
+            .map(|view| bench.tool_paint(editor, &view))
+            .unwrap_or_default()
+            .into_iter()
+            .partition(|p| matches!(p, ViewPaint::Solid { .. }));
+        let mut commands = self.render_scene(gpu, bench, editor, &solids);
         let scene = self
             .scene
             .as_ref()
             .filter(|l| l.drawn)
-            .and_then(|l| l.target.as_ref())
-            .map(|t| t.sprite());
+            .and_then(|l| Some((l.target.as_ref()?.sprite(), l.renderer.is_some())));
         let problem = self.scene_error().map(str::to_owned);
         self.ui
             .prepare_text(&mut self.state, gpu, &mut self.textures, bench.ui())?;
@@ -751,9 +887,14 @@ impl WorkbenchView {
                     );
                     match scene {
                         // The game's frame, with a fainter grid over it.
-                        Some(sprite) => {
+                        Some((sprite, true)) => {
                             canvas.sprite(sprite);
                             draw_view_paint(canvas, &fade(view.grid(), 0.3));
+                        }
+                        // Tools' solids only: they hide the grid behind them.
+                        Some((sprite, false)) => {
+                            draw_view_paint(canvas, &view.grid());
+                            canvas.sprite(sprite);
                         }
                         None => draw_view_paint(canvas, &view.grid()),
                     }
@@ -761,9 +902,7 @@ impl WorkbenchView {
                     if let Some(p) = painter.as_mut() {
                         p.paint(canvas, &view, editor, &world);
                     }
-                    draw_view_paint_with(canvas, &bench.tool_paint(editor, &view), &mut |f| {
-                        images.get(textures, f)
-                    });
+                    draw_view_paint_with(canvas, &tool_paint, &mut |f| images.get(textures, f));
                     let mut overlay = crate::view::markers(
                         &view,
                         editor.live_scene().unwrap_or(editor.scene()),

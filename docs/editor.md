@@ -367,6 +367,11 @@ A project's editor gets the ones it enables automatically.
 | `brush` | `quasar-brush` maps (`.brush.json`, or `doc.open` with `kind: "brush-map"`) | `brush.create`, `brush.add`, `brush.move`, `brush.resize`, `brush.delete`, `brush.set`, `brush.insert` | drag adds a box, click selects, Shift+drag moves, Ctrl+click deletes |
 | `animation` | `.clip.json` (`quasar-animation` clips) | `timeline.key`, `timeline.key.delete`, `timeline.key.move`, `timeline.duration`, `timeline.seek`, `timeline.sample` | a Timeline panel with a playhead and per-track keys |
 
+The voxel tool draws a structure's blocks as solid, lit cubes (each block
+outlined) on the GPU, depth-tested against the game's renderer when the
+project has one. A plugin tool does the same with `ViewPaint::Solid`
+(a world-space box); the rest of `ViewPaint` is drawn flat on top.
+
 Every edit is validated by the content's own crate (`Map::set_tiles`,
 `BrushMap::build`, `Clip::new`), so a refused edit leaves the file valid.
 The gates are content made only by actions from a script:
