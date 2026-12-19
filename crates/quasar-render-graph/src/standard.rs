@@ -1,0 +1,839 @@
+//! The standard renderer (feature `standard`): draws the built-in
+//! components of `quasar-components` ([`Camera`], [`Mesh`], [`Sprite`],
+//! [`Light`], [`Text`]) with no game code.
+//!
+//! [`StandardRenderPlugin`] adds an `Extract` system that copies them into
+//! a [`StandardFrame`] each frame, and a [`RenderSetup`] whose composer
+//! holds [`StandardFeature`]. The game window ([`crate::runtime`] with
+//! feature `window`), offscreen screenshots and the editor's viewport all
+//! compose through that setup, so the editor shows what the game draws.
+//! Games add their own features to the same composer with
+//! [`StandardRenderPlugin::with_features`].
+//!
+//! Lit meshes and glTF models go through `quasar-render-3d`'s forward
+//! surface pipeline (directional, point and spot lights); unlit meshes,
+//! sprites and text are drawn after them, transparent ones back to front.
+//! Images and models are read from [`AssetRoot`] the first time they are
+//! drawn and kept until the feature is released.
+use crate::runtime::{Extracted, RenderGraphPlugin, RenderSetup};
+use crate::{CameraOverride, Composer, FeatureContext, FeatureOutput, FeatureStats, RenderFeature};
+use quasar_components::GlobalTransform;
+use quasar_components::render::{Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text};
+use quasar_ecs::prelude::*;
+use quasar_frame::{Gpu, GraphicsResult};
+use quasar_math::{Mat4 as GMat4, Vec3};
+use quasar_render_3d::{
+    Attenuation, ColorSpace, LightCookie, Lighting, LitCamera3D, LitMaterial, Mat4, Material,
+    Mesh as GpuMesh, MeshData, MeshFacePolicy, PassOptions, ShadingModel, SurfaceDraw3D,
+    SurfaceRenderState3D, UploadedModel,
+};
+use quasar_runtime::{App, Extract, Plugin};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Where images, models and other assets are read from (a resource;
+/// `assets` in the working directory when missing).
+#[derive(Resource, Clone, Debug, PartialEq, Eq)]
+pub struct AssetRoot(pub PathBuf);
+
+impl Default for AssetRoot {
+    fn default() -> Self {
+        Self(PathBuf::from("assets"))
+    }
+}
+
+/// The chosen game camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraItem {
+    pub camera: Camera,
+    /// World transform (column-major).
+    pub world: [[f32; 4]; 4],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshItem {
+    pub mesh: Mesh,
+    pub world: [[f32; 4]; 4],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpriteItem {
+    pub sprite: Sprite,
+    pub world: [[f32; 4]; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightItem {
+    pub light: Light,
+    pub position: [f32; 3],
+    /// The direction light travels (the transform's -Z).
+    pub direction: [f32; 3],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextItem {
+    pub text: Text,
+    pub world: [[f32; 4]; 4],
+}
+
+/// What the standard renderer draws this frame (in the extracted
+/// snapshot), in a stable order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StandardFrame {
+    pub camera: Option<CameraItem>,
+    pub meshes: Vec<MeshItem>,
+    pub sprites: Vec<SpriteItem>,
+    pub lights: Vec<LightItem>,
+    pub texts: Vec<TextItem>,
+}
+
+fn cols(g: &GlobalTransform) -> [[f32; 4]; 4] {
+    GMat4::from(g.0).to_cols_array_2d()
+}
+
+fn order(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> std::cmp::Ordering {
+    a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+}
+
+/// `Extract`: copies the built-in components into a [`StandardFrame`].
+#[allow(clippy::type_complexity)]
+pub fn extract_standard(
+    mut out: ResMut<Extracted>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
+    meshes: Query<(&Mesh, &GlobalTransform)>,
+    sprites: Query<(&Sprite, &GlobalTransform)>,
+    lights: Query<(&Light, &GlobalTransform)>,
+    texts: Query<(&Text, &GlobalTransform)>,
+) {
+    let mut frame = StandardFrame {
+        camera: cameras
+            .iter()
+            .filter(|(c, _)| c.active)
+            .map(|(c, g)| CameraItem {
+                camera: *c,
+                world: cols(g),
+            })
+            .min_by(|a, b| {
+                a.camera
+                    .order
+                    .cmp(&b.camera.order)
+                    .then_with(|| order(&a.world, &b.world))
+            }),
+        meshes: meshes
+            .iter()
+            .map(|(m, g)| MeshItem {
+                mesh: m.clone(),
+                world: cols(g),
+            })
+            .collect(),
+        sprites: sprites
+            .iter()
+            .map(|(s, g)| SpriteItem {
+                sprite: s.clone(),
+                world: cols(g),
+            })
+            .collect(),
+        lights: lights
+            .iter()
+            .map(|(l, g)| LightItem {
+                light: *l,
+                position: g.translation().to_array(),
+                direction: g
+                    .0
+                    .transform_vector3(Vec3::NEG_Z)
+                    .normalize_or(Vec3::NEG_Y)
+                    .to_array(),
+            })
+            .collect(),
+        texts: texts
+            .iter()
+            .map(|(t, g)| TextItem {
+                text: t.clone(),
+                world: cols(g),
+            })
+            .collect(),
+    };
+    // Query order is archetype order; draw in a stable order.
+    frame.meshes.sort_by(|a, b| order(&a.world, &b.world));
+    frame.sprites.sort_by(|a, b| order(&a.world, &b.world));
+    frame.texts.sort_by(|a, b| order(&a.world, &b.world));
+    frame.lights.sort_by(|a, b| {
+        a.position
+            .partial_cmp(&b.position)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out.insert(frame);
+}
+
+type FeatureFactory = Arc<dyn Fn(&Gpu, &mut Composer) -> GraphicsResult<()> + Send + Sync>;
+
+/// Draws the built-in components: registers them (through
+/// `ComponentsPlugin`), extracts them every frame and inserts a
+/// [`RenderSetup`] with [`StandardFeature`] at order 0.
+#[derive(Clone, Default)]
+pub struct StandardRenderPlugin {
+    extra: Option<FeatureFactory>,
+}
+
+impl StandardRenderPlugin {
+    /// Also adds the game's own features to the composer (draw after the
+    /// standard feature with an order above 0).
+    pub fn with_features(
+        add: impl Fn(&Gpu, &mut Composer) -> GraphicsResult<()> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            extra: Some(Arc::new(add)),
+        }
+    }
+}
+
+impl Plugin for StandardRenderPlugin {
+    fn build(&self, app: &mut App) {
+        if !app
+            .world()
+            .contains_resource::<quasar_reflect::TypeRegistry>()
+            || !app
+                .world()
+                .contains_resource::<quasar_components::Sections>()
+        {
+            app.add_plugins(quasar_components::ComponentsPlugin::default());
+        }
+        let extra = self.extra.clone();
+        app.add_plugins(RenderGraphPlugin)
+            .init_resource::<AssetRoot>()
+            .add_systems(Extract, extract_standard);
+        let root = app.world().resource::<AssetRoot>().0.clone();
+        app.insert_resource(RenderSetup::new(move |gpu| {
+            let mut composer = Composer::new();
+            composer.add(0, StandardFeature::new(gpu, root.clone())?);
+            if let Some(extra) = &extra {
+                extra(gpu, &mut composer)?;
+            }
+            Ok(composer)
+        }));
+    }
+}
+
+/// The view and projection the frame is drawn with.
+#[derive(Clone, Copy, Debug)]
+struct View {
+    view_projection: GMat4,
+    eye: [f32; 3],
+    clear: [f32; 4],
+    /// The camera's forward direction (for sorting transparent draws).
+    forward: Vec3,
+}
+
+const DEFAULT_CLEAR: [f32; 4] = [0.07, 0.09, 0.12, 1.0];
+
+fn projection(p: Projection, aspect: f32) -> GMat4 {
+    match p {
+        Projection::Perspective { fov_y, near, far } => {
+            let near = near.max(1e-4);
+            Mat4::perspective(
+                fov_y.clamp(1.0, 179.0).to_radians(),
+                aspect.max(1e-4),
+                near,
+                far.max(near + 1e-3),
+            )
+        }
+        Projection::Orthographic { height, near, far } => {
+            let h = height.abs().max(1e-4) / 2.0;
+            let w = h * aspect.max(1e-4);
+            let near = near.max(0.0);
+            Mat4::orthographic(-w, w, -h, h, near, far.max(near + 1e-3))
+        }
+    }
+    .map_or(GMat4::IDENTITY, Mat4::to_glam)
+}
+
+fn view_of(
+    snapshot: &crate::RenderSnapshot<'_>,
+    frame: Option<&StandardFrame>,
+    aspect: f32,
+) -> View {
+    let clear = frame
+        .and_then(|f| f.camera)
+        .map_or(DEFAULT_CLEAR, |c| c.camera.clear_color);
+    if let Some(c) = CameraOverride::of(snapshot) {
+        let inv = c.view.inverse();
+        return View {
+            view_projection: c.view_projection(),
+            eye: c.eye.to_array(),
+            clear,
+            forward: inv.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z),
+        };
+    }
+    if let Some(item) = frame.and_then(|f| f.camera) {
+        let world = GMat4::from_cols_array_2d(&item.world);
+        let view = world.inverse();
+        return View {
+            view_projection: projection(item.camera.projection, aspect) * view,
+            eye: world.w_axis.truncate().to_array(),
+            clear,
+            forward: world
+                .transform_vector3(Vec3::NEG_Z)
+                .normalize_or(Vec3::NEG_Z),
+        };
+    }
+    // No camera: look at the origin from above and in front.
+    let eye = Vec3::new(6.0, 5.0, 8.0);
+    let view = Mat4::look_at(eye.to_array(), [0.0; 3], [0.0, 1.0, 0.0])
+        .map_or(GMat4::IDENTITY, Mat4::to_glam);
+    View {
+        view_projection: projection(Projection::default(), aspect) * view,
+        eye: eye.to_array(),
+        clear,
+        forward: (-eye).normalize(),
+    }
+}
+
+fn light_of(item: &LightItem) -> quasar_render_3d::Light {
+    let l = item.light;
+    let color = l.color.map(|c| c.max(0.0));
+    let intensity = l.intensity.max(0.0);
+    let range = l.range.max(0.01);
+    match l.kind {
+        LightKind::Directional => quasar_render_3d::Light::Directional {
+            direction: item.direction,
+            color,
+            intensity,
+        },
+        LightKind::Point => quasar_render_3d::Light::Point {
+            position: item.position,
+            color,
+            intensity,
+            range,
+            attenuation: Attenuation::Smooth,
+        },
+        LightKind::Spot => {
+            let outer = (l.angle.clamp(1.0, 179.0) / 2.0).to_radians();
+            quasar_render_3d::Light::Spot {
+                position: item.position,
+                direction: item.direction,
+                color,
+                intensity,
+                range,
+                inner_angle: outer * 0.8,
+                outer_angle: outer,
+                attenuation: Attenuation::Smooth,
+                cookie: LightCookie::NONE,
+            }
+        }
+    }
+}
+
+/// A texture the feature uploaded.
+struct Image {
+    _texture: vulkanic_gal::Texture,
+    view: vulkanic_gal::TextureView,
+    size: (u32, u32),
+}
+
+/// Reads a PNG as RGBA8.
+fn read_png(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>), String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader
+        .next_frame(&mut buf)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let px = (info.width * info.height) as usize;
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf[..px * 4].to_vec(),
+        png::ColorType::Rgb => buf[..px * 3]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => buf[..px * 2]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|c| [c[0], c[0], c[0], c[1]])
+            .collect(),
+        png::ColorType::Grayscale => buf[..px].iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return Err(format!("{}: unexpanded palette", path.display())),
+    };
+    Ok((info.width, info.height, rgba))
+}
+
+/// DejaVu Sans (Bitstream Vera licence, see `assets/fonts/DejaVu-LICENSE.txt`).
+const FONT: &[u8] = include_bytes!("../assets/fonts/DejaVuSans.ttf");
+/// Text is rasterized at this many pixels per line.
+const TEXT_PX: f32 = 64.0;
+
+/// Rasterizes one line of text, white with coverage alpha.
+fn rasterize_text(
+    engine: &mut quasar_text::TextEngine,
+    raster: &mut quasar_text::GlyphRasterizer,
+    text: &str,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let style = quasar_text::TextStyle::new(TEXT_PX);
+    let layout = engine.layout(text, &style, None).ok()?;
+    let (w, h) = (
+        layout.width().ceil() as i64 + 2,
+        layout.height().ceil() as i64 + 2,
+    );
+    if w <= 2 || h <= 2 {
+        return None;
+    }
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for glyph in layout.glyphs() {
+        let Some(r) = raster.rasterize(engine, glyph) else {
+            continue;
+        };
+        let gx = glyph.x.round() as i64 + r.left as i64 + 1;
+        let gy = glyph.baseline.round() as i64 - r.top as i64 + 1;
+        for y in 0..r.height as i64 {
+            for x in 0..r.width as i64 {
+                let (px, py) = (gx + x, gy + y);
+                if px < 0 || py < 0 || px >= w || py >= h {
+                    continue;
+                }
+                let i = (y * r.width as i64 + x) as usize;
+                let a = if r.color {
+                    r.data[i * 4 + 3]
+                } else {
+                    r.data[i]
+                };
+                let at = ((py * w + px) * 4) as usize;
+                let old = rgba[at + 3];
+                rgba[at..at + 4].copy_from_slice(&[255, 255, 255, old.max(a)]);
+            }
+        }
+    }
+    Some((w as u32, h as u32, rgba))
+}
+
+fn shape_data(shape: &Shape) -> Option<MeshData> {
+    Some(match shape {
+        Shape::Cube => MeshData::cube(),
+        Shape::Sphere => MeshData::sphere(0.5, 16, 24),
+        Shape::Cylinder => MeshData::cylinder(0.5, 0.5, 24),
+        Shape::Plane => MeshData::plane(0.5, 0.5, 1),
+        Shape::Quad => MeshData::plane(0.5, 0.5, 1).transformed(Mat4::from_glam(
+            GMat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        )),
+        Shape::Model(_) => return None,
+    })
+}
+
+/// Draws a [`StandardFrame`] (see the [module docs](self)).
+pub struct StandardFeature {
+    root: PathBuf,
+    lit: SurfaceRenderState3D,
+    /// Unlit meshes, sprites and text (a second pass).
+    unlit: SurfaceRenderState3D,
+    shapes: HashMap<String, GpuMesh>,
+    /// Sprites and text: a double-sided quad.
+    card: GpuMesh,
+    white: Image,
+    images: HashMap<String, Option<Image>>,
+    models: HashMap<String, Option<UploadedModel>>,
+    texts: HashMap<String, Option<Image>>,
+    fonts: Option<(quasar_text::TextEngine, quasar_text::GlyphRasterizer)>,
+    /// Problems loading assets, reported once each.
+    pub problems: Vec<String>,
+}
+
+/// Most lights the lit pass takes.
+const MAX_LIGHTS: usize = 32;
+
+impl StandardFeature {
+    pub fn new(gpu: &Gpu, root: PathBuf) -> GraphicsResult<Self> {
+        let (texture, view) = quasar_frame::rgba8_texture(gpu, "standard white", 1, 1, &[255; 4])?;
+        let quad = MeshData::plane(0.5, 0.5, 1).transformed(Mat4::from_glam(
+            GMat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        ));
+        let mut card = GpuMesh::upload(gpu, &quad.vertices, &quad.indices)?;
+        card.set_face_policy(MeshFacePolicy::DoubleSided);
+        Ok(Self {
+            root,
+            lit: SurfaceRenderState3D::new(gpu, MAX_LIGHTS, 0)?,
+            unlit: SurfaceRenderState3D::new(gpu, 1, 0)?,
+            shapes: HashMap::new(),
+            card,
+            white: Image {
+                _texture: texture,
+                view,
+                size: (1, 1),
+            },
+            images: HashMap::new(),
+            models: HashMap::new(),
+            texts: HashMap::new(),
+            fonts: None,
+            problems: Vec::new(),
+        })
+    }
+
+    fn problem(&mut self, message: String) {
+        if !self.problems.contains(&message) {
+            eprintln!("standard renderer: {message}");
+            self.problems.push(message);
+        }
+    }
+
+    fn shape_key(shape: &Shape) -> String {
+        format!("{shape:?}")
+    }
+
+    fn ensure_shape(&mut self, gpu: &Gpu, shape: &Shape) -> GraphicsResult<()> {
+        let key = Self::shape_key(shape);
+        if self.shapes.contains_key(&key) {
+            return Ok(());
+        }
+        if let Some(data) = shape_data(shape) {
+            let mut mesh = GpuMesh::upload(gpu, &data.vertices, &data.indices)?;
+            if matches!(shape, Shape::Plane | Shape::Quad) {
+                mesh.set_face_policy(MeshFacePolicy::DoubleSided);
+            }
+            self.shapes.insert(key, mesh);
+        }
+        Ok(())
+    }
+
+    fn ensure_image(&mut self, gpu: &Gpu, path: &str) {
+        if path.is_empty() || self.images.contains_key(path) {
+            return;
+        }
+        let file = self.root.join(path);
+        let image = match read_png(&file) {
+            Ok((w, h, rgba)) => match quasar_frame::rgba8_texture(gpu, path, w, h, &rgba) {
+                Ok((texture, view)) => Some(Image {
+                    _texture: texture,
+                    view,
+                    size: (w, h),
+                }),
+                Err(e) => {
+                    self.problem(format!("{path}: {e}"));
+                    None
+                }
+            },
+            Err(e) => {
+                self.problem(e);
+                None
+            }
+        };
+        self.images.insert(path.to_owned(), image);
+    }
+
+    fn ensure_model(&mut self, gpu: &Gpu, path: &str) {
+        if self.models.contains_key(path) {
+            return;
+        }
+        let model = (|| -> Result<UploadedModel, String> {
+            let mut server = quasar_assets::AssetServer::new();
+            server.register(quasar_assets::GltfLoader {
+                allow_animation_default_pose: true,
+                ..Default::default()
+            });
+            server
+                .mount_file("", &self.root)
+                .map_err(|e| e.to_string())?;
+            let handle = server
+                .load::<quasar_assets::GltfLoader>(path)
+                .map_err(|e| e.to_string())?;
+            UploadedModel::upload(
+                gpu,
+                &handle,
+                quasar_render_3d::ModelUploadOptions {
+                    material_conversion: quasar_render_3d::MaterialConversion::ClassicApproximation,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())
+        })();
+        let model = match model {
+            Ok(m) => Some(m),
+            Err(e) => {
+                self.problem(format!("{path}: {e}"));
+                None
+            }
+        };
+        self.models.insert(path.to_owned(), model);
+    }
+
+    fn ensure_text(&mut self, gpu: &Gpu, text: &str) {
+        if text.is_empty() || self.texts.contains_key(text) {
+            return;
+        }
+        if self.fonts.is_none() {
+            let mut stack = quasar_text::FontStack::new();
+            stack.add_font(
+                quasar_text::FontData::new("DejaVuSans.ttf", FONT.to_vec())
+                    .with_license("Bitstream Vera / public-domain changes"),
+            );
+            stack.with_default_family("DejaVu Sans");
+            match stack.build("en-US") {
+                Ok(engine) => self.fonts = Some((engine, quasar_text::GlyphRasterizer::new())),
+                Err(e) => {
+                    self.problem(format!("text font: {e}"));
+                    self.texts.insert(text.to_owned(), None);
+                    return;
+                }
+            }
+        }
+        let (engine, raster) = self.fonts.as_mut().expect("just made");
+        let image = rasterize_text(engine, raster, text).and_then(|(w, h, rgba)| {
+            quasar_frame::rgba8_texture(gpu, "text", w, h, &rgba)
+                .ok()
+                .map(|(texture, view)| Image {
+                    _texture: texture,
+                    view,
+                    size: (w, h),
+                })
+        });
+        // Keep the cache bounded for games with changing text.
+        if self.texts.len() > 512 {
+            self.texts.clear();
+        }
+        self.texts.insert(text.to_owned(), image);
+    }
+}
+
+impl RenderFeature for StandardFeature {
+    fn name(&self) -> &str {
+        "standard"
+    }
+
+    fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {
+        let gpu = ctx.gpu;
+        let empty = StandardFrame::default();
+        let frame = ctx.snapshot.get::<StandardFrame>();
+        let aspect = ctx.target.width as f32 / ctx.target.height.max(1) as f32;
+        let view = view_of(ctx.snapshot, frame, aspect);
+        let frame = frame.unwrap_or(&empty);
+        // Load what this frame needs.
+        for m in &frame.meshes {
+            match &m.mesh.shape {
+                Shape::Model(path) => self.ensure_model(gpu, path),
+                shape => self.ensure_shape(gpu, shape)?,
+            }
+            if !m.mesh.texture.is_empty() {
+                self.ensure_image(gpu, &m.mesh.texture);
+            }
+        }
+        for s in &frame.sprites {
+            self.ensure_image(gpu, &s.sprite.image);
+        }
+        for t in &frame.texts {
+            self.ensure_text(gpu, &t.text.text);
+        }
+        let texture = |path: &str| -> &vulkanic_gal::TextureView {
+            self.images
+                .get(path)
+                .and_then(Option::as_ref)
+                .map_or(&self.white.view, |i| &i.view)
+        };
+        // Lit meshes and models.
+        let mut lit = Vec::new();
+        for m in frame.meshes.iter().filter(|m| !m.mesh.unlit) {
+            let world = Mat4(m.world);
+            match &m.mesh.shape {
+                Shape::Model(path) => {
+                    if let Some(Some(model)) = self.models.get(path) {
+                        for mut d in model.draws(world) {
+                            let tint = &mut d.material.lit.base.tint;
+                            for (c, k) in tint.iter_mut().zip(m.mesh.color) {
+                                *c *= k;
+                            }
+                            lit.push(d);
+                        }
+                    }
+                }
+                shape => {
+                    let Some(mesh) = self.shapes.get(&Self::shape_key(shape)) else {
+                        continue;
+                    };
+                    let mut material = LitMaterial::textured(texture(&m.mesh.texture));
+                    material.base.tint = m.mesh.color.map(|c| c.max(0.0));
+                    material.base.tint[3] = m.mesh.color[3].clamp(0.0, 1.0);
+                    material.base.transparent = m.mesh.color[3] < 1.0;
+                    material.emissive = m.mesh.emissive.map(|c| c.max(0.0));
+                    lit.push(SurfaceDraw3D {
+                        mesh,
+                        model: world,
+                        material: material.into(),
+                    });
+                }
+            }
+        }
+        let mut lights: Vec<quasar_render_3d::Light> =
+            frame.lights.iter().take(MAX_LIGHTS).map(light_of).collect();
+        if frame.lights.is_empty() {
+            // A scene without lights is still visible.
+            lights.push(quasar_render_3d::Light::Directional {
+                direction: [-0.4, -0.9, -0.6],
+                color: [1.0, 0.97, 0.92],
+                intensity: 1.0,
+            });
+        }
+        let camera = LitCamera3D {
+            view_projection: Mat4::from_glam(view.view_projection),
+            position: view.eye,
+        };
+        let mut commands = Vec::new();
+        let mut stats = FeatureStats::default();
+        let prepared = self.lit.prepare(
+            gpu,
+            ctx.target,
+            camera,
+            Lighting {
+                ambient: [0.18, 0.19, 0.22],
+                lights: &lights,
+                output_color_space: ColorSpace::Linear,
+            },
+            &lit,
+            None,
+            PassOptions {
+                clear_color: Some(view.clear),
+                clear_depth: true,
+            },
+        )?;
+        stats.draws += prepared.stats.draws as u64;
+        stats.upload_bytes += prepared.stats.uniform_upload_bytes as u64;
+        commands.push(prepared.commands);
+        // Unlit meshes, sprites and text, transparent ones back to front.
+        let depth = |world: &[[f32; 4]; 4]| {
+            let p = Vec3::new(world[3][0], world[3][1], world[3][2]);
+            (p - Vec3::from(view.eye)).dot(view.forward)
+        };
+        struct Unlit<'a> {
+            mesh: &'a GpuMesh,
+            model: Mat4,
+            material: Material,
+            layer: i32,
+            depth: f32,
+        }
+        let mut unlit: Vec<Unlit<'_>> = Vec::new();
+        for m in frame.meshes.iter().filter(|m| m.mesh.unlit) {
+            if let Some(mesh) = self.shapes.get(&Self::shape_key(&m.mesh.shape)) {
+                unlit.push(Unlit {
+                    mesh,
+                    model: Mat4(m.world),
+                    material: Material {
+                        tint: m.mesh.color,
+                        transparent: m.mesh.color[3] < 1.0,
+                        ..Material::textured(texture(&m.mesh.texture))
+                    },
+                    layer: 0,
+                    depth: depth(&m.world),
+                });
+            }
+        }
+        for s in &frame.sprites {
+            let sp = &s.sprite;
+            let scale = GMat4::from_scale(Vec3::new(
+                sp.size[0] * if sp.flip_x { -1.0 } else { 1.0 },
+                sp.size[1] * if sp.flip_y { -1.0 } else { 1.0 },
+                1.0,
+            ));
+            unlit.push(Unlit {
+                mesh: &self.card,
+                model: Mat4::from_glam(GMat4::from_cols_array_2d(&s.world) * scale),
+                material: Material {
+                    tint: sp.tint,
+                    transparent: true,
+                    depth_write: false,
+                    ..Material::textured(texture(&sp.image))
+                },
+                layer: sp.layer,
+                depth: depth(&s.world),
+            });
+        }
+        for t in &frame.texts {
+            let Some(Some(image)) = self.texts.get(&t.text.text) else {
+                continue;
+            };
+            let h = t.text.size.max(0.001);
+            let w = h * image.size.0 as f32 / image.size.1.max(1) as f32;
+            // Anchored at its left end, centred vertically.
+            let local = GMat4::from_translation(Vec3::new(w / 2.0, 0.0, 0.0))
+                * GMat4::from_scale(Vec3::new(w, h, 1.0));
+            unlit.push(Unlit {
+                mesh: &self.card,
+                model: Mat4::from_glam(GMat4::from_cols_array_2d(&t.world) * local),
+                material: Material {
+                    tint: t.text.color,
+                    transparent: true,
+                    depth_write: false,
+                    ..Material::textured(&image.view)
+                },
+                layer: i32::MAX,
+                depth: depth(&t.world),
+            });
+        }
+        if !unlit.is_empty() {
+            // Opaque first, then transparent by layer and back to front.
+            unlit.sort_by(|a, b| {
+                a.material
+                    .transparent
+                    .cmp(&b.material.transparent)
+                    .then(a.layer.cmp(&b.layer))
+                    .then(
+                        b.depth
+                            .partial_cmp(&a.depth)
+                            .unwrap_or(std::cmp::Ordering::Equal),
+                    )
+            });
+            let draws: Vec<SurfaceDraw3D<'_>> = unlit
+                .iter()
+                .map(|u| {
+                    let mut lit = LitMaterial::textured(&u.material.texture_view);
+                    lit.base = u.material.clone();
+                    lit.shading = ShadingModel::Unlit;
+                    let mut material: quasar_render_3d::SurfaceMaterial = lit.into();
+                    material.receives_shadows = false;
+                    SurfaceDraw3D {
+                        mesh: u.mesh,
+                        model: u.model,
+                        material,
+                    }
+                })
+                .collect();
+            let prepared = self.unlit.prepare(
+                gpu,
+                ctx.target,
+                camera,
+                Lighting {
+                    ambient: [1.0; 3],
+                    lights: &[],
+                    output_color_space: ColorSpace::Linear,
+                },
+                &draws,
+                None,
+                PassOptions {
+                    clear_color: None,
+                    clear_depth: false,
+                },
+            )?;
+            stats.draws += prepared.stats.draws as u64;
+            stats.upload_bytes += prepared.stats.uniform_upload_bytes as u64;
+            commands.push(prepared.commands);
+        }
+        Ok(FeatureOutput::new(commands).with_stats(stats))
+    }
+
+    fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        for (_, mut mesh) in self.shapes.drain() {
+            mesh.release(gpu)?;
+        }
+        self.card.release(gpu)?;
+        for (_, model) in self.models.drain() {
+            if let Some(mut m) = model {
+                m.release(gpu)?;
+            }
+        }
+        self.images.clear();
+        self.texts.clear();
+        self.lit.release(gpu)?;
+        self.unlit.release(gpu)
+    }
+}

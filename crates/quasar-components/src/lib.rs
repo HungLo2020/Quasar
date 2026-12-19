@@ -10,15 +10,20 @@
 //!   tracking, and per-entity viewer sets, as data for `quasar-replicate`.
 //! * [`save`]: save and load of registered components for persistent
 //!   entities, keyed by stable game IDs.
+//! * [`render`]: what entities look like (`Camera`, `Mesh`, `Sprite`,
+//!   `Light`, `Text`), drawn by the standard render plugin in
+//!   `quasar-render-graph`.
 //!
 //! [`ComponentsPlugin`] registers the types and adds transform propagation
 //! and section updates.
 
+pub mod render;
 pub mod replication;
 pub mod save;
 pub mod sections;
 pub mod transform;
 
+pub use render::{Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text};
 pub use replication::{DataValue, Replicated, SynchedData, TrackedBy};
 pub use save::{Persistent, SavedEntity, load_entities, save_entities};
 pub use sections::{SectionKey, SectionMember, Sectioned, Sections};
@@ -53,7 +58,17 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Transform>()
             .register_component::<Replicated>()
             .register_component::<SynchedData>()
-            .register_component::<Persistent>();
+            .register_component::<Persistent>()
+            .register_component::<Camera>()
+            .with_default::<Camera>()
+            .register_component::<Mesh>()
+            .with_default::<Mesh>()
+            .register_component::<Sprite>()
+            .with_default::<Sprite>()
+            .register_component::<Light>()
+            .with_default::<Light>()
+            .register_component::<Text>()
+            .with_default::<Text>();
         quasar_reflect::register_engine_types(&mut registry);
     }
 }

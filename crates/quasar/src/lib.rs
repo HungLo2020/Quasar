@@ -118,10 +118,16 @@ pub use vulkanic_gal as gal;
 /// The runtime prelude (which includes the ECS prelude), plus the tools and
 /// test harness when enabled.
 pub mod prelude {
+    #[cfg(feature = "render")]
+    pub use quasar_components::render::{
+        Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
+    };
     #[cfg(feature = "components")]
     pub use quasar_components::{ComponentsPlugin, GlobalTransform, Sectioned, Transform};
     #[cfg(feature = "reflect")]
     pub use quasar_reflect::{ReflectExt, ReflectRemotePlugin, TypeRegistry};
+    #[cfg(feature = "render")]
+    pub use quasar_render_graph::standard::{AssetRoot, StandardRenderPlugin};
     pub use quasar_runtime::prelude::*;
     #[cfg(feature = "test")]
     pub use quasar_test::{InputScript, LockStep, ScriptedInputPlugin, VerifyExt, run_until};

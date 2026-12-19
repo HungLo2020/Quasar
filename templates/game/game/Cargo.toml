@@ -4,5 +4,5 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-quasar = { workspace = true, features = ["desktop", "multi_threaded", "components", "math", "scene", "tools", "render-2d", "ui", "render-3d", "render-graph", "png", "vulkan"] }
+quasar = { workspace = true, features = ["desktop", "multi_threaded", "components", "math", "scene", "tools", "render", "png", "vulkan"] }
 serde.workspace = true

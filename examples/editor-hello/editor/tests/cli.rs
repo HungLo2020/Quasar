@@ -17,7 +17,10 @@ fn project_and_scene_come_from_quasar_toml() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "spinner\n  coin\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "camera\nsun\nground\nspinner\n  post\n  coin\ntitle\n"
+    );
     let out = editor(&["project"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("editor-hello"));
 }

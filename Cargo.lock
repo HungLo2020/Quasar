@@ -3873,10 +3873,16 @@ dependencies = [
 name = "quasar-render-graph"
 version = "0.2.30"
 dependencies = [
+ "png 0.17.16",
+ "quasar-assets",
+ "quasar-components",
  "quasar-ecs",
  "quasar-frame",
  "quasar-math",
+ "quasar-reflect",
+ "quasar-render-3d",
  "quasar-runtime",
+ "quasar-text",
  "serde",
  "serde_json",
  "vulkanic-gal",

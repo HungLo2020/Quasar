@@ -1,8 +1,8 @@
-//! The editor-hello game: loads the main scene and runs it headless for
-//! `--ticks` ticks (and with `--screenshot PNG` draws the result with the
-//! game's renderer), or, with `--remote ADDR`, in real time under remote
-//! control until a `quit` request (how the editor plays it as a separate
-//! process).
+//! The editor-hello game: loads the main scene and shows it in a window.
+//! With `--ticks N` it runs headless for N ticks instead (and with
+//! `--screenshot PNG` draws the result offscreen); with `--remote ADDR` it
+//! runs in real time under remote control until a `quit` request (how the
+//! editor plays it as a separate process).
 use quasar::prelude::*;
 use quasar::scene::Scene;
 use std::path::PathBuf;
@@ -19,6 +19,7 @@ fn main() {
     let scene_path = value("--scene")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("scenes/main.scene.json"));
+    let headless = value("--ticks").is_some() || value("--screenshot").is_some();
     let ticks: u64 = value("--ticks").and_then(|t| t.parse().ok()).unwrap_or(40);
     let text = std::fs::read_to_string(&scene_path).expect("read the scene");
     let scene = Scene::from_text(&text).expect("parse the scene");
@@ -33,6 +34,21 @@ fn main() {
             quasar::scene::remote::SceneRemotePlugin,
         ));
         std::process::exit(run_headless(app, HeadlessRun::default()));
+    }
+    if !headless {
+        let config = quasar::app::AppConfig::for_window(quasar::window::WindowConfig {
+            title: "editor-hello".into(),
+            application_id: "editor-hello".into(),
+            size: (1280, 720),
+            ..Default::default()
+        });
+        match quasar::runtime::run_windowed(app, config) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("editor-hello: {e}");
+                std::process::exit(1);
+            }
+        }
     }
     app.startup();
     for _ in 0..ticks {

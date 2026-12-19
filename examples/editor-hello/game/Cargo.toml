@@ -8,5 +8,5 @@ publish.workspace = true
 description = "The project template's game: a library with the game's plugin, and the game binary. It never depends on the editor."
 
 [dependencies]
-quasar = { workspace = true, features = ["desktop", "multi_threaded", "components", "math", "scene", "tools", "render-2d", "ui", "render-3d", "render-graph", "png", "vulkan"] }
+quasar = { workspace = true, features = ["desktop", "multi_threaded", "components", "math", "scene", "tools", "render", "png", "vulkan"] }
 serde.workspace = true

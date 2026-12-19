@@ -6,14 +6,17 @@
 //! contains none of it.
 //!
 //! ```sh
+//! cargo run -p mygame                        # the game, in a window
 //! cargo run -p mygame -- --ticks 40          # the game, headless
 //! cargo run -p mygame-editor -- show         # the editor's CLI
 //! cargo run -p mygame-editor                 # the editor window
 //! cargo run -p mygame -- --screenshot shot.png  # one frame, offscreen
 //! ```
 //!
-//! [`render`] is the game's renderer. The plugin registers it, so the
-//! editor's viewport draws the scene with it too.
+//! Nothing here draws: the scene's `Camera`, `Mesh`, `Light` and `Text`
+//! components are drawn by Quasar's standard renderer, which the plugin
+//! adds (see [`render`]), so the game window and the editor's viewport show
+//! the same thing.
 use quasar::prelude::*;
 use quasar::scene::{DirAssets, Scene};
 use serde::{Deserialize, Serialize};
@@ -59,7 +62,7 @@ impl Plugin for HelloGame {
             .register_component::<Spin>()
             .register_component::<Pickup>()
             .add_systems(FixedTick, spin);
-        render::add_renderer(app);
+        render::add_renderer(app, assets_dir());
         let mut registry = app.world_mut().resource_mut::<TypeRegistry>();
         registry.with_default::<Spin>();
         registry.with_default::<Pickup>();
@@ -72,6 +75,16 @@ fn spin(clock: Res<Clock>, mut q: Query<(&Spin, &mut Transform)>) {
     for (spin, mut t) in &mut q {
         t.rotation *= quasar::math::Quat::from_rotation_y(spin.speed * dt);
     }
+}
+
+/// The asset folder: `assets` in the working directory (a shipped game),
+/// else the project's (`cargo run` from anywhere).
+pub fn assets_dir() -> std::path::PathBuf {
+    let here = Path::new("assets");
+    if here.is_dir() {
+        return here.to_path_buf();
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets")
 }
 
 /// Builds the game's app with `scene` loaded.

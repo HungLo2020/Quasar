@@ -217,9 +217,9 @@ impl Buffer {
             return char_slice(&self.lines[a.line], a.col, b.col).to_owned();
         }
         let mut out = char_slice(&self.lines[a.line], a.col, usize::MAX).to_owned();
-        for l in a.line + 1..b.line {
+        for line in &self.lines[a.line + 1..b.line] {
             out.push('\n');
-            out.push_str(&self.lines[l]);
+            out.push_str(line);
         }
         out.push('\n');
         out.push_str(char_slice(&self.lines[b.line], 0, b.col));

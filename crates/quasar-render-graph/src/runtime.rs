@@ -122,8 +122,17 @@ struct Inline {
     target: OffscreenTarget,
 }
 
+#[cfg(feature = "window")]
+struct Windowed {
+    gpu: Gpu,
+    composer: Composer,
+    surface: quasar_frame::FrameSurface,
+}
+
 enum Mode {
     Inline(Box<Inline>),
+    #[cfg(feature = "window")]
+    Window(Box<Windowed>),
     Thread(SubmitThread),
     Stopped,
 }
@@ -162,10 +171,34 @@ impl Renderer {
         }
     }
 
+    /// Composes inline into the window `window` (feature `window`),
+    /// presenting each frame.
+    #[cfg(feature = "window")]
+    pub fn window(
+        window: &quasar_runtime::PrimaryWindow,
+        setup: &RenderSetup,
+    ) -> GraphicsResult<Self> {
+        let window = window.0.clone();
+        let size = window.inner_size();
+        let (gpu, surface) =
+            quasar_frame::FrameSurface::for_window(window, size.width.max(1), size.height.max(1))?;
+        let composer = setup.build(&gpu)?;
+        Ok(Self {
+            mode: Mode::Window(Box::new(Windowed {
+                gpu,
+                composer,
+                surface,
+            })),
+            frame: 0,
+        })
+    }
+
     /// The composer of an inline renderer.
     pub fn composer_mut(&mut self) -> Option<&mut Composer> {
         match &mut self.mode {
             Mode::Inline(inline) => Some(&mut inline.composer),
+            #[cfg(feature = "window")]
+            Mode::Window(w) => Some(&mut w.composer),
             _ => None,
         }
     }
@@ -181,6 +214,19 @@ impl Renderer {
                 } = *inline;
                 composer.release(&gpu)?;
                 target.release(&gpu)?;
+                gpu.wait()?;
+                Ok(Vec::new())
+            }
+            #[cfg(feature = "window")]
+            Mode::Window(w) => {
+                let Windowed {
+                    gpu,
+                    mut composer,
+                    mut surface,
+                } = *w;
+                surface.finish(&gpu)?;
+                composer.release(&gpu)?;
+                drop(surface);
                 gpu.wait()?;
                 Ok(Vec::new())
             }
@@ -243,6 +289,37 @@ pub fn render_frame(world: &mut World) {
                 Err(e) => error = Some(e),
             }
         }
+        #[cfg(feature = "window")]
+        Mode::Window(w) => {
+            let Windowed {
+                gpu,
+                composer,
+                surface,
+            } = &mut **w;
+            let view = snapshot.view();
+            if let Some(size) = world.get_resource::<quasar_runtime::WindowSize>()
+                && size.width > 0
+                && size.height > 0
+                && surface.size() != (size.width, size.height)
+            {
+                let _ = surface.finish(gpu);
+                surface.resize(size.width, size.height);
+                let _ = composer.resize(gpu, size.width, size.height);
+            }
+            match surface.render(gpu, quasar_frame::CompletionPolicy::Poll, |gpu, t| {
+                composer.compose(gpu, t, &view)
+            }) {
+                Ok(Some(report)) => finished.push(FrameResult {
+                    frame: snapshot.frame,
+                    report,
+                    compose: composer.last_report().clone(),
+                    rgba: None,
+                    presented: true,
+                }),
+                Ok(None) => {}
+                Err(e) => error = Some(e),
+            }
+        }
         Mode::Thread(thread) => {
             if let Err(e) = thread.submit(snapshot, readback) {
                 error = Some(e);
@@ -285,7 +362,42 @@ pub fn flush(world: &mut World) -> GraphicsResult<()> {
     Ok(())
 }
 
-/// Adds the extraction resources and the `Render` system.
+/// With feature `window`: makes a [`Renderer`] for the app's window
+/// from its [`RenderSetup`] once the window exists (`run_windowed`), and
+/// drops it when the app is suspended (the window goes away).
+#[cfg(feature = "window")]
+pub fn window_renderer(world: &mut World) {
+    if world.get_non_send::<Renderer>().is_some() {
+        return;
+    }
+    let (Some(window), Some(setup)) = (
+        world
+            .get_resource::<quasar_runtime::PrimaryWindow>()
+            .cloned(),
+        world.get_resource::<RenderSetup>().cloned(),
+    ) else {
+        return;
+    };
+    match Renderer::window(&window, &setup) {
+        Ok(renderer) => world.insert_non_send(renderer),
+        Err(e) => world.resource_mut::<quasar_runtime::AppExit>().fail(e),
+    }
+}
+
+#[cfg(feature = "window")]
+fn release_window_renderer(world: &mut World) {
+    if let Some(mut renderer) = world.remove_non_send::<Renderer>() {
+        if matches!(renderer.mode, Mode::Window(_)) {
+            let _ = renderer.shutdown();
+        } else {
+            world.insert_non_send(renderer);
+        }
+    }
+}
+
+/// Adds the extraction resources and the `Render` system. With feature
+/// `window`, an app run with `quasar_runtime::run_windowed` that has a
+/// [`RenderSetup`] and no [`Renderer`] draws into its window.
 #[derive(Default)]
 pub struct RenderGraphPlugin;
 
@@ -293,7 +405,12 @@ impl Plugin for RenderGraphPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Extracted>()
             .init_resource::<RenderRequests>()
-            .init_resource::<LastFrame>()
-            .add_systems(Render, render_frame);
+            .init_resource::<LastFrame>();
+        #[cfg(feature = "window")]
+        app.add_systems(Render, (window_renderer, render_frame).chain())
+            .add_systems(quasar_runtime::Suspend, release_window_renderer)
+            .add_systems(quasar_runtime::Shutdown, release_window_renderer);
+        #[cfg(not(feature = "window"))]
+        app.add_systems(Render, render_frame);
     }
 }

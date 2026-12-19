@@ -10,6 +10,21 @@ description = "Quasar's frame composer: ordered render features from any rendere
 [features]
 default = []
 runtime = ["dep:quasar-ecs", "dep:quasar-runtime"]
+# Draws quasar-components' Camera, Mesh, Sprite, Light and Text (see
+# `standard`).
+standard = [
+    "runtime",
+    "dep:quasar-components",
+    "dep:quasar-reflect",
+    "dep:quasar-render-3d",
+    "quasar-render-3d/model-assets",
+    "dep:quasar-assets",
+    "quasar-assets/gltf",
+    "dep:quasar-text",
+    "dep:png",
+]
+# Composes into the window of `quasar_runtime::run_windowed`.
+window = ["runtime", "quasar-runtime/desktop"]
 
 [dependencies]
 quasar-frame.workspace = true
@@ -19,6 +34,13 @@ serde.workspace = true
 serde_json.workspace = true
 quasar-ecs = { workspace = true, optional = true }
 quasar-runtime = { workspace = true, optional = true }
+quasar-components = { workspace = true, optional = true }
+quasar-reflect = { workspace = true, optional = true }
+quasar-render-3d = { workspace = true, optional = true }
+quasar-assets = { workspace = true, optional = true }
+quasar-text = { workspace = true, optional = true }
+png = { workspace = true, optional = true }
 
 [dev-dependencies]
 quasar-frame = { workspace = true, features = ["vulkan"] }
+quasar-math.workspace = true

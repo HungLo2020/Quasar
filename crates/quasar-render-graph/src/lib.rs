@@ -30,6 +30,8 @@ use vulkanic_gal::CommandBuffer;
 pub mod pipeline;
 #[cfg(feature = "runtime")]
 pub mod runtime;
+#[cfg(feature = "standard")]
+pub mod standard;
 
 enum Entry<'a> {
     Owned(Box<dyn Any + Send + Sync>),

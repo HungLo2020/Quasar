@@ -467,7 +467,7 @@ SECTIONS: list[list] = [
             ],
             [
                 "Check the umbrella crate's features one at a time",
-                "for f in core math input window app jobs sim config storage assets diagnostics profile spatial physics animation nav text ui audio net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components world voxel-world brush bridge render-graph replicate script editor editor-gui editor-tools memory test compat-java; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done"
+                "for f in core math input window app jobs sim config storage assets diagnostics profile spatial physics animation nav text ui audio net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test compat-java; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done"
             ],
             [
                 "Run the engine fixture gates",
