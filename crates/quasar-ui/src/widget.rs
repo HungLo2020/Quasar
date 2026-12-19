@@ -1075,6 +1075,9 @@ pub struct UiInput {
     pub paste: bool,
     pub page_up: bool,
     pub page_down: bool,
+    /// Requests from assistive technology this frame (see
+    /// [`crate::access`]), handled like the matching key or click.
+    pub access: Vec<crate::AccessRequest>,
 }
 
 impl UiInput {

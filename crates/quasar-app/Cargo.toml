@@ -9,6 +9,8 @@ publish.workspace = true
 [features]
 default = ["desktop"]
 desktop = ["dep:quasar-window"]
+# Screen readers: each window gets `GameWindow::screen_reader`.
+accesskit = ["desktop", "quasar-window/accesskit"]
 
 [dependencies]
 quasar-core.workspace = true

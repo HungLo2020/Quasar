@@ -305,3 +305,29 @@ fn agents_set_the_layout_the_window_shows() {
     assert!(p.bench.dock().content_of("Console").is_some());
     assert!(p.bench.viewport_rect().is_none());
 }
+
+#[test]
+fn screen_readers_see_and_use_the_workbench() {
+    use quasar_ui::{AccessRequest, AccessRole};
+    let mut p = Person::new();
+    let tree = p.bench.ui().access_tree();
+    let buttons: Vec<_> = tree
+        .nodes
+        .values()
+        .filter(|n| n.role == AccessRole::Button && !n.offscreen)
+        .collect();
+    assert!(buttons.len() > 10, "{}", tree.outline());
+    // Every button a person can see has a name to read out.
+    assert!(
+        buttons.iter().all(|b| !b.name.trim().is_empty()),
+        "{}",
+        tree.outline()
+    );
+    // A screen reader pressing "2D" does what a click does.
+    let two_d = tree.find("2D").expect("a 2D button").id;
+    p.frame(UiInput {
+        access: vec![AccessRequest::Click(two_d)],
+        ..UiInput::default()
+    });
+    assert_eq!(p.editor.state().camera.mode, ViewMode::TwoD);
+}

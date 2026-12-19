@@ -28,12 +28,16 @@
 //! The repository document `docs/window-identity.md` contains the reference-game
 //! audit, property contract, migration examples and native X11/KWin validation
 //! procedure.
+#[cfg(feature = "accesskit")]
+pub mod access;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
 mod fullscreen;
 pub mod input;
 #[cfg(all(target_os = "linux", feature = "x11"))]
 mod x11_keymap;
+#[cfg(feature = "accesskit")]
+pub use access::ScreenReader;
 #[cfg(feature = "clipboard")]
 pub use clipboard::Clipboard;
 pub use fullscreen::{
@@ -518,6 +522,8 @@ pub struct GameWindow {
     keymap: Option<x11_keymap::X11Keymap>,
     #[cfg(feature = "diagnostics")]
     diagnostics: Option<Diagnostics>,
+    #[cfg(feature = "accesskit")]
+    screen_reader: access::ScreenReader,
 }
 
 /// Outer position (when the platform reports one) and inner size of a
@@ -582,6 +588,9 @@ impl GameWindow {
             .with_resizable(config.resizable)
             .with_transparent(desktop.transparency == WindowTransparency::Transparent)
             .with_fullscreen(config.fullscreen.then_some(Fullscreen::Borderless(None)));
+        // The screen reader bridge must attach before the window is shown.
+        #[cfg(feature = "accesskit")]
+        let attributes = attributes.with_visible(false);
         #[cfg(target_os = "linux")]
         let attributes = {
             use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
@@ -633,6 +642,8 @@ impl GameWindow {
         };
         let platform = fullscreen::detect_platform(event_loop);
         let window = Arc::new(event_loop.create_window(attributes)?);
+        #[cfg(feature = "accesskit")]
+        let screen_reader = access::ScreenReader::new(event_loop, &window);
         let mut desktop_manager = DesktopManager::new(&window, desktop)?;
         let size = window.inner_size();
         let mut desktop_size = None;
@@ -662,7 +673,11 @@ impl GameWindow {
             keymap: None,
             #[cfg(feature = "diagnostics")]
             diagnostics: None,
+            #[cfg(feature = "accesskit")]
+            screen_reader,
         };
+        #[cfg(feature = "accesskit")]
+        game_window.window.set_visible(true);
         let _ = game_window.refresh_key_layout();
         Ok(game_window)
     }
@@ -744,6 +759,12 @@ impl GameWindow {
     #[cfg(feature = "diagnostics")]
     pub fn diagnostics(&self) -> Option<&Diagnostics> {
         self.diagnostics.as_ref()
+    }
+
+    /// The window's bridge to the platform screen reader.
+    #[cfg(feature = "accesskit")]
+    pub fn screen_reader(&self) -> &access::ScreenReader {
+        &self.screen_reader
     }
 
     pub fn native(&self) -> &Window {
@@ -969,6 +990,8 @@ impl GameWindow {
     }
 
     pub fn process(&mut self, event: &WindowEvent) -> WindowUpdate {
+        #[cfg(feature = "accesskit")]
+        self.screen_reader.process_event(&self.window, event);
         input::process_window_event(&mut self.input, event);
         let mut update = WindowUpdate::default();
         match event {

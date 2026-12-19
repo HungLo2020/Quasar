@@ -854,6 +854,8 @@ struct WorkbenchApp {
     gate: crate::workbench::RedrawGate,
     /// When this frame's update started (for the Profiler panel).
     frame_start: Option<std::time::Instant>,
+    /// The workbench as the platform screen reader sees it.
+    access: quasar_ui::access::AccessBridge,
 }
 
 /// The keys shortcuts can use, with their chord names: letters, digits,
@@ -951,7 +953,12 @@ impl Application for WorkbenchApp {
         if self.control.exit_requested().is_some() {
             return Ok(Flow::Exit);
         }
-        let input = from_frame_input(context.input, &UiBindings::default());
+        let mut input = from_frame_input(context.input, &UiBindings::default());
+        // A screen reader's requests act like the matching keys and clicks.
+        let reader = context.window.map(|w| w.screen_reader());
+        if let Some(reader) = reader {
+            input.access = self.access.requests(&reader.take_requests());
+        }
         // Files changed on disk: rescan the asset panel and its thumbnails.
         if self.watcher.is_none() {
             let root = self.handle.lock().assets_root().to_path_buf();
@@ -1009,6 +1016,17 @@ impl Application for WorkbenchApp {
             // Draw only when something on screen may have changed: new
             // input, rebuilt panels, a new status line, a drag, or a
             // running game. An idle editor draws nothing.
+            if let Some(reader) = reader {
+                if reader.is_active() {
+                    let full = reader.take_full_tree_request();
+                    if let Some(update) = self.access.update(self.bench.ui(), "Quasar Editor", full)
+                    {
+                        reader.update(|| update);
+                    }
+                } else {
+                    self.access.reset();
+                }
+            }
             let draw = self.gate.should_draw(&self.bench, &editor, &input);
             if draw {
                 context.request_redraw();
@@ -1144,6 +1162,7 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
             view: None,
             quit_after: options.quit_after,
             gate: Default::default(),
+            access: Default::default(),
             frame_start: None,
         },
         config,

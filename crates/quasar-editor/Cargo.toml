@@ -32,6 +32,9 @@ gui = [
     "quasar-ui/text-render2d",
     "dep:quasar-app",
     "quasar-app/desktop",
+    # Screen readers see the workbench (AccessKit).
+    "quasar-app/accesskit",
+    "quasar-ui/accesskit",
     "dep:quasar-window",
     "dep:quasar-input",
     "dep:quasar-frame",

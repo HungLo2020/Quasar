@@ -105,6 +105,8 @@ impl UiNode {
 
 pub struct Ui {
     pub(crate) nodes: BTreeMap<NodeId, UiNode>,
+    /// Accessibility names and descriptions ([`Ui::set_access_name`]).
+    pub(crate) access: BTreeMap<NodeId, crate::access::AccessText>,
     pub(crate) roots: Vec<NodeId>,
     pub(crate) next_id: u64,
     pub(crate) focus: Option<NodeId>,
@@ -151,6 +153,7 @@ impl Ui {
     pub fn new(theme: Theme) -> Self {
         Self {
             nodes: BTreeMap::new(),
+            access: BTreeMap::new(),
             roots: Vec::new(),
             next_id: 1,
             focus: None,
@@ -925,6 +928,11 @@ impl Ui {
             frame.consumed_keyboard = true;
         }
 
+        for request in &input.access {
+            self.access_request(request, &mut frame);
+            frame.consumed = true;
+        }
+
         if input.next || input.previous {
             self.move_focus(if input.next { 1 } else { -1 }, &mut frame);
             frame.consumed = true;
@@ -1335,6 +1343,139 @@ impl Ui {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Performs a request from assistive technology through the paths
+    /// keyboard and pointer input use (see [`crate::access`]).
+    fn access_request(&mut self, request: &crate::AccessRequest, frame: &mut UiFrame) {
+        use crate::AccessRequest as R;
+        let id = request.target();
+        let Some(node) = self.nodes.get(&id) else {
+            return;
+        };
+        if !node.visible || !node.enabled {
+            return;
+        }
+        let focusable = node.widget.focusable();
+        let in_modal = self
+            .modal
+            .is_none_or(|modal| self.is_descendant_or_self(id, modal));
+        if !in_modal {
+            return;
+        }
+        if focusable {
+            self.set_focus_internal(Some(id), frame);
+        }
+        match request {
+            R::Focus(_) => {}
+            R::Click(_) => self.activate(id, frame),
+            R::Increment(_) => self.adjust_selection(id, 1, frame),
+            R::Decrement(_) => self.adjust_selection(id, -1, frame),
+            R::SetValue(_, value) => self.set_access_value(id, value, frame),
+        }
+    }
+
+    fn set_access_value(&mut self, id: NodeId, value: &UiValue, frame: &mut UiFrame) {
+        let time = self.time;
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        let (changed, action) = match (&mut node.widget, value) {
+            (
+                Widget::Slider {
+                    value: v,
+                    min,
+                    max,
+                    action,
+                    ..
+                },
+                _,
+            ) => {
+                let Some(new) = value.as_f32().filter(|f| f.is_finite()) else {
+                    return;
+                };
+                *v = new.clamp(*min, *max);
+                (UiValue::Float(*v), *action)
+            }
+            (
+                Widget::Checkbox {
+                    checked, action, ..
+                },
+                UiValue::Bool(b),
+            ) => {
+                *checked = *b;
+                (UiValue::Bool(*b), *action)
+            }
+            (
+                Widget::Select {
+                    options: items,
+                    selected,
+                    action,
+                    ..
+                },
+                UiValue::UInt(i),
+            )
+            | (
+                Widget::Tabs {
+                    tabs: items,
+                    selected,
+                    action,
+                },
+                UiValue::UInt(i),
+            )
+            | (
+                Widget::List {
+                    items,
+                    selected,
+                    action,
+                    ..
+                },
+                UiValue::UInt(i),
+            ) => {
+                if *i as usize >= items.len() {
+                    return;
+                }
+                *selected = *i as usize;
+                (UiValue::UInt(*i), *action)
+            }
+            (Widget::VirtualList { rows, selected, .. }, UiValue::UInt(i)) => {
+                let row = (*i as i64).min(*rows as i64 - 1);
+                let target = match *selected {
+                    Some(current) => crate::interact::VirtualMove::By(row - current as i64),
+                    None if row == 0 => crate::interact::VirtualMove::First,
+                    None => crate::interact::VirtualMove::By(row),
+                };
+                if selected.is_none() && row > 0 {
+                    // From no selection, `By` starts at the first row.
+                    *selected = Some(0);
+                }
+                self.move_virtual_selection(id, target, frame);
+                return;
+            }
+            (
+                Widget::TextInput {
+                    text,
+                    cursor,
+                    anchor,
+                    max_len,
+                    ..
+                },
+                UiValue::Text(new),
+            ) => {
+                let new: String = new.chars().take(*max_len).collect();
+                *text = new.clone();
+                *cursor = text.chars().count();
+                *anchor = *cursor;
+                node.caret_epoch = time;
+                frame.events.push(UiEvent::TextChanged { id, text: new });
+                return;
+            }
+            _ => return,
+        };
+        frame.events.push(UiEvent::Changed { id, value: changed });
+        if let Some(action) = action {
+            frame.events.push(UiEvent::Pressed(action));
         }
     }
 

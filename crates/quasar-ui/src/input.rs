@@ -176,6 +176,7 @@ fn build(
         paste: command && repeating(Key::KeyV),
         page_up: repeating(Key::PageUp),
         page_down: repeating(Key::PageDown),
+        access: Vec::new(),
     }
 }
 
