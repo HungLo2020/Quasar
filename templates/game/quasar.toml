@@ -5,3 +5,6 @@ assets = "assets"
 # Play as a separate process (Play menu, or the `play` action with
 # process=true): the editor fills in {scene} and {addr}.
 play_command = ["cargo", "run", "-p", "mygame", "--", "--scene", "{scene}", "--remote", "{addr}"]
+# Restart separate-process play with the rebuilt game when its code changes
+# (hot reload of game code; the editor and the edited scene stay open).
+play_watch = ["game/src"]

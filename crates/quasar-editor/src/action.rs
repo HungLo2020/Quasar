@@ -220,6 +220,18 @@ pub enum EditorAction {
     },
     #[serde(rename = "tool.set")]
     ToolSet { tool: String, settings: Value },
+    #[serde(rename = "stats")]
+    Stats {},
+    #[serde(rename = "theme.set")]
+    ThemeSet { name: String },
+    #[serde(rename = "shortcut.set")]
+    ShortcutSet {
+        chord: String,
+        /// An action line (`name key=value ...` or JSON); none removes the
+        /// shortcut.
+        #[serde(default)]
+        action: Option<String>,
+    },
     #[serde(rename = "screenshot")]
     Screenshot {
         path: String,
@@ -304,7 +316,10 @@ impl ActionRequest {
     /// The built-in action, `Ok(None)` for a name that is not built in, or
     /// the error for bad arguments to a built-in.
     pub fn builtin(&self) -> Result<Option<EditorAction>, String> {
-        if !catalog().iter().any(|a| a.name == self.action) {
+        static NAMES: std::sync::OnceLock<std::collections::BTreeSet<String>> =
+            std::sync::OnceLock::new();
+        let names = NAMES.get_or_init(|| catalog().into_iter().map(|a| a.name).collect());
+        if !names.contains(&self.action) {
             return Ok(None);
         }
         let args = if self.args.is_null() {
@@ -745,6 +760,30 @@ pub fn catalog() -> Vec<ActionInfo> {
             object(
                 json!({"tool": {"type": "string"}, "settings": {"type": "object"}}),
                 &["tool", "settings"],
+            ),
+            false,
+        ),
+        info(
+            "stats",
+            "The editor's own measurements: frame and action times (microseconds), redraws, heap use when counted, scene size and undo depth.",
+            none.clone(),
+            false,
+        ),
+        info(
+            "theme.set",
+            "Sets the window's theme: dark, light or midnight.",
+            object(
+                json!({"name": {"enum": crate::workbench::THEMES}}),
+                &["name"],
+            ),
+            false,
+        ),
+        info(
+            "shortcut.set",
+            "Binds a key chord (such as ctrl+shift+b or f9) to an action line such as 'camera.zoom factor=0.5', or removes the binding when action is left out.",
+            object(
+                json!({"chord": {"type": "string"}, "action": {"type": "string"}}),
+                &["chord"],
             ),
             false,
         ),

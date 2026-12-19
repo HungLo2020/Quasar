@@ -73,9 +73,13 @@ pub struct Editor {
     screenshot: Option<ScreenshotHook>,
     revision: u64,
     live: Option<Scene>,
+    /// Bumped when the shown scene is replaced (opened, or captured from
+    /// the running game); see [`Editor::scene_key`].
+    scene_epoch: u64,
     process_play: Option<Box<dyn PlayHost>>,
     docs: Documents,
     plugins: Plugins,
+    stats: crate::stats::EditorStats,
 }
 
 impl std::fmt::Debug for Editor {
@@ -111,9 +115,11 @@ impl Editor {
             screenshot: None,
             revision: 0,
             live: None,
+            scene_epoch: 0,
             process_play: None,
             docs: Documents::default(),
             plugins: Plugins::default(),
+            stats: Default::default(),
         })
     }
 
@@ -166,6 +172,22 @@ impl Editor {
         plugin.build(self)?;
         self.plugins.names.push(name);
         Ok(())
+    }
+
+    /// What the editor measured about itself (see [`crate::stats`]).
+    pub fn stats(&self) -> &crate::stats::EditorStats {
+        &self.stats
+    }
+
+    /// For the window: frame times and redraws.
+    pub fn stats_mut(&mut self) -> &mut crate::stats::EditorStats {
+        &mut self.stats
+    }
+
+    /// Lets the Memory panel show heap use (binaries that install
+    /// `quasar_memory::CountingAllocator` pass its stats).
+    pub fn set_memory_probe(&mut self, probe: Option<crate::stats::MemoryProbe>) {
+        self.stats.memory = probe;
     }
 
     /// Everything plugins added (for the window).
@@ -383,7 +405,15 @@ impl Editor {
         self.live.as_ref()
     }
 
+    /// Changes whenever the scene the viewport shows
+    /// (`live_scene().unwrap_or(scene())`) may have changed, so views can
+    /// cache what they compute from it.
+    pub fn scene_key(&self) -> (u64, u64) {
+        (self.scene_epoch, self.session.revision())
+    }
+
     fn refresh_live(&mut self) {
+        self.scene_epoch += 1;
         self.live = match (self.state.play.mode, self.play_host()) {
             (PlayMode::Stopped, _) | (_, None) => None,
             (_, Some(play)) => play.capture().ok(),
@@ -398,6 +428,7 @@ impl Editor {
     /// Performs one action and records it in the log. A refused action
     /// changes nothing.
     pub fn perform(&mut self, request: ActionRequest) -> Result<Value, String> {
+        let started = std::time::Instant::now();
         let result = match request.builtin() {
             Ok(Some(action)) => self.builtin(action),
             Ok(None) => match self.plugin_actions.get(&request.action) {
@@ -411,6 +442,8 @@ impl Editor {
         };
         let scene = self.session.scene();
         self.state.retain_nodes(|id| scene.node(id).is_some());
+        self.stats
+            .record_action(&request.action, started.elapsed().as_micros() as u64);
         let entry = LogEntry {
             seq: self.log.len() as u64 + 1,
             action: request.action,
@@ -632,6 +665,40 @@ impl Editor {
                 self.bump()
             }
             A::DocList {} => Ok(self.docs.list()),
+            A::Stats {} => {
+                let mut v = self.stats.to_json();
+                v["scene_nodes"] = json!(self.scene().nodes.len());
+                v["undo_depth"] = json!(self.docs.undo.len().max(self.session.undo_len()));
+                v["log_entries"] = json!(self.log.len());
+                v["documents"] = json!(self.docs.paths().len());
+                Ok(v)
+            }
+            A::ThemeSet { name } => {
+                if !crate::workbench::THEMES.contains(&name.as_str()) {
+                    return Err(format!(
+                        "no theme '{name}' (one of {:?})",
+                        crate::workbench::THEMES
+                    ));
+                }
+                self.state.theme = if name == "dark" { String::new() } else { name };
+                self.bump()
+            }
+            A::ShortcutSet { chord, action } => {
+                let chord = crate::workbench::normalize_chord(&chord)?;
+                match action {
+                    Some(line) => {
+                        let request = ActionRequest::parse_command(&line)?;
+                        if !self.actions().iter().any(|a| a.name == request.action) {
+                            return Err(format!("no action '{}'", request.action));
+                        }
+                        self.state.shortcuts.insert(chord, line);
+                    }
+                    None => {
+                        self.state.shortcuts.remove(&chord);
+                    }
+                }
+                self.bump()
+            }
             A::ToolSelect { tool } => {
                 if let Some(t) = &tool
                     && self.plugins.tool(t).is_none()
@@ -1091,8 +1158,18 @@ impl Editor {
                     }
                     PlayMode::Stopped => {
                         self.state.play.process = process;
-                        let scene = self.scene().clone();
-                        if let Err(e) = self.play_host_mut().and_then(|h| h.start(&scene)) {
+                        // Borrow the scene and the host apart (no copy of
+                        // the scene: large scenes enter play faster).
+                        let host = if process {
+                            self.process_play.as_mut()
+                        } else {
+                            self.play.as_mut()
+                        };
+                        let started = match host {
+                            Some(host) => host.start(self.session.scene()),
+                            None => self.play_host_mut().map(|_| ()),
+                        };
+                        if let Err(e) = started {
                             self.state.play.process = false;
                             return Err(e);
                         }
@@ -1140,6 +1217,7 @@ impl Editor {
                 host.stop();
                 self.state.play = Default::default();
                 self.live = None;
+                self.scene_epoch += 1;
                 self.revision += 1;
                 match captured {
                     Some(scene) => {
@@ -1189,6 +1267,7 @@ impl Editor {
 
     fn open_session(&mut self, session: EditSession, path: Option<PathBuf>) {
         self.session = session;
+        self.scene_epoch += 1;
         self.state.scene_path = path;
         self.state.selection.clear();
         self.state.hidden.clear();

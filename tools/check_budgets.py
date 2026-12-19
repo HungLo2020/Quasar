@@ -13,6 +13,10 @@ binary and the most each metric may reach:
       ]
     }
 
+A run may give `"command"` (a program and its arguments, from the
+repository root) instead of `args` to measure something other than the
+fixture binary, such as a build (`tools/editor_relink.py`).
+
 Metrics come from `key=value` numbers the fixture prints (the last value of
 a key wins; `QUASAR_MEMORY_REPORT=1` makes fixtures print `heap_peak_mb`),
 plus `rss_peak_mb` (the process's peak resident set) and `wall_s`. A metric
@@ -86,10 +90,15 @@ def compare(budgets: dict[str, float], metrics: dict[str, float], kind: str) -> 
 
 def run_binary(binary: Path, args: list[str]) -> tuple[int, str, dict[str, float]]:
     """Runs a fixture; returns its exit code, output and metrics."""
+    return run_command([str(binary), *args])
+
+
+def run_command(argv: list[str]) -> tuple[int, str, dict[str, float]]:
+    """Runs a program; returns its exit code, output and metrics."""
     env = dict(os.environ, QUASAR_MEMORY_REPORT="1")
     started = time.monotonic()
     process = subprocess.Popen(
-        [str(binary), *args],
+        argv,
         cwd=ROOT,
         env=env,
         stdout=subprocess.PIPE,
@@ -159,15 +168,26 @@ def main() -> int:
         package = spec["package"]
         if args.only and package not in args.only:
             continue
+        # Runs with no budget of the kind asked for are skipped (and a
+        # fixture with none is not built).
+        runs = [
+            r for r in spec["runs"]
+            if args.kind == "all" or any(kind_of(m) == args.kind for m in r["budgets"])
+        ]
+        if not runs:
+            continue
         if not args.no_build:
             build = ["cargo", "build", "--locked", "--release", "-p", package, *spec.get("build", [])]
             print("+", " ".join(build), flush=True)
             subprocess.run(build, cwd=ROOT, check=True)
         binary = ROOT / "target" / "release" / spec.get("binary", package)
         outputs: dict[str, str] = {}
-        for run in spec["runs"]:
+        for run in runs:
             print(f"== {package}: {run['name']}", flush=True)
-            code, stdout, metrics = run_binary(binary, run["args"])
+            if "command" in run:
+                code, stdout, metrics = run_command(run["command"])
+            else:
+                code, stdout, metrics = run_binary(binary, run["args"])
             if code != 0:
                 print(stdout)
                 print(f"FAILED: {package} {run['name']} exited with {code}")

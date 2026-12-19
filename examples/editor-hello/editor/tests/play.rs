@@ -92,3 +92,40 @@ fn the_game_can_play_as_its_own_process() {
     act(&mut e, "undo", json!({}));
     assert_eq!(e.scene().to_text(), before);
 }
+
+#[test]
+fn separate_process_play_restarts_when_watched_game_code_changes() {
+    let context = quasar::editor::game_context(editor_hello::HelloGame).unwrap();
+    let project = context.project.clone().unwrap();
+    let path = project.main_scene_path();
+    let scene = quasar::editor::cli::load_or_new(&path).unwrap();
+    let mut e = context.editor(scene, Some(path)).unwrap();
+    // Watch a scratch folder instead of game/src, so the test edits nothing real.
+    let watched = tempfile::tempdir().unwrap();
+    std::fs::write(watched.path().join("lib.rs"), "// v1").unwrap();
+    let host = quasar::editor::play::ProcessPlay::new(
+        project.play_command.clone().unwrap(),
+        project.root.clone(),
+    )
+    .with_watch(vec![watched.path().to_path_buf()]);
+    e.set_process_play_host(Some(Box::new(host)));
+
+    act(&mut e, "play", json!({"process": true}));
+    act(&mut e, "pause", json!({}));
+    act(&mut e, "step", json!({"ticks": 40}));
+    act(&mut e, "play", json!({"process": true}));
+    assert!(e.state().play.tick >= 40);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(watched.path().join("lib.rs"), "// v2").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    e.advance(1.0 / 60.0).unwrap();
+    // The game started again from the edited scene.
+    act(&mut e, "pause", json!({}));
+    assert!(e.state().play.tick < 40, "tick {}", e.state().play.tick);
+    let tick = e.state().play.tick;
+    assert_eq!(
+        act(&mut e, "step", json!({"ticks": 3}))["tick"],
+        json!(tick + 3)
+    );
+    act(&mut e, "stop", json!({}));
+}

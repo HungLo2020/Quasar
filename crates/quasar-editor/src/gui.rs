@@ -517,34 +517,50 @@ struct WorkbenchApp {
     surface: Option<FrameSurface>,
     view: Option<WorkbenchView>,
     quit_after: Option<u64>,
+    /// Draws only when something changed.
+    gate: crate::workbench::RedrawGate,
+    /// When this frame's update started (for the Profiler panel).
+    frame_start: Option<std::time::Instant>,
 }
 
-/// Keyboard chords for [`Workbench::shortcut`] pressed this frame.
+/// The keys shortcuts can use, with their chord names: letters, digits,
+/// F1 to F12, Delete and Escape.
+fn shortcut_keys() -> &'static [(Key, String)] {
+    static KEYS: std::sync::OnceLock<Vec<(Key, String)>> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| {
+        let mut names: Vec<(String, String)> = Vec::new();
+        for c in 'A'..='Z' {
+            names.push((format!("Key{c}"), c.to_ascii_lowercase().to_string()));
+        }
+        for d in 0..=9 {
+            names.push((format!("Digit{d}"), d.to_string()));
+        }
+        for f in 1..=12 {
+            names.push((format!("F{f}"), format!("f{f}")));
+        }
+        names.push(("Delete".into(), "delete".into()));
+        names.push(("Escape".into(), "escape".into()));
+        names
+            .into_iter()
+            .filter_map(|(code, name)| Some((Key::from_name(&code)?, name)))
+            .collect()
+    })
+}
+
+/// Keyboard chords for [`Workbench::shortcut`] pressed this frame, as
+/// [`crate::workbench::normalize_chord`] writes them (`ctrl+alt+shift+k`).
 fn chords(input: &quasar_input::FrameInput) -> Vec<String> {
     let m = input.modifiers();
-    let keys = [
-        (Key::KeyZ, "z"),
-        (Key::KeyY, "y"),
-        (Key::KeyS, "s"),
-        (Key::KeyD, "d"),
-        (Key::KeyA, "a"),
-        (Key::KeyW, "w"),
-        (Key::KeyE, "e"),
-        (Key::KeyR, "r"),
-        (Key::KeyF, "f"),
-        (Key::Delete, "delete"),
-        (Key::Escape, "escape"),
-        (Key::F5, "f5"),
-        (Key::F6, "f6"),
-        (Key::F7, "f7"),
-        (Key::F8, "f8"),
-    ];
-    keys.iter()
+    shortcut_keys()
+        .iter()
         .filter(|(k, _)| input.pressed(*k))
         .map(|(_, name)| {
             let mut chord = String::new();
             if m.control || m.super_key {
                 chord.push_str("ctrl+");
+            }
+            if m.alt {
+                chord.push_str("alt+");
             }
             if m.shift {
                 chord.push_str("shift+");
@@ -592,6 +608,7 @@ impl Application for WorkbenchApp {
     }
 
     fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, GuiError> {
+        let started = std::time::Instant::now();
         // Remote requests and play mode first, then the person's input.
         self.control.frame(context.timing.frame_elapsed);
         if self.control.exit_requested().is_some() {
@@ -603,7 +620,20 @@ impl Application for WorkbenchApp {
             let root = self.handle.lock().assets_root().to_path_buf();
             self.watcher = quasar_assets::AssetWatcher::new(&root, "").ok();
         }
-        if self.watcher.as_ref().is_some_and(|w| !w.poll().is_empty()) {
+        // Only changes in the folder the asset panel shows matter (an asset
+        // root with busy subfolders must not keep the window redrawing).
+        let changed = self.watcher.as_ref().is_some_and(|w| {
+            let batch = w.poll();
+            let editor = self.handle.lock();
+            let folder = editor.state().asset_folder.as_str();
+            !batch.errors.is_empty()
+                || batch.dropped > 0
+                || batch
+                    .paths
+                    .iter()
+                    .any(|p| p.as_str().rsplit_once('/').map_or("", |(parent, _)| parent) == folder)
+        });
+        if changed {
             self.bench.refresh_assets();
             if let Some(view) = self.view.as_mut() {
                 view.forget_thumbnails();
@@ -639,6 +669,18 @@ impl Application for WorkbenchApp {
             for chord in chords(context.input) {
                 quit |= self.bench.shortcut(&mut editor, &chord).quit;
             }
+            // Draw only when something on screen may have changed: new
+            // input, rebuilt panels, a new status line, a drag, or a
+            // running game. An idle editor draws nothing.
+            let draw = self.gate.should_draw(&self.bench, &editor, &input);
+            if draw {
+                context.request_redraw();
+                self.frame_start = Some(started);
+            } else {
+                editor
+                    .stats_mut()
+                    .record_frame(started.elapsed().as_micros() as u64, false);
+            }
         }
         if quit || self.quit_after.is_some_and(|n| context.frame >= n) {
             return Ok(Flow::Exit);
@@ -647,16 +689,22 @@ impl Application for WorkbenchApp {
     }
 
     fn render(&mut self, _: &mut AppContext<'_>) -> Result<Flow, GuiError> {
+        let started = self.frame_start.take();
         if let (Some(gpu), Some(surface), Some(view)) =
             (&mut self.gpu, &mut self.surface, &mut self.view)
         {
-            let editor = self.handle.lock();
+            let mut editor = self.handle.lock();
             let bench = &self.bench;
             surface
                 .render(gpu, CompletionPolicy::Poll, |gpu, target| {
                     view.commands(gpu, target, bench, &editor)
                 })
                 .map_err(|e| GuiError(e.to_string()))?;
+            if let Some(started) = started {
+                editor
+                    .stats_mut()
+                    .record_frame(started.elapsed().as_micros() as u64, true);
+            }
         }
         Ok(Flow::Continue)
     }
@@ -741,7 +789,7 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
         },
         desktop: DesktopConfig::for_application("quasar-editor"),
         timing: TimingConfig::Variable,
-        render: RenderPolicy::EveryFrame,
+        render: RenderPolicy::Manual,
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
     };
@@ -758,6 +806,8 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
             surface: None,
             view: None,
             quit_after: options.quit_after,
+            gate: Default::default(),
+            frame_start: None,
         },
         config,
     )

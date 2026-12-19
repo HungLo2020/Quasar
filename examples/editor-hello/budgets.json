@@ -1,0 +1,28 @@
+{
+  "package": "editor-hello-editor",
+  "binary": "editor",
+  "runs": [
+    {
+      "name": "editor bench",
+      "args": ["bench"],
+      "budgets": {
+        "first_frame_ms": 1500,
+        "action_p99_ms": 1.0,
+        "undo_p99_ms": 1.0,
+        "idle_frame_ms": 1.0,
+        "idle_redraws": 0,
+        "overlay_ms": 1.0,
+        "tree_frame_p99_ms": 16.7,
+        "play_enter_ms": 200
+      }
+    },
+    {
+      "name": "relink after a game change",
+      "command": ["python3", "tools/editor_relink.py"],
+      "budgets": {
+        "relink_s": 10,
+        "game_editor_crates": 0
+      }
+    }
+  ]
+}

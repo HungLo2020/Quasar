@@ -9,6 +9,8 @@
 //! <editor> schema [--out FILE]
 //! <editor> project
 //! <editor> actions
+//! <editor> bench
+//! <editor> mcp [--remote ADDR] [--scene FILE]
 //! <editor> run SCRIPT [--scene FILE | --new NAME] [--out FILE]
 //! <editor> serve [--scene FILE] [--remote ADDR] [--stdio]           (feature tools)
 //! <editor> gui    [--scene FILE] [--schema FILE] [--assets DIR] [--remote ADDR] (feature gui)
@@ -30,7 +32,11 @@
 //! headless editor that agents drive through remote control (`editor.do`
 //! and friends, see [`crate::remote`]) until a `quit` request; `--headless`
 //! is accepted as its alias. `actions` prints every action with its
-//! description and argument schema as JSON.
+//! description and argument schema as JSON. `bench` prints the editor's
+//! performance metrics as `key=value` lines (see [`crate::bench`]).
+//! `mcp` serves the editor to AI agents over the Model Context Protocol
+//! on stdin and stdout, headless or attached to an open editor's remote
+//! control (`--remote`); see [`crate::mcp`].
 use crate::project::Project;
 use crate::{DataSchema, EditCommand, EditSession, OpenSchema, hierarchy, inspect};
 use quasar_reflect::TypeRegistry;
@@ -46,6 +52,8 @@ pub const USAGE: &str = "usage:
   schema [--out FILE]
   project
   actions
+  bench
+  mcp [--remote ADDR] [--scene FILE]
   run SCRIPT [--scene FILE | --new NAME] [--out FILE] [--schema FILE] [--assets DIR]
   serve [--scene FILE] [--remote ADDR] [--stdio]   (also: --headless)
   gui [--scene FILE] [--schema FILE] [--assets DIR] [--frames N] [--remote ADDR]
@@ -231,16 +239,30 @@ impl Context {
         if let Some(p) = &self.project
             && let Some(command) = &p.play_command
         {
-            editor.set_process_play_host(Some(Box::new(crate::play::ProcessPlay::new(
-                command.clone(),
-                p.root.clone(),
-            ))));
+            editor.set_process_play_host(Some(Box::new(
+                crate::play::ProcessPlay::new(command.clone(), p.root.clone())
+                    .with_watch(p.play_watch.iter().map(|w| p.root.join(w)).collect()),
+            )));
         }
         #[cfg(feature = "gui")]
         editor.set_screenshot_hook(Some(crate::gui::offscreen_hook(self.painter.clone())));
         crate::tools::install(&mut editor)?;
         if let Some(setup) = &self.setup {
             setup(&mut editor);
+        }
+        // After setup, so shortcuts can name the game's own actions.
+        if let Some(p) = &self.project {
+            if let Some(theme) = &p.theme {
+                editor.act(crate::EditorAction::ThemeSet {
+                    name: theme.clone(),
+                })?;
+            }
+            for (chord, line) in &p.shortcuts {
+                editor.act(crate::EditorAction::ShortcutSet {
+                    chord: chord.clone(),
+                    action: Some(line.clone()),
+                })?;
+            }
         }
         Ok(editor)
     }
@@ -333,6 +355,30 @@ impl Context {
                 let text =
                     serde_json::to_string_pretty(&editor.actions()).map_err(|e| e.to_string())?;
                 println!("{text}");
+            }
+            "bench" => {
+                let make = |scene: Scene| self.editor_with(&args, scene, None);
+                for (key, value) in crate::bench::run(&make)? {
+                    println!("{key}={value}");
+                }
+            }
+            "mcp" => {
+                let stdin = std::io::stdin().lock();
+                let stdout = std::io::stdout().lock();
+                let served = match &args.remote {
+                    Some(addr) => crate::mcp::Server::new(crate::mcp::Remote::connect(addr)?)
+                        .serve(stdin, stdout),
+                    None => {
+                        let path = self.scene_path(&args);
+                        let scene = match &path {
+                            Some(p) => load_or_new(p)?,
+                            None => Scene::new("untitled"),
+                        };
+                        let editor = self.editor_with(&args, scene, path)?;
+                        crate::mcp::Server::new(crate::mcp::Local(editor)).serve(stdin, stdout)
+                    }
+                };
+                served.map_err(|e| e.to_string())?;
             }
             "run" => {
                 let script = args.script.clone().ok_or("run needs a SCRIPT")?;

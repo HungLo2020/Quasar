@@ -3297,6 +3297,8 @@ dependencies = [
  "quasar-ecs",
  "quasar-frame",
  "quasar-input",
+ "quasar-memory",
+ "quasar-profile",
  "quasar-reflect",
  "quasar-render-2d",
  "quasar-runtime",

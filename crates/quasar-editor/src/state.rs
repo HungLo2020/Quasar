@@ -42,6 +42,12 @@ pub struct EditorState {
     /// Plugin tools' settings by tool id (`tool.set`), and other plugin
     /// view state.
     pub tools: std::collections::BTreeMap<String, Value>,
+    /// The window's theme (`theme.set`); empty is the default, dark.
+    pub theme: String,
+    /// Keyboard shortcuts over the defaults (`shortcut.set`): a chord such
+    /// as `ctrl+shift+b` to an action line (`brush.delete` or
+    /// `camera.zoom factor=0.5`).
+    pub shortcuts: std::collections::BTreeMap<String, String>,
 }
 
 impl EditorState {

@@ -36,7 +36,11 @@ pub const ASSETS: &str = "Assets";
 pub const CONSOLE: &str = "Console";
 pub const HISTORY: &str = "History";
 /// Every panel.
-pub const PANELS: [&str; 6] = [SCENE, VIEWPORT, INSPECTOR, ASSETS, CONSOLE, HISTORY];
+pub const PROFILER: &str = "Profiler";
+pub const MEMORY: &str = "Memory";
+pub const PANELS: [&str; 8] = [
+    SCENE, VIEWPORT, INSPECTOR, ASSETS, CONSOLE, HISTORY, PROFILER, MEMORY,
+];
 
 /// `Widget::Custom` kind of the viewport.
 pub const VIEWPORT_KIND: u64 = 0x5155_4544_5650; // "QUEDVP"
@@ -68,7 +72,7 @@ pub fn default_layout_for(editor: &Editor) -> DockLayout {
 }
 
 fn layout_with(extra: &[&str]) -> DockLayout {
-    let mut bottom = vec![CONSOLE, HISTORY];
+    let mut bottom = vec![CONSOLE, HISTORY, PROFILER, MEMORY];
     bottom.extend(extra.iter().filter(|p| !PANELS.contains(p)));
     DockLayout::new(DockNode::split(
         DockAxis::Horizontal,
@@ -93,10 +97,124 @@ fn layout_with(extra: &[&str]) -> DockLayout {
     ))
 }
 
+/// The editor's built-in themes (`theme.set {"name": ..}`).
+pub const THEMES: [&str; 3] = ["dark", "light", "midnight"];
+
+/// A built-in theme by name (see [`THEMES`]); unknown names are dark.
+pub fn editor_theme_named(name: &str) -> Theme {
+    let mut t = editor_theme();
+    match name {
+        "light" => {
+            t.name = "light".into();
+            t.background = Color::rgb(214, 218, 225);
+            t.panel = Color::rgb(236, 238, 242);
+            t.panel_alt = Color::rgb(224, 228, 234);
+            t.text = Color::rgb(28, 32, 40);
+            t.dim_text = Color::rgb(82, 90, 104);
+            t.button = Color::rgb(210, 215, 224);
+            t.button_hover = Color::rgb(194, 202, 216);
+            t.button_active = Color::rgb(126, 160, 214);
+            t.selection = Color::rgb(160, 190, 232);
+            t.track = Color::rgb(250, 251, 253);
+            t.accent = Color::rgb(30, 100, 200);
+        }
+        "midnight" => {
+            t.name = "midnight".into();
+            t.background = Color::rgb(12, 13, 18);
+            t.panel = Color::rgb(20, 22, 30);
+            t.panel_alt = Color::rgb(28, 31, 42);
+            t.button = Color::rgb(34, 38, 52);
+            t.button_hover = Color::rgb(46, 52, 72);
+            t.button_active = Color::rgb(90, 70, 150);
+            t.selection = Color::rgb(70, 56, 120);
+            t.accent = Color::rgb(170, 140, 255);
+        }
+        _ => {}
+    }
+    t
+}
+
+/// A chord in the form shortcuts use: lower case, modifiers first in the
+/// order ctrl, alt, shift (`Shift+Ctrl+B` is `ctrl+shift+b`).
+pub fn normalize_chord(chord: &str) -> Result<String, String> {
+    let parts: Vec<String> = chord
+        .split('+')
+        .map(|p| p.trim().to_ascii_lowercase())
+        .collect();
+    let (key, mods) = parts.split_last().ok_or("empty chord")?;
+    if key.is_empty() {
+        return Err(format!("'{chord}' has no key"));
+    }
+    let mut out = Vec::new();
+    for m in ["ctrl", "alt", "shift"] {
+        if mods
+            .iter()
+            .any(|x| x == m || (m == "ctrl" && x == "control"))
+        {
+            out.push(m.to_owned());
+        }
+    }
+    if let Some(bad) = mods
+        .iter()
+        .find(|x| !["ctrl", "control", "alt", "shift"].contains(&x.as_str()))
+    {
+        return Err(format!("unknown modifier '{bad}' in '{chord}'"));
+    }
+    out.push(key.clone());
+    Ok(out.join("+"))
+}
+
+/// Actions matching a palette search, best first: names that start with
+/// the text, then names that contain it, then descriptions that do.
+pub fn palette_matches(actions: &[crate::ActionInfo], text: &str) -> Vec<crate::ActionInfo> {
+    let word = text
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mut scored: Vec<(u8, &crate::ActionInfo)> = actions
+        .iter()
+        .filter_map(|a| {
+            let name = a.name.to_ascii_lowercase();
+            let score = if word.is_empty() || name.starts_with(&word) {
+                0
+            } else if name.contains(&word) {
+                1
+            } else if a.description.to_ascii_lowercase().contains(&word) {
+                2
+            } else {
+                return None;
+            };
+            Some((score, a))
+        })
+        .collect();
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    scored.into_iter().map(|(_, a)| a.clone()).collect()
+}
+
+/// Required argument names of an action.
+fn required_args(info: &crate::ActionInfo) -> Vec<String> {
+    info.args
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|r| {
+            r.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A darker or lighter shade of `c` (`f` below 1 darkens).
+fn shade(c: Color, f: f32) -> Color {
+    let s = |v: u8| (v as f32 * f).clamp(0.0, 255.0) as u8;
+    Color::rgb(s(c.r), s(c.g), s(c.b))
+}
+
 /// The editor's compact dark theme.
 pub fn editor_theme() -> Theme {
     let mut t = Theme::modern();
-    t.name = "editor".into();
+    t.name = "dark".into();
     t.background = Color::rgb(30, 33, 40);
     t.panel = Color::rgb(37, 41, 50);
     t.panel_alt = Color::rgb(44, 49, 60);
@@ -112,6 +230,43 @@ pub fn editor_theme() -> Theme {
     t.modal_outline = false;
     t.control_inset = 3.0;
     t
+}
+
+/// Decides when the window draws: after new input, when the workbench
+/// shows something new ([`Workbench::paint_key`]), and every frame while
+/// the game plays. An idle editor draws nothing, so it uses no GPU.
+#[derive(Clone, Debug, Default)]
+pub struct RedrawGate {
+    input: String,
+    paint: u64,
+    pending: u8,
+    started: bool,
+}
+
+impl RedrawGate {
+    /// Call once per frame after [`Workbench::update`] with that frame's
+    /// input; true when the frame should be drawn.
+    pub fn should_draw(&mut self, bench: &Workbench, editor: &Editor, input: &UiInput) -> bool {
+        let input = format!("{input:?}");
+        let paint = bench.paint_key(editor);
+        if !self.started || input != self.input || paint != self.paint {
+            self.started = true;
+            self.input = input;
+            self.paint = paint;
+            // One more frame after a change, for state that settles the
+            // frame after the input that caused it.
+            self.pending = 2;
+        }
+        if editor.state().play.mode == PlayMode::Playing {
+            self.pending = self.pending.max(1);
+        }
+        if self.pending > 0 {
+            self.pending -= 1;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// What one frame did.
@@ -137,6 +292,7 @@ enum Command {
     RenameAsset,
     AssetReferences,
     ResetLayout,
+    Palette,
     Quit,
 }
 
@@ -146,6 +302,7 @@ impl Command {
         match text {
             "ui:quit" => Some(Self::Quit),
             "ui:reset_layout" => Some(Self::ResetLayout),
+            "ui:palette" => Some(Self::Palette),
             _ => ActionRequest::parse_command(text).ok().map(Self::Act),
         }
     }
@@ -198,6 +355,8 @@ struct Parts {
     asset_tiles: Vec<(NodeId, usize)>,
     rename: Option<NodeId>,
     status: Option<NodeId>,
+    palette_input: Option<NodeId>,
+    palette_list: Option<NodeId>,
 }
 
 /// One entry of the asset panel: a folder or a file.
@@ -238,7 +397,18 @@ pub struct Workbench {
     hot: Option<GizmoHandle>,
     status: String,
     out: WorkbenchOutput,
+    /// The command palette's text while it is open.
+    palette: Option<String>,
+    palette_items: Vec<crate::ActionInfo>,
+    /// Seconds since a stats panel last refreshed.
+    stats_age: f32,
+    /// [`Workbench::world`] without a drag preview, for the scene it was
+    /// computed from ([`Editor::scene_key`] and the hidden nodes).
+    world_cache: std::cell::RefCell<Option<(WorldKey, SharedWorld)>>,
 }
+
+type WorldKey = ((u64, u64), Vec<String>);
+type SharedWorld = std::sync::Arc<BTreeMap<String, Xform>>;
 
 impl Default for Workbench {
     fn default() -> Self {
@@ -277,6 +447,10 @@ impl Workbench {
             hot: None,
             status: "ready".into(),
             out: WorkbenchOutput::default(),
+            palette: None,
+            palette_items: Vec::new(),
+            stats_age: 0.0,
+            world_cache: Default::default(),
         }
     }
 
@@ -409,13 +583,28 @@ impl Workbench {
     }
 
     /// Nodes as the viewport shows them, with a gizmo drag's preview.
-    pub fn world(&self, editor: &Editor) -> BTreeMap<String, Xform> {
-        let scene = editor.live_scene().unwrap_or(editor.scene());
-        let world = view::shown(scene, &editor.state().hidden);
+    pub fn world(&self, editor: &Editor) -> std::sync::Arc<BTreeMap<String, Xform>> {
+        let world = self.shown(editor);
         match &self.preview {
-            Some(action) => view::preview(editor.scene(), &world, action),
+            Some(action) => std::sync::Arc::new(view::preview(editor.scene(), &world, action)),
             None => world,
         }
+    }
+
+    /// The shown nodes' world transforms, computed once per scene change
+    /// (hover, picking and drawing all ask for them every frame).
+    fn shown(&self, editor: &Editor) -> std::sync::Arc<BTreeMap<String, Xform>> {
+        let key = (editor.scene_key(), editor.state().hidden.clone());
+        let mut cache = self.world_cache.borrow_mut();
+        if let Some((k, world)) = cache.as_ref()
+            && *k == key
+        {
+            return world.clone();
+        }
+        let scene = editor.live_scene().unwrap_or(editor.scene());
+        let world = std::sync::Arc::new(view::shown(scene, &editor.state().hidden));
+        *cache = Some((key, world.clone()));
+        world
     }
 
     /// What the viewport draws this frame (grid, markers, gizmo, and the
@@ -551,7 +740,29 @@ impl Workbench {
             .focused()
             .and_then(|id| self.ui.node(id))
             .is_some_and(|n| matches!(n.widget, Widget::TextInput { .. }));
-        let chord = chord.to_ascii_lowercase();
+        let chord = normalize_chord(chord).unwrap_or_else(|_| chord.to_ascii_lowercase());
+        if self.palette.is_some() && chord == "escape" {
+            self.close_palette();
+            return std::mem::take(&mut self.out);
+        }
+        if chord == "ctrl+shift+p" || chord == "f1" {
+            self.open_palette();
+            return std::mem::take(&mut self.out);
+        }
+        // Keys without Ctrl or Alt type text while a field has focus.
+        let plain = !chord.starts_with("ctrl+") && !chord.starts_with("alt+");
+        if !(typing && plain)
+            && let Some(line) = editor.state().shortcuts.get(&chord).cloned()
+        {
+            match ActionRequest::parse_command(&line) {
+                Ok(request) => self.perform(editor, request),
+                Err(e) => {
+                    self.status = format!("shortcut {chord}: {e}");
+                    self.generation += 1;
+                }
+            }
+            return std::mem::take(&mut self.out);
+        }
         let action = match chord.as_str() {
             "ctrl+z" => Some(EditorAction::Undo {}),
             "ctrl+shift+z" | "ctrl+y" => Some(EditorAction::Redo {}),
@@ -579,6 +790,80 @@ impl Workbench {
             self.perform_action(editor, EditorAction::DocSave { path: None });
         }
         std::mem::take(&mut self.out)
+    }
+
+    /// Opens the command palette (Ctrl+Shift+P or F1): every action of the
+    /// editor and its plugins, searchable; Enter runs the first match, or a
+    /// typed line such as `camera.zoom factor=0.5`.
+    pub fn open_palette(&mut self) {
+        self.palette = Some(String::new());
+        self.generation += 1;
+    }
+
+    pub fn close_palette(&mut self) {
+        self.palette = None;
+        self.generation += 1;
+    }
+
+    pub fn palette_open(&self) -> bool {
+        self.palette.is_some()
+    }
+
+    /// Changes whenever what the window shows changes: the panels were
+    /// rebuilt, the status line changed, or a viewport drag is under way.
+    /// The window redraws only when this (or the input) changes, so an
+    /// idle editor draws nothing.
+    pub fn paint_key(&self, editor: &Editor) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.built.hash(&mut h);
+        self.status_text(editor).hash(&mut h);
+        self.drag.is_some().hash(&mut h);
+        self.hot.is_some().hash(&mut h);
+        h.finish()
+    }
+
+    /// Runs a palette choice: the action if it needs no arguments,
+    /// otherwise its name in the palette for the arguments.
+    fn choose(&mut self, editor: &mut Editor, info: crate::ActionInfo) {
+        let required = required_args(&info);
+        if required.is_empty() {
+            self.palette = None;
+            self.perform(editor, ActionRequest::new(info.name.clone(), json!({})));
+        } else {
+            self.palette = Some(format!("{} ", info.name));
+            self.status = format!(
+                "{} needs {}: type them as key=value",
+                info.name,
+                required.join(", ")
+            );
+        }
+        self.generation += 1;
+    }
+
+    fn submit_palette(&mut self, editor: &mut Editor, text: &str) {
+        let text = text.trim();
+        if text.contains(char::is_whitespace) || text.starts_with('{') {
+            match ActionRequest::parse_command(text) {
+                Ok(request) => {
+                    self.palette = None;
+                    self.perform(editor, request);
+                }
+                Err(e) => self.status = format!("palette: {e}"),
+            }
+            self.generation += 1;
+            return;
+        }
+        if let Some(exact) = editor.actions().into_iter().find(|a| a.name == text) {
+            return self.choose(editor, exact);
+        }
+        match palette_matches(&editor.actions(), text).into_iter().next() {
+            Some(first) => self.choose(editor, first),
+            None => {
+                self.status = format!("no action matches '{text}'");
+                self.generation += 1;
+            }
+        }
     }
 
     /// Lays the workbench out for `editor` without input (for screenshots
@@ -614,6 +899,19 @@ impl Workbench {
         }
         self.rect = rect;
         self.scale = scale;
+        // A visible Profiler or Memory panel refreshes twice a second.
+        self.stats_age += dt;
+        if self.stats_age >= 0.5 {
+            self.stats_age = 0.0;
+            if self
+                .frame
+                .stacks
+                .iter()
+                .any(|s| matches!(s.active.as_deref(), Some(PROFILER | MEMORY)))
+            {
+                self.generation += 1;
+            }
+        }
         self.sync_layout(editor);
         self.ensure_built(editor, measure);
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
@@ -797,10 +1095,10 @@ impl Workbench {
         let hot = (|| {
             let view = self.view(editor)?;
             let p = self.pointer(input)?;
-            if !view.rect.contains(Vec2::new(p[0], p[1])) {
+            if !view.rect.contains(Vec2::new(p[0], p[1])) || editor.state().selection.is_empty() {
                 return None;
             }
-            let world = self.world(editor);
+            let world = self.shown(editor);
             view::Gizmo::for_editor(editor, &view, &world)?.hit(&view, p)
         })();
         self.hot = hot;
@@ -906,6 +1204,22 @@ impl Workbench {
                     self.perform_action(editor, EditorAction::Edit(command));
                 }
             }
+            UiEvent::TextChanged { id, text } if Some(*id) == p.palette_input => {
+                self.palette = Some(text.clone());
+                self.generation += 1;
+            }
+            UiEvent::Submitted { id, text } if Some(*id) == p.palette_input => {
+                let text = text.clone();
+                self.submit_palette(editor, &text);
+            }
+            UiEvent::Changed {
+                id,
+                value: UiValue::UInt(row),
+            } if Some(*id) == p.palette_list => {
+                if let Some(info) = self.palette_items.get(*row as usize).cloned() {
+                    self.choose(editor, info);
+                }
+            }
             UiEvent::Submitted { id, text } if Some(*id) == p.console => {
                 match ActionRequest::parse_command(text) {
                     Ok(request) => self.perform(editor, request),
@@ -1004,9 +1318,10 @@ impl Workbench {
                 }
             }
             Command::ResetLayout => {
-                self.layout = default_layout();
+                self.layout = default_layout_for(editor);
                 self.commit_layout(editor);
             }
+            Command::Palette => self.open_palette(),
             Command::Quit => self.out.quit = true,
             Command::AddNode => {
                 let id = self.text_of(self.parts.new_node).trim().to_owned();
@@ -1199,6 +1514,14 @@ impl Workbench {
 
     fn ensure_built(&mut self, editor: &Editor, measure: &dyn TextMeasure) {
         let state = editor.state();
+        let theme = if state.theme.is_empty() {
+            "dark"
+        } else {
+            state.theme.as_str()
+        };
+        if self.theme.name != theme {
+            self.theme = editor_theme_named(theme);
+        }
         let mut view_state = serde_json::to_value(state).unwrap_or_default();
         if let Some(o) = view_state.as_object_mut() {
             o.remove("camera");
@@ -1231,6 +1554,9 @@ impl Workbench {
         self.build(editor);
         self.built = Some(key);
         self.ui.layout(self.rect, self.scale, Edges::ZERO, measure);
+        if let Some(input) = self.parts.palette_input {
+            self.ui.focus(Some(input));
+        }
     }
 
     fn build(&mut self, editor: &Editor) {
@@ -1302,10 +1628,11 @@ impl Workbench {
                 LayoutItem::size(Length::Fixed(width), Length::Fill),
             );
             if on {
+                let active = ui.theme().button_active;
                 let _ = ui.set_colors(
                     node,
                     Some(WidgetColors {
-                        background: Some(Color::rgb(70, 104, 156)),
+                        background: Some(active),
                         ..WidgetColors::default()
                     }),
                 );
@@ -1442,7 +1769,7 @@ impl Workbench {
             let _ = ui.set_colors(
                 bar,
                 Some(WidgetColors {
-                    background: Some(Color::rgb(26, 29, 36)),
+                    background: Some(shade(self.theme.background, 0.87)),
                     ..WidgetColors::default()
                 }),
             );
@@ -1462,13 +1789,13 @@ impl Workbench {
                 );
                 let colors = if tab.active {
                     WidgetColors {
-                        background: Some(Color::rgb(37, 41, 50)),
+                        background: Some(self.theme.panel),
                         ..WidgetColors::default()
                     }
                 } else {
                     WidgetColors {
-                        background: Some(Color::rgb(30, 33, 40)),
-                        text: Some(Color::rgb(160, 168, 182)),
+                        background: Some(self.theme.background),
+                        text: Some(self.theme.dim_text),
                         ..WidgetColors::default()
                     }
                 };
@@ -1543,6 +1870,60 @@ impl Workbench {
         ));
         if let Some(context) = &self.context {
             let _ = context.build(ui, row);
+        }
+        if let Some(text) = &self.palette {
+            self.palette_items = palette_matches(&editor.actions(), text);
+            let shown = self.palette_items.len().min(14);
+            let width = (rect.width * 0.5).clamp(320.0, 720.0);
+            let height = row * (shown as f32 + 2.0) + 16.0;
+            let pal = ui.add_root(
+                vstack(4.0, Edges::all(6.0)),
+                LayoutItem {
+                    width: Length::Fixed(width),
+                    height: Length::Fixed(height),
+                    offset: Vec2::new((rect.width - width) / 2.0, MENU_HEIGHT + 8.0),
+                    ..LayoutItem::auto()
+                },
+                Layer::Overlay,
+                false,
+            );
+            let theme = ui.theme().clone();
+            let _ = ui.set_style(
+                pal,
+                Some(NodeStyle {
+                    background: Some(theme.panel_alt),
+                    border: Some(quasar_ui::Border {
+                        width: 1.0,
+                        color: theme.accent,
+                    }),
+                    radius: 4.0,
+                }),
+            );
+            let input = add(
+                ui,
+                pal,
+                text_input(text, "type an action, or name key=value ..."),
+                LayoutItem::size(Length::Fill, Length::Fixed(row)),
+            );
+            let items: Vec<UiText> = self.palette_items[..shown]
+                .iter()
+                .map(|a| UiText::literal(format!("{}  —  {}", a.name, a.description)))
+                .collect();
+            let list = add(
+                ui,
+                pal,
+                Widget::List {
+                    items,
+                    selected: 0,
+                    scroll: 0,
+                    action: None,
+                },
+                LayoutItem::fill(),
+            );
+            parts.palette_input = Some(input);
+            parts.palette_list = Some(list);
+            parts.named.push(("input:palette".into(), input));
+            parts.named.push(("palette".into(), list));
         }
         self.parts = parts;
     }
@@ -1621,6 +2002,26 @@ fn menus(view: ViewMode) -> Vec<Menu> {
                 .shortcut("F")
                 .separated(),
                 MenuItem::new("Reset layout", "ui:reset_layout").separated(),
+                MenuItem::new("Command palette", "ui:palette").shortcut("Ctrl+Shift+P"),
+                MenuItem::new(
+                    "Dark theme",
+                    a(EditorAction::ThemeSet {
+                        name: "dark".into(),
+                    }),
+                )
+                .separated(),
+                MenuItem::new(
+                    "Light theme",
+                    a(EditorAction::ThemeSet {
+                        name: "light".into(),
+                    }),
+                ),
+                MenuItem::new(
+                    "Midnight theme",
+                    a(EditorAction::ThemeSet {
+                        name: "midnight".into(),
+                    }),
+                ),
             ],
         ),
         Menu::new(
@@ -1824,9 +2225,9 @@ fn build_panel(
                     tile,
                     Some(NodeStyle {
                         background: Some(if i == *s.asset_index {
-                            Color::rgb(62, 91, 132)
+                            ui.theme().selection
                         } else {
-                            Color::rgb(44, 49, 60)
+                            ui.theme().panel_alt
                         }),
                         border: None,
                         radius: 4.0,
@@ -1951,6 +2352,105 @@ fn build_panel(
                 LayoutItem::fill(),
             );
         }
+        PROFILER => {
+            let st = editor.stats();
+            let f = st.frames();
+            let a = st.actions();
+            let ms = |us: f64| format!("{:.2} ms", us / 1000.0);
+            let (frames, redraws) = st.redraws();
+            let lines = [
+                "Editor frames (CPU, last 240)".to_owned(),
+                format!(
+                    "  mean {}   p99 {}   max {}",
+                    ms(f.mean),
+                    ms(f.p99 as f64),
+                    ms(f.max as f64)
+                ),
+                format!("  redrawn {redraws} of {frames} frames (idle frames skip drawing)"),
+                "Actions (last 240)".to_owned(),
+                format!(
+                    "  mean {}   p99 {}   max {}   (target: under 1 ms)",
+                    ms(a.mean),
+                    ms(a.p99 as f64),
+                    ms(a.max as f64)
+                ),
+                format!(
+                    "Play: {:?}, tick {}{}",
+                    state.play.mode,
+                    state.play.tick,
+                    if state.play.process {
+                        " (own process)"
+                    } else {
+                        ""
+                    }
+                ),
+            ];
+            for l in lines {
+                add(ui, content, label(&l, TextStyle::Small), line);
+            }
+            let items: Vec<UiText> = st
+                .recent_actions(40)
+                .into_iter()
+                .map(|(n, us)| UiText::literal(format!("{:>9}  {n}", ms(us as f64))))
+                .collect();
+            add(
+                ui,
+                content,
+                Widget::List {
+                    items,
+                    selected: 0,
+                    scroll: 0,
+                    action: None,
+                },
+                LayoutItem::fill(),
+            );
+        }
+        MEMORY => {
+            let st = editor.stats();
+            let mut lines = Vec::new();
+            match st.memory() {
+                Some(m) => {
+                    lines.push(format!(
+                        "Heap: {} live, {} peak, {} allocations",
+                        crate::stats::bytes(m.live_bytes),
+                        crate::stats::bytes(m.peak_bytes),
+                        m.allocations
+                    ));
+                }
+                None => lines.push(
+                    "Heap: not counted (the binary installs no counting allocator)".to_owned(),
+                ),
+            }
+            let scene = editor.scene();
+            let components: usize = scene.nodes.iter().map(|n| n.components.len()).sum();
+            lines.push(format!(
+                "Scene: {} nodes, {} components, {} bytes as text",
+                scene.nodes.len(),
+                components,
+                crate::stats::bytes(scene.to_text().len() as u64)
+            ));
+            lines.push(format!(
+                "Undo: {} steps; log: {} actions",
+                editor.session().undo_len(),
+                editor.log().len()
+            ));
+            let docs = editor.documents().paths();
+            lines.push(format!("Plugin documents open: {}", docs.len()));
+            for d in docs.iter().take(8) {
+                let dirty = if editor.documents().is_dirty(d) {
+                    " (changed)"
+                } else {
+                    ""
+                };
+                lines.push(format!("  {d}{dirty}"));
+            }
+            if let Some(live) = editor.live_scene() {
+                lines.push(format!("Play world: {} nodes", live.nodes.len()));
+            }
+            for l in lines {
+                add(ui, content, label(&l, TextStyle::Small), line);
+            }
+        }
         _ => match editor.plugins().panel(panel) {
             Some(p) => {
                 let items = (p.build)(editor);
@@ -2005,10 +2505,11 @@ fn plugin_items(
                 let a = cmd(parts, Command::Act(request.clone()));
                 let b = add(ui, parent, button(text, a), line);
                 if *on {
+                    let active = ui.theme().button_active;
                     let _ = ui.set_colors(
                         b,
                         Some(WidgetColors {
-                            background: Some(Color::rgb(70, 104, 156)),
+                            background: Some(active),
                             ..WidgetColors::default()
                         }),
                     );
@@ -2137,7 +2638,8 @@ fn build_inspector(
             label(component, TextStyle::Body),
             LayoutItem::fill(),
         );
-        let _ = ui.set_text_color(title, Some(Color::rgb(140, 190, 255)));
+        let accent = ui.theme().accent;
+        let _ = ui.set_text_color(title, Some(accent));
         let a = cmd(parts, Command::RemoveComponent(component.clone()));
         let b = add(ui, head, button("✕", a), fixed(28.0, row));
         parts.named.push((format!("button:remove {component}"), b));

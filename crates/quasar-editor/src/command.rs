@@ -179,6 +179,10 @@ pub struct EditSession {
     saved_revision: u64,
     /// Inside a batch: validation waits for its end.
     deferring: bool,
+    /// Nodes a batch edited in place (validated alone at its end), and
+    /// whether it changed the hierarchy (then the whole scene is).
+    touched: Vec<usize>,
+    structural: bool,
 }
 
 impl fmt::Debug for EditSession {
@@ -208,6 +212,8 @@ impl EditSession {
             revision: 0,
             saved_revision: 0,
             deferring: false,
+            touched: Vec::new(),
+            structural: false,
         };
         session.validate()?;
         for node in &session.scene.nodes {
@@ -387,6 +393,28 @@ impl EditSession {
             })
     }
 
+    /// Checks one node as [`Self::validate`] would (its id, components,
+    /// asset references and instance), without its parent link.
+    fn validate_node(&self, index: usize) -> Result<(), EditError> {
+        let mut probe = Scene::new(&self.scene.name);
+        let mut node = self.scene.nodes[index].clone();
+        node.parent = None;
+        probe.nodes.push(node);
+        let schema = &self.schema;
+        probe
+            .validate_with(self.assets.as_ref(), |name| schema.known(name))
+            .map_err(|e| match e {
+                SceneError::Invalid(problems) => EditError::Invalid(
+                    problems
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ),
+                other => EditError::Invalid(other.to_string()),
+            })
+    }
+
     /// Edits one node through `edit`, validating the result; the node is
     /// put back if anything fails.
     fn edit_node(
@@ -396,7 +424,26 @@ impl EditSession {
     ) -> Result<Restore, EditError> {
         let index = self.index(id)?;
         let old = self.scene.nodes[index].clone();
-        let result = edit(&mut self.scene.nodes[index]).and_then(|()| self.validate());
+        let result = edit(&mut self.scene.nodes[index]).and_then(|()| {
+            // The scene was valid before, so an edit that keeps the node's
+            // place in the hierarchy can only make that node invalid:
+            // check it alone (a 10,000-node scene stays under a
+            // millisecond per edit).
+            let node = &self.scene.nodes[index];
+            let local = node.id == old.id && node.parent == old.parent;
+            match (self.deferring, local) {
+                (true, true) => {
+                    self.touched.push(index);
+                    Ok(())
+                }
+                (true, false) => {
+                    self.structural = true;
+                    Ok(())
+                }
+                (false, true) => self.validate_node(index),
+                (false, false) => self.validate(),
+            }
+        });
         match result {
             Ok(()) => Ok(Restore::Node(index, old)),
             Err(e) => {
@@ -413,6 +460,10 @@ impl EditSession {
                 // may pass through states that are only valid together
                 // (renaming every reference to a moved asset).
                 let outer = std::mem::replace(&mut self.deferring, true);
+                if !outer {
+                    self.touched.clear();
+                    self.structural = false;
+                }
                 let mut done = Vec::with_capacity(commands.len());
                 let mut failed = None;
                 for c in commands {
@@ -425,10 +476,18 @@ impl EditSession {
                     }
                 }
                 self.deferring = outer;
-                if failed.is_none()
-                    && let Err(e) = self.validate()
-                {
-                    failed = Some(e);
+                if failed.is_none() && !outer {
+                    let checked = if self.structural {
+                        self.validate()
+                    } else {
+                        let mut touched = std::mem::take(&mut self.touched);
+                        touched.sort_unstable();
+                        touched.dedup();
+                        touched.iter().try_for_each(|&i| self.validate_node(i))
+                    };
+                    if let Err(e) = checked {
+                        failed = Some(e);
+                    }
                 }
                 if let Some(e) = failed {
                     while let Some(r) = done.pop() {
@@ -440,6 +499,7 @@ impl EditSession {
                 Ok(Restore::Many(done))
             }
             EditCommand::AddNode { id, parent, name } => {
+                self.structural = true;
                 if id.is_empty() || id.contains(['/', ':']) || self.scene.node(id).is_some() {
                     return Err(EditError::BadId(id.clone()));
                 }
@@ -455,6 +515,7 @@ impl EditSession {
                 Ok(Restore::Remove(self.scene.nodes.len() - 1))
             }
             EditCommand::RemoveNode { id } => {
+                self.structural = true;
                 self.index(id)?;
                 let mut doomed = vec![id.clone()];
                 // Descendants, in any document order.

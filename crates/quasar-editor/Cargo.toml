@@ -17,9 +17,14 @@ voxel = ["dep:quasar-voxel-world"]
 brush = ["dep:quasar-brush"]
 animation = ["dep:quasar-animation", "quasar-animation/serde"]
 domain-tools = ["tilemap", "voxel", "brush", "animation"]
+# Heap use in the Memory panel and the `stats` action: the
+# `quasar-editor` binary counts its allocations
+# (`quasar_memory::CountingAllocator`); see `stats::counting_probe`.
+memory-stats = ["dep:quasar-memory"]
 # The windowed editor and offscreen screenshots (`quasar-editor gui`,
 # `quasar-editor screenshot`).
 gui = [
+    "memory-stats",
     "tools",
     "dep:quasar-assets",
     "quasar-assets/hot-reload",
@@ -42,6 +47,8 @@ quasar-scene.workspace = true
 quasar-reflect.workspace = true
 quasar-ui = { workspace = true, features = ["serde"] }
 quasar-config = { workspace = true, features = ["toml"] }
+quasar-profile.workspace = true
+quasar-memory = { workspace = true, optional = true, features = ["counting-alloc"] }
 serde.workspace = true
 serde_json.workspace = true
 quasar-tools = { workspace = true, optional = true }

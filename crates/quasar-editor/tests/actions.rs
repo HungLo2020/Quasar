@@ -146,6 +146,14 @@ fn samples() -> Vec<EditorAction> {
             tool: "voxel.place".into(),
             settings: json!({}),
         },
+        A::Stats {},
+        A::ThemeSet {
+            name: "light".into(),
+        },
+        A::ShortcutSet {
+            chord: "ctrl+b".into(),
+            action: None,
+        },
         A::Screenshot {
             path: "x.png".into(),
             width: None,

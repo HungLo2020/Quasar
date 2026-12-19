@@ -36,6 +36,7 @@
 
 pub mod action;
 pub mod assets;
+pub mod bench;
 pub mod cli;
 pub mod command;
 pub mod docs;
@@ -43,6 +44,7 @@ pub mod editor;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod inspect;
+pub mod mcp;
 #[cfg(feature = "tools")]
 pub mod play;
 pub mod plugin;
@@ -55,6 +57,7 @@ pub mod schema;
 pub mod serve;
 pub mod shell;
 pub mod state;
+pub mod stats;
 pub mod tools;
 pub mod view;
 pub mod workbench;

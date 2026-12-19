@@ -155,6 +155,36 @@ pub struct ProcessPlay {
     /// How long to wait for the game to start serving (it may be built
     /// first).
     pub connect_timeout: Duration,
+    watch: Vec<PathBuf>,
+    stamp: Option<std::time::SystemTime>,
+    checked: Option<std::time::Instant>,
+    scene: Option<Scene>,
+    reloads: u64,
+}
+
+/// The newest modification time of the files under `paths` (at most
+/// 20,000 files are looked at).
+pub fn newest_change(paths: &[PathBuf]) -> Option<std::time::SystemTime> {
+    let mut newest = None;
+    let mut stack: Vec<PathBuf> = paths.to_vec();
+    let mut seen = 0;
+    while let Some(p) = stack.pop() {
+        seen += 1;
+        if seen > 20_000 {
+            break;
+        }
+        let Ok(meta) = std::fs::metadata(&p) else {
+            continue;
+        };
+        if meta.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&p) {
+                stack.extend(entries.flatten().map(|e| e.path()));
+            }
+        } else if let Ok(t) = meta.modified() {
+            newest = newest.max(Some(t));
+        }
+    }
+    newest
 }
 
 struct Connection {
@@ -206,7 +236,50 @@ impl ProcessPlay {
             scene_file: None,
             tick: 0,
             connect_timeout: Duration::from_secs(600),
+            watch: Vec::new(),
+            stamp: None,
+            checked: None,
+            scene: None,
+            reloads: 0,
         }
+    }
+
+    /// Restarts play (running the play command again, which rebuilds the
+    /// game) when a file under `paths` changes: hot reload of game code,
+    /// keeping the editor and the edited scene.
+    pub fn with_watch(mut self, paths: Vec<PathBuf>) -> Self {
+        self.watch = paths;
+        self
+    }
+
+    /// How many times play restarted for changed code.
+    pub fn reloads(&self) -> u64 {
+        self.reloads
+    }
+
+    /// Restarts the game if watched files changed (checked at most twice a
+    /// second). Returns whether it restarted.
+    fn reload_if_changed(&mut self) -> Result<bool, String> {
+        if self.watch.is_empty() || self.child.is_none() {
+            return Ok(false);
+        }
+        if self
+            .checked
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+        {
+            return Ok(false);
+        }
+        self.checked = Some(std::time::Instant::now());
+        let now = newest_change(&self.watch);
+        if now <= self.stamp {
+            return Ok(false);
+        }
+        let Some(scene) = self.scene.clone() else {
+            return Ok(false);
+        };
+        self.start(&scene)?;
+        self.reloads += 1;
+        Ok(true)
     }
 
     fn conn(&mut self) -> Result<&mut Connection, String> {
@@ -241,6 +314,9 @@ impl ProcessPlay {
 impl PlayHost for ProcessPlay {
     fn start(&mut self, scene: &Scene) -> Result<(), String> {
         self.stop();
+        self.scene = Some(scene.clone());
+        self.stamp = newest_change(&self.watch);
+        self.checked = Some(std::time::Instant::now());
         let (program, args) = self.command.split_first().ok_or("play_command is empty")?;
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
@@ -290,6 +366,7 @@ impl PlayHost for ProcessPlay {
     }
 
     fn advance(&mut self, _seconds: f64) -> Result<(), String> {
+        self.reload_if_changed()?;
         // The game keeps its own time; read where it is.
         let r = self.conn()?.call(serde_json::json!({"cmd": "tick"}))?;
         self.tick = r["tick"].as_u64().unwrap_or(self.tick);

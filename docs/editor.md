@@ -110,9 +110,47 @@ toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
 | Assets | the asset folder as tiles with PNG thumbnails: double-click a folder to enter it or a scene to instance it; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and References (see Assets below) |
 | Console | the action log, and a line that runs typed actions (`camera.zoom factor=0.5` or JSON) |
 | History | the undo stack with Undo / Redo |
+| Profiler | window frame times, how many frames drew, and the latest actions with their times |
+| Memory | heap in use and at peak, allocation count, scene size, undo depth |
 
 Shortcuts: Ctrl+Z, Ctrl+Shift+Z (or Ctrl+Y), Ctrl+S, Ctrl+D, Ctrl+A,
-Delete, Esc, W / E / R (gizmo mode), F (focus), F5 to F8 (play controls).
+Delete, Esc, W / E / R (gizmo mode), F (focus), F5 to F8 (play controls),
+Ctrl+Shift+P or F1 (command palette). Your own bindings come first (see
+below).
+
+### Command palette, shortcuts and themes
+
+The **command palette** (Ctrl+Shift+P, F1, or View > Command palette)
+lists every action the editor has, plugin actions included, filtered as
+you type. Choosing an action with no required arguments runs it; for the
+others the palette keeps the name and you add `key=value` arguments
+(`camera.zoom factor=0.5`, or JSON), as in the console.
+
+**Shortcuts** are actions too: `shortcut.set {"chord": "ctrl+shift+k",
+"action": "select.all"}` binds a chord to an action line (with arguments
+if you like) and `"action": null` removes it. Unknown actions and
+malformed chords are refused. A project can set them in `quasar.toml`:
+
+```toml
+theme = "midnight"
+
+[shortcuts]
+"ctrl+shift+k" = "select.all"
+"ctrl+alt+z" = "camera.zoom factor=0.5"
+```
+
+**Themes**: `dark` (default), `light` and `midnight`, from View or
+`theme.set {"name": "light"}`.
+
+The window **draws only when something changed**: input, a performed
+action (from the window, the console or an agent), new files in the
+shown asset folder, a drag, or a running game. An idle editor uses no GPU
+and checks for work at 60 Hz (about 0.2 ms of CPU each time with a
+10,000-node scene). `stats` returns the frame and action times and heap
+use the Profiler and Memory panels show; the `quasar-editor` binary
+counts its allocations (feature `memory-stats`, part of `gui`), and a
+project's editor binary can do the same with
+`stats::counting_probe`.
 
 Every gesture is **one** editor action, the same one an agent would send:
 a click is `select`, a whole gizmo drag is one `transform.translate`,
@@ -133,6 +171,26 @@ Games draw their own content in the viewport with a
 `gui::ViewportPainter` (set as `cli::Context::painter`); it is called after
 the grid and before markers and gizmos. Text uses DejaVu Sans, embedded in
 the editor.
+
+### AI agents (MCP)
+
+`cargo editor mcp` (or `quasar-editor mcp`) is a Model Context Protocol
+server on stdin and stdout, so any agent that speaks MCP drives the
+editor without glue code. Every action, plugin actions included, is a
+tool with its own description and JSON Schema (`transform.translate` is
+the tool `transform_translate`); `editor_state`, `editor_scene` and
+`editor_view` (a PNG of the workbench) read it back. A refused action
+comes back as a tool error the model can read.
+
+By default the server runs its own headless editor on the project's main
+scene (`--scene FILE` for another). With `--remote ADDR` it attaches to an
+editor that is already open with `gui --remote ADDR` (or `serve`), so a
+person and an agent work in the same window. Either way each call is one
+`editor.do`, like every other front end. To add it to an MCP client:
+
+```json
+{"mcpServers": {"mygame-editor": {"command": "cargo", "args": ["editor", "mcp"], "cwd": "/path/to/mygame"}}}
+```
 
 The older `EditorShell` (one fixed layout with a schematic view) remains
 for games that embed an editor in their own window; it draws into
@@ -231,3 +289,46 @@ remote control (`freeze`, `unfreeze`, `step`, `tick`, and the
 `game/src/main.rs` shows the `--remote` mode a game needs. The `play` gate
 (`editor-hello-editor` tests) plays, steps and stops both ways and checks
 the document is byte-identical afterwards.
+
+### Reloading game code
+
+With separate-process play, the editor restarts the game when its code
+changes: list the folders to watch in `quasar.toml` (the template watches
+`game/src`):
+
+```toml
+play_watch = ["game/src"]
+```
+
+The editor checks at most twice a second while playing; when a watched
+file is newer it stops the game and runs `play_command` again on the same
+scene, so `cargo run` rebuilds it first. This is a process restart, not a
+live code swap. Swapping a dynamic library inside the running editor was
+left out on purpose: Rust has no stable ABI between builds, so any type
+whose layout changed would corrupt memory, and the restart already takes
+only as long as the incremental build plus a scene load.
+
+## Performance
+
+Every performance target in the design is a budget in
+`examples/editor-hello/budgets.json`, checked by
+`python3 tools/check_budgets.py --only editor-hello-editor` (part of
+`tools/full_checks.py`). `cargo editor bench` measures the editor itself,
+headless, on generated scenes, and `tools/editor_relink.py` measures a
+rebuild after a game change:
+
+| Target | Metric | Budget | Measured (cloud container, 4 cores) |
+|---|---|---|---|
+| Relink after a one-line game change | `relink_s` | 10 s | 1.7 s |
+| The shipped game never builds the editor | `game_editor_crates` | 0 | 0 |
+| Open to first frame (10,000 nodes) | `first_frame_ms` | 1,500 ms | 100 to 190 ms |
+| One action, and its undo (10,000 nodes) | `action_p99_ms`, `undo_p99_ms` | 1 ms | 0.35 ms, 0.04 ms |
+| Idle: no drawing, near-zero CPU | `idle_redraws`, `idle_frame_ms` | 0, 1 ms | 0, 0.15 ms |
+| Viewport overlays (1,000 shown nodes) | `overlay_ms` | 1 ms | 0.2 ms |
+| Scene tree, 100,000 nodes, 60 fps scrolling | `tree_frame_p99_ms` | 16.7 ms | 1.2 ms |
+| Enter play (10,000 nodes) | `play_enter_ms` | 200 ms | 80 to 95 ms |
+
+The bench drives the same `Workbench` the window shows, so it measures the
+CPU side of a frame; the GPU then draws only the frames the redraw check
+lets through (`idle_redraws` counts those). The idle and overlay numbers
+are timed on the CPU, not on a GPU.

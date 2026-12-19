@@ -6,6 +6,13 @@
 //! assets = "assets"                       # default
 //! # Separate-process play: `{scene}` and `{addr}` are filled in.
 //! play_command = ["cargo", "run", "-p", "editor-hello", "--", "--scene", "{scene}", "--remote", "{addr}"]
+//! # Restart separate-process play (rebuilding the game) when these change.
+//! play_watch = ["game/src"]
+//! theme = "dark"                          # dark, light or midnight
+//!
+//! [shortcuts]                             # chord = action line
+//! "ctrl+shift+b" = "brush.delete"
+//! "f9" = "camera.zoom factor=0.5"
 //! ```
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -27,6 +34,13 @@ pub struct Project {
     pub assets: PathBuf,
     /// The command that runs the game for separate-process play.
     pub play_command: Option<Vec<String>>,
+    /// Folders or files (relative to `root`) whose changes restart
+    /// separate-process play with the rebuilt game.
+    pub play_watch: Vec<PathBuf>,
+    /// The editor's theme.
+    pub theme: Option<String>,
+    /// Keyboard shortcuts: chord to action line.
+    pub shortcuts: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +50,11 @@ struct File {
     main_scene: Option<PathBuf>,
     assets: Option<PathBuf>,
     play_command: Option<Vec<String>>,
+    #[serde(default)]
+    play_watch: Vec<PathBuf>,
+    theme: Option<String>,
+    #[serde(default)]
+    shortcuts: std::collections::BTreeMap<String, String>,
 }
 
 impl Project {
@@ -64,6 +83,9 @@ impl Project {
                 .unwrap_or_else(|| PathBuf::from("scenes/main.scene.json")),
             assets: file.assets.unwrap_or_else(|| PathBuf::from("assets")),
             play_command: file.play_command,
+            play_watch: file.play_watch,
+            theme: file.theme,
+            shortcuts: file.shortcuts,
         })
     }
 

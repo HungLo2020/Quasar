@@ -2,9 +2,9 @@
 //! (`Transform` with `translation`, `rotation` as `[x, y, z, w]` and
 //! `scale`), composed through parents for the viewport, picking and
 //! gizmos. Plain `f32` math so the editor core needs no math crate.
-use quasar_scene::Scene;
+use quasar_scene::{Node, Scene};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The component the editor treats as the node transform.
 pub const TRANSFORM: &str = "Transform";
@@ -204,12 +204,18 @@ pub fn local(scene: &Scene, id: &str) -> Option<Xform> {
 /// World transforms of every node (identity for nodes without a
 /// `Transform`), composed through parents.
 pub fn world_transforms(scene: &Scene) -> BTreeMap<String, Xform> {
+    let index = node_index(scene);
     let mut out: BTreeMap<String, Xform> = BTreeMap::new();
-    fn resolve(scene: &Scene, id: &str, out: &mut BTreeMap<String, Xform>, depth: u32) -> Xform {
+    fn resolve(
+        index: &HashMap<&str, &Node>,
+        id: &str,
+        out: &mut BTreeMap<String, Xform>,
+        depth: u32,
+    ) -> Xform {
         if let Some(x) = out.get(id) {
             return *x;
         }
-        let Some(node) = scene.node(id) else {
+        let Some(node) = index.get(id) else {
             return Xform::IDENTITY;
         };
         let own = node
@@ -218,25 +224,45 @@ pub fn world_transforms(scene: &Scene) -> BTreeMap<String, Xform> {
             .map(Xform::from_value)
             .unwrap_or_default();
         let world = match &node.parent {
-            Some(p) if depth < 256 => resolve(scene, p, out, depth + 1).then(&own),
+            Some(p) if depth < 256 => resolve(index, p, out, depth + 1).then(&own),
             _ => own,
         };
         out.insert(id.to_owned(), world);
         world
     }
     for node in &scene.nodes {
-        resolve(scene, &node.id, &mut out, 0);
+        resolve(&index, &node.id, &mut out, 0);
     }
     out
 }
 
+/// Nodes by ID (`Scene::node` searches the list; large scenes look many
+/// nodes up through this instead).
+pub fn node_index(scene: &Scene) -> HashMap<&str, &Node> {
+    scene.nodes.iter().map(|n| (n.id.as_str(), n)).collect()
+}
+
 /// The world transform of a node's parent (identity at the top level).
 pub fn parent_world(scene: &Scene, id: &str) -> Xform {
-    scene
-        .node(id)
-        .and_then(|n| n.parent.clone())
-        .map(|p| world_transforms(scene).get(&p).copied().unwrap_or_default())
-        .unwrap_or_default()
+    // Compose up the parent chain only (usually a few links, so a search
+    // per link beats indexing the whole scene).
+    let mut chain = Vec::new();
+    let mut at = scene.node(id).and_then(|n| n.parent.as_deref());
+    while let Some(p) = at
+        && chain.len() < 256
+    {
+        let Some(node) = scene.node(p) else { break };
+        chain.push(node);
+        at = node.parent.as_deref();
+    }
+    chain.iter().rev().fold(Xform::IDENTITY, |world, node| {
+        let own = node
+            .components
+            .get(TRANSFORM)
+            .map(Xform::from_value)
+            .unwrap_or_default();
+        world.then(&own)
+    })
 }
 
 #[cfg(test)]

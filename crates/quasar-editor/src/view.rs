@@ -270,10 +270,11 @@ impl ViewCamera {
 /// Nodes the viewport shows: those with a `Transform`, by world transform.
 pub fn shown(scene: &Scene, hidden: &[String]) -> BTreeMap<String, Xform> {
     let mut world = xform::world_transforms(scene);
+    let index = xform::node_index(scene);
     world.retain(|id, _| {
         !hidden.iter().any(|h| h == id)
-            && scene
-                .node(id)
+            && index
+                .get(id.as_str())
                 .is_some_and(|n| n.components.contains_key(xform::TRANSFORM))
     });
     world
@@ -327,8 +328,9 @@ pub fn markers(
     selection: &[String],
 ) -> Vec<ViewPaint> {
     let mut out = Vec::new();
+    let index = xform::node_index(scene);
     for (id, x) in world {
-        if let Some(parent) = scene.node(id).and_then(|n| n.parent.as_ref())
+        if let Some(parent) = index.get(id.as_str()).and_then(|n| n.parent.as_ref())
             && let Some(px) = world.get(parent)
             && let Some((a, b)) = view.project_segment(px.translation, x.translation)
         {
@@ -353,6 +355,15 @@ pub fn markers(
         let Some(at) = view.project(x.translation) else {
             continue;
         };
+        // Off screen: nothing to draw.
+        let r = view.rect;
+        if at[0] < r.x - 16.0
+            || at[1] < r.y - 16.0
+            || at[0] > r.x + r.width + 16.0
+            || at[1] > r.y + r.height + 16.0
+        {
+            continue;
+        }
         let selected = selection.contains(id);
         let color = if selected { SELECTED } else { MARKER };
         out.push(ViewPaint::Marker {
@@ -360,8 +371,8 @@ pub fn markers(
             size: if selected { 12.0 } else { 9.0 },
             color,
         });
-        let name = scene
-            .node(id)
+        let name = index
+            .get(id.as_str())
             .map(|n| {
                 if n.name.is_empty() {
                     id.as_str()
