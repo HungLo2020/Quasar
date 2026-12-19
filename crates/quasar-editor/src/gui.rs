@@ -432,7 +432,9 @@ fn fade(mut paint: Vec<ViewPaint>, alpha: f32) -> Vec<ViewPaint> {
             ViewPaint::Line { color, .. }
             | ViewPaint::Polyline { color, .. }
             | ViewPaint::Marker { color, .. }
-            | ViewPaint::Text { color, .. } => color,
+            | ViewPaint::Text { color, .. }
+            | ViewPaint::Rect { color, .. }
+            | ViewPaint::Image { tint: color, .. } => color,
         };
         color[3] = (f32::from(color[3]) * alpha) as u8;
     }
