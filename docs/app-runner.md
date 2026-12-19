@@ -137,7 +137,25 @@ reports that state.
 `max_frame_wait` (upper bound on one wait, keeps the loop responsive) and an
 optional `frame_interval` (minimum wall-clock spacing between application
 frames). Invalid timing, a zero wait or a zero frame interval is rejected before
-the event loop is created.
+the event loop is created. `pacing` chooses how the loop waits between frames:
+`FramePacing::Wait` (default) sleeps until the next frame is due, `Poll` never
+sleeps but still honours `frame_interval`.
+
+`desktop_errors` decides what a failed desktop hint update does (for example
+the X11 opaque region after a resize): `DesktopErrorPolicy::Log` (default)
+prints each new error once and carries on, `Ignore` carries on silently (the
+error stays in `GameWindow::desktop_error`) and `Fail` ends the application,
+the behaviour before 0.2.33. `GameWindow` does not retry a failing size every
+frame. `GameWindow::inner_size()` is cached and kept current from resize and
+scale events, so hot paths make no X11 round trip; `refresh_size()` asks the
+platform again after changing the size outside the event stream.
+
+`Application` and `DesktopApplication` are implemented for `&mut A`, so
+`run(&mut game, config)` leaves the game state with the caller after the loop
+ends. On the integrated engine layer, `run_windowed` also exposes raw device
+events (`DeviceEvents`: raw mouse motion for first-person look, buttons, wheel)
+and window and device events together in arrival order (`NativeEvents`), next
+to `WindowEvents`.
 
 ## Focus, suspend and lifecycle
 
@@ -232,6 +250,7 @@ AppConfig {
     max_frame_wait: Duration::from_millis(16),
     frame_interval: None,
     pacing: FramePacing::Wait, // or Poll: never wait between frames
+    desktop_errors: DesktopErrorPolicy::Log, // or Ignore, Fail
 }
 ```
 

@@ -45,21 +45,27 @@ cargo install --locked --git https://github.com/HungLo2020/Quasar --features gui
 0.20 requires it); run `rustup update` first if `rustc --version` is older.
 Keep `--locked`: without it `cargo install` ignores Quasar's `Cargo.lock`
 and builds against whatever dependency versions are newest that day. Started outside a project,
-`quasar-editor` opens the **launcher**: recent projects, a New project form
-(folder, name, and where Quasar comes from: this release's tag, a branch
-or a local checkout) and Open folder. Opening a project builds its editor
-with Cargo, showing the progress, and starts it. The same from a terminal:
+`quasar-editor` opens the **launcher**: recent projects (double-click one to
+open it), a New project form and Open folder. The form takes a project
+name, which can be any title ("Space Game" becomes the package
+`space-game`; the title stays the window title and README heading), the
+folder (default `~/games/<package>`) and where Quasar comes from (this
+release's tag, a branch or a local checkout); a line under it shows what
+will be made where. A new project is a git repository with a first commit.
+Opening a project builds its editor with Cargo, showing how many crates
+have compiled, and starts it. The same from a terminal:
 
 ```sh
-quasar-editor new ~/games/spacegame     # the template, renamed; a git repository
-quasar-editor open ~/games/spacegame    # build the project's editor and open it
-quasar-editor projects                  # the launcher's list
+quasar-editor new ~/games/space-game --name "Space Game"   # the template, renamed; git repo + first commit
+quasar-editor open ~/games/space-game                       # build the project's editor and open it
+quasar-editor projects                                      # the launcher's list
 ```
 
-`new` takes `--name`, `--quasar-tag TAG`, `--quasar-branch BRANCH` or
-`--quasar-path DIR`, and `--no-git`. The template is built into the editor,
-so it needs no network beyond Cargo's own. Inside the project, `cargo
-editor` opens the editor directly.
+`new` takes `--name` (any title; the package name is made from it, and
+without it from the folder name), `--quasar-tag TAG`, `--quasar-branch
+BRANCH` or `--quasar-path DIR`, and `--no-git`. The template is built into
+the editor, so it needs no network beyond Cargo's own. Inside the project,
+`cargo editor` opens the editor directly.
 
 ## Writing the game's code
 
@@ -67,13 +73,16 @@ The editor edits the game's Rust code too, so a project never needs another
 program.
 
 - **Code panel** (tabbed with the viewport): tabs, a file tree with quick
-  open (Ctrl+P), project search (Ctrl+Shift+F) and a Problems list; syntax
+  open (Ctrl+P), project search (Ctrl+Shift+F) and a Problems list
+  (`✗ message (file:line)`, this project's files only); opening a file
+  brings the Code tab forward; syntax
   colours for Rust, TOML, JSON, WGSL and Markdown; multiple cursors
   (Ctrl+D, Alt+click), find and replace, go to line (Ctrl+G), bracket
   matching, auto-indent and pairs, comment toggling (Ctrl+/), line moves and
   grouped undo.
 - **rust-analyzer**, when it is installed (`rustup component add
-  rust-analyzer`): completion (Ctrl+Space), hover, go to definition (F12),
+  rust-analyzer`): completion (Ctrl+Space), hover (as plain text; hovering an
+  error or warning shows its message), go to definition (F12),
   references, rename (F2) and errors as you type. `cargo check` (Code >
   Check) adds its problems, and rustfmt formats a file (Code > Format file;
   `format_on_save = true` in `quasar.toml` formats every save).
@@ -81,7 +90,8 @@ program.
   colours, scrollback, selection, bracketed paste and several terminals
   (Code > New terminal).
 
-The **Code menu** writes the game's code for you:
+The **Code menu** writes the game's code for you. Each item opens a form
+(name, fields like `hp: f32 = 100`, query, schedule, target component):
 
 | Menu item | Action | What it writes |
 |---|---|---|
@@ -181,17 +191,17 @@ same through remote control.
 
 With feature `gui` (a project's `cargo editor`, or `quasar-editor gui
 --scene level.scene.json`) the window is the **workbench**
-(`quasar_editor::workbench`): a menu bar (File, Edit, View, Play), a
+(`quasar_editor::workbench`): a menu bar (File, Edit, View, Code, Play, Window), a
 toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
 / Step / Stop) and dockable panels:
 
 | Panel | What it does |
 |---|---|
 | Scene | node tree with folding and a filter; `+ Node` adds a child of the selection; right-click for Duplicate, Delete, Hide, Lock, Focus |
-| Viewport | grid, node markers, parent links and labels; click to select (Shift/Ctrl toggles), drag gizmo handles, right-drag orbits, middle-drag (or Shift+right) pans, wheel zooms |
-| Inspector | the primary selection's name and components as a property grid (vectors, colours, numbers, text, assets; rotations as Euler degrees), Add / remove component |
+| Viewport | grid, node markers, parent links and labels (on a dark backing; nearest and selected labels win, crowded ones move down a line or hide); click to select (Shift/Ctrl toggles), drag gizmo handles, right-drag orbits, middle-drag (or Shift+right) pans, wheel zooms |
+| Inspector | the primary selection's name and components as a property grid (vectors, colours, numbers, text, assets; rotations as Euler degrees), every field of each component with defaults filled in for fields the scene file leaves out; **Add component** opens a menu of the components the node doesn't have yet; remove component |
 | Assets | the asset folder as tiles with PNG thumbnails: double-click a folder to enter it or a scene to instance it; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and References (see Assets below) |
-| Console | the action log, and a line that runs typed actions (`camera.zoom factor=0.5` or JSON) |
+| Console | the action log (follows new lines; long arguments shortened; panel moves and tab switches left out), and a line that runs typed actions (`camera.zoom factor=0.5` or JSON) |
 | History | the undo stack with Undo / Redo |
 | Profiler | window frame times, how many frames drew, and the latest actions with their times |
 | Memory | heap in use and at peak, allocation count, scene size, undo depth |
@@ -229,9 +239,10 @@ The layout is saved with the editor session. Agents arrange panels with
 
 The **command palette** (Ctrl+Shift+P, F1, or View > Command palette)
 lists every action the editor has, plugin actions included, filtered as
-you type. Choosing an action with no required arguments runs it; for the
-others the palette keeps the name and you add `key=value` arguments
-(`camera.zoom factor=0.5`, or JSON), as in the console.
+you type. Choosing an action with no required arguments runs it; one with
+required arguments opens a form with a field per argument (required ones
+first), and errors show in the form. The console still takes `key=value`
+arguments (`camera.zoom factor=0.5`, or JSON) for any action.
 
 **Shortcuts** are actions too: `shortcut.set {"chord": "ctrl+shift+k",
 "action": "select.all"}` binds a chord to an action line (with arguments

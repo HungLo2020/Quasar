@@ -15,9 +15,14 @@ made on.
 
 - **Try it:** `cargo run -p pong`, `cargo run -p starfall` or
   `cargo run -p engine-hello` (the integrated engine layer in about 60 lines)
-- **Start a game:** copy the
-  [project template](https://github.com/HungLo2020/Quasar/tree/main/templates/game);
+- **Start a game:** run `quasar-editor` for the launcher, or
+  `quasar-editor new ~/games/my-game` (install and details in the
+  [editor guide](editor.md#starting-a-project-the-launcher-and-new)); it
+  makes a project from the
+  [project template](https://github.com/HungLo2020/Quasar/tree/main/templates/game).
   `cargo run` runs the game and `cargo editor` opens its editor
+- **See examples:** the [examples](examples.md) page lists every example
+  game and demo and what it shows
 - **Pick crates:** the [crate directory](crates.md) says what each crate is for
   and links its guide
 - **Understand the design:** [Architecture](architecture.md) and the

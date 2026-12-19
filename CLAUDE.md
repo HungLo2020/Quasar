@@ -1,0 +1,11 @@
+# Working in Quasar
+
+- Docs must always be up to date. Every change that adds, changes or removes
+  behaviour updates the guide in `docs/`, the crate or example README and the
+  top-level README in the same commit, and adds an entry under `## Unreleased`
+  in the newest page of `docs/changelog/changelog/`. Rules for wiki pages:
+  [docs/wiki.md](docs/wiki.md). Check with `python3 tools/run_wiki.py check`.
+- Never cut a release (version bump, tag, the `update-and-push` skill) unless
+  the project owner has said to.
+- Stress-test voxel work with the existing `examples/voxel-blocks`
+  (`budgets.json`, `tools/check_budgets.py`); don't add another block game.

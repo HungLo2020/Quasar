@@ -22,6 +22,12 @@ The first run creates `.venv-wiki/` with the packages in
 
 ## Rules
 
+- **Docs change with the code, always.** Every change that adds, changes or
+  removes behaviour updates, in the same commit, the guide in `docs/`, the
+  crate or example README and the top-level README that describe it, plus an
+  entry under `## Unreleased` in the changelog. New examples go on the
+  [examples](examples.md) page. A release is not cut while any doc describes
+  something that is no longer true.
 - **Every directory has one index.** `index.md` (or `README.md`, `home.md`, or
   a page named after the directory) links to every other page in that
   directory and to each child directory's index. `tools/check_docs.py` fails

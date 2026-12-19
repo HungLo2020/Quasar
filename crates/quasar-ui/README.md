@@ -1,17 +1,19 @@
 # quasar-ui
 
 Renderer-independent retained UI shared by games, development tools and the
-future optional Quasar editor. The current controls support main menus, pause
-screens, options dialogs, HUD widgets, modal confirmations and overlays.
-Games can use it independently, without requiring a Quasar app runner, ECS,
-editor or one specific renderer.
+optional Quasar editor. The controls support main menus, pause screens, options
+dialogs, HUD widgets, modal confirmations and overlays, and the editor's
+docked workbench is built from the same widgets. Games can use it
+independently, without requiring a Quasar app runner, ECS, editor or one
+specific renderer.
 
-The editor and visual tilemap tools will use these same public widgets and
-Quasar's window/input/rendering infrastructure on one caller-owned VulkanicGAL
+The editor and the tile map tools use these same public widgets and Quasar's
+window/input/rendering infrastructure on one caller-owned VulkanicGAL
 device/frame, without Qt/KDE/GTK or a separate editor UI framework. General
-controls belong in `quasar-ui`; editor-specific workflows belong in the
-optional tools. Docking, trees/tables/inspectors and live embedded viewports
-are planned, not implemented. See the [shared UI architecture and roadmap](../../docs/ui.md).
+controls belong in `quasar-ui`; editor-specific workflows belong in
+`quasar-editor`. Docking (`dock::DockArea`), trees, property inspectors, live
+embedded viewports and an accessibility tree are implemented; tables are not
+yet. See the [shared UI architecture](../../docs/ui.md).
 
 `quasar-ui` owns a retained widget tree, layout, focus, modal scopes,
 interaction state, text editing and caller-defined actions. It owns no window,
@@ -108,12 +110,15 @@ game semantics.
 | `Button` | Keyboard activation or pointer release over original target | yes |
 | `Slider` | Bounded, stepped float value | yes |
 | `Checkbox` | Boolean toggle | yes |
-| `Select` | One-of-many option list | yes |
+| `Select` | One-of-many choice; a click opens a drop-down of its options (mouse, arrows, Enter, Escape) | yes |
 | `Tabs` | One-of-many tab row | yes |
 | `TextInput` | Committed text, cursor/anchor, max length, password | yes |
 | `Progress` | Bounded read-only bar | no |
 | `Image` | Texture id + source rect + size | no |
-| `List` | Selectable row list with scroll index | yes |
+| `List` | Selectable rows that fill the list's height, scroll with the wheel and keep the keyboard selection in view (`Ui::list_scroll`, `scroll_list_to`, `list_at_end`) | yes |
+| `VirtualList` | Thousands of fixed-height rows; paints only the rows in view, as slots the game fills | yes |
+| `RichText` | Words, key caps and inline images in wrapped rows | no |
+| `Custom` | A cell the game paints itself, with layout, clipping, hit tests and pointer events | when `focusable` |
 | `Binding` | Rebindable action label/value row | yes |
 | `Spacer` | Flexible gap | no |
 
@@ -148,13 +153,17 @@ physical pixels: `update` takes a viewport `Rect`, a DPI `scale` and safe-area
   how to turn the captured event into a binding string.
 - Navigation: `next`/`previous` cycle focus order. `up`/`down` change a focused
   list/select/tab selection or otherwise cycle focus. `left`/`right` adjust
-  sliders/selects/tabs or move the text caret. Spatial grid navigation is not
-  implemented. `activate` activates the focused control; `cancel` emits
+  sliders/selects/tabs or move the text caret.
+  `set_focus_navigation(FocusNavigation::Directional)` makes every arrow move
+  focus to the nearest widget in that direction on screen instead. `activate` activates the focused control; `cancel` emits
   `Cancelled` and clears text-field focus when applicable. The caller owns
   page and modal dismissal.
 - Focus feedback changes immediately. Keyboard/controller navigation suppresses
   stationary-pointer hover until the mouse moves again. Hover follows menu
-  choices without stealing text editing focus. Buttons activate on release
+  choices without stealing text editing focus; `set_hover_policy(HoverPolicy::Independent)`
+  keeps hover from moving focus at all (desktop style). Hit tests are
+  half-open (`Rect::contains`; `contains_inclusive` keeps the old test), so a
+  point on a shared edge hits exactly one widget. Buttons activate on release
   over the original target, allowing drag-away cancellation; tabs select the
   clicked tab.
 
@@ -298,7 +307,7 @@ claim. Layout is O(nodes) per update and allocates only event/measure buffers.
   measured by a supplied `TextMeasure` and drawn by the game/renderer. `render2d`
   uses the existing bitmap font; `text`/`text-render2d` add shaped TTF/OTF text
   and glyph atlases.
-- No rich text or inline images. Labels are single-line unless created with
+- Rich text and inline images use `Widget::RichText`. Labels are single-line unless created with
   `Widget::wrapped_label` (`LabelWrap::Word`), which wraps in both the bitmap and
   shaped paths and grows the label height during layout. Long text is the caller's responsibility to
   truncate or clip.
@@ -308,7 +317,7 @@ claim. Layout is O(nodes) per update and allocates only event/measure buffers.
   bridges values. Games own schema, validation and file format (both demos use
   game-owned TOML).
 - `List` draws all items; use `Widget::VirtualList` for long lists.
-- Docking, split panes, trees, tables and property inspectors remain planned
-  shared-UI extensions.
+- Docking (`dock`, `dock::DockArea`), trees (`tree`) and property inspectors
+  (`property`) exist; tables are not built yet.
 - One `Ui` targets one viewport; a second window (`quasar-app`'s
   `open_window`) uses its own `Ui`.

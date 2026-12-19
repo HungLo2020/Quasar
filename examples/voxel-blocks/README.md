@@ -59,3 +59,34 @@ view radius) and tick timings. `--screenshot` renders offscreen and reports
 the voxel renderer's CPU prepare time. `--benchmark-file` writes the same
 numbers as JSON. `--no-occlusion` disables connectivity culling for
 comparison.
+
+## Server, networking, packs and pipelines
+
+The same world runs as a 20 Hz server with mobs and an ordered tick
+(`--server`), and over `quasar-replicate` with this game's own wire format
+(`VoxelCodec`):
+
+```sh
+cargo run --release -p voxel-blocks -- --server --autoplay --ticks 200      # headless server tick
+cargo run --release -p voxel-blocks -- --listen --ticks 100 --radius 2      # singleplayer: server + player in one process
+cargo run --release -p voxel-blocks -- --serve 127.0.0.1:25600 --clients 2  # dedicated TCP server
+cargo run --release -p voxel-blocks -- --connect 127.0.0.1:25600 --name player
+cargo run --release -p voxel-blocks -- --connect 127.0.0.1:25600 --name bot1
+```
+
+The server steps a tick only when every client's command for it has
+arrived, so a run gives the same results over TCP, UDP or the in-memory
+link. `--pack DIR` layers a data pack over the base blocks (repeatable; see
+`tests/packs/`), `--far N` adds far-terrain LOD levels beyond the view
+radius, `--pipeline FILE` draws through a shader-pack pipeline (for example
+`assets/pipelines/dusk/pipeline.json`, see the
+[frame composer](../../docs/render-graph.md)) and `--sculpted` adds
+bevelled stone and valley mist. `--help` lists every option.
+
+## Stress testing and budgets
+
+Voxel Blocks is Quasar's voxel stress test. [`budgets.json`](budgets.json)
+sets time and memory budgets for headless runs (settle time, tick mean and
+p99, heap and RSS peaks, worker-count independence), checked by
+`python3 tools/check_budgets.py --only voxel-blocks` and by
+`tools/full_checks.py` before every release.

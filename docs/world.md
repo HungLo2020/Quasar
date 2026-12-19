@@ -57,7 +57,26 @@ the same plans (tested by comparing full plan sequences).
 `CellStore` (`MemoryStore`, `DirStore` writing
 `<root>/<level>/<x>.<y>.<z>.cell` atomically). `Persistence` combines them
 with `save`, `load`, `load_or(generate)` and `save_all` (cell order). Games
-with region files or compressed voxel data supply their own codec or store.
+with their own region formats or compressed voxel data supply their own codec
+or store. `CellStore::sync` flushes a store's open files to disk.
+
+`RegionStore` packs many cells into one region file
+(`<root>/<level>/r.<rx>.<ry>.<rz>.qreg`, 32 x 1 x 32 cells by default for
+chunk columns), so a large streamed world is not hundreds of thousands of
+small files. The format is Quasar's own; cell bytes come from the game's
+codec, so compression stays the codec's choice. Writes are copy-on-write per
+cell (new data goes to free sectors first, then the table entry moves), so a
+crash mid-write leaves the old cell intact. Each cell keeps a last-write
+timestamp, and a cell larger than `max_in_region` goes to its own overflow
+file.
+
+`StoreWorker` runs any `CellStore` on its own thread so loads and saves do
+not stall the tick: `load` returns a `LoadHandle` at once (loads go before
+queued writes), `save` and `delete` are queued and coalesced (a cell saved
+many times between writes is written once), a load of a cell with a write
+still waiting is answered from that write, `prefetch` warms cells ahead of
+need, `flush` is a barrier for save points and shutdown, failed writes come
+back through `take_errors`, and `stats` counts the work.
 
 ## Runtime integration
 

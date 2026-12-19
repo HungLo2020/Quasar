@@ -1,0 +1,36 @@
+# Examples
+
+Every example is an ordinary package in the workspace: run it with
+`cargo run -p <package>`. Most also run headless (`--headless`) for tests and
+screenshots; each README lists its options.
+
+## Games and demos
+
+| Example | Package | What it shows |
+|---|---|---|
+| [Pong](https://github.com/HungLo2020/Quasar/tree/main/examples/pong) | `pong` | The first consumer: 2D draw lists, desktop app, headless CLI, replays, rebindable controls and packaging |
+| [Starfall](https://github.com/HungLo2020/Quasar/tree/main/examples/starfall) | `starfall` | Playable 3D reference game: shared 3D and 2D frame, jobs, assets, audio, replays, config, localised menus with a controls screen, profiling |
+| [Tilequest](https://github.com/HungLo2020/Quasar/tree/main/examples/tilequest) | `tilequest` | Scrolling top-down quest on layered tile maps, collision, replays, indexed retro rendering |
+| [Falling Sand](https://github.com/HungLo2020/Quasar/tree/main/examples/falling-sand) | `falling-sand` | Cellular sand with Rapier 2D obstacles, spatial queries and retro menus |
+| [Physics Playground](https://github.com/HungLo2020/Quasar/tree/main/examples/physics-playground) | `physics-playground` | First-person Rapier 3D: character control, blocks, triggers, raycasts, animated agents and navigation |
+| [Nightwatch](https://github.com/HungLo2020/Quasar/tree/main/examples/nightwatch) | `nightwatch` | First-person zombie survival: shadows, normal maps, clustered lights, fog, animated models, navigation, networked bots |
+| [Graveyard](https://github.com/HungLo2020/Quasar/tree/main/examples/graveyard) | `graveyard` | A walkable foggy night scene: height fog, lantern scattering, drifting mist and a cookie flashlight |
+| [Voxel Blocks](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-blocks) | `voxel-blocks` | Block world with MattMC-style defaults: streamed terrain, block models with AO, slabs, block and sky light, place/remove, listen-server networking. It is also the voxel stress test |
+| [Voxel Drift](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-drift) | `voxel-drift` | Diggable smooth asteroid with LOD, ship grids that split into Rapier bodies, voxels and meshes on one HDR scene |
+
+## Engine layer and editor
+
+| Example | Package | What it shows |
+|---|---|---|
+| [Engine Hello](https://github.com/HungLo2020/Quasar/tree/main/examples/engine-hello) | `engine-hello` | The smallest game on the integrated engine layer, using only the `quasar` umbrella crate |
+| [Editor Hello](https://github.com/HungLo2020/Quasar/tree/main/examples/editor-hello) | `editor-hello`, `editor-hello-editor` | The project template as a workspace member: the game and its own editor binary ([editor guide](editor.md)) |
+| [Host-driven](https://github.com/HungLo2020/Quasar/tree/main/examples/host-driven) | `host-driven` | A legacy-style game that keeps its own loop and storage while driving Quasar's runtime ([bridges](bridges.md)) |
+
+## Rendering, audio and harnesses
+
+| Example | Package | What it shows |
+|---|---|---|
+| [Composition](https://github.com/HungLo2020/Quasar/tree/main/examples/composition) | `quasar-composition` | A 3D cube and 2D HUD on one caller-owned VulkanicGAL device and frame |
+| [Framebuffer](https://github.com/HungLo2020/Quasar/tree/main/examples/framebuffer) | `framebuffer` | A CPU-drawn RGBA8 framebuffer presented through `quasar-render-2d` |
+| [Audio](https://github.com/HungLo2020/Quasar/tree/main/examples/audio) | `audio-example` | Music, spatial effects, buses, procedural audio and offline WAV output without a sound device |
+| [App Stress](https://github.com/HungLo2020/Quasar/tree/main/examples/app-stress) | `app-stress` | Internal harness for `quasar-app`'s phases, input, timing and lifecycle |

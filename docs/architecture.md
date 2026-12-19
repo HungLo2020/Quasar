@@ -98,7 +98,7 @@ widget measurement, editing and drawing. See [text](text.md) for audits,
 fallback/licensing policy, measurements and limitations.
 
 `quasar-ui` is the shared retained UI foundation for games, development tools
-and the future optional Quasar editor. Its current controls support menus,
+and the optional Quasar editor. Its controls support menus,
 pause screens, options dialogs, HUD widgets, modal confirmations and overlays.
 It owns widget trees, layout, focus, modal scopes, text editing and
 consumed-input reporting,
@@ -108,15 +108,16 @@ feature appends quads to the caller's `quasar-render-2d` canvas on the same GAL
 frame, so UI never creates a device or submission. See [shared UI](ui.md) for
 the audit, composition model, themes, editor roadmap and current limitations.
 
-The future editor and visual tilemap tools use this same public UI API and
-Quasar's window/input/rendering infrastructure. General-purpose controls,
-including docking, trees, tables, inspectors and embedded viewports, belong in
-the shared libraries; editor-specific document/workspace coordination belongs
-in the optional tool. These advanced controls and the editor executable are
-not implemented yet. The editor depends on the UI, with no reverse dependency
-from games or UI libraries, and uses no Qt/KDE/GTK widget toolkit. Essential
-editing operations must also work through public Rust APIs and CLI/headless
-workflows, preserving ordinary Cargo projects and optional runner adoption.
+The optional editor (`quasar-editor`, see [editor](editor.md)) and its tile
+map tools use this same public UI API and Quasar's window/input/rendering
+infrastructure. General-purpose controls (docking, trees, property inspectors,
+embedded viewports, the accessibility tree) live in `quasar-ui`;
+editor-specific document/workspace coordination lives in `quasar-editor`. The
+editor depends on the UI, with no reverse dependency from games or UI
+libraries, and uses no Qt/KDE/GTK widget toolkit. A game builds its own editor
+binary and the shipped game never compiles it. Essential editing operations
+also work through public Rust APIs and CLI/headless workflows, preserving
+ordinary Cargo projects and optional runner adoption.
 
 `quasar-sim` is an optional deterministic simulation layer built on generic
 game-owned state. It reuses `quasar-core::FixedStep` for scheduling, records

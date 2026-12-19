@@ -1,34 +1,34 @@
 # Shared UI architecture
 
 `quasar-ui` is the independently consumable retained UI foundation for games,
-development tools and the future optional Quasar editor. Its implemented
-controls support main menus, pause screens, settings dialogs, HUD widgets,
-modal confirmations and overlays. This delivers the game UI foundation of
-[#43](https://github.com/HungLo2020/Quasar/issues/43); the issue's expanded
-game/editor UI contract is not complete yet.
+development tools and the optional Quasar editor. Its controls support main
+menus, pause screens, settings dialogs, HUD widgets, modal confirmations and
+overlays, and the editor's docked workbench is built from the same widgets
+([#43](https://github.com/HungLo2020/Quasar/issues/43), done).
 
 ## Shared game and editor UI
 
-The optional editor and visual tilemap tools will use `quasar-ui`,
-`quasar-window`, `quasar-input`, optional `quasar-app`, and Quasar renderers
-composed on one caller-owned VulkanicGAL device/frame. They use the same public
-widgets as ordinary games, without Qt, KDE widgets, Kirigami, GTK or a separate
-editor UI framework. Reusable controls belong in `quasar-ui`; editor-specific
-document/workspace coordination belongs in the optional editor application.
+The optional [editor](editor.md) and its tile map tools use `quasar-ui`,
+`quasar-window`, `quasar-input`, `quasar-app`, and Quasar renderers composed on
+one caller-owned VulkanicGAL device/frame. They use the same public widgets as
+ordinary games, without Qt, KDE widgets, Kirigami, GTK or a separate editor UI
+framework. Reusable controls belong in `quasar-ui`; editor-specific
+document/workspace coordination belongs in `quasar-editor`.
 
-The remaining work is tracked separately:
+What was built for the editor is in `quasar-ui` for any game or tool:
 
-- [#44](https://github.com/HungLo2020/Quasar/issues/44): reusable docking,
-  split panes, trees, tables, inspectors and related general-purpose controls.
-- [#45](https://github.com/HungLo2020/Quasar/issues/45): live embedded 2D/3D
-  viewports with shared GAL targets, input mapping and resource lifetimes.
-- [#46](https://github.com/HungLo2020/Quasar/issues/46): optional editor shell.
-- [#20](https://github.com/HungLo2020/Quasar/issues/20): visual tilemap editor.
+- docking with movable, resizable panels ([Docking](#docking)), trees
+  (`tree`) and property inspectors (`property`)
+  ([#44](https://github.com/HungLo2020/Quasar/issues/44)); tables are not
+  built yet;
+- live embedded 2D/3D viewports on shared GAL targets (`viewport`,
+  `viewport_target`, feature `viewport-gpu`)
+  ([#45](https://github.com/HungLo2020/Quasar/issues/45));
+- an accessibility tree with an AccessKit bridge (feature `accesskit`).
 
-These tools and advanced controls are planned, not shipped. Essential editing
-operations must also be exposed through public Rust APIs and CLI/headless
-workflows. Games keep their own world model, ordinary Cargo commands and the
-choice of which Quasar crates to adopt.
+Essential editing operations are also exposed through public Rust APIs and
+CLI/headless workflows. Games keep their own world model, ordinary Cargo
+commands and the choice of which Quasar crates to adopt.
 
 ## Current ownership
 
@@ -123,12 +123,15 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
 | `Button` | Keyboard activation or pointer release over original target → `Pressed(ActionId)` | yes |
 | `Slider` | Bounded/stepped float; drag and arrow keys → `Changed` | yes |
 | `Checkbox` | Boolean toggle → `Changed(Bool)` | yes |
-| `Select` | One-of-many list → `Changed(UInt)` | yes |
+| `Select` | One-of-many choice with a chevron; a click opens a drop-down of its options (mouse, arrows, Enter, Escape) → `Changed(UInt)`; `Ui::open_select`, `set_open_select`, `select_option_rect` | yes |
 | `Tabs` | One-of-many tab row → `Changed(UInt)` | yes |
 | `TextInput` | Committed text, cursor/anchor, max length, password | yes |
 | `Progress` | Read-only bounded bar | no |
 | `Image` | Texture id, optional source rect, size | no |
-| `List` | Selectable rows with scroll index | yes |
+| `List` | Selectable rows that fill the list's height, scroll with the wheel and keep the keyboard selection in view; `Ui::list_scroll`, `set_list_scroll`, `scroll_list_to`, `list_at_end` | yes |
+| `VirtualList` | Many thousands of rows of a fixed height; paints only the rows in view (`Ui::visible_rows`, `scroll_to_row`) as slots the game fills | yes |
+| `RichText` | Words, key caps and inline images in wrapped rows (see [Rich text](#rich-text)) | no |
+| `Custom` | A cell the game paints itself (item slot, model preview, map) that still takes part in layout, clipping, hit tests and pointer events | when `focusable` |
 | `Binding` | Rebindable action label/value row | yes |
 | `Spacer` | Flexible gap | no |
 
@@ -146,15 +149,26 @@ geometry.
   nothing on first launch" class of bug in the demos.
 - `next`/`previous` cycle the focus order. `up`/`down` change a focused
   list/select/tab selection or otherwise cycle focus. `left`/`right` adjust
-  sliders/selects/tabs or move the text caret. Spatial navigation through grids
-  is not implemented. `activate` activates the focused control; `cancel` emits
+  sliders/selects/tabs or move the text caret. With
+  `Ui::set_focus_navigation(FocusNavigation::Directional)` every arrow instead
+  moves focus to the nearest focusable widget in that direction on screen
+  (grids, two-column menus, toolbars above lists); the default `TreeOrder`
+  keeps tree order. `activate` activates the focused control; `cancel` emits
   `Cancelled` and clears text-field focus when applicable. The caller owns
   page and modal dismissal.
 - Selection feedback changes in the same update as navigation, without fading
   the previous focus border. Mouse movement selects hovered menu controls;
-  keyboard/controller navigation suppresses hover until the mouse moves again.
-  Hover does not steal focus from a text field being edited, and text fields
-  acquire pointer focus on click.
+  keyboard/controller navigation suppresses hover until the mouse moves again
+  (`HoverPolicy::FocusFollowsHover`, the default). With
+  `Ui::set_hover_policy(HoverPolicy::Independent)` hovering never moves focus
+  and `hovered` always says whether the pointer is over a widget, so hover and
+  focus can both be highlighted (desktop style). Hover does not steal focus
+  from a text field being edited, and text fields acquire pointer focus on
+  click.
+- Hit tests are half-open: `Rect::contains` and `Viewport::contains` include
+  the left and top edges but not the right and bottom ones, so a point on an
+  edge two widgets share hits exactly one of them. `Rect::contains_inclusive`
+  keeps the old test. `Clipboard` is `Send + Sync`, so `Ui` is `Sync`.
 - Buttons activate on release over the button where the press began. Dragging
   outside cancels the click; returning inside before release allows activation.
   Tabs select the clicked tab directly.
@@ -199,8 +213,11 @@ track `WidgetState { hovered, pressed, hover_t, focus_t, press_t }`. Hover and
 press amounts can animate; `focus_t` switches immediately between 0 and 1. Focus
 is drawn with a distinct border, so keyboard users get visible focus equivalent to
 mouse hover. Text is always literal or localized; no widget conveys state by
-colour alone. There is no accessibility tree/screen-reader bridge in this
-milestone; those primitives are provided rather than a platform integration.
+colour alone. `Ui::access_tree` describes the interface for screen readers
+(roles, names, values, states, bounds), screen-reader requests arrive in
+`UiInput::access`, and feature `accesskit` (on `quasar-ui`, `quasar-window` and
+`quasar-app`) connects it to the platform through AccessKit; see the
+[crate README](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-ui/README.md).
 
 ## Rendering integration
 
@@ -283,7 +300,8 @@ measurable rather than anecdotal.
   by a supplied `TextMeasure` and drawn by the game or the bitmap font. Enable
   `text`/`text-render2d` for TTF/OTF shaping and glyph atlases (see
   [text](text.md)).
-- No rich text or inline images. Labels are single-line by default;
+- Labels are single-line by default (rich text with inline images is
+  `Widget::RichText`);
   `Widget::wrapped_label` / `LabelWrap::Word` wraps at the available width (or
   `max_width`) and layout grows the label's height, using greedy word wrapping
   for bitmap/monospace measures and shaped wrapping with `quasar-text`.
@@ -293,12 +311,12 @@ measurable rather than anecdotal.
   integration.
 - No persistence/validation/translation loading. `config` only bridges values;
   both demos own their TOML schema.
-- No accessibility tree or screen-reader bridge.
-- No virtualized list recycling; `List` draws all items.
+- `List` lays out all of its items; use `VirtualList` for very long lists.
 - No tables yet. Docking (`dock`), trees (`tree`), property inspectors
   (`property`) and embedded viewports (`viewport`) exist; see
   [Docking](#docking).
-- One `Ui` targets one viewport; multi-window is not modelled.
+- One `Ui` targets one viewport; for several windows (`quasar-app`'s
+  `open_window`) use one `Ui` per window.
 - Audits are read-only and cover MicroMages, Jackal, MissileCommand and MattMC.
   BlackOps was unavailable locally and was not inspected.
 

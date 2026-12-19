@@ -5,7 +5,8 @@ ordinary Cargo projects, their simulation, and their application loop. Each
 Quasar crate can be used independently.
 
 **Wiki:** <https://hunglo2020.github.io/Quasar/> is the searchable guide to
-every crate and system, built from [`docs/`](docs/index.md). Preview it with
+every crate and system, built from [`docs/`](docs/index.md); every example is
+listed in [docs/examples.md](docs/examples.md). Preview it with
 `python3 tools/run_wiki.py`; see [maintaining the wiki](docs/wiki.md) before
 adding or moving a page.
 
@@ -62,7 +63,8 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `examples/falling-sand` | Interactive cellular sand with Rapier 2D obstacles, dynamic ball, spatial queries and retro menus | quasar-app, input, physics, spatial, render-2d, ui, profile |
 | `examples/physics-playground` | First-person Rapier 3D playground with character control, blocks, balls, triggers, raycasts, animated AI agents and navigation | quasar-app, input, physics, spatial, animation, nav, render-2d/3d, profile |
 | `examples/nightwatch` | First-person zombie survival: directional/spotlight shadows, normal maps, clustered per-pixel 3D lights/materials, night fog, animated weapons/enemies, obstacle navigation, shared GAL world/weapon/HUD passes and independent headless simulation | Selected rendering/input/nav/audio crates; optional app runner |
-| `examples/voxel-blocks` | Block world with MattMC-style defaults: streamed 16³ terrain, per-block models with AO, native half-height slabs, block and sky light, cutout/translucent layers, connectivity culling, first-person place/remove and a hotbar | voxel crates, quasar-app, input, jobs, render-2d |
+| `examples/graveyard` | Walkable foggy night scene: height fog, lantern light scattering, drifting mist and a cookie flashlight | quasar-app, core, frame, input, render-3d, optional window |
+| `examples/voxel-blocks` | Block world with MattMC-style defaults: streamed 16³ terrain, per-block models with AO, native half-height slabs, block and sky light, cutout/translucent layers, connectivity culling, first-person place/remove and a hotbar; also a 20 Hz server, listen/TCP networking, data packs and the voxel stress test (`budgets.json`) | voxel crates, quasar-app, input, jobs, render-2d |
 | `examples/voxel-drift` | Space Engineers-style scene: diggable smooth asteroid with LOD and seam skirts, ship grids of oriented/multi-cell/sloped blocks that split into drifting Rapier bodies; voxels and meshes composed on one HDR scene with mining particles, scorch decals and an outlined drone | voxel crates, quasar-physics (`voxel`), quasar-app, input, jobs, render-2d/3d |
 | `examples/app-stress` | Internal integration harness: frame/fixed phases, explicit input consumption, jobs/async assets, paused ticks, resize/fullscreen and deterministic headless hashes | quasar-app, input, jobs, render-2d, window |
 
@@ -106,12 +108,12 @@ Jackal, BlackOps and MicroMages audit and migration matrix.
 
 The desktop example submits a 640×400 logical canvas to `quasar-render-2d`,
 which draws GPU quads and font atlas sprites through VulkanicGAL. It uses
-native X11/Wayland on Linux; window/surface integration also has Win32 and macOS
-paths through winit/ash-window. Only Linux has been verified so far. Native
-Vulkan requires a Vulkan 1.3 driver with dynamic rendering, synchronization2,
-and timeline semaphores. macOS additionally needs a compatible Vulkan
-portability driver; distribution of that runtime is future work. x86-64 is the
-verified architecture; arm64 and riscv64 remain unverified targets.
+native X11/Wayland on Linux; windows come from winit, which also covers
+Windows and macOS. Graphics go through wgpu (behind VulkanicGAL), which picks
+Vulkan or OpenGL ES on Linux, DirectX 12 or Vulkan on Windows and Metal on
+macOS, so no extra driver bundle is needed there. Only Linux has been verified
+so far: x86-64 is the verified architecture; Windows, macOS, arm64 and riscv64
+remain unverified targets.
 
 Quasar has an optional editor, `quasar-editor`, built on `quasar-ui` with no
 Qt/KDE/GTK dependency. A game project builds its own editor binary
@@ -121,8 +123,7 @@ control, action scripts and an MCP server for AI agents can do too; play mode,
 an asset browser, domain tools (tile maps, voxel structures, brush maps,
 animation clips) and plugins are included. See [docs/editor.md](docs/editor.md).
 Controller support is available through `quasar-input`'s optional
-`gilrs` backend and pure event API; advanced 3D rendering remains a future
-addition. Audio is provided by `quasar-audio`; see
+`gilrs` backend and pure event API. Audio is provided by `quasar-audio`; see
 [the audio audit and feature matrix](docs/history/audio-audit.md) and
 [the implementation report](docs/history/audio-implementation-report.md).
 
@@ -397,8 +398,10 @@ Tile maps are edited in the editor with the `tilemap` domain tool (feature
 
 ## License
 
-Quasar is licensed under the MIT License. See [LICENSE](LICENSE). The imported
-VulkanicGAL source retains its upstream provenance as documented in
+Quasar is licensed under the MIT License. See [LICENSE](LICENSE), except
+`quasar-compat-hotspot`, which is GPL-2.0-only because it ports HotSpot code.
+VulkanicGAL no longer contains imported source (it re-exports wgpu from
+crates.io); its history is in
 [crates/vulkanic-gal/UPSTREAM.md](crates/vulkanic-gal/UPSTREAM.md).
 
 The [indexed 2D and live tilemap guide](docs/retro-rendering.md) covers preloaded

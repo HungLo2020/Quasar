@@ -86,6 +86,36 @@ length-prefixed framing for games that want a stream socket. The tests in
 deny and timeout paths, UDP and TCP, late joins, interest changes and budget
 priority.
 
+### Byte streams: a game's own protocol
+
+`Server` and `Client` speak Quasar's own wire format. A game that must speak
+an existing protocol byte for byte (its own established format, a
+third-party server, a ported game) uses the stream layer instead. The engine
+keeps the plumbing: non-blocking IO, read and write buffering, backpressure,
+accept and connect, idle timeouts, buffer and connection limits
+(`StreamConfig`), per-connection `StreamStats`, and packets delivered one at
+a time in arrival order. The game supplies what defines its protocol:
+
+- `Framing`: how the byte stream splits into packets. `LengthPrefixed` has
+  `u32_le` and VarInt (`varint`) length prefixes with the game's size cap.
+- `StreamCipher`s, one per direction, over the whole byte stream (length
+  prefixes included), switched on mid-connection (`set_ciphers`). Bytes
+  already read but not yet decoded are deciphered with the new cipher, so a
+  switch applies from exactly the next byte.
+- `PacketTransform`: a per-packet transform with the game's own header, for
+  example compression above a size threshold.
+- Stages: any `Copy` type the game defines (handshake, login, play, ...), set
+  per connection with `StreamServer::set_stage`. The engine puts nothing on
+  the wire itself: no handshake, no keepalive.
+
+`StreamConnection` wraps one stream (`TcpStream` or the in-memory
+`memory_stream_pair`), `StreamListener` accepts them (`TcpListener`,
+`MemoryListener`) and `StreamServer` runs many connections: call
+`update(now_ms)`, then `receive()` one packet at a time and
+`take_events()` for connects and disconnects. No threads are created. The
+TCP transport of `Server`/`Client` is itself a `StreamConnection` with
+`u32` framing.
+
 ### Prediction and lag compensation
 
 `Prediction<M>` runs a game's `PredictionModel` (state, input, `step`) on

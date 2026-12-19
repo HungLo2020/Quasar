@@ -47,6 +47,7 @@ nav:
   - Home: index.md
   - Getting started:
       - Crates: crates.md
+      - Examples: examples.md
       - Architecture: architecture.md
   - Engine layer:
       - Decision record: engine-layer.md

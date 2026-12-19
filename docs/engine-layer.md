@@ -49,6 +49,23 @@ world outside the ECS is only a migration step, not the end state.
 `Extract` and `Render`. `Shutdown` runs once (ordered). The clock defaults
 to 20 Hz with a catch-up cap and supports freeze, single-step and sprint.
 
+Time past the catch-up cap follows the clock's `Backlog` policy: `Drop`
+(default; skip ahead, as a Minecraft server does), `Keep` (run it in later
+frames) or `DropWhole` (drop the whole ticks past the cap but keep the
+fraction into the next tick, so interpolation does not jump after a hitch,
+as Minecraft's client timer does). `run_server`'s `FixedRate` pacing honours
+the same policy.
+
+A game can plan ticks itself: insert a `FramePlanner` resource holding a
+`TickPlanner` (a trait, or any `FnMut(&Clock, Duration) -> TickPlan`
+closure) and each frame asks it how many ticks to run and what
+interpolation to render with, in place of the clock's accumulator. Use it
+to tick on exactly the frames a reference implementation's timer does, or
+to take ticks from the network, lock-step input or a replay. Freeze, `step`
+and sprint still work around it; `Clock::ticks_this_frame()` and
+`interpolation()` report the plan, and `Clock::plan_with` does the same for
+code that drives the clock itself.
+
 ### Executors
 
 * **Parallel** (default): non-conflicting systems run at the same time.
@@ -79,6 +96,8 @@ Exclusive systems (`fn(&mut World)`) work in every mode.
   pauses (no replay on resume) and stops it (finish the stage, run
   `Shutdown`, report saving progress); panics and `AppExit::fail` errors
   arrive in the client as `ServerEvent`s through `ListenServerPlugin` (#123).
+  `ListenServer::builder()` names the server thread and sets its stack size
+  (`thread_name`, `stack_size`, `handle`, then `spawn`).
 * Roles: standalone, client, server, listen (server and client in one
   process and one app over an in-memory transport). An integrated server on
   its own thread uses `Role::Server`, so it runs the dedicated server's

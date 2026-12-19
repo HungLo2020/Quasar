@@ -85,6 +85,10 @@ cargo run -p nightwatch --no-default-features --features graphics -- \
 cargo run -p nightwatch -- --autoplay --no-audio --frames 180 \
   --resolution 960x540 --benchmark-file /tmp/nightwatch-profile.json
 
+# Networked bot match: N bots against a 60 Hz server over a simulated network
+# (quasar-replicate prediction and lag-compensated hits); prints the results.
+cargo run -p nightwatch --no-default-features -- --net-bots 64 --ticks 300
+
 cargo test -p nightwatch --no-default-features
 cargo test -p nightwatch --test render -- --ignored --test-threads=1
 ```

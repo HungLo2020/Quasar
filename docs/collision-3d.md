@@ -8,10 +8,11 @@ collision-only FPS: no dynamic rigid-body integration is needed.
 ## Reusing the library
 
 ```toml
-quasar-physics = { version = "0.2.20", default-features = false, features = ["dim3"] }
+# Quasar crates are not on crates.io: depend on a release tag of the repository.
+quasar-physics = { git = "https://github.com/HungLo2020/Quasar", tag = "v0.2.33", default-features = false, features = ["dim3"] }
 # Optional CPU model-data fitting, without a decoder or renderer:
 # features = ["dim3", "model-assets"]
-quasar-nav = { version = "0.2.20", features = ["physics3d"] } # optional
+quasar-nav = { git = "https://github.com/HungLo2020/Quasar", tag = "v0.2.33", features = ["physics3d"] } # optional
 ```
 
 `dim3::{Shape3, PlacedShape3, RigidPose3, Bounds3, CapsuleController3}` are
