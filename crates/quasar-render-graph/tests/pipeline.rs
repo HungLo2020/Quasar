@@ -352,7 +352,7 @@ fn packs_use_compute_mrt_ping_pong_mipmaps_images_and_options() {
         ["noise", "split", "accumulate", "checker", "final"]
     );
     let target = OffscreenTarget::new(&gpu, 16, 16).unwrap();
-    let mut frame = |pipeline: &mut DataPipeline| {
+    let frame = |pipeline: &mut DataPipeline| {
         let rgba = target
             .render(&gpu, |gpu, t| {
                 pipeline.scene_target(gpu, t.width, t.height, t.format)?;

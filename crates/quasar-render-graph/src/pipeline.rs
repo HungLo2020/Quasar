@@ -65,8 +65,9 @@
 //! `@location` order after the scene colour at `@location(0)`.
 //! [`DataPipeline::geometry_program`] returns the WGSL (with the option
 //! constants) and the attachments; renderers that support programs
-//! (`quasar-render-voxel`'s `VoxelPassOptions::program`,
-//! `quasar-render-3d`'s `LitRenderer3D::with_program`) document the inputs
+//! (`quasar-render-voxel`'s `VoxelPassOptions::programs`,
+//! `quasar-render-3d`'s `LitRenderState3D::set_program_outputs` with a
+//! `with_fragment_shader` program) document the inputs
 //! (the vertex contract) their programs receive.
 //!
 //! With a [`crate::Composer`], [`crate::Composer::set_post`] routes every

@@ -122,6 +122,34 @@ forking a renderer:
   `VoxelPassOptions::gbuffer` is set. Composer features see only colour and
   depth, so G-buffers are for renderers that know the pipeline.
 
+Full shader packs (the kind players install) need more than a chain of
+full-screen passes, so a pipeline file can also use:
+
+- **Several outputs per pass** (`"outputs": ["albedo", "data"]`): the
+  fragment returns a struct with one `@location(i)` per output.
+- **Target options**: a fixed `"size": [w, h]` instead of `scale`,
+  `"clear_color"` or `"keep": true` (keep the contents between passes and
+  frames), `"mipmaps": true` (the chain is rebuilt after each write) and
+  `"ping_pong": true` (two copies: a pass reads the latest and writes the
+  other, and the engine flips them, for temporal accumulation).
+- **Compute passes** (`"compute": { "workgroup": [8, 8] }`): `cs` writes
+  its outputs as storage textures; by default one invocation per texel.
+- **Images** (`"images": [{ "name": "noise", "path": "noise.png" }]`)
+  loaded from the pack and read by name. Packs load from a directory or
+  any `PackFiles` source (`DataPipeline::with_files`).
+- **Options and conditions**: `"options"` are switches or numbers the
+  player changes with `set_option`; shaders see each as a WGSL constant,
+  and a pass with `"condition": "bloom"` (or `"!bloom"`,
+  `"quality >= 2"`) runs only while it holds.
+- **Geometry programs** (`"programs"`): the pack's own shader for each kind
+  of scene draw (`terrain_solid`, `terrain_cutout`, `terrain_translucent`,
+  `entities`, `hand`, `sky`, `weather`, `shadow`), with the G-buffers it
+  writes. `geometry_program(kind)` returns the WGSL and attachments;
+  `VoxelPassOptions::programs` and `LitRenderState3D::set_program_outputs`
+  (with `with_fragment_shader`) draw with them, so G-buffer contents are
+  defined by the pack. The voxel renderer documents the vertex inputs its
+  programs receive on `VoxelPrograms`.
+
 Voxel Blocks ships the `dusk` pack (`assets/pipelines/dusk`: dusk sky from
 depth, distance haze, half-resolution bloom, grade, vignette); run it with
 `--pipeline examples/voxel-blocks/assets/pipelines/dusk/pipeline.json`.
