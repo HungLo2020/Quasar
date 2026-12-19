@@ -357,6 +357,8 @@ struct Parts {
     status: Option<NodeId>,
     palette_input: Option<NodeId>,
     palette_list: Option<NodeId>,
+    /// Plugin panel pictures: image ID and file.
+    images: Vec<(u64, std::path::PathBuf)>,
 }
 
 /// One entry of the asset panel: a folder or a file.
@@ -402,6 +404,10 @@ pub struct Workbench {
     palette_items: Vec<crate::ActionInfo>,
     /// Seconds since a stats panel last refreshed.
     stats_age: f32,
+    /// Seconds since open documents' files were last checked on disk.
+    disk_age: f32,
+    /// Seconds since unsaved documents were last copied for recovery.
+    autosave_age: f32,
     /// [`Workbench::world`] without a drag preview, for the scene it was
     /// computed from ([`Editor::scene_key`] and the hidden nodes).
     world_cache: std::cell::RefCell<Option<(WorldKey, SharedWorld)>>,
@@ -450,6 +456,8 @@ impl Workbench {
             palette: None,
             palette_items: Vec::new(),
             stats_age: 0.0,
+            disk_age: 0.0,
+            autosave_age: 0.0,
             world_cache: Default::default(),
         }
     }
@@ -499,6 +507,11 @@ impl Workbench {
             .iter()
             .map(|(path, id)| (*id, editor.assets_root().join(path)))
             .collect()
+    }
+
+    /// Image IDs and files of the pictures plugin panels show.
+    pub fn images(&self) -> Vec<(u64, std::path::PathBuf)> {
+        self.parts.images.clone()
     }
 
     /// Rescans the asset folder (after files changed on disk).
@@ -787,7 +800,13 @@ impl Workbench {
             self.perform_action(editor, action);
         }
         if save_docs {
-            self.perform_action(editor, EditorAction::DocSave { path: None });
+            self.perform_action(
+                editor,
+                EditorAction::DocSave {
+                    path: None,
+                    force: false,
+                },
+            );
         }
         std::mem::take(&mut self.out)
     }
@@ -820,6 +839,13 @@ impl Workbench {
         self.status_text(editor).hash(&mut h);
         self.drag.is_some().hash(&mut h);
         self.hot.is_some().hash(&mut h);
+        // Animated tool drawing (such as animated tiles) changes with time.
+        let now = crate::plugin::preview_ms();
+        for tool in &editor.plugins().tools {
+            if let Some(period) = tool.animation.as_ref().and_then(|a| a(editor)) {
+                (now / u64::from(period.max(16))).hash(&mut h);
+            }
+        }
         h.finish()
     }
 
@@ -912,6 +938,7 @@ impl Workbench {
                 self.generation += 1;
             }
         }
+        self.watch_documents(editor, dt);
         self.sync_layout(editor);
         self.ensure_built(editor, measure);
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
@@ -928,6 +955,30 @@ impl Workbench {
                 .set_text(status, UiText::literal(self.status_text(editor)));
         }
         std::mem::take(&mut self.out)
+    }
+
+    /// About once a second, notices files of open documents changed by
+    /// other programs; while something is unsaved, writes recovery
+    /// copies every [`crate::docs::AUTOSAVE_SECONDS`].
+    fn watch_documents(&mut self, editor: &mut Editor, dt: f32) {
+        self.disk_age += dt;
+        if self.disk_age >= 1.0 {
+            self.disk_age = 0.0;
+            if let Some(change) = editor.check_documents().last() {
+                self.status = change.message();
+            }
+        }
+        if !editor.documents().any_dirty() {
+            self.autosave_age = 0.0;
+            return;
+        }
+        self.autosave_age += dt;
+        if self.autosave_age >= crate::docs::AUTOSAVE_SECONDS {
+            self.autosave_age = 0.0;
+            if let Err(e) = editor.autosave_documents() {
+                self.status = format!("autosave failed: {e}");
+            }
+        }
     }
 
     fn status_text(&self, editor: &Editor) -> String {
@@ -2454,7 +2505,23 @@ fn build_panel(
         _ => match editor.plugins().panel(panel) {
             Some(p) => {
                 let items = (p.build)(editor);
-                plugin_items(ui, content, &items, parts, cmd, row);
+                // Plugin panels (a tile palette...) can be taller than
+                // their dock: they scroll.
+                let scroll = add(
+                    ui,
+                    content,
+                    Widget::Panel {
+                        layout: PanelLayout::Stack {
+                            direction: StackDirection::Vertical,
+                            gap: 3.0,
+                        },
+                        padding: Edges::ZERO,
+                        clip: true,
+                        scrollable: true,
+                    },
+                    LayoutItem::fill(),
+                );
+                plugin_items(ui, scroll, &items, parts, cmd, row);
             }
             None => {
                 add(
@@ -2517,18 +2584,113 @@ fn plugin_items(
                 parts.named.push((format!("button:{text}"), b));
             }
             PanelItem::Row(children) => {
-                let r = add(ui, parent, hstack(3.0, Edges::ZERO), line);
+                let height = children
+                    .iter()
+                    .map(|c| item_height(c, row))
+                    .fold(row, f32::max);
+                let r = add(
+                    ui,
+                    parent,
+                    hstack(3.0, Edges::ZERO),
+                    LayoutItem::size(Length::Fill, Length::Fixed(height)),
+                );
                 for child in children {
                     let cell = add(
                         ui,
                         r,
                         vstack(0.0, Edges::ZERO),
-                        LayoutItem::size(Length::Fill, Length::Fixed(row)),
+                        LayoutItem::size(Length::Fill, Length::Fixed(height)),
                     );
                     plugin_items(ui, cell, std::slice::from_ref(child), parts, cmd, row);
                 }
             }
+            PanelItem::Image {
+                file,
+                source,
+                size,
+                label: text,
+                request,
+                on,
+            } => {
+                let id = image_id(file);
+                if !parts.images.iter().any(|(i, _)| *i == id) {
+                    parts.images.push((id, file.clone()));
+                }
+                let cell = add(
+                    ui,
+                    parent,
+                    vstack(1.0, Edges::ZERO),
+                    LayoutItem::size(Length::Fill, Length::Fixed(item_height(item, row))),
+                );
+                let frame = add(ui, cell, hstack(0.0, Edges::ZERO), fixed(size[0], size[1]));
+                if *on {
+                    let accent = ui.theme().accent;
+                    let _ = ui.set_style(
+                        frame,
+                        Some(NodeStyle {
+                            background: Some(accent),
+                            border: None,
+                            radius: 2.0,
+                        }),
+                    );
+                }
+                add(
+                    ui,
+                    frame,
+                    Widget::Image {
+                        image: id,
+                        source: Some(Rect::new(source[0], source[1], source[2], source[3])),
+                        size: Vec2::new(size[0], size[1]),
+                    },
+                    fixed(size[0], size[1]),
+                );
+                if let Some(request) = request {
+                    let a = cmd(parts, Command::Act(request.clone()));
+                    let b = add(
+                        ui,
+                        cell,
+                        button(text, a),
+                        LayoutItem::size(Length::Fill, Length::Fixed(row)),
+                    );
+                    if *on {
+                        let active = ui.theme().button_active;
+                        let _ = ui.set_colors(
+                            b,
+                            Some(WidgetColors {
+                                background: Some(active),
+                                ..WidgetColors::default()
+                            }),
+                        );
+                    }
+                    parts.named.push((format!("button:{text}"), b));
+                }
+            }
         }
+    }
+}
+
+/// Image IDs of plugin panel pictures start here.
+pub const IMAGE_BASE: u64 = 0x494d_0000_0000; // "IM"
+
+/// A stable image ID for a picture file.
+fn image_id(file: &std::path::Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    file.hash(&mut h);
+    IMAGE_BASE | (h.finish() & 0xffff_ffff)
+}
+
+/// How tall a plugin item is in a panel with rows `row` units tall.
+fn item_height(item: &PanelItem, row: f32) -> f32 {
+    match item {
+        PanelItem::Image { size, request, .. } => {
+            size[1] + if request.is_some() { row + 1.0 } else { 0.0 }
+        }
+        PanelItem::Row(children) => children
+            .iter()
+            .map(|c| item_height(c, row))
+            .fold(row, f32::max),
+        _ => row,
     }
 }
 

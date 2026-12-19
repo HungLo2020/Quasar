@@ -59,6 +59,33 @@ pub enum ViewPaint {
         text: String,
         color: Rgba,
     },
+    /// A filled rectangle from `min` to `max` (use a translucent colour
+    /// for overlays).
+    Rect {
+        min: [f32; 2],
+        max: [f32; 2],
+        color: Rgba,
+    },
+    /// The `source` rectangle (x, y, width, height in pixels) of a PNG
+    /// file, stretched over `min`..`max` and multiplied by `tint`. The
+    /// window loads each file once; a file it cannot read draws nothing.
+    Image {
+        file: std::path::PathBuf,
+        source: [f32; 4],
+        min: [f32; 2],
+        max: [f32; 2],
+        tint: Rgba,
+        flip: ImageFlip,
+    },
+}
+
+/// How a [`ViewPaint::Image`] is mirrored: `transpose` swaps its axes
+/// first (Tiled's diagonal flag), then `x` and `y` mirror it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImageFlip {
+    pub x: bool,
+    pub y: bool,
+    pub transpose: bool,
 }
 
 /// The viewport camera for one frame: [`CameraState`] fitted to a

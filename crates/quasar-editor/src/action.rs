@@ -204,6 +204,21 @@ pub enum EditorAction {
     DocSave {
         #[serde(default)]
         path: Option<String>,
+        /// Overwrite the file even if it changed on disk since it was read.
+        #[serde(default)]
+        force: bool,
+    },
+    #[serde(rename = "doc.reload")]
+    DocReload { path: String },
+    #[serde(rename = "doc.check")]
+    DocCheck {},
+    #[serde(rename = "doc.autosave")]
+    DocAutosave {},
+    #[serde(rename = "doc.recover")]
+    DocRecover {
+        path: String,
+        #[serde(default)]
+        discard: bool,
     },
     #[serde(rename = "doc.close")]
     DocClose {
@@ -729,8 +744,38 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "doc.save",
-            "Writes a plugin document, or every changed one when path is left out.",
-            object(json!({"path": {"type": "string"}}), &[]),
+            "Writes a plugin document, or every changed one when path is left out. Refuses a file that changed on disk since the editor read it unless force.",
+            object(
+                json!({"path": {"type": "string"}, "force": {"type": "boolean"}}),
+                &[],
+            ),
+            false,
+        ),
+        info(
+            "doc.reload",
+            "Reads a plugin document from its file again, dropping its unsaved changes and undo steps.",
+            object(json!({"path": {"type": "string"}}), &["path"]),
+            false,
+        ),
+        info(
+            "doc.check",
+            "Looks for open documents whose files changed on disk: reloads unchanged ones, reports conflicts for ones with unsaved changes.",
+            none.clone(),
+            false,
+        ),
+        info(
+            "doc.autosave",
+            "Writes recovery copies of changed documents now (the window does it every 20 seconds); the files themselves are untouched.",
+            none.clone(),
+            false,
+        ),
+        info(
+            "doc.recover",
+            "Loads the recovery copy an earlier editor session left for a document as unsaved changes, or deletes it with discard.",
+            object(
+                json!({"path": {"type": "string"}, "discard": {"type": "boolean"}}),
+                &["path"],
+            ),
             false,
         ),
         info(

@@ -68,6 +68,18 @@ pub enum PanelItem {
     },
     /// Items side by side.
     Row(Vec<PanelItem>),
+    /// The `source` rectangle (x, y, width, height in pixels) of a PNG
+    /// file, drawn `size` units wide and tall, such as a tile in a
+    /// palette. With a request, a button labelled `label` under the
+    /// picture performs it (`on` shows it pressed).
+    Image {
+        file: std::path::PathBuf,
+        source: [f32; 4],
+        size: [f32; 2],
+        label: String,
+        request: Option<ActionRequest>,
+        on: bool,
+    },
 }
 
 impl PanelItem {
@@ -84,6 +96,26 @@ impl PanelItem {
             label: label.into(),
             request,
             on: false,
+        }
+    }
+
+    /// A picture (see [`PanelItem::Image`]) that performs `request` when
+    /// its button is pressed.
+    pub fn image_button(
+        file: impl Into<std::path::PathBuf>,
+        source: [f32; 4],
+        size: [f32; 2],
+        label: impl Into<String>,
+        on: bool,
+        request: ActionRequest,
+    ) -> Self {
+        Self::Image {
+            file: file.into(),
+            source,
+            size,
+            label: label.into(),
+            request: Some(request),
+            on,
         }
     }
 
@@ -151,6 +183,20 @@ pub type ToolGesture = Arc<dyn Fn(&Editor, &ToolInput) -> Option<ActionRequest> 
 pub type ToolPaint =
     Arc<dyn Fn(&Editor, &ViewCamera, Option<&ToolInput>) -> Vec<ViewPaint> + Send + Sync>;
 
+/// While a tool's viewport drawing animates: how many milliseconds each
+/// of its frames lasts (`None` when nothing moves).
+pub type ToolAnimation = Arc<dyn Fn(&Editor) -> Option<u32> + Send + Sync>;
+
+/// Milliseconds since the editor started: the clock animated tool
+/// drawing (such as animated tiles) runs on.
+pub fn preview_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
 /// A viewport tool (a toolbar button). `tool.select` activates it.
 #[derive(Clone)]
 pub struct ViewportTool {
@@ -158,6 +204,8 @@ pub struct ViewportTool {
     pub label: String,
     pub gesture: ToolGesture,
     pub paint: Option<ToolPaint>,
+    /// Makes the window redraw while the tool's drawing moves.
+    pub animation: Option<ToolAnimation>,
 }
 
 impl ViewportTool {
@@ -171,6 +219,7 @@ impl ViewportTool {
             label: label.into(),
             gesture: Arc::new(gesture),
             paint: None,
+            animation: None,
         }
     }
 
@@ -182,6 +231,15 @@ impl ViewportTool {
         + 'static,
     ) -> Self {
         self.paint = Some(Arc::new(paint));
+        self
+    }
+
+    /// See [`ViewportTool::animation`].
+    pub fn with_animation(
+        mut self,
+        animation: impl Fn(&Editor) -> Option<u32> + Send + Sync + 'static,
+    ) -> Self {
+        self.animation = Some(Arc::new(animation));
         self
     }
 }

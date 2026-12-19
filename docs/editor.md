@@ -264,7 +264,8 @@ editor, from `cli::Context::setup`). A plugin can add:
   Each operation returns its inverse, so `undo` and `redo` step through
   scene edits and document edits in the order they happened. `doc.open`,
   `doc.edit`, `doc.save`, `doc.close` and `doc.list` work on any kind;
-  `Ctrl+S` saves the scene and every changed document;
+  `Ctrl+S` saves the scene and every changed document (see *Autosave,
+  recovery and outside changes* below);
 - **panels**: dock tabs (beside the Console) built from the editor's
   state, whose buttons perform actions;
 - **viewport tools**: toolbar buttons (`tool.select`) that turn one pointer
@@ -279,7 +280,7 @@ A project's editor gets the ones it enables automatically.
 
 | Feature | Files | Actions | Tool |
 |---|---|---|---|
-| `tilemap` | `.tmj` (Tiled), `.tilemap.json` | `tilemap.paint`, `tilemap.erase`, `tilemap.fill` | drag paints, Shift erases, Ctrl+drag fills a rectangle |
+| `tilemap` | `.tmj` (Tiled), `.tilemap.json` | `tilemap.paint`, `.erase`, `.fill`, `.flood`, `.pick`, `.select`, `.copy`, `.delete`, `.layer`, `.layer.add`, `.layer.remove`, `.layer.move`, `.object.add`, `.object.set`, `.object.remove`, `.property`, `.info` (see below) | Paint, Erase, Rect, Fill, Pick and Select modes; in Paint, drag paints, Shift erases, Ctrl+drag fills a rectangle |
 | `voxel` | `.structure.json` (`quasar_voxel_world::structure`) | `voxel.create`, `voxel.place`, `voxel.remove`, `voxel.fill` | click places against a face, Shift+click removes, drag fills a box, Ctrl+drag clears one |
 | `brush` | `quasar-brush` maps (`.brush.json`, or `doc.open` with `kind: "brush-map"`) | `brush.create`, `brush.add`, `brush.move`, `brush.resize`, `brush.delete`, `brush.set`, `brush.insert` | drag adds a box, click selects, Shift+drag moves, Ctrl+click deletes |
 | `animation` | `.clip.json` (`quasar-animation` clips) | `timeline.key`, `timeline.key.delete`, `timeline.key.move`, `timeline.duration`, `timeline.seek`, `timeline.sample` | a Timeline panel with a playhead and per-track keys |
@@ -293,6 +294,63 @@ stamps it into the game's world (`BlockWorld::stamp`), and
 `examples/nightwatch/tests/editor.rs` builds `assets/maps/outpost.json`
 from `tests/editor/outpost.actions` and traces it like the compound.
 `QUASAR_BLESS=1` rewrites the committed files after a script changes.
+
+### Tile maps
+
+Open a map with `doc.open {"path": "maps/level.tmj"}` (or double-click it
+in Assets) and choose the **Tiles** tool. The **Tiles** panel has:
+
+- **modes**: Paint (a drag paints the brush; Shift erases, Ctrl+drag fills
+  a rectangle), Erase, Rect, Fill (bucket fill of the connected area), Pick
+  (eyedropper) and Select; Flip X, Flip Y and Rotate set the brush's flip
+  flags;
+- **selection**: Copy makes the selected tiles a multi-tile stamp that
+  Paint places whole; Delete clears them;
+- **layers**, top first: show or hide each, choose the one the brush
+  paints, move a layer up; `tilemap.layer` changes opacity, offset,
+  parallax and tint, `tilemap.layer.add` and `.remove` edit the list;
+- **palette**: the tileset's tiles as pictures, a page of 48 at a time,
+  with one button per tileset when there are several;
+- **view**: all layers or only the brush's layer, the collision overlay
+  (tiles or layers whose `solid`, `collides` or `collision` property is
+  true, or the brush's `collision_property`), object outlines with names
+  (triggers, objects of class `trigger` or with a true `trigger`
+  property, in orange), animated tiles, and a parallax preview that
+  scrolls each layer against the camera by its parallax factor.
+
+In 2D the viewport draws the tileset images with each layer's opacity,
+tint and offset, culled to the visible tiles. In 3D it draws outlines of
+the brush layer's tiles. Objects are added and changed with
+`tilemap.object.*` (positions and sizes in pixels, as in the file), and
+custom properties of the map, a layer (`layer:<id>`), a tileset
+(`tileset:<index>`), a tile (`tile:<gid>`) or an object
+(`object:<layer>:<id>`) with `tilemap.property` (a null value removes one).
+`tilemap.info` tells an agent what is at a cell or what a tile is. Every
+edit is undoable and validated by `quasar-tilemap` before it is kept; the
+document's raw `set` operation (JSON Pointer edits of the canonical map) is
+there for anything the named actions don't cover.
+
+### Autosave, recovery and outside changes
+
+While a plugin document has unsaved changes, the window writes a recovery
+copy every 20 seconds (`doc.autosave` does it at once) to `.quasar/recovery`
+in the project folder (without a project, `.quasar-recovery` in the asset
+folder); the file itself is only written by a save, and saving or closing
+deletes the copy. If the editor stops with unsaved changes, the document
+reopens as it was saved and offers the copy: **Recover them** (or
+`doc.recover {path}`) loads it as unsaved changes, **Discard** (`doc.recover
+{path, discard: true}`) deletes it.
+
+About once a second the window checks open documents' files
+(`doc.check` does it at once). A file changed by another program reloads
+when the document has no unsaved changes. Under unsaved changes it is a
+conflict: the status bar says so, `doc.save` refuses to overwrite the other
+program's change, and the panel offers **Take the file's** (`doc.reload`)
+or **Keep mine** (`doc.save {force: true}`).
+
+Limitations: the scene itself has no recovery copy yet (only plugin
+documents); tile images are drawn in 2D only; isometric and hexagonal maps
+are not supported by `quasar-tilemap`.
 
 ## Play mode
 

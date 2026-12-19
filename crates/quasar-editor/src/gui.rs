@@ -332,8 +332,19 @@ fn rgba(c: [u8; 4]) -> Color {
     Color(c)
 }
 
-/// Draws [`ViewPaint`]s onto a canvas.
+/// Draws [`ViewPaint`]s onto a canvas ([`ViewPaint::Image`]s are left
+/// out; see [`draw_view_paint_with`]).
 pub fn draw_view_paint(canvas: &mut Canvas, paint: &[ViewPaint]) {
+    draw_view_paint_with(canvas, paint, &mut |_| None);
+}
+
+/// Draws [`ViewPaint`]s onto a canvas, with `texture` giving the texture
+/// of an image file (`None` skips the image).
+pub fn draw_view_paint_with(
+    canvas: &mut Canvas,
+    paint: &[ViewPaint],
+    texture: &mut dyn FnMut(&std::path::Path) -> Option<quasar_render_2d::TextureId>,
+) {
     for p in paint {
         match p {
             ViewPaint::Line { a, b, width, color } => canvas.line(*a, *b, *width, rgba(*color)),
@@ -350,6 +361,66 @@ pub fn draw_view_paint(canvas: &mut Canvas, paint: &[ViewPaint]) {
             ViewPaint::Text { at, text, color } => {
                 canvas.text(*at, &text.to_uppercase(), 1.0, rgba(*color))
             }
+            ViewPaint::Rect { min, max, color } => canvas.rect(
+                Rect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]),
+                rgba(*color),
+            ),
+            ViewPaint::Image {
+                file,
+                source,
+                min,
+                max,
+                tint,
+                flip,
+            } => {
+                if let Some(t) = texture(file) {
+                    let mut sprite = quasar_render_2d::Sprite::new(
+                        t,
+                        Rect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]),
+                    );
+                    sprite.source = Some(Rect::new(source[0], source[1], source[2], source[3]));
+                    sprite.tint = rgba(*tint);
+                    sprite.filter = Some(quasar_render_2d::Filter::Nearest);
+                    canvas.sprite_transformed(
+                        sprite,
+                        quasar_render_2d::SpriteTransform {
+                            transpose: flip.transpose,
+                            flip_x: flip.x,
+                            flip_y: flip.y,
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Image files loaded as textures for [`ViewPaint::Image`] and plugin
+/// panel pictures (`None` when a file could not be read as a PNG).
+#[derive(Default)]
+struct ImageFiles {
+    loaded: BTreeMap<std::path::PathBuf, Option<quasar_render_2d::TextureId>>,
+}
+
+impl ImageFiles {
+    fn get(
+        &mut self,
+        textures: &mut Textures,
+        file: &std::path::Path,
+    ) -> Option<quasar_render_2d::TextureId> {
+        if let Some(t) = self.loaded.get(file) {
+            return *t;
+        }
+        let t = quasar_render_2d::Image::load_png(file)
+            .ok()
+            .map(|image| textures.insert(image));
+        self.loaded.insert(file.to_path_buf(), t);
+        t
+    }
+
+    fn forget(&mut self, textures: &mut Textures) {
+        for t in std::mem::take(&mut self.loaded).into_values().flatten() {
+            textures.remove(t);
         }
     }
 }
@@ -378,6 +449,10 @@ pub struct WorkbenchView {
     /// Loaded thumbnails: image ID to texture (`None` when the file could
     /// not be read as a PNG).
     thumbs: BTreeMap<u64, Option<quasar_render_2d::TextureId>>,
+    /// Full-size image files (viewport images and panel pictures).
+    images: ImageFiles,
+    /// Panel picture IDs given textures, with their files.
+    panel_images: Vec<(u64, std::path::PathBuf)>,
     pointer: Option<[f32; 2]>,
     /// Why the game's renderer could not be made.
     scene_error: Option<String>,
@@ -424,6 +499,8 @@ impl WorkbenchView {
             painter: None,
             scene: None,
             thumbs: BTreeMap::new(),
+            images: ImageFiles::default(),
+            panel_images: Vec::new(),
             pointer: None,
             scene_error: None,
         })
@@ -442,6 +519,10 @@ impl WorkbenchView {
                 self.textures.remove(t);
             }
         }
+        for (id, _) in self.panel_images.drain(..) {
+            self.ui.remove_texture(id);
+        }
+        self.images.forget(&mut self.textures);
     }
 
     fn load_thumbnails(&mut self, bench: &Workbench, editor: &Editor) {
@@ -454,6 +535,19 @@ impl WorkbenchView {
                 self.ui.set_texture(id, t);
             }
             self.thumbs.insert(id, texture);
+        }
+        for (id, file) in bench.images() {
+            if self
+                .panel_images
+                .iter()
+                .any(|(i, f)| *i == id && *f == file)
+            {
+                continue;
+            }
+            if let Some(t) = self.images.get(&mut self.textures, &file) {
+                self.ui.set_texture(id, t);
+            }
+            self.panel_images.push((id, file));
         }
     }
 
@@ -595,6 +689,7 @@ impl WorkbenchView {
             .map_err(|e| quasar_frame::error(e.to_string()))?;
         canvas.clear = BACKGROUND;
         let painter = &mut self.painter;
+        let (images, textures) = (&mut self.images, &mut self.textures);
         self.ui
             .draw_with(&mut canvas, bench.ui(), |canvas, command| {
                 if let PaintCommand::Custom { kind, .. } = command
@@ -618,7 +713,9 @@ impl WorkbenchView {
                     if let Some(p) = painter.as_mut() {
                         p.paint(canvas, &view, editor, &world);
                     }
-                    draw_view_paint(canvas, &bench.tool_paint(editor, &view));
+                    draw_view_paint_with(canvas, &bench.tool_paint(editor, &view), &mut |f| {
+                        images.get(textures, f)
+                    });
                     let mut overlay = crate::view::markers(
                         &view,
                         editor.live_scene().unwrap_or(editor.scene()),
