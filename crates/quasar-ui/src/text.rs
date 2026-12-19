@@ -776,17 +776,7 @@ mod gpu {
                             let y = rect.y
                                 + (index - *scroll) as f32 * row
                                 + (row - layout.height()).max(0.0) * 0.5;
-                            self.draw_layout(
-                                canvas,
-                                &layout,
-                                rect.x + padding,
-                                y,
-                                if index == *selected {
-                                    paint.accent
-                                } else {
-                                    paint.text
-                                },
-                            );
+                            self.draw_layout(canvas, &layout, rect.x + padding, y, paint.text);
                         }
                     }
                     if node.state.focus_t > 0.01 {

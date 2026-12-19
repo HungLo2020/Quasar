@@ -779,11 +779,7 @@ impl Ui {
                         self.resolve_text(item),
                         font,
                         TextStyle::Body,
-                        if index == *selected {
-                            paint.accent
-                        } else {
-                            paint.text
-                        },
+                        paint.text,
                     );
                 }
                 if node.state.focus_t > 0.01 {

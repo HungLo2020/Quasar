@@ -270,6 +270,18 @@ impl RedrawGate {
     }
 }
 
+/// The status line after an action worked.
+fn done_text(action: &str) -> String {
+    match action {
+        "play" => "Playing on a copy of the scene: Stop puts it back".into(),
+        "pause" => "Paused".into(),
+        "step" => "Stepped one tick".into(),
+        "stop" => "Stopped".into(),
+        "scene.save" | "code.save" => "Saved".into(),
+        _ => format!("{action}: done"),
+    }
+}
+
 /// What one frame did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkbenchOutput {
@@ -799,7 +811,7 @@ impl Workbench {
         match &result {
             // Moving panels is not news worth the status line.
             Ok(_) if request.action == "layout.set" => {}
-            Ok(_) => self.status = format!("{} done", request.action),
+            Ok(_) => self.status = done_text(&request.action),
             Err(e) => self.status = format!("{}: {e}", request.action),
         }
         if result.is_err() {
@@ -985,7 +997,7 @@ impl Workbench {
         match &result {
             Ok(_) => {
                 self.form = None;
-                self.status = format!("{} done", request.action);
+                self.status = done_text(&request.action);
             }
             Err(e) => {
                 if let Some(f) = &mut self.form {

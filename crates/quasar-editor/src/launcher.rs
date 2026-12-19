@@ -361,7 +361,7 @@ impl Launcher {
             CANCEL => {
                 if let Some(mut b) = self.build.take() {
                     b.cancel();
-                    self.status = "build cancelled".into();
+                    self.status = "Build cancelled: Open the project to build it again".into();
                 }
                 Ok(())
             }
