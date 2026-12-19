@@ -17,7 +17,10 @@
 //! 3. `Frame`, `Extract`, `Render`
 //!
 //! The [`Clock`] decides how many ticks are due: fixed rate (20 Hz by
-//! default) with a catch-up cap, plus freeze, single-step and sprint.
+//! default) with a catch-up cap, plus freeze, single-step and sprint. A game
+//! can plan the ticks itself with a [`FramePlanner`] resource (a
+//! [`TickPlanner`]), for example to tick on exactly the frames a reference
+//! implementation's timer does.
 //!
 //! # Server loops
 //!
@@ -60,11 +63,14 @@ pub use app::{
     Plugin, Plugins, PostTick, PreTick, Render, Role, ScheduleMode, Shutdown, Startup, Suspend,
     TickEnd,
 };
-pub use clock::{Backlog, Clock, ClockMode, FrameTime, SprintReport, TimeSource};
+pub use clock::{
+    Backlog, Clock, ClockMode, FramePlanner, FrameTime, SprintReport, TickPlan, TickPlanner,
+    TimeSource,
+};
 pub use input::Input;
 pub use jobs::{EngineJobs, JobsPlugin, split_workers};
 #[cfg(feature = "desktop")]
-pub use quasar_app::{AppConfig as WindowedConfig, FramePacing};
+pub use quasar_app::{AppConfig as WindowedConfig, DesktopErrorPolicy, FramePacing};
 #[cfg(feature = "desktop")]
 pub use run::{
     ActionBindings, DeviceEvents, NativeEvent, NativeEvents, PrimaryWindow, WindowEvents,
@@ -104,17 +110,17 @@ pub mod prelude {
     };
     #[cfg(feature = "desktop")]
     pub use crate::{
-        ActionBindings, DeviceEvents, FramePacing, NativeEvent, NativeEvents, PrimaryWindow,
+        ActionBindings, DesktopErrorPolicy, DeviceEvents, FramePacing, NativeEvent, NativeEvents, PrimaryWindow,
         WindowEvents, WindowRequests, WindowSize, WindowState, WindowedConfig, run_windowed,
     };
     pub use crate::{
         App, AppExit, Backlog, BetweenTicks, BetweenTicksWork, Clock, ClockMode, EngineJobs,
-        Extract, FixedRate, FixedTick, Frame, FrameTime, FrozenTick, HeadlessRun, Input,
+        Extract, FixedRate, FixedTick, Frame, FramePlanner, FrameTime, FrozenTick, HeadlessRun, Input,
         InputSchedule, JobsPlugin, ListenServer, ListenServerBuilder, ListenServerPlugin,
         LoopStage, PacingContext, PacingDecision, PacingPolicy, Plugin, PostTick, PreTick, Render,
         Role, ScheduleMode, ServerEvent, ServerHandle, ServerIdle, ServerLoopStats, ServerPacing,
         ServerProgress, ServerRun, ServerStatus, Shutdown, SprintReport, Startup, Suspend,
-        TickDeadline, TickEnd, TimeSource, run_headless, run_server,
+        TickDeadline, TickEnd, TickPlan, TickPlanner, TimeSource, run_headless, run_server,
     };
     pub use quasar_ecs::prelude::*;
 }

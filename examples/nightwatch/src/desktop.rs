@@ -34,6 +34,7 @@ pub fn run(settings: Settings) -> Result<()> {
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
         pacing: quasar_app::FramePacing::Wait,
+        desktop_errors: Default::default(),
     };
     let world = World::new(settings.seed);
     let profile = BenchmarkSession::new(settings.benchmark_config)?;

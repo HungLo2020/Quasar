@@ -159,6 +159,7 @@ pub fn run(mut app: App, explicit_controls: Option<controls::Controls>) -> Resul
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
         pacing: quasar_app::FramePacing::Wait,
+        desktop_errors: Default::default(),
     };
     app.world_mut().insert_non_send(Presenter(None));
     app.insert_resource(ActionBindings::new(controls.bindings.clone()))

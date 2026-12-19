@@ -33,6 +33,22 @@ pub enum FramePacing {
     Poll,
 }
 
+/// What the runner does when a desktop hint update fails after the window
+/// exists (for example the X11 `_NET_WM_OPAQUE_REGION` after a resize).
+///
+/// These hints only help the compositor; the window still draws and takes
+/// input without them. Window creation failures are always fatal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DesktopErrorPolicy {
+    /// Carry on silently (the error is still in `GameWindow::desktop_error`).
+    Ignore,
+    /// Print each new error to stderr once and carry on (the default).
+    #[default]
+    Log,
+    /// End the application with the error.
+    Fail,
+}
+
 #[derive(Clone, Debug)]
 pub struct AppConfig {
     pub window: WindowConfig,
@@ -48,6 +64,8 @@ pub struct AppConfig {
     pub frame_interval: Option<Duration>,
     /// Wait between frames (the default) or poll for an uncapped loop.
     pub pacing: FramePacing,
+    /// What a failed desktop hint update does (default: log and carry on).
+    pub desktop_errors: DesktopErrorPolicy,
 }
 impl Default for AppConfig {
     fn default() -> Self {
@@ -69,6 +87,7 @@ impl AppConfig {
             max_frame_wait: Duration::from_millis(16),
             frame_interval: None,
             pacing: FramePacing::Wait,
+            desktop_errors: DesktopErrorPolicy::Log,
         }
     }
 }
@@ -126,6 +145,7 @@ pub fn run<A: DesktopApplication>(application: A, config: AppConfig) -> Result<(
         frame_input: FrameInput::default(),
         last_frame: None,
         last_elapsed: Duration::ZERO,
+        desktop_error: None,
         frame: 0,
         tick: 0,
         simulated_time: Duration::ZERO,
@@ -157,6 +177,8 @@ struct Runner<A> {
     frame_input: FrameInput,
     last_frame: Option<Instant>,
     last_elapsed: Duration,
+    /// The desktop hint error last reported (so each one is reported once).
+    desktop_error: Option<String>,
     frame: u64,
     tick: u64,
     simulated_time: Duration,
@@ -331,6 +353,31 @@ impl<A: DesktopApplication> Runner<A> {
         {
             self.fail_application(event_loop, error);
         }
+    }
+}
+
+/// Applies the [`DesktopErrorPolicy`] to the window's current desktop hint
+/// error. Each distinct error is handled once; `Err` means the runner should
+/// stop.
+fn report_desktop_error(
+    policy: DesktopErrorPolicy,
+    last: &mut Option<String>,
+    current: Option<&str>,
+) -> Result<(), String> {
+    if last.as_deref() == current {
+        return Ok(());
+    }
+    *last = current.map(str::to_owned);
+    let Some(error) = current else {
+        return Ok(());
+    };
+    match policy {
+        DesktopErrorPolicy::Ignore => Ok(()),
+        DesktopErrorPolicy::Log => {
+            eprintln!("quasar-app: a desktop hint update failed (continuing): {error}");
+            Ok(())
+        }
+        DesktopErrorPolicy::Fail => Err(error.to_owned()),
     }
 }
 
@@ -545,7 +592,11 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
             return;
         };
         window.sync_desktop();
-        if let Some(error) = window.desktop_error().map(str::to_owned) {
+        if let Err(error) = report_desktop_error(
+            self.config.desktop_errors,
+            &mut self.desktop_error,
+            window.desktop_error(),
+        ) {
             self.fail(event_loop, std::io::Error::other(error));
             return;
         }
@@ -1044,4 +1095,31 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("frame_interval"));
     }
+
+    #[test]
+    fn desktop_hint_errors_follow_the_policy() {
+        let mut last = None;
+        assert_eq!(
+            report_desktop_error(DesktopErrorPolicy::Log, &mut last, Some("opaque region")),
+            Ok(())
+        );
+        assert_eq!(last.as_deref(), Some("opaque region"));
+        // The same error again is not reported again.
+        assert_eq!(
+            report_desktop_error(DesktopErrorPolicy::Fail, &mut last, Some("opaque region")),
+            Ok(())
+        );
+        assert_eq!(report_desktop_error(DesktopErrorPolicy::Fail, &mut last, None), Ok(()));
+        assert_eq!(
+            report_desktop_error(DesktopErrorPolicy::Fail, &mut last, Some("again")),
+            Err("again".to_owned())
+        );
+        let mut last = None;
+        assert_eq!(
+            report_desktop_error(DesktopErrorPolicy::Ignore, &mut last, Some("x")),
+            Ok(())
+        );
+        assert_eq!(AppConfig::default().desktop_errors, DesktopErrorPolicy::Log);
+    }
+
 }

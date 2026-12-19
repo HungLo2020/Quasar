@@ -912,8 +912,9 @@ impl GameWindow {
 
     /// Last error from an automatic opaque-region update, if any.
     ///
-    /// `process` records this instead of making the event loop fail. A later
-    /// successful resize clears it.
+    /// `process` records this instead of making the event loop fail. A failed
+    /// size is not retried until the size changes; a later successful update
+    /// clears it.
     pub fn desktop_error(&self) -> Option<&str> {
         self.desktop_error.as_deref()
     }
@@ -942,6 +943,9 @@ impl GameWindow {
                 self.desktop_error = None;
             }
             Err(error) => {
+                // Remember the size so a failing hint is not retried (and
+                // reported) every frame; the next size change tries again.
+                self.desktop_size = Some((size.width, size.height));
                 self.desktop_error = Some(error.to_string());
                 #[cfg(feature = "diagnostics")]
                 if let Some(diagnostics) = &self.diagnostics {

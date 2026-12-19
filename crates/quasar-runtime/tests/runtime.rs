@@ -275,3 +275,67 @@ fn drop_whole_skips_whole_ticks_but_keeps_the_fraction() {
     frozen.plan(Duration::from_millis(25));
     assert_eq!(frozen.frozen_ticks_this_frame(), 1);
 }
+
+/// A Minecraft-style client timer: the partial tick lives in an `f32` and
+/// grows by `elapsed_ms / 50` each frame, at most 10 ticks per frame.
+struct FloatTimer {
+    partial: f32,
+}
+
+impl TickPlanner for FloatTimer {
+    fn plan(&mut self, _clock: &Clock, elapsed: Duration) -> TickPlan {
+        self.partial += elapsed.as_millis() as f32 / 50.0;
+        let ticks = self.partial as u32;
+        self.partial -= ticks as f32;
+        TickPlan {
+            ticks: ticks.min(10),
+            interpolation: f64::from(self.partial),
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+struct Ticks(u32);
+
+#[test]
+fn a_frame_planner_decides_ticks_and_interpolation() {
+    let mut app = App::new();
+    app.init_resource::<Ticks>()
+        .add_systems(FixedTick, |mut ticks: ResMut<Ticks>| ticks.0 += 1)
+        .insert_resource(FramePlanner::new(FloatTimer { partial: 0.0 }));
+    app.frame(Duration::from_millis(125)); // 2.5 ticks
+    let clock = app.world().resource::<Clock>();
+    assert_eq!(clock.ticks_this_frame(), 2);
+    assert_eq!(clock.tick(), 2);
+    assert!((clock.interpolation() - 0.5).abs() < 1e-6);
+    assert_eq!(app.world().resource::<Ticks>().0, 2);
+
+    // Requested steps still add to what the planner decided.
+    app.world_mut().resource_mut::<Clock>().step(1);
+    app.frame(Duration::from_millis(25)); // 0.5 + 0.5 = 1 tick
+    assert_eq!(app.world().resource::<Clock>().ticks_this_frame(), 2);
+
+    // A frozen clock does not ask the planner.
+    app.world_mut().resource_mut::<Clock>().freeze();
+    app.frame(Duration::from_millis(500));
+    assert_eq!(app.world().resource::<Clock>().ticks_this_frame(), 0);
+    assert_eq!(app.world().resource::<Ticks>().0, 4);
+}
+
+#[test]
+fn a_closure_plans_ticks_from_outside_local_time() {
+    // Lock-step: ticks come from a script, not from elapsed time.
+    let mut script = vec![3u32, 0, 1].into_iter();
+    let mut app = App::new();
+    app.insert_resource(FramePlanner::new(move |_: &Clock, _: Duration| TickPlan {
+        ticks: script.next().unwrap_or(0),
+        interpolation: 2.0, // clamped
+    }));
+    app.frame(Duration::ZERO);
+    assert_eq!(app.world().resource::<Clock>().tick(), 3);
+    assert_eq!(app.world().resource::<Clock>().interpolation(), 1.0);
+    app.frame(Duration::from_secs(10));
+    assert_eq!(app.world().resource::<Clock>().tick(), 3);
+    app.frame(Duration::ZERO);
+    assert_eq!(app.world().resource::<Clock>().tick(), 4);
+}

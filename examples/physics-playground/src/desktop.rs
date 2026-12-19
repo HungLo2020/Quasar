@@ -36,6 +36,7 @@ pub fn run(settings: Settings, diagnostics: quasar_diagnostics::Diagnostics) -> 
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
         pacing: quasar_app::FramePacing::Wait,
+        desktop_errors: Default::default(),
     };
     run_app(PlaygroundApp::new(settings, diagnostics), config)
         .map_err(|error| PlaygroundError::invalid(error.to_string()))

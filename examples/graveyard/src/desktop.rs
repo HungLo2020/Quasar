@@ -34,6 +34,7 @@ pub fn run(width: u32, height: u32) -> Result<()> {
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
         pacing: quasar_app::FramePacing::Wait,
+        desktop_errors: Default::default(),
     };
     run_app(GraveyardApp::default(), config).map_err(GraveError::new)
 }

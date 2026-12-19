@@ -70,6 +70,7 @@ pub fn run(options: Options, session: Session, controls: tilequest::controls::Co
         max_frame_wait: Duration::from_millis(16),
         frame_interval: None,
         pacing: quasar_app::FramePacing::Wait,
+        desktop_errors: Default::default(),
     };
     let app = App {
         options,

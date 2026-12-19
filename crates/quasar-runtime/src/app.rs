@@ -1,6 +1,6 @@
 //! The app builder and its frame loop.
 
-use crate::clock::{Clock, FrameTime, TimeSource};
+use crate::clock::{Clock, FramePlanner, FrameTime, TimeSource};
 use quasar_ecs::message::{MessageRegistry, message_update_system};
 use quasar_ecs::prelude::*;
 use quasar_ecs::schedule::{
@@ -475,7 +475,16 @@ impl App {
             time.elapsed += elapsed;
         }
         self.world.run_schedule(Input);
-        let due = self.world.resource_mut::<Clock>().plan(elapsed);
+        let due = if self.world.contains_resource::<FramePlanner>() {
+            self.world
+                .resource_scope(|world, mut planner: Mut<FramePlanner>| {
+                    world
+                        .resource_mut::<Clock>()
+                        .plan_with(elapsed, planner.0.as_mut())
+                })
+        } else {
+            self.world.resource_mut::<Clock>().plan(elapsed)
+        };
         for _ in 0..due {
             self.fixed_tick();
         }

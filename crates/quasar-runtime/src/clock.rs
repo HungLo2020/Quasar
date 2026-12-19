@@ -268,10 +268,25 @@ impl Clock {
     /// time. While sprinting this returns 0; the runtime then runs sprint
     /// ticks until the budget is spent (see [`take_sprint_tick`](Self::take_sprint_tick)).
     pub fn plan(&mut self, elapsed: Duration) -> u32 {
+        self.plan_inner(elapsed, None)
+    }
+
+    /// Plans the frame with a game-defined [`TickPlanner`] in place of the
+    /// clock's own accumulator. The planner decides the ticks and the
+    /// interpolation while the clock is running; freeze, requested steps and
+    /// sprints work as with [`plan`](Self::plan) (a frozen or sprinting clock
+    /// does not ask the planner). [`ticks_this_frame`](Self::ticks_this_frame)
+    /// and [`interpolation`](Self::interpolation) report what it decided.
+    pub fn plan_with(&mut self, elapsed: Duration, planner: &mut dyn TickPlanner) -> u32 {
+        self.plan_inner(elapsed, Some(planner))
+    }
+
+    fn plan_inner(&mut self, elapsed: Duration, planner: Option<&mut dyn TickPlanner>) -> u32 {
         if self.sprint_remaining == 0 {
             self.finish_sprint(false);
         }
         let mut due = 0u32;
+        let mut planned_interpolation = None;
         self.frozen_ticks_this_frame = 0;
         if self.sprint_remaining == 0 && self.mode == ClockMode::Frozen {
             // Frozen time still paces the frozen ticks; requested steps
@@ -287,14 +302,24 @@ impl Clock {
             self.frozen_ticks_this_frame = (take - steps) as u32;
         }
         if self.sprint_remaining == 0 && self.mode == ClockMode::Running {
-            self.accumulator += elapsed;
-            let ready = (self.accumulator.as_nanos() / self.step.as_nanos().max(1)) as u64;
-            let take = ready.min(u64::from(self.max_catch_up));
-            self.accumulator -= self.step * take as u32;
-            if ready > take && self.backlog != Backlog::Keep {
-                self.drop_backlog();
+            if let Some(planner) = planner {
+                let plan = planner.plan(self, elapsed);
+                due = plan.ticks;
+                planned_interpolation = Some(if plan.interpolation.is_finite() {
+                    plan.interpolation.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                });
+            } else {
+                self.accumulator += elapsed;
+                let ready = (self.accumulator.as_nanos() / self.step.as_nanos().max(1)) as u64;
+                let take = ready.min(u64::from(self.max_catch_up));
+                self.accumulator -= self.step * take as u32;
+                if ready > take && self.backlog != Backlog::Keep {
+                    self.drop_backlog();
+                }
+                due = take as u32;
             }
-            due = take as u32;
         }
         let steps = self
             .pending_steps
@@ -303,7 +328,8 @@ impl Clock {
         due += steps as u32;
         self.ticks_this_frame = due;
         self.interpolation = if self.mode == ClockMode::Running && self.sprint_remaining == 0 {
-            self.accumulator.as_secs_f64() / self.step.as_secs_f64()
+            planned_interpolation
+                .unwrap_or_else(|| self.accumulator.as_secs_f64() / self.step.as_secs_f64())
         } else {
             0.0
         };
@@ -359,6 +385,62 @@ impl Default for Clock {
     /// 20 ticks per second, catching up at most 10 ticks per frame.
     fn default() -> Self {
         Self::new(20.0, 10)
+    }
+}
+
+/// What a [`TickPlanner`] decided for one frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TickPlan {
+    /// Fixed ticks to run this frame.
+    pub ticks: u32,
+    /// Fraction into the next tick to render with (clamped to `0..=1`).
+    pub interpolation: f64,
+}
+
+/// Game-defined tick planning for the frame clock: how many fixed ticks a
+/// frame runs and the interpolation it renders with, in place of the
+/// [`Clock`]'s own nanosecond accumulator.
+///
+/// Install one with the [`FramePlanner`] resource. Use it to copy a
+/// reference implementation's timer exactly (a port that must tick on the
+/// same frames as the original), or to take ticks from something other than
+/// local time (a network-authoritative tick count, lock-step input, a replay
+/// that recorded each frame's ticks). The server loop's counterpart is
+/// [`PacingPolicy`](crate::PacingPolicy).
+///
+/// The planner is asked only while the clock is running and not sprinting;
+/// [`Clock::freeze`], [`Clock::step`] and [`Clock::sprint`] keep working
+/// around it. Closures `FnMut(&Clock, Duration) -> TickPlan` are planners.
+pub trait TickPlanner: Send + Sync + 'static {
+    /// Ticks to run for `elapsed` frame time and the interpolation to render
+    /// with. `clock` gives the rate, tick count and backlog settings.
+    fn plan(&mut self, clock: &Clock, elapsed: Duration) -> TickPlan;
+}
+
+impl<F> TickPlanner for F
+where
+    F: FnMut(&Clock, Duration) -> TickPlan + Send + Sync + 'static,
+{
+    fn plan(&mut self, clock: &Clock, elapsed: Duration) -> TickPlan {
+        self(clock, elapsed)
+    }
+}
+
+/// The frame clock's [`TickPlanner`] (a resource). Without it,
+/// `App::begin_frame` uses [`Clock::plan`].
+#[derive(Resource)]
+pub struct FramePlanner(pub Box<dyn TickPlanner>);
+
+impl FramePlanner {
+    /// Wraps a planner.
+    pub fn new(planner: impl TickPlanner) -> Self {
+        Self(Box::new(planner))
+    }
+}
+
+impl std::fmt::Debug for FramePlanner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FramePlanner(..)")
     }
 }
 
