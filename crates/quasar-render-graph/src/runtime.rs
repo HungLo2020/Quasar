@@ -25,6 +25,51 @@ impl Extracted {
     }
 }
 
+/// How a game builds its renderer: a [`Composer`] for a GPU device.
+///
+/// A game's plugin inserts it next to its `Extract` systems, so everything
+/// that draws the game uses the same features: the game's own window or
+/// offscreen [`Renderer`], and tools such as the editor's viewport, which
+/// builds the composer on its own device, runs `Extract` over the edited
+/// scene and composes into the viewport (with a [`crate::CameraOverride`]
+/// in the snapshot).
+///
+/// ```
+/// use quasar_render_graph::{Composer, RawPass, runtime::RenderSetup};
+/// let setup = RenderSetup::new(|_gpu| {
+///     let mut composer = Composer::new();
+///     composer.add(0, RawPass::new("world", |_ctx| Ok(Vec::new())));
+///     Ok(composer)
+/// });
+/// # let _ = setup;
+/// ```
+#[derive(Resource, Clone)]
+pub struct RenderSetup {
+    build: std::sync::Arc<BuildComposer>,
+}
+
+/// Builds a game's composer on a device.
+pub type BuildComposer = dyn Fn(&Gpu) -> GraphicsResult<Composer> + Send + Sync;
+
+impl RenderSetup {
+    pub fn new(build: impl Fn(&Gpu) -> GraphicsResult<Composer> + Send + Sync + 'static) -> Self {
+        Self {
+            build: std::sync::Arc::new(build),
+        }
+    }
+
+    /// Builds the game's composer on `gpu`.
+    pub fn build(&self, gpu: &Gpu) -> GraphicsResult<Composer> {
+        (self.build)(gpu)
+    }
+}
+
+impl std::fmt::Debug for RenderSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RenderSetup")
+    }
+}
+
 /// The wgpu device and queue, for systems that create GPU resources.
 #[derive(Resource, Clone)]
 pub struct RenderDevice {

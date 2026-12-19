@@ -1,5 +1,6 @@
 //! The editor-hello game: loads the main scene and runs it headless for
-//! `--ticks` ticks, or, with `--remote ADDR`, in real time under remote
+//! `--ticks` ticks (and with `--screenshot PNG` draws the result with the
+//! game's renderer), or, with `--remote ADDR`, in real time under remote
 //! control until a `quit` request (how the editor plays it as a separate
 //! process).
 use quasar::prelude::*;
@@ -36,6 +37,14 @@ fn main() {
     app.startup();
     for _ in 0..ticks {
         app.frame(Duration::from_millis(50));
+    }
+    if let Some(path) = value("--screenshot") {
+        let size = (960, 540);
+        let rgba = editor_hello::render::screenshot(&mut app, size).expect("render");
+        quasar::frame::Image::new(size.0, size.1, rgba)
+            .and_then(|image| image.write_png(path))
+            .expect("write the screenshot");
+        println!("wrote {path}");
     }
     let world = app.world_mut();
     let mut q = world.query::<(&quasar::scene::ecs::SceneId, &Transform)>();

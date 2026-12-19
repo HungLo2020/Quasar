@@ -29,7 +29,7 @@ fn editor() -> Editor {
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/assets"),
     )
     .unwrap();
-    e.set_screenshot_hook(Some(quasar_editor::gui::offscreen_hook(None)));
+    e.set_screenshot_hook(Some(quasar_editor::gui::offscreen_hook(Default::default())));
     let script = r#"
 {"action": "node.create", "args": {"id": "spinner", "components": {"Transform": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}, "Spin": {"speed": 1.5}}}}
 {"action": "node.create", "args": {"id": "coin", "parent": "spinner", "components": {"Transform": {"translation": [2, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}, "Pickup": {"points": 25, "color": [1, 0.85, 0.1]}}}}

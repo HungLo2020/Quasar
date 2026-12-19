@@ -173,5 +173,6 @@ pub fn extent(width: u32, height: u32) -> vulkanic_gal::Extent3d {
         depth_or_array_layers: 1,
     }
 }
+pub mod inset;
 #[cfg(test)]
 mod tests;

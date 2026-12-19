@@ -9,11 +9,17 @@
 //! cargo run -p mygame -- --ticks 40          # the game, headless
 //! cargo run -p mygame-editor -- show         # the editor's CLI
 //! cargo run -p mygame-editor                 # the editor window
+//! cargo run -p mygame -- --screenshot shot.png  # one frame, offscreen
 //! ```
+//!
+//! [`render`] is the game's renderer. The plugin registers it, so the
+//! editor's viewport draws the scene with it too.
 use quasar::prelude::*;
 use quasar::scene::{DirAssets, Scene};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+pub mod render;
 
 /// Turns an entity about the vertical axis.
 #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -53,6 +59,7 @@ impl Plugin for HelloGame {
             .register_component::<Spin>()
             .register_component::<Pickup>()
             .add_systems(FixedTick, spin);
+        render::add_renderer(app);
         let mut registry = app.world_mut().resource_mut::<TypeRegistry>();
         registry.with_default::<Spin>();
         registry.with_default::<Pickup>();

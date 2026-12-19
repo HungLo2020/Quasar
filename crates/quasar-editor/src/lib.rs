@@ -52,6 +52,8 @@ pub mod project;
 pub mod refs;
 #[cfg(feature = "tools")]
 pub mod remote;
+#[cfg(feature = "gui")]
+pub mod scene_view;
 pub mod schema;
 #[cfg(feature = "tools")]
 pub mod serve;
@@ -133,6 +135,9 @@ pub fn game_context(game: impl quasar_runtime::Plugin + Clone) -> Result<cli::Co
         app.add_plugins(game.clone());
         app
     });
+    #[cfg(feature = "gui")]
+    let renderer = scene_view::GameViewport::available(&make)
+        .then(|| scene_view::GameViewport::factory(make.clone(), assets.clone()));
     let play: cli::PlayFactory = std::sync::Arc::new(move || {
         Box::new(play::GamePlay::new(make.clone(), assets.clone())) as Box<dyn PlayHost>
     });
@@ -141,6 +146,8 @@ pub fn game_context(game: impl quasar_runtime::Plugin + Clone) -> Result<cli::Co
         project,
         program,
         play: Some(play),
+        #[cfg(feature = "gui")]
+        renderer,
         ..Default::default()
     })
 }

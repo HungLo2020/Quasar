@@ -137,3 +137,29 @@ fn play_step_stop_leaves_the_document_unchanged() {
         .unwrap();
     assert!(y > 0.05, "the spinner turned: {spinner}");
 }
+
+/// The editor's viewport draws the scene with the game's own renderer
+/// (`game/src/render.rs`): the coin's colour is in the screenshot.
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn the_viewport_uses_the_game_renderer() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("editor.png");
+    let out = editor(&["screenshot", "--out", png.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&png).unwrap()));
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    // The coin: Pickup colour [1.0, 0.85, 0.1], lit by the game's renderer.
+    let coin = buf[..info.buffer_size()]
+        .chunks_exact(4)
+        .filter(|p| p[0] > 150 && p[1] > 120 && p[2] < 60 && p[0] > p[2] + 100)
+        .count();
+    assert!(coin > 500, "{coin} coin-coloured pixels");
+}

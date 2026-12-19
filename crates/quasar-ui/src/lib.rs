@@ -58,6 +58,8 @@ mod theme;
 pub mod tree;
 mod ui;
 pub mod viewport;
+#[cfg(feature = "viewport-gpu")]
+pub mod viewport_target;
 mod widget;
 
 pub use events::{UiInputEvent, UiKey};

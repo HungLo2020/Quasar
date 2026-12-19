@@ -335,6 +335,22 @@ impl RenderState2D {
         );
         Ok(id)
     }
+    /// Forgets a texture from [`Self::register_texture`] (for example a
+    /// render target that was resized). Frames already prepared keep the
+    /// view alive until the GPU is done with them.
+    pub fn unregister_texture(
+        &mut self,
+        assets: &mut Textures,
+        id: TextureId,
+    ) -> GraphicsResult<()> {
+        if !self.images.get(&id).is_some_and(|t| !t.dynamic) {
+            return Err(error("unknown registered texture"));
+        }
+        self.images.remove(&id);
+        assets.remove(id);
+        self.bindings.clear();
+        Ok(())
+    }
     pub fn create_dynamic_texture(
         &mut self,
         gpu: &Gpu,

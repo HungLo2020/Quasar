@@ -40,6 +40,11 @@ gui = [
     "dep:vulkanic-gal",
     "quasar-ui/input",
     "quasar-ui/render2d",
+    "quasar-ui/viewport-gpu",
+    "dep:quasar-render-graph",
+    "quasar-render-graph/runtime",
+    "dep:quasar-components",
+    "dep:quasar-math",
 ]
 
 [dependencies]
@@ -62,6 +67,9 @@ quasar-input = { workspace = true, optional = true }
 quasar-frame = { workspace = true, optional = true, features = ["vulkan", "png"] }
 quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "vulkan"] }
 vulkanic-gal = { workspace = true, optional = true, features = ["vulkan"] }
+quasar-render-graph = { workspace = true, optional = true }
+quasar-components = { workspace = true, optional = true }
+quasar-math = { workspace = true, optional = true }
 quasar-tilemap = { workspace = true, optional = true }
 quasar-voxel-world = { workspace = true, optional = true }
 quasar-brush = { workspace = true, optional = true }
@@ -90,6 +98,10 @@ name = "assets"
 
 [[test]]
 name = "plugins"
+
+[[test]]
+name = "game_view"
+required-features = ["gui"]
 
 [[test]]
 name = "golden"

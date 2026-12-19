@@ -78,9 +78,13 @@ pub struct Context {
     pub play: Option<PlayFactory>,
     /// Extra setup for every editor this context makes.
     pub setup: Option<EditorSetup>,
-    /// Draws the game's content in the window's viewport.
+    /// Draws the game's content in the window's viewport (2D, on top).
     #[cfg(feature = "gui")]
     pub painter: Option<crate::gui::PainterFactory>,
+    /// Draws the scene in the viewport with the game's own GPU renderer
+    /// (set by [`crate::game_context`] when the game has a `RenderSetup`).
+    #[cfg(feature = "gui")]
+    pub renderer: Option<crate::scene_view::RendererFactory>,
 }
 
 impl std::fmt::Debug for Context {
@@ -245,7 +249,7 @@ impl Context {
             )));
         }
         #[cfg(feature = "gui")]
-        editor.set_screenshot_hook(Some(crate::gui::offscreen_hook(self.painter.clone())));
+        editor.set_screenshot_hook(Some(crate::gui::offscreen_hook(self.viewport())));
         crate::tools::install(&mut editor)?;
         if let Some(setup) = &self.setup {
             setup(&mut editor);
@@ -460,19 +464,27 @@ impl Context {
                     let options = crate::gui::WindowOptions {
                         quit_after: args.frames,
                         listen: args.remote.clone(),
-                        painter: self.painter.as_ref().map(|f| f()),
+                        content: self.viewport(),
                     };
                     crate::gui::run(editor, options)?;
                 } else {
                     let out = args.out.clone().ok_or("--out is required")?;
-                    let painter = self.painter.as_ref().map(|f| f());
-                    crate::gui::workbench_screenshot(&editor, (1600, 960), &out, painter)?;
+                    crate::gui::workbench_screenshot(&editor, (1600, 960), &out, &self.viewport())?;
                     println!("wrote {}", out.display());
                 }
             }
             _ => return Err(USAGE.into()),
         }
         Ok(())
+    }
+
+    /// What the window's viewport draws besides the editor overlay.
+    #[cfg(feature = "gui")]
+    pub fn viewport(&self) -> crate::gui::ViewportContent {
+        crate::gui::ViewportContent {
+            renderer: self.renderer.clone(),
+            painter: self.painter.clone(),
+        }
     }
 
     /// Runs the process's command line and reports errors on stderr.

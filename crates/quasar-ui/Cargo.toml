@@ -17,6 +17,8 @@ controls-file = ["input", "config", "quasar-config/toml", "quasar-config/json", 
 text = ["dep:quasar-text"]
 math = ["dep:quasar-math"]
 text-render2d = ["text", "render2d", "quasar-render-2d/text", "quasar-render-2d/gpu"]
+# GPU viewports: offscreen targets drawn as images inside the UI.
+viewport-gpu = ["render2d", "quasar-render-2d/gpu", "dep:quasar-frame", "dep:vulkanic-gal"]
 
 [dependencies]
 quasar-config = { workspace = true, optional = true }
@@ -24,6 +26,8 @@ quasar-input = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-render-2d = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
+quasar-frame = { workspace = true, optional = true }
+vulkanic-gal = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -36,3 +40,7 @@ vulkanic-gal = { workspace = true, features = ["vulkan"] }
 [[example]]
 name = "ui_benchmark"
 path = "examples/ui_benchmark.rs"
+
+[[test]]
+name = "viewport_target"
+required-features = ["viewport-gpu"]

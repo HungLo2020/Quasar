@@ -366,3 +366,44 @@ fn many_outstanding_frames_survive_target_replacement() {
         0
     );
 }
+#[test]
+#[ignore = "native GPU inset viewport"]
+fn security_camera_inset_is_a_second_view_on_the_same_device() {
+    let gpu = Gpu::headless().unwrap();
+    let mut demo = Demo::new(&gpu).unwrap();
+    let mut camera = inset::SecurityCamera::new(&gpu).unwrap();
+    let target = quasar_frame::OffscreenTarget::new(&gpu, 320, 240).unwrap();
+    let image = target
+        .render(&gpu, |gpu, t| camera.commands(&mut demo, gpu, t, 0.5))
+        .unwrap()
+        .rgba;
+    let cell = inset::SecurityCamera::cell(320, 240);
+    // The inset's corner shows its own clear colour; outside it the world.
+    let corner = pixel(
+        &image,
+        320,
+        (cell.x + cell.width - 3.0) as usize,
+        (cell.y + cell.height - 3.0) as usize,
+    );
+    let expected = inset::INSET_CLEAR.map(|c| (c * 255.0).round() as u8);
+    assert!(
+        corner.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
+        "{corner:?}"
+    );
+    assert_ne!(pixel(&image, 320, 20, 200), corner);
+    // The cube seen from above sits in the middle of the inset.
+    let centre = pixel(
+        &image,
+        320,
+        (cell.x + cell.width / 2.0) as usize,
+        (cell.y + cell.height / 2.0) as usize,
+    );
+    assert!(
+        centre.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 20),
+        "{centre:?}"
+    );
+    camera.release(&mut demo, &gpu).unwrap();
+    demo.release(&gpu).unwrap();
+    target.release(&gpu).unwrap();
+    gpu.wait().unwrap();
+}

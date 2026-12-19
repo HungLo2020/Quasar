@@ -14,5 +14,6 @@ quasar-tilemap = { path = "../../crates/quasar-tilemap", default-features = fals
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }
 quasar-render-3d = { path = "../../crates/quasar-render-3d" }
 quasar-window.workspace = true
+quasar-ui = { workspace = true, features = ["viewport-gpu"] }
 png.workspace = true
 serde_json.workspace = true

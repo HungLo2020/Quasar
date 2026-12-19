@@ -18,3 +18,4 @@ quasar = { workspace = true, features = ["editor-gui"] }
 [dev-dependencies]
 serde_json.workspace = true
 tempfile.workspace = true
+png.workspace = true

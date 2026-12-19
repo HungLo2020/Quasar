@@ -167,6 +167,35 @@ impl OwnedSnapshot {
     }
 }
 
+/// A camera chosen outside the game for this frame: an editor viewport, a
+/// debug fly camera, a picture-in-picture view. Put it in the snapshot
+/// (`snapshot.insert(camera)`); a feature that draws a camera view should
+/// draw from it when the snapshot has one, and from the game's own camera
+/// otherwise. Right-handed, `[0, 1]` clip depth (as `quasar-render-3d`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraOverride {
+    /// World to view space.
+    pub view: quasar_math::Mat4,
+    /// View to clip space.
+    pub projection: quasar_math::Mat4,
+    /// Where the camera is, in world space.
+    pub eye: quasar_math::Vec3,
+    /// The output size in pixels this camera was made for.
+    pub size: (u32, u32),
+}
+
+impl CameraOverride {
+    /// `projection * view`.
+    pub fn view_projection(&self) -> quasar_math::Mat4 {
+        self.projection * self.view
+    }
+
+    /// The override in `snapshot`, if any.
+    pub fn of(snapshot: &RenderSnapshot<'_>) -> Option<Self> {
+        snapshot.get::<Self>().copied()
+    }
+}
+
 /// What a feature sees while it records.
 pub struct FeatureContext<'f> {
     pub gpu: &'f Gpu,

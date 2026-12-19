@@ -254,6 +254,80 @@ pub trait ViewportPainter {
 /// Makes a viewport painter (from a project's editor, for its game).
 pub type PainterFactory = std::sync::Arc<dyn Fn() -> Box<dyn ViewportPainter> + Send + Sync>;
 
+/// What the viewport shows besides the editor's own overlay: the game's
+/// renderer drawing the scene on the GPU (see [`crate::scene_view`]) and
+/// a 2D painter on top of it.
+#[derive(Clone, Default)]
+pub struct ViewportContent {
+    pub renderer: Option<crate::scene_view::RendererFactory>,
+    pub painter: Option<PainterFactory>,
+}
+
+impl ViewportContent {
+    /// A renderer only.
+    pub fn renderer(renderer: crate::scene_view::RendererFactory) -> Self {
+        Self {
+            renderer: Some(renderer),
+            painter: None,
+        }
+    }
+}
+
+/// The scene layer of a [`WorkbenchView`]: the renderer, its target, and
+/// why it is not drawing (shown in the viewport).
+struct SceneLayer {
+    renderer: Box<dyn crate::scene_view::ViewportRenderer>,
+    target: Option<quasar_ui::viewport_target::ViewportTarget>,
+    /// The last frame's error, if it failed.
+    error: Option<String>,
+    /// Whether the last frame drew into the target.
+    drawn: bool,
+}
+
+/// Clears a viewport target (color and depth) before the game's renderer
+/// draws, so a renderer that draws nothing shows an empty view.
+fn clear_target(gpu: &Gpu, target: &RenderTarget, color: [u8; 4]) -> CommandBuffer {
+    use vulkanic_gal as gal;
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&gal::CommandEncoderDescriptor {
+            label: Some("viewport clear"),
+        });
+    {
+        let c = |v: u8| f64::from(v) / 255.0;
+        let colors = [Some(gal::RenderPassColorAttachment {
+            view: &target.color,
+            depth_slice: None,
+            resolve_target: None,
+            ops: gal::Operations {
+                load: gal::LoadOp::Clear(gal::Color {
+                    r: c(color[0]),
+                    g: c(color[1]),
+                    b: c(color[2]),
+                    a: c(color[3]),
+                }),
+                store: gal::StoreOp::Store,
+            },
+        })];
+        let _pass = encoder.begin_render_pass(&gal::RenderPassDescriptor {
+            label: Some("viewport clear"),
+            color_attachments: &colors,
+            depth_stencil_attachment: target.depth.as_ref().map(|view| {
+                gal::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(gal::Operations {
+                        load: gal::LoadOp::Clear(1.0),
+                        store: gal::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }
+            }),
+            ..Default::default()
+        });
+    }
+    encoder.finish()
+}
+
 fn rgba(c: [u8; 4]) -> Color {
     Color(c)
 }
@@ -280,16 +354,33 @@ pub fn draw_view_paint(canvas: &mut Canvas, paint: &[ViewPaint]) {
     }
 }
 
+/// `paint` with every colour's alpha scaled by `alpha`.
+fn fade(mut paint: Vec<ViewPaint>, alpha: f32) -> Vec<ViewPaint> {
+    for p in &mut paint {
+        let color = match p {
+            ViewPaint::Line { color, .. }
+            | ViewPaint::Polyline { color, .. }
+            | ViewPaint::Marker { color, .. }
+            | ViewPaint::Text { color, .. } => color,
+        };
+        color[3] = (f32::from(color[3]) * alpha) as u8;
+    }
+    paint
+}
+
 /// Renders a [`Workbench`] and its viewport.
 pub struct WorkbenchView {
     state: RenderState2D,
     textures: Textures,
     ui: UiRenderer,
     painter: Option<Box<dyn ViewportPainter>>,
+    scene: Option<SceneLayer>,
     /// Loaded thumbnails: image ID to texture (`None` when the file could
     /// not be read as a PNG).
     thumbs: BTreeMap<u64, Option<quasar_render_2d::TextureId>>,
     pointer: Option<[f32; 2]>,
+    /// Why the game's renderer could not be made.
+    scene_error: Option<String>,
 }
 
 /// Longest side of a thumbnail texture.
@@ -331,8 +422,10 @@ impl WorkbenchView {
             textures: Textures::default(),
             ui,
             painter: None,
+            scene: None,
             thumbs: BTreeMap::new(),
             pointer: None,
+            scene_error: None,
         })
     }
 
@@ -368,6 +461,117 @@ impl WorkbenchView {
         self.painter = painter;
     }
 
+    /// Draws the scene with `renderer` (the game's) under the overlay.
+    pub fn set_renderer(
+        &mut self,
+        gpu: &Gpu,
+        renderer: Option<Box<dyn crate::scene_view::ViewportRenderer>>,
+    ) -> GraphicsResult<()> {
+        self.release_scene(gpu)?;
+        self.scene = renderer.map(|renderer| SceneLayer {
+            renderer,
+            target: None,
+            error: None,
+            drawn: false,
+        });
+        Ok(())
+    }
+
+    /// Sets up the painter and renderer of `content` on `gpu`. A renderer
+    /// that fails to build is reported in the viewport instead.
+    pub fn set_content(&mut self, gpu: &Gpu, content: &ViewportContent) -> GraphicsResult<()> {
+        self.set_painter(content.painter.as_ref().map(|f| f()));
+        match content.renderer.as_ref().map(|f| f(gpu)).transpose() {
+            Ok(renderer) => self.set_renderer(gpu, renderer),
+            Err(e) => {
+                self.set_renderer(gpu, None)?;
+                self.scene_error = Some(format!("game renderer: {e}"));
+                Ok(())
+            }
+        }
+    }
+
+    /// The viewport's scene target size, once the game's renderer drew.
+    pub fn scene_target_size(&self) -> Option<(u32, u32)> {
+        let layer = self.scene.as_ref()?;
+        layer
+            .drawn
+            .then(|| layer.target.as_ref().map(|t| t.size()))?
+    }
+
+    /// Why the game's renderer is not drawing (or not drawing the scene),
+    /// if it is not.
+    pub fn scene_error(&self) -> Option<&str> {
+        self.scene_error.as_deref().or_else(|| {
+            let layer = self.scene.as_ref()?;
+            layer.error.as_deref().or_else(|| layer.renderer.problem())
+        })
+    }
+
+    fn release_scene(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        if let Some(mut layer) = self.scene.take() {
+            if let Some(t) = layer.target.take() {
+                t.release(&mut self.state, &mut self.textures)?;
+            }
+            layer.renderer.release(gpu)?;
+        }
+        Ok(())
+    }
+
+    /// Records the game's renderer into the viewport target.
+    fn render_scene(
+        &mut self,
+        gpu: &Gpu,
+        bench: &Workbench,
+        editor: &Editor,
+    ) -> Vec<CommandBuffer> {
+        let Some(layer) = self.scene.as_mut() else {
+            return Vec::new();
+        };
+        layer.drawn = false;
+        let Some(view) = bench.view(editor) else {
+            return Vec::new();
+        };
+        let world = bench.world(editor);
+        let result = (|| -> GraphicsResult<Vec<CommandBuffer>> {
+            let target = match layer.target.as_mut() {
+                Some(t) => {
+                    t.fit(gpu, &mut self.state, &mut self.textures, view.rect, 1.0)?;
+                    t
+                }
+                None => layer
+                    .target
+                    .insert(quasar_ui::viewport_target::ViewportTarget::new(
+                        gpu,
+                        &mut self.state,
+                        &mut self.textures,
+                        view.rect,
+                        1.0,
+                    )?),
+            };
+            let frame = crate::scene_view::ViewportFrame {
+                editor,
+                view: &view,
+                camera: crate::scene_view::camera_override(&view, target.size()),
+                world: &world,
+            };
+            let mut commands = vec![clear_target(gpu, target.target(), crate::view::BACKGROUND)];
+            commands.extend(layer.renderer.render(gpu, target.target(), &frame)?);
+            Ok(commands)
+        })();
+        match result {
+            Ok(commands) => {
+                layer.error = None;
+                layer.drawn = true;
+                commands
+            }
+            Err(e) => {
+                layer.error = Some(e.to_string());
+                Vec::new()
+            }
+        }
+    }
+
     /// Records a frame into `target`.
     pub fn commands(
         &mut self,
@@ -377,6 +581,14 @@ impl WorkbenchView {
         editor: &Editor,
     ) -> GraphicsResult<Vec<CommandBuffer>> {
         self.load_thumbnails(bench, editor);
+        let mut commands = self.render_scene(gpu, bench, editor);
+        let scene = self
+            .scene
+            .as_ref()
+            .filter(|l| l.drawn)
+            .and_then(|l| l.target.as_ref())
+            .map(|t| t.sprite());
+        let problem = self.scene_error().map(str::to_owned);
         self.ui
             .prepare_text(&mut self.state, gpu, &mut self.textures, bench.ui())?;
         let mut canvas = Canvas::new(target.width, target.height)
@@ -394,7 +606,14 @@ impl WorkbenchView {
                         Rect::new(r.x, r.y, r.width, r.height),
                         rgba(crate::view::BACKGROUND),
                     );
-                    draw_view_paint(canvas, &view.grid());
+                    match scene {
+                        // The game's frame, with a fainter grid over it.
+                        Some(sprite) => {
+                            canvas.sprite(sprite);
+                            draw_view_paint(canvas, &fade(view.grid(), 0.3));
+                        }
+                        None => draw_view_paint(canvas, &view.grid()),
+                    }
                     let world = bench.world(editor);
                     if let Some(p) = painter.as_mut() {
                         p.paint(canvas, &view, editor, &world);
@@ -415,6 +634,14 @@ impl WorkbenchView {
                         crate::ViewMode::ThreeD => "3D PERSPECTIVE",
                     };
                     canvas.text([r.x + 8.0, r.y + 8.0], mode, 1.0, rgba(crate::view::LABEL));
+                    if let Some(problem) = &problem {
+                        canvas.text(
+                            [r.x + 8.0, r.y + 22.0],
+                            &format!("GAME VIEW: {problem}").to_uppercase(),
+                            1.0,
+                            Color([255, 140, 120, 255]),
+                        );
+                    }
                 }
             });
         if let (Some(path), Some(p)) = (bench.asset_drag(), self.pointer) {
@@ -439,11 +666,17 @@ impl WorkbenchView {
             DisplayOptions::default(),
             LoadOp::Clear,
         )?;
-        Ok(vec![prepared.commands])
+        commands.push(prepared.commands);
+        Ok(commands)
     }
 
     pub fn release_targets(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
         self.state.release_targets(gpu)
+    }
+
+    /// Frees the game renderer's GPU resources (before the device goes).
+    pub fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        self.release_scene(gpu)
     }
 }
 
@@ -452,7 +685,7 @@ pub fn workbench_screenshot(
     editor: &Editor,
     size: (u32, u32),
     path: &std::path::Path,
-    painter: Option<Box<dyn ViewportPainter>>,
+    content: &ViewportContent,
 ) -> Result<(), String> {
     let gpu = Gpu::headless().map_err(|e| e.to_string())?;
     let target =
@@ -462,12 +695,13 @@ pub fn workbench_screenshot(
     let rect = quasar_ui::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
     bench.prepare(editor, rect, 1.0, &measure);
     let mut view = WorkbenchView::new(&gpu, Some(text)).map_err(|e| e.to_string())?;
-    view.set_painter(painter);
+    view.set_content(&gpu, content).map_err(|e| e.to_string())?;
     let report = target
         .render(&gpu, |gpu, t| view.commands(gpu, t, &bench, editor))
         .map_err(|e| e.to_string())?;
     let image = quasar_frame::Image::new(size.0, size.1, report.rgba).map_err(|e| e.to_string())?;
     image.write_png(path).map_err(|e| e.to_string())?;
+    view.release(&gpu).map_err(|e| e.to_string())?;
     drop(view);
     target.release(&gpu).map_err(|e| e.to_string())?;
     gpu.wait().map_err(|e| e.to_string())
@@ -475,10 +709,10 @@ pub fn workbench_screenshot(
 
 /// A screenshot hook for [`Editor`]: renders the workbench offscreen
 /// (headless GPU) as the window would show it.
-pub fn offscreen_hook(painter: Option<PainterFactory>) -> crate::editor::ScreenshotHook {
+pub fn offscreen_hook(content: ViewportContent) -> crate::editor::ScreenshotHook {
     Box::new(
         move |editor: &Editor, path: &std::path::Path, size: (u32, u32)| {
-            workbench_screenshot(editor, size, path, painter.as_ref().map(|f| f()))
+            workbench_screenshot(editor, size, path, &content)
         },
     )
 }
@@ -502,7 +736,7 @@ pub struct WindowOptions {
     /// Serve remote control on this address while the window is open.
     pub listen: Option<String>,
     /// Draws the game's content in the viewport.
-    pub painter: Option<Box<dyn ViewportPainter>>,
+    pub content: ViewportContent,
 }
 
 struct WorkbenchApp {
@@ -512,7 +746,7 @@ struct WorkbenchApp {
     control: quasar_runtime::App,
     measure: ShapedTextMeasure,
     text: Option<TextRenderer>,
-    painter: Option<Box<dyn ViewportPainter>>,
+    content: ViewportContent,
     gpu: Option<Gpu>,
     surface: Option<FrameSurface>,
     view: Option<WorkbenchView>,
@@ -583,7 +817,9 @@ impl WorkbenchApp {
                 .map_err(|e| GuiError(e.to_string()))?;
         let mut view =
             WorkbenchView::new(&gpu, self.text.take()).map_err(|e| GuiError(e.to_string()))?;
-        view.set_painter(self.painter.take());
+        if let Err(e) = view.set_content(&gpu, &self.content) {
+            eprintln!("editor: game renderer: {e}");
+        }
         self.view = Some(view);
         self.gpu = Some(gpu);
         self.surface = Some(surface);
@@ -593,7 +829,9 @@ impl WorkbenchApp {
     fn release(&mut self) -> Result<(), GuiError> {
         if let Some(gpu) = self.gpu.take() {
             gpu.wait().map_err(|e| GuiError(e.to_string()))?;
-            self.view = None;
+            if let Some(mut view) = self.view.take() {
+                let _ = view.release(&gpu);
+            }
             self.surface = None;
         }
         Ok(())
@@ -801,7 +1039,7 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
             control,
             measure,
             text: Some(text),
-            painter: options.painter,
+            content: options.content,
             gpu: None,
             surface: None,
             view: None,

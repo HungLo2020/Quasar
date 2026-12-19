@@ -167,10 +167,44 @@ agent and a person can work on the same editor. `screenshot --out
 editor.png [--select ID]` and the `screenshot` action render the workbench
 offscreen; the `golden` test keeps reference images of it.
 
-Games draw their own content in the viewport with a
+### The game's renderer in the viewport
+
+The viewport draws the scene with **the game's own renderer**, on the
+editor's GPU device, and puts the grid (faded), markers, gizmos and tool
+drawing on top. A game opts in by inserting a
+`quasar_render_graph::runtime::RenderSetup` (a function that builds its
+`Composer`) from its plugin, next to its `Extract` systems; the template
+game does this in `game/src/render.rs`. Then, each frame the viewport
+changes:
+
+1. the editor makes a world with the game's plugin (never started or
+   ticked) and instantiates the edited scene into it, again only after an
+   edit, a hide or play-mode change;
+2. it writes every entity's `GlobalTransform` from the editor's view of the
+   scene, so a gizmo drag shows live before it is committed;
+3. it runs the game's `Extract` schedule, adds the editor camera to the
+   snapshot as a `quasar_render_graph::CameraOverride` (view and projection
+   matching the overlay to the pixel), and composes it into an offscreen
+   target sized to the viewport
+   (`quasar_ui::viewport_target::ViewportTarget`, feature `viewport-gpu`);
+4. the workbench draws that target as an image in the viewport panel.
+
+Features that draw a camera view should use `CameraOverride::of(snapshot)`
+when it is there and the game's camera otherwise. If the game's world
+cannot take the scene (a component its types refuse), the viewport says
+why in red and shows the overlay alone. The same composer draws the game's
+own frames: `cargo run -p mygame -- --screenshot shot.png`.
+
+`ViewportTarget` is an ordinary `quasar-ui` control: any game can use it
+for minimaps, security cameras or character previews (see
+`examples/composition/src/inset.rs`). Several share one device; each
+follows its cell's size and DPI scale.
+
+Games can also draw 2D content over the scene with a
 `gui::ViewportPainter` (set as `cli::Context::painter`); it is called after
-the grid and before markers and gizmos. Text uses DejaVu Sans, embedded in
-the editor.
+the grid and before markers and gizmos. Custom renderers that are not a
+composer implement `scene_view::ViewportRenderer` (set as
+`cli::Context::renderer`). Text uses DejaVu Sans, embedded in the editor.
 
 ### AI agents (MCP)
 
