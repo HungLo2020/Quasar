@@ -135,7 +135,19 @@ fn samples() -> Vec<EditorAction> {
             path: None,
             op: json!({}),
         },
-        A::DocSave { path: None },
+        A::DocSave {
+            path: None,
+            force: false,
+        },
+        A::DocReload {
+            path: "a.structure.json".into(),
+        },
+        A::DocCheck {},
+        A::DocAutosave {},
+        A::DocRecover {
+            path: "a.structure.json".into(),
+            discard: false,
+        },
         A::DocClose {
             path: "a.structure.json".into(),
             discard: false,

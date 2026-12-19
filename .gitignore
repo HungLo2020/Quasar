@@ -5,3 +5,5 @@ __pycache__/
 /tools/ecs-bench/target/
 /site/
 /.venv-wiki/
+.quasar/
+.quasar-recovery/

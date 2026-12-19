@@ -102,6 +102,7 @@ impl Editor {
         let assets_root = assets_root.into();
         let session = EditSession::new(scene, schema.clone(), DirAssets(assets_root.clone()))
             .map_err(|e| e.to_string())?;
+        let recovery = assets_root.join(".quasar-recovery");
         Ok(Self {
             session,
             state: EditorState::default(),
@@ -117,15 +118,45 @@ impl Editor {
             live: None,
             scene_epoch: 0,
             process_play: None,
-            docs: Documents::default(),
+            docs: {
+                let mut docs = Documents::default();
+                docs.set_recovery_dir(Some(recovery));
+                docs
+            },
             plugins: Plugins::default(),
             stats: Default::default(),
         })
     }
 
     /// Relative scene paths resolve against `root` (the project folder).
+    /// Recovery copies of unsaved documents go to `.quasar/recovery` in
+    /// it (without a project, to `.quasar-recovery` in the asset root).
     pub fn set_project_root(&mut self, root: Option<PathBuf>) {
+        self.docs.set_recovery_dir(Some(match &root {
+            Some(r) => r.join(".quasar").join("recovery"),
+            None => self.assets_root.join(".quasar-recovery"),
+        }));
         self.project_root = root;
+    }
+
+    /// Sets where recovery copies go (`None` turns autosave off).
+    pub fn set_recovery_dir(&mut self, dir: Option<PathBuf>) {
+        self.docs.set_recovery_dir(dir);
+    }
+
+    /// Checks open documents' files for changes made outside the editor
+    /// (see [`crate::docs`]); returns what changed.
+    pub fn check_documents(&mut self) -> Vec<crate::docs::DiskChange> {
+        let changes = self.docs.check_disk();
+        if !changes.is_empty() {
+            self.revision += 1;
+        }
+        changes
+    }
+
+    /// Writes recovery copies of unsaved documents; returns their paths.
+    pub fn autosave_documents(&mut self) -> Result<Vec<String>, String> {
+        self.docs.autosave()
     }
 
     /// Appends every performed action to `path` (JSON lines), so what a
@@ -243,6 +274,32 @@ impl Editor {
     pub fn tool_settings(&self, tool: &str) -> &Value {
         static NULL: Value = Value::Null;
         self.state.tools.get(tool).unwrap_or(&NULL)
+    }
+
+    /// Merges `settings` (an object; a null value removes its key) into a
+    /// tool's settings, as `tool.set` does. Plugin actions that change
+    /// their tool's settings call this.
+    pub fn set_tool_settings(&mut self, tool: &str, settings: Value) -> Result<Value, String> {
+        let Value::Object(new) = settings else {
+            return Err("settings must be an object".into());
+        };
+        let entry = self
+            .state
+            .tools
+            .entry(tool.to_owned())
+            .or_insert_with(|| Value::Object(Default::default()));
+        if !entry.is_object() {
+            *entry = Value::Object(Default::default());
+        }
+        let map = entry.as_object_mut().expect("made an object");
+        for (k, v) in new {
+            if v.is_null() {
+                map.remove(&k);
+            } else {
+                map.insert(k, v);
+            }
+        }
+        self.bump()
     }
 
     /// Opens `path` (under the asset root) if needed and applies one
@@ -651,10 +708,23 @@ impl Editor {
                 Ok(json!({"path": path, "summary": self.docs.get(&path).map(|d| d.summary())}))
             }
             A::DocEdit { path, op } => self.edit_document(path.as_deref(), &op),
-            A::DocSave { path } => {
-                let written = self.docs.save(path.as_deref())?;
+            A::DocSave { path, force } => {
+                let written = self.docs.save_with(path.as_deref(), force)?;
                 self.revision += 1;
                 Ok(json!(written))
+            }
+            A::DocReload { path } => {
+                self.docs.reload(&path)?;
+                self.bump()
+            }
+            A::DocCheck {} => {
+                let changes = self.check_documents();
+                Ok(Value::Array(changes.iter().map(|c| c.to_json()).collect()))
+            }
+            A::DocAutosave {} => Ok(json!(self.docs.autosave()?)),
+            A::DocRecover { path, discard } => {
+                self.docs.recover(&path, discard)?;
+                self.bump()
             }
             A::DocClose { path, discard } => {
                 self.docs.close(&path, discard)?;
@@ -708,28 +778,7 @@ impl Editor {
                 self.state.tool = tool;
                 self.bump()
             }
-            A::ToolSet { tool, settings } => {
-                let Value::Object(new) = settings else {
-                    return Err("settings must be an object".into());
-                };
-                let entry = self
-                    .state
-                    .tools
-                    .entry(tool)
-                    .or_insert_with(|| Value::Object(Default::default()));
-                if !entry.is_object() {
-                    *entry = Value::Object(Default::default());
-                }
-                let map = entry.as_object_mut().expect("made an object");
-                for (k, v) in new {
-                    if v.is_null() {
-                        map.remove(&k);
-                    } else {
-                        map.insert(k, v);
-                    }
-                }
-                self.bump()
-            }
+            A::ToolSet { tool, settings } => self.set_tool_settings(&tool, settings),
             A::SceneNew { name, path } => {
                 let session = EditSession::new(
                     Scene::new(&name),

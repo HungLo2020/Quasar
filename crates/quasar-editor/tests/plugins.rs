@@ -627,3 +627,414 @@ fn timeline_keys_are_added_moved_and_sampled() {
             .unwrap();
     assert_eq!(saved, clip(&e));
 }
+
+#[cfg(feature = "tilemap")]
+fn tilequest_editor() -> (tempfile::TempDir, Editor) {
+    use quasar_editor::tools::tilemap::TilemapPlugin;
+    let dir = tempfile::tempdir().unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tilequest/assets");
+    std::fs::create_dir_all(dir.path().join("tilesets")).unwrap();
+    for f in ["island.tmj", "atlas.png", "tilesets/island.tsj"] {
+        std::fs::copy(src.join(f), dir.path().join(f)).unwrap();
+    }
+    let mut e = editor(dir.path());
+    e.add_plugin(TilemapPlugin).unwrap();
+    act(&mut e, "doc.open", json!({"path": "island.tmj"}));
+    (dir, e)
+}
+
+#[cfg(feature = "tilemap")]
+fn tile_map(e: &Editor) -> quasar_tilemap::Map {
+    use quasar_editor::tools::tilemap::TileMapDoc;
+    e.documents()
+        .get_as::<TileMapDoc>("island.tmj")
+        .unwrap()
+        .map
+        .clone()
+}
+
+#[cfg(feature = "tilemap")]
+#[test]
+fn tile_map_brush_flood_pick_select_and_stamp() {
+    use quasar_editor::tools::tilemap::gid_at;
+    let (_dir, mut e) = tilequest_editor();
+    let set = |e: &mut Editor, s: Value| {
+        act(
+            e,
+            "tool.set",
+            json!({"tool": "tilemap.paint", "settings": s}),
+        );
+    };
+    // A fresh layer to work on, so the island's tiles don't interfere.
+    let layer = act(&mut e, "tilemap.layer.add", json!({"name": "work"}))["layer"]
+        .as_u64()
+        .unwrap();
+    set(&mut e, json!({"layer": layer, "gid": 3, "flip_x": true}));
+    act(&mut e, "tilemap.paint", json!({"cells": [[2, 2]]}));
+    let l = layer as u32;
+    assert_eq!(gid_at(&tile_map(&e), l, 2, 2), 3 | quasar_tilemap::FLIP_X);
+    // Bucket fill: a closed 5x5 box of tile 3 filled with 9 inside.
+    set(&mut e, json!({"gid": 3, "flip_x": false}));
+    act(
+        &mut e,
+        "tilemap.fill",
+        json!({"from": [10, 10], "to": [14, 14]}),
+    );
+    act(
+        &mut e,
+        "tilemap.fill",
+        json!({"from": [11, 11], "to": [13, 13], "gid": 0}),
+    );
+    let r = act(&mut e, "tilemap.flood", json!({"at": [12, 12], "gid": 9}));
+    assert_eq!(r["cells"], 9);
+    assert_eq!(gid_at(&tile_map(&e), l, 12, 12), 9);
+    assert_eq!(gid_at(&tile_map(&e), l, 10, 10), 3);
+    assert_eq!(gid_at(&tile_map(&e), l, 15, 15), 0);
+    // Pick takes the tile and its flips as the brush.
+    act(&mut e, "tilemap.pick", json!({"at": [2, 2]}));
+    let s = e.tool_settings("tilemap.paint").clone();
+    assert_eq!(
+        (s["gid"].clone(), s["flip_x"].clone()),
+        (json!(3), json!(true))
+    );
+    // Select, copy as a stamp, paint the stamp elsewhere, delete.
+    act(
+        &mut e,
+        "tilemap.select",
+        json!({"from": [10, 10], "to": [11, 11]}),
+    );
+    assert_eq!(
+        act(&mut e, "tilemap.copy", json!({})),
+        json!({"width": 2, "height": 2})
+    );
+    act(&mut e, "tilemap.paint", json!({"cells": [[30, 30]]}));
+    let m = tile_map(&e);
+    assert_eq!(
+        [
+            gid_at(&m, l, 30, 30),
+            gid_at(&m, l, 31, 30),
+            gid_at(&m, l, 30, 31),
+            gid_at(&m, l, 31, 31)
+        ],
+        [3, 3, 3, 9]
+    );
+    act(&mut e, "tilemap.delete", json!({}));
+    assert_eq!(gid_at(&tile_map(&e), l, 11, 11), 0);
+    act(&mut e, "tilemap.select", json!({}));
+    assert!(e.tool_settings("tilemap.paint").get("selection").is_none());
+    // Every edit undoes back to the opened map, layer included.
+    let before = {
+        let (_d, fresh) = tilequest_editor();
+        tile_map(&fresh)
+    };
+    while tile_map(&e) != before {
+        act(&mut e, "undo", json!({}));
+    }
+    assert!(e.perform(ActionRequest::new("undo", json!({}))).is_err() || tile_map(&e) == before);
+}
+
+#[cfg(feature = "tilemap")]
+#[test]
+fn tile_map_layers_objects_and_properties_round_trip() {
+    use quasar_tilemap::LayerContent;
+    let (dir, mut e) = tilequest_editor();
+    act(
+        &mut e,
+        "tilemap.layer",
+        json!({"layer": 5, "visible": false, "parallax": [0.5, 0.5], "opacity": 0.5}),
+    );
+    act(
+        &mut e,
+        "tilemap.layer.move",
+        json!({"layer": 5, "index": 0}),
+    );
+    let objects = act(
+        &mut e,
+        "tilemap.layer.add",
+        json!({"name": "triggers", "kind": "objects"}),
+    )["layer"]
+        .as_u64()
+        .unwrap();
+    let id = act(
+        &mut e,
+        "tilemap.object.add",
+        json!({"layer": objects, "name": "exit", "class": "trigger", "x": 32.0, "y": 48.0, "width": 16.0, "height": 16.0}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    act(
+        &mut e,
+        "tilemap.object.set",
+        json!({"layer": objects, "id": id, "x": 64.0}),
+    );
+    act(
+        &mut e,
+        "tilemap.property",
+        json!({"target": format!("object:{objects}:{id}"), "name": "to", "value": "cave"}),
+    );
+    act(
+        &mut e,
+        "tilemap.property",
+        json!({"target": "tile:2", "name": "solid", "value": true}),
+    );
+    act(
+        &mut e,
+        "tilemap.property",
+        json!({"target": "map", "name": "title", "value": "Renamed"}),
+    );
+    act(
+        &mut e,
+        "tilemap.property",
+        json!({"target": "map", "name": "author", "value": null}),
+    );
+    // What is at the trigger's cell (x 64 / 16 = 4, y 48 / 16 = 3).
+    let info = act(&mut e, "tilemap.info", json!({"at": [4, 3]}));
+    assert_eq!(info["objects"][0]["name"], "exit");
+    assert_eq!(info["objects"][0]["trigger"], true);
+    assert_eq!(
+        act(&mut e, "tilemap.info", json!({"gid": 2}))["properties"][0]["name"],
+        "solid"
+    );
+    // A bad edit is refused and changes nothing.
+    let map = tile_map(&e);
+    assert!(
+        e.perform(ActionRequest::new(
+            "tilemap.layer",
+            json!({"layer": 1, "opacity": "x"})
+        ))
+        .is_err()
+    );
+    assert!(
+        e.perform(ActionRequest::new(
+            "doc.edit",
+            json!({"op": {"set": [{"pointer": "/tile_width", "value": 0}]}})
+        ))
+        .is_err()
+    );
+    assert_eq!(tile_map(&e), map);
+    act(&mut e, "doc.save", json!({}));
+    let (saved, _) = quasar_tilemap::load(dir.path().join("island.tmj")).unwrap();
+    assert_eq!(saved.layers[0].id, 5);
+    assert!(!saved.layers[0].visible);
+    assert_eq!(saved.layers[0].parallax, [0.5, 0.5]);
+    let LayerContent::Objects { objects: list } = &saved.layer(objects as u32).unwrap().content
+    else {
+        panic!("an object layer");
+    };
+    assert_eq!((list[0].x, list[0].class.as_str()), (64.0, "trigger"));
+    assert_eq!(
+        quasar_tilemap::property(&list[0].properties, "to"),
+        Some(&json!("cave"))
+    );
+    assert_eq!(
+        quasar_tilemap::property(&saved.properties, "title"),
+        Some(&json!("Renamed"))
+    );
+    assert!(quasar_tilemap::property(&saved.properties, "author").is_none());
+    assert_eq!(saved, tile_map(&e));
+    act(&mut e, "tilemap.layer.remove", json!({"layer": objects}));
+    act(&mut e, "undo", json!({}));
+    assert_eq!(tile_map(&e), saved);
+}
+
+#[cfg(feature = "tilemap")]
+#[test]
+fn tile_map_view_draws_tiles_overlays_and_animation() {
+    use quasar_editor::state::{CameraState, ViewMode};
+    use quasar_editor::view::{ViewCamera, ViewPaint};
+    let (_dir, mut e) = tilequest_editor();
+    let camera = CameraState {
+        mode: ViewMode::TwoD,
+        target: [8.0, -8.0, 0.0],
+        height: 16.0,
+        ..CameraState::default()
+    };
+    act(&mut e, "camera.set", json!({"camera": camera}));
+    let view = ViewCamera::new(&e.state().camera, Rect::new(0.0, 0.0, 320.0, 320.0));
+    let paint = e
+        .plugins()
+        .tool("tilemap.paint")
+        .unwrap()
+        .paint
+        .clone()
+        .unwrap();
+    let drawn = paint(&e, &view, None);
+    let images: Vec<_> = drawn
+        .iter()
+        .filter_map(|p| match p {
+            ViewPaint::Image { file, source, .. } => Some((file.clone(), *source)),
+            _ => None,
+        })
+        .collect();
+    assert!(images.len() > 200, "{} tiles drawn", images.len());
+    assert!(images.iter().all(|(f, _)| f.ends_with("atlas.png")));
+    // Only the visible part of the 128 x 96 map is drawn.
+    assert!(images.len() < 2000);
+    // Solid tiles get the collision overlay; markers are drawn as objects.
+    let overlay = |d: &[ViewPaint]| {
+        d.iter()
+            .filter(
+                |p| matches!(p, ViewPaint::Rect { color, .. } if color[0] > 200 && color[3] < 128),
+            )
+            .count()
+    };
+    let texts = drawn
+        .iter()
+        .filter(|p| matches!(p, ViewPaint::Text { .. }))
+        .count();
+    assert!(overlay(&drawn) > 0);
+    act(
+        &mut e,
+        "tool.set",
+        json!({"tool": "tilemap.paint", "settings": {"collision": false, "objects": false}}),
+    );
+    let plain = paint(&e, &view, None);
+    assert_eq!(overlay(&plain), 0);
+    assert!(
+        plain
+            .iter()
+            .filter(|p| matches!(p, ViewPaint::Text { .. }))
+            .count()
+            < texts.max(1)
+    );
+    // Animated tiles make the window redraw; turning animation off stops it.
+    let animation = e
+        .plugins()
+        .tool("tilemap.paint")
+        .unwrap()
+        .animation
+        .clone()
+        .unwrap();
+    assert_eq!(animation(&e), Some(110));
+    act(
+        &mut e,
+        "tool.set",
+        json!({"tool": "tilemap.paint", "settings": {"animate": false}}),
+    );
+    assert_eq!(animation(&e), None);
+    // Parallax preview moves a 0.5-parallax layer against the camera.
+    act(
+        &mut e,
+        "tool.set",
+        json!({"tool": "tilemap.paint", "settings": {"all_layers": false, "layer": 1}}),
+    );
+    act(
+        &mut e,
+        "tilemap.layer",
+        json!({"layer": 1, "parallax": [0.5, 0.5]}),
+    );
+    let first = |d: Vec<ViewPaint>| {
+        d.into_iter()
+            .find_map(|p| match p {
+                ViewPaint::Image { min, .. } => Some(min),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let still = first(paint(&e, &view, None));
+    act(
+        &mut e,
+        "tool.set",
+        json!({"tool": "tilemap.paint", "settings": {"parallax": true}}),
+    );
+    let moved = first(paint(&e, &view, None));
+    assert_ne!(still, moved);
+    // The palette shows the tileset's tiles as pictures.
+    let panel = e.plugins().panel("Tiles").unwrap().build.clone();
+    let items = panel(&e);
+    let pictures = items
+        .iter()
+        .flat_map(|i| match i {
+            PanelItem::Row(r) => r.clone(),
+            other => vec![other.clone()],
+        })
+        .filter(|i| matches!(i, PanelItem::Image { .. }))
+        .count();
+    assert_eq!(pictures, 32);
+}
+
+#[cfg(feature = "tilemap")]
+#[test]
+fn documents_autosave_recover_and_notice_disk_changes() {
+    use quasar_editor::tools::tilemap::gid_at;
+    let (dir, mut e) = tilequest_editor();
+    let file = dir.path().join("island.tmj");
+    let original = std::fs::read(&file).unwrap();
+    act(
+        &mut e,
+        "tilemap.paint",
+        json!({"cells": [[3, 4]], "gid": 7, "layer": 1}),
+    );
+    // Autosave writes a recovery copy, never the file.
+    assert_eq!(
+        act(&mut e, "doc.autosave", json!({})),
+        json!(["island.tmj"])
+    );
+    assert_eq!(act(&mut e, "doc.autosave", json!({})), json!([]));
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    let recovery = dir.path().join(".quasar-recovery");
+    assert_eq!(std::fs::read_dir(&recovery).unwrap().count(), 2);
+    // The editor "crashes"; a new one offers the unsaved edits back.
+    drop(e);
+    let (_unused, mut e) = {
+        let mut e = editor(dir.path());
+        e.add_plugin(quasar_editor::tools::tilemap::TilemapPlugin)
+            .unwrap();
+        act(&mut e, "doc.open", json!({"path": "island.tmj"}));
+        (0, e)
+    };
+    assert!(e.documents().recovery("island.tmj").is_some());
+    assert_eq!(
+        gid_at(&tile_map(&e), 1, 3, 4),
+        gid_at(&quasar_tilemap::load(&file).unwrap().0, 1, 3, 4)
+    );
+    act(&mut e, "doc.recover", json!({"path": "island.tmj"}));
+    assert_eq!(gid_at(&tile_map(&e), 1, 3, 4), 7);
+    assert!(e.documents().is_dirty("island.tmj"));
+    act(&mut e, "doc.save", json!({}));
+    assert_eq!(std::fs::read_dir(&recovery).unwrap().count(), 0);
+    // Another program changes the file: a clean document reloads.
+    let mut other = quasar_tilemap::load(&file).unwrap().0;
+    other.set_tile(1, 5, 5, 9).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&file, quasar_tilemap::to_tiled_json(&other).unwrap()).unwrap();
+    assert_eq!(
+        act(&mut e, "doc.check", json!({})),
+        json!([{"path": "island.tmj", "change": "reloaded"}])
+    );
+    assert_eq!(gid_at(&tile_map(&e), 1, 5, 5), 9);
+    assert_eq!(act(&mut e, "doc.check", json!({})), json!([]));
+    // With unsaved edits, it's a conflict: saving is refused until forced.
+    act(
+        &mut e,
+        "tilemap.paint",
+        json!({"cells": [[6, 6]], "gid": 2, "layer": 1}),
+    );
+    other.set_tile(1, 5, 5, 10).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&file, quasar_tilemap::to_tiled_json(&other).unwrap()).unwrap();
+    assert_eq!(
+        act(&mut e, "doc.check", json!({})),
+        json!([{"path": "island.tmj", "change": "conflict"}])
+    );
+    assert!(
+        e.perform(ActionRequest::new("doc.save", json!({})))
+            .is_err()
+    );
+    assert_eq!(gid_at(&tile_map(&e), 1, 6, 6), 2);
+    act(&mut e, "doc.reload", json!({"path": "island.tmj"}));
+    assert_eq!(
+        (
+            gid_at(&tile_map(&e), 1, 5, 5),
+            gid_at(&tile_map(&e), 1, 6, 6) == 2
+        ),
+        (10, false)
+    );
+    act(
+        &mut e,
+        "tilemap.paint",
+        json!({"cells": [[6, 6]], "gid": 2, "layer": 1}),
+    );
+    act(&mut e, "doc.save", json!({"force": true}));
+    assert_eq!(gid_at(&quasar_tilemap::load(&file).unwrap().0, 1, 6, 6), 2);
+}
