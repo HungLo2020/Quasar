@@ -290,7 +290,7 @@ See [quasar-input's API and semantics](crates/quasar-input/README.md).
 
 ## Build and verify
 
-Use a current stable Rust toolchain (minimum 1.94; developed with Rust 1.94). The initial
+Use a current stable Rust toolchain (minimum 1.95, because bevy_ecs 0.20 needs it; run `rustup update` if `rustc --version` is older). The initial
 build uses upstream wgpu and WGSL without Shaderc or a C++ shader build.
 On Debian/Ubuntu, useful development packages are `build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 libasound2-dev libwayland-dev
 libx11-dev libxrandr-dev libxi-dev libxcursor-dev libvulkan-dev`. A Vulkan loader/driver and a desktop session are

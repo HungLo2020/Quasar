@@ -36,8 +36,15 @@ relinks in about 1.4 s after a game change.
 ### Starting a project: the launcher and `new`
 
 Install the generic editor once with
-`cargo install --git https://github.com/HungLo2020/Quasar --features gui quasar-editor`
-(or run it from a Quasar checkout). Started outside a project,
+
+```sh
+cargo install --locked --git https://github.com/HungLo2020/Quasar --features gui quasar-editor
+```
+
+(or run it from a Quasar checkout). It needs Rust 1.95 or newer (bevy_ecs
+0.20 requires it); run `rustup update` first if `rustc --version` is older.
+Keep `--locked`: without it `cargo install` ignores Quasar's `Cargo.lock`
+and builds against whatever dependency versions are newest that day. Started outside a project,
 `quasar-editor` opens the **launcher**: recent projects, a New project form
 (folder, name, and where Quasar comes from: this release's tag, a branch
 or a local checkout) and Open folder. Opening a project builds its editor
