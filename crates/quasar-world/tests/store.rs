@@ -68,6 +68,133 @@ fn directory_store_round_trips_and_rejects_bad_level_names() {
 }
 
 #[test]
+fn region_store_round_trips_and_packs_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    exercise(RegionStore::new(dir.path()));
+    // Three cells in three regions of 32 x 32 columns, plus the nether's.
+    let files: Vec<_> = std::fs::read_dir(dir.path().join("overworld"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(files.contains(&"r.0.0.-1.qreg".to_owned()), "{files:?}");
+    assert!(files.iter().all(|f| f.ends_with(".qreg")), "{files:?}");
+    // A reopened store reads the same files.
+    let store = RegionStore::new(dir.path());
+    assert_eq!(
+        store.cells("overworld").unwrap(),
+        vec![Cell::column(-7, 2), Cell::column(2, 2), Cell::column(5, -3)]
+    );
+}
+
+#[test]
+fn region_store_relocates_growing_cells_reuses_space_and_overflows() {
+    let dir = tempfile::tempdir().unwrap();
+    let shape = RegionShape { x: 4, y: 2, z: 4 };
+    let mut store = RegionStore::with_shape(dir.path(), shape, 256);
+    store.set_max_in_region(2000);
+    let region = dir.path().join("l/r.0.0.0.qreg");
+    let a = Cell::new(1, 1, 3);
+    let b = Cell::new(2, 0, 0);
+    store.write("l", a, &[1; 100]).unwrap();
+    store.write("l", b, &[2; 100]).unwrap();
+    let small = std::fs::metadata(&region).unwrap().len();
+    // Growing `a` past its sector moves it; `b` is untouched.
+    store.write("l", a, &[3; 600]).unwrap();
+    assert_eq!(store.read("l", a).unwrap(), Some(vec![3; 600]));
+    assert_eq!(store.read("l", b).unwrap(), Some(vec![2; 100]));
+    let grown = std::fs::metadata(&region).unwrap().len();
+    assert!(grown > small);
+    // Rewriting many times reuses freed sectors instead of growing forever.
+    for i in 0..50u8 {
+        store.write("l", b, &[i; 100]).unwrap();
+        store.write("l", a, &[i; 600]).unwrap();
+    }
+    assert!(std::fs::metadata(&region).unwrap().len() <= grown + 4 * 256);
+    // Too big for the region: an overflow file, gone again when it shrinks.
+    let overflow = dir.path().join("l/c.1.1.3.qcell");
+    store.write("l", a, &[7; 5000]).unwrap();
+    assert!(overflow.exists());
+    assert_eq!(store.read("l", a).unwrap(), Some(vec![7; 5000]));
+    store.write("l", a, &[8; 10]).unwrap();
+    assert!(!overflow.exists());
+    assert_eq!(store.read("l", a).unwrap(), Some(vec![8; 10]));
+    assert!(store.timestamp("l", a).unwrap().unwrap() > 1_600_000_000);
+    assert_eq!(store.timestamp("l", Cell::new(0, 0, 0)).unwrap(), None);
+    // Negative cells land in their own regions.
+    store.write("l", Cell::new(-1, -1, -5), b"neg").unwrap();
+    assert!(dir.path().join("l/r.-1.-1.-2.qreg").exists());
+    assert_eq!(store.cells("l").unwrap(), vec![Cell::new(-1, -1, -5), a, b]);
+    assert!(store.delete("l", a).unwrap());
+    assert_eq!(store.read("l", a).unwrap(), None);
+    store.sync().unwrap();
+    // A different shape refuses the files.
+    let other = RegionStore::with_shape(dir.path(), RegionShape::columns(8, 8), 256);
+    let mut other = other;
+    assert!(other.write("l", b, b"x").is_err());
+}
+
+#[test]
+fn store_worker_coalesces_reads_its_writes_and_flushes() {
+    let dir = tempfile::tempdir().unwrap();
+    let worker = StoreWorker::new(RegionStore::new(dir.path())).unwrap();
+    let cell = Cell::column(3, 4);
+    for i in 0..200u32 {
+        worker.save("overworld", cell, i.to_le_bytes().to_vec());
+    }
+    // Read-your-writes: the newest bytes whether or not they are written.
+    let loaded = worker.load("overworld", cell).wait().unwrap().unwrap();
+    assert_eq!(*loaded, 199u32.to_le_bytes().to_vec());
+    worker.delete("overworld", Cell::column(9, 9));
+    assert_eq!(
+        worker.load("overworld", Cell::column(9, 9)).wait().unwrap(),
+        None
+    );
+    worker.flush().unwrap();
+    let stats = worker.stats();
+    assert_eq!(stats.pending_writes, 0);
+    assert!(stats.writes + stats.coalesced == 201, "{stats:?}");
+    assert!(stats.coalesced > 0 || stats.writes == 201);
+    // After the flush the bytes are in the store itself.
+    assert_eq!(
+        RegionStore::new(dir.path())
+            .read("overworld", cell)
+            .unwrap(),
+        Some(199u32.to_le_bytes().to_vec())
+    );
+    // Batched prefetch, in order; missing cells come back empty.
+    let handles = worker.prefetch("overworld", [cell, Cell::column(50, 50)]);
+    let results: Vec<_> = handles.into_iter().map(|h| h.wait().unwrap()).collect();
+    assert_eq!(results[0].as_deref(), Some(&199u32.to_le_bytes().to_vec()));
+    assert_eq!(results[1], None);
+    assert_eq!(worker.cells("overworld").unwrap(), vec![cell]);
+    assert!(worker.take_errors().is_empty());
+    assert!(worker.is_idle());
+}
+
+#[test]
+fn store_worker_reports_write_errors_to_the_tick() {
+    let worker = StoreWorker::new(MemoryStore::new()).unwrap();
+    worker.save("ok", Cell::default(), vec![1]);
+    let dir = tempfile::tempdir().unwrap();
+    let bad = StoreWorker::new(DirStore::new(dir.path())).unwrap();
+    bad.save("../escape", Cell::default(), vec![1]);
+    assert!(bad.flush().is_err());
+    let errors = bad.take_errors();
+    assert_eq!(errors.len(), 1);
+    assert!(matches!(errors[0].2, StoreError::BadLevelName(_)));
+    worker.flush().unwrap();
+    // A pending load sees a slow store's result through its handle.
+    let handle = worker.load("ok", Cell::default());
+    while !handle.is_ready() {
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        handle.try_take().unwrap().unwrap().as_deref(),
+        Some(&vec![1])
+    );
+}
+
+#[test]
 fn levels_are_runtime_data() {
     let mut levels = Levels::new();
     let overworld = levels.add(LevelDesc::new("overworld", 16.0, Neighborhood::Columns));

@@ -86,6 +86,11 @@ pub trait CellStore {
     fn delete(&mut self, level: &str, cell: Cell) -> Result<bool, StoreError>;
     /// Every stored cell of a level, in cell order.
     fn cells(&self, level: &str) -> Result<Vec<Cell>, StoreError>;
+    /// Makes every finished write durable (save points, shutdown). Stores
+    /// that write durably at once keep the default, which does nothing.
+    fn sync(&mut self) -> Result<(), StoreError> {
+        Ok(())
+    }
 }
 
 /// An in-memory store.
