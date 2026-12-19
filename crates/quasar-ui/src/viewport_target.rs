@@ -14,7 +14,7 @@
 //!
 //! Several viewports can share one device and one frame; each has its own
 //! target. Mapping between cell coordinates (logical units, from
-//! [`crate::viewport_events`]) and target pixels is [`ViewportTarget::to_pixels`].
+//! [`crate::viewport::viewport_events`]) and target pixels is [`ViewportTarget::to_pixels`].
 use crate::Rect as UiRect;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, error, texture_2d};
 use quasar_render_2d::{Rect, RenderState2D, Sprite, TextureId, Textures};

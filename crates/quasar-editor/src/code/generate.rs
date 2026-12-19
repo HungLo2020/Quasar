@@ -312,7 +312,7 @@ pub fn system_file(
         );
     }
     s += &format!(
-        "}}\n\n/// Adds [`{name}`] to the app.\npub fn register(app: &mut App) {{\n    app.add_systems({schedule}, {name});\n}}\n"
+        "}}\n\n/// Adds [`{name}()`] to the app.\npub fn register(app: &mut App) {{\n    app.add_systems({schedule}, {name});\n}}\n"
     );
     s
 }

@@ -10,7 +10,7 @@ pub fn spin(clock: Res<Clock>, mut query: Query<(&Spin, &mut Transform)>) {
     }
 }
 
-/// Adds [`spin`] to the app.
+/// Adds [`spin()`] to the app.
 pub fn register(app: &mut App) {
     app.add_systems(FixedTick, spin);
 }

@@ -67,7 +67,7 @@ pub enum EditCommand {
 
 impl EditCommand {
     /// A short description for people (the History panel): "Add node
-    /// coin under spinner", "Set coin:Transform.scale = [1,1,1]".
+    /// coin under spinner", "Set coin:Transform.scale = \[1,1,1\]".
     pub fn summary(&self) -> String {
         fn short(v: &Value) -> String {
             let t = v.to_string();
