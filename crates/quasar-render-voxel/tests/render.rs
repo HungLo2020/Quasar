@@ -1329,6 +1329,14 @@ fn far_terrain_can_face_any_direction() {
         );
         seen.push(pixel(&rgba, 32, 32));
     }
-    assert_eq!(seen[0], [0, 255, 0, 255], "ground rising along +X faces the camera");
-    assert_ne!(seen[1], [0, 255, 0, 255], "the same tiles facing +Y lie edge-on");
+    assert_eq!(
+        seen[0],
+        [0, 255, 0, 255],
+        "ground rising along +X faces the camera"
+    );
+    assert_ne!(
+        seen[1],
+        [0, 255, 0, 255],
+        "the same tiles facing +Y lie edge-on"
+    );
 }
