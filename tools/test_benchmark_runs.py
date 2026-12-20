@@ -1,3 +1,4 @@
+"""Tests for benchmark_runs.py (run by the Check workflow)."""
 import contextlib
 import io
 import json

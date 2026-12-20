@@ -471,7 +471,6 @@ impl WidgetColors {
 /// The colours one node paints with: the theme merged with the node's
 /// [`WidgetColors`] and style.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)]
 pub(crate) struct Paint {
     pub text: Color,
     pub dim_text: Color,

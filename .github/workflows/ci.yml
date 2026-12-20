@@ -30,6 +30,7 @@ jobs:
       - run: python3 tools/changelog.py self-test
       - run: python3 tools/changelog.py check
       - run: python3 tools/release.py self-test
+      - run: python3 tools/test_benchmark_runs.py
       # Default lints on every crate and target; tools/full_checks.py adds the
       # per-feature clippy matrix.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
