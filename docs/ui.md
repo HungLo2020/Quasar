@@ -106,8 +106,12 @@ offsets and `Start`/`Center`/`End`/`Stretch` alignment. Panels lay out children
 as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
 
 - Panels with `clip` clip descendants to their rect.
+  `Ui::set_paint_overflow(id, true)` lets one node paint past its own rect,
+  clipped only by its parent (focus rings, shadows, glows, badges, selection
+  frames that overlap the row above); its hit area stays its own rect.
 - Panels with `scrollable` clamp `scroll` to the content extent and report
-  `content_size`; scrolling never grows unbounded memory.
+  `content_size`, measured without the current scroll, so the range is the
+  same wherever the panel is scrolled; scrolling never grows unbounded memory.
 - Layout is deterministic and bounded; invalid or non-finite values are clamped
   or rejected rather than propagated into draw commands.
 - `Layer::{Normal, Overlay, Hud}` is preserved on every `LayoutEntry`, so games
@@ -153,7 +157,12 @@ geometry.
   `Ui::set_focus_navigation(FocusNavigation::Directional)` every arrow instead
   moves focus to the nearest focusable widget in that direction on screen
   (grids, two-column menus, toolbars above lists); the default `TreeOrder`
-  keeps tree order. `activate` activates the focused control; `cancel` emits
+  keeps tree order. A game with its own rule (a ported game's menus, console
+  UI guidelines, grids that wrap) implements `FocusNavigator` and calls
+  `Ui::set_focus_navigator(Some(Arc::new(rule)))`: Quasar passes it the
+  focused rect and the visible, enabled candidates inside the open modal, and
+  it returns the target (`DirectionalNavigator` is the built-in rule, to fall
+  back on). `activate` activates the focused control; `cancel` emits
   `Cancelled` and clears text-field focus when applicable. The caller owns
   page and modal dismissal.
 - Selection feedback changes in the same update as navigation, without fading
@@ -162,7 +171,12 @@ geometry.
   (`HoverPolicy::FocusFollowsHover`, the default). With
   `Ui::set_hover_policy(HoverPolicy::Independent)` hovering never moves focus
   and `hovered` always says whether the pointer is over a widget, so hover and
-  focus can both be highlighted (desktop style). Hover does not steal focus
+  focus can both be highlighted (desktop style).
+  `Ui::set_hover_pass_through(id, true)` (Godot's `mouse_filter = PASS`) makes
+  the interactive node under a hovered node report `hovered` as well, for a
+  text box inside a button whose edge must still light up, or badges and
+  overlay labels; presses, clicks and focus still go to the topmost node only.
+  Hover does not steal focus
   from a text field being edited, and text fields acquire pointer focus on
   click.
 - Hit tests are half-open: `Rect::contains` and `Viewport::contains` include
@@ -221,7 +235,8 @@ colour alone. `Ui::access_tree` describes the interface for screen readers
 
 ## Rendering integration
 
-The core crate produces `LayoutEntry { id, rect, clip, layer }` plus each node's
+The core crate produces `LayoutEntry { id, rect, clip, paint_clip, layer }`
+(`clip` for hit tests, `paint_clip` for painting) plus each node's
 widget, resolved text and transition state. Any renderer can consume this list.
 
 Feature `render2d` adds `UiRenderer`, which appends ordered quads to a caller's
@@ -473,6 +488,15 @@ movement, Home/End, Shift selection, select-all, Backspace and Delete, plus
 the Enter/Escape/Up/Down/Tab keys it saw. `caret_x`, `selection_x` and
 `index_at` use the text measure, so carets are exact on proportional fonts.
 UIs that rebuild their widgets every frame use it instead of a `TextInput`.
+Its rules can match another editor's exactly: `with_word_boundary(fn(char) ->
+bool)` decides what separates words for Ctrl+arrows, Ctrl+Backspace/Delete
+and double-click (`|ch| ch == ' '` keeps tabs inside words),
+`with_paste_policy` turns pasted line breaks into spaces
+(`PastePolicy::LinesToSpaces`, the default), drops them (`DropBreaks`, so
+`a\nb` pastes as `ab`) or keeps the first line (`FirstLine`), and
+`with_word_modifier(WordModifier::Control)` stops Alt from acting as the word
+key. `previous_word_by`, `next_word_by` and `word_at_by` take the same
+separator test.
 `TextInput` now holds exactly `max_len` characters (it stopped one short)
 and truncates over-long pastes instead of rejecting them.
 

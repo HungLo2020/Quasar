@@ -67,8 +67,9 @@ pub use access::{AccessNode, AccessRange, AccessRequest, AccessRole, AccessTree,
 pub use events::{UiInputEvent, UiKey};
 pub use interact::DRAG_THRESHOLD;
 pub use line::{
-    CharFilter, DOUBLE_CLICK_SECONDS, LineEdit, LineEditor, caret_blink_visible, filter_digits,
-    next_word, previous_word, word_at,
+    CharFilter, DOUBLE_CLICK_SECONDS, LineEdit, LineEditor, LineRules, PastePolicy, WordModifier,
+    caret_blink_visible, filter_digits, next_word, next_word_by, previous_word, previous_word_by,
+    word_at, word_at_by,
 };
 pub use locale::{LocaleError, Localization, StringTable};
 pub use math::{Edges, Rect, Vec2};
@@ -79,7 +80,10 @@ pub use pointer::{
 };
 pub use sprite::{SliceMode, SlicePiece, SpriteSlice, SpriteStyle, ThemeSprites, nine_slice};
 pub use theme::{Color, TextStyle, Theme};
-pub use ui::{FocusNavigation, HoverPolicy, Ui, UiError, UiNode, UiResult};
+pub use ui::{
+    DirectionalNavigator, FocusDirection, FocusNavigation, FocusNavigator, HoverPolicy, Ui,
+    UiError, UiNode, UiResult,
+};
 #[allow(deprecated)]
 pub use widget::TextWrap;
 pub use widget::{

@@ -126,7 +126,9 @@ impl PaintSink for Vec<PaintCommand> {
 impl Ui {
     /// Appends the paint list for the current layout to `out`.
     ///
-    /// Each laid-out node is wrapped in a clip push and pop; overlays (the
+    /// Each laid-out node is wrapped in a clip push and pop (its own
+    /// rectangle within its parent's clip, or only the parent's clip with
+    /// [`Ui::set_paint_overflow`]); overlays (the
     /// active tooltip and the drag preview) come last, unclipped.
     pub fn paint(&self, measure: &dyn TextMeasure, out: &mut Vec<PaintCommand>) {
         let grid = self.pixel_grid.map(|grid| crate::interact::GridMeasure {
@@ -144,7 +146,7 @@ impl Ui {
             if !node.visible {
                 continue;
             }
-            out.push(PaintCommand::PushClip(entry.clip));
+            out.push(PaintCommand::PushClip(entry.paint_clip));
             self.paint_style_background(node, entry, out);
             self.paint_widget(node, entry, measure, out);
             self.paint_style_border(node, entry, out);

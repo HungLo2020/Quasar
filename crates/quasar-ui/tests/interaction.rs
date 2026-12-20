@@ -382,3 +382,94 @@ fn consumed_menu_frames_keep_stationary_clicks_and_slider_drags_working() {
     assert!(release.consumed_pointer);
     assert!(!ui.node(slider).unwrap().state.pressed);
 }
+
+/// A text field laid 1 px inside a button, both in an absolute panel.
+fn overlapping() -> (Ui, NodeId, NodeId) {
+    let mut ui = Ui::new(Theme::retro());
+    let root = ui.add_root(
+        Widget::Panel {
+            layout: PanelLayout::Absolute,
+            padding: Edges::ZERO,
+            clip: true,
+            scrollable: false,
+        },
+        LayoutItem::fill(),
+        Layer::Normal,
+        false,
+    );
+    let button = ui
+        .add_child(
+            root,
+            Widget::Button {
+                text: UiText::literal("Edge"),
+                action: Some(ActionId(1)),
+            },
+            LayoutItem::size(Length::fixed(100.0), Length::fixed(30.0)),
+        )
+        .unwrap();
+    let mut field_item = LayoutItem::size(Length::fixed(98.0), Length::fixed(28.0));
+    field_item.offset = Vec2::new(1.0, 1.0);
+    let field = ui
+        .add_child(
+            root,
+            Widget::TextInput {
+                text: String::new(),
+                placeholder: UiText::literal(""),
+                cursor: 0,
+                anchor: 0,
+                max_len: 10,
+                password: false,
+                action: None,
+            },
+            field_item,
+        )
+        .unwrap();
+    update(&mut ui, UiInput::default());
+    (ui, button, field)
+}
+
+#[test]
+fn hover_pass_through_hovers_the_widget_underneath() {
+    ui_hover_case(false);
+    ui_hover_case(true);
+}
+
+fn ui_hover_case(pass: bool) {
+    let (mut ui, button, field) = overlapping();
+    ui.set_hover_policy(quasar_ui::HoverPolicy::Independent);
+    ui.set_hover_pass_through(field, pass).unwrap();
+    let pointer = Some(center(&ui, field));
+    update(
+        &mut ui,
+        UiInput {
+            pointer,
+            ..UiInput::default()
+        },
+    );
+    assert!(ui.node(field).unwrap().state.hovered);
+    assert_eq!(ui.node(button).unwrap().state.hovered, pass);
+    // Presses still go to the topmost node only.
+    let mut events = update(
+        &mut ui,
+        UiInput {
+            pointer,
+            primary_pressed: true,
+            primary_down: true,
+            ..UiInput::default()
+        },
+    )
+    .events;
+    events.extend(
+        update(
+            &mut ui,
+            UiInput {
+                pointer,
+                primary_released: true,
+                ..UiInput::default()
+            },
+        )
+        .events,
+    );
+    assert_eq!(ui.focused(), Some(field));
+    assert!(!events.contains(&UiEvent::Pressed(ActionId(1))));
+}

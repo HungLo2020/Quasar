@@ -459,3 +459,66 @@ fn localization_and_theme_contrast_are_explicit() {
     assert!(Theme::contrast_ratio(theme.text, theme.panel) > 4.5);
     assert!(Theme::contrast_ratio(theme.focus, theme.button) > 3.0);
 }
+
+#[test]
+fn scroll_range_does_not_depend_on_the_current_scroll() {
+    let viewport = Rect::new(0.0, 0.0, 400.0, 300.0);
+    let layouts = [
+        PanelLayout::Absolute,
+        PanelLayout::Stack {
+            direction: StackDirection::Vertical,
+            gap: 0.0,
+        },
+        PanelLayout::Grid {
+            columns: 1,
+            gap: 0.0,
+        },
+    ];
+    for layout in layouts {
+        let mut ui = Ui::new(Theme::retro());
+        let root = ui.add_root(
+            Widget::Panel {
+                layout: PanelLayout::Absolute,
+                padding: Edges::ZERO,
+                clip: false,
+                scrollable: false,
+            },
+            LayoutItem::fill(),
+            Layer::Normal,
+            false,
+        );
+        let panel = ui
+            .add_child(
+                root,
+                Widget::Panel {
+                    layout,
+                    padding: Edges::ZERO,
+                    clip: true,
+                    scrollable: true,
+                },
+                LayoutItem::size(Length::fixed(100.0), Length::fixed(100.0)),
+            )
+            .unwrap();
+        ui.add_child(
+            panel,
+            Widget::Spacer,
+            LayoutItem::size(Length::fixed(10.0), Length::fixed(300.0)),
+        )
+        .unwrap();
+        ui.layout(viewport, 1.0, Edges::ZERO, &MonospaceMeasure);
+        ui.set_scroll(panel, quasar_ui::Vec2::new(0.0, 150.0))
+            .unwrap();
+        assert_eq!(ui.node(panel).unwrap().scroll.y, 150.0, "{layout:?}");
+        ui.layout(viewport, 1.0, Edges::ZERO, &MonospaceMeasure);
+        ui.set_scroll(panel, quasar_ui::Vec2::new(0.0, 200.0))
+            .unwrap();
+        assert_eq!(ui.node(panel).unwrap().scroll.y, 200.0, "{layout:?}");
+        ui.set_scroll(panel, quasar_ui::Vec2::new(0.0, 500.0))
+            .unwrap();
+        assert_eq!(
+            ui.node(panel).unwrap().scroll.y,
+            200.0,
+            "max is 300 - 100: {layout:?}"
+        );
+    }
+}

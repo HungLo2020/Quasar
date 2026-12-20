@@ -1070,3 +1070,52 @@ fn selects_open_an_option_list_and_pick_from_it() {
     );
     assert_eq!(ui.open_select(), None);
 }
+
+#[test]
+fn paint_overflow_clips_a_node_to_its_parent_only() {
+    let mut ui = Ui::new(Theme::retro());
+    let root = ui.add_root(panel(false, 10.0), LayoutItem::fill(), Layer::Normal, false);
+    let row = ui
+        .add_child(
+            root,
+            Widget::Button {
+                text: UiText::literal("Row"),
+                action: Some(ActionId(1)),
+            },
+            LayoutItem::size(Length::fixed(100.0), Length::fixed(30.0)),
+        )
+        .unwrap();
+    update(&mut ui, UiInput::default());
+    let clip_of = |ui: &Ui| {
+        let paint = ui.paint_list(&MonospaceMeasure);
+        let entry = ui
+            .layout_entries()
+            .iter()
+            .find(|entry| entry.id == row)
+            .cloned()
+            .unwrap();
+        let first = paint
+            .iter()
+            .position(|c| matches!(c, PaintCommand::PushClip(r) if *r == entry.paint_clip));
+        (entry, first.is_some())
+    };
+    let (entry, found) = clip_of(&ui);
+    assert!(found);
+    assert_eq!(entry.paint_clip, entry.clip, "own rectangle by default");
+    ui.set_paint_overflow(row, true).unwrap();
+    update(&mut ui, UiInput::default());
+    let (entry, found) = clip_of(&ui);
+    assert!(found);
+    let root_rect = ui
+        .layout_entries()
+        .iter()
+        .find(|e| e.id == root)
+        .unwrap()
+        .clip;
+    assert_eq!(entry.paint_clip, root_rect, "the parent's clip");
+    assert_eq!(
+        entry.clip,
+        entry.rect.intersection(root_rect),
+        "hit clip unchanged"
+    );
+}

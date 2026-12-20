@@ -63,6 +63,12 @@ pub struct UiNode {
     pub drag_source: Option<DragPayload>,
     /// Payload kinds this node accepts as a drop target.
     pub drop_target: Option<DropTarget>,
+    /// Paint clipped by the parent's clip instead of the node's own
+    /// rectangle ([`Ui::set_paint_overflow`]). Hit testing is unchanged.
+    pub paint_overflow: bool,
+    /// Hovering this node also hovers the interactive nodes under it
+    /// ([`Ui::set_hover_pass_through`]).
+    pub hover_pass_through: bool,
 }
 
 impl UiNode {
@@ -99,6 +105,8 @@ impl UiNode {
             tooltip: None,
             drag_source: None,
             drop_target: None,
+            paint_overflow: false,
+            hover_pass_through: false,
         }
     }
 }
@@ -133,6 +141,73 @@ pub enum FocusNavigation {
     Directional,
 }
 
+/// A game-defined rule for moving focus with arrow keys and d-pads
+/// ([`Ui::set_focus_navigator`]). Quasar still walks the candidates, applies
+/// modal scoping, skips hidden and disabled nodes and sends the focus events;
+/// the navigator only picks the target.
+pub trait FocusNavigator: Send + Sync {
+    /// The node an arrow moves to from `from` (the focused node and its
+    /// layout rectangle; `None` when nothing is focused), among `candidates`
+    /// (visible, enabled, focusable nodes inside the open modal, with their
+    /// layout rectangles, in tree order, the focused node left out).
+    /// `viewport` is the laid-out area. `None` keeps focus where it is.
+    fn next(
+        &self,
+        from: Option<(NodeId, Rect)>,
+        candidates: &[(NodeId, Rect)],
+        direction: FocusDirection,
+        viewport: Rect,
+    ) -> Option<NodeId>;
+}
+
+/// Quasar's built-in rule ([`FocusNavigation::Directional`]) as a
+/// [`FocusNavigator`], for navigators that change only some cases and fall
+/// back to it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DirectionalNavigator;
+
+impl FocusNavigator for DirectionalNavigator {
+    fn next(
+        &self,
+        from: Option<(NodeId, Rect)>,
+        candidates: &[(NodeId, Rect)],
+        direction: FocusDirection,
+        viewport: Rect,
+    ) -> Option<NodeId> {
+        // With nothing focused, start from the screen edge opposite the
+        // arrow; ties go to the top-left (reading order).
+        let edge = || {
+            let v = viewport;
+            match direction {
+                FocusDirection::Down => Rect::new(v.x, v.y, v.width, 0.0),
+                FocusDirection::Up => Rect::new(v.x, v.bottom(), v.width, 0.0),
+                FocusDirection::Right => Rect::new(v.x, v.y, 0.0, v.height),
+                FocusDirection::Left => Rect::new(v.right(), v.y, 0.0, v.height),
+            }
+        };
+        let mut best: Option<((bool, f32, f32), NodeId)> = None;
+        for &(id, rect) in candidates {
+            let score = match from {
+                Some((_, from)) => direction_score(from, rect, direction),
+                None => direction_score(edge(), rect, direction).map(|(far, gap, _)| {
+                    let lead = match direction {
+                        FocusDirection::Up | FocusDirection::Down => rect.x,
+                        FocusDirection::Left | FocusDirection::Right => rect.y,
+                    };
+                    (far, gap, lead)
+                }),
+            };
+            let Some(score) = score else {
+                continue;
+            };
+            if best.is_none_or(|(b, _)| score < b) {
+                best = Some((score, id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+}
+
 pub struct Ui {
     pub(crate) nodes: BTreeMap<NodeId, UiNode>,
     /// Accessibility names and descriptions ([`Ui::set_access_name`]).
@@ -141,6 +216,7 @@ pub struct Ui {
     pub(crate) next_id: u64,
     pub(crate) focus: Option<NodeId>,
     pub(crate) focus_initialized: bool,
+    pub(crate) focus_navigator: Option<std::sync::Arc<dyn FocusNavigator>>,
     pub(crate) modal: Option<NodeId>,
     pub(crate) pointer_capture: Option<NodeId>,
     pub(crate) last_pointer: Option<Vec2>,
@@ -192,6 +268,7 @@ impl Ui {
             next_id: 1,
             focus: None,
             focus_initialized: false,
+            focus_navigator: None,
             modal: None,
             pointer_capture: None,
             last_pointer: None,
@@ -247,6 +324,19 @@ impl Ui {
 
     pub fn focus_navigation(&self) -> FocusNavigation {
         self.focus_navigation
+    }
+
+    /// Lets the game pick where every arrow moves focus (all four arrows, as
+    /// with [`FocusNavigation::Directional`], whatever
+    /// [`focus_navigation`](Self::focus_navigation) says). `None` returns to
+    /// the built-in rules. Lists, selects, tabs, sliders and text fields keep
+    /// using the arrows for their own values.
+    pub fn set_focus_navigator(&mut self, navigator: Option<std::sync::Arc<dyn FocusNavigator>>) {
+        self.focus_navigator = navigator;
+    }
+
+    fn directional_focus(&self) -> bool {
+        self.focus_navigation == FocusNavigation::Directional || self.focus_navigator.is_some()
     }
 
     /// Accepts only typed or pasted characters for which `filter` returns
@@ -1068,6 +1158,19 @@ impl Ui {
         } else {
             None
         };
+        // Nodes under a hovered pass-through node hover too.
+        let mut also_hovered: Vec<NodeId> = Vec::new();
+        if let (Some(_), Some(pointer)) = (hovered, input.pointer) {
+            for id in self.interactive_stack_at(pointer) {
+                let pass = self.nodes[&id].hover_pass_through;
+                if Some(id) != hovered {
+                    also_hovered.push(id);
+                }
+                if !pass {
+                    break;
+                }
+            }
+        }
         // Hover follows menu choices, but text fields acquire focus only on click,
         // and moving the mouse while typing must not steal editing focus.
         let editing = self.focus.is_some_and(|id| {
@@ -1105,16 +1208,18 @@ impl Ui {
             frame.consumed_pointer = true;
         }
         for node in self.nodes.values_mut() {
-            node.state.hovered = hovered == Some(node.id);
+            node.state.hovered = hovered == Some(node.id) || also_hovered.contains(&node.id);
             if !node.state.hovered {
                 node.state.hover_t =
                     (node.state.hover_t - dt * self.theme.transition_rate).max(0.0);
             }
         }
         if let Some(id) = hovered {
-            if let Some(node) = self.nodes.get_mut(&id) {
-                node.state.hover_t =
-                    (node.state.hover_t + dt * self.theme.transition_rate).min(1.0);
+            for id in std::iter::once(id).chain(also_hovered) {
+                if let Some(node) = self.nodes.get_mut(&id) {
+                    node.state.hover_t =
+                        (node.state.hover_t + dt * self.theme.transition_rate).min(1.0);
+                }
             }
             frame.consumed_pointer = true;
         }
@@ -1230,12 +1335,12 @@ impl Ui {
                 if input.up || input.down {
                     self.adjust_selection(id, if input.down { 1 } else { -1 }, &mut frame);
                 }
-            } else if self.focus_navigation == FocusNavigation::Directional {
+            } else if self.directional_focus() {
                 self.move_focus_directional(
                     if input.down {
-                        Direction::Down
+                        FocusDirection::Down
                     } else {
-                        Direction::Up
+                        FocusDirection::Up
                     },
                     &mut frame,
                 );
@@ -1290,12 +1395,12 @@ impl Ui {
                     )
                 )
             });
-            if self.focus_navigation == FocusNavigation::Directional && !own_arrows {
+            if self.directional_focus() && !own_arrows {
                 self.move_focus_directional(
                     if input.right {
-                        Direction::Right
+                        FocusDirection::Right
                     } else {
-                        Direction::Left
+                        FocusDirection::Left
                     },
                     &mut frame,
                 );
@@ -1435,60 +1540,38 @@ impl Ui {
         self.set_focus_internal(Some(order[next]), frame);
     }
 
-    /// Moves focus to the nearest focusable widget in `direction`: first
-    /// among those that overlap the focused rectangle across the direction
-    /// (nearest edge first, then the smallest centre offset), otherwise the
-    /// nearest by edge distance. With nothing focused it starts from the
-    /// screen edge opposite the arrow. Focus stays put when nothing lies
-    /// that way.
-    fn move_focus_directional(&mut self, direction: Direction, frame: &mut UiFrame) {
+    /// Moves focus in `direction` with the game's [`FocusNavigator`], or
+    /// the built-in [`DirectionalNavigator`]: first among the widgets that
+    /// overlap the focused rectangle across the direction (nearest edge
+    /// first, then the smallest centre offset), otherwise the nearest by edge
+    /// distance. With nothing focused it starts from the screen edge opposite
+    /// the arrow. Focus stays put when nothing lies that way.
+    fn move_focus_directional(&mut self, direction: FocusDirection, frame: &mut UiFrame) {
         let rect_of = |id: NodeId| {
             self.layout
                 .iter()
                 .find(|entry| entry.id == id)
                 .map(|entry| entry.rect)
         };
-        let from = self.focus.and_then(rect_of);
-        // With nothing focused, start from the screen edge opposite the
-        // arrow; ties go to the top-left (reading order).
-        let edge = || {
-            let v = self.viewport;
-            match direction {
-                Direction::Down => Rect::new(v.x, v.y, v.width, 0.0),
-                Direction::Up => Rect::new(v.x, v.bottom(), v.width, 0.0),
-                Direction::Right => Rect::new(v.x, v.y, 0.0, v.height),
-                Direction::Left => Rect::new(v.right(), v.y, 0.0, v.height),
-            }
+        let from = self.focus.and_then(|id| rect_of(id).map(|rect| (id, rect)));
+        let candidates: Vec<(NodeId, Rect)> = self
+            .focus_order
+            .iter()
+            .copied()
+            .filter(|id| {
+                Some(*id) != self.focus
+                    && self
+                        .modal
+                        .is_none_or(|modal| self.is_descendant_or_self(*id, modal))
+            })
+            .filter_map(|id| rect_of(id).map(|rect| (id, rect)))
+            .collect();
+        let target = match &self.focus_navigator {
+            Some(navigator) => navigator.next(from, &candidates, direction, self.viewport),
+            None => DirectionalNavigator.next(from, &candidates, direction, self.viewport),
         };
-        let candidates = self.focus_order.iter().copied().filter(|id| {
-            Some(*id) != self.focus
-                && self
-                    .modal
-                    .is_none_or(|modal| self.is_descendant_or_self(*id, modal))
-        });
-        let mut best: Option<((bool, f32, f32), NodeId)> = None;
-        for id in candidates {
-            let Some(rect) = rect_of(id) else {
-                continue;
-            };
-            let score = match from {
-                Some(from) => direction_score(from, rect, direction),
-                None => direction_score(edge(), rect, direction).map(|(far, gap, _)| {
-                    let lead = match direction {
-                        Direction::Up | Direction::Down => rect.x,
-                        Direction::Left | Direction::Right => rect.y,
-                    };
-                    (far, gap, lead)
-                }),
-            };
-            let Some(score) = score else {
-                continue;
-            };
-            if best.is_none_or(|(b, _)| score < b) {
-                best = Some((score, id));
-            }
-        }
-        if let Some((_, id)) = best {
+        // Only a real candidate can take focus.
+        if let Some(id) = target.filter(|id| candidates.iter().any(|(c, _)| c == id)) {
             self.set_focus_internal(Some(id), frame);
         }
     }
@@ -1532,10 +1615,15 @@ impl Ui {
     }
 
     fn interactive_at(&self, pointer: Vec2) -> Option<NodeId> {
+        self.interactive_stack_at(pointer).next()
+    }
+
+    /// Interactive nodes under `pointer`, topmost first.
+    fn interactive_stack_at(&self, pointer: Vec2) -> impl Iterator<Item = NodeId> + '_ {
         self.layout
             .iter()
             .rev()
-            .find(|entry| {
+            .filter(move |entry| {
                 entry.clip.contains(pointer)
                     && entry.rect.contains(pointer)
                     && self.nodes.get(&entry.id).is_some_and(|node| {
@@ -2210,6 +2298,7 @@ impl Ui {
             anchor,
             *max_len,
             filter,
+            &crate::line::LineRules::DEFAULT,
             input,
             measure,
             Some((clipboard.as_mut(), *password)),
@@ -2269,10 +2358,19 @@ impl LayoutPass<'_> {
             ),
             None => (rect, own_clip),
         };
+        let paint_clip = if node.paint_overflow {
+            match self.grid {
+                Some(grid) => crate::interact::snap_rect(clip, self.origin, grid),
+                None => clip,
+            }
+        } else {
+            entry_clip
+        };
         self.entries.push(LayoutEntry {
             id,
             rect: entry_rect,
             clip: entry_clip,
+            paint_clip,
             layer: node.layer,
         });
         if let Widget::VirtualList {
@@ -2311,7 +2409,10 @@ impl LayoutPass<'_> {
         } else {
             Vec2::ZERO
         };
-        let mut content = Vec2::new(inner.width, inner.height);
+        // Children are placed scrolled; measure their extent in the same
+        // coordinates, then add the scroll back so the content size (and so
+        // the scroll range) does not depend on the current scroll.
+        let mut content = Vec2::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
         match layout {
             PanelLayout::Stack { direction, gap } => {
                 self.layout_stack(
@@ -2341,6 +2442,10 @@ impl LayoutPass<'_> {
                 }
             }
         }
+        let content = Vec2::new(
+            (content.x - offset.x).max(inner.width),
+            (content.y - offset.y).max(inner.height),
+        );
         self.content_sizes.insert(id, content);
         let _ = parent;
     }
@@ -2566,7 +2671,6 @@ impl LayoutPass<'_> {
             content.y = content.y.max(y - area.y);
             row += 1;
         }
-        content.x = content.x.max(area.width);
     }
 
     fn layout_absolute(
@@ -2958,8 +3062,8 @@ fn resolve(length: Length, available: f32, intrinsic: f32, scale: f32) -> f32 {
 }
 
 /// An arrow direction on screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Direction {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FocusDirection {
     Up,
     Down,
     Left,
@@ -2970,12 +3074,12 @@ enum Direction {
 /// (smaller is better), or `None` when it does not lie that way. The key is
 /// (does not overlap across the direction, edge gap along it, centre offset
 /// across it).
-fn direction_score(from: Rect, to: Rect, direction: Direction) -> Option<(bool, f32, f32)> {
+fn direction_score(from: Rect, to: Rect, direction: FocusDirection) -> Option<(bool, f32, f32)> {
     // Along the direction: the edge `to` enters by and the edge `from`
     // leaves by, as distances that grow in the arrow's direction.
     let (gap, from_mid, to_mid, across_overlap, offset) = match direction {
-        Direction::Down | Direction::Up => {
-            let gap = if direction == Direction::Down {
+        FocusDirection::Down | FocusDirection::Up => {
+            let gap = if direction == FocusDirection::Down {
                 to.y - from.bottom()
             } else {
                 from.y - to.bottom()
@@ -2989,8 +3093,8 @@ fn direction_score(from: Rect, to: Rect, direction: Direction) -> Option<(bool, 
                 (to.center().x - from.center().x).abs(),
             )
         }
-        Direction::Left | Direction::Right => {
-            let gap = if direction == Direction::Right {
+        FocusDirection::Left | FocusDirection::Right => {
+            let gap = if direction == FocusDirection::Right {
                 to.x - from.right()
             } else {
                 from.x - to.right()
@@ -3006,8 +3110,8 @@ fn direction_score(from: Rect, to: Rect, direction: Direction) -> Option<(bool, 
         }
     };
     let ahead = match direction {
-        Direction::Down | Direction::Right => to_mid > from_mid,
-        Direction::Up | Direction::Left => to_mid < from_mid,
+        FocusDirection::Down | FocusDirection::Right => to_mid > from_mid,
+        FocusDirection::Up | FocusDirection::Left => to_mid < from_mid,
     };
     // Widgets may overlap a little (borders); a centre behind the start or
     // an edge well behind it is not "that way".

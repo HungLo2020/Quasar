@@ -155,13 +155,15 @@ physical pixels: `update` takes a viewport `Rect`, a DPI `scale` and safe-area
   list/select/tab selection or otherwise cycle focus. `left`/`right` adjust
   sliders/selects/tabs or move the text caret.
   `set_focus_navigation(FocusNavigation::Directional)` makes every arrow move
-  focus to the nearest widget in that direction on screen instead. `activate` activates the focused control; `cancel` emits
+  focus to the nearest widget in that direction on screen instead;
+  `set_focus_navigator` plugs in a game's own `FocusNavigator` rule. `activate` activates the focused control; `cancel` emits
   `Cancelled` and clears text-field focus when applicable. The caller owns
   page and modal dismissal.
 - Focus feedback changes immediately. Keyboard/controller navigation suppresses
   stationary-pointer hover until the mouse moves again. Hover follows menu
   choices without stealing text editing focus; `set_hover_policy(HoverPolicy::Independent)`
-  keeps hover from moving focus at all (desktop style). Hit tests are
+  keeps hover from moving focus at all (desktop style).
+  `set_hover_pass_through` lets a node's hover reach the widget under it. Hit tests are
   half-open (`Rect::contains`; `contains_inclusive` keeps the old test), so a
   point on a shared edge hits exactly one widget. Buttons activate on release
   over the original target, allowing drag-away cancellation; tabs select the
@@ -174,7 +176,9 @@ backspace/delete, home/end, Select All, shift/drag selection and grapheme-aware
 movement. Text arrives as a separate `UiInput::text` string so IME/committed
 text is not confused with physical key state; `UiInput::preedit` carries
 uncommitted composition text. Games own validation and submit handling through
-`TextChanged` and `Submitted`.
+`TextChanged` and `Submitted`. `LineEditor` is the same editing as a value the
+game owns; its word boundaries (`with_word_boundary`), paste line-break policy
+(`PastePolicy`) and word modifier (`WordModifier`) can be set per editor.
 
 With feature `text`, `ShapedTextMeasure` uses `quasar-text` for styled
 measurement, fallback and bidi. Its caret/hit methods and the renderer's glyph
@@ -214,6 +218,9 @@ same input from a person, respecting modals and disabled widgets. Feature
   `PointerPressed`/`PointerReleased`/`DoubleClicked`/`Dragged`/`Scrolled`/
   `HoverEnter`/`HoverLeave` with node-local positions. `Ui::set_double_click`
   tunes the double-click interval and distance.
+- `Ui::set_paint_overflow` lets a node paint past its own rect (clipped by its
+  parent) for focus rings, shadows and selection frames; hit tests keep the
+  node's rect. Scroll ranges are measured without the current scroll.
 - `Widget::Custom { kind, size, focusable }` is a cell the game draws itself
   (item slots, model previews, maps). It takes part in layout, clipping, hit
   testing and focus, and appears in the paint list as `PaintCommand::Custom`.

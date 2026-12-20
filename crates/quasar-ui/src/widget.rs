@@ -886,7 +886,12 @@ pub struct WidgetState {
 pub struct LayoutEntry {
     pub id: NodeId,
     pub rect: Rect,
+    /// Clip for hit testing and children: the parent's clip intersected
+    /// with `rect`.
     pub clip: Rect,
+    /// Clip the node paints under: `clip`, or the parent's clip when the
+    /// node has [`UiNode::paint_overflow`](crate::UiNode::paint_overflow).
+    pub paint_clip: Rect,
     pub layer: Layer,
 }
 

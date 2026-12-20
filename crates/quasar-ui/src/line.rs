@@ -48,6 +48,7 @@ pub struct LineEditor {
     anchor: usize,
     max_len: usize,
     filter: Option<CharFilter>,
+    rules: LineRules,
     /// Horizontal scroll (physical units) kept by [`Self::scroll_to_caret`].
     scroll: f32,
     /// Bumped whenever the text, cursor or selection changes, so a game
@@ -88,6 +89,7 @@ impl LineEditor {
             anchor: end,
             max_len: usize::MAX,
             filter: None,
+            rules: LineRules::DEFAULT,
             scroll: 0.0,
             revision: 0,
             last_press: None,
@@ -102,6 +104,34 @@ impl LineEditor {
     /// Replaces or removes the character filter.
     pub fn set_filter(&mut self, filter: Option<CharFilter>) {
         self.filter = filter;
+    }
+    /// Which characters separate words for word moves, Ctrl+Backspace and
+    /// Ctrl+Delete and double-click selection (default
+    /// `char::is_whitespace`; `|ch| ch == ' '` for an editor that only splits
+    /// on spaces, or one that also counts punctuation for code).
+    pub fn with_word_boundary(mut self, is_separator: fn(char) -> bool) -> Self {
+        self.rules.is_separator = is_separator;
+        self
+    }
+    /// How pasted line breaks and tabs are treated (default
+    /// [`PastePolicy::LinesToSpaces`]).
+    pub fn with_paste_policy(mut self, paste: PastePolicy) -> Self {
+        self.rules.paste = paste;
+        self
+    }
+    /// Which modifier moves and deletes by word (default
+    /// [`WordModifier::ControlOrAlt`]).
+    pub fn with_word_modifier(mut self, modifier: WordModifier) -> Self {
+        self.rules.word_modifier = modifier;
+        self
+    }
+    /// The editing rules in use.
+    pub fn rules(&self) -> LineRules {
+        self.rules
+    }
+    /// Replaces all editing rules at once.
+    pub fn set_rules(&mut self, rules: LineRules) {
+        self.rules = rules;
     }
     /// Counts edits and caret moves. Restart a caret blink when it changes
     /// (Minecraft shows the caret for 300 ms from the last edit, then
@@ -138,7 +168,7 @@ impl LineEditor {
             i == index && time - at >= 0.0 && time - at <= DOUBLE_CLICK_SECONDS
         });
         if double && !shift {
-            let (start, end) = word_at(&self.text, index);
+            let (start, end) = word_at_by(&self.text, index, self.rules.is_separator);
             self.anchor = start;
             self.cursor = end;
             self.last_press = None;
@@ -245,6 +275,7 @@ impl LineEditor {
             &mut self.anchor,
             self.max_len,
             self.filter,
+            &self.rules,
             input,
             measure,
             clipboard.map(|clipboard| (clipboard, false)),
@@ -330,29 +361,113 @@ pub fn filter_digits(ch: char) -> bool {
     ch.is_ascii_digit()
 }
 
+/// How pasted text with line breaks and tabs goes into a single line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PastePolicy {
+    /// `\n` and `\t` become spaces and `\r` is dropped.
+    #[default]
+    LinesToSpaces,
+    /// Line breaks and tabs are removed (`a\nb` pastes as `ab`), as filters
+    /// that drop disallowed characters do; the character filter then
+    /// applies.
+    DropBreaks,
+    /// Only the text before the first line break is pasted; tabs become
+    /// spaces.
+    FirstLine,
+}
+
+impl PastePolicy {
+    /// `text` made into one line by this policy.
+    pub fn apply(self, text: &str) -> String {
+        match self {
+            Self::LinesToSpaces => text
+                .chars()
+                .map(|ch| if ch == '\n' || ch == '\t' { ' ' } else { ch })
+                .filter(|ch| *ch != '\r')
+                .collect(),
+            Self::DropBreaks => text
+                .chars()
+                .filter(|ch| !matches!(ch, '\n' | '\r' | '\t'))
+                .collect(),
+            Self::FirstLine => text
+                .split(['\n', '\r'])
+                .next()
+                .unwrap_or_default()
+                .replace('\t', " "),
+        }
+    }
+}
+
+/// Which modifier key makes arrows, Backspace and Delete act on words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WordModifier {
+    /// Ctrl, or Alt as on macOS-style bindings.
+    #[default]
+    ControlOrAlt,
+    /// Ctrl only; Alt+arrow moves by character.
+    Control,
+    /// Alt only.
+    Alt,
+}
+
+/// Editing rules that differ between games and toolkits
+/// ([`LineEditor::set_rules`]). The default is Quasar's: whitespace splits
+/// words, pasted breaks become spaces, and Ctrl or Alt moves by word.
+#[derive(Clone, Copy, Debug)]
+pub struct LineRules {
+    /// Whether a character separates words.
+    pub is_separator: fn(char) -> bool,
+    pub paste: PastePolicy,
+    pub word_modifier: WordModifier,
+}
+
+impl LineRules {
+    pub const DEFAULT: Self = Self {
+        is_separator: char::is_whitespace,
+        paste: PastePolicy::LinesToSpaces,
+        word_modifier: WordModifier::ControlOrAlt,
+    };
+}
+
+impl Default for LineRules {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// The start of the word before `index`: skips whitespace backwards, then
-/// the word (as Minecraft's `EditBox.getWordPosition(-1)` does).
+/// the word.
 pub fn previous_word(text: &str, index: usize) -> usize {
+    previous_word_by(text, index, char::is_whitespace)
+}
+
+/// [`previous_word`] with a game-defined separator test.
+pub fn previous_word_by(text: &str, index: usize, is_separator: fn(char) -> bool) -> usize {
     let chars: Vec<char> = text.chars().collect();
     let mut i = index.min(chars.len());
-    while i > 0 && chars[i - 1].is_whitespace() {
+    while i > 0 && is_separator(chars[i - 1]) {
         i -= 1;
     }
-    while i > 0 && !chars[i - 1].is_whitespace() {
+    while i > 0 && !is_separator(chars[i - 1]) {
         i -= 1;
     }
     i
 }
 
 /// The start of the next word after `index`: skips the rest of the word,
-/// then whitespace (Minecraft's `getWordPosition(1)`).
+/// then whitespace.
 pub fn next_word(text: &str, index: usize) -> usize {
+    next_word_by(text, index, char::is_whitespace)
+}
+
+/// [`next_word`] with a game-defined separator test.
+pub fn next_word_by(text: &str, index: usize, is_separator: fn(char) -> bool) -> usize {
     let chars: Vec<char> = text.chars().collect();
     let mut i = index.min(chars.len());
-    while i < chars.len() && !chars[i].is_whitespace() {
+    while i < chars.len() && !is_separator(chars[i]) {
         i += 1;
     }
-    while i < chars.len() && chars[i].is_whitespace() {
+    while i < chars.len() && is_separator(chars[i]) {
         i += 1;
     }
     i
@@ -361,18 +476,23 @@ pub fn next_word(text: &str, index: usize) -> usize {
 /// The word around `index` as a character range, for double-click: a run
 /// of non-whitespace, or of whitespace when `index` sits in one.
 pub fn word_at(text: &str, index: usize) -> (usize, usize) {
+    word_at_by(text, index, char::is_whitespace)
+}
+
+/// [`word_at`] with a game-defined separator test.
+pub fn word_at_by(text: &str, index: usize, is_separator: fn(char) -> bool) -> (usize, usize) {
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
         return (0, 0);
     }
     let i = index.min(chars.len() - 1);
-    let space = chars[i].is_whitespace();
+    let space = is_separator(chars[i]);
     let mut start = i;
-    while start > 0 && chars[start - 1].is_whitespace() == space {
+    while start > 0 && is_separator(chars[start - 1]) == space {
         start -= 1;
     }
     let mut end = i + 1;
-    while end < chars.len() && chars[end].is_whitespace() == space {
+    while end < chars.len() && is_separator(chars[end]) == space {
         end += 1;
     }
     (start, end)
@@ -421,6 +541,7 @@ pub(crate) fn edit_line(
     anchor_field: &mut usize,
     max_len: usize,
     filter: Option<CharFilter>,
+    rules: &LineRules,
     input: &UiInput,
     measure: &dyn TextMeasure,
     clipboard: Option<(&mut dyn Clipboard, bool)>,
@@ -433,7 +554,12 @@ pub(crate) fn edit_line(
     let modifiers = input.active_modifiers();
     let shift = modifiers.shift;
     // Ctrl (Alt on macOS-style bindings) moves and deletes by word.
-    let word = modifiers.control || modifiers.alt;
+    let word = match rules.word_modifier {
+        WordModifier::ControlOrAlt => modifiers.control || modifiers.alt,
+        WordModifier::Control => modifiers.control,
+        WordModifier::Alt => modifiers.alt,
+    };
+    let sep = rules.is_separator;
     let mut pasted = String::new();
     if let Some((clipboard, password)) = clipboard {
         let (start, end) = (cursor.min(anchor), cursor.max(anchor));
@@ -452,12 +578,7 @@ pub(crate) fn edit_line(
         if input.paste
             && let Some(text) = clipboard.get()
         {
-            // A single-line field takes line breaks and tabs as spaces.
-            pasted = text
-                .chars()
-                .map(|ch| if ch == '\n' || ch == '\t' { ' ' } else { ch })
-                .filter(|ch| *ch != '\r')
-                .collect();
+            pasted = rules.paste.apply(&text);
         }
     }
     if input.select_all {
@@ -478,7 +599,7 @@ pub(crate) fn edit_line(
     }
     if input.left {
         cursor = if word {
-            previous_word(text, cursor)
+            previous_word_by(text, cursor, sep)
         } else {
             measure.previous_boundary(text, cursor)
         };
@@ -488,7 +609,7 @@ pub(crate) fn edit_line(
     }
     if input.right {
         cursor = if word {
-            next_word(text, cursor)
+            next_word_by(text, cursor, sep)
         } else {
             measure.next_boundary(text, cursor)
         };
@@ -501,14 +622,14 @@ pub(crate) fn edit_line(
             (cursor.min(anchor), cursor.max(anchor))
         } else if input.backspace && cursor > 0 {
             let start = if word {
-                previous_word(text, cursor)
+                previous_word_by(text, cursor, sep)
             } else {
                 measure.previous_boundary(text, cursor)
             };
             (start, cursor)
         } else if input.delete && cursor < char_len {
             let end = if word {
-                next_word(text, cursor)
+                next_word_by(text, cursor, sep)
             } else {
                 measure.next_boundary(text, cursor)
             };
@@ -623,6 +744,47 @@ mod tests {
         assert_eq!((keys.vertical, keys.tab, keys.cancelled), (-1, 1, true));
         assert_eq!(line.take(), "x");
         assert_eq!(line.text(), "");
+    }
+
+    #[test]
+    fn games_set_word_boundaries_paste_and_the_word_modifier() {
+        let m = &MonospaceMeasure;
+        let ctrl = |i: &mut UiInput| i.modifiers.control = true;
+        // Default: a tab separates words.
+        let mut line = LineEditor::new("ab\tcd ef");
+        line.apply(&input(|i| (ctrl(i), i.left = true).1), m);
+        line.apply(&input(|i| (ctrl(i), i.left = true).1), m);
+        assert_eq!(line.cursor(), 3);
+        // Only spaces separate: the tab stays inside the word.
+        let mut line = LineEditor::new("ab\tcd ef").with_word_boundary(|ch| ch == ' ');
+        line.apply(&input(|i| (ctrl(i), i.left = true).1), m);
+        line.apply(&input(|i| (ctrl(i), i.left = true).1), m);
+        assert_eq!(line.cursor(), 0);
+        line.apply(&input(|i| (ctrl(i), i.delete = true).1), m);
+        assert_eq!(line.text(), "ef");
+        line.press(0, false, 0.0);
+        line.set_text("ab\tcd ef");
+        line.press(1, false, 1.0);
+        line.press(1, false, 1.1);
+        assert_eq!(line.selected_text(), "ab\tcd", "double-click word");
+        // Paste policies.
+        for (policy, expected) in [
+            (PastePolicy::LinesToSpaces, "a b c"),
+            (PastePolicy::DropBreaks, "abc"),
+            (PastePolicy::FirstLine, "a"),
+        ] {
+            let mut clipboard = crate::MemoryClipboard::default();
+            crate::Clipboard::set(&mut clipboard, "a\r\nb\tc".to_owned());
+            let mut line = LineEditor::new("").with_paste_policy(policy);
+            line.apply_with_clipboard(&input(|i| i.paste = true), m, &mut clipboard);
+            assert_eq!(line.text(), expected, "{policy:?}");
+        }
+        // Ctrl only: Alt+Left moves one character.
+        let mut line = LineEditor::new("ab cd").with_word_modifier(WordModifier::Control);
+        line.apply(&input(|i| (i.modifiers.alt = true, i.left = true).1), m);
+        assert_eq!(line.cursor(), 4);
+        line.apply(&input(|i| (ctrl(i), i.left = true).1), m);
+        assert_eq!(line.cursor(), 3);
     }
 
     #[test]

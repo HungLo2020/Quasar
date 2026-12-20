@@ -109,6 +109,24 @@ impl Ui {
         Ok(())
     }
 
+    /// Lets a node paint past its own rectangle: its paint is clipped by its
+    /// parent's clip (CSS `overflow: visible` for one node) so focus rings,
+    /// shadows, glows and badges can overlap neighbours. Hit testing and the
+    /// clip of its children still use its own rectangle.
+    pub fn set_paint_overflow(&mut self, id: NodeId, overflow: bool) -> UiResult<()> {
+        self.node_mut(id)?.paint_overflow = overflow;
+        Ok(())
+    }
+
+    /// Lets the hover pass through a node (Godot's `mouse_filter = PASS`):
+    /// while it is hovered, the topmost interactive node under it reports
+    /// `hovered` too, and so on down while those pass through as well.
+    /// Presses, clicks and focus still go to the topmost node only.
+    pub fn set_hover_pass_through(&mut self, id: NodeId, pass: bool) -> UiResult<()> {
+        self.node_mut(id)?.hover_pass_through = pass;
+        Ok(())
+    }
+
     /// Sets a node's sprite background, replacing the theme's sprite and
     /// flat colours for that node. `None` returns to the theme.
     pub fn set_sprites(&mut self, id: NodeId, sprites: Option<SpriteStyle>) -> UiResult<()> {

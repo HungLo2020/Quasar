@@ -250,3 +250,65 @@ fn ui_is_send_and_sync() {
     fn shared<T: Send + Sync>() {}
     shared::<Ui>();
 }
+
+/// Wraps around a grid of `columns` in tree order, and records what it saw.
+struct Wrapping {
+    columns: usize,
+    seen: std::sync::Mutex<Vec<Vec<NodeId>>>,
+}
+
+impl quasar_ui::FocusNavigator for Wrapping {
+    fn next(
+        &self,
+        from: Option<(NodeId, Rect)>,
+        candidates: &[(NodeId, Rect)],
+        direction: quasar_ui::FocusDirection,
+        _viewport: Rect,
+    ) -> Option<NodeId> {
+        use quasar_ui::FocusDirection;
+        self.seen
+            .lock()
+            .unwrap()
+            .push(candidates.iter().map(|(id, _)| *id).collect());
+        let (from, _) = from?;
+        // Every focusable node, in tree order, with the focused one put back.
+        let mut all: Vec<NodeId> = candidates.iter().map(|(id, _)| *id).collect();
+        all.push(from);
+        all.sort();
+        let at = all.iter().position(|id| *id == from)? as i64;
+        let step = match direction {
+            FocusDirection::Right => 1,
+            FocusDirection::Left => -1,
+            FocusDirection::Down => self.columns as i64,
+            FocusDirection::Up => -(self.columns as i64),
+        };
+        Some(all[(at + step).rem_euclid(all.len() as i64) as usize])
+    }
+}
+
+#[test]
+fn a_game_navigator_picks_the_arrow_target() {
+    let (mut ui, ids) = grid();
+    let navigator = std::sync::Arc::new(Wrapping {
+        columns: 2,
+        seen: Default::default(),
+    });
+    ui.set_focus_navigator(Some(navigator.clone()));
+    ui.set_enabled(ids[3], false).unwrap();
+    update(&mut ui, UiInput::default());
+    ui.focus(Some(ids[1]));
+    key(&mut ui, |i| i.right = true);
+    assert_eq!(ui.focused(), Some(ids[2]), "wraps to the next row");
+    key(&mut ui, |i| i.up = true);
+    assert_eq!(ui.focused(), Some(ids[0]));
+    key(&mut ui, |i| i.up = true);
+    assert_eq!(ui.focused(), Some(ids[4]), "wraps to the bottom");
+    for seen in navigator.seen.lock().unwrap().iter() {
+        assert!(!seen.contains(&ids[3]), "disabled nodes are not candidates");
+    }
+    // Back to the built-in rule.
+    ui.set_focus_navigator(None);
+    ui.set_focus_navigation(FocusNavigation::Directional);
+    key(&mut ui, |i| i.up = true);
+    assert_eq!(ui.focused(), Some(ids[2]));
+}
