@@ -27,8 +27,6 @@ wiki page that explains how to use it.
 | [`quasar-test`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-test) | Parity harness: scripted input, lock-step stepping, golden images, state diffs | [Engine fixtures](engine-fixtures.md) |
 | [`quasar-editor`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-editor) | Optional editor a game builds as its own binary (`cargo editor`) | [Editor](editor.md) |
 | [`quasar-bridge`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-bridge) | Transitional bridges for games moving onto the engine layer | [Bridges](bridges.md) |
-| [`quasar-compat-java`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-compat-java) | Java-compatible algorithms for parity ports (`java.util.Random`, Minecraft random sources) | - |
-| [`quasar-compat-hotspot`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-compat-hotspot) | **GPL-2.0-only.** HotSpot's x86-64 `Math.log`, bit-exact | - |
 
 ## Foundations
 

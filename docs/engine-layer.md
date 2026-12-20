@@ -23,7 +23,6 @@ games keep owning ordinary Cargo projects.
 | `quasar-ecs` | Facade over standalone `bevy_ecs` (pinned), plus insertion-ordered entity lists, game IDs and fixed-slot pools | Phase 1 |
 | `quasar-ecs-macros` | Derives that target the facade, so games never name `bevy_ecs` | Phase 1 |
 | `quasar-runtime` | App builder, plugins, schedules and executors, clock, run modes, roles | Phase 1 |
-| `quasar-compat-java` | Java `Random`, fastutil hash order, `Mth` tables (optional) | Phase 1 |
 | `quasar-test` | Parity harness: scripted input, lock-step bots, capture gates, golden images, verify mode | Phase 1 |
 | `quasar-tools` | Cvars, commands, console, remote-control API | Phase 1 |
 | `quasar` | Umbrella crate with a feature per subsystem | Phase 1 |
@@ -131,7 +130,7 @@ through `quasar-sim`.
 | # | Decision | Chosen |
 |---|---|---|
 | 1 | ECS backend | Standalone `bevy_ecs` behind the `quasar-ecs` facade, plus Quasar's ordered lists, game IDs and slot pools. A custom storage is reconsidered only if the ordered pass costs more than about 5% of a MattMC-shaped tick (see `docs/benchmarks/ecs.md`). |
-| 2 | Where Java and original-game compatibility lives | Mechanisms (ordered collections, RNG streams, math policies) in core crates; Java's `Random`, fastutil order and `Mth` tables in the optional `quasar-compat-java`. |
+| 2 | Where Java and original-game compatibility lives | Mechanisms (ordered collections, RNG streams, math policies) in core crates; Java- or game-specific algorithms (Java's `Random`, fastutil order, Minecraft's `Mth` tables) live in the game that needs them: Quasar does not promise Java compatibility. |
 | 3 | Where Minecraft formats and protocol live | In MattMC, as codecs and policies on Quasar traits. Quasar tests the traits with its own fixture formats. |
 | 4 | Parity bar during migration | Identical results in verify mode at every step. |
 | 5 | Networking model | One replication core with pluggable wire-protocol codecs. |

@@ -94,7 +94,7 @@ impl LineEditor {
         }
     }
     /// Accepts only typed or pasted characters for which `filter` returns
-    /// true (see [`filter_digits`] and [`filter_no_section_sign`]).
+    /// true (for example [`filter_digits`]).
     pub fn with_filter(mut self, filter: CharFilter) -> Self {
         self.filter = Some(filter);
         self
@@ -324,12 +324,6 @@ fn caret_x(
 /// characters are always rejected. See [`LineEditor::with_filter`] and
 /// [`crate::Ui::set_text_filter`].
 pub type CharFilter = fn(char) -> bool;
-
-/// Accepts what Minecraft's chat and sign fields accept: anything but `§`
-/// (control characters are rejected for every field).
-pub fn filter_no_section_sign(ch: char) -> bool {
-    ch != '\u{a7}'
-}
 
 /// Accepts ASCII digits only, for numeric fields.
 pub fn filter_digits(ch: char) -> bool {

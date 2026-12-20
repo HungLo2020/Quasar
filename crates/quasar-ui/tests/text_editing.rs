@@ -2,8 +2,8 @@
 use quasar_ui::{
     Edges, Layer, LayoutItem, Length, LineEditor, Modifiers, MonospaceMeasure, NodeId,
     PaintCommand, PointerButton, Rect, TextMeasure, Theme, Ui, UiEvent, UiInput, UiInputEvent,
-    UiKey, UiText, Vec2, Widget, caret_blink_visible, filter_digits, filter_no_section_sign,
-    next_word, previous_word, word_at,
+    UiKey, UiText, Vec2, Widget, caret_blink_visible, filter_digits, next_word, previous_word,
+    word_at,
 };
 
 const DT: f32 = 1.0 / 60.0;
@@ -168,12 +168,12 @@ fn character_filters_reject_characters() {
     let mut line = LineEditor::new("").with_filter(filter_digits);
     line.apply_events(&[text("a1b2"), text("3")], M);
     assert_eq!(line.text(), "123");
-    let mut line = LineEditor::new("").with_filter(filter_no_section_sign);
-    line.apply_events(&[text("\u{a7}cred\u{7}")], M);
+    let mut line = LineEditor::new("").with_filter(|ch| ch != '#');
+    line.apply_events(&[text("#cred\u{7}")], M);
     assert_eq!(
         line.text(),
         "cred",
-        "section sign and control characters are dropped"
+        "filtered and control characters are dropped"
     );
 
     let (mut ui, id) = field("");

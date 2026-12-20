@@ -16,7 +16,6 @@ desktop = [
 
 [dependencies]
 quasar-app.workspace = true
-quasar-compat-java.workspace = true
 quasar-config = { workspace = true, features = ["content", "toml"] }
 quasar-core.workspace = true
 quasar-ecs.workspace = true

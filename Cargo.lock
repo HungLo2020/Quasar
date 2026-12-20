@@ -3496,7 +3496,6 @@ dependencies = [
  "quasar-audio",
  "quasar-bridge",
  "quasar-brush",
- "quasar-compat-java",
  "quasar-components",
  "quasar-config",
  "quasar-core",
@@ -3613,18 +3612,6 @@ dependencies = [
  "quasar-world",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "quasar-compat-hotspot"
-version = "0.2.33"
-
-[[package]]
-name = "quasar-compat-java"
-version = "0.2.33"
-dependencies = [
- "quasar-compat-hotspot",
- "quasar-core",
 ]
 
 [[package]]
@@ -5197,7 +5184,6 @@ version = "0.2.33"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
- "quasar-compat-java",
  "quasar-config",
  "quasar-core",
  "quasar-diagnostics",

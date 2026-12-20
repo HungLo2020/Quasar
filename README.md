@@ -155,9 +155,7 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-replicate` | Client/server networking: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, ECS replication with interest and budgets, prediction, lag compensation, listen mode ([docs/networking.md](docs/networking.md)) |
 | `quasar-script` | Hosted script VMs: a trait for content-script interpreters run as a budgeted tick step, with GSC-style threads (wait, waittill, notify, endon), natives, reflected fields, console and debugger hooks ([docs/scripting.md](docs/scripting.md)) |
 | `quasar-editor` | Optional editor a game builds as its own binary (`cargo editor`): every change is a named, undoable action shared by the docked workbench window (scene tree, viewport with gizmos, inspector, assets, console, profiler; panels tear off into windows of their own), the command line, remote control and an MCP server for AI agents; play mode in process or as a separate process; plugins and domain tools ([docs/editor.md](docs/editor.md)) |
-| `quasar-compat-java` | Optional Java-compatible algorithms for parity ports: `java.util.Random`, `StrictMath.log`, fastutil hash order, Minecraft's `Mth` table, Minecraft's random sources (Xoroshiro, Legacy, positional, `WorldgenRandom`), checked against real Minecraft 1.21.10 |
 | `quasar-workspace-checks` | Test-only: workspace-wide architecture checks (wgpu and bevy_ecs only behind their facades; every crate documented here and covered by `tools/full_checks.py`) |
-| `quasar-compat-hotspot` | **GPL-2.0-only.** HotSpot's x86-64 `Math.log`, bit-exact, for Java parity (Minecraft's Gaussians) |
 
 Deterministic mode (`quasar_runtime::determinism`) makes the tick schedules
 ordered, adds seeded RNG streams and a math policy, and hashes registered
@@ -363,8 +361,7 @@ Tile maps are edited in the editor with the `tilemap` domain tool (feature
 
 ## License
 
-Quasar is licensed under the MIT License. See [LICENSE](LICENSE), except
-`quasar-compat-hotspot`, which is GPL-2.0-only because it ports HotSpot code.
+Quasar is licensed under the MIT License. See [LICENSE](LICENSE).
 VulkanicGAL no longer contains imported source (it re-exports wgpu from
 crates.io); its history is in
 [crates/vulkanic-gal/UPSTREAM.md](crates/vulkanic-gal/UPSTREAM.md).

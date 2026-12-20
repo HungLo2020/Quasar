@@ -7,7 +7,7 @@
 //! [`TickJournal`], so runs can be compared tick by tick.
 
 use crate::world::{BlockWorld, Input, autoplay_input};
-use quasar_compat_java::{JavaRandom, MthTable};
+use quasar_core::Rng;
 use quasar_ecs::prelude::*;
 use quasar_math::IVec3;
 use quasar_runtime::prelude::*;
@@ -53,20 +53,17 @@ impl StableHash for Blocks {
     }
 }
 
-/// The spawner's random stream (a resource), like a Minecraft level's
-/// `random`.
+/// The spawner's random stream (a resource).
 #[derive(Resource)]
-pub struct ServerRandom(pub JavaRandom);
+pub struct ServerRandom(pub Rng);
 
 impl StableHash for ServerRandom {
     fn stable_hash(&self, h: &mut StateHasher) {
-        h.write_u64(self.0.state() as u64);
+        for word in self.0.state() {
+            h.write_u64(word);
+        }
     }
 }
-
-/// Minecraft's sine table (a resource).
-#[derive(Resource, Default)]
-pub struct Mth(pub MthTable);
 
 /// Marker for the mob tick list.
 pub struct Mobs;
@@ -103,17 +100,16 @@ pub fn server_app(settings: ServerSettings) -> App {
             seed: settings.seed,
         })
         .insert_resource(Blocks(world))
-        .insert_resource(ServerRandom(JavaRandom::new(settings.seed as i64)))
+        .insert_resource(ServerRandom(Rng::seed_from_label(settings.seed, "spawner")))
         .insert_resource(AutoplayServer(settings.autoplay))
         .init_resource::<NextInput>()
-        .init_resource::<Mth>()
         .init_resource::<EntityOrder<Mobs>>()
         .init_resource::<NetworkIds>()
         .hash_resource::<Blocks>()
         .hash_resource::<ServerRandom>()
         .hash_component::<NetworkId>()
         .hash_component::<Mob>()
-        .hash_component::<EntityRng<JavaRandom>>()
+        .hash_component::<EntityRng<Rng>>()
         .hash_state("mob order", |world, h| {
             let ids: Vec<u32> = world
                 .resource::<EntityOrder<Mobs>>()
@@ -156,7 +152,7 @@ fn step_world(
 pub(crate) fn spawn_mob(world: &mut World, position: [f64; 3], heading: f32) -> Entity {
     let seed = world.resource::<RngStreams>().seed();
     let id = world.resource_mut::<NetworkIds>().allocate();
-    let rng = JavaRandom::new(entity_seed(seed, u64::from(id.0)) as i64);
+    let rng = Rng::seed_from_u64(entity_seed(seed, u64::from(id.0)));
     world
         .spawn((
             id,
@@ -177,17 +173,14 @@ fn tick_mobs(world: &mut World) {
             let e = world.entity(entity);
             (
                 *e.get::<Mob>().unwrap(),
-                e.get::<EntityRng<JavaRandom>>().unwrap().0.clone(),
+                e.get::<EntityRng<Rng>>().unwrap().0.clone(),
             )
         };
         mob.age += 1;
-        if rng.next_int_bounded(40) == 0 {
-            mob.heading = rng.next_float() * std::f32::consts::TAU;
+        if rng.below_u64(40) == 0 {
+            mob.heading = rng.next_f32() * std::f32::consts::TAU;
         }
-        let (sin, cos) = {
-            let mth = &world.resource::<Mth>().0;
-            (mth.sin(mob.heading), mth.cos(mob.heading))
-        };
+        let (sin, cos) = mob.heading.sin_cos();
         let blocks = &world.resource::<Blocks>().0;
         let cell = |p: [f64; 3]| {
             IVec3::new(
@@ -217,13 +210,13 @@ fn tick_mobs(world: &mut World) {
             next[1] = next[1].floor();
         }
         mob.position = next;
-        let despawn = rng.next_float() < 0.004;
-        let breed = !despawn && rng.next_int_bounded(400) == 0;
-        let child_heading = rng.next_float() * std::f32::consts::TAU;
+        let despawn = rng.next_f32() < 0.004;
+        let breed = !despawn && rng.below_u64(400) == 0;
+        let child_heading = rng.next_f32() * std::f32::consts::TAU;
         {
             let mut e = world.entity_mut(entity);
             *e.get_mut::<Mob>().unwrap() = mob;
-            e.get_mut::<EntityRng<JavaRandom>>().unwrap().0 = rng;
+            e.get_mut::<EntityRng<Rng>>().unwrap().0 = rng;
         }
         if despawn {
             world.despawn(entity);
@@ -242,9 +235,9 @@ fn spawn_mobs(world: &mut World) {
     let (x, z, heading) = {
         let player = world.resource::<Blocks>().0.player.position;
         let mut random = world.resource_mut::<ServerRandom>();
-        let dx = random.0.next_int_bounded(33) - 16;
-        let dz = random.0.next_int_bounded(33) - 16;
-        let heading = random.0.next_float() * std::f32::consts::TAU;
+        let dx = random.0.range_i32(-16..17);
+        let dz = random.0.range_i32(-16..17);
+        let heading = random.0.next_f32() * std::f32::consts::TAU;
         (
             player.x.floor() as i32 + dx,
             player.z.floor() as i32 + dz,

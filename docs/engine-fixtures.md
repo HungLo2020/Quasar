@@ -11,7 +11,7 @@ What it models from MattMC:
 
 * A 20 Hz server tick that runs in an `Ordered` schedule, with mobs as ECS
   entities ticked entity-major in insertion order (`run_in_order`), each
-  with its own Java-compatible RNG stream.
+  with its own seeded RNG stream.
 * 16x16x16 paletted sections with block and sky light (already there),
   then tickets and distance graphs, a generation status pyramid and a
   fixture chunk codec on `quasar-world` (Phase 2).

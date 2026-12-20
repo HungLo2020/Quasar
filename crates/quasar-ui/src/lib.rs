@@ -68,7 +68,7 @@ pub use events::{UiInputEvent, UiKey};
 pub use interact::DRAG_THRESHOLD;
 pub use line::{
     CharFilter, DOUBLE_CLICK_SECONDS, LineEdit, LineEditor, caret_blink_visible, filter_digits,
-    filter_no_section_sign, next_word, previous_word, word_at,
+    next_word, previous_word, word_at,
 };
 pub use locale::{LocaleError, Localization, StringTable};
 pub use math::{Edges, Rect, Vec2};

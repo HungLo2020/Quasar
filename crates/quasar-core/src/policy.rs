@@ -2,8 +2,8 @@
 //!
 //! Parity ports must reproduce an original game's random draws and math
 //! exactly. Core Quasar code takes these as policies: [`RandomSource`] for
-//! generators (Quasar's [`Rng`](crate::Rng) by default, Java's `Random` or a
-//! game's own generator through `quasar-compat-java` or the game) and
+//! generators (Quasar's [`Rng`](crate::Rng) by default, or a game's own, such
+//! as a port's copy of the original's generator) and
 //! [`MathPolicy`] for functions an original computed with tables or its own
 //! approximations.
 //!
