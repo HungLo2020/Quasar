@@ -12,6 +12,16 @@
 //! pointer, a drag fills the box between the first and last cell, and
 //! Ctrl+drag clears it. One cell is one world unit, origin at the
 //! structure's origin.
+//!
+//! The `voxel.sculpt` brush shapes terrain-like structures:
+//! `voxel.sculpt {center | centers, radius?, mode?, shape?, block?}` stamps a
+//! sphere or cube at each centre in one undoable step. Modes: `add` fills
+//! empty cells, `remove` clears solid ones, `paint` changes the block of
+//! solid ones, and `smooth` rounds the surface (solid cells with few solid
+//! neighbours go, empty cells with many come in, taking the most common
+//! neighbouring block). The tool stamps along the pointer's path: plain
+//! drags use the tool's `mode` setting (default `add`), Shift removes and
+//! Ctrl smooths; `radius` (default 2) and `shape` are tool settings too.
 use super::{cell_arg, color_of, doc_path, setting, wire_box};
 use crate::docs::{Document, DocumentKind};
 use crate::plugin::{EditorPlugin, Panel, PanelItem, ToolInput, ViewportTool};
@@ -25,6 +35,9 @@ use std::any::Any;
 pub const KIND: &str = "voxel-structure";
 pub const SUFFIX: &str = ".structure.json";
 pub const TOOL: &str = "voxel.place";
+pub const SCULPT: &str = "voxel.sculpt";
+/// Largest sculpt radius (cells).
+pub const MAX_SCULPT_RADIUS: f32 = 32.0;
 /// An open structure file.
 #[derive(Clone, Debug)]
 pub struct StructureDoc {
@@ -303,9 +316,213 @@ fn gesture(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
     }
 }
 
+/// How a sculpt stamp changes cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SculptMode {
+    Add,
+    Remove,
+    Paint,
+    Smooth,
+}
+
+impl SculptMode {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "add" => Ok(Self::Add),
+            "remove" => Ok(Self::Remove),
+            "paint" => Ok(Self::Paint),
+            "smooth" => Ok(Self::Smooth),
+            _ => Err(format!(
+                "unknown sculpt mode '{s}' (add, remove, paint, smooth)"
+            )),
+        }
+    }
+}
+
+/// The cells a sculpt changes, as `(cell, new block)` in cell order. Every
+/// stamp reads the structure as it was before the stroke, so a stroke's
+/// result does not depend on the order of its stamps.
+pub fn sculpt(
+    s: &Structure,
+    centers: &[[f32; 3]],
+    radius: f32,
+    cube: bool,
+    mode: SculptMode,
+    block: Option<&str>,
+) -> Vec<(Cell, Option<String>)> {
+    let mut out: std::collections::BTreeMap<Cell, Option<String>> = Default::default();
+    let r = radius.max(0.5);
+    for c in centers {
+        let lo = c.map(|v| (v - r).floor() as i32);
+        let hi = c.map(|v| (v + r).ceil() as i32);
+        for x in lo[0]..=hi[0] {
+            for y in lo[1]..=hi[1] {
+                for z in lo[2]..=hi[2] {
+                    let cell = [x, y, z];
+                    let d = [
+                        x as f32 + 0.5 - c[0],
+                        y as f32 + 0.5 - c[1],
+                        z as f32 + 0.5 - c[2],
+                    ];
+                    let inside = if cube {
+                        d.iter().all(|v| v.abs() <= r)
+                    } else {
+                        d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= r * r
+                    };
+                    if !inside || out.contains_key(&cell) {
+                        continue;
+                    }
+                    let current = s.get(cell);
+                    let new = match mode {
+                        SculptMode::Add => current.is_none().then(|| block.map(str::to_owned)),
+                        SculptMode::Remove => current.is_some().then_some(None),
+                        SculptMode::Paint => current
+                            .filter(|b| Some(*b) != block)
+                            .and(block)
+                            .map(|b| Some(b.to_owned())),
+                        SculptMode::Smooth => smoothed(s, cell),
+                    };
+                    if let Some(new) = new {
+                        out.insert(cell, new);
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// A cell's new block under smoothing, if it changes: solid cells with
+/// fewer than 9 of 26 solid neighbours empty, empty cells with at least 18
+/// fill with their most common neighbour (first by name on ties).
+fn smoothed(s: &Structure, cell: Cell) -> Option<Option<String>> {
+    let mut counts: std::collections::BTreeMap<&str, u32> = Default::default();
+    let mut solid = 0;
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for dz in -1..=1 {
+                if (dx, dy, dz) == (0, 0, 0) {
+                    continue;
+                }
+                if let Some(b) = s.get([cell[0] + dx, cell[1] + dy, cell[2] + dz]) {
+                    solid += 1;
+                    *counts.entry(b).or_default() += 1;
+                }
+            }
+        }
+    }
+    match s.get(cell) {
+        Some(_) if solid < 9 => Some(None),
+        None if solid >= 18 => {
+            let best = counts
+                .iter()
+                .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))?;
+            Some(Some((*best.0).to_owned()))
+        }
+        _ => None,
+    }
+}
+
+fn sculpt_settings(editor: &Editor) -> (f32, bool, SculptMode) {
+    let radius = setting(editor, SCULPT, "radius")
+        .and_then(Value::as_f64)
+        .unwrap_or(2.0) as f32;
+    let cube = setting(editor, SCULPT, "shape").and_then(Value::as_str) == Some("cube");
+    let mode = setting(editor, SCULPT, "mode")
+        .and_then(Value::as_str)
+        .and_then(|m| SculptMode::parse(m).ok())
+        .unwrap_or(SculptMode::Add);
+    (radius, cube, mode)
+}
+
+/// Where a sculpt stamp goes for one pointer ray: in front of the surface
+/// when adding, on it otherwise.
+fn stamp_center(
+    s: Option<&Structure>,
+    mode: ViewMode,
+    ray: ([f32; 3], [f32; 3]),
+    ground: Option<[f32; 3]>,
+    adding: bool,
+) -> Option<[f32; 3]> {
+    let (hit, before) = target(s, mode, ray, ground)?;
+    let cell = match (adding, hit) {
+        (false, Some(hit)) => hit,
+        _ => before,
+    };
+    Some(cell.map(|v| v as f32 + 0.5))
+}
+
+fn sculpt_mode(editor: &Editor, input: &ToolInput) -> SculptMode {
+    if input.shift {
+        SculptMode::Remove
+    } else if input.control {
+        SculptMode::Smooth
+    } else {
+        sculpt_settings(editor).2
+    }
+}
+
+fn sculpt_gesture(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
+    let s = active(editor);
+    let mode = sculpt_mode(editor, input);
+    let mut centers: Vec<[f32; 3]> = Vec::new();
+    for (ray, ground) in input.rays.iter().zip(&input.ground) {
+        if let Some(c) = stamp_center(s, input.mode, *ray, *ground, mode == SculptMode::Add)
+            && centers.last() != Some(&c)
+        {
+            centers.push(c);
+        }
+    }
+    if centers.is_empty() {
+        return None;
+    }
+    let name = match mode {
+        SculptMode::Add => "add",
+        SculptMode::Remove => "remove",
+        SculptMode::Paint => "paint",
+        SculptMode::Smooth => "smooth",
+    };
+    Some(ActionRequest::new(
+        SCULPT,
+        json!({"centers": centers, "mode": name}),
+    ))
+}
+
+fn sculpt_paint(
+    editor: &Editor,
+    view: &crate::view::ViewCamera,
+    input: Option<&ToolInput>,
+) -> Vec<ViewPaint> {
+    let mut out = paint_structure(editor);
+    let s = active(editor);
+    if let Some(input) = input
+        && let (Some(ray), Some(ground)) = (input.rays.last(), input.ground.last())
+    {
+        let mode = sculpt_mode(editor, input);
+        if let Some(c) = stamp_center(s, input.mode, *ray, *ground, mode == SculptMode::Add) {
+            let r = sculpt_settings(editor).0;
+            wire_box(view, c.map(|v| v - r), c.map(|v| v + r), HOT, &mut out);
+        }
+    }
+    out
+}
+
 fn cell_box(c: Cell) -> ([f32; 3], [f32; 3]) {
     let min = [c[0] as f32, c[1] as f32, c[2] as f32];
     (min, [min[0] + 1.0, min[1] + 1.0, min[2] + 1.0])
+}
+
+/// The active structure's surface cells, drawn solid.
+fn paint_structure(editor: &Editor) -> Vec<ViewPaint> {
+    let mut out = Vec::new();
+    if let Some((_, doc)) = editor.active_as::<StructureDoc>() {
+        out.reserve(doc.surface.len() + 12);
+        for (c, color) in doc.surface() {
+            let (min, max) = cell_box(c);
+            out.push(ViewPaint::Solid { min, max, color });
+        }
+    }
+    out
 }
 
 fn paint(
@@ -313,16 +530,8 @@ fn paint(
     view: &crate::view::ViewCamera,
     input: Option<&ToolInput>,
 ) -> Vec<ViewPaint> {
-    let mut out = Vec::new();
-    let doc = editor.active_as::<StructureDoc>().map(|(_, d)| d);
-    let s = doc.map(|d| &d.structure);
-    if let Some(doc) = doc {
-        out.reserve(doc.surface.len() + 12);
-        for (c, color) in doc.surface() {
-            let (min, max) = cell_box(c);
-            out.push(ViewPaint::Solid { min, max, color });
-        }
-    }
+    let mut out = paint_structure(editor);
+    let s = active(editor);
     if let Some(input) = input
         && let (Some(r0), Some(g0)) = (input.rays.first(), input.ground.first())
         && let Some(first) = target(s, input.mode, *r0, *g0)
@@ -434,7 +643,78 @@ impl EditorPlugin for VoxelPlugin {
                 editor.edit_document(doc_path(args), &op)
             },
         )?;
+        let blocks = self.blocks.clone();
+        editor.register_action(
+            ActionInfo::new(
+                SCULPT,
+                "Sculpts a voxel structure with a sphere or cube brush at a centre (or along centres, one undoable stroke): mode add, remove, paint or smooth; radius, shape and mode default to the voxel.sculpt tool's settings (2, sphere, add).",
+                json!({"type": "object", "properties": {"path": {"type": "string"}, "center": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "centers": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}}, "radius": {"type": "number"}, "mode": {"type": "string", "enum": ["add", "remove", "paint", "smooth"]}, "shape": {"type": "string", "enum": ["sphere", "cube"]}, "block": {"type": "string"}}, "additionalProperties": false}),
+                false,
+            ),
+            move |editor, args| {
+                let centers: Vec<[f32; 3]> = if args.get("center").is_some() {
+                    vec![super::vec3_arg(args, "center")?]
+                } else {
+                    serde_json::from_value(args.get("centers").cloned().unwrap_or(Value::Null))
+                        .map_err(|_| "pass 'center' [x, y, z] or 'centers'")?
+                };
+                if centers.is_empty() || centers.len() > 4096 {
+                    return Err("a stroke has 1 to 4096 centres".into());
+                }
+                let (mut radius, mut cube, mut mode) = sculpt_settings(editor);
+                if let Some(r) = args.get("radius") {
+                    radius = r.as_f64().ok_or("'radius' is a number")? as f32;
+                }
+                if !(0.5..=MAX_SCULPT_RADIUS).contains(&radius) {
+                    return Err(format!("'radius' must be 0.5..={MAX_SCULPT_RADIUS}"));
+                }
+                if let Some(s) = args.get("shape").and_then(Value::as_str) {
+                    cube = match s {
+                        "cube" => true,
+                        "sphere" => false,
+                        _ => return Err("'shape' is sphere or cube".into()),
+                    };
+                }
+                if let Some(m) = args.get("mode").and_then(Value::as_str) {
+                    mode = SculptMode::parse(m)?;
+                }
+                let block = match mode {
+                    SculptMode::Add | SculptMode::Paint => {
+                        let from_setting = setting(editor, SCULPT, "block")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        Some(match (args.get("block").and_then(Value::as_str), from_setting) {
+                            (Some(b), _) => b.to_owned(),
+                            (None, Some(b)) => b,
+                            (None, None) => current_block(editor, args, &blocks)?,
+                        })
+                    }
+                    _ => None,
+                };
+                let path = doc_path(args).map(str::to_owned);
+                let s = match &path {
+                    Some(p) => editor
+                        .documents()
+                        .get_as::<StructureDoc>(&crate::docs::clean_path(p)?)
+                        .map(|d| &d.structure),
+                    None => active(editor),
+                }
+                .ok_or("no voxel structure is open")?;
+                let changes = sculpt(s, &centers, radius, cube, mode, block.as_deref());
+                if changes.is_empty() {
+                    return Ok(json!({"changed": 0}));
+                }
+                let cells: Vec<Value> = changes
+                    .iter()
+                    .map(|(c, b)| json!([c[0], c[1], c[2], b]))
+                    .collect();
+                editor.edit_document(path.as_deref(), &json!({"cells": cells}))?;
+                Ok(json!({"changed": changes.len()}))
+            },
+        )?;
         editor.add_tool(ViewportTool::new(TOOL, "Voxel", gesture).with_paint(paint));
+        editor
+            .add_tool(ViewportTool::new(SCULPT, "Sculpt", sculpt_gesture).with_paint(sculpt_paint));
         let offered = self.blocks.clone();
         editor.add_panel(Panel::new("Voxels", move |editor| {
             let mut items = vec![PanelItem::heading("Voxel structure")];
@@ -480,6 +760,44 @@ impl EditorPlugin for VoxelPlugin {
             ));
             items.push(PanelItem::text("Click places, Shift+click removes,"));
             items.push(PanelItem::text("drag fills a box, Ctrl+drag clears one."));
+            let (radius, cube, mode) = sculpt_settings(editor);
+            items.push(PanelItem::toggle(
+                "Use the sculpt brush",
+                editor.state().tool.as_deref() == Some(SCULPT),
+                ActionRequest::new("tool.select", json!({"tool": SCULPT})),
+            ));
+            let set = |key: &str, value: Value| {
+                ActionRequest::new(
+                    "tool.set",
+                    json!({"tool": SCULPT, "settings": {key: value}}),
+                )
+            };
+            items.push(PanelItem::Row(
+                [
+                    ("add", SculptMode::Add),
+                    ("remove", SculptMode::Remove),
+                    ("paint", SculptMode::Paint),
+                    ("smooth", SculptMode::Smooth),
+                ]
+                .into_iter()
+                .map(|(n, m)| PanelItem::toggle(n, mode == m, set("mode", json!(n))))
+                .collect(),
+            ));
+            items.push(PanelItem::Row(
+                [1.0f32, 2.0, 4.0, 8.0]
+                    .into_iter()
+                    .map(|r| {
+                        PanelItem::toggle(format!("r {r}"), radius == r, set("radius", json!(r)))
+                    })
+                    .chain([
+                        PanelItem::toggle("sphere", !cube, set("shape", json!("sphere"))),
+                        PanelItem::toggle("cube", cube, set("shape", json!("cube"))),
+                    ])
+                    .collect(),
+            ));
+            items.push(PanelItem::text(
+                "Drag sculpts, Shift removes, Ctrl smooths.",
+            ));
             items
         }));
         Ok(())

@@ -405,9 +405,18 @@ A project's editor gets the ones it enables automatically.
 | Feature | Files | Actions | Tool |
 |---|---|---|---|
 | `tilemap` | `.tmj` (Tiled), `.tilemap.json` | `tilemap.paint`, `.erase`, `.fill`, `.flood`, `.pick`, `.select`, `.copy`, `.delete`, `.layer`, `.layer.add`, `.layer.remove`, `.layer.move`, `.object.add`, `.object.set`, `.object.remove`, `.property`, `.info` (see below) | Paint, Erase, Rect, Fill, Pick and Select modes; in Paint, drag paints, Shift erases, Ctrl+drag fills a rectangle |
-| `voxel` | `.structure.json` (`quasar_voxel_world::structure`) | `voxel.create`, `voxel.place`, `voxel.remove`, `voxel.fill` | click places against a face, Shift+click removes, drag fills a box, Ctrl+drag clears one |
+| `voxel` | `.structure.json` (`quasar_voxel_world::structure`) | `voxel.create`, `voxel.place`, `voxel.remove`, `voxel.fill`, `voxel.sculpt` | Voxel: click places against a face, Shift+click removes, drag fills a box, Ctrl+drag clears one. Sculpt: drag stamps a sphere or cube brush along the pointer (mode add, remove, paint or smooth; Shift removes, Ctrl smooths) |
 | `brush` | `quasar-brush` maps (`.brush.json`, or `doc.open` with `kind: "brush-map"`) | `brush.create`, `brush.add`, `brush.move`, `brush.resize`, `brush.delete`, `brush.set`, `brush.insert` | drag adds a box, click selects, Shift+drag moves, Ctrl+click deletes |
 | `animation` | `.clip.json` (`quasar-animation` clips) | `timeline.key`, `timeline.key.delete`, `timeline.key.move`, `timeline.duration`, `timeline.seek`, `timeline.sample` | a Timeline panel with a playhead and per-track keys |
+
+`voxel.sculpt {center | centers, radius?, mode?, shape?, block?}` shapes
+terrain-like structures in one undoable stroke: `add` fills empty cells in
+the brush, `remove` clears them, `paint` changes the block of solid ones and
+`smooth` rounds the surface (lone blocks go, pits fill with the most common
+neighbouring block). Every stamp reads the structure as it was before the
+stroke. Radius (0.5 to 32, default 2), shape (`sphere` or `cube`) and mode
+(default `add`) are also `voxel.sculpt` tool settings, which the Voxels
+panel sets.
 
 The voxel tool draws a structure's blocks as solid, lit cubes (each block
 outlined) on the GPU, depth-tested against the game's renderer when the

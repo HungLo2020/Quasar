@@ -426,6 +426,98 @@ fn the_voxel_tool_turns_a_click_into_one_place_action() {
     assert!(p.bench.part("button:stone").is_some());
 }
 
+#[cfg(feature = "voxel")]
+#[test]
+fn the_sculpt_brush_adds_removes_paints_and_smooths() {
+    use quasar_editor::tools::voxel::{StructureDoc, VoxelPlugin};
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = editor(dir.path());
+    e.add_plugin(VoxelPlugin::with_blocks(["stone", "dirt"]))
+        .unwrap();
+    act(
+        &mut e,
+        "voxel.create",
+        json!({"path": "hill.structure.json"}),
+    );
+    let len = |e: &Editor| {
+        e.documents()
+            .get_as::<StructureDoc>("hill.structure.json")
+            .unwrap()
+            .structure
+            .len()
+    };
+    // A sphere of radius 3 around a cell centre holds 123 cells.
+    act(
+        &mut e,
+        "voxel.sculpt",
+        json!({"center": [0.5, 0.5, 0.5], "radius": 3}),
+    );
+    assert_eq!(len(&e), 123);
+    // A stroke of overlapping cube stamps, one undo step.
+    act(
+        &mut e,
+        "voxel.sculpt",
+        json!({"centers": [[10.5, 0.5, 0.5], [11.5, 0.5, 0.5]], "radius": 1, "shape": "cube"}),
+    );
+    assert_eq!(len(&e), 123 + 3 * 3 * 4);
+    act(&mut e, "undo", json!({}));
+    assert_eq!(len(&e), 123);
+    // Paint changes blocks only where solid.
+    act(
+        &mut e,
+        "voxel.sculpt",
+        json!({"center": [0.5, 3.5, 0.5], "radius": 1.5, "mode": "paint", "block": "dirt"}),
+    );
+    let s = e
+        .documents()
+        .get_as::<StructureDoc>("hill.structure.json")
+        .unwrap()
+        .structure
+        .clone();
+    assert_eq!(s.get([0, 3, 0]), Some("dirt"));
+    assert_eq!(s.get([0, 0, 0]), Some("stone"));
+    assert_eq!(s.len(), 123);
+    // Smoothing a lone block removes it and fills a pit.
+    act(&mut e, "voxel.place", json!({"cell": [0, 8, 0]}));
+    act(&mut e, "voxel.remove", json!({"cell": [0, 0, 0]}));
+    act(
+        &mut e,
+        "voxel.sculpt",
+        json!({"centers": [[0.5, 8.5, 0.5], [0.5, 0.5, 0.5]], "radius": 0.5, "mode": "smooth"}),
+    );
+    let s = e
+        .documents()
+        .get_as::<StructureDoc>("hill.structure.json")
+        .unwrap()
+        .structure
+        .clone();
+    assert_eq!(s.get([0, 8, 0]), None, "the lone block is smoothed away");
+    assert_eq!(s.get([0, 0, 0]), Some("stone"), "the pit is filled");
+    // Remove carves, and bad radii are refused.
+    act(
+        &mut e,
+        "voxel.sculpt",
+        json!({"center": [0.5, 0.5, 0.5], "radius": 3, "mode": "remove"}),
+    );
+    assert_eq!(len(&e), 0);
+    assert!(
+        e.perform(ActionRequest::new(
+            "voxel.sculpt",
+            json!({"center": [0, 0, 0], "radius": 100})
+        ))
+        .is_err()
+    );
+    // The tool turns a drag into one sculpt stroke.
+    act(&mut e, "tool.select", json!({"tool": "voxel.sculpt"}));
+    let mut p = Person::new(e);
+    let v = p.at("viewport");
+    p.drag(v, v);
+    assert_eq!(p.performed.last().unwrap().action, "voxel.sculpt");
+    assert!(len(&p.editor) > 0);
+    p.click("tab:Voxels");
+    assert!(p.bench.part("button:smooth").is_some());
+}
+
 #[cfg(feature = "tilemap")]
 #[test]
 fn tile_maps_are_painted_erased_and_filled() {

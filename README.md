@@ -120,7 +120,7 @@ Qt/KDE/GTK dependency. A game project builds its own editor binary
 (`cargo editor`; nothing to install) and the shipped game never compiles it.
 Everything the window does is a named action that the command line, remote
 control, action scripts and an MCP server for AI agents can do too; play mode,
-an asset browser, domain tools (tile maps, voxel structures, brush maps,
+an asset browser, domain tools (tile maps, voxel structures with a sculpt brush, brush maps,
 animation clips) and plugins are included. See [docs/editor.md](docs/editor.md).
 Controller support is available through `quasar-input`'s optional
 `gilrs` backend and pure event API. Audio is provided by `quasar-audio`; see
