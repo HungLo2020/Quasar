@@ -84,8 +84,11 @@ def plan(_: argparse.Namespace) -> int:
     tag = f"v{version}"
     subject = git("log", "-1", "--format=%s")
     forced = os.environ.get("FORCE_RELEASE") == "true"
+    dry_run = os.environ.get("DRY_RUN") == "true"
     on_main = os.environ.get("GITHUB_REF", "refs/heads/main") == "refs/heads/main"
-    if tag_exists(tag):
+    if dry_run:
+        release, why = True, "dry run: the release job runs but creates nothing"
+    elif tag_exists(tag):
         release, why = False, f"{tag} already exists"
     elif not on_main:
         release, why = False, "not on main"
@@ -140,6 +143,13 @@ def wait(args: argparse.Namespace) -> int:
 def publish(args: argparse.Namespace) -> int:
     tag = f"v{args.version}"
     existing = remote_tag_sha(tag)
+    if args.dry_run:
+        notes = subprocess.check_output(
+            [sys.executable, "tools/changelog.py", "notes", args.version], cwd=ROOT, text=True
+        )
+        state = f"exists at {existing}" if existing else "does not exist yet"
+        print(f"dry run: {tag} {state}; would release {args.sha} with these notes:\n{notes}")
+        return 0
     if existing:
         print(f"error: {tag} already exists at {existing}; tags are never moved", file=sys.stderr)
         return 1
@@ -195,6 +205,7 @@ def main() -> int:
     p = sub.add_parser("publish")
     p.add_argument("--version", required=True)
     p.add_argument("--sha", required=True)
+    p.add_argument("--dry-run", action="store_true", help="check and print, create nothing")
     p.set_defaults(func=publish)
     sub.add_parser("self-test").set_defaults(func=self_test)
     args = parser.parse_args()

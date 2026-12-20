@@ -16,6 +16,10 @@ on:
         description: "Tag and publish the workspace version from this commit if its tag is missing"
         type: boolean
         default: false
+      dry_run:
+        description: "Run the release job without creating the tag or release page (tests the release path)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -49,6 +53,7 @@ jobs:
       - id: plan
         env:
           FORCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.release && 'true' || 'false' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
         run: python3 tools/release.py plan
 
   checks:
@@ -127,4 +132,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
-        run: python3 tools/release.py publish --version "$VERSION" --sha "$GITHUB_SHA"
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '--dry-run' || '' }}
+        run: python3 tools/release.py publish --version "$VERSION" --sha "$GITHUB_SHA" $DRY_RUN

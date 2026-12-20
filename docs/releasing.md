@@ -65,7 +65,9 @@ never replaces a release run that is waiting to start.
 
 To release by hand instead, open **Actions → Full checks → Run workflow**
 on `main` and tick **release**: the chosen commit is checked and, if its
-version's tag is missing, tagged and published.
+version's tag is missing, tagged and published. Ticking **dry_run** instead
+runs the whole release path, waiting included, and prints the notes it would
+publish without creating anything.
 
 `tools/release.py` holds the release job's logic (`plan`, `wait`, `publish`,
 `self-test`). Tags and release pages created by the workflow's token start
