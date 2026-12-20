@@ -1,11 +1,14 @@
 //! Voxel Blocks: a small block world on Quasar's voxel stack with
 //! MattMC-style defaults (16³ chunks, per-block models, AO, block and sky
-//! light, cutout and translucent layers, connectivity culling).
+//! light, cutout and translucent layers, connectivity culling). With
+//! `--showcase` it also shows coloured light, water, plant variants, biomes
+//! and a custom vertex format ([`showcase`]).
 pub mod content;
 pub mod net;
 pub mod render;
 pub mod server;
 pub mod settings;
+pub mod showcase;
 pub mod terrain;
 pub mod world;
 
@@ -115,8 +118,7 @@ fn percentile(samples: &[f64], p: f64) -> f64 {
 impl Application for HeadlessApp {
     type Error = BlocksError;
     fn setup(&mut self, _: &mut AppContext<'_>) -> Result<()> {
-        let content = content::Content::from_settings(&self.settings.packs, self.settings.sculpted)
-            .map_err(err)?;
+        let content = self.settings.content()?;
         let mut world = world::BlockWorld::with_shape(
             content,
             self.settings.shape(),
@@ -127,15 +129,7 @@ impl Application for HeadlessApp {
         world.sync_meshing = true;
         if self.settings.screenshot.is_some() {
             let gal = quasar_frame::Gpu::headless().map_err(err)?;
-            let mut graphics = render::Graphics::new(&gal).map_err(err)?;
-            graphics.occlusion = self.settings.occlusion;
-            graphics.far_layered = self.settings.far_layered;
-            graphics.set_far_levels(self.settings.far_levels);
-            if let Some(path) = &self.settings.pipeline {
-                let pipeline =
-                    quasar_render_graph::pipeline::DataPipeline::load(&gal, path).map_err(err)?;
-                graphics.set_pipeline(Some(pipeline));
-            }
+            let graphics = render::Graphics::for_settings(&gal, &self.settings).map_err(err)?;
             self.shot = Some((gal, graphics));
         }
         let started = Instant::now();

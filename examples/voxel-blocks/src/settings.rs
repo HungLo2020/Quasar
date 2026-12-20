@@ -30,6 +30,11 @@ pub struct Settings {
     pub sculpted: bool,
     /// A MattMC-sized world: 384 blocks tall with mountains (stress runs).
     pub tall: bool,
+    /// Show off the optional voxel features: coloured light, water, plant
+    /// variants, biomes, a custom vertex format and layered far terrain.
+    pub showcase: bool,
+    /// A night sky, so block light shows.
+    pub night: bool,
     pub benchmark: bool,
     pub benchmark_frames: usize,
     pub benchmark_file: Option<PathBuf>,
@@ -75,6 +80,8 @@ impl Default for Settings {
             occlusion: true,
             sculpted: false,
             tall: false,
+            showcase: false,
+            night: false,
             benchmark: false,
             benchmark_frames: 240,
             benchmark_file: None,
@@ -88,6 +95,14 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The content these settings ask for: data packs, the sculpted style
+    /// and the showcase.
+    pub fn content(&self) -> Result<crate::content::Content, BlocksError> {
+        crate::content::Content::from_settings(&self.packs, self.sculpted)
+            .map(|content| content.with_showcase(self.showcase))
+            .map_err(|e| BlocksError::invalid(e.to_string()))
+    }
+
     /// The world shape these settings ask for.
     pub fn shape(&self) -> crate::terrain::Shape {
         if self.tall {
@@ -137,6 +152,8 @@ impl Settings {
                 "--no-occlusion" => settings.occlusion = false,
                 "--sculpted" => settings.sculpted = true,
                 "--tall" => settings.tall = true,
+                "--showcase" => settings.showcase = true,
+                "--night" => settings.night = true,
                 "--benchmark" => settings.benchmark = true,
                 "--ticks" => settings.ticks = number(&mut arguments, "--ticks")?,
                 "--seed" => settings.seed = number(&mut arguments, "--seed")?,
@@ -171,6 +188,11 @@ impl Settings {
         }
         if !(64..=7680).contains(&settings.width) || !(64..=4320).contains(&settings.height) {
             return Err(BlocksError::invalid("window dimensions are out of range"));
+        }
+        if settings.showcase && settings.far_levels == 0 {
+            // The showcase includes layered far terrain.
+            settings.far_levels = 3;
+            settings.far_layered = true;
         }
         if settings.far_levels > 8 {
             return Err(BlocksError::invalid("--far must be in 0..=8"));
@@ -213,6 +235,9 @@ OPTIONS:
     --no-occlusion             Draw every chunk (disable connectivity culling)
     --sculpted                 Bevelled, chipped stone and valley mist
     --tall                     MattMC-sized world: 384 blocks tall, mountains (stress runs)
+    --showcase                 Show off optional voxel features: coloured light, water,
+                               plant variants, biomes and layered far terrain (--far 3)
+    --night                    A night sky, so lamps and coloured light show (N toggles)
     --width N --height N       Window or screenshot dimensions
     --screenshot PATH          Write a PNG after the run
     --benchmark                Native: collect frame data, then exit

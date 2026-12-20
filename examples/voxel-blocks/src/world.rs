@@ -1,7 +1,8 @@
 //! The block world: column streaming, block and sky light, threaded
 //! meshing, connectivity culling, the player and block edits.
 use crate::content::Content;
-use crate::terrain::{Shape, Terrain};
+use crate::showcase::{self, FALLING, SOURCE};
+use crate::terrain::{Shape, ShowcaseTerrain, Terrain};
 use quasar_jobs::{JobPool, JobPoolConfig};
 use quasar_math::{IVec3, Mat4, Vec3};
 use quasar_voxel::{
@@ -26,6 +27,8 @@ const GRAVITY: f32 = -28.0;
 const JUMP: f32 = 8.4;
 const WALK: f32 = 4.6;
 const FLY: f32 = 11.0;
+/// Swimming speed up, and the fastest sink, in water.
+const SWIM: f32 = 3.5;
 const HALF_WIDTH: f32 = 0.3;
 const HEIGHT: f32 = 1.8;
 pub const EYE: f32 = 1.62;
@@ -38,11 +41,33 @@ pub struct Channels {
     pub block: ChannelId<u16>,
     pub orientation: ChannelId<u8>,
     pub part: ChannelId<u32>,
+    /// White block light, or its red channel with the showcase.
     pub block_light: ChannelId<u8>,
     pub sky_light: ChannelId<u8>,
+    /// The showcase's extra channels (`--showcase`).
+    pub showcase: Option<ShowcaseChannels>,
+}
+
+/// Channels the showcase adds.
+#[derive(Clone, Copy, Debug)]
+pub struct ShowcaseChannels {
+    /// Green and blue block light (`block_light` holds red).
+    pub green_light: ChannelId<u8>,
+    pub blue_light: ChannelId<u8>,
+    /// Fluid level ([`showcase::SOURCE`], [`showcase::FALLING`] or `1..=7`).
+    pub level: ChannelId<u8>,
+    /// Biome per 4x4x4 cells (a coarse channel).
+    pub biome: ChannelId<u8>,
 }
 
 impl Channels {
+    /// The block light channels: one white channel, or red, green and blue.
+    pub fn block_lights(&self) -> Vec<ChannelId<u8>> {
+        match self.showcase {
+            Some(s) => vec![self.block_light, s.green_light, s.blue_light],
+            None => vec![self.block_light],
+        }
+    }
     pub fn blocks(&self) -> BlockChannels {
         BlockChannels {
             block: self.block,
@@ -60,6 +85,20 @@ struct LightRules {
     sky: bool,
     /// The top of the world (exclusive).
     top: i32,
+    /// Block light colour channel (0 red, 1 green, 2 blue), or `None` for
+    /// white light (and sky light).
+    colour: Option<usize>,
+}
+
+impl LightRules {
+    /// Light `block` gives off in this rule's channel.
+    fn emission_of(&self, block: u16) -> u8 {
+        let b = usize::from(block);
+        match self.colour {
+            Some(c) => self.content.light_colour.get(b).map_or(0, |l| l[c]),
+            None => self.content.emission.get(b).copied().unwrap_or(0),
+        }
+    }
 }
 
 impl PropagationRules<Cube16> for LightRules {
@@ -82,15 +121,24 @@ impl PropagationRules<Cube16> for LightRules {
         } else {
             1
         };
-        Some(base + self.content.filter.get(b).copied().unwrap_or(0))
+        let filter = match self.colour {
+            Some(c) => self.content.light_filter.get(b).map_or(0, |f| f[c]),
+            None => self.content.filter.get(b).copied().unwrap_or(0),
+        };
+        Some(base + filter)
     }
     fn emission(&self, volume: &Volume<Cube16>, cursor: &mut Cursor, at: IVec3) -> u8 {
-        let b = volume.get_with(cursor, self.block, at) as usize;
+        let b = volume.get_with(cursor, self.block, at);
         if self.sky {
-            let open = !self.content.opaque.get(b).copied().unwrap_or(false);
+            let open = !self
+                .content
+                .opaque
+                .get(b as usize)
+                .copied()
+                .unwrap_or(false);
             if at.y == self.top - 1 && open { 15 } else { 0 }
         } else {
-            self.content.emission.get(b).copied().unwrap_or(0)
+            self.emission_of(b)
         }
     }
 }
@@ -181,6 +229,15 @@ struct MeshJob {
     blocks: Snapshot<u16>,
     block_light: Snapshot<u8>,
     sky_light: Snapshot<u8>,
+    showcase: Option<ShowcaseJob>,
+}
+
+/// The showcase's extra snapshots for a mesh job.
+struct ShowcaseJob {
+    green_light: Snapshot<u8>,
+    blue_light: Snapshot<u8>,
+    level: Snapshot<u8>,
+    biome: Snapshot<u8>,
 }
 
 pub struct BlockWorld {
@@ -201,8 +258,13 @@ pub struct BlockWorld {
     /// the work and keeps no geometry).
     pub meshing: bool,
     sky_rules: LightRules,
-    block_rules: LightRules,
+    /// Block light channels and their rules (white, or red, green, blue).
+    block_lights: Vec<(ChannelId<u8>, LightRules)>,
     propagator: Propagator,
+    /// Fluid cells to update at the next flow step (showcase).
+    fluid_queue: BTreeSet<(i32, i32, i32)>,
+    /// The showcase garden has been built.
+    garden: bool,
     planner: StreamingPlanner,
     columns: BTreeSet<(i32, i32)>,
     /// Columns generating in the background, in request order.
@@ -279,18 +341,29 @@ impl BlockWorld {
         let part = schema.channel("part", StorageKind::Sparse, 0u32);
         let block_light = schema.derived_channel("block_light", StorageKind::Nibble, 0u8);
         let sky_light = schema.derived_channel("sky_light", StorageKind::Nibble, 0u8);
+        let showcase_channels = content.showcase.then(|| ShowcaseChannels {
+            green_light: schema.derived_channel("green_light", StorageKind::Nibble, 0u8),
+            blue_light: schema.derived_channel("blue_light", StorageKind::Nibble, 0u8),
+            level: schema.channel("level", StorageKind::Nibble, 0u8),
+            biome: schema.coarse_channel("biome", StorageKind::Paletted, 0u8, 2),
+        });
         let ch = Channels {
             block,
             orientation,
             part,
             block_light,
             sky_light,
+            showcase: showcase_channels,
         };
         let terrain = Terrain {
             seed,
             block,
             blocks: content.blocks,
             shape,
+            showcase: showcase_channels.map(|s| ShowcaseTerrain {
+                level: s.level,
+                biome: s.biome,
+            }),
         };
         let volume = Volume::new(schema).with_source(Arc::new(terrain.clone()));
         let spawn_height = terrain.height(8, 8) + 1;
@@ -308,13 +381,25 @@ impl BlockWorld {
                 content: content.clone(),
                 sky: true,
                 top: shape.top(),
+                colour: None,
             },
-            block_rules: LightRules {
-                block,
-                content: content.clone(),
-                sky: false,
-                top: shape.top(),
-            },
+            block_lights: ch
+                .block_lights()
+                .into_iter()
+                .enumerate()
+                .map(|(i, channel)| {
+                    let rules = LightRules {
+                        block,
+                        content: content.clone(),
+                        sky: false,
+                        top: shape.top(),
+                        colour: ch.showcase.map(|_| i),
+                    };
+                    (channel, rules)
+                })
+                .collect(),
+            fluid_queue: BTreeSet::new(),
+            garden: false,
             content,
             terrain,
             player: Player {
@@ -393,8 +478,123 @@ impl BlockWorld {
             self.place_target();
         }
         self.stream();
+        if self.ch.showcase.is_some() {
+            self.update_showcase();
+        }
         self.schedule_meshing();
         self.collect_meshes();
+    }
+
+    /// Builds the showcase garden once its ground is loaded, and lets water
+    /// flow every [`showcase::FLOW_INTERVAL`] ticks.
+    fn update_showcase(&mut self) {
+        if !self.garden {
+            let p = self.player.position.floor().as_ivec3();
+            let (cx, cz) = (p.x.div_euclid(EDGE), p.z.div_euclid(EDGE));
+            let loaded = (-2..=2).all(|dz| (-2..=2).all(|dx| self.has_column(cx + dx, cz + dz)));
+            if loaded {
+                self.garden = true;
+                showcase::build_garden(self);
+            }
+        }
+        if self.tick.is_multiple_of(showcase::FLOW_INTERVAL) {
+            self.flow_fluids();
+        }
+    }
+
+    /// Whether water can flow into a cell holding `block`.
+    fn floodable(&self, block: u16) -> bool {
+        block == AIR || self.content.plant[usize::from(block)]
+    }
+
+    /// The fluid level a cell should hold: sources stay, water above makes a
+    /// falling column, and otherwise the best neighbour that rests on solid
+    /// ground (or on a source) spreads one level lower.
+    fn fluid_target(&self, cell: IVec3, level: ChannelId<u8>) -> u8 {
+        let water = self.content.blocks.water;
+        let block = self.volume.get(self.ch.block, cell);
+        if block == water && self.volume.get(level, cell) == SOURCE {
+            return SOURCE;
+        }
+        if block != water && !self.floodable(block) {
+            return 0;
+        }
+        if self.volume.get(self.ch.block, cell + IVec3::Y) == water {
+            return FALLING;
+        }
+        let mut best = 0;
+        for d in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
+            let n = cell + d;
+            if self.volume.get(self.ch.block, n) != water {
+                continue;
+            }
+            let below = n - IVec3::Y;
+            let under = self.volume.get(self.ch.block, below);
+            let rests = if under == water {
+                self.volume.get(level, below) == SOURCE
+            } else {
+                !self.floodable(under)
+            };
+            if rests {
+                let l = self.volume.get(level, n);
+                best = best.max(if l >= FALLING { 7 } else { l.saturating_sub(1) });
+            }
+        }
+        best
+    }
+
+    /// One flow step over the queued fluid cells (at most 512).
+    fn flow_fluids(&mut self) {
+        let Some(level) = self.ch.showcase.map(|s| s.level) else {
+            return;
+        };
+        let water = self.content.blocks.water;
+        let mut batch = EditBatch::new();
+        let mut changed = 0;
+        for _ in 0..512 {
+            let Some(c) = self.fluid_queue.pop_first() else {
+                break;
+            };
+            let cell = IVec3::new(c.0, c.1, c.2);
+            let loaded = (0..self.top()).contains(&cell.y)
+                && self.has_column(cell.x.div_euclid(EDGE), cell.z.div_euclid(EDGE));
+            if !loaded {
+                continue;
+            }
+            let target = self.fluid_target(cell, level);
+            let block = self.volume.get(self.ch.block, cell);
+            let current = if block == water {
+                self.volume.get(level, cell)
+            } else {
+                0
+            };
+            if target == current {
+                continue;
+            }
+            changed += 1;
+            batch.set(self.ch.block, cell, if target == 0 { AIR } else { water });
+            batch.set(self.ch.orientation, cell, 0u8);
+            batch.set(self.ch.part, cell, 0u32);
+            batch.set(level, cell, target);
+        }
+        if changed > 0 {
+            self.apply(&batch);
+        }
+    }
+
+    /// Queues `cell` and its neighbours for the next flow step.
+    fn wake_fluids(&mut self, cell: IVec3) {
+        for d in [
+            IVec3::ZERO,
+            IVec3::X,
+            IVec3::NEG_X,
+            IVec3::Y,
+            IVec3::NEG_Y,
+            IVec3::Z,
+            IVec3::NEG_Z,
+        ] {
+            self.fluid_queue.insert(key(cell + d));
+        }
     }
 
     fn solid_height(&self, cell: IVec3) -> f32 {
@@ -428,6 +628,10 @@ impl BlockWorld {
     }
 
     fn move_player(&mut self, input: Input) {
+        // Water slows falls, and jumping swims up.
+        let waist = (self.player.position + Vec3::Y * 0.4).floor().as_ivec3();
+        let wet = (0..self.top()).contains(&waist.y)
+            && self.content.fluid[usize::from(self.volume.get(self.ch.block, waist))];
         let p = &mut self.player;
         p.yaw += input.look[0];
         p.pitch = (p.pitch + input.look[1]).clamp(-1.55, 1.55);
@@ -444,6 +648,13 @@ impl BlockWorld {
             p.velocity.y = (p.velocity.y + GRAVITY * DT).max(-50.0);
             if input.jump && p.on_ground {
                 p.velocity.y = JUMP;
+            }
+            if wet {
+                p.velocity.y = if input.jump {
+                    SWIM
+                } else {
+                    p.velocity.y.max(-SWIM)
+                };
             }
         }
         let mut position = self.player.position;
@@ -485,7 +696,7 @@ impl BlockWorld {
             p.forward(),
             REACH,
             TieBreak::default(),
-            |_, b| b != AIR,
+            |_, b| b != AIR && !self.content.fluid[usize::from(b)],
         )
     }
 
@@ -525,6 +736,15 @@ impl BlockWorld {
             )
             .is_ok()
         {
+            if let Some(showcase) = self.ch.showcase {
+                // A placed fluid is a source; anything else holds none.
+                let level = if self.content.fluid[usize::from(id)] {
+                    SOURCE
+                } else {
+                    0
+                };
+                batch.set(showcase.level, cell, level);
+            }
             self.apply(&batch);
             self.stats.placed += 1;
         }
@@ -584,15 +804,30 @@ impl BlockWorld {
         let sky =
             self.propagator
                 .update(&mut self.volume, self.ch.sky_light, &cells, &self.sky_rules);
-        let block = self.propagator.update(
-            &mut self.volume,
-            self.ch.block_light,
-            &cells,
-            &self.block_rules,
-        );
-        self.stats.light_changes += (sky.changed + block.changed) as u64;
-        for c in result.dirty.iter().chain(&sky.dirty).chain(&block.dirty) {
+        self.stats.light_changes += sky.changed as u64;
+        let mut dirty = sky.dirty;
+        for (channel, rules) in &self.block_lights {
+            let block = self
+                .propagator
+                .update(&mut self.volume, *channel, &cells, rules);
+            self.stats.light_changes += block.changed as u64;
+            dirty.extend(block.dirty);
+        }
+        for c in result.dirty.iter().chain(&dirty) {
             self.dirty.insert(key(*c));
+        }
+        if let Some(showcase) = self.ch.showcase {
+            // Block and fluid level changes wake the water around them.
+            let woken: Vec<IVec3> = result
+                .changes
+                .iter()
+                .filter(|c| c.channel as usize == showcase.level.index())
+                .map(|c| c.voxel)
+                .chain(cells)
+                .collect();
+            for cell in woken {
+                self.wake_fluids(cell);
+            }
         }
     }
 
@@ -746,7 +981,7 @@ impl BlockWorld {
         let mut cursor = Cursor::default();
         let mut rules_cursor = Cursor::default();
         let mut sky_seeds = Vec::with_capacity(2048);
-        let mut block_seeds = Vec::new();
+        let mut block_seeds: Vec<Vec<(IVec3, u8)>> = vec![Vec::new(); self.block_lights.len()];
         // Fast path: all-air chunks at the top of the column are fully sky
         // lit, so fill them uniformly instead of flooding cell by cell, and
         // seed only their bottom face and the side cells that can light a
@@ -821,24 +1056,26 @@ impl BlockWorld {
             if self.volume.chunk(c).is_some_and(|chunk| chunk.is_edited()) {
                 for i in 0..4096 {
                     let p = c * EDGE + <Cube16 as quasar_voxel::ChunkLayout>::local(i).as_ivec3();
-                    let e = self.content.emission
-                        [self.volume.get_with(&mut cursor, self.ch.block, p) as usize];
-                    if e > 0 {
-                        block_seeds.push((p, e));
+                    let b = self.volume.get_with(&mut cursor, self.ch.block, p);
+                    for ((_, rules), seeds) in self.block_lights.iter().zip(&mut block_seeds) {
+                        let e = rules.emission_of(b);
+                        if e > 0 {
+                            seeds.push((p, e));
+                        }
                     }
                 }
             }
         }
         let mut changed = 0;
         let mut dirty = Vec::new();
-        let mut add = |world: &mut Self, sky: bool, seeds: &[(IVec3, u8)]| {
+        // `light`: `None` for sky light, else an index into `block_lights`.
+        let mut add = |world: &mut Self, light: Option<usize>, seeds: &[(IVec3, u8)]| {
             if seeds.is_empty() {
                 return;
             }
-            let (channel, rules) = if sky {
-                (world.ch.sky_light, &world.sky_rules)
-            } else {
-                (world.ch.block_light, &world.block_rules)
+            let (channel, rules) = match light {
+                None => (world.ch.sky_light, &world.sky_rules),
+                Some(i) => (world.block_lights[i].0, &world.block_lights[i].1),
             };
             let stats = world
                 .propagator
@@ -846,13 +1083,15 @@ impl BlockWorld {
             changed += stats.changed;
             dirty.extend(stats.dirty);
         };
-        add(self, true, &sky_seeds);
-        add(self, false, &block_seeds);
+        add(self, None, &sky_seeds);
+        for (i, seeds) in block_seeds.iter().enumerate() {
+            add(self, Some(i), seeds);
+        }
         // Existing light in loaded neighbours floods into the new column,
         // after the column's own light so only border cells that can still
         // raise a cell across the face are seeded.
         sky_seeds.clear();
-        block_seeds.clear();
+        block_seeds.iter_mut().for_each(Vec::clear);
         for (face, dx, dz) in [
             (Face::PosX, -1, 0),
             (Face::NegX, 1, 0),
@@ -872,10 +1111,15 @@ impl BlockWorld {
                         _ => IVec3::new(x0 + i, y, z0 + EDGE - 1),
                     };
                     let p = q - face.normal();
-                    for (channel, rules, seeds) in [
-                        (self.ch.sky_light, &self.sky_rules, &mut sky_seeds),
-                        (self.ch.block_light, &self.block_rules, &mut block_seeds),
-                    ] {
+                    let block_channels = self
+                        .block_lights
+                        .iter()
+                        .zip(&mut block_seeds)
+                        .map(|((channel, rules), seeds)| (*channel, rules, seeds));
+                    for (channel, rules, seeds) in
+                        std::iter::once((self.ch.sky_light, &self.sky_rules, &mut sky_seeds))
+                            .chain(block_channels)
+                    {
                         let level = self.volume.get_with(&mut cursor, channel, p);
                         if level > 1
                             && raises(
@@ -898,8 +1142,10 @@ impl BlockWorld {
                 self.dirty.insert((cx + dx, y, cz + dz));
             }
         }
-        add(self, true, &sky_seeds);
-        add(self, false, &block_seeds);
+        add(self, None, &sky_seeds);
+        for (i, seeds) in block_seeds.iter().enumerate() {
+            add(self, Some(i), seeds);
+        }
         self.stats.light_changes += changed as u64;
         for c in dirty {
             self.dirty.insert(key(c));
@@ -972,6 +1218,7 @@ impl BlockWorld {
                 blocks: Snapshot::new(),
                 block_light: Snapshot::new(),
                 sky_light: Snapshot::new(),
+                showcase: None,
             };
             self.volume
                 .snapshot(self.ch.block, coord, 1, &mut job.blocks);
@@ -979,6 +1226,20 @@ impl BlockWorld {
                 .snapshot(self.ch.block_light, coord, 1, &mut job.block_light);
             self.volume
                 .snapshot(self.ch.sky_light, coord, 1, &mut job.sky_light);
+            if let Some(ch) = self.ch.showcase {
+                let mut extra = ShowcaseJob {
+                    green_light: Snapshot::new(),
+                    blue_light: Snapshot::new(),
+                    level: Snapshot::new(),
+                    biome: Snapshot::new(),
+                };
+                let v = &self.volume;
+                v.snapshot(ch.green_light, coord, 1, &mut extra.green_light);
+                v.snapshot(ch.blue_light, coord, 1, &mut extra.blue_light);
+                v.snapshot(ch.level, coord, 1, &mut extra.level);
+                v.snapshot(ch.biome, coord, 1, &mut extra.biome);
+                job.showcase = Some(extra);
+            }
             let content = self.content.clone();
             self.revision += 1;
             let priority = -(distance.min(i32::MAX as i64) as i32);
@@ -1115,11 +1376,13 @@ impl BlockWorld {
         for c in volume.chunk_coords() {
             if let Some(chunk) = volume.chunk_mut(c) {
                 chunk.fill(self.ch.sky_light, 0);
-                chunk.fill(self.ch.block_light, 0);
+                for (channel, _) in &self.block_lights {
+                    chunk.fill(*channel, 0);
+                }
             }
         }
         let mut sky_seeds = Vec::new();
-        let mut block_seeds = Vec::new();
+        let mut block_seeds: Vec<Vec<(IVec3, u8)>> = vec![Vec::new(); self.block_lights.len()];
         let mut cursor = Cursor::default();
         for &(cx, cz) in &self.columns {
             for z in cz * EDGE..(cz + 1) * EDGE {
@@ -1127,10 +1390,12 @@ impl BlockWorld {
                     sky_seeds.push((IVec3::new(x, self.top() - 1, z), 15));
                     for y in 0..self.top() {
                         let p = IVec3::new(x, y, z);
-                        let block = volume.get_with(&mut cursor, self.ch.block, p) as usize;
-                        let emitted = self.content.emission.get(block).copied().unwrap_or(0);
-                        if emitted > 0 {
-                            block_seeds.push((p, emitted));
+                        let block = volume.get_with(&mut cursor, self.ch.block, p);
+                        for ((_, rules), seeds) in self.block_lights.iter().zip(&mut block_seeds) {
+                            let emitted = rules.emission_of(block);
+                            if emitted > 0 {
+                                seeds.push((p, emitted));
+                            }
                         }
                     }
                 }
@@ -1138,12 +1403,9 @@ impl BlockWorld {
         }
         let mut propagator = Propagator::new(QueueDiscipline::BucketFifo);
         propagator.add(&mut volume, self.ch.sky_light, &sky_seeds, &self.sky_rules);
-        propagator.add(
-            &mut volume,
-            self.ch.block_light,
-            &block_seeds,
-            &self.block_rules,
-        );
+        for ((channel, rules), seeds) in self.block_lights.iter().zip(&block_seeds) {
+            propagator.add(&mut volume, *channel, seeds, rules);
+        }
         volume
     }
 
@@ -1232,23 +1494,52 @@ fn mesh_chunk(content: &Content, job: &MeshJob) -> MeshBuffers {
             &mut out,
         );
     }
+    let input = |colour_light| CulledInput {
+        blocks: &job.blocks,
+        orientation: None,
+        block_light: Some(&job.block_light),
+        sky_light: Some(&job.sky_light),
+        colour_light,
+        opaque: &content.opaque,
+    };
+    let Some(extra) = &job.showcase else {
+        CulledModelExtractor::default().extract(
+            input(None),
+            &CatalogModels {
+                catalog: &content.catalog,
+                library: &content.library,
+            },
+            &CatalogFaces(&content.catalog),
+            &VertexShade::default(),
+            &CatalogLayers(&content.catalog),
+            |b| bevel(b).is_none(),
+            &mut out,
+        );
+        return out;
+    };
+    // The showcase: coloured fine shading, plant variants, biome tints and
+    // water surfaces.
+    let colour = [&job.block_light, &extra.green_light, &extra.blue_light];
     CulledModelExtractor::default().extract(
-        CulledInput {
-            blocks: &job.blocks,
-            orientation: None,
-            block_light: Some(&job.block_light),
-            sky_light: Some(&job.sky_light),
-            colour_light: None,
-            opaque: &content.opaque,
-        },
-        &CatalogModels {
-            catalog: &content.catalog,
-            library: &content.library,
-        },
+        input(Some(colour)),
+        &showcase::ShowcaseModels::new(content, &extra.biome),
         &CatalogFaces(&content.catalog),
-        &VertexShade::default(),
+        &VertexShade {
+            fine: true,
+            ..VertexShade::default()
+        },
         &CatalogLayers(&content.catalog),
-        |b| bevel(b).is_none(),
+        |b| bevel(b).is_none() && !content.fluid[usize::from(b)],
+        &mut out,
+    );
+    showcase::mesh_fluids(
+        content,
+        showcase::FluidSnapshots {
+            blocks: &job.blocks,
+            level: &extra.level,
+            colour,
+            sky: &job.sky_light,
+        },
         &mut out,
     );
     out

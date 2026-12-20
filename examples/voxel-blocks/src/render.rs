@@ -1,5 +1,7 @@
 //! Voxel renderer plus a 2D HUD on one GAL frame.
 use crate::content::{Content, TILE, tex, texture_layers};
+use crate::settings::Settings;
+use crate::showcase;
 use crate::world::{BlockWorld, EDGE};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::{Mat4, Vec3};
@@ -30,6 +32,8 @@ pub struct SyncStats {
 }
 /// Linear sky colour.
 const SKY: [f32; 3] = [0.45, 0.66, 0.92];
+/// Linear sky colour at night (`--night`).
+const NIGHT_SKY: [f32; 3] = [0.012, 0.016, 0.035];
 
 pub struct Graphics {
     voxels: VoxelRenderer,
@@ -44,6 +48,8 @@ pub struct Graphics {
     pub occlusion: bool,
     /// Height fog pooling in valleys below the hills, lit by lamps.
     pub mist: bool,
+    /// A dark night sky, so block light (and coloured light) shows.
+    pub night: bool,
     /// Uploads of the last sync.
     pub sync_stats: SyncStats,
     far: Option<FarTerrain>,
@@ -59,8 +65,16 @@ pub struct Graphics {
 fn materials(gal: &Gpu) -> GraphicsResult<VoxelMaterials> {
     let defs: Vec<MaterialDef> = (0..tex::COUNT)
         .map(|layer| match layer {
-            tex::LEAVES => MaterialDef::layer(layer).with_alpha_test(0.5),
+            tex::LEAVES
+            | tex::TUFT
+            | tex::TUFT_TALL
+            | tex::FLOWER_RED
+            | tex::FLOWER_YELLOW
+            | tex::FLOWER_BLUE => MaterialDef::layer(layer).with_alpha_test(0.5),
             tex::LAMP => MaterialDef::layer(layer).with_emissive([0.55, 0.42, 0.2]),
+            tex::LAMP_RED => MaterialDef::layer(layer).with_emissive([0.7, 0.12, 0.08]),
+            tex::LAMP_GREEN => MaterialDef::layer(layer).with_emissive([0.12, 0.6, 0.16]),
+            tex::LAMP_BLUE => MaterialDef::layer(layer).with_emissive([0.1, 0.25, 0.75]),
             // Only the crystal flecks glow (emissive mask layer).
             tex::ORE => {
                 MaterialDef::layer(layer).with_emissive_mask([0.25, 0.9, 0.75], tex::ORE_GLOW)
@@ -84,10 +98,48 @@ impl Graphics {
         Self::with_config(gal, VoxelRendererConfig::default())
     }
 
+    /// The renderer `settings` ask for: occlusion, mist, night, far
+    /// terrain, a shader-pack pipeline and, with `--showcase`, the
+    /// coloured-light vertex format.
+    pub fn for_settings(gal: &Gpu, settings: &Settings) -> GraphicsResult<Self> {
+        let mut graphics =
+            Self::with_options(gal, VoxelRendererConfig::default(), settings.showcase)?;
+        graphics.occlusion = settings.occlusion;
+        graphics.mist = settings.sculpted;
+        graphics.night = settings.night;
+        graphics.far_layered = settings.far_layered;
+        graphics.set_far_levels(settings.far_levels);
+        if let Some(path) = &settings.pipeline {
+            let pipeline = DataPipeline::load(gal, path)
+                .map_err(|e| quasar_frame::error(format!("pipeline: {e}")))?;
+            graphics.set_pipeline(Some(pipeline));
+        }
+        Ok(graphics)
+    }
+
     /// A renderer with explicit limits (for example `CullMode::Cpu`, the
     /// direct-draw fallback).
     pub fn with_config(gal: &Gpu, config: VoxelRendererConfig) -> GraphicsResult<Self> {
-        let mut voxels = VoxelRenderer::new(gal, materials(gal)?, config)?;
+        Self::with_options(gal, config, false)
+    }
+
+    /// A renderer with explicit limits; `showcase` draws quads in the
+    /// showcase's vertex format (coloured light, [`showcase::vertex_format`]).
+    pub fn with_options(
+        gal: &Gpu,
+        config: VoxelRendererConfig,
+        showcase: bool,
+    ) -> GraphicsResult<Self> {
+        let mut voxels = if showcase {
+            VoxelRenderer::with_vertex_format(
+                gal,
+                materials(gal)?,
+                config,
+                showcase::vertex_format(),
+            )?
+        } else {
+            VoxelRenderer::new(gal, materials(gal)?, config)?
+        };
         voxels.set_grid(GRID, GridTransform::default(), 1.0);
         Ok(Self {
             voxels,
@@ -99,6 +151,7 @@ impl Graphics {
             prepare_micros: 0.0,
             occlusion: true,
             mist: false,
+            night: false,
             sync_stats: SyncStats::default(),
             far: None,
             far_layered: false,
@@ -267,17 +320,18 @@ impl Graphics {
         };
         self.voxels.set_visible_chunks(GRID, visible.as_deref());
         let srgb_output = !target.format.is_srgb();
-        let fog_color = SKY;
+        let sky = if self.night { NIGHT_SKY } else { SKY };
+        let fog_color = sky;
         let clear = if srgb_output {
-            SKY.map(encode_srgb)
+            sky.map(encode_srgb)
         } else {
-            SKY
+            sky
         };
         let shading = VoxelShading {
             ao_strength: 0.5,
             voxel_light: true,
-            sky_brightness: 1.0,
-            min_light: 0.05,
+            sky_brightness: if self.night { 0.16 } else { 1.0 },
+            min_light: if self.night { 0.02 } else { 0.05 },
             model: ShadingModel::Diffuse,
             fog: Some({
                 let fog = Fog::distance(fog_color, far * 0.55, far * 0.95);
@@ -295,10 +349,15 @@ impl Graphics {
             }),
             ..VoxelShading::default()
         };
+        // The sun, or a faint blue moon at night.
         let lights = [Light::Directional {
             direction: [-0.35, -0.85, -0.4],
-            color: [1.0, 0.97, 0.9],
-            intensity: 0.45,
+            color: if self.night {
+                [0.55, 0.65, 1.0]
+            } else {
+                [1.0, 0.97, 0.9]
+            },
+            intensity: if self.night { 0.06 } else { 0.45 },
         }];
         let mut overlays = Vec::new();
         if let Some(hit) = world.target {
@@ -350,7 +409,7 @@ impl Graphics {
             scene.as_ref().unwrap_or(target),
             &camera,
             Lighting {
-                ambient: [0.62; 3],
+                ambient: if self.night { [0.5; 3] } else { [0.62; 3] },
                 lights: &lights,
                 output_color_space: if srgb_output {
                     ColorSpace::Srgb
@@ -453,10 +512,21 @@ fn draw_hud(canvas: &mut Canvas, world: &BlockWorld, voxels: &VoxelStats, prepar
         .target
         .map(|hit| {
             let b = world.volume.get(world.ch.block, hit.voxel);
-            let light = world.volume.get(world.ch.block_light, hit.adjacent());
-            let sky = world.volume.get(world.ch.sky_light, hit.adjacent());
+            let at = hit.adjacent();
+            let light = world
+                .ch
+                .block_lights()
+                .iter()
+                .map(|&c| world.volume.get(c, at).to_string())
+                .collect::<Vec<_>>()
+                .join("/");
+            let sky = world.volume.get(world.ch.sky_light, at);
+            let biome = world.ch.showcase.map_or(String::new(), |s| {
+                let b = world.volume.get(s.biome, hit.voxel);
+                format!("  BIOME {}", showcase::biome_name(b).to_uppercase())
+            });
             format!(
-                "LOOK {} AT {},{},{}  LIGHT {light} SKY {sky}",
+                "LOOK {} AT {},{},{}  LIGHT {light} SKY {sky}{biome}",
                 content.name(b).to_uppercase(),
                 hit.voxel.x,
                 hit.voxel.y,

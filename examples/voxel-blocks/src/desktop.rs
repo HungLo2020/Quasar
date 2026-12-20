@@ -86,11 +86,7 @@ impl BlocksApp {
 
     fn initialize(&mut self, context: &mut AppContext<'_>) -> Result<()> {
         if self.world.is_none() {
-            let content = voxel_blocks::content::Content::from_settings(
-                &self.settings.packs,
-                self.settings.sculpted,
-            )
-            .map_err(|e| BlocksError::invalid(e.to_string()))?;
+            let content = self.settings.content()?;
             let world = BlockWorld::with_shape(
                 content,
                 self.settings.shape(),
@@ -113,17 +109,8 @@ impl BlocksApp {
         surface
             .set_vsync(&gal, !self.settings.benchmark)
             .map_err(|e| BlocksError::invalid(e.to_string()))?;
-        let mut graphics = Graphics::new(&gal)
+        let mut graphics = Graphics::for_settings(&gal, &self.settings)
             .map_err(|e| BlocksError::invalid(format!("create renderers: {e}")))?;
-        graphics.occlusion = self.settings.occlusion;
-        graphics.mist = self.settings.sculpted;
-        graphics.far_layered = self.settings.far_layered;
-        graphics.set_far_levels(self.settings.far_levels);
-        if let Some(path) = &self.settings.pipeline {
-            let pipeline = quasar_render_graph::pipeline::DataPipeline::load(&gal, path)
-                .map_err(|e| BlocksError::invalid(format!("pipeline: {e}")))?;
-            graphics.set_pipeline(Some(pipeline));
-        }
         if self.settings.benchmark
             && let Some(world) = &mut self.world
             && world.stats.meshes_built == 0
@@ -189,6 +176,12 @@ impl BlocksApp {
             return Ok(Flow::Exit);
         }
         let input = self.input(context);
+        if context.input.pressed(Key::KeyN) {
+            self.settings.night = !self.settings.night;
+            if let Some(graphics) = &mut self.graphics {
+                graphics.night = self.settings.night;
+            }
+        }
         if let Some(world) = &mut self.world {
             let input = if self.settings.travel {
                 voxel_blocks::world::travel_input(world)

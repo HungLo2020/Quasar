@@ -1,0 +1,2 @@
+# The hotbar with `--showcase`, in slot order.
+values = ["red_lamp", "green_lamp", "blue_lamp", "rose_glass", "water", "lamp", "glass", "planks", "stone"]

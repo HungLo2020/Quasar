@@ -303,3 +303,46 @@ fn the_sunlit_shader_pack_casts_sun_shadows_through_a_normal_gbuffer() {
     graphics.release(&gpu).unwrap();
     gpu.wait().unwrap();
 }
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn the_showcase_garden_glows_in_coloured_light_at_night() {
+    let content = voxel_blocks::content::Content::new().with_showcase(true);
+    let mut world = BlockWorld::with_content(content, 0xb10c, 3, 2);
+    world.sync_meshing = true;
+    world.settle();
+    // Build the garden and let its spring run.
+    for _ in 0..300 {
+        world.update(voxel_blocks::world::Input::default());
+    }
+    let gpu = Gpu::headless().unwrap();
+    let target = OffscreenTarget::new(&gpu, SIZE.0, SIZE.1).unwrap();
+    let mut graphics = Graphics::with_options(&gpu, VoxelRendererConfig::default(), true).unwrap();
+    graphics.night = true;
+    let image = frame(&gpu, &mut graphics, &target, &mut world);
+    // Pixels lit clearly red, green and blue by the lamps (and the lamps).
+    let tinted = |channel: usize| {
+        image
+            .chunks(4)
+            .filter(|p| {
+                let others = (0..3)
+                    .filter(|&c| c != channel)
+                    .map(|c| p[c])
+                    .max()
+                    .unwrap();
+                p[channel] > 60 && p[channel] > others.saturating_add(40)
+            })
+            .count()
+    };
+    for (channel, name) in [(0, "red"), (1, "green"), (2, "blue")] {
+        assert!(
+            tinted(channel) > 40,
+            "{name} light: {} pixels",
+            tinted(channel)
+        );
+    }
+    check("showcase_night", image);
+    target.release(&gpu).unwrap();
+    graphics.release(&gpu).unwrap();
+    gpu.wait().unwrap();
+}

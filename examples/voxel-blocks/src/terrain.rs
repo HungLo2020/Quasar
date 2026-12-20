@@ -1,5 +1,6 @@
 //! Deterministic procedural terrain: rolling hills, beaches, caves and trees.
 use crate::content::Blocks;
+use crate::showcase::{self, biome};
 use quasar_core::noise::{Fractal, Noise};
 use quasar_math::IVec3;
 use quasar_voxel::{AIR, ChannelId, Chunk, ChunkLayout, Cube16, Schema, VoxelSource};
@@ -71,6 +72,17 @@ pub struct Terrain {
     pub block: ChannelId<u16>,
     pub blocks: Blocks,
     pub shape: Shape,
+    /// Showcase terrain (`--showcase`): seas, plants and a biome map.
+    pub showcase: Option<ShowcaseTerrain>,
+}
+
+/// The extra channels the showcase terrain fills.
+#[derive(Clone, Copy, Debug)]
+pub struct ShowcaseTerrain {
+    /// Fluid level per cell ([`showcase::SOURCE`] for still water).
+    pub level: ChannelId<u8>,
+    /// Biome per 4x4x4 cells (a coarse channel).
+    pub biome: ChannelId<u8>,
 }
 
 fn seed32(seed: u64) -> u32 {
@@ -134,6 +146,52 @@ impl Terrain {
         );
         n.abs() < 0.035
     }
+    /// The biome around a column ([`biome`]): broad regions of meadow, dry
+    /// steppe and frost.
+    pub fn biome(&self, x: i32, z: i32) -> u8 {
+        let n = noise(self.seed ^ 0xb10e, x as f32, z as f32, 90.0);
+        if n < 0.4 {
+            biome::DRY
+        } else if n > 0.62 {
+            biome::FROST
+        } else {
+            biome::MEADOW
+        }
+    }
+    /// A showcase plant standing on the grass at `(x, z)`, if any.
+    fn plant_at(&self, x: i32, z: i32, ground: i32) -> Option<u16> {
+        let roll = hash3(self.seed ^ 0x91a, IVec3::new(x, ground, z)) % 100;
+        let (tufts, flowers) = match self.biome(x, z) {
+            biome::MEADOW => (16, 6),
+            biome::DRY => (10, 0),
+            _ => (4, 1),
+        };
+        if roll < flowers {
+            Some(self.blocks.flower)
+        } else if roll < flowers + tufts {
+            Some(self.blocks.tuft)
+        } else {
+            None
+        }
+    }
+    /// The showcase's change to a generated cell above the ground: still
+    /// water up to sea level, plants on grass. Returns the block and its
+    /// fluid level.
+    fn showcase_cell(&self, p: IVec3, ground: i32, block: u16) -> (u16, u8) {
+        if self.showcase.is_none() || block != AIR {
+            return (block, 0);
+        }
+        if p.y <= self.shape.sea && ground < self.shape.sea {
+            return (self.blocks.water, showcase::SOURCE);
+        }
+        if p.y == ground + 1
+            && ground > self.shape.sea + 1
+            && let Some(plant) = self.plant_at(p.x, p.z, ground)
+        {
+            return (plant, 0);
+        }
+        (block, 0)
+    }
     fn tree_at(&self, x: i32, z: i32) -> Option<i32> {
         let h = self.height(x, z);
         (h > self.shape.sea + 1 && hash2(self.seed ^ 0x7ee, x, z).is_multiple_of(61)).then_some(h)
@@ -168,7 +226,7 @@ impl Terrain {
                 }
             }
         }
-        AIR
+        self.showcase_cell(p, h, AIR).0
     }
 }
 
@@ -213,8 +271,24 @@ impl VoxelSource<Cube16> for Terrain {
                 max_h = max_h.max(*h);
             }
         }
-        // Fast path: chunks entirely above the highest possible tree are air.
-        if origin.y > max_h + 8 {
+        if let Some(showcase) = self.showcase {
+            // One biome per 4x4x4 cells, sampled at the cell's centre.
+            let biomes: Vec<u8> = (0..64)
+                .map(|i| {
+                    let (x, z) = (i % 4, (i / 4) % 4);
+                    self.biome(origin.x + x * 4 + 2, origin.z + z * 4 + 2)
+                })
+                .collect();
+            chunk.write_all(schema, showcase.biome, &biomes);
+        }
+        // Fast path: chunks entirely above the highest possible tree (and
+        // the sea) are air.
+        let highest = if self.showcase.is_some() {
+            max_h.max(self.shape.sea)
+        } else {
+            max_h
+        };
+        if origin.y > highest + 8 {
             return;
         }
         let mut trees = Vec::new();
@@ -235,6 +309,7 @@ impl VoxelSource<Cube16> for Terrain {
         }
         let b = &self.blocks;
         let mut values = vec![AIR; Cube16::VOLUME];
+        let mut levels = self.showcase.map(|_| vec![0u8; Cube16::VOLUME]);
         for (i, v) in values.iter_mut().enumerate() {
             let local = Cube16::local(i).as_ivec3();
             let p = origin + local;
@@ -253,15 +328,23 @@ impl VoxelSource<Cube16> for Terrain {
                     b.stone
                 }
             } else {
-                trees
+                let block = trees
                     .iter()
                     .find_map(|&(tx, tz, ground, trunk)| {
                         tree_cell(self.seed, p, tx, tz, ground, trunk, b)
                     })
-                    .unwrap_or(AIR)
+                    .unwrap_or(AIR);
+                let (block, level) = self.showcase_cell(p, h, block);
+                if let Some(levels) = &mut levels {
+                    levels[i] = level;
+                }
+                block
             };
         }
         chunk.write_all(schema, self.block, &values);
+        if let (Some(showcase), Some(levels)) = (self.showcase, levels) {
+            chunk.write_all(schema, showcase.level, &levels);
+        }
     }
 }
 
@@ -272,6 +355,14 @@ impl quasar_voxel_mesh::ColumnSampler for Terrain {
         use crate::content::tex;
         let h = self.height(x + step / 2, z + step / 2);
         let beach = h <= self.shape.sea + 1;
+        if self.showcase.is_some() && h < self.shape.sea {
+            // Far seas: a flat water top at sea level.
+            return quasar_voxel_mesh::Column {
+                height: self.shape.sea,
+                top: tex::WATER,
+                side: tex::SAND,
+            };
+        }
         quasar_voxel_mesh::Column {
             height: h,
             top: if beach { tex::SAND } else { tex::GRASS_TOP },

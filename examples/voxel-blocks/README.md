@@ -11,6 +11,8 @@ cargo run --release -p voxel-blocks -- --headless --autoplay --ticks 600 --scree
 cargo run --release -p voxel-blocks -- --headless --ticks 1 --radius 32 --screenshot /tmp/far.png --benchmark-file /tmp/blocks.json
 cargo run --release -p voxel-blocks -- --benchmark --benchmark-frames 240 --benchmark-file /tmp/blocks-frames.json
 cargo run --release -p voxel-blocks -- --headless --tall --travel --radius 32 --ticks 1200
+cargo run --release -p voxel-blocks -- --showcase --night
+cargo run --release -p voxel-blocks -- --headless --showcase --night --ticks 400 --screenshot /tmp/garden.png
 ```
 
 ## Controls
@@ -21,6 +23,7 @@ cargo run --release -p voxel-blocks -- --headless --tall --travel --radius 32 --
 | `Space` | Jump (fly up while flying) |
 | `Left Shift` | Fly down |
 | `F` | Toggle flying |
+| `N` | Toggle night |
 | Left mouse | Break the outlined block |
 | Right mouse | Place the selected block |
 | `1`-`9`, wheel | Select a hotbar block |
@@ -28,7 +31,46 @@ cargo run --release -p voxel-blocks -- --headless --tall --travel --radius 32 --
 
 Blocks: stone, dirt, grass, planks, a half slab (custom model with shaped
 faces), glass (translucent, sorted), leaves (cutout), a lamp (light level
-14) and logs.
+14) and logs. The showcase adds water, red, green and blue lamps, rose
+glass, grass tufts and flowers.
+
+## Showcase
+
+`--showcase` turns on the optional voxel features, so they can be seen
+together (it is off by default, and the stress budgets never use it):
+
+- **Coloured light.** Block light is three nibble channels (red, green,
+  blue), each flooded by its own `PropagationRules`. Blocks give a colour
+  with `light = [r, g, b]` and hold channels back with
+  `filter = [r, g, b]` in `blocks.toml`: a white lamp behind rose glass
+  shines pink, and water dims red most.
+- **A custom vertex format.** Meshing uses `VertexShade { fine: true }` and
+  `CulledInput::colour_light`, and `showcase::vertex_format()` (24 words per
+  quad) carries the per-corner red, green, blue and sky light to the GPU.
+  Where block light outshines the sky the vertex takes the light's colour.
+- **Water.** A `water` block (`form = "fluid"`) and a `level` channel.
+  `FluidExtractor` meshes it: flat pools, tops sloped towards thin edges
+  with the flowing texture turned downhill, and falls. Seas fill the low
+  ground; placed water is a source that falls and spreads up to seven
+  cells every five ticks, and drains when its source is removed. You swim
+  up with `Space`.
+- **Plant variants.** Grass tufts and flowers (`form = "plant"`) pick a
+  weighted random model and offset per position with `VariantModels`, so
+  they keep their look when a chunk is remeshed.
+- **Biomes.** A coarse `biome` channel (`shift` 2: one value per 4x4x4
+  cells) holds meadow, dry steppe or frost. It decides which plants grow,
+  and a position-aware model source tints grass tops and tufts with it. The
+  HUD shows the biome you look at.
+- **Layered far terrain** (`--far 3 --far-layered` unless `--far` is
+  given), with seas.
+
+Once the spawn area loads, a garden is built in front of you: a sand
+terrace with red, green and blue lamps on posts, a white lamp in rose
+glass, and a spring on a pillar whose water falls and spreads over the
+terrace. You hover over it, flying. Add `--night` (or press `N`) to see the
+light colours. `tests/showcase.rs` checks the light channels against a full
+recompute, the flow, draining and the vertex format, and the
+`showcase_night` golden image checks the garden's colours.
 
 ## What it uses
 

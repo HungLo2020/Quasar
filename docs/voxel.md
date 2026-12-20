@@ -225,6 +225,13 @@ reads `geometry[quad * CUSTOM_WORDS + i]`, places the corner with
 work unchanged. With a custom format every quad uses it; smooth surface-net
 geometry keeps the built-in format. `UploadStats::custom_quads` counts them.
 
+Voxel Blocks' showcase format (`examples/voxel-blocks/src/showcase.rs`, 24
+words per quad) is a complete example: it stores `Quad::fine_shade()` per
+corner (red, green, blue and sky light, AO), swaps corners for `flipped`
+quads, and tints each vertex with the block light's colour where it
+outshines the sky. A quad's `flipped` flag asks for the other diagonal:
+start the corners one on.
+
 ### Far terrain
 
 Ground beyond the loaded area draws as coarse heightfield tiles:
@@ -282,6 +289,14 @@ lit identically. `OverlayBox` draws selection outlines and ghost previews.
 ## Examples and benchmarks
 
 - `examples/voxel-blocks`: a block world with MattMC-like defaults.
+  `--showcase` shows the optional features on this page in one place:
+  red, green and blue block light filtered by tinted glass and water
+  (`LightRules` per colour channel over the propagator), drawn with fine
+  shading through a game vertex format (`showcase::vertex_format`); water
+  meshed by `FluidExtractor` that falls and spreads; grass tufts and flowers
+  with `VariantModels` variants and offsets; a biome map in a coarse channel
+  (`shift` 2) that tints the grass; and layered far terrain. `--night`
+  darkens the sky so block light shows.
 - `examples/voxel-drift`: a Space Engineers-style asteroid and ship.
 - `cargo run --release -p quasar-voxel --example voxel_benchmark -- --check`
 - `cargo run --release -p quasar-voxel-mesh --example mesh_benchmark -- --check`
