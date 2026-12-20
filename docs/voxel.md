@@ -108,6 +108,7 @@ Batches, change lists and chunks have deterministic binary encodings in
 | `CulledModelExtractor` | per-block model quads; the parity-capable path | `ModelSource`, `FacePolicy`, `ShadeSource`, `LayerRouter`, `IterationOrder` |
 | `GreedyExtractor` | full-cube terrain, fewest quads | `GreedyMaterials`, `GreedyOptions` (AO, light) |
 | `SurfaceNetsExtractor` | density volumes, material blending, LOD skirts | `SmoothOptions` |
+| `FluidExtractor` | liquids stored as a kind and a level per cell | `FluidOptions`, `FluidStyle` per kind |
 
 Extractors write to a `MeshSink`. `MeshBuffers` collects quads and smooth
 triangles per layer, and `CountingSink` only counts them. They then pack to
@@ -116,6 +117,17 @@ vertex) and `PackedSmoothVertex` (16 B per vertex). `PlaneSorter` and
 `CentroidSorter` order translucent quads for a camera. With the `jobs`
 feature, `RemeshQueue` meshes dirty chunks on the job pool and drops results
 for stale revisions.
+
+**Fluids.** `FluidExtractor` reads a fluid-kind channel (0 for none) and a
+level channel (1 to `FluidOptions::max_level`, default 8). Each top corner
+takes the average height of the cells around it (empty cells count as 0,
+opaque blocks are skipped; full height when one has the same fluid above),
+so pools are flat, flows slope down to a thin edge and falls join the pool
+below. Flat tops use the kind's `still` material, sloped ones `flowing` with
+texture coordinates turned downhill; sides and bottoms appear only against
+cells that are neither the same fluid nor opaque. Spreading the fluid is
+the game's simulation (for example `quasar-voxel`'s propagator with its own
+rules).
 
 **Position-aware models.** `ModelSource::quads_at` receives the block's
 world voxel position (the default ignores it). `VariantModels` wraps any

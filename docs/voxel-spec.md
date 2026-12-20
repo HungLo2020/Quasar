@@ -500,9 +500,9 @@ the existing Quasar examples.
   replication. There is no networking code or multiplayer example.
 - **GPU baseline:** compute shaders, storage buffers and threading are
   required; multi-draw-indirect and indirect-count are used when available.
-- **Fluids (designed for, not built):** a fluid is a channel (`kind`,
-  `level`, flags) stored like any other; flow is the propagation engine
-  driven by scheduled updates with `PropagationRules` for spread and decay;
-  extractors already route per-layer output, and a future fluid extractor
-  receives per-corner heights through the same `MeshSink`. Nothing in the
-  core assumes cells are either solid or empty.
+- **Fluids:** a fluid is a channel pair (`kind`, `level`) stored like any
+  other; flow is the game's simulation (the propagation engine with
+  `PropagationRules` for spread and decay works). `FluidExtractor` meshes
+  the surfaces (corner heights from neighbouring levels, flowing texture
+  turned downhill). Nothing in the core assumes cells are either solid or
+  empty.

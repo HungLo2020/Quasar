@@ -11,6 +11,8 @@
 //! * [`SurfaceNetsExtractor`]: smooth density surfaces with material blending
 //!   and LOD seam skirts.
 //!
+//! * [`FluidExtractor`]: fluid surfaces from a kind and a level per cell,
+//!   with sloped tops that flow downhill.
 //! * [`HeightfieldMesher`]: coarse blocky heightfields for far terrain
 //!   beyond the loaded area.
 //!
@@ -19,6 +21,7 @@
 //! translucent quads sort with a [`TranslucentSorter`].
 mod bevel;
 mod culled;
+mod fluid;
 mod format;
 mod greedy;
 mod heightfield;
@@ -35,6 +38,7 @@ pub use culled::{
     ShadeInput, ShadeSource, VariantModels, VertexShade, box_quads, cube_face, cube_quad,
     opaque_table, position_hash,
 };
+pub use fluid::{FluidExtractor, FluidInput, FluidOptions, FluidStyle};
 pub use format::{
     GpuLayer, ModelVertex, POSITION_BIAS, POSITION_SCALE, PackError, PackedQuad,
     PackedSmoothVertex, UV_SCALE, WGSL_FORMATS, canonical_corners, canonical_swaps, oct_decode,
