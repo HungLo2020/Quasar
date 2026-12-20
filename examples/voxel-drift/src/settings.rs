@@ -16,6 +16,8 @@ pub struct Settings {
     pub autoplay: bool,
     /// Cel-shaded look: toon bands and ink edges.
     pub toon: bool,
+    /// Start standing on the planet (`G` lands and takes off in the window).
+    pub walk: bool,
     pub benchmark: bool,
     pub benchmark_frames: usize,
     pub benchmark_file: Option<PathBuf>,
@@ -34,6 +36,7 @@ impl Default for Settings {
             screenshot: None,
             autoplay: false,
             toon: false,
+            walk: false,
             benchmark: false,
             benchmark_frames: 240,
             benchmark_file: None,
@@ -58,6 +61,7 @@ impl Settings {
                 }
                 "--headless" => settings.headless = true,
                 "--toon" => settings.toon = true,
+                "--walk" => settings.walk = true,
                 "--autoplay" => settings.autoplay = true,
                 "--benchmark" => settings.benchmark = true,
                 "--ticks" => settings.ticks = number(&mut arguments, "--ticks")?,
@@ -108,10 +112,12 @@ OPTIONS:
     --ticks N                  Headless tick budget (default 600)
     --seed N                   Asteroid seed
     --workers N                Meshing/generation threads (default: all cores)
-    --autoplay                 Drive the scripted pilot (dig, fill, build, cut the ship)
+    --autoplay                 Drive the scripted pilot (dig, fill, build, cut the ship;
+                               with --walk: walk over the planet's edge and dig a hole)
     --width N --height N       Window or screenshot dimensions
     --screenshot PATH          Write a PNG after the run
     --toon                     Cel-shaded look (toon bands, ink edges)
+    --walk                     Start on the cube planet, walking (G lands / takes off)
     --benchmark                Native: collect frame data, then exit
     --benchmark-frames N       Frames to keep before exiting (default 240)
     --benchmark-file PATH      Write machine-readable JSON (native and headless)

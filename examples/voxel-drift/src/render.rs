@@ -271,7 +271,7 @@ impl Graphics {
         let camera = VoxelCamera::looking(
             world.camera.position,
             world.camera.forward(),
-            Vec3::Y,
+            world.camera.up(),
             projection,
         )
         .ok_or_else(|| quasar_frame::error("invalid camera"))?;
@@ -291,10 +291,14 @@ impl Graphics {
         } else {
             ShadingModel::Diffuse
         };
+        // Baked voxel light: the planet's sky and crystal light. Ships and
+        // the asteroid are fully sky-lit, so they look as without it.
         let shading = VoxelShading {
             ao_strength: if toon { 0.25 } else { 0.55 },
             model,
             toon: look.toon,
+            voxel_light: true,
+            min_light: 0.04,
             ..VoxelShading::default()
         };
         // The look's sun plus a cool fill from the far side.
@@ -305,9 +309,13 @@ impl Graphics {
         }]);
         let lighting = look.lighting(&lights);
         let mut overlays = Vec::new();
-        if let Some(Target::Ship(hit)) = world.target {
-            let grid = world.fleet.ships[hit.ship].grid.id;
-            let min = hit.hit.voxel.as_vec3() - Vec3::splat(0.01);
+        let outlined = match world.target {
+            Some(Target::Ship(hit)) => Some((world.fleet.ships[hit.ship].grid.id, hit.hit.voxel)),
+            Some(Target::Planet { cell, .. }) => Some((crate::planet::PLANET, cell)),
+            _ => None,
+        };
+        if let Some((grid, cell)) = outlined {
+            let min = cell.as_vec3() - Vec3::splat(0.01);
             overlays.push(OverlayBox {
                 grid,
                 min,
@@ -334,7 +342,7 @@ impl Graphics {
         frame.voxels(Stage::Opaque, prepared)?;
         // The drone: an ordinary lit mesh sharing the voxels' depth.
         let eye = world.camera.position.as_vec3();
-        let view = quasar_math::look_to(eye, world.camera.forward(), Vec3::Y)
+        let view = quasar_math::look_to(eye, world.camera.forward(), world.camera.up())
             .ok_or_else(|| quasar_frame::error("invalid view"))?;
         let view_projection = Mat4::from_glam(projection * view);
         let lit_camera = LitCamera3D {
@@ -562,7 +570,11 @@ fn draw_hud(
     let s = world.stats;
     canvas.text(
         [12.0, 12.0],
-        "VOXEL DRIFT  WASD FLY  SPACE/CTRL UP/DOWN  SHIFT BOOST  LMB USE TOOL  RMB REMOVE BLOCK  R TURN  1-8/WHEEL TOOL  ESC QUIT",
+        if world.walker.is_some() {
+            "VOXEL DRIFT  WALKING ON THE PLANET  WASD WALK  SPACE JUMP  G TAKE OFF  LMB DRILL/FILL  1-8/WHEEL TOOL  ESC QUIT"
+        } else {
+            "VOXEL DRIFT  WASD FLY  SPACE/CTRL UP/DOWN  SHIFT BOOST  LMB USE TOOL  RMB REMOVE BLOCK  R TURN  G LAND  1-8/WHEEL TOOL  ESC QUIT"
+        },
         scale,
         Color([226, 238, 250, 255]),
     );
@@ -588,6 +600,17 @@ fn draw_hud(
                 .map_or("?", |d| d.name.as_str())
                 .to_uppercase();
             format!("SHIP {}  {name}  {:.1} M", hit.ship, hit.distance)
+        }
+        Some(Target::Planet { cell, distance, .. }) => {
+            let p = &world.planet;
+            let at = cell + crate::planet::UP.at(cell).normal();
+            format!(
+                "PLANET  UP {:?}  SKY {} LIGHT {}  {distance:.1} M",
+                crate::planet::UP.at(cell),
+                p.grid.volume.get(p.sky_light, at),
+                p.grid.volume.get(p.block_light, at)
+            )
+            .to_uppercase()
         }
         None => "NOTHING IN RANGE".into(),
     };

@@ -16,7 +16,7 @@ screenshots; each README lists its options.
 | [Nightwatch](https://github.com/HungLo2020/Quasar/tree/main/examples/nightwatch) | `nightwatch` | First-person zombie survival: shadows, normal maps, clustered lights, fog, animated models, navigation, networked bots |
 | [Graveyard](https://github.com/HungLo2020/Quasar/tree/main/examples/graveyard) | `graveyard` | A walkable foggy night scene: height fog, lantern scattering, drifting mist and a cookie flashlight |
 | [Voxel Blocks](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-blocks) | `voxel-blocks` | Block world with MattMC-style defaults: streamed terrain, block models with AO, slabs, block and sky light, place/remove, listen-server networking. It is also the voxel stress test. `--showcase` adds coloured light (drawn through a custom vertex format), water that flows, plant variants, biomes in a coarse channel and layered far terrain; `--night` darkens the sky |
-| [Voxel Drift](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-drift) | `voxel-drift` | Diggable smooth asteroid with LOD, ship grids that split into Rapier bodies, voxels and meshes on one HDR scene |
+| [Voxel Drift](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-drift) | `voxel-drift` | Diggable smooth asteroid with LOD, ship grids that split into Rapier bodies, voxels and meshes on one HDR scene, and a walkable cube planet with per-position up (`G` or `--walk`) |
 
 ## Engine layer and editor
 

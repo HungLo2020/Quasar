@@ -1,8 +1,11 @@
 //! Voxel Drift: a Space Engineers-style scene on Quasar's voxel stack: a
-//! smooth, diggable asteroid with LOD and seam skirts, and ships built from
-//! oriented, multi-cell and sloped blocks on dynamic grids that split apart.
+//! smooth, diggable asteroid with LOD and seam skirts, ships built from
+//! oriented, multi-cell and sloped blocks on dynamic grids that split apart,
+//! and a small cube planet to walk around, where "up" depends on position
+//! ([`planet`]).
 pub mod asteroid;
 pub mod content;
+pub mod planet;
 pub mod render;
 pub mod settings;
 pub mod ship;
@@ -99,7 +102,10 @@ impl Application for HeadlessApp {
     type Error = DriftError;
     fn setup(&mut self, _: &mut AppContext<'_>) -> Result<()> {
         let started = Instant::now();
-        let world = world::DriftWorld::new(self.settings.seed, self.settings.workers);
+        let mut world = world::DriftWorld::new(self.settings.seed, self.settings.workers);
+        if self.settings.walk {
+            world.land();
+        }
         self.setup_ms = started.elapsed().as_secs_f64() * 1e3;
         self.diagnostics.event_with(
             Level::Info,

@@ -86,7 +86,11 @@ impl DriftApp {
 
     fn initialize(&mut self, context: &mut AppContext<'_>) -> Result<()> {
         if self.world.is_none() {
-            self.world = Some(DriftWorld::new(self.settings.seed, self.settings.workers));
+            let mut world = DriftWorld::new(self.settings.seed, self.settings.workers);
+            if self.settings.walk {
+                world.land();
+            }
+            self.world = Some(world);
         }
         if self.graphics.is_some() {
             return Ok(());
@@ -143,6 +147,7 @@ impl DriftApp {
                 0
             },
             turn: i.pressed(Key::KeyR),
+            land: i.pressed(Key::KeyG),
         }
     }
 

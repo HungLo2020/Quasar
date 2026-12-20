@@ -3,6 +3,7 @@
 use crate::GeometryUpdate;
 use crate::asteroid::{ASTEROID, Asteroid};
 use crate::content::{ShipContent, Tool, mat};
+use crate::planet::{self, Planet, Walker};
 use crate::ship::{Fleet, SHIP_CELL, ShipHit};
 use quasar_jobs::{JobPool, JobPoolConfig};
 use quasar_math::{DVec3, IVec3, Vec3};
@@ -12,6 +13,8 @@ use quasar_voxel::{Face, GridTransform, codec};
 use std::sync::Arc;
 
 const FLY: f64 = 14.0;
+/// Where the planet's centre sits, beyond the asteroid.
+pub const PLANET_POSITION: DVec3 = DVec3::new(84.0, 2.0, -45.0);
 const DT: f64 = 1.0 / 60.0;
 pub const REACH: f64 = 60.0;
 
@@ -27,6 +30,8 @@ pub struct Input {
     pub slot: Option<usize>,
     pub cycle: i32,
     pub turn: bool,
+    /// Land on the planet, or take off from it.
+    pub land: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,13 +39,23 @@ pub struct Camera {
     pub position: DVec3,
     pub yaw: f32,
     pub pitch: f32,
+    /// Forward and up while walking on the planet (yaw and pitch are used
+    /// only in flight).
+    pub view: Option<(Vec3, Vec3)>,
 }
 
 impl Camera {
     pub fn forward(&self) -> Vec3 {
+        if let Some((forward, _)) = self.view {
+            return forward;
+        }
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
         Vec3::new(sy * cp, sp, -cy * cp)
+    }
+    /// The camera's up: world +Y in flight, the planet's up when walking.
+    pub fn up(&self) -> Vec3 {
+        self.view.map_or(Vec3::Y, |(_, up)| up)
     }
 }
 
@@ -53,6 +68,22 @@ pub enum Target {
         distance: f64,
     },
     Ship(ShipHit),
+    /// A planet block (planet cell, and the empty cell in front of it).
+    Planet {
+        cell: IVec3,
+        adjacent: IVec3,
+        distance: f64,
+    },
+}
+
+impl Target {
+    /// Distance from the camera (metres).
+    pub fn distance(&self) -> f64 {
+        match self {
+            Self::Asteroid { distance, .. } | Self::Planet { distance, .. } => *distance,
+            Self::Ship(hit) => hit.distance,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,6 +113,9 @@ pub enum Effect {
 pub struct DriftWorld {
     pub asteroid: Asteroid,
     pub fleet: Fleet,
+    pub planet: Planet,
+    /// Set while walking on the planet.
+    pub walker: Option<Walker>,
     pub physics: PhysicsWorld,
     pub content: Arc<ShipContent>,
     pub camera: Camera,
@@ -120,15 +154,19 @@ impl DriftWorld {
             cell_size: 1.0,
         }];
         fleet.update_meshes(&mut updates);
+        let planet = Planet::new(seed, PLANET_POSITION);
         let mut world = Self {
             asteroid,
             fleet,
+            planet,
+            walker: None,
             physics,
             content,
             camera: Camera {
                 position: DVec3::new(-6.0, 40.0, 112.0),
                 yaw: -0.12,
                 pitch: -0.22,
+                view: None,
             },
             selected: 0,
             turn: 0,
@@ -164,16 +202,36 @@ impl DriftWorld {
         if input.turn {
             self.turn = (self.turn + 1) % 4;
         }
-        let c = &mut self.camera;
-        c.yaw += input.look[0];
-        c.pitch = (c.pitch + input.look[1]).clamp(-1.55, 1.55);
-        let forward = c.forward().as_dvec3();
-        let right = DVec3::new(f64::from(c.yaw.cos()), 0.0, f64::from(c.yaw.sin()));
-        let speed = if input.boost { FLY * 3.0 } else { FLY };
-        let wish = forward * f64::from(input.forward)
-            + right * f64::from(input.strafe)
-            + DVec3::Y * f64::from(input.lift);
-        c.position += wish.clamp_length_max(1.0) * speed * DT;
+        if input.land {
+            if self.walker.is_some() {
+                self.take_off();
+            } else {
+                self.land();
+            }
+        }
+        if let Some(walker) = &mut self.walker {
+            walker.step(
+                &self.planet,
+                [input.forward, input.strafe],
+                input.look,
+                input.lift > 0.0,
+                DT as f32,
+            );
+            let eye = self.planet.grid.voxel_to_world(walker.eye().as_dvec3());
+            self.camera.position = eye;
+            self.camera.view = Some((walker.forward(), walker.up));
+        } else {
+            let c = &mut self.camera;
+            c.yaw += input.look[0];
+            c.pitch = (c.pitch + input.look[1]).clamp(-1.55, 1.55);
+            let forward = c.forward().as_dvec3();
+            let right = DVec3::new(f64::from(c.yaw.cos()), 0.0, f64::from(c.yaw.sin()));
+            let speed = if input.boost { FLY * 3.0 } else { FLY };
+            let wish = forward * f64::from(input.forward)
+                + right * f64::from(input.strafe)
+                + DVec3::Y * f64::from(input.lift);
+            c.position += wish.clamp_length_max(1.0) * speed * DT;
+        }
         self.target = self.pick();
         if input.primary {
             self.primary();
@@ -186,11 +244,36 @@ impl DriftWorld {
         self.refresh();
     }
 
+    /// Lands on the planet below the camera (on the side facing it), walking.
+    pub fn land(&mut self) {
+        let local = self
+            .planet
+            .grid
+            .world_to_voxel(self.camera.position)
+            .as_vec3();
+        let walker = Walker::land(&self.planet, local, self.camera.forward());
+        self.camera.position = self.planet.grid.voxel_to_world(walker.eye().as_dvec3());
+        self.camera.view = Some((walker.forward(), walker.up));
+        self.walker = Some(walker);
+    }
+
+    /// Leaves the planet and flies again, looking the same way.
+    pub fn take_off(&mut self) {
+        if let Some(walker) = self.walker.take() {
+            let f = walker.forward();
+            self.camera.yaw = f.x.atan2(-f.z);
+            self.camera.pitch = f.y.clamp(-1.0, 1.0).asin();
+            self.camera.view = None;
+            self.camera.position += walker.up.as_dvec3() * 2.0;
+        }
+    }
+
     fn refresh(&mut self) {
         let camera = self.camera.position.as_vec3();
         self.asteroid
             .update_lod(camera, &self.pool, &mut self.updates);
         self.fleet.update_meshes(&mut self.updates);
+        self.planet.update_meshes(&mut self.updates);
         let block = self.fleet.ch.block;
         self.stats.ships = self.fleet.ships.len();
         self.stats.ship_blocks = self.fleet.ships.iter().map(|s| s.block_count(block)).sum();
@@ -224,15 +307,21 @@ impl DriftWorld {
             .fleet
             .raycast(origin, direction.as_dvec3(), REACH)
             .map(Target::Ship);
-        match (rock, ship) {
-            (Some(Target::Asteroid { distance: a, .. }), Some(Target::Ship(s)))
-                if s.distance < a =>
-            {
-                Some(Target::Ship(s))
-            }
-            (Some(r), _) => Some(r),
-            (None, s) => s,
-        }
+        // The planet has no rotation and 1 m cells: planet space is world
+        // space moved to its centre.
+        let local = self.planet.grid.world_to_voxel(origin).as_vec3();
+        let planet = self
+            .planet
+            .raycast(local, direction, REACH as f32)
+            .map(|hit| Target::Planet {
+                cell: hit.voxel,
+                adjacent: hit.adjacent(),
+                distance: f64::from(hit.t),
+            });
+        [rock, ship, planet]
+            .into_iter()
+            .flatten()
+            .min_by(|a, b| a.distance().total_cmp(&b.distance()))
     }
 
     fn primary(&mut self) {
@@ -240,6 +329,12 @@ impl DriftWorld {
             (Tool::Drill, Some(Target::Asteroid { point, .. })) => self.dig(point, false),
             (Tool::Filler, Some(Target::Asteroid { point, normal, .. })) => {
                 self.dig(point + normal * 2.0, true)
+            }
+            (Tool::Drill, Some(Target::Planet { cell, .. })) => {
+                self.dig_planet(cell.as_vec3() + 0.5, false)
+            }
+            (Tool::Filler, Some(Target::Planet { adjacent, .. })) => {
+                self.dig_planet(adjacent.as_vec3() + 0.5, true)
             }
             (Tool::Block(block), Some(Target::Ship(hit))) => {
                 if let Some(face) = hit.hit.face {
@@ -298,6 +393,21 @@ impl DriftWorld {
         }
     }
 
+    /// Digs (or fills with rock) a 2.2-cell sphere of the planet around a
+    /// planet-space point; light and meshes update where it changed.
+    pub fn dig_planet(&mut self, centre: Vec3, fill: bool) {
+        let block = fill.then_some(planet::block::ROCK);
+        if self.planet.brush(centre, 2.2, block) > 0 {
+            let point = self.planet.grid.voxel_to_world(centre.as_dvec3()).as_vec3();
+            self.effects.push(Effect::Dig { point, fill });
+            if fill {
+                self.stats.fills += 1;
+            } else {
+                self.stats.digs += 1;
+            }
+        }
+    }
+
     /// Removes a ship block by grid cell (scripted runs and tests).
     pub fn remove_ship_block(&mut self, ship: usize, cell: IVec3) -> bool {
         let point = self.ship_cell_world(ship, cell).as_vec3();
@@ -339,6 +449,7 @@ impl DriftWorld {
         });
         self.asteroid.forget_resident();
         self.fleet.mark_all_dirty();
+        self.planet.mark_all_dirty();
         self.refresh();
     }
 
@@ -355,6 +466,14 @@ impl DriftWorld {
             eat(&codec::encode_chunk(
                 volume.schema(),
                 volume.chunk(c).expect("edited chunk"),
+                true,
+            ));
+        }
+        let planet = &self.planet.grid.volume;
+        for c in planet.edited_chunks() {
+            eat(&codec::encode_chunk(
+                planet.schema(),
+                planet.chunk(c).expect("edited chunk"),
                 true,
             ));
         }
@@ -399,8 +518,12 @@ impl DriftWorld {
 }
 
 /// Scripted input: fly in, drill and fill the asteroid, build on the ship,
-/// then cut its neck so the two halves drift apart.
+/// then cut its neck so the two halves drift apart. On the planet
+/// (`--walk`): walk over an edge onto the next face, turn, jump and dig.
 pub fn autoplay(world: &mut DriftWorld) -> Input {
+    if world.walker.is_some() {
+        return walk_autoplay(world.tick());
+    }
     let t = world.tick();
     let mut input = Input::default();
     match t {
@@ -438,6 +561,25 @@ pub fn autoplay(world: &mut DriftWorld) -> Input {
                 .sum::<DVec3>()
                 / world.fleet.ships.len().max(1) as f64;
             world.look_at(centre);
+        }
+    }
+    input
+}
+
+/// The scripted walk on the planet.
+fn walk_autoplay(t: u64) -> Input {
+    let mut input = Input::default();
+    match t {
+        0..=199 => input.forward = 1.0,
+        200..=229 => input.look = [0.05, 0.0],
+        230..=329 => {
+            input.forward = 1.0;
+            input.lift = if t.is_multiple_of(40) { 1.0 } else { 0.0 };
+        }
+        330..=359 => input.look = [0.0, -0.03],
+        _ => {
+            input.slot = Some(0);
+            input.primary = t.is_multiple_of(40);
         }
     }
     input

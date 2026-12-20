@@ -415,13 +415,21 @@ impl Fleet {
                 ship.grid
                     .volume
                     .snapshot(self.ch.orientation, coord, 1, &mut orientation);
+                // Ships are lit by the sun, not baked light: full sky light.
+                let mut sky = Snapshot::new();
+                sky.fill_with(
+                    blocks.edge(),
+                    blocks.pad(),
+                    coord,
+                    vec![15u8; blocks.data().len()],
+                );
                 let mut mesh = MeshBuffers::new();
                 self.extractor.extract(
                     CulledInput {
                         blocks: &blocks,
                         orientation: Some(&orientation),
                         block_light: None,
-                        sky_light: None,
+                        sky_light: Some(&sky),
                         colour_light: None,
                         opaque: &content.opaque,
                     },

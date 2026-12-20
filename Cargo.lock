@@ -5251,6 +5251,7 @@ dependencies = [
  "quasar-voxel",
  "quasar-voxel-mesh",
  "quasar-voxel-view",
+ "quasar-voxel-world",
  "quasar-window",
  "vulkanic-gal",
 ]

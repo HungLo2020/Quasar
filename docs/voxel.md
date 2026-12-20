@@ -302,7 +302,12 @@ lit identically. `OverlayBox` draws selection outlines and ghost previews.
   with `VariantModels` variants and offsets; a biome map in a coarse channel
   (`shift` 2) that tints the grass; and layered far terrain. `--night`
   darkens the sky so block light shows.
-- `examples/voxel-drift`: a Space Engineers-style asteroid and ship.
+- `examples/voxel-drift`: a Space Engineers-style asteroid and ship, plus a
+  small cube planet you can land on and walk round (`G`, or `--walk`). The
+  planet's grid uses `Up::Radial`: moss grows on whichever face is up for
+  each cell, sky light comes in from every side (`Sky { up }`) while tunnels
+  stay dark apart from glowing crystals, and the walker's gravity, heading
+  and camera follow the local up over the edges between faces.
 - `cargo run --release -p quasar-voxel --example voxel_benchmark -- --check`
 - `cargo run --release -p quasar-voxel-mesh --example mesh_benchmark -- --check`
 - `cargo run --release -p quasar-render-voxel --example render_benchmark -- --check`

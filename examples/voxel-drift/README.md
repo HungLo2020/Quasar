@@ -8,6 +8,8 @@ cut apart. Everything is original and procedural, and edits stay in memory.
 ```sh
 cargo run --release -p voxel-drift
 cargo run --release -p voxel-drift -- --headless --autoplay --ticks 600 --screenshot /tmp/drift.png
+cargo run --release -p voxel-drift -- --walk          # start on the planet
+cargo run --release -p voxel-drift -- --headless --walk --autoplay --ticks 600 --screenshot /tmp/planet.png
 ```
 
 ## Controls
@@ -20,6 +22,8 @@ cargo run --release -p voxel-drift -- --headless --autoplay --ticks 600 --screen
 | Left mouse | Use the tool: drill or fill the asteroid, or place a block on a ship |
 | Right mouse | Remove the outlined ship block |
 | `R` | Turn the next block (four headings around the mounted face) |
+| `G` | Land on the planet / take off again |
+| `W/A/S/D`, mouse, `Space` (on the planet) | Walk, look, jump |
 | `1`-`8`, wheel | Select a tool: drill, filler, armor, dark armor, slope, window, thruster, light |
 | `F11` / `Escape` | Fullscreen / quit |
 
@@ -47,8 +51,22 @@ cargo run --release -p voxel-drift -- --headless --autoplay --ticks 600 --screen
   the camera in `f64` each frame. Smooth materials are triplanar and block
   faces use the texture array.
 
+- **Planet:** a 48-block cube world (`src/planet.rs`) on its own
+  `Grid<Cube16>` with `UP = Up::Radial { center }`, so every face is a
+  ground. The noise source carves hills, tunnels and glowing crystals, puts
+  ice on the poles and grows moss on the face `UP.at(cell)` names (the moss
+  texture is drawn by a position-aware model source). A `LightEngine` with
+  `Sky { up: UP, keeps_full_strength: true }` lights every face from outside,
+  and crystals add block light inside; the renderer turns on
+  `VoxelShading::voxel_light`, so tunnels are dark. The walker's up is the
+  normal of a rounded cube, so it is square to each face and turns over
+  within a few blocks of an edge. Gravity, the heading (carried round with
+  `Quat::from_rotation_arc`) and the camera follow it, and the drill and
+  filler relight the edit with `LightEngine::on_edit`.
+
 `--headless --autoplay` flies in, drills and fills the asteroid, builds on the
-ship and then cuts its neck so the halves drift apart. It prints counts, the
+ship and then cuts its neck so the halves drift apart. With `--walk` it
+walks over an edge of the planet onto the next face and digs a hole. It prints counts, the
 LOD node mix and a state hash, which is the same for any thread count.
 
 ## Composition and effects

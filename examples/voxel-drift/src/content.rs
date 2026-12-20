@@ -15,7 +15,9 @@ pub mod mat {
     pub const GLASS: u32 = 5;
     pub const THRUSTER: u32 = 6;
     pub const LIGHT: u32 = 7;
-    pub const COUNT: u32 = 8;
+    /// The planet's moss, on whichever side of a block is up.
+    pub const MOSS: u32 = 8;
+    pub const COUNT: u32 = 9;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -187,6 +189,7 @@ pub fn texture_layers() -> Vec<Vec<u8>> {
                             }
                         }
                         mat::ICE => (jitter([0.72, 0.84, 0.92], 0.08), 1.0),
+                        mat::MOSS => (jitter([0.30, 0.52, 0.24], 0.22), 1.0),
                         mat::ARMOR => {
                             if edge {
                                 ([0.48, 0.50, 0.53], 1.0)
