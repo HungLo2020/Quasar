@@ -1,0 +1,28 @@
+# quasar-voxel-view
+
+Renderer-neutral planning for voxel worlds: what is visible, what to
+stream, which LOD to show, and where geometry lives on the GPU.
+
+* `visibility`: per-chunk face connectivity and a policy-driven
+  traversal (cave culling) with frustum and range tests.
+* `streaming`: ordered load/unload plans around viewers with budgets.
+* `far`: heightfield tiles that double in size per level, covering the
+  ground beyond the loaded area without overlap or holes.
+* `lod`: octree/clipmap node selection with hysteresis and seam flags,
+  density sampling and majority downsampling for coarse levels.
+* `residency`: best-fit range allocation with deferred frees and pages.
+* `draw`: per-chunk draw records and wgpu-layout indirect commands.
+
+Nothing here creates GPU objects; `quasar-render-voxel` (or a game's own
+renderer) does the uploads and draws.
+
+## Using it
+
+```toml
+[dependencies]
+quasar-voxel-view = { git = "https://github.com/HungLo2020/Quasar" }
+```
+
+Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `voxel-view` feature (`quasar::voxel_view`).
+
+Guide: [Voxels](../../docs/voxel.md). All crates: [docs/crates.md](../../docs/crates.md).

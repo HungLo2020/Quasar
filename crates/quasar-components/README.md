@@ -1,0 +1,30 @@
+# quasar-components
+
+Shared engine components: the data every game's entities have in common,
+so tools, scenes, streaming and replication can work with any game.
+
+* `transform`: `Transform` and `GlobalTransform` with deterministic
+  hierarchy propagation over `ChildOf`/`Children`.
+* `sections`: spatial-section membership with range queries that visit
+  sections in key order and entities in insertion order.
+* `replication`: tracking ranges and intervals, synched data with dirty
+  tracking, and per-entity viewer sets, as data for `quasar-replicate`.
+* `save`: save and load of registered components for persistent
+  entities, keyed by stable game IDs.
+* `render`: what entities look like (`Camera`, `Mesh`, `Sprite`,
+  `Light`, `Text`), drawn by the standard render plugin in
+  `quasar-render-graph`.
+
+`ComponentsPlugin` registers the types and adds transform propagation
+and section updates.
+
+## Using it
+
+```toml
+[dependencies]
+quasar-components = { git = "https://github.com/HungLo2020/Quasar" }
+```
+
+Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `components` feature (`quasar::components`).
+
+All crates: [docs/crates.md](../../docs/crates.md).

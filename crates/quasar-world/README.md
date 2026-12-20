@@ -1,0 +1,29 @@
+# quasar-world
+
+Quasar's shared world model.
+
+* `cell`: cells, neighborhoods and the level (dimension) registry.
+* `graph`: tickets and level-based distance propagation (player,
+  forced and expiring tickets; games map levels to their own statuses).
+* `stream`: deterministic load and unload plans under per-update,
+  in-flight and memory budgets, with level-to-status ladders.
+* `store`: cell codecs and stores (memory, directory) for save and load.
+* `region`: a packed store with many cells per container file.
+* `worker`: background IO for any store (coalesced writes,
+  read-your-writes, flush).
+* `runtime` (feature `runtime`): `runtime::WorldStreams`
+  and `runtime::StreamingSource` for quasar-runtime
+  apps.
+
+Everything except the `runtime` module works without the engine layer.
+
+## Using it
+
+```toml
+[dependencies]
+quasar-world = { git = "https://github.com/HungLo2020/Quasar" }
+```
+
+Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `world` feature (`quasar::world`).
+
+Guide: [World model](../../docs/world.md). All crates: [docs/crates.md](../../docs/crates.md).

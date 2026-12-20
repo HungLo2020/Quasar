@@ -76,7 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - Errors from setup/ticks/render/window hooks are returned by `run`; a shutdown
   error is appended instead of hiding the first failure.
 
-Applications own their VulkanicGAL device, renderer, audio, assets and presenters.
+Applications own their GPU device, renderers, audio and assets.
 The runner passes a `GameWindow` reference and never owns graphics state. This
 supports caller-owned GAL and custom update/render work. There is no mandatory
 renderer or lower-level access barrier: applications can use `context.window`

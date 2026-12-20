@@ -1,0 +1,64 @@
+# quasar-runtime
+
+Quasar's integrated runtime.
+
+An `App` owns one ECS world (from `quasar-ecs`), the schedules that run
+on it and the loop that drives them. Games build an app from
+`Plugin`s and run it with `run_headless` or `run_windowed`, or drive
+it from their own loop with `App::frame` and `App::fixed_tick`
+(host-driven mode, used while an existing game migrates).
+
+## Frame order
+
+`Startup` runs once. Each frame then runs:
+
+1. `Input`
+2. For every due tick: `PreTick`, `FixedTick`, `PostTick`, then the
+   engine's `TickEnd` (state hashing in deterministic mode); while the
+   clock is frozen, `FrozenTick` once per step instead
+3. `Frame`, `Extract`, `Render`
+
+The `Clock` decides how many ticks are due: fixed rate (20 Hz by
+default) with a catch-up cap, plus freeze, single-step and sprint. A game
+can plan the ticks itself with a `FramePlanner` resource (a
+`TickPlanner`), for example to tick on exactly the frames a reference
+implementation's timer does.
+
+## Server loops
+
+`run_server` is the loop for servers: instead of frames it runs a
+configurable order of stages per iteration (`Input`, due ticks,
+`BetweenTicks` background work until a deadline), paced by a
+`PacingPolicy`. It supports idle pause and sprints without waits.
+`ListenServer` runs the same loop on its own thread with its own world
+and clock, for singleplayer (an integrated server) next to a client app.
+
+## Executors
+
+Every schedule has a `ScheduleMode`. `Parallel` (the default) runs
+non-conflicting systems at the same time. `Ordered` runs systems one at a
+time in exactly the order they were added, which parity simulations need.
+Exclusive systems (`fn(&mut World)`) take the whole world in any mode.
+
+`Startup`, `Shutdown` and `TickEnd` are ordered; `Render` is
+single-threaded.
+
+## Deterministic mode
+
+The `determinism::Determinism` plugin makes the tick schedules ordered,
+adds seeded RNG streams and a math policy, and hashes registered state
+after every tick into a `determinism::TickJournal` whose
+`first_divergence` names the first differing tick and part.
+
+Every lower Quasar crate stays usable without this runtime.
+
+## Using it
+
+```toml
+[dependencies]
+quasar-runtime = { git = "https://github.com/HungLo2020/Quasar" }
+```
+
+Add `tag = "vX.Y.Z"` to pin a release.
+
+Guide: [Engine layer](../../docs/engine-layer.md). All crates: [docs/crates.md](../../docs/crates.md).

@@ -334,48 +334,11 @@ recovers. It fails if the requested frames cannot be presented within 30 seconds
 Some other imported bootstrap checks tolerate absent GPU drivers; ordinary test
 success alone does not establish native graphics correctness.
 
-## Headless execution and replay
+## Example games
 
-No window or GPU is initialized by `--headless`. For a build that also excludes
-windowing/Vulkan dependencies, disable the example's default features:
-
-```sh
-cargo run -p pong --no-default-features -- --headless --autoplay --ticks 12000 \
-  --record /tmp/pong-inputs.json --state /tmp/pong-state.json --screenshot /tmp/pong.png
-cargo run -p pong --no-default-features -- --headless \
-  --replay /tmp/pong-inputs.json --state /tmp/pong-replayed.json
-cmp /tmp/pong-state.json /tmp/pong-replayed.json
-```
-
-`--record` also records real keyboard play. Replays contain per-tick game inputs,
-mode, version, and simulation rate. Native and headless playback use the same
-simulation. Determinism is checked within this implementation; replay compatibility
-across future gameplay changes or all floating-point architectures is not promised.
-Native screenshots use GPU readback at the logical game resolution. Headless
-screenshots use the renderer's CPU reference path with the same draw list.
-`cargo run -p pong -- --help` lists all options.
-
-## Packaging and storage
-
-```sh
-python3 tools/package_pong.py
-# Or package an already-built desktop executable during development:
-python3 tools/package_pong.py --binary target/debug/pong
-```
-
-The ZIP contains only `app/bin/pong`, box art, and runtime notes. Normal play
-writes `data/config/display.json`, `data/config/shared/controls.json`, and
-`data/save/records.json`, relative to the
-installation, and honors Basalt directory overrides. Checkout runs use this
-repository's `data/` directory. Missing data initializes automatically; corrupt
-or unsupported files are preserved. `--no-save` skips these settings and records;
-headless execution never loads or writes them. Explicit CLI output paths are
-always honored.
-
-[packaging/Pong.json](packaging/Pong.json) is a proposed Linux x64 Basalt catalog
-entry. The package command does not publish a release or install the catalog
-entry. Packages use the build host's libc baseline; a portable Linux baseline
-and other platforms' runtime bundling still need release validation.
+Every example and what it shows is listed in [docs/examples.md](docs/examples.md).
+[Pong](examples/pong/README.md), the default package, documents headless runs,
+input recording and replay, and Basalt packaging.
 
 See [architecture and extension guidance](docs/architecture.md) and
 [VulkanicGAL provenance](crates/vulkanic-gal/UPSTREAM.md).

@@ -1,0 +1,28 @@
+# quasar-voxel-world
+
+Voxel backend for Quasar's world model.
+
+* `policy`: section policies: how chunks store blocks (palette widths,
+  word packing) and light (nibbles or bytes).
+* `light`: configurable light: levels, colour channels, a sky from any
+  direction or none, blocks that stop light on some sides, optional
+  bounds and a reproducible update order, over `quasar-voxel`'s
+  propagator.
+* `generate`: a staged generation pipeline (status pyramid) that runs
+  waves of tasks on the job pool with thread-count-independent results.
+* `codec`: a chunk-column codec for `quasar-world` stores.
+* `conformance`: a kit games run from their own tests to check their
+  section policy and light rules against independent references.
+* `structure`: named-block structures (prefabs) saved as JSON, which
+  games stamp into their worlds and the editor's voxel tools edit.
+
+## Using it
+
+```toml
+[dependencies]
+quasar-voxel-world = { git = "https://github.com/HungLo2020/Quasar" }
+```
+
+Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `voxel-world` feature (`quasar::voxel_world`).
+
+Guide: [Voxel backend](../../docs/voxel-world.md). All crates: [docs/crates.md](../../docs/crates.md).

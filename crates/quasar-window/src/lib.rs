@@ -12,7 +12,7 @@
 //! `_NET_WM_PID`, `_NET_WM_WINDOW_TYPE_NORMAL`,
 //! `_NET_WM_WINDOW_OPACITY` and the physical-size `_NET_WM_OPAQUE_REGION`
 //! immediately after native creation. This happens before the caller creates a
-//! VulkanicGAL presenter or any other graphics API.
+//! graphics surface.
 //!
 //! Wayland uses winit's `xdg_toplevel.app_id`; Windows uses a Win32 class name;
 //! macOS keeps bundle identity. X11-only properties are not fabricated on those

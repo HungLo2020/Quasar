@@ -1,0 +1,31 @@
+# quasar-render-graph
+
+The frame composer: one frame on one GPU device, drawn by ordered
+features from any renderer, from one extracted snapshot.
+
+* `RenderSnapshot`: per-frame data extracted from the simulation,
+  keyed by type. Features read only the snapshot, never the game state,
+  so the next tick can run while the GPU work is recorded.
+* `RenderFeature`: one step of the frame (a 3D world pass, a voxel
+  terrain pass, a 2D HUD, a raw wgpu pass via `RawPass`). Features run
+  in `(order, insertion)` order and return command buffers.
+* `Composer`: the ordered features, with a per-feature report of
+  command buffers, CPU time and stats.
+* `SubmitThread`: an optional thread that owns the GPU, the composer
+  and the output and does every GPU call, one frame in flight. The
+  composer is built on that thread, so features need not be `Send`.
+* `pipeline`: data-defined full-screen pass pipelines (shader packs)
+  loaded from JSON and WGSL, run after the features.
+* `runtime` (feature): `Extract` systems fill `runtime::Extracted`,
+  the `Render` schedule composes it inline or on the submit thread.
+
+## Using it
+
+```toml
+[dependencies]
+quasar-render-graph = { git = "https://github.com/HungLo2020/Quasar" }
+```
+
+Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `render-graph` feature (`quasar::render_graph`).
+
+Guide: [Frame composer](../../docs/render-graph.md). All crates: [docs/crates.md](../../docs/crates.md).
