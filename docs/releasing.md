@@ -5,7 +5,7 @@ Every push to `main` runs three GitHub Actions workflows:
 | Workflow | File | What it runs | Time |
 |---|---|---|---|
 | Check | `.github/workflows/ci.yml` | fmt, changelog check, workspace clippy and tests, memory budgets on Linux; compile checks on Windows and macOS | about 12 minutes |
-| Full checks | `.github/workflows/full-checks.yml` | every section of `tools/full_checks.py` in parallel jobs, then the release job | about TIMING minutes |
+| Full checks | `.github/workflows/full-checks.yml` | every section of `tools/full_checks.py` in parallel jobs, then the release job | about 10 minutes (17 when its build caches are cold), release job included |
 | Wiki Pages | `.github/workflows/wiki-pages.yml` | builds and publishes this wiki (only when `docs/` changes) | about 1 minute |
 
 **Full checks is the release gate.** It runs the feature-permutation checks,

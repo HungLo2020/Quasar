@@ -179,7 +179,7 @@ python3 .agents/skills/update-and-push/scripts/wait_for_checks.py
 
 The script polls every workflow run for `HEAD` (through `gh api`) until all
 complete and exits non-zero if any run fails or is cancelled. Full checks
-takes about 40 minutes; its last job, **Tag and publish vX.Y.Z**, waits for
+takes about 10 minutes (17 with cold build caches), plus a minute for the release job; its last job, **Tag and publish vX.Y.Z**, waits for
 the commit's other workflows (Check, Wiki Pages), then creates the `vX.Y.Z`
 tag on this exact commit and the GitHub release page with the changelog
 section as its notes. It runs only when the subject starts with `Release
