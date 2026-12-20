@@ -461,3 +461,125 @@ fn palette_actions_with_arguments_open_a_form() {
     p.bench.shortcut(&mut p.editor, "escape");
     assert!(p.bench.form().is_none());
 }
+
+#[test]
+fn panels_tear_off_into_windows_and_drag_back() {
+    let mut p = Person::new();
+    // The main window sits at 100,50 on the screen.
+    p.bench
+        .set_screen_rect(Some(Rect::new(100.0, 50.0, 1600.0, 960.0)));
+    // Drag the History tab out of the window and let go.
+    let from = p.at("tab:History");
+    let outside = Vec2::new(1700.0, 500.0);
+    p.drag(from, outside, PointerButton::Primary);
+    let windows = p.bench.float_windows();
+    assert_eq!(windows.len(), 1, "History tore off");
+    assert_eq!(windows[0].title, "History");
+    let rect = windows[0].rect.expect("placed at the pointer");
+    assert_eq!(
+        (rect[0], rect[1]),
+        (100.0 + 1700.0 - 40.0, 50.0 + 500.0 - 12.0)
+    );
+    assert!(!p.bench.layout().in_tree("History"));
+    assert!(
+        p.bench.part("tab:History").is_none(),
+        "not in the main window"
+    );
+    let id = windows[0].id;
+    // Its window runs the panel like the main window does.
+    let window = Rect::new(0.0, 0.0, 480.0, 400.0);
+    let origin = Some(Vec2::new(rect[0], rect[1]));
+    let float = |p: &mut Person, input: UiInput| {
+        p.bench.update_float(
+            &mut p.editor,
+            id,
+            &input,
+            window,
+            1.0,
+            &MonospaceMeasure,
+            1.0 / 60.0,
+            origin,
+        )
+    };
+    float(&mut p, UiInput::default());
+    assert!(p.bench.float_ui(id).is_some());
+    // Drag its tab back over the main window's Inspector: it docks there.
+    let tab = Vec2::new(30.0, 12.0);
+    let held = ButtonState {
+        down: true,
+        pressed: false,
+        released: false,
+    };
+    float(
+        &mut p,
+        UiInput {
+            pointer: Some(tab),
+            ..UiInput::default()
+        },
+    );
+    float(
+        &mut p,
+        UiInput {
+            pointer: Some(tab),
+            ..UiInput::default()
+        }
+        .with_button(
+            PointerButton::Primary,
+            ButtonState {
+                down: true,
+                pressed: true,
+                released: false,
+            },
+        ),
+    );
+    // The Inspector's content, in this window's coordinates.
+    let inspector = p.bench.dock().content_of("Inspector").unwrap();
+    let target = Vec2::new(
+        100.0 + inspector.x + inspector.width / 2.0 - rect[0],
+        50.0 + inspector.y + inspector.height / 2.0 - rect[1],
+    );
+    for k in 1..=4 {
+        let t = k as f32 / 4.0;
+        let at = Vec2::new(
+            tab.x + (target.x - tab.x) * t,
+            tab.y + (target.y - tab.y) * t,
+        );
+        float(
+            &mut p,
+            UiInput {
+                pointer: Some(at),
+                ..UiInput::default()
+            }
+            .with_button(PointerButton::Primary, held),
+        );
+    }
+    // Let go: the pointer has left this window by now.
+    float(
+        &mut p,
+        UiInput::default().with_button(
+            PointerButton::Primary,
+            ButtonState {
+                down: false,
+                pressed: false,
+                released: true,
+            },
+        ),
+    );
+    p.frame(UiInput::default());
+    assert!(p.bench.float_windows().is_empty(), "the window goes");
+    let layout = p.bench.layout();
+    assert!(layout.in_tree("History"));
+    assert_eq!(
+        layout.placement("History"),
+        Some(("Inspector".into(), quasar_ui::dock::DockSide::Center))
+    );
+    // Window > Float panel and closing a window work too.
+    p.bench.float_panel(&mut p.editor, "Console", None);
+    let id = p.bench.float_windows()[0].id;
+    assert_eq!(p.bench.dock_float(&mut p.editor, id), ["Console"]);
+    assert!(p.bench.layout().in_tree("Console"));
+    assert!(
+        !p.bench.float_panel(&mut p.editor, "Viewport", None),
+        "the viewport stays"
+    );
+}

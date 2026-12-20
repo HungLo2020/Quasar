@@ -318,7 +318,7 @@ claim. Layout is O(nodes) per update and allocates only event/measure buffers.
   game-owned TOML).
 - `List` draws all items; use `Widget::VirtualList` for long lists.
 - Docking (`dock`, `dock::DockArea`, with scrolling tab bars when tabs
-  overflow), trees (`tree`) and property inspectors (`property`) exist;
+  overflow and panels torn off into floating windows), trees (`tree`) and property inspectors (`property`) exist;
   tables are not built yet. `CursorHint` (`Ui::cursor_at`,
   `DockArea::cursor`) says which pointer shape suits what is under the
   pointer.

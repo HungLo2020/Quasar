@@ -41,6 +41,13 @@ fn samples() -> Vec<EditorAction> {
         A::SceneOpen { path: "x".into() },
         A::SceneSave { path: None },
         A::SceneAutosave {},
+        A::PanelFloat {
+            panel: "Console".into(),
+            rect: None,
+        },
+        A::PanelDock {
+            panel: "Console".into(),
+        },
         A::SceneRecover { discard: false },
         A::Select {
             ids: vec![],
@@ -418,6 +425,42 @@ fn panels_open_close_and_move_by_action() {
         panic!("a split");
     };
     assert_eq!(**second, quasar_ui::dock::DockNode::tabs(&["Terminal"]));
+}
+
+#[test]
+fn panels_float_into_windows_and_dock_back_by_action() {
+    let mut e = Editor::new(
+        Scene::new("level"),
+        Arc::new(DataSchema::default()),
+        std::env::temp_dir(),
+    )
+    .unwrap();
+    let mut go = |line: &str| e.perform(ActionRequest::parse_command(line).unwrap());
+    go("panel.float panel=Inspector").unwrap();
+    assert!(
+        go("panel.float panel=Viewport").is_err(),
+        "the viewport stays"
+    );
+    let state = e.state_json();
+    let floating = &state["layout"]["floating"];
+    assert_eq!(floating[0]["root"]["tabs"]["panels"], json!(["Inspector"]));
+    let layout = e.dock_layout().unwrap();
+    assert!(layout.contains("Inspector") && !layout.in_tree("Inspector"));
+    // Saved layouts keep their floats; older ones (no `floating`) load.
+    let back: quasar_ui::dock::DockLayout =
+        serde_json::from_value(state["layout"].clone()).unwrap();
+    assert_eq!(back, layout);
+    let old: quasar_ui::dock::DockLayout =
+        serde_json::from_value(json!({"root": {"tabs": {"panels": ["Scene"], "active": 0}}}))
+            .unwrap();
+    assert!(old.floating.is_empty());
+    let mut go = |line: &str| e.perform(ActionRequest::parse_command(line).unwrap());
+    assert!(go("panel.dock panel=Scene").is_err(), "not floating");
+    go("panel.dock panel=Inspector").unwrap();
+    let layout = e.dock_layout().unwrap();
+    assert!(layout.in_tree("Inspector"));
+    assert!(layout.floating.is_empty());
+    assert!(e.state_json()["layout"].get("floating").is_none());
 }
 
 #[test]

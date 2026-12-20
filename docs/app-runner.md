@@ -197,7 +197,10 @@ A desktop application can open more windows from any callback with
 `context.open_window(WindowConfig)`, which returns a `WindowKey` at once. The
 runner creates the window before the next frame and calls
 `DesktopApplication::window_opened(context, key)`; create that window's surface
-there with `context.secondary_window(key)`. Each frame, its input snapshot is in
+there with `context.secondary_window(key)` (`quasar_frame::FrameSurface::for_window_on`
+makes a surface for it on the device the main window's surface already uses). It starts
+with the main window's input bindings, so the same named actions work in it. Each
+frame, its input snapshot is in
 `context.window_input(key)` (the main window's stays in `context.input()`),
 raw events go to `secondary_window_event`, and `context.secondary_windows()`
 iterates over every open one.

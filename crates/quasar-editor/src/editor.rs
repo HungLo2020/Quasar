@@ -1397,6 +1397,22 @@ impl Editor {
                 result.map_err(|e| e.to_string())?;
                 self.set_dock_layout(&layout)
             }
+            A::PanelFloat { panel, rect } => {
+                if panel == crate::workbench::VIEWPORT {
+                    return Err("the Viewport stays in the main window".into());
+                }
+                let mut layout = self.dock_layout()?;
+                layout.float(&panel, rect).map_err(|e| e.to_string())?;
+                self.set_dock_layout(&layout)
+            }
+            A::PanelDock { panel } => {
+                let mut layout = self.dock_layout()?;
+                let i = layout
+                    .float_of(&panel)
+                    .ok_or_else(|| format!("'{panel}' is not floating"))?;
+                layout.dock_back(i);
+                self.set_dock_layout(&layout)
+            }
             A::Play { process } => {
                 match self.state.play.mode {
                     PlayMode::Playing => {}

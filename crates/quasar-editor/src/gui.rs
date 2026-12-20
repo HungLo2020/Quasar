@@ -828,7 +828,7 @@ impl WorkbenchView {
         }
     }
 
-    /// Records a frame into `target`.
+    /// Records a frame of the main window into `target`.
     pub fn commands(
         &mut self,
         gpu: &Gpu,
@@ -836,16 +836,48 @@ impl WorkbenchView {
         bench: &Workbench,
         editor: &Editor,
     ) -> GraphicsResult<Vec<CommandBuffer>> {
+        self.commands_for(gpu, target, bench, editor, None)
+    }
+
+    /// Records a frame of the main window (`float` `None`) or of floating
+    /// panel window `float` into `target`.
+    pub fn commands_for(
+        &mut self,
+        gpu: &Gpu,
+        target: &RenderTarget,
+        bench: &Workbench,
+        editor: &Editor,
+        float: Option<u32>,
+    ) -> GraphicsResult<Vec<CommandBuffer>> {
         self.load_thumbnails(bench, editor);
+        let (ui, code_node, term_node) = match float {
+            Some(id) => {
+                let Some(ui) = bench.float_ui(id) else {
+                    return Ok(Vec::new());
+                };
+                let (code, term) = bench.float_code_nodes(id);
+                (ui, code, term)
+            }
+            None => (
+                bench.ui(),
+                bench.code().code_node(),
+                bench.code().term_node(),
+            ),
+        };
         // Tools' drawing: solid boxes go to the GPU scene pass, the rest
-        // onto the canvas.
+        // onto the canvas (the viewport is in the main window only).
         let (solids, tool_paint): (Vec<_>, Vec<_>) = bench
             .view(editor)
+            .filter(|_| float.is_none())
             .map(|view| bench.tool_paint(editor, &view))
             .unwrap_or_default()
             .into_iter()
             .partition(|p| matches!(p, ViewPaint::Solid { .. }));
-        let mut commands = self.render_scene(gpu, bench, editor, &solids);
+        let mut commands = if float.is_none() {
+            self.render_scene(gpu, bench, editor, &solids)
+        } else {
+            Vec::new()
+        };
         let scene = self
             .scene
             .as_ref()
@@ -853,22 +885,20 @@ impl WorkbenchView {
             .and_then(|l| Some((l.target.as_ref()?.sprite(), l.renderer.is_some())));
         let problem = self.scene_error().map(str::to_owned);
         self.ui
-            .prepare_text(&mut self.state, gpu, &mut self.textures, bench.ui())?;
+            .prepare_text(&mut self.state, gpu, &mut self.textures, ui)?;
         // The code editor's and terminal's cells.
         let rect_of = |node: Option<quasar_ui::NodeId>| {
             node.and_then(|n| {
-                bench
-                    .ui()
-                    .layout_entries()
+                ui.layout_entries()
                     .iter()
                     .find(|e| e.id == n)
                     .map(|e| e.rect)
             })
         };
-        let code_paint = rect_of(bench.code().code_node())
+        let code_paint = rect_of(code_node)
             .map(|r| bench.code().paint_code(editor, r))
             .unwrap_or_default();
-        let term_paint = rect_of(bench.code().term_node())
+        let term_paint = rect_of(term_node)
             .map(|r| bench.code().paint_term(editor, r))
             .unwrap_or_default();
         if let Some(mono) = self.mono.as_mut() {
@@ -881,75 +911,73 @@ impl WorkbenchView {
         canvas.clear = BACKGROUND;
         let painter = &mut self.painter;
         let (images, textures) = (&mut self.images, &mut self.textures);
-        self.ui
-            .draw_with(&mut canvas, bench.ui(), |canvas, command| {
-                if let PaintCommand::Custom { kind, .. } = command
-                    && (*kind == crate::code_panel::CODE_KIND
-                        || *kind == crate::code_panel::TERM_KIND)
-                {
-                    let paint = if *kind == crate::code_panel::CODE_KIND {
-                        &code_paint
-                    } else {
-                        &term_paint
-                    };
-                    if let Some(mono) = mono {
-                        mono.draw(canvas, paint);
-                    }
-                    return;
+        self.ui.draw_with(&mut canvas, ui, |canvas, command| {
+            if let PaintCommand::Custom { kind, .. } = command
+                && (*kind == crate::code_panel::CODE_KIND || *kind == crate::code_panel::TERM_KIND)
+            {
+                let paint = if *kind == crate::code_panel::CODE_KIND {
+                    &code_paint
+                } else {
+                    &term_paint
+                };
+                if let Some(mono) = mono {
+                    mono.draw(canvas, paint);
                 }
-                if let PaintCommand::Custom { kind, .. } = command
-                    && *kind == VIEWPORT_KIND
-                    && let Some(view) = bench.view(editor)
-                {
-                    let r = view.rect;
-                    canvas.rect(
-                        Rect::new(r.x, r.y, r.width, r.height),
-                        rgba(crate::view::BACKGROUND),
-                    );
-                    match scene {
-                        // The game's frame, with a fainter grid over it.
-                        Some((sprite, true)) => {
-                            canvas.sprite(sprite);
-                            draw_view_paint(canvas, &fade(view.grid(), 0.3));
-                        }
-                        // Tools' solids only: they hide the grid behind them.
-                        Some((sprite, false)) => {
-                            draw_view_paint(canvas, &view.grid());
-                            canvas.sprite(sprite);
-                        }
-                        None => draw_view_paint(canvas, &view.grid()),
+                return;
+            }
+            if let PaintCommand::Custom { kind, .. } = command
+                && *kind == VIEWPORT_KIND
+                && let Some(view) = bench.view(editor)
+            {
+                let r = view.rect;
+                canvas.rect(
+                    Rect::new(r.x, r.y, r.width, r.height),
+                    rgba(crate::view::BACKGROUND),
+                );
+                match scene {
+                    // The game's frame, with a fainter grid over it.
+                    Some((sprite, true)) => {
+                        canvas.sprite(sprite);
+                        draw_view_paint(canvas, &fade(view.grid(), 0.3));
                     }
-                    let world = bench.world(editor);
-                    if let Some(p) = painter.as_mut() {
-                        p.paint(canvas, &view, editor, &world);
+                    // Tools' solids only: they hide the grid behind them.
+                    Some((sprite, false)) => {
+                        draw_view_paint(canvas, &view.grid());
+                        canvas.sprite(sprite);
                     }
-                    draw_view_paint_with(canvas, &tool_paint, &mut |f| images.get(textures, f));
-                    let mut overlay = crate::view::markers(
-                        &view,
-                        editor.live_scene().unwrap_or(editor.scene()),
-                        &world,
-                        &editor.state().selection,
-                    );
-                    if let Some(g) = crate::view::Gizmo::for_editor(editor, &view, &world) {
-                        overlay.extend(g.paint(&view, bench.hot()));
-                    }
-                    draw_view_paint(canvas, &overlay);
-                    let mode = match editor.state().camera.mode {
-                        crate::ViewMode::TwoD => "2D",
-                        crate::ViewMode::ThreeD => "3D PERSPECTIVE",
-                    };
-                    canvas.text([r.x + 8.0, r.y + 8.0], mode, 1.0, rgba(crate::view::LABEL));
-                    if let Some(problem) = &problem {
-                        canvas.text(
-                            [r.x + 8.0, r.y + 22.0],
-                            &format!("GAME VIEW: {problem}").to_uppercase(),
-                            1.0,
-                            Color([255, 140, 120, 255]),
-                        );
-                    }
+                    None => draw_view_paint(canvas, &view.grid()),
                 }
-            });
-        if let (Some(path), Some(p)) = (bench.asset_drag(), self.pointer) {
+                let world = bench.world(editor);
+                if let Some(p) = painter.as_mut() {
+                    p.paint(canvas, &view, editor, &world);
+                }
+                draw_view_paint_with(canvas, &tool_paint, &mut |f| images.get(textures, f));
+                let mut overlay = crate::view::markers(
+                    &view,
+                    editor.live_scene().unwrap_or(editor.scene()),
+                    &world,
+                    &editor.state().selection,
+                );
+                if let Some(g) = crate::view::Gizmo::for_editor(editor, &view, &world) {
+                    overlay.extend(g.paint(&view, bench.hot()));
+                }
+                draw_view_paint(canvas, &overlay);
+                let mode = match editor.state().camera.mode {
+                    crate::ViewMode::TwoD => "2D",
+                    crate::ViewMode::ThreeD => "3D PERSPECTIVE",
+                };
+                canvas.text([r.x + 8.0, r.y + 8.0], mode, 1.0, rgba(crate::view::LABEL));
+                if let Some(problem) = &problem {
+                    canvas.text(
+                        [r.x + 8.0, r.y + 22.0],
+                        &format!("GAME VIEW: {problem}").to_uppercase(),
+                        1.0,
+                        Color([255, 140, 120, 255]),
+                    );
+                }
+            }
+        });
+        if let (Some(path), Some(p), None) = (bench.asset_drag(), self.pointer, float) {
             let name = path.rsplit('/').next().unwrap_or(path).to_uppercase();
             let w = name.chars().count() as f32 * 6.0 + 12.0;
             canvas.rect(
@@ -1083,6 +1111,36 @@ struct WorkbenchApp {
     access: quasar_ui::access::AccessBridge,
     /// The monospace font, until the view takes it.
     mono: Option<crate::mono::MonoFont>,
+    /// Floating panel windows, by float id.
+    floats: BTreeMap<u32, FloatWindow>,
+    /// This frame's redraw is for floating windows only.
+    floats_only: bool,
+}
+
+/// An OS window showing floating panels.
+struct FloatWindow {
+    key: quasar_app::WindowKey,
+    surface: Option<FrameSurface>,
+    view: Option<WorkbenchView>,
+    /// The editor asked for it to close (otherwise the person closed it,
+    /// and its panels dock back).
+    closing: bool,
+    /// Frames still to draw, and what was drawn last.
+    draw: u8,
+    drawn: (String, u64),
+    title: String,
+}
+
+/// Where a window is on the screen and its size, as a rectangle.
+fn screen_rect(window: &quasar_window::GameWindow) -> Option<quasar_ui::Rect> {
+    let at = window.native().inner_position().ok()?;
+    let size = window.inner_size();
+    Some(quasar_ui::Rect::new(
+        at.x as f32,
+        at.y as f32,
+        size.width as f32,
+        size.height as f32,
+    ))
 }
 
 /// The keys shortcuts can use, with their chord names: letters, digits,
@@ -1134,6 +1192,187 @@ fn chords(input: &quasar_input::FrameInput) -> Vec<String> {
 }
 
 impl WorkbenchApp {
+    /// Opens a window for each new float, closes windows of floats that
+    /// went, and runs each floating window's frame. True to quit.
+    fn update_floats(&mut self, context: &mut AppContext<'_>, editor: &mut Editor) -> bool {
+        let wanted = self.bench.float_windows();
+        for w in &wanted {
+            if let Some(f) = self.floats.get_mut(&w.id) {
+                if f.title != w.title {
+                    f.title = w.title.clone();
+                    if let Some(window) = context.secondary_window(f.key) {
+                        window.native().set_title(&float_title(&w.title));
+                    }
+                }
+                continue;
+            }
+            let size = w.rect.map_or((480, 600), |r| {
+                (r[2].max(160.0) as u32, r[3].max(120.0) as u32)
+            });
+            let config = WindowConfig {
+                title: float_title(&w.title),
+                application_id: "quasar-editor".into(),
+                size,
+                minimum_size: (200, 120),
+                fullscreen: false,
+                resizable: true,
+            };
+            if let Some(key) = context.open_window(config) {
+                self.floats.insert(
+                    w.id,
+                    FloatWindow {
+                        key,
+                        surface: None,
+                        view: None,
+                        closing: false,
+                        draw: 2,
+                        drawn: (String::new(), 0),
+                        title: w.title.clone(),
+                    },
+                );
+            }
+        }
+        for (id, f) in &mut self.floats {
+            if !f.closing && !wanted.iter().any(|w| w.id == *id) {
+                f.closing = true;
+                context.close_window(f.key);
+            }
+        }
+        let mut quit = false;
+        let dt = context.timing.frame_elapsed.as_secs_f32();
+        let ids: Vec<u32> = self.floats.keys().copied().collect();
+        for id in ids {
+            let f = &self.floats[&id];
+            if f.closing {
+                continue;
+            }
+            let (Some(window), Some(frame_input)) =
+                (context.secondary_window(f.key), context.window_input(f.key))
+            else {
+                continue;
+            };
+            let input = from_frame_input(frame_input, &UiBindings::default());
+            let size = window.inner_size();
+            let rect = quasar_ui::Rect::new(0.0, 0.0, size.width as f32, size.height as f32);
+            let screen = screen_rect(window);
+            if let Some(r) = screen {
+                self.bench.set_float_rect(id, [r.x, r.y, r.width, r.height]);
+            }
+            let measure: &dyn TextMeasure = if f.view.is_some() {
+                &self.measure
+            } else {
+                &BitmapTextMeasure
+            };
+            let out = self.bench.update_float(
+                editor,
+                id,
+                &input,
+                rect,
+                1.0,
+                measure,
+                dt,
+                screen.map(|r| quasar_ui::Vec2::new(r.x, r.y)),
+            );
+            quit |= out.quit;
+            // Keys typed in this window: the code editor and terminal, then
+            // the workbench's shortcuts.
+            let keys = crate::keys::from_frame_input(frame_input);
+            let taken = self.bench.keys(editor, &keys);
+            for chord in chords(frame_input) {
+                if taken && !matches!(chord.as_str(), "f1" | "f5" | "f6" | "f7" | "f8") {
+                    continue;
+                }
+                quit |= self.bench.shortcut(editor, &chord).quit;
+            }
+            window.set_cursor_shape(cursor_shape(self.bench.float_cursor(id)));
+            let key = (format!("{input:?}"), self.bench.paint_key(editor));
+            let f = self.floats.get_mut(&id).expect("listed above");
+            if key != f.drawn {
+                f.drawn = key;
+                f.draw = 2;
+            }
+            if f.draw > 0 {
+                context.request_redraw();
+            }
+        }
+        quit
+    }
+
+    /// Makes the surface of a floating window that just opened, on the
+    /// main window's device.
+    fn float_opened(&mut self, context: &AppContext<'_>, key: quasar_app::WindowKey) {
+        let Some((id, f)) = self.floats.iter_mut().find(|(_, f)| f.key == key) else {
+            return;
+        };
+        let (Some(gpu), Some(window)) = (&self.gpu, context.secondary_window(key)) else {
+            return;
+        };
+        if let Some(rect) = self
+            .bench
+            .float_windows()
+            .into_iter()
+            .find(|w| w.id == *id)
+            .and_then(|w| w.rect)
+        {
+            // Keep it on the screen it opens on.
+            let (mut x, mut y) = (rect[0], rect[1]);
+            if let Some(monitor) = window.native().current_monitor() {
+                let (at, size) = (monitor.position(), monitor.size());
+                let right = at.x as f32 + size.width as f32 - rect[2];
+                let bottom = at.y as f32 + size.height as f32 - rect[3];
+                x = x.min(right).max(at.x as f32);
+                y = y.min(bottom).max(at.y as f32);
+            }
+            window
+                .native()
+                .set_outer_position(quasar_window::winit::dpi::PhysicalPosition::new(
+                    x as i32, y as i32,
+                ));
+        }
+        let size = window.inner_size();
+        let made = (|| -> Result<(FrameSurface, WorkbenchView), String> {
+            let surface =
+                FrameSurface::for_window_on(gpu, window.shared_native(), size.width, size.height)
+                    .map_err(|e| e.to_string())?;
+            let (_, text) = editor_text()?;
+            let mut view = WorkbenchView::new(gpu, Some(text)).map_err(|e| e.to_string())?;
+            view.set_mono(crate::mono::MonoFont::new(MONO_SIZE)?);
+            Ok((surface, view))
+        })();
+        match made {
+            Ok((surface, view)) => {
+                f.surface = Some(surface);
+                f.view = Some(view);
+                f.draw = 2;
+            }
+            Err(e) => {
+                self.bench.set_status(format!("floating window: {e}"));
+            }
+        }
+    }
+
+    /// Draws the floating windows that changed.
+    fn render_floats(&mut self) -> Result<(), GuiError> {
+        let (Some(gpu), Some(editor)) = (&mut self.gpu, Some(self.handle.lock())) else {
+            return Ok(());
+        };
+        for (id, f) in &mut self.floats {
+            if f.draw == 0 || f.closing {
+                continue;
+            }
+            f.draw -= 1;
+            if let (Some(surface), Some(view)) = (&mut f.surface, &mut f.view) {
+                let bench = &self.bench;
+                surface
+                    .render(gpu, CompletionPolicy::Poll, |gpu, target| {
+                        view.commands_for(gpu, target, bench, &editor, Some(*id))
+                    })
+                    .map_err(|e| GuiError(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
     fn init(&mut self, context: &mut AppContext<'_>) -> Result<(), GuiError> {
         if self.view.is_some() {
             return Ok(());
@@ -1219,7 +1458,8 @@ impl Application for WorkbenchApp {
         let rect = quasar_ui::Rect::new(0.0, 0.0, context.size.0 as f32, context.size.1 as f32);
         let mut quit = false;
         {
-            let mut editor = self.handle.lock();
+            let handle = self.handle.clone();
+            let mut editor = handle.lock();
             // A requested reload builds in the background; once built, the
             // window closes and the new editor opens in its place.
             let reload = crate::reload::poll(&mut editor);
@@ -1227,6 +1467,8 @@ impl Application for WorkbenchApp {
                 self.bench.set_status(status);
             }
             quit |= reload.reopen;
+            self.bench
+                .set_screen_rect(context.window.and_then(screen_rect));
             let measure: &dyn TextMeasure = if self.view.is_some() {
                 &self.measure
             } else {
@@ -1274,7 +1516,11 @@ impl Application for WorkbenchApp {
             if let Some(window) = context.window {
                 window.set_cursor_shape(cursor_shape(self.bench.cursor(&editor)));
             }
+            quit |= self.update_floats(context, &mut editor);
             let draw = self.gate.should_draw(&self.bench, &editor, &input);
+            // A redraw asked for only by floating windows leaves the main
+            // window as it is.
+            self.floats_only = !draw && self.floats.values().any(|f| f.draw > 0);
             if draw {
                 context.request_redraw();
                 self.frame_start = Some(started);
@@ -1292,8 +1538,10 @@ impl Application for WorkbenchApp {
 
     fn render(&mut self, _: &mut AppContext<'_>) -> Result<Flow, GuiError> {
         let started = self.frame_start.take();
-        if let (Some(gpu), Some(surface), Some(view)) =
-            (&mut self.gpu, &mut self.surface, &mut self.view)
+        let main = started.is_some() || !std::mem::take(&mut self.floats_only);
+        if main
+            && let (Some(gpu), Some(surface), Some(view)) =
+                (&mut self.gpu, &mut self.surface, &mut self.view)
         {
             let mut editor = self.handle.lock();
             let bench = &self.bench;
@@ -1308,6 +1556,7 @@ impl Application for WorkbenchApp {
                     .record_frame(started.elapsed().as_micros() as u64, true);
             }
         }
+        self.render_floats()?;
         Ok(Flow::Continue)
     }
 
@@ -1343,6 +1592,74 @@ impl DesktopApplication for WorkbenchApp {
         Ok(())
     }
 
+    fn window_opened(
+        &mut self,
+        context: &mut AppContext<'_>,
+        key: quasar_app::WindowKey,
+    ) -> Result<(), GuiError> {
+        self.float_opened(context, key);
+        Ok(())
+    }
+
+    fn window_closing(
+        &mut self,
+        _context: &mut AppContext<'_>,
+        key: quasar_app::WindowKey,
+    ) -> Result<(), GuiError> {
+        let Some(id) = self
+            .floats
+            .iter()
+            .find(|(_, f)| f.key == key)
+            .map(|(id, _)| *id)
+        else {
+            return Ok(());
+        };
+        let f = self.floats.remove(&id).expect("found above");
+        if let Some(gpu) = &self.gpu {
+            let _ = gpu.wait();
+            if let Some(mut view) = f.view {
+                let _ = view.release(gpu);
+            }
+        }
+        drop(f.surface);
+        // The person closed it: its panels go back to the main window.
+        if !f.closing {
+            let mut editor = self.handle.lock();
+            self.bench.dock_float(&mut editor, id);
+        }
+        Ok(())
+    }
+
+    fn secondary_window_event(
+        &mut self,
+        context: &mut AppContext<'_>,
+        key: quasar_app::WindowKey,
+        event: &quasar_window::winit::event::WindowEvent,
+    ) -> Result<(), GuiError> {
+        use quasar_window::winit::event::WindowEvent;
+        if !matches!(
+            event,
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+        ) {
+            return Ok(());
+        }
+        let (Some(f), Some(window), Some(gpu)) = (
+            self.floats.values_mut().find(|f| f.key == key),
+            context.secondary_window(key),
+            &self.gpu,
+        ) else {
+            return Ok(());
+        };
+        if let (Some(surface), Some(view)) = (&mut f.surface, &mut f.view) {
+            let size = window.inner_size();
+            let _ = surface.finish(gpu);
+            let _ = view.release_targets(gpu);
+            surface.resize(size.width, size.height);
+            f.draw = 2;
+        }
+        Ok(())
+    }
+
     fn window_event(
         &mut self,
         context: &mut AppContext<'_>,
@@ -1365,6 +1682,11 @@ impl DesktopApplication for WorkbenchApp {
         }
         Ok(())
     }
+}
+
+/// A floating panel window's title.
+fn float_title(panels: &str) -> String {
+    format!("{panels} - Quasar Editor")
 }
 
 /// The window's pointer shape for a UI's cursor hint.
@@ -1455,6 +1777,8 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
             access: Default::default(),
             frame_start: None,
             mono: Some(mono),
+            floats: BTreeMap::new(),
+            floats_only: false,
         },
         config,
     )

@@ -29,6 +29,11 @@
 //! - scroll a tab bar whose tabs don't fit: with the wheel over it or
 //!   the arrow buttons at its right end ([`DockArea::wheel`]); a tab
 //!   that is shown, moved or reopened scrolls into view;
+//! - with [`DockArea::tear_off`] on, drag a tab out of the dock and let go
+//!   to tear it off: [`DockAreaEvent::TornOff`] tells the host, which
+//!   floats it ([`DockArea::float`]) in a window of its own; panels that
+//!   float are listed by [`DockArea::floating`] and go back with
+//!   [`DockArea::dock_back`] (or by dropping them on the dock again);
 //! - reopen closed panels with [`DockArea::show`] (a host lists them in a
 //!   menu with [`DockArea::is_open`]); they come back where they were.
 use super::{
@@ -100,6 +105,11 @@ pub enum DockAreaEvent {
     Closed(String),
     /// A stack was maximized (the stack of this panel) or restored.
     Maximized(Option<String>),
+    /// A tab was dragged out of the dock and let go at `at` (in the dock's
+    /// units, outside its rectangle), with [`DockArea::tear_off`] on. The
+    /// layout is unchanged: the host floats the panel
+    /// ([`DockArea::float`]) or moves it elsewhere.
+    TornOff { panel: String, at: Vec2 },
 }
 
 /// The pointer shape a [`DockArea`] asks for ([`DockArea::cursor`]): one
@@ -153,6 +163,10 @@ pub struct DockArea {
     pub metrics: DockMetrics,
     /// Colours; `None` derives them from the UI's theme at build time.
     pub style: Option<DockStyle>,
+    /// Whether dragging a tab out of the dock and letting go tears it off
+    /// ([`DockAreaEvent::TornOff`]); off by default, for hosts that can't
+    /// show another window.
+    pub tear_off: bool,
     fixed: Vec<String>,
     titles: BTreeMap<String, String>,
     closed: Vec<(String, Option<(String, DockSide)>)>,
@@ -182,6 +196,7 @@ impl DockArea {
             layout,
             metrics: DockMetrics::default(),
             style: None,
+            tear_off: false,
             fixed: Vec::new(),
             titles: BTreeMap::new(),
             closed: Vec::new(),
@@ -838,8 +853,22 @@ impl DockArea {
     /// [`DockArea::build`]) and the primary button: resizes, moves tabs,
     /// drops them, and tracks hover.
     pub fn pointer(&mut self, pointer: Option<Vec2>, primary_down: bool) -> Option<DockAreaEvent> {
-        let Some(p) = pointer else {
-            return self.set_hover(None);
+        // The pointer can leave the window as a drag ends outside it
+        // (platforms report the release, then the leave): finish the drag
+        // where the pointer was last seen.
+        let p = match (pointer, &self.drag) {
+            (Some(p), _) => p,
+            (
+                None,
+                Some(Drag::Tab {
+                    at, moving: true, ..
+                }),
+            ) if !primary_down => *at,
+            (None, Some(_)) if !primary_down => {
+                self.drag = None;
+                return Some(DockAreaEvent::Changed);
+            }
+            (None, _) => return self.set_hover(None),
         };
         match self.drag.clone() {
             Some(Drag::Splitter(i)) => {
@@ -869,6 +898,9 @@ impl DockArea {
                         self.maximized = None;
                         self.reveal = Some(panel);
                         return Some(DockAreaEvent::Changed);
+                    }
+                    if moving && self.tears_off(&panel, p) {
+                        return Some(DockAreaEvent::TornOff { panel, at: p });
                     }
                     return moving.then_some(DockAreaEvent::Redraw);
                 }
@@ -943,6 +975,113 @@ impl DockArea {
         }
         self.hover = hover;
         Some(DockAreaEvent::Redraw)
+    }
+
+    /// Whether letting `panel` go at `p` tears it off.
+    fn tears_off(&self, panel: &str, p: Vec2) -> bool {
+        self.tear_off && self.closable(panel) && !self.rect.contains(p)
+    }
+
+    /// Whether a dragged tab would tear off where it is now.
+    pub fn pending_tear_off(&self) -> Option<&str> {
+        match &self.drag {
+            Some(Drag::Tab {
+                panel,
+                moving: true,
+                at,
+                ..
+            }) if self.tears_off(panel, *at) => Some(panel),
+            _ => None,
+        }
+    }
+
+    /// Panels floating outside the dock, each group in a window of the
+    /// host's.
+    pub fn floating(&self) -> &[super::DockFloat] {
+        &self.layout.floating
+    }
+
+    /// Takes `panel` out of the dock into a float at `rect` (see
+    /// [`super::DockFloat::rect`]); returns the float's id. Fixed panels
+    /// stay.
+    pub fn float(&mut self, panel: &str, rect: Option<[f32; 4]>) -> Option<u32> {
+        if !self.closable(panel) {
+            return None;
+        }
+        let i = self.layout.float(panel, rect).ok()?;
+        if self.maximized.as_deref() == Some(panel) {
+            self.maximized = None;
+        }
+        self.drag = None;
+        self.hover = None;
+        Some(self.layout.floating[i].id)
+    }
+
+    /// Puts the panels of float `id` back where they were; returns them.
+    pub fn dock_back(&mut self, id: u32) -> Vec<String> {
+        let Some(i) = self.layout.floating.iter().position(|f| f.id == id) else {
+            return Vec::new();
+        };
+        let panels = self.layout.dock_back(i);
+        if let Some(first) = panels.first() {
+            self.reveal = Some(first.clone());
+        }
+        self.maximized = None;
+        panels
+    }
+
+    /// Drops `panel` (from anywhere, such as another window's dock) where
+    /// a dragged tab let go at `point` would land, in this dock's units.
+    /// False when nothing there takes it.
+    pub fn drop_panel_at(&mut self, panel: &str, point: Vec2) -> bool {
+        let edge = self.style.map_or(18.0, |s| s.edge_zone);
+        let Some(drop) = self.frame.drop_at(point, self.rect, edge) else {
+            return false;
+        };
+        if self.layout.apply_drop(panel, &drop).is_err() {
+            return false;
+        }
+        self.maximized = None;
+        self.reveal = Some(panel.to_owned());
+        true
+    }
+
+    /// Puts floating `panel` back in the dock, where its float came from.
+    pub fn unfloat_panel(&mut self, panel: &str) -> bool {
+        let done = self.layout.unfloat_panel(panel);
+        if done {
+            self.reveal = Some(panel.to_owned());
+        }
+        done
+    }
+
+    /// Records where the host shows float `id` (no layout change worth
+    /// saving on its own).
+    pub fn set_float_rect(&mut self, id: u32, rect: [f32; 4]) -> bool {
+        match self.layout.floating.iter_mut().find(|f| f.id == id) {
+            Some(f) if f.rect != Some(rect) => {
+                f.rect = Some(rect);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Replaces float `id`'s panels and arrangement (a host's dock in the
+    /// float's window changed them). An empty one goes.
+    pub fn set_float_root(&mut self, id: u32, root: super::DockNode) -> bool {
+        let Some(i) = self.layout.floating.iter().position(|f| f.id == id) else {
+            return false;
+        };
+        if self.layout.floating[i].root == root {
+            return false;
+        }
+        if root.panels_into_vec().is_empty() {
+            self.layout.floating.remove(i);
+        } else {
+            self.layout.floating[i].root = root;
+        }
+        true
     }
 
     /// Whether dropping `panel` there would change the layout.
@@ -1034,6 +1173,7 @@ fn panel(ui: &mut Ui, parent: NodeId, item: LayoutItem, clip: bool) -> NodeId {
 mod tests {
     use super::*;
     use crate::Modifiers;
+    use crate::dock::DockError;
 
     fn layout() -> DockLayout {
         DockLayout::new(DockNode::split(
@@ -1398,5 +1538,140 @@ mod tests {
             dock.frame().hit(Vec2::new(first.x + 2.0, first.y + 2.0)),
             Some(super::super::DockHit::Tab("alpha".into()))
         );
+    }
+
+    #[test]
+    fn tabs_tear_off_float_and_dock_back() {
+        let mut dock = DockArea::new(layout());
+        dock.set_fixed(&["viewport"]);
+        build(&mut dock);
+        // Off by default: letting go outside just cancels.
+        press(
+            &mut dock,
+            Part::Tab("terminal".into()),
+            PointerButton::Primary,
+            1,
+        );
+        dock.pointer(Some(tab_center(&dock, "terminal")), true);
+        let outside = Vec2::new(1200.0, 300.0);
+        dock.pointer(Some(outside), true);
+        assert_eq!(
+            dock.pointer(Some(outside), false),
+            Some(DockAreaEvent::Redraw)
+        );
+        assert!(dock.layout().in_tree("terminal"));
+        // On: the host hears where it was let go.
+        dock.tear_off = true;
+        build(&mut dock);
+        press(
+            &mut dock,
+            Part::Tab("terminal".into()),
+            PointerButton::Primary,
+            1,
+        );
+        dock.pointer(Some(tab_center(&dock, "terminal")), true);
+        dock.pointer(Some(outside), true);
+        assert_eq!(dock.pending_tear_off(), Some("terminal"));
+        assert_eq!(
+            dock.pointer(Some(outside), false),
+            Some(DockAreaEvent::TornOff {
+                panel: "terminal".into(),
+                at: outside
+            })
+        );
+        let id = dock
+            .float("terminal", Some([10.0, 20.0, 300.0, 200.0]))
+            .unwrap();
+        assert!(dock.is_open("terminal"));
+        assert!(!dock.layout().in_tree("terminal"));
+        assert_eq!(dock.floating().len(), 1);
+        assert_eq!(
+            dock.floating()[0].home,
+            Some(("console".into(), DockSide::Center))
+        );
+        build(&mut dock);
+        assert!(
+            dock.frame().stack_of("terminal").is_none(),
+            "not in the dock"
+        );
+        // The fixed viewport never floats.
+        assert_eq!(dock.float("viewport", None), None);
+        // A second panel joins the float (as its window's dock would).
+        assert!(dock.set_float_root(
+            id,
+            DockNode::Tabs {
+                panels: vec!["terminal".into(), "scene".into()],
+                active: 1
+            }
+        ));
+        dock.set_layout({
+            let mut l = dock.layout().clone();
+            l.root.remove("scene");
+            l
+        });
+        assert!(dock.set_float_rect(id, [50.0, 60.0, 300.0, 200.0]));
+        assert!(!dock.set_float_rect(id, [50.0, 60.0, 300.0, 200.0]));
+        // Docking back returns both, the first where it was.
+        assert_eq!(dock.dock_back(id), ["terminal", "scene"]);
+        assert!(dock.floating().is_empty());
+        let frame = dock.arrange(RECT, &width).clone();
+        let names: Vec<_> = frame
+            .stack_of("console")
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|t| t.panel.as_str())
+            .collect();
+        assert_eq!(names, ["console", "terminal", "scene"]);
+    }
+
+    #[test]
+    fn floating_panels_move_back_by_drop_and_close() {
+        let mut l = layout();
+        l.float("scene", None).unwrap();
+        l.float("console", None).unwrap();
+        assert_eq!(l.floating.len(), 2);
+        assert_eq!(l.floating[1].id, 2);
+        assert_eq!(l.panels().len(), 4);
+        // A tree drop takes it out of its float.
+        l.dock("scene", "viewport", DockSide::Left).unwrap();
+        assert_eq!(l.floating.len(), 1);
+        assert!(l.in_tree("scene"));
+        // Closing a floating panel empties and drops its float.
+        assert!(l.remove("console"));
+        assert!(l.floating.is_empty());
+        assert!(!l.contains("console"));
+        // Only tree panels are docking targets.
+        l.float("terminal", None).unwrap();
+        assert_eq!(
+            l.dock("scene", "terminal", DockSide::Left),
+            Err(DockError::UnknownPanel("terminal".into()))
+        );
+        assert!(l.activate("terminal"));
+    }
+
+    #[test]
+    fn a_drag_let_go_after_the_pointer_left_ends_where_it_was_last_seen() {
+        let mut dock = DockArea::new(layout());
+        dock.tear_off = true;
+        build(&mut dock);
+        press(
+            &mut dock,
+            Part::Tab("console".into()),
+            PointerButton::Primary,
+            1,
+        );
+        dock.pointer(Some(tab_center(&dock, "console")), true);
+        let outside = Vec2::new(1300.0, 200.0);
+        dock.pointer(Some(outside), true);
+        // The platform reports the release with no pointer (it left).
+        assert_eq!(
+            dock.pointer(None, false),
+            Some(DockAreaEvent::TornOff {
+                panel: "console".into(),
+                at: outside
+            })
+        );
+        assert!(!dock.is_dragging());
     }
 }

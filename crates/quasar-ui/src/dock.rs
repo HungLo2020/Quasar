@@ -12,6 +12,14 @@
 //! [`DockFrame::drop_side`] choosing the side), and [`DockLayout::remove`]
 //! closes one, collapsing empty splits.
 //!
+//! Panels can also *float*: [`DockLayout::float`] takes a panel out of
+//! the tree into a [`DockFloat`] (the host shows it in a window of its
+//! own, such as a second OS window), remembering where it was, and
+//! [`DockLayout::dock_back`] puts a float's panels back there. The tree
+//! operations ([`DockLayout::dock`], [`DockLayout::insert_tab`],
+//! [`DockLayout::dock_edge`], [`DockLayout::apply_drop`]) take a panel
+//! out of a float when they move it into the tree.
+//!
 //! [`DockArea`] is the ready-made interactive dock built on this data: it
 //! adds tab bars, splitters and drop previews to a [`crate::Ui`] and turns
 //! pointer input into layout changes, so a game or tool gets resizable,
@@ -21,7 +29,7 @@ use crate::math::{Rect, Vec2};
 
 #[path = "dock_area.rs"]
 mod area;
-pub use area::{DockArea, DockAreaEvent, DockCursor, DockStyle};
+pub use area::{DockArea, DockAreaEvent, DockCursor, DockStyle, TAB_SCROLL_BUTTON};
 
 /// How a split divides its rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +75,13 @@ impl DockNode {
             first: Box::new(first),
             second: Box::new(second),
         }
+    }
+
+    /// The node's panels, in tree order.
+    pub fn panels_into_vec(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.panels_into(&mut out);
+        out
     }
 
     fn panels_into(&self, out: &mut Vec<String>) {
@@ -460,22 +475,176 @@ impl std::error::Error for DockError {}
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DockLayout {
     pub root: DockNode,
+    /// Panels floating outside the tree, each group in a window of its
+    /// own (see [`DockLayout::float`]).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub floating: Vec<DockFloat>,
 }
 
-impl DockLayout {
-    pub fn new(root: DockNode) -> Self {
-        Self { root }
-    }
+/// Panels floating outside a layout's tree (see [`DockLayout::float`]).
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DockFloat {
+    /// Names the float for the host while it is open (unique in its
+    /// layout).
+    pub id: u32,
+    /// The float's own panels, arranged like a layout's tree.
+    pub root: DockNode,
+    /// Where the host shows it, `[x, y, width, height]` in the host's units
+    /// (the editor uses screen pixels); `None` until the host places it.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub rect: Option<[f32; 4]>,
+    /// Where its first panel was in the tree: beside this panel, on this
+    /// side ([`DockLayout::placement`]). [`DockLayout::dock_back`] returns
+    /// it there.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub home: Option<(String, DockSide)>,
+}
 
-    /// Every panel, in tree order.
+impl DockFloat {
+    /// The float's panels, in tree order.
     pub fn panels(&self) -> Vec<String> {
         let mut out = Vec::new();
         self.root.panels_into(&mut out);
         out
     }
 
+    /// The float as a layout of its own (for a dock in its window).
+    pub fn layout(&self) -> DockLayout {
+        DockLayout::new(self.root.clone())
+    }
+}
+
+impl DockLayout {
+    pub fn new(root: DockNode) -> Self {
+        Self {
+            root,
+            floating: Vec::new(),
+        }
+    }
+
+    /// Every panel: the tree's in tree order, then floating ones.
+    pub fn panels(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.root.panels_into(&mut out);
+        for f in &self.floating {
+            f.root.panels_into(&mut out);
+        }
+        out
+    }
+
+    /// Whether `panel` is open, in the tree or floating.
     pub fn contains(&self, panel: &str) -> bool {
         self.panels().iter().any(|p| p == panel)
+    }
+
+    /// Whether `panel` is in the tree (not floating).
+    pub fn in_tree(&self, panel: &str) -> bool {
+        let mut out = Vec::new();
+        self.root.panels_into(&mut out);
+        out.iter().any(|p| p == panel)
+    }
+
+    /// The index in [`DockLayout::floating`] of the float holding `panel`.
+    pub fn float_of(&self, panel: &str) -> Option<usize> {
+        self.floating
+            .iter()
+            .position(|f| f.panels().iter().any(|p| p == panel))
+    }
+
+    /// Takes `panel` out of the tree or its float (a float left empty
+    /// goes).
+    fn take(&mut self, panel: &str) -> bool {
+        if self.root.remove(panel) {
+            return true;
+        }
+        let Some(i) = self.float_of(panel) else {
+            return false;
+        };
+        self.floating[i].root.remove(panel);
+        if self.floating[i].root.is_empty() {
+            self.floating.remove(i);
+        }
+        true
+    }
+
+    /// Moves `panel` out of the tree into a new float at `rect` (see
+    /// [`DockFloat::rect`]), remembering where it was. A panel that is
+    /// floating already moves to a new float of its own (or stays, alone
+    /// in its float). Returns the float's index.
+    pub fn float(&mut self, panel: &str, rect: Option<[f32; 4]>) -> Result<usize, DockError> {
+        if let Some(i) = self.float_of(panel) {
+            if self.floating[i].panels().len() == 1 {
+                if rect.is_some() {
+                    self.floating[i].rect = rect;
+                }
+                return Ok(i);
+            }
+            let home = self.floating[i].home.clone();
+            self.take(panel);
+            return Ok(self.push_float(panel, rect, home));
+        }
+        if !self.in_tree(panel) {
+            return Err(DockError::UnknownPanel(panel.into()));
+        }
+        let home = self.placement(panel);
+        self.take(panel);
+        Ok(self.push_float(panel, rect, home))
+    }
+
+    fn push_float(
+        &mut self,
+        panel: &str,
+        rect: Option<[f32; 4]>,
+        home: Option<(String, DockSide)>,
+    ) -> usize {
+        let id = self
+            .floating
+            .iter()
+            .map(|f| f.id)
+            .max()
+            .map_or(1, |m| m + 1);
+        self.floating.push(DockFloat {
+            id,
+            root: DockNode::tabs(&[panel]),
+            rect,
+            home,
+        });
+        self.floating.len() - 1
+    }
+
+    /// Takes floating `panel` out of its float and puts it back in the
+    /// tree where its float came from.
+    pub fn unfloat_panel(&mut self, panel: &str) -> bool {
+        let Some(i) = self.float_of(panel) else {
+            return false;
+        };
+        let home = self.floating[i].home.clone();
+        self.take(panel);
+        self.restore(panel, home.as_ref());
+        true
+    }
+
+    /// Puts float `index`'s panels back in the tree: the first where it
+    /// was before it floated, the rest as tabs beside it. Returns them.
+    pub fn dock_back(&mut self, index: usize) -> Vec<String> {
+        if index >= self.floating.len() {
+            return Vec::new();
+        }
+        let float = self.floating.remove(index);
+        let panels = float.panels();
+        let mut near = float.home;
+        for panel in &panels {
+            self.restore(panel, near.as_ref());
+            near = Some((panel.clone(), DockSide::Center));
+        }
+        if let Some(first) = panels.first() {
+            self.activate(first);
+        }
+        panels
     }
 
     /// Arranges the layout in `rect`. `tab_width` measures a tab title.
@@ -530,28 +699,33 @@ impl DockLayout {
         self.set_ratio(&s.path.clone(), ratio)
     }
 
-    /// Shows `panel` in its stack.
+    /// Shows `panel` in its stack (in the tree or a float).
     pub fn activate(&mut self, panel: &str) -> bool {
+        let float = self.float_of(panel);
+        let root = match float {
+            Some(i) => &mut self.floating[i].root,
+            None => &mut self.root,
+        };
         let mut path = Vec::new();
-        if !self.root.stack_path(panel, &mut path) {
+        if !root.stack_path(panel, &mut path) {
             return false;
         }
-        if let Some(DockNode::Tabs { panels, active }) = self.root.at_mut(&path) {
+        if let Some(DockNode::Tabs { panels, active }) = root.at_mut(&path) {
             *active = panels.iter().position(|p| p == panel).unwrap_or(0);
         }
         true
     }
 
-    /// Closes `panel`.
+    /// Closes `panel` (in the tree or a float).
     pub fn remove(&mut self, panel: &str) -> bool {
-        self.root.remove(panel)
+        self.take(panel)
     }
 
     /// Adds `panel` (taking it out of its current place, if any) next to
     /// the stack holding `target`, or into it with [`DockSide::Center`].
     /// New splits take half the stack's room.
     pub fn dock(&mut self, panel: &str, target: &str, side: DockSide) -> Result<(), DockError> {
-        if !self.contains(target) {
+        if !self.in_tree(target) {
             return Err(DockError::UnknownPanel(target.into()));
         }
         if panel == target {
@@ -563,7 +737,7 @@ impl DockLayout {
             }
         }
         let before = self.clone();
-        self.root.remove(panel);
+        self.take(panel);
         let mut path = Vec::new();
         if !self.root.stack_path(target, &mut path) {
             // `target` was the only other panel of a collapsed stack.
@@ -596,14 +770,17 @@ impl DockLayout {
     /// Moves `panel` to a whole edge of the layout, taking `share` (0..1)
     /// of the room.
     pub fn dock_edge(&mut self, panel: &str, side: DockSide, share: f32) -> Result<(), DockError> {
-        if self.panels().iter().all(|p| p == panel) {
-            if self.contains(panel) {
+        let mut tree = Vec::new();
+        self.root.panels_into(&mut tree);
+        if tree.iter().all(|p| p == panel) {
+            if self.in_tree(panel) {
                 return Err(DockError::SelfDock(panel.into()));
             }
+            self.take(panel);
             self.root = DockNode::tabs(&[panel]);
             return Ok(());
         }
-        self.root.remove(panel);
+        self.take(panel);
         if self.root.is_empty() {
             self.root = DockNode::tabs(&[panel]);
             return Ok(());
@@ -637,7 +814,7 @@ impl DockLayout {
     /// Puts `panel` into the stack holding `target` as tab `index` (moving
     /// it within that stack when it is already there) and shows it.
     pub fn insert_tab(&mut self, panel: &str, target: &str, index: usize) -> Result<(), DockError> {
-        if !self.contains(target) {
+        if !self.in_tree(target) {
             return Err(DockError::UnknownPanel(target.into()));
         }
         let mut path = Vec::new();
@@ -655,7 +832,7 @@ impl DockLayout {
             return Err(DockError::SelfDock(panel.into()));
         }
         let before = self.clone();
-        self.root.remove(panel);
+        self.take(panel);
         let mut path = Vec::new();
         if !self.root.stack_path(target, &mut path) {
             *self = before;
@@ -714,6 +891,7 @@ impl DockLayout {
 
     /// The stack holding `panel`, alone (for showing it maximized).
     pub fn stack_alone(&self, panel: &str) -> Option<DockLayout> {
+        // (Tree stacks only: a floating panel has a window of its own.)
         let mut path = Vec::new();
         if !self.root.stack_path(panel, &mut path) {
             return None;
@@ -730,7 +908,7 @@ impl DockLayout {
             return;
         }
         if let Some((target, side)) = near
-            && self.contains(target)
+            && self.in_tree(target)
             && self.dock(panel, target, *side).is_ok()
         {
             return;

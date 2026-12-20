@@ -92,6 +92,16 @@ struct Parts {
     fields: Vec<(NodeId, Field)>,
 }
 
+/// What the panels built into one window's UI (the main window's, or a
+/// floating panel window's): the workbench swaps these in while it works
+/// on that window.
+#[derive(Default)]
+pub struct CodeSurface {
+    parts: Parts,
+    code_rect: Option<quasar_ui::Rect>,
+    term_rect: Option<quasar_ui::Rect>,
+}
+
 /// Shared clipboard for the panels.
 pub type SharedClipboard = std::sync::Arc<std::sync::Mutex<Box<dyn quasar_ui::Clipboard>>>;
 
@@ -337,6 +347,18 @@ impl CodePanels {
 
     pub fn term_node(&self) -> Option<NodeId> {
         self.parts.term
+    }
+
+    /// Swaps what the panels built in this window's UI for `other`'s.
+    pub fn swap_surface(&mut self, other: &mut CodeSurface) {
+        std::mem::swap(&mut self.parts, &mut other.parts);
+        std::mem::swap(&mut self.code_rect, &mut other.code_rect);
+        std::mem::swap(&mut self.term_rect, &mut other.term_rect);
+    }
+
+    /// The code text area and terminal nodes another window's UI holds.
+    pub fn surface_nodes(surface: &CodeSurface) -> (Option<NodeId>, Option<NodeId>) {
+        (surface.parts.code, surface.parts.term)
     }
 
     /// Starts a rebuild of the panels' widgets.
@@ -1321,8 +1343,10 @@ impl CodePanels {
                 .max(1);
             f.view_cols = (((rect.width - gutter) / cw).floor() as usize).max(4);
         }
-        // Hover after the pointer rests on code for 0.6 s.
+        // Hover after the pointer rests on code for 0.6 s (in the window
+        // that shows the code: another window leaves it alone).
         match (pointer, self.code_rect) {
+            (_, None) => {}
             (Some(p), Some(r)) if r.contains(p) && self.focus != KeyFocus::Terminal => {
                 let key = [p.x, p.y];
                 match &mut self.rest {

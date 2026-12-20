@@ -861,6 +861,40 @@ impl FrameSurface {
         let instance = Instance::new(descriptor);
         let surface = instance.create_surface(window.clone()).map_err(error)?;
         let gpu = Gpu::request(instance, Some(&surface))?;
+        let result = Self::configured(&gpu, surface, window, width, height)?;
+        Ok((gpu, result))
+    }
+
+    /// A surface for another window (a second OS window of the same
+    /// application) on a device made earlier, such as by
+    /// [`FrameSurface::for_window`]. Fails if that device's adapter can't
+    /// present to the window.
+    pub fn for_window_on<W>(
+        gpu: &Gpu,
+        window: Arc<W>,
+        width: u32,
+        height: u32,
+    ) -> GraphicsResult<Self>
+    where
+        W: DisplayAndWindowHandle + fmt::Debug + Send + Sync + 'static,
+    {
+        let surface = gpu.instance.create_surface(window.clone()).map_err(error)?;
+        if !gpu.adapter.is_surface_supported(&surface) {
+            return Err(error("the device can't present to this window"));
+        }
+        Self::configured(gpu, surface, window, width, height)
+    }
+
+    fn configured<W>(
+        gpu: &Gpu,
+        surface: Surface<'static>,
+        window: Arc<W>,
+        width: u32,
+        height: u32,
+    ) -> GraphicsResult<Self>
+    where
+        W: DisplayAndWindowHandle + fmt::Debug + Send + Sync + 'static,
+    {
         let mut config = surface
             .get_default_config(&gpu.adapter, width.max(1), height.max(1))
             .ok_or_else(|| error("surface has no supported configuration"))?;
@@ -884,8 +918,8 @@ impl FrameSurface {
             depth: None,
             lease: std::sync::Weak::new(),
         };
-        result.configure(&gpu)?;
-        Ok((gpu, result))
+        result.configure(gpu)?;
+        Ok(result)
     }
     fn configure(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
         if self.lease.strong_count() != 0 {

@@ -361,6 +361,22 @@ that is shown, moved or reopened scrolls into view (`DockArea::reveal` does
 it for a host); `DockStack::tab_strip` is the part of the bar the tabs show
 in, and hidden tabs are never hit.
 
+Panels can float outside the dock in windows of their own. With
+`DockArea::tear_off` set, a tab dragged out of the dock and let go reports
+`DockAreaEvent::TornOff { panel, at }`; the host calls `DockArea::float(panel,
+rect)` and shows each of `DockArea::floating()` (a `DockFloat`: its panels as a
+`DockNode`, an id, the host's `rect` and the `home` it docks back to) in a
+window, typically a `quasar-app` secondary window with a `DockArea` of its own
+over `DockFloat::layout()`. `DockArea::dock_back(id)` returns a float's panels
+where they were, `drop_panel_at` docks a panel dragged in from another window
+where a drop at that point would land, and `set_float_root` and
+`set_float_rect` keep the float's arrangement and place. In `DockLayout` the
+floats are the `floating` list (left out of saved JSON when empty, so older
+layouts load); `contains` and `panels` include them, the tree operations take a
+panel out of its float when they move it into the tree, and `float`,
+`dock_back` and `unfloat_panel` do the same as data operations. The editor's
+torn-off panels are built this way.
+
 `DockArea::cursor` says which pointer shape suits (resize arrows over
 splitters, a move cursor while a tab is dragged) and `Ui::cursor_at` does the
 same for widgets (an I-beam over text fields, left-right arrows while a

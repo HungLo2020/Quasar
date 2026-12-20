@@ -98,12 +98,17 @@ fn layout_with(extra: &[&str]) -> DockLayout {
     ))
 }
 
-/// A dock for the editor's panels: the viewport can't be closed.
+/// A dock for the editor's panels: the viewport can't be closed or float;
+/// other tabs dragged out of the window tear off into windows of their own.
 fn new_dock(layout: DockLayout) -> DockArea {
     let mut dock = DockArea::new(layout);
     dock.set_fixed(&[VIEWPORT]);
+    dock.tear_off = true;
     dock
 }
+
+/// Size of a floating panel window when its panel's size is unknown.
+const FLOAT_SIZE: (f32, f32) = (480.0, 600.0);
 
 /// The editor's built-in themes (`theme.set {"name": ..}`).
 pub const THEMES: [&str; 3] = ["dark", "light", "midnight"];
@@ -301,6 +306,10 @@ enum Command {
     TogglePanel(String),
     /// Maximizes the viewport's (or the hovered panel's) stack, or restores.
     Maximize,
+    /// Floats the panel last under the pointer in a window of its own.
+    Float,
+    /// Puts every floating panel back in the main window.
+    DockAll,
     AddNode,
     /// Opens the list of components the selected node can add.
     AddComponent,
@@ -331,6 +340,8 @@ impl Command {
             "ui:quit" => Some(Self::Quit),
             "ui:reset_layout" => Some(Self::ResetLayout),
             "ui:maximize" => Some(Self::Maximize),
+            "ui:float" => Some(Self::Float),
+            "ui:dock_all" => Some(Self::DockAll),
             t if t.starts_with("ui:panel:") => {
                 Some(Self::TogglePanel(t["ui:panel:".len()..].to_owned()))
             }
@@ -439,7 +450,7 @@ pub struct Workbench {
     assets_dirty: bool,
     thumbs: BTreeMap<String, u64>,
     parts: Parts,
-    built: Option<(u64, u64, usize, u64)>,
+    built: Option<BuildKey>,
     generation: u64,
     rect: Rect,
     scale: f32,
@@ -467,6 +478,78 @@ pub struct Workbench {
     last_pointer: Option<Vec2>,
     /// [`crate::code_panel::CodePanels::ui_key`] when last built.
     code_key: u64,
+    /// The main window's panel last under the pointer (outside menus):
+    /// what Window > Float panel floats.
+    last_panel: Option<String>,
+    /// Panels floating in windows of their own: one surface each, in the
+    /// order of the layout's floats.
+    floats: Vec<FloatSurface>,
+    /// The float whose surface is swapped in while it updates.
+    current_float: Option<u32>,
+    /// A float's dock changed while it updated (its panels go back into
+    /// the layout after).
+    float_dirty: bool,
+    /// Panels a float asked to show that live elsewhere.
+    pending_show: Vec<String>,
+    /// A tab torn out of a float: the panel and where it was let go.
+    pending_tear: Option<(String, Vec2)>,
+    /// The main window's place on the screen (for tearing panels off at
+    /// the pointer and dropping them back from other windows).
+    screen: Option<Rect>,
+}
+
+/// Build key of a surface: session revision, view state, log length and
+/// workbench generation.
+type BuildKey = (u64, u64, usize, u64);
+
+/// One floating panel window's UI: the workbench swaps it in while it
+/// updates that window, so panels build and behave as in the main window.
+struct FloatSurface {
+    id: u32,
+    ui: Ui,
+    parts: Parts,
+    code: crate::code_panel::CodeSurface,
+    /// The window's own dock, holding the float's panels.
+    dock: DockArea,
+    rect: Rect,
+    scale: f32,
+    built: Option<BuildKey>,
+    last_pointer: Option<Vec2>,
+    drag: Option<Drag>,
+    tree_scroll: usize,
+    /// The window's place on the screen.
+    origin: Option<Vec2>,
+}
+
+impl FloatSurface {
+    fn new(float: &quasar_ui::dock::DockFloat, theme: &Theme) -> Self {
+        let mut dock = DockArea::new(float.layout());
+        dock.tear_off = true;
+        Self {
+            id: float.id,
+            ui: Ui::new(theme.clone()),
+            parts: Parts::default(),
+            code: Default::default(),
+            dock,
+            rect: Rect::new(0.0, 0.0, 480.0, 600.0),
+            scale: 1.0,
+            built: None,
+            last_pointer: None,
+            drag: None,
+            tree_scroll: 0,
+            origin: None,
+        }
+    }
+}
+
+/// A floating panel window the host should show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FloatWindow {
+    pub id: u32,
+    /// The window title: its panels' names.
+    pub title: String,
+    /// `[x, y, width, height]` on the screen, once known.
+    pub rect: Option<[f32; 4]>,
 }
 
 type WorldKey = ((u64, u64), Vec<String>);
@@ -518,6 +601,13 @@ impl Workbench {
             code: Default::default(),
             code_key: 0,
             last_pointer: None,
+            last_panel: None,
+            floats: Vec::new(),
+            current_float: None,
+            float_dirty: false,
+            pending_show: Vec::new(),
+            pending_tear: None,
+            screen: None,
         }
     }
 
@@ -583,6 +673,296 @@ impl Workbench {
         self.ui.cursor_at(Some(p))
     }
 
+    /// Tells the workbench where the main window is on the screen (in the
+    /// units of its rectangle): torn-off panels open at the pointer, and
+    /// tabs dragged out of a floating window dock where they are let go.
+    pub fn set_screen_rect(&mut self, rect: Option<Rect>) {
+        self.screen = rect;
+    }
+
+    /// The floating panel windows the host should show.
+    pub fn float_windows(&self) -> Vec<FloatWindow> {
+        self.dock
+            .floating()
+            .iter()
+            .map(|f| FloatWindow {
+                id: f.id,
+                title: f.panels().join(", "),
+                rect: f.rect,
+            })
+            .collect()
+    }
+
+    /// A floating window's UI, for painting.
+    pub fn float_ui(&self, id: u32) -> Option<&Ui> {
+        self.floats.iter().find(|f| f.id == id).map(|f| &f.ui)
+    }
+
+    /// The code editor and terminal text areas in a floating window's UI.
+    pub fn float_code_nodes(&self, id: u32) -> (Option<NodeId>, Option<NodeId>) {
+        self.floats
+            .iter()
+            .find(|f| f.id == id)
+            .map_or((None, None), |f| {
+                crate::code_panel::CodePanels::surface_nodes(&f.code)
+            })
+    }
+
+    /// The pointer shape for a floating window.
+    pub fn float_cursor(&self, id: u32) -> CursorHint {
+        let Some(f) = self.floats.iter().find(|f| f.id == id) else {
+            return CursorHint::Default;
+        };
+        let dock = f.dock.cursor();
+        if dock != CursorHint::Default {
+            return dock;
+        }
+        let Some(p) = f.last_pointer else {
+            return CursorHint::Default;
+        };
+        let (code, term) = crate::code_panel::CodePanels::surface_nodes(&f.code);
+        let over = |node: Option<NodeId>| {
+            node.and_then(|n| f.ui.layout_entries().iter().find(|e| e.id == n))
+                .is_some_and(|e| e.rect.contains(p))
+        };
+        if over(code) || over(term) {
+            return CursorHint::Text;
+        }
+        f.ui.cursor_at(Some(p))
+    }
+
+    /// Records where the host shows floating window `id` (`[x, y, width,
+    /// height]` on the screen). Saved with the layout's next change.
+    pub fn set_float_rect(&mut self, id: u32, rect: [f32; 4]) {
+        self.dock.set_float_rect(id, rect);
+    }
+
+    /// Moves `panel` into a floating window of its own (at `rect` on the
+    /// screen, or where the host likes). The Viewport stays.
+    pub fn float_panel(
+        &mut self,
+        editor: &mut Editor,
+        panel: &str,
+        rect: Option<[f32; 4]>,
+    ) -> bool {
+        if self.dock.float(panel, rect).is_some() {
+            self.commit_layout(editor);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Puts floating window `id`'s panels back in the main window, where
+    /// they were (the person closed the window, or chose to dock them).
+    pub fn dock_float(&mut self, editor: &mut Editor, id: u32) -> Vec<String> {
+        let panels = self.dock.dock_back(id);
+        if !panels.is_empty() {
+            self.commit_layout(editor);
+            self.status = format!("{} back in the main window", panels.join(", "));
+        }
+        panels
+    }
+
+    /// Makes a surface for each float in the layout (and drops surfaces
+    /// of floats that went), and keeps each float window's dock in step
+    /// with the layout.
+    fn sync_floats(&mut self) {
+        if self.current_float.is_some() {
+            return;
+        }
+        let floating = self.dock.floating().to_vec();
+        self.floats
+            .retain(|s| floating.iter().any(|f| f.id == s.id));
+        for f in &floating {
+            match self.floats.iter_mut().find(|s| s.id == f.id) {
+                Some(surface) => {
+                    if surface.dock.layout().root != f.root {
+                        surface.dock.set_layout(f.layout());
+                        surface.built = None;
+                    }
+                }
+                None => self.floats.push(FloatSurface::new(f, &self.theme)),
+            }
+        }
+    }
+
+    /// Swaps float `i`'s surface with the main window's (twice restores).
+    fn swap_surface(&mut self, i: usize) {
+        let f = &mut self.floats[i];
+        std::mem::swap(&mut self.ui, &mut f.ui);
+        std::mem::swap(&mut self.parts, &mut f.parts);
+        self.code.swap_surface(&mut f.code);
+        std::mem::swap(&mut self.dock, &mut f.dock);
+        std::mem::swap(&mut self.rect, &mut f.rect);
+        std::mem::swap(&mut self.scale, &mut f.scale);
+        std::mem::swap(&mut self.built, &mut f.built);
+        std::mem::swap(&mut self.last_pointer, &mut f.last_pointer);
+        std::mem::swap(&mut self.drag, &mut f.drag);
+        std::mem::swap(&mut self.tree_scroll, &mut f.tree_scroll);
+        self.current_float = match self.current_float {
+            Some(_) => None,
+            None => Some(f.id),
+        };
+    }
+
+    /// Runs one frame of floating window `id`: its input, at `rect` (its
+    /// size, from 0,0) and `origin` (its place on the screen).
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_float(
+        &mut self,
+        editor: &mut Editor,
+        id: u32,
+        input: &UiInput,
+        rect: Rect,
+        scale: f32,
+        measure: &dyn TextMeasure,
+        dt: f32,
+        origin: Option<Vec2>,
+    ) -> WorkbenchOutput {
+        self.sync_layout(editor);
+        self.sync_floats();
+        let Some(i) = self.floats.iter().position(|f| f.id == id) else {
+            return WorkbenchOutput::default();
+        };
+        self.floats[i].origin = origin;
+        self.swap_surface(i);
+        if self.rect != rect || self.scale != scale {
+            self.built = None;
+        }
+        self.rect = rect;
+        self.scale = scale;
+        self.ensure_built(editor, measure);
+        let sanitized;
+        let input = if self.code.focus != KeyFocus::None && !self.ui_field_focused() {
+            let mut i = input.clone();
+            strip_keys(&mut i);
+            sanitized = i;
+            &sanitized
+        } else {
+            input
+        };
+        let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
+        self.code_pointer(editor, &frame.events);
+        self.continue_drag(editor, input);
+        if input.cancel && self.dock.cancel_drag() {
+            self.generation += 1;
+        }
+        for event in &frame.events {
+            if let Some(change) = self.dock.event(event) {
+                self.dock_changed(editor, change);
+            } else if !self.code_event(editor, event) {
+                self.handle(editor, event, frame.modifiers);
+            }
+        }
+        self.last_pointer = input.pointer;
+        if let Some(change) = self.dock.pointer(input.pointer, input.primary_down) {
+            self.dock_changed(editor, change);
+        }
+        if let Some(change) = self.dock.wheel(input.pointer, input.scroll) {
+            self.dock_changed(editor, change);
+        }
+        self.code.update(editor, &self.ui, input.pointer);
+        if let Some(status) = self.code.status.take() {
+            self.status = status;
+        }
+        self.refresh_code_key(editor);
+        self.ensure_built(editor, measure);
+        self.swap_surface(i);
+        self.after_float(editor, i);
+        std::mem::take(&mut self.out)
+    }
+
+    /// Applies what a float's update asked of the main layout.
+    fn after_float(&mut self, editor: &mut Editor, i: usize) {
+        let id = self.floats[i].id;
+        let mut changed = false;
+        if std::mem::take(&mut self.float_dirty) {
+            let root = self.floats[i].dock.layout().root.clone();
+            changed |= self.dock.set_float_root(id, root);
+        }
+        for panel in std::mem::take(&mut self.pending_show) {
+            changed |= self.dock.show(&panel);
+        }
+        if let Some((panel, at)) = self.pending_tear.take() {
+            let origin = self.floats.get(i).and_then(|f| f.origin);
+            if self.tear_from_float(id, &panel, at, origin) {
+                changed = true;
+                self.status = if self.dock.layout().in_tree(&panel) {
+                    format!("{panel} is back in the main window")
+                } else {
+                    format!("{panel} floats in its own window")
+                };
+            }
+        }
+        if changed {
+            self.commit_layout(editor);
+        }
+        self.sync_floats();
+    }
+
+    /// A tab dragged out of float `id` and let go at `at` (in that
+    /// window): over the main window it docks where it was let go; else
+    /// it gets a window of its own (unless it is alone in its float).
+    fn tear_from_float(&mut self, id: u32, panel: &str, at: Vec2, origin: Option<Vec2>) -> bool {
+        let Some(origin) = origin else {
+            return false;
+        };
+        let screen = Vec2::new(origin.x + at.x, origin.y + at.y);
+        if let Some(main) = self.screen
+            && main.contains(screen)
+        {
+            let local = Vec2::new(
+                screen.x - main.x + self.rect.x,
+                screen.y - main.y + self.rect.y,
+            );
+            return self.dock.drop_panel_at(panel, local) || self.dock.unfloat_panel(panel);
+        }
+        let alone = self
+            .dock
+            .floating()
+            .iter()
+            .find(|f| f.id == id)
+            .is_some_and(|f| f.panels().len() == 1);
+        if alone {
+            return false;
+        }
+        let size = self
+            .dock
+            .floating()
+            .iter()
+            .find(|f| f.id == id)
+            .and_then(|f| f.rect)
+            .map_or(FLOAT_SIZE, |r| (r[2], r[3]));
+        self.dock
+            .float(
+                panel,
+                Some([screen.x - 40.0, screen.y - 12.0, size.0, size.1]),
+            )
+            .is_some()
+    }
+
+    /// A tab torn out of the main window at `at`: it floats there, at its
+    /// size in the dock.
+    fn tear_from_main(&mut self, editor: &mut Editor, panel: &str, at: Vec2) {
+        let size = self.dock.frame().stack_of(panel).map_or(FLOAT_SIZE, |s| {
+            (s.rect.width.max(320.0), s.rect.height.max(240.0))
+        });
+        let rect = self.screen.map(|main| {
+            [
+                main.x + at.x - self.rect.x - 40.0,
+                main.y + at.y - self.rect.y - 12.0,
+                size.0,
+                size.1,
+            ]
+        });
+        if self.float_panel(editor, panel, rect) {
+            self.status = format!(
+                "{panel} floats in its own window: drag its tab back or close the window to dock it"
+            );
+        }
+    }
+
     /// The viewport's rectangle, when the viewport panel is showing.
     pub fn viewport_rect(&self) -> Option<Rect> {
         self.node_rect(self.parts.viewport?)
@@ -612,7 +992,11 @@ impl Workbench {
 
     /// Image IDs and files of the pictures plugin panels show.
     pub fn images(&self) -> Vec<(u64, std::path::PathBuf)> {
-        self.parts.images.clone()
+        let mut out = self.parts.images.clone();
+        for f in &self.floats {
+            out.extend(f.parts.images.iter().cloned());
+        }
+        out
     }
 
     /// Rescans the asset folder (after files changed on disk).
@@ -856,8 +1240,13 @@ impl Workbench {
         }
     }
 
-    /// Brings a panel's tab to the front (opening it if closed).
+    /// Brings a panel's tab to the front (opening it if closed). In a
+    /// floating window, a panel that lives elsewhere is shown there.
     fn show_panel(&mut self, editor: &mut Editor, panel: &str) {
+        if self.current_float.is_some() && !self.dock.layout().contains(panel) {
+            self.pending_show.push(panel.to_owned());
+            return;
+        }
         if self.dock.show(panel) {
             self.commit_layout(editor);
         }
@@ -1297,6 +1686,12 @@ impl Workbench {
         if let Some(change) = self.dock.wheel(pointer, input.scroll) {
             self.dock_changed(editor, change);
         }
+        if self.menubar.open.is_none()
+            && self.context.is_none()
+            && let Some(panel) = pointer.and_then(|p| self.dock.panel_at(p))
+        {
+            self.last_panel = Some(panel);
+        }
         self.code.update(editor, &self.ui, input.pointer);
         if let Some(status) = self.code.status.take() {
             self.status = status;
@@ -1359,6 +1754,9 @@ impl Workbench {
 
     /// Takes the editor's layout when it changed (an agent may set it).
     fn sync_layout(&mut self, editor: &Editor) {
+        if self.current_float.is_some() {
+            return;
+        }
         let source = &editor.state().layout;
         if self.layout_source.as_ref() == Some(source) {
             return;
@@ -1374,6 +1772,7 @@ impl Workbench {
         self.dock.set_layout(layout);
         self.layout_source = Some(source.clone());
         self.generation += 1;
+        self.sync_floats();
     }
 
     fn dock_changed(&mut self, editor: &mut Editor, change: DockAreaEvent) {
@@ -1381,6 +1780,14 @@ impl Workbench {
             DockAreaEvent::Redraw | DockAreaEvent::Maximized(_) => self.generation += 1,
             DockAreaEvent::Changed | DockAreaEvent::Activated(_) | DockAreaEvent::Closed(_) => {
                 self.commit_layout(editor)
+            }
+            DockAreaEvent::TornOff { panel, at } => {
+                if self.current_float.is_some() {
+                    self.pending_tear = Some((panel, at));
+                } else {
+                    self.tear_from_main(editor, &panel, at);
+                }
+                self.generation += 1;
             }
         }
     }
@@ -1393,11 +1800,19 @@ impl Workbench {
     }
 
     fn commit_layout(&mut self, editor: &mut Editor) {
+        if self.current_float.is_some() {
+            // A float's own dock: its panels go back into the layout once
+            // its update is over.
+            self.float_dirty = true;
+            self.generation += 1;
+            return;
+        }
         let layout = serde_json::to_value(self.dock.layout()).expect("layouts serialize");
         self.perform_action(editor, EditorAction::LayoutSet { layout });
         // The dock already shows it (and may be mid-drag).
         self.layout_source = Some(editor.state().layout.clone());
         self.generation += 1;
+        self.sync_floats();
     }
 
     fn pointer(&self, input: &UiInput) -> Option<[f32; 2]> {
@@ -1742,11 +2157,7 @@ impl Workbench {
     fn run(&mut self, editor: &mut Editor, command: Command) {
         match command {
             Command::Act(request) => self.perform(editor, request),
-            Command::Tab(panel) => {
-                if self.dock.show(&panel) {
-                    self.commit_layout(editor);
-                }
-            }
+            Command::Tab(panel) => self.show_panel(editor, &panel),
             Command::TogglePanel(panel) => {
                 if self.dock.is_open(&panel) {
                     if self.dock.close(&panel) {
@@ -1767,6 +2178,41 @@ impl Workbench {
                     self.generation += 1;
                 }
             }
+            Command::Float => {
+                let panel = self
+                    .last_panel
+                    .clone()
+                    .filter(|p| p != VIEWPORT && self.dock.layout().in_tree(p))
+                    .or_else(|| {
+                        self.dock
+                            .frame()
+                            .stacks
+                            .iter()
+                            .filter_map(|s| s.active.clone())
+                            .find(|p| p != VIEWPORT)
+                    });
+                match panel {
+                    Some(panel) => {
+                        let size = self
+                            .dock
+                            .frame()
+                            .stack_of(&panel)
+                            .map_or(FLOAT_SIZE, |s| (s.rect.width, s.rect.height));
+                        let rect = self
+                            .screen
+                            .map(|m| [m.x + (m.width - size.0) / 2.0, m.y + 80.0, size.0, size.1]);
+                        self.float_panel(editor, &panel, rect);
+                    }
+                    None => self.status = "no panel to float".into(),
+                }
+            }
+            Command::DockAll => {
+                let ids: Vec<u32> = self.dock.floating().iter().map(|f| f.id).collect();
+                for id in ids {
+                    self.dock.dock_back(id);
+                }
+                self.commit_layout(editor);
+            }
             Command::ResetLayout => {
                 self.dock.set_layout(default_layout_for(editor));
                 self.commit_layout(editor);
@@ -1783,9 +2229,7 @@ impl Workbench {
                 self.generation += 1;
             }
             Command::ShowAct(panel, request) => {
-                if self.dock.show(&panel) {
-                    self.commit_layout(editor);
-                }
+                self.show_panel(editor, &panel);
                 self.perform(editor, request);
             }
             Command::Quit => self.out.quit = true,
@@ -2144,248 +2588,256 @@ impl Workbench {
             parts.commands.push(c);
             ActionId::new(COMMAND_BASE | (parts.commands.len() as u64 - 1))
         };
-        // Menu bar.
-        let menu_row = Rect::new(rect.x, rect.y, rect.width, MENU_HEIGHT);
-        let bar = add(
-            ui,
-            root,
-            hstack(2.0, Edges::new(4.0, 0.0, 4.0, 0.0)),
-            place(menu_row),
-        );
-        let state = editor.state();
-        let play = state.play.mode;
-        let mut all_panels: Vec<String> = PANELS.iter().map(|p| (*p).to_owned()).collect();
-        for p in &editor.plugins().panels {
-            if !all_panels.contains(&p.title) {
-                all_panels.push(p.title.clone());
+        let floating = self.current_float.is_some();
+        if !floating {
+            // Menu bar.
+            let menu_row = Rect::new(rect.x, rect.y, rect.width, MENU_HEIGHT);
+            let bar = add(
+                ui,
+                root,
+                hstack(2.0, Edges::new(4.0, 0.0, 4.0, 0.0)),
+                place(menu_row),
+            );
+            let state = editor.state();
+            let play = state.play.mode;
+            let mut all_panels: Vec<String> = PANELS.iter().map(|p| (*p).to_owned()).collect();
+            for p in &editor.plugins().panels {
+                if !all_panels.contains(&p.title) {
+                    all_panels.push(p.title.clone());
+                }
             }
-        }
-        let panel_items: Vec<(String, bool)> = all_panels
-            .into_iter()
-            .map(|p| {
-                let open = self.dock.is_open(&p);
-                (p, open)
-            })
-            .collect();
-        self.menubar.menus = menus(
-            state.camera.mode,
-            &panel_items,
-            self.dock.maximized().is_some(),
-        );
-        let _ = self.menubar.build(
-            ui,
-            bar,
-            MENU_HEIGHT,
-            Some(&|n: NodeId| {
-                old.layout_entries()
-                    .iter()
-                    .find(|e| e.id == n)
-                    .map(|e| e.rect)
-            }),
-        );
-        for (menu, node) in self.menubar.menus.iter().zip(self.menubar.title_nodes()) {
-            parts.named.push((format!("menu:{}", menu.title), *node));
-        }
-        // Toolbar: segmented groups on the left, play controls in the middle.
-        let tool_row = Rect::new(rect.x, rect.y + MENU_HEIGHT, rect.width, TOOLBAR_HEIGHT);
-        let tools = add(
-            ui,
-            root,
-            hstack(10.0, Edges::new(6.0, 4.0, 6.0, 4.0)),
-            place(tool_row),
-        );
-        let theme = self.theme.clone();
-        let _ = ui.set_style(tools, Some(NodeStyle::filled(theme.background)));
-        let group = |ui: &mut Ui| {
-            let g = add(
+            let panel_items: Vec<(String, bool)> = all_panels
+                .into_iter()
+                .map(|p| {
+                    let open = self.dock.is_open(&p);
+                    (p, open)
+                })
+                .collect();
+            self.menubar.menus = menus(
+                state.camera.mode,
+                &panel_items,
+                self.dock.maximized().is_some(),
+                !self.dock.floating().is_empty(),
+            );
+            let _ = self.menubar.build(
+                ui,
+                bar,
+                MENU_HEIGHT,
+                Some(&|n: NodeId| {
+                    old.layout_entries()
+                        .iter()
+                        .find(|e| e.id == n)
+                        .map(|e| e.rect)
+                }),
+            );
+            for (menu, node) in self.menubar.menus.iter().zip(self.menubar.title_nodes()) {
+                parts.named.push((format!("menu:{}", menu.title), *node));
+            }
+            // Toolbar: segmented groups on the left, play controls in the middle.
+            let tool_row = Rect::new(rect.x, rect.y + MENU_HEIGHT, rect.width, TOOLBAR_HEIGHT);
+            let tools = add(
+                ui,
+                root,
+                hstack(10.0, Edges::new(6.0, 4.0, 6.0, 4.0)),
+                place(tool_row),
+            );
+            let theme = self.theme.clone();
+            let _ = ui.set_style(tools, Some(NodeStyle::filled(theme.background)));
+            let group = |ui: &mut Ui| {
+                let g = add(
+                    ui,
+                    tools,
+                    hstack(2.0, Edges::all(2.0)),
+                    LayoutItem::size(Length::Auto, Length::Fill),
+                );
+                let _ = ui.set_style(g, Some(NodeStyle::filled(theme.panel).with_radius(5.0)));
+                g
+            };
+            let font = theme.font_size;
+            let toggle = |ui: &mut Ui,
+                          parts: &mut Parts,
+                          group: NodeId,
+                          label: &str,
+                          text: &str,
+                          on: bool,
+                          command: Command| {
+                let action = cmd(parts, command);
+                let width = text.chars().count() as f32 * font * 0.62 + 18.0;
+                let node = add(
+                    ui,
+                    group,
+                    button(text, action),
+                    LayoutItem::size(Length::Fixed(width), Length::Fill),
+                );
+                let _ = ui.set_style(node, Some(NodeStyle::transparent().with_radius(4.0)));
+                let _ = ui.set_colors(
+                    node,
+                    Some(WidgetColors {
+                        background: Some(if on {
+                            theme.button_active
+                        } else {
+                            Color::TRANSPARENT
+                        }),
+                        text: Some(if on {
+                            theme.text
+                        } else {
+                            theme.dim_text.lerp(theme.text, 0.5)
+                        }),
+                        ..WidgetColors::default()
+                    }),
+                );
+                parts.named.push((format!("button:{label}"), node));
+            };
+            let g = state.gizmo;
+            let gizmo = group(ui);
+            for (label, mode) in [
+                ("Move", GizmoMode::Move),
+                ("Rotate", GizmoMode::Rotate),
+                ("Scale", GizmoMode::Scale),
+            ] {
+                toggle(
+                    ui,
+                    &mut parts,
+                    gizmo,
+                    label,
+                    label,
+                    g.mode == mode,
+                    act(gizmo_mode(mode)),
+                );
+            }
+            let space = group(ui);
+            for (label, sp) in [("World", GizmoSpace::World), ("Local", GizmoSpace::Local)] {
+                let a = EditorAction::GizmoSet {
+                    mode: None,
+                    space: Some(sp),
+                    snap: None,
+                };
+                toggle(ui, &mut parts, space, label, label, g.space == sp, act(a));
+            }
+            let snap = EditorAction::GizmoSet {
+                mode: None,
+                space: None,
+                snap: Some(!g.snap),
+            };
+            toggle(ui, &mut parts, space, "Snap", "Snap", g.snap, act(snap));
+            let views = group(ui);
+            for (label, mode) in [("2D", ViewMode::TwoD), ("3D", ViewMode::ThreeD)] {
+                toggle(
+                    ui,
+                    &mut parts,
+                    views,
+                    label,
+                    label,
+                    state.camera.mode == mode,
+                    act(EditorAction::ViewMode { mode }),
+                );
+            }
+            let plugin_tools = &editor.plugins().tools;
+            if !plugin_tools.is_empty() {
+                let tg = group(ui);
+                toggle(
+                    ui,
+                    &mut parts,
+                    tg,
+                    "Select",
+                    "Select",
+                    state.tool.is_none(),
+                    act(EditorAction::ToolSelect { tool: None }),
+                );
+                for tool in plugin_tools {
+                    toggle(
+                        ui,
+                        &mut parts,
+                        tg,
+                        &tool.label,
+                        &tool.label,
+                        state.tool.as_deref() == Some(tool.id.as_str()),
+                        act(EditorAction::ToolSelect {
+                            tool: Some(tool.id.clone()),
+                        }),
+                    );
+                }
+            }
+            add(
                 ui,
                 tools,
-                hstack(2.0, Edges::all(2.0)),
-                LayoutItem::size(Length::Auto, Length::Fill),
+                Widget::Spacer,
+                LayoutItem::size(Length::Fill, Length::Fixed(row)),
             );
-            let _ = ui.set_style(g, Some(NodeStyle::filled(theme.panel).with_radius(5.0)));
-            g
-        };
-        let font = theme.font_size;
-        let toggle = |ui: &mut Ui,
-                      parts: &mut Parts,
-                      group: NodeId,
-                      label: &str,
-                      text: &str,
-                      on: bool,
-                      command: Command| {
-            let action = cmd(parts, command);
-            let width = text.chars().count() as f32 * font * 0.62 + 18.0;
+            let playing = group(ui);
+            toggle(
+                ui,
+                &mut parts,
+                playing,
+                "Play",
+                "▶  Play",
+                play == PlayMode::Playing,
+                act(EditorAction::Play { process: false }),
+            );
+            toggle(
+                ui,
+                &mut parts,
+                playing,
+                "Pause",
+                "❚❚  Pause",
+                play == PlayMode::Paused,
+                act(EditorAction::Pause {}),
+            );
+            toggle(
+                ui,
+                &mut parts,
+                playing,
+                "Step",
+                "▸❚  Step",
+                false,
+                act(EditorAction::Step { ticks: 1 }),
+            );
+            toggle(
+                ui,
+                &mut parts,
+                playing,
+                "Stop",
+                "■  Stop",
+                false,
+                act(EditorAction::Stop { keep: false }),
+            );
+            add(
+                ui,
+                tools,
+                Widget::Spacer,
+                LayoutItem::size(Length::Fill, Length::Fixed(row)),
+            );
+            // The command palette, for everything else.
+            let commands = group(ui);
+            let palette = cmd(&mut parts, Command::Palette);
             let node = add(
                 ui,
-                group,
-                button(text, action),
-                LayoutItem::size(Length::Fixed(width), Length::Fill),
+                commands,
+                button("Commands  Ctrl+Shift+P", palette),
+                LayoutItem::size(Length::Fixed(23.0 * font * 0.62 + 18.0), Length::Fill),
             );
             let _ = ui.set_style(node, Some(NodeStyle::transparent().with_radius(4.0)));
             let _ = ui.set_colors(
                 node,
                 Some(WidgetColors {
-                    background: Some(if on {
-                        theme.button_active
-                    } else {
-                        Color::TRANSPARENT
-                    }),
-                    text: Some(if on {
-                        theme.text
-                    } else {
-                        theme.dim_text.lerp(theme.text, 0.5)
-                    }),
+                    background: Some(Color::TRANSPARENT),
+                    text: Some(theme.dim_text),
                     ..WidgetColors::default()
                 }),
             );
-            parts.named.push((format!("button:{label}"), node));
-        };
-        let g = state.gizmo;
-        let gizmo = group(ui);
-        for (label, mode) in [
-            ("Move", GizmoMode::Move),
-            ("Rotate", GizmoMode::Rotate),
-            ("Scale", GizmoMode::Scale),
-        ] {
-            toggle(
-                ui,
-                &mut parts,
-                gizmo,
-                label,
-                label,
-                g.mode == mode,
-                act(gizmo_mode(mode)),
-            );
+            parts.named.push(("button:Commands".into(), node));
         }
-        let space = group(ui);
-        for (label, sp) in [("World", GizmoSpace::World), ("Local", GizmoSpace::Local)] {
-            let a = EditorAction::GizmoSet {
-                mode: None,
-                space: Some(sp),
-                snap: None,
-            };
-            toggle(ui, &mut parts, space, label, label, g.space == sp, act(a));
-        }
-        let snap = EditorAction::GizmoSet {
-            mode: None,
-            space: None,
-            snap: Some(!g.snap),
-        };
-        toggle(ui, &mut parts, space, "Snap", "Snap", g.snap, act(snap));
-        let views = group(ui);
-        for (label, mode) in [("2D", ViewMode::TwoD), ("3D", ViewMode::ThreeD)] {
-            toggle(
-                ui,
-                &mut parts,
-                views,
-                label,
-                label,
-                state.camera.mode == mode,
-                act(EditorAction::ViewMode { mode }),
-            );
-        }
-        let plugin_tools = &editor.plugins().tools;
-        if !plugin_tools.is_empty() {
-            let tg = group(ui);
-            toggle(
-                ui,
-                &mut parts,
-                tg,
-                "Select",
-                "Select",
-                state.tool.is_none(),
-                act(EditorAction::ToolSelect { tool: None }),
-            );
-            for tool in plugin_tools {
-                toggle(
-                    ui,
-                    &mut parts,
-                    tg,
-                    &tool.label,
-                    &tool.label,
-                    state.tool.as_deref() == Some(tool.id.as_str()),
-                    act(EditorAction::ToolSelect {
-                        tool: Some(tool.id.clone()),
-                    }),
-                );
-            }
-        }
-        add(
-            ui,
-            tools,
-            Widget::Spacer,
-            LayoutItem::size(Length::Fill, Length::Fixed(row)),
-        );
-        let playing = group(ui);
-        toggle(
-            ui,
-            &mut parts,
-            playing,
-            "Play",
-            "▶  Play",
-            play == PlayMode::Playing,
-            act(EditorAction::Play { process: false }),
-        );
-        toggle(
-            ui,
-            &mut parts,
-            playing,
-            "Pause",
-            "❚❚  Pause",
-            play == PlayMode::Paused,
-            act(EditorAction::Pause {}),
-        );
-        toggle(
-            ui,
-            &mut parts,
-            playing,
-            "Step",
-            "▸❚  Step",
-            false,
-            act(EditorAction::Step { ticks: 1 }),
-        );
-        toggle(
-            ui,
-            &mut parts,
-            playing,
-            "Stop",
-            "■  Stop",
-            false,
-            act(EditorAction::Stop { keep: false }),
-        );
-        add(
-            ui,
-            tools,
-            Widget::Spacer,
-            LayoutItem::size(Length::Fill, Length::Fixed(row)),
-        );
-        // The command palette, for everything else.
-        let commands = group(ui);
-        let palette = cmd(&mut parts, Command::Palette);
-        let node = add(
-            ui,
-            commands,
-            button("Commands  Ctrl+Shift+P", palette),
-            LayoutItem::size(Length::Fixed(23.0 * font * 0.62 + 18.0), Length::Fill),
-        );
-        let _ = ui.set_style(node, Some(NodeStyle::transparent().with_radius(4.0)));
-        let _ = ui.set_colors(
-            node,
-            Some(WidgetColors {
-                background: Some(Color::TRANSPARENT),
-                text: Some(theme.dim_text),
-                ..WidgetColors::default()
-            }),
-        );
-        parts.named.push(("button:Commands".into(), node));
         // Dock.
-        let dock_rect = Rect::new(
-            rect.x,
-            rect.y + MENU_HEIGHT + TOOLBAR_HEIGHT,
-            rect.width,
-            (rect.height - MENU_HEIGHT - TOOLBAR_HEIGHT - STATUS_HEIGHT).max(0.0),
-        );
+        let dock_rect = if floating {
+            rect
+        } else {
+            Rect::new(
+                rect.x,
+                rect.y + MENU_HEIGHT + TOOLBAR_HEIGHT,
+                rect.width,
+                (rect.height - MENU_HEIGHT - TOOLBAR_HEIGHT - STATUS_HEIGHT).max(0.0),
+            )
+        };
         let font = self.theme.font_size;
         let tab_width = |title: &str| measure.measure_style(title, TextStyle::Body, font).x;
         let origin = Vec2::new(rect.x, rect.y);
@@ -2439,92 +2891,94 @@ impl Workbench {
                 parts.named.push((name, node));
             }
         }
-        // Status bar.
-        let status_row = Rect::new(
-            rect.x,
-            rect.y + rect.height - STATUS_HEIGHT,
-            rect.width,
-            STATUS_HEIGHT,
-        );
-        let status_bar = add(
-            ui,
-            root,
-            hstack(0.0, Edges::new(8.0, 0.0, 8.0, 0.0)),
-            place(status_row),
-        );
-        let _ = ui.set_style(
-            status_bar,
-            Some(NodeStyle::filled(
-                self.theme.background.lerp(Color::BLACK, 0.18),
-            )),
-        );
-        parts.status = Some(add(
-            ui,
-            status_bar,
-            label(&self.status, TextStyle::Small),
-            LayoutItem::fill(),
-        ));
-        if let Some(context) = &self.context {
-            let _ = context.build(ui, row);
-        }
-        if let Some(text) = &self.palette {
-            self.palette_items = palette_matches(&editor.actions(), text);
-            let shown = self.palette_items.len().min(14);
-            let width = (rect.width * 0.5).clamp(320.0, 720.0);
-            let height = row * (shown as f32 + 2.0) + 16.0;
-            let pal = ui.add_root(
-                vstack(4.0, Edges::all(6.0)),
-                LayoutItem {
-                    width: Length::Fixed(width),
-                    height: Length::Fixed(height),
-                    offset: Vec2::new((rect.width - width) / 2.0, MENU_HEIGHT + 8.0),
-                    ..LayoutItem::auto()
-                },
-                Layer::Overlay,
-                false,
+        if !floating {
+            // Status bar.
+            let status_row = Rect::new(
+                rect.x,
+                rect.y + rect.height - STATUS_HEIGHT,
+                rect.width,
+                STATUS_HEIGHT,
             );
-            let theme = ui.theme().clone();
+            let status_bar = add(
+                ui,
+                root,
+                hstack(0.0, Edges::new(8.0, 0.0, 8.0, 0.0)),
+                place(status_row),
+            );
             let _ = ui.set_style(
-                pal,
-                Some(NodeStyle {
-                    background: Some(theme.panel_alt),
-                    border: Some(quasar_ui::Border {
-                        width: 1.0,
-                        color: theme.accent,
-                    }),
-                    radius: 4.0,
-                }),
+                status_bar,
+                Some(NodeStyle::filled(
+                    self.theme.background.lerp(Color::BLACK, 0.18),
+                )),
             );
-            let input = add(
+            parts.status = Some(add(
                 ui,
-                pal,
-                text_input(text, "type an action, or name key=value ..."),
-                LayoutItem::size(Length::Fill, Length::Fixed(row)),
-            );
-            let items: Vec<UiText> = self.palette_items[..shown]
-                .iter()
-                .map(|a| UiText::literal(format!("{}  —  {}", a.name, a.description)))
-                .collect();
-            let list = add(
-                ui,
-                pal,
-                Widget::List {
-                    items,
-                    selected: 0,
-                    scroll: 0,
-                    action: None,
-                },
+                status_bar,
+                label(&self.status, TextStyle::Small),
                 LayoutItem::fill(),
-            );
-            parts.palette_input = Some(input);
-            parts.palette_list = Some(list);
-            parts.named.push(("input:palette".into(), input));
-            parts.named.push(("palette".into(), list));
-        }
-        if let Some(form) = &self.form {
-            build_form(ui, form, rect, row, &mut parts, &mut cmd);
-        } else if let Some(recovery) = editor.scene_recovery() {
-            build_recovery(ui, editor, recovery, rect, row, &mut parts, &mut cmd);
+            ));
+            if let Some(context) = &self.context {
+                let _ = context.build(ui, row);
+            }
+            if let Some(text) = &self.palette {
+                self.palette_items = palette_matches(&editor.actions(), text);
+                let shown = self.palette_items.len().min(14);
+                let width = (rect.width * 0.5).clamp(320.0, 720.0);
+                let height = row * (shown as f32 + 2.0) + 16.0;
+                let pal = ui.add_root(
+                    vstack(4.0, Edges::all(6.0)),
+                    LayoutItem {
+                        width: Length::Fixed(width),
+                        height: Length::Fixed(height),
+                        offset: Vec2::new((rect.width - width) / 2.0, MENU_HEIGHT + 8.0),
+                        ..LayoutItem::auto()
+                    },
+                    Layer::Overlay,
+                    false,
+                );
+                let theme = ui.theme().clone();
+                let _ = ui.set_style(
+                    pal,
+                    Some(NodeStyle {
+                        background: Some(theme.panel_alt),
+                        border: Some(quasar_ui::Border {
+                            width: 1.0,
+                            color: theme.accent,
+                        }),
+                        radius: 4.0,
+                    }),
+                );
+                let input = add(
+                    ui,
+                    pal,
+                    text_input(text, "type an action, or name key=value ..."),
+                    LayoutItem::size(Length::Fill, Length::Fixed(row)),
+                );
+                let items: Vec<UiText> = self.palette_items[..shown]
+                    .iter()
+                    .map(|a| UiText::literal(format!("{}  —  {}", a.name, a.description)))
+                    .collect();
+                let list = add(
+                    ui,
+                    pal,
+                    Widget::List {
+                        items,
+                        selected: 0,
+                        scroll: 0,
+                        action: None,
+                    },
+                    LayoutItem::fill(),
+                );
+                parts.palette_input = Some(input);
+                parts.palette_list = Some(list);
+                parts.named.push(("input:palette".into(), input));
+                parts.named.push(("palette".into(), list));
+            }
+            if let Some(form) = &self.form {
+                build_form(ui, form, rect, row, &mut parts, &mut cmd);
+            } else if let Some(recovery) = editor.scene_recovery() {
+                build_recovery(ui, editor, recovery, rect, row, &mut parts, &mut cmd);
+            }
         }
         self.parts = parts;
     }
@@ -2672,7 +3126,7 @@ fn build_recovery(
     cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
 ) {
     let width = (rect.width * 0.4).clamp(420.0, 560.0);
-    let height = row * 6.0 + 44.0;
+    let height = row * 5.0 + 24.0;
     let backdrop = ui.add_root(
         Widget::Panel {
             layout: PanelLayout::Absolute,
@@ -2772,14 +3226,18 @@ fn gizmo_mode(mode: GizmoMode) -> EditorAction {
     }
 }
 
-fn menus(view: ViewMode, panels: &[(String, bool)], maximized: bool) -> Vec<Menu> {
+fn menus(view: ViewMode, panels: &[(String, bool)], maximized: bool, floating: bool) -> Vec<Menu> {
     let a = act_text;
     let mut window = vec![
         MenuItem::new("Maximize panel", "ui:maximize")
             .shortcut("Ctrl+M")
             .checked(maximized),
-        MenuItem::new("Reset layout", "ui:reset_layout"),
+        MenuItem::new("Float panel in a window", "ui:float"),
     ];
+    if floating {
+        window.push(MenuItem::new("Dock floating panels", "ui:dock_all"));
+    }
+    window.push(MenuItem::new("Reset layout", "ui:reset_layout"));
     for (i, (panel, open)) in panels.iter().enumerate() {
         let item = MenuItem::new(panel.clone(), format!("ui:panel:{panel}")).checked(*open);
         window.push(if i == 0 { item.separated() } else { item });

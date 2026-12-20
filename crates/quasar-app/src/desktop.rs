@@ -287,7 +287,13 @@ impl<A: DesktopApplication> Runner<A> {
             match request {
                 Request::Open(key, config) => {
                     let desktop = DesktopConfig::for_application(config.application_id.clone());
-                    let window = GameWindow::create_with_desktop(event_loop, &config, &desktop)?;
+                    let mut window =
+                        GameWindow::create_with_desktop(event_loop, &config, &desktop)?;
+                    // The same named actions (menu keys, shortcuts) work
+                    // in every window of the application.
+                    if let Some(main) = &self.window {
+                        let _ = window.input.set_bindings(main.input.bindings().clone());
+                    }
                     self.windows.open.insert(
                         key,
                         Secondary {

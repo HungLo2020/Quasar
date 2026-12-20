@@ -4,7 +4,8 @@
 //! [`crate::AppContext::open_window`] and draws them in its own
 //! [`crate::Application::render`].
 //!
-//! Each secondary window has its own input ([`crate::AppContext::window_input`],
+//! A secondary window starts with the main window's input bindings, so
+//! the same named actions work in it. Each secondary window has its own input ([`crate::AppContext::window_input`],
 //! a per-frame snapshot like the main one) and its events reach
 //! [`crate::DesktopApplication::secondary_window_event`]. A window opens at
 //! the start of the next frame ([`crate::DesktopApplication::window_opened`]

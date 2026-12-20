@@ -192,6 +192,17 @@ pub enum EditorAction {
         target: Option<String>,
         side: quasar_ui::dock::DockSide,
     },
+    /// Moves a panel into a window of its own (`rect`: `[x, y, width,
+    /// height]` on the screen).
+    #[serde(rename = "panel.float")]
+    PanelFloat {
+        panel: String,
+        #[serde(default)]
+        rect: Option<[f32; 4]>,
+    },
+    /// Puts a floating panel's window (all its panels) back where it was.
+    #[serde(rename = "panel.dock")]
+    PanelDock { panel: String },
     #[serde(rename = "play")]
     Play {
         /// Run the game as its own process (the project's `play_command`)
@@ -766,6 +777,21 @@ pub fn catalog() -> Vec<ActionInfo> {
                 json!({"panel": {"type": "string"}, "target": {"type": "string"}, "side": side_schema()}),
                 &["panel", "side"],
             ),
+            false,
+        ),
+        info(
+            "panel.float",
+            "Tears a panel off into a window of its own (the window shows it when one is open), at `rect` [x, y, width, height] on the screen or where the window likes. The Viewport stays. `panel.dock` puts it back.",
+            object(
+                json!({"panel": {"type": "string"}, "rect": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}}),
+                &["panel"],
+            ),
+            false,
+        ),
+        info(
+            "panel.dock",
+            "Puts a floating panel's window back in the main window: its panels return where they were.",
+            object(json!({"panel": {"type": "string"}}), &["panel"]),
             false,
         ),
         info(

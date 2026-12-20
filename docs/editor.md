@@ -228,6 +228,14 @@ can use):
 - **Many tabs**: when a stack's tabs don't fit, its tab bar scrolls with the
   wheel or the ‹ › buttons at its right end; a tab you show or move there
   scrolls into view.
+- **Tear off**: drag a tab out of the window and let go, or choose Window >
+  Float panel in a window, to give that panel an OS window of its own (put it
+  on a second monitor). Drag more tabs into it, or drag one out of it to give
+  it another window. To dock it back, drag its tab onto the main window (it
+  lands where a drop there would: beside a panel, into a stack or on an edge),
+  close the window (its panels return where they were), or choose Window >
+  Dock floating panels. Floating windows are part of the saved layout and
+  reopen where they were. The Viewport stays in the main window.
 - **Maximize**: double-click a tab, or Window > Maximize panel (Ctrl+M), to
   give its stack the whole window; again to restore. Window > Reset layout
   brings back the default arrangement.
@@ -241,8 +249,11 @@ viewport or moving an asset.
 The layout is saved with the editor session. Agents arrange panels with
 `panel.move {"panel": "Terminal", "side": "right"}` (a window edge),
 `panel.move {"panel": "History", "target": "Inspector", "side": "bottom"}`,
-`panel.close` and `panel.open`, or replace the whole layout with
-`layout.set`.
+`panel.close` and `panel.open`, tear one off with `panel.float {"panel":
+"Terminal", "rect": [1700, 40, 720, 420]}` (`rect` is optional: x, y, width,
+height on the screen) and dock it back with `panel.dock {"panel": "Terminal"}`,
+or replace the whole layout with `layout.set` (floating windows are its
+`floating` list).
 
 ### Command palette, shortcuts and themes
 
