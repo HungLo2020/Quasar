@@ -14,6 +14,8 @@ lock exists. Multiple devices/instances can coexist.
 renderers accept the same target and device. Prepare native command buffers,
 order them with application-created buffers, and submit with `gpu.queue.submit`.
 `record_and_submit` is optional convenience; encoding can also be fully manual.
+`bind_entries([(0, buffer.as_entire_binding()), (2, view)])` builds
+bind group entries from `(binding, resource)` pairs.
 
 `FrameSurface::for_window(Arc<Window>, width, height)` returns `(Gpu, FrameSurface)`.
 `for_window_with_descriptor` additionally accepts native instance options.

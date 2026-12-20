@@ -332,25 +332,19 @@ impl OutlineRenderer {
                     gpu.device.create_bind_group(&BindGroupDescriptor {
                         label: Some("outline mask"),
                         layout: &self.mask_layout,
-                        entries: &[
-                            BindGroupEntry {
-                                binding: 0,
-                                resource: draws[*start]
+                        entries: &bind_entries([
+                            (
+                                0,
+                                draws[*start]
                                     .mesh
                                     .vertices
                                     .as_ref()
                                     .unwrap()
                                     .as_entire_binding(),
-                            },
-                            BindGroupEntry {
-                                binding: 1,
-                                resource: self.instances.as_ref().unwrap().as_entire_binding(),
-                            },
-                            BindGroupEntry {
-                                binding: 2,
-                                resource: self.batches[run].as_entire_binding(),
-                            },
-                        ],
+                            ),
+                            (1, self.instances.as_ref().unwrap().as_entire_binding()),
+                            (2, self.batches[run].as_entire_binding()),
+                        ]),
                     }),
                 );
             }
@@ -424,16 +418,10 @@ impl OutlineRenderer {
             let group = gpu.device.create_bind_group(&BindGroupDescriptor {
                 label: Some("outline composite"),
                 layout: &self.composite_layout,
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: BindingResource::TextureView(mask_view),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: self.styles.as_entire_binding(),
-                    },
-                ],
+                entries: &bind_entries([
+                    (0, BindingResource::TextureView(mask_view)),
+                    (1, self.styles.as_entire_binding()),
+                ]),
             });
             {
                 let colors = [Some(RenderPassColorAttachment {

@@ -704,28 +704,13 @@ impl SkinningPass {
             mesh.group = Some(gpu.device.create_bind_group(&BindGroupDescriptor {
                 label: Some("skinning"),
                 layout: &self.layout,
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: mesh.bind_pose.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: mesh.influences.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 2,
-                        resource: mesh.palette.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 3,
-                        resource: output.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 4,
-                        resource: mesh.params.as_entire_binding(),
-                    },
-                ],
+                entries: &bind_entries([
+                    (0, mesh.bind_pose.as_entire_binding()),
+                    (1, mesh.influences.as_entire_binding()),
+                    (2, mesh.palette.as_entire_binding()),
+                    (3, output.as_entire_binding()),
+                    (4, mesh.params.as_entire_binding()),
+                ]),
             }));
         }
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
@@ -789,28 +774,13 @@ impl SkinningPass {
             crowd.group = Some(gpu.device.create_bind_group(&BindGroupDescriptor {
                 label: Some("skinned crowd"),
                 layout: &self.layout,
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: crowd.bind_pose.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: crowd.influences.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 2,
-                        resource: crowd.palette.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 3,
-                        resource: crowd.output.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 4,
-                        resource: crowd.params.as_entire_binding(),
-                    },
-                ],
+                entries: &bind_entries([
+                    (0, crowd.bind_pose.as_entire_binding()),
+                    (1, crowd.influences.as_entire_binding()),
+                    (2, crowd.palette.as_entire_binding()),
+                    (3, crowd.output.as_entire_binding()),
+                    (4, crowd.params.as_entire_binding()),
+                ]),
             }));
         }
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {

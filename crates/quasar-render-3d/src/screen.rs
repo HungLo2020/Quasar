@@ -240,20 +240,17 @@ impl ScreenEffects {
             let group = gpu.device.create_bind_group(&BindGroupDescriptor {
                 label: Some(entry),
                 layout: &self.layout,
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: BindingResource::TextureView(scene.depth_view()),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: BindingResource::Buffer(BufferBinding {
+                entries: &bind_entries([
+                    (0, BindingResource::TextureView(scene.depth_view())),
+                    (
+                        1,
+                        BindingResource::Buffer(BufferBinding {
                             buffer: &self.params,
                             offset: slot * PARAM_BYTES,
                             size: BufferSize::new(PARAM_BYTES),
                         }),
-                    },
-                ],
+                    ),
+                ]),
             });
             let colors = [Some(RenderPassColorAttachment {
                 view: &scene.target().color,

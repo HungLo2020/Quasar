@@ -351,16 +351,10 @@ impl ParticleSystem {
         let simulate_group = gpu.device.create_bind_group(&BindGroupDescriptor {
             label: Some("particle simulate"),
             layout: &simulate_layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: particles.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: step.as_entire_binding(),
-                },
-            ],
+            entries: &bind_entries([
+                (0, particles.as_entire_binding()),
+                (1, step.as_entire_binding()),
+            ]),
         });
         let draw_layout = gpu
             .device
@@ -745,28 +739,13 @@ impl ParticleSystem {
             self.draw_group = Some(gpu.device.create_bind_group(&BindGroupDescriptor {
                 label: Some("particle draw"),
                 layout: &self.draw_layout,
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: self.particles.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 2,
-                        resource: self.view.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 3,
-                        resource: BindingResource::TextureView(sprite),
-                    },
-                    BindGroupEntry {
-                        binding: 4,
-                        resource: BindingResource::Sampler(&self.sampler),
-                    },
-                    BindGroupEntry {
-                        binding: 5,
-                        resource: BindingResource::TextureView(depth),
-                    },
-                ],
+                entries: &bind_entries([
+                    (0, self.particles.as_entire_binding()),
+                    (2, self.view.as_entire_binding()),
+                    (3, BindingResource::TextureView(sprite)),
+                    (4, BindingResource::Sampler(&self.sampler)),
+                    (5, BindingResource::TextureView(depth)),
+                ]),
             }));
         }
         let colors = [Some(RenderPassColorAttachment {

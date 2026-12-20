@@ -151,6 +151,14 @@ pub fn validation_scope<T>(gpu: &Gpu, operation: impl FnOnce() -> T) -> Graphics
     }
 }
 
+/// Bind group entries from `(binding, resource)` pairs, for
+/// `BindGroupDescriptor::entries`.
+pub fn bind_entries<'a, const N: usize>(
+    entries: [(u32, BindingResource<'a>); N],
+) -> [BindGroupEntry<'a>; N] {
+    entries.map(|(binding, resource)| BindGroupEntry { binding, resource })
+}
+
 /// Grow a native COPY_DST buffer without invalidating references held by older commands.
 /// Returns true when bindings must be recreated. Callers encode their writes in command order.
 pub fn grow_buffer(

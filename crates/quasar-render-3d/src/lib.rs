@@ -40,7 +40,7 @@ pub use props::{
     MAX_PROP_LODS, PreparedProps, PropCull, PropInstance, PropKindId, PropMeshId, PropPassOptions,
     PropRenderer, PropSet, PropShading, PropStats, PropView,
 };
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget, error, texture_2d};
+use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries, error, texture_2d};
 /// Shared math types and conventions (re-exported for convenience).
 pub use quasar_math;
 pub use screen::{EdgeSettings, GodRaySource, GodRays, ScreenEffects};

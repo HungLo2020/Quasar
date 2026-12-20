@@ -575,28 +575,13 @@ impl ShadowRenderState3D {
                         let group = gpu.device.create_bind_group(&BindGroupDescriptor {
                             label: Some("shadow draw"),
                             layout: &self.bindings,
-                            entries: &[
-                                BindGroupEntry {
-                                    binding: 0,
-                                    resource: BindingResource::TextureView(&b.1),
-                                },
-                                BindGroupEntry {
-                                    binding: 1,
-                                    resource: b.0.vertices.as_ref().unwrap().as_entire_binding(),
-                                },
-                                BindGroupEntry {
-                                    binding: 2,
-                                    resource: self.batch_buffer.as_entire_binding(),
-                                },
-                                BindGroupEntry {
-                                    binding: 7,
-                                    resource: cache.instances.as_ref().unwrap().as_entire_binding(),
-                                },
-                                BindGroupEntry {
-                                    binding: 16,
-                                    resource: BindingResource::Sampler(&b.2),
-                                },
-                            ],
+                            entries: &bind_entries([
+                                (0, BindingResource::TextureView(&b.1)),
+                                (1, b.0.vertices.as_ref().unwrap().as_entire_binding()),
+                                (2, self.batch_buffer.as_entire_binding()),
+                                (7, cache.instances.as_ref().unwrap().as_entire_binding()),
+                                (16, BindingResource::Sampler(&b.2)),
+                            ]),
                         });
                         cache.groups.insert(key, group.clone());
                         group

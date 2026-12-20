@@ -261,32 +261,14 @@ impl DecalRenderer {
                 groups.push(gpu.device.create_bind_group(&BindGroupDescriptor {
                     label: Some("decals"),
                     layout: &self.layout,
-                    entries: &[
-                        BindGroupEntry {
-                            binding: 0,
-                            resource: self.decals.as_ref().unwrap().as_entire_binding(),
-                        },
-                        BindGroupEntry {
-                            binding: 1,
-                            resource: self.frame.as_entire_binding(),
-                        },
-                        BindGroupEntry {
-                            binding: 2,
-                            resource: BindingResource::TextureView(scene.depth_view()),
-                        },
-                        BindGroupEntry {
-                            binding: 3,
-                            resource: BindingResource::TextureView(decals[*start].texture_view),
-                        },
-                        BindGroupEntry {
-                            binding: 4,
-                            resource: BindingResource::Sampler(&self.sampler),
-                        },
-                        BindGroupEntry {
-                            binding: 5,
-                            resource: self.batches[run].as_entire_binding(),
-                        },
-                    ],
+                    entries: &bind_entries([
+                        (0, self.decals.as_ref().unwrap().as_entire_binding()),
+                        (1, self.frame.as_entire_binding()),
+                        (2, BindingResource::TextureView(scene.depth_view())),
+                        (3, BindingResource::TextureView(decals[*start].texture_view)),
+                        (4, BindingResource::Sampler(&self.sampler)),
+                        (5, self.batches[run].as_entire_binding()),
+                    ]),
                 }));
             }
             run_uploads.encode(gpu, &mut encoder, "decal batch uploads");

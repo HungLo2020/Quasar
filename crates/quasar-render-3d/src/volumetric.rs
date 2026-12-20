@@ -311,32 +311,14 @@ impl VolumetricFog {
             let group = gpu.device.create_bind_group(&BindGroupDescriptor {
                 label: Some("volumetric fog"),
                 layout: &self.layout,
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: BindingResource::TextureView(scene.depth_view()),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: self.params.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 3,
-                        resource: self.lights.as_ref().unwrap().as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 5,
-                        resource: BindingResource::TextureView(&self.no_shadow),
-                    },
-                    BindGroupEntry {
-                        binding: 6,
-                        resource: self.shadow_records.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 21,
-                        resource: BindingResource::Sampler(&self.comparison),
-                    },
-                ],
+                entries: &bind_entries([
+                    (0, BindingResource::TextureView(scene.depth_view())),
+                    (1, self.params.as_entire_binding()),
+                    (3, self.lights.as_ref().unwrap().as_entire_binding()),
+                    (5, BindingResource::TextureView(&self.no_shadow)),
+                    (6, self.shadow_records.as_entire_binding()),
+                    (21, BindingResource::Sampler(&self.comparison)),
+                ]),
             });
             let colors = [Some(RenderPassColorAttachment {
                 view: &scene.target().color,

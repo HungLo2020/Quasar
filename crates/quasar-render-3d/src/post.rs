@@ -861,28 +861,19 @@ impl PostChain {
                 let group = gpu.device.create_bind_group(&BindGroupDescriptor {
                     label: Some("post chain pass"),
                     layout: &self.layout,
-                    entries: &[
-                        BindGroupEntry {
-                            binding: 0,
-                            resource: BindingResource::TextureView(&pass.source),
-                        },
-                        BindGroupEntry {
-                            binding: 1,
-                            resource: BindingResource::Sampler(&self.sampler),
-                        },
-                        BindGroupEntry {
-                            binding: 2,
-                            resource: BindingResource::Buffer(BufferBinding {
+                    entries: &bind_entries([
+                        (0, BindingResource::TextureView(&pass.source)),
+                        (1, BindingResource::Sampler(&self.sampler)),
+                        (
+                            2,
+                            BindingResource::Buffer(BufferBinding {
                                 buffer: &params,
                                 offset: 0,
                                 size: BufferSize::new(PARAM_BYTES),
                             }),
-                        },
-                        BindGroupEntry {
-                            binding: 3,
-                            resource: BindingResource::TextureView(&pass.bloom),
-                        },
-                    ],
+                        ),
+                        (3, BindingResource::TextureView(&pass.bloom)),
+                    ]),
                 });
                 self.groups.insert(group_key.clone(), group);
             }

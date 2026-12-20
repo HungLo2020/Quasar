@@ -34,7 +34,7 @@ pub use hybrid::{HybridCommands, HybridFrame, Stage};
 pub use materials::{MaterialDef, MaterialFilter, VoxelMaterials};
 
 use quasar_frame::{
-    Gpu, GraphicsResult, RenderTarget, error, texture_2d, validation_scope as checked,
+    Gpu, GraphicsResult, RenderTarget, bind_entries, error, texture_2d, validation_scope as checked,
 };
 use quasar_math::{DMat4, DVec3, IVec3, Mat4, Vec3};
 use quasar_render_3d::{
@@ -1678,53 +1678,25 @@ impl VoxelRenderer {
         let group = gpu.device.create_bind_group(&BindGroupDescriptor {
             label: Some("voxel draw"),
             layout: &self.layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(&self.materials.view),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Sampler(&self.materials.sampler),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: self.materials.table.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: self.lights_buffer.as_ref().unwrap().as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: BindingResource::TextureView(shadow_view),
-                },
-                BindGroupEntry {
-                    binding: 6,
-                    resource: self.shadow_buffer.as_ref().unwrap().as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 7,
-                    resource: self.instance_buffer.as_ref().unwrap().as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 8,
-                    resource: self.streams[stream as usize].buffers[page as usize]
-                        .as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 9,
-                    resource: self.frame_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 10,
-                    resource: self.grid_buffer.as_ref().unwrap().as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 21,
-                    resource: BindingResource::Sampler(&self.comparison),
-                },
-            ],
+            entries: &bind_entries([
+                (0, BindingResource::TextureView(&self.materials.view)),
+                (1, BindingResource::Sampler(&self.materials.sampler)),
+                (2, self.materials.table.as_entire_binding()),
+                (3, self.lights_buffer.as_ref().unwrap().as_entire_binding()),
+                (5, BindingResource::TextureView(shadow_view)),
+                (6, self.shadow_buffer.as_ref().unwrap().as_entire_binding()),
+                (
+                    7,
+                    self.instance_buffer.as_ref().unwrap().as_entire_binding(),
+                ),
+                (
+                    8,
+                    self.streams[stream as usize].buffers[page as usize].as_entire_binding(),
+                ),
+                (9, self.frame_buffer.as_entire_binding()),
+                (10, self.grid_buffer.as_ref().unwrap().as_entire_binding()),
+                (21, BindingResource::Sampler(&self.comparison)),
+            ]),
         });
         self.groups.insert(key, group.clone());
         group
@@ -2027,24 +1999,12 @@ impl VoxelRenderer {
                 let group = gpu.device.create_bind_group(&BindGroupDescriptor {
                     label: Some("voxel cull"),
                     layout: &self.cull_layout,
-                    entries: &[
-                        BindGroupEntry {
-                            binding: 0,
-                            resource: self.cull_records.as_ref().unwrap().as_entire_binding(),
-                        },
-                        BindGroupEntry {
-                            binding: 1,
-                            resource: self.grid_buffer.as_ref().unwrap().as_entire_binding(),
-                        },
-                        BindGroupEntry {
-                            binding: 2,
-                            resource: self.cull_planes.as_entire_binding(),
-                        },
-                        BindGroupEntry {
-                            binding: 3,
-                            resource: self.cull_args.as_ref().unwrap().as_entire_binding(),
-                        },
-                    ],
+                    entries: &bind_entries([
+                        (0, self.cull_records.as_ref().unwrap().as_entire_binding()),
+                        (1, self.grid_buffer.as_ref().unwrap().as_entire_binding()),
+                        (2, self.cull_planes.as_entire_binding()),
+                        (3, self.cull_args.as_ref().unwrap().as_entire_binding()),
+                    ]),
                 });
                 self.cull_group = Some((self.resources_generation, group));
             }
