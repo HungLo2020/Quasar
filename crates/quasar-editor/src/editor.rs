@@ -84,6 +84,11 @@ pub struct Editor {
     /// State kept by built-in subsystems and plugins, one value per type
     /// (the code editor's open files, terminals).
     extensions: BTreeMap<std::any::TypeId, Box<dyn std::any::Any + Send>>,
+    /// The session revision the last scene recovery copy holds.
+    scene_autosaved: Option<u64>,
+    /// A scene recovery copy an earlier editor left, not yet taken or
+    /// discarded (see [`crate::recovery`]).
+    scene_recovery: Option<crate::recovery::SceneRecovery>,
 }
 
 impl std::fmt::Debug for Editor {
@@ -130,6 +135,8 @@ impl Editor {
             plugins: Plugins::default(),
             stats: Default::default(),
             extensions: BTreeMap::new(),
+            scene_autosaved: None,
+            scene_recovery: None,
         })
     }
 
@@ -162,6 +169,107 @@ impl Editor {
     /// Writes recovery copies of unsaved documents; returns their paths.
     pub fn autosave_documents(&mut self) -> Result<Vec<String>, String> {
         self.docs.autosave()
+    }
+
+    /// Whether the scene or a document has unsaved changes.
+    pub fn has_unsaved(&self) -> bool {
+        self.session.is_dirty() || self.docs.any_dirty()
+    }
+
+    /// Writes recovery copies of the scene and documents with unsaved
+    /// changes (see [`crate::recovery`]); returns what was written (`scene`
+    /// for the scene, documents by path).
+    pub fn autosave(&mut self) -> Result<Vec<String>, String> {
+        let mut written = Vec::new();
+        if self.autosave_scene()? {
+            written.push("scene".to_owned());
+        }
+        written.extend(self.docs.autosave()?);
+        Ok(written)
+    }
+
+    /// Writes a recovery copy of the scene if it changed since the last
+    /// one. Never while an earlier editor's copy waits to be recovered or
+    /// discarded (it would be lost).
+    pub fn autosave_scene(&mut self) -> Result<bool, String> {
+        let revision = self.session.revision();
+        if !self.session.is_dirty()
+            || self.scene_autosaved == Some(revision)
+            || self.scene_recovery.is_some()
+        {
+            return Ok(false);
+        }
+        let Some(dir) = self.docs.recovery_dir().map(Path::to_path_buf) else {
+            return Ok(false);
+        };
+        let scene = self.scene();
+        crate::recovery::write(
+            &dir,
+            self.state.scene_path.as_deref(),
+            &scene.to_text(),
+            scene.nodes.len(),
+        )?;
+        self.scene_autosaved = Some(revision);
+        Ok(true)
+    }
+
+    /// The recovery copy an editor that stopped without saving left for
+    /// this scene, until it is recovered or discarded (`scene.recover`).
+    pub fn scene_recovery(&self) -> Option<&crate::recovery::SceneRecovery> {
+        self.scene_recovery.as_ref()
+    }
+
+    /// Looks for a recovery copy of the open scene (the editor does when a
+    /// scene opens; call it after changing the recovery folder).
+    pub fn check_scene_recovery(&mut self) {
+        self.scene_recovery = self
+            .docs
+            .recovery_dir()
+            .and_then(|dir| crate::recovery::find(dir, self.state.scene_path.as_deref()));
+    }
+
+    /// Deletes this editor's recovery copy of the scene (the scene was
+    /// saved, or closed on purpose). A copy an earlier editor left and
+    /// nobody has looked at yet stays.
+    pub fn drop_scene_copy(&mut self) {
+        if self.scene_recovery.is_none()
+            && let Some(dir) = self.docs.recovery_dir()
+        {
+            crate::recovery::remove(dir, self.state.scene_path.as_deref());
+        }
+        self.scene_autosaved = None;
+    }
+
+    fn recover_scene(&mut self, discard: bool) -> Result<Value, String> {
+        let Some(info) = self.scene_recovery.clone() else {
+            return Err("there is no recovery copy of this scene".into());
+        };
+        let dir = self
+            .docs
+            .recovery_dir()
+            .map(Path::to_path_buf)
+            .ok_or("recovery copies are turned off")?;
+        let path = self.state.scene_path.clone();
+        if discard {
+            crate::recovery::remove(&dir, path.as_deref());
+            self.scene_recovery = None;
+            return self.bump();
+        }
+        let text = crate::recovery::read(&dir, path.as_deref())?;
+        let scene = Scene::from_text(&text).map_err(|e| format!("recovery copy: {e}"))?;
+        let mut session = EditSession::new(
+            scene,
+            self.schema.clone(),
+            DirAssets(self.assets_root.clone()),
+        )
+        .map_err(|e| format!("recovery copy: {e}"))?;
+        session.mark_unsaved();
+        self.session = session;
+        self.scene_epoch += 1;
+        self.state.selection.clear();
+        self.scene_recovery = None;
+        self.bump()?;
+        Ok(json!({"nodes": info.nodes, "written": info.written}))
     }
 
     /// Appends every performed action to `path` (JSON lines), so what a
@@ -725,7 +833,11 @@ impl Editor {
             && (action.edits_scene()
                 || matches!(
                     action,
-                    A::Undo {} | A::Redo {} | A::SceneOpen { .. } | A::SceneNew { .. }
+                    A::Undo {}
+                        | A::Redo {}
+                        | A::SceneOpen { .. }
+                        | A::SceneNew { .. }
+                        | A::SceneRecover { discard: false }
                 ))
         {
             return Err("stop play mode before editing the scene".into());
@@ -828,6 +940,8 @@ impl Editor {
                 self.open_session(session, path.map(|p| self.resolve(&p)));
                 self.bump()
             }
+            A::SceneAutosave {} => Ok(json!(self.autosave_scene()?)),
+            A::SceneRecover { discard } => self.recover_scene(discard),
             A::SceneOpen { path } => {
                 let path = self.resolve(&path);
                 let text = std::fs::read_to_string(&path)
@@ -855,6 +969,13 @@ impl Editor {
                 }
                 std::fs::write(&path, self.scene().to_text())
                     .map_err(|e| format!("{}: {e}", path.display()))?;
+                // Saved: this editor's copy (under the old name too, if
+                // the scene had none) and any offered copy are moot.
+                self.scene_recovery = None;
+                self.drop_scene_copy();
+                if let Some(dir) = self.docs.recovery_dir() {
+                    crate::recovery::remove(dir, Some(&path));
+                }
                 self.session.mark_saved();
                 self.state.scene_path = Some(path.clone());
                 self.revision += 1;
@@ -1392,9 +1513,11 @@ impl Editor {
     }
 
     fn open_session(&mut self, session: EditSession, path: Option<PathBuf>) {
+        self.drop_scene_copy();
         self.session = session;
         self.scene_epoch += 1;
         self.state.scene_path = path;
+        self.check_scene_recovery();
         self.state.selection.clear();
         self.state.hidden.clear();
         self.state.locked.clear();
@@ -1413,6 +1536,12 @@ impl Editor {
         let mut v = serde_json::to_value(&self.state).unwrap_or(Value::Null);
         if let Value::Object(o) = &mut v {
             o.insert("dirty".into(), Value::Bool(self.session.is_dirty()));
+            if let Some(r) = &self.scene_recovery {
+                o.insert(
+                    "recovery".into(),
+                    json!({"written": r.written, "nodes": r.nodes, "age": r.age()}),
+                );
+            }
             o.insert("documents_dirty".into(), Value::Bool(self.docs.any_dirty()));
             o.insert("scene".into(), Value::String(self.scene().name.clone()));
             o.insert(

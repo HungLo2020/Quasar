@@ -32,6 +32,7 @@
 pub mod access;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
+pub mod cursor;
 mod fullscreen;
 pub mod input;
 #[cfg(all(target_os = "linux", feature = "x11"))]
@@ -40,6 +41,7 @@ mod x11_keymap;
 pub use access::ScreenReader;
 #[cfg(feature = "clipboard")]
 pub use clipboard::Clipboard;
+pub use cursor::CursorShape;
 pub use fullscreen::{
     FullscreenMode, FullscreenOutcome, VideoModeInfo, WindowPlatform, select_video_mode,
 };
@@ -519,6 +521,8 @@ pub struct GameWindow {
     desktop_error: Option<String>,
     platform: WindowPlatform,
     capture: std::cell::Cell<CursorCapture>,
+    /// The pointer shape last set (so setting the same one is free).
+    cursor_shape: std::cell::Cell<CursorShape>,
     fullscreen_mode: std::cell::Cell<FullscreenMode>,
     windowed_geometry: std::cell::Cell<Option<WindowedGeometry>>,
     /// X11: the connection that reads the keymap and reports XKB group
@@ -673,6 +677,7 @@ impl GameWindow {
             desktop_error: None,
             platform,
             capture: std::cell::Cell::new(CursorCapture::None),
+            cursor_shape: std::cell::Cell::new(CursorShape::Default),
             fullscreen_mode: std::cell::Cell::new(fullscreen_mode),
             windowed_geometry: std::cell::Cell::new(None),
             #[cfg(all(target_os = "linux", feature = "x11"))]
@@ -993,6 +998,20 @@ impl GameWindow {
         }
         self.window.set_cursor_visible(!capture);
         Ok(())
+    }
+
+    /// Sets what the pointer looks like over this window. Setting the
+    /// shape already shown does nothing, so a host can call this every
+    /// frame with what is under the pointer.
+    pub fn set_cursor_shape(&self, shape: CursorShape) {
+        if self.cursor_shape.replace(shape) != shape {
+            self.window.set_cursor(shape.icon());
+        }
+    }
+
+    /// The pointer shape last set with [`Self::set_cursor_shape`].
+    pub fn cursor_shape(&self) -> CursorShape {
+        self.cursor_shape.get()
     }
 
     /// The active cursor capture mode.

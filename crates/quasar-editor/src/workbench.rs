@@ -18,6 +18,7 @@ use crate::state::{CameraState, GizmoMode, GizmoSpace, PlayMode, ViewMode};
 use crate::view::{self, GizmoDrag, GizmoHandle, ViewCamera, ViewPaint};
 use crate::xform::{self, Xform};
 use crate::{AssetBrowser, EditCommand, Editor};
+use quasar_ui::CursorHint;
 use quasar_ui::dock::{DockArea, DockAreaEvent, DockAxis, DockFrame, DockLayout, DockNode};
 use quasar_ui::menu::{ContextMenu, Menu, MenuBar, MenuEvent, MenuItem};
 use quasar_ui::property::{PropertyGrid, PropertyRow, PropertyValue};
@@ -546,9 +547,40 @@ impl Workbench {
         self.dock.frame()
     }
 
-    /// The pointer shape the dock asks for (resize arrows over splitters).
-    pub fn cursor(&self) -> quasar_ui::dock::DockCursor {
-        self.dock.cursor()
+    /// The pointer shape for what is under the pointer: resize arrows over
+    /// splitters, a hand while dragging in the viewport or moving an asset,
+    /// a crosshair for a viewport tool, an I-beam over text.
+    pub fn cursor(&self, editor: &Editor) -> CursorHint {
+        let dock = self.dock.cursor();
+        if dock != CursorHint::Default {
+            return dock;
+        }
+        match &self.drag {
+            Some(Drag::Camera { .. } | Drag::Gizmo(_)) => return CursorHint::Grabbing,
+            Some(Drag::Asset { active: true, .. }) => return CursorHint::Grabbing,
+            Some(Drag::Tool { .. }) => return CursorHint::Crosshair,
+            Some(Drag::Asset { .. }) | None => {}
+        }
+        let Some(p) = self.last_pointer else {
+            return CursorHint::Default;
+        };
+        if self.viewport_rect().is_some_and(|r| r.contains(p)) {
+            return if self.hot.is_some() {
+                CursorHint::Grab
+            } else if editor.state().tool.is_some() {
+                CursorHint::Crosshair
+            } else {
+                CursorHint::Default
+            };
+        }
+        let over = |node: Option<NodeId>| {
+            node.and_then(|n| self.node_rect(n))
+                .is_some_and(|r| r.contains(p))
+        };
+        if over(self.code.code_node()) || over(self.code.term_node()) {
+            return CursorHint::Text;
+        }
+        self.ui.cursor_at(Some(p))
     }
 
     /// The viewport's rectangle, when the viewport panel is showing.
@@ -1262,6 +1294,9 @@ impl Workbench {
         if let Some(change) = self.dock.pointer(pointer, input.primary_down) {
             self.dock_changed(editor, change);
         }
+        if let Some(change) = self.dock.wheel(pointer, input.scroll) {
+            self.dock_changed(editor, change);
+        }
         self.code.update(editor, &self.ui, input.pointer);
         if let Some(status) = self.code.status.take() {
             self.status = status;
@@ -1279,8 +1314,8 @@ impl Workbench {
     }
 
     /// About once a second, notices files of open documents changed by
-    /// other programs; while something is unsaved, writes recovery
-    /// copies every [`crate::docs::AUTOSAVE_SECONDS`].
+    /// other programs; while the scene or a document is unsaved, writes
+    /// recovery copies every [`crate::docs::AUTOSAVE_SECONDS`].
     fn watch_documents(&mut self, editor: &mut Editor, dt: f32) {
         self.disk_age += dt;
         if self.disk_age >= 1.0 {
@@ -1289,14 +1324,14 @@ impl Workbench {
                 self.status = change.message();
             }
         }
-        if !editor.documents().any_dirty() {
+        if !editor.has_unsaved() {
             self.autosave_age = 0.0;
             return;
         }
         self.autosave_age += dt;
         if self.autosave_age >= crate::docs::AUTOSAVE_SECONDS {
             self.autosave_age = 0.0;
-            if let Err(e) = editor.autosave_documents() {
+            if let Err(e) = editor.autosave() {
                 self.status = format!("autosave failed: {e}");
             }
         }
@@ -2488,6 +2523,8 @@ impl Workbench {
         }
         if let Some(form) = &self.form {
             build_form(ui, form, rect, row, &mut parts, &mut cmd);
+        } else if let Some(recovery) = editor.scene_recovery() {
+            build_recovery(ui, editor, recovery, rect, row, &mut parts, &mut cmd);
         }
         self.parts = parts;
     }
@@ -2622,6 +2659,100 @@ fn build_form(
     let b = add(ui, buttons, button(&form.title, a), fixed(150.0, row));
     accent_button(ui, b);
     parts.named.push(("button:form submit".into(), b));
+}
+
+/// The dialog offering a scene recovery copy: restore it or discard it.
+fn build_recovery(
+    ui: &mut Ui,
+    editor: &Editor,
+    recovery: &crate::recovery::SceneRecovery,
+    rect: Rect,
+    row: f32,
+    parts: &mut Parts,
+    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
+) {
+    let width = (rect.width * 0.4).clamp(420.0, 560.0);
+    let height = row * 6.0 + 44.0;
+    let backdrop = ui.add_root(
+        Widget::Panel {
+            layout: PanelLayout::Absolute,
+            padding: Edges::ZERO,
+            clip: false,
+            scrollable: false,
+        },
+        LayoutItem::fill(),
+        Layer::Overlay,
+        true,
+    );
+    let _ = ui.set_style(
+        backdrop,
+        Some(NodeStyle::filled(quasar_ui::Color::rgba(0, 0, 0, 110))),
+    );
+    let dialog = add(
+        ui,
+        backdrop,
+        vstack(6.0, Edges::all(12.0)),
+        LayoutItem {
+            width: Length::Fixed(width),
+            height: Length::Fixed(height),
+            offset: Vec2::new(
+                (rect.width - width) / 2.0,
+                (rect.height * 0.22).max(MENU_HEIGHT + 8.0),
+            ),
+            ..LayoutItem::auto()
+        },
+    );
+    let theme = ui.theme().clone();
+    let _ = ui.set_style(
+        dialog,
+        Some(NodeStyle {
+            background: Some(theme.panel_alt),
+            border: Some(quasar_ui::Border {
+                width: 1.0,
+                color: theme.accent,
+            }),
+            radius: 6.0,
+        }),
+    );
+    let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
+    add(
+        ui,
+        dialog,
+        label("Recover unsaved changes?", TextStyle::Heading),
+        line,
+    );
+    let scene = editor
+        .state()
+        .scene_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map_or_else(
+            || "this unsaved scene".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+    let message = format!(
+        "The editor stopped without saving {scene}. A recovery copy from {} \
+         holds {} node{}. Restore it to keep working on those changes \
+         (they stay unsaved until you save), or discard it.",
+        recovery.age(),
+        recovery.nodes,
+        if recovery.nodes == 1 { "" } else { "s" },
+    );
+    add(
+        ui,
+        dialog,
+        Widget::wrapped_label(UiText::literal(message), TextStyle::Body, None),
+        LayoutItem::size(Length::Fill, Length::Fixed(row * 3.0)),
+    );
+    let buttons = add(ui, dialog, hstack(8.0, Edges::ZERO), line);
+    add(ui, buttons, Widget::Spacer, LayoutItem::fill());
+    let a = cmd(parts, act(EditorAction::SceneRecover { discard: true }));
+    let b = add(ui, buttons, button("Discard", a), fixed(96.0, row));
+    parts.named.push(("button:recovery discard".into(), b));
+    let a = cmd(parts, act(EditorAction::SceneRecover { discard: false }));
+    let b = add(ui, buttons, button("Restore", a), fixed(120.0, row));
+    accent_button(ui, b);
+    parts.named.push(("button:recovery restore".into(), b));
 }
 
 fn apply_camera(cam: &mut CameraState, action: &EditorAction) {

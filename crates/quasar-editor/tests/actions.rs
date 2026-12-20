@@ -40,6 +40,8 @@ fn samples() -> Vec<EditorAction> {
         },
         A::SceneOpen { path: "x".into() },
         A::SceneSave { path: None },
+        A::SceneAutosave {},
+        A::SceneRecover { discard: false },
         A::Select {
             ids: vec![],
             mode: SelectMode::Add,
@@ -416,4 +418,103 @@ fn panels_open_close_and_move_by_action() {
         panic!("a split");
     };
     assert_eq!(**second, quasar_ui::dock::DockNode::tabs(&["Terminal"]));
+}
+
+#[test]
+fn scene_recovery_copies_survive_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("level.scene");
+    let open = |dir: &std::path::Path| {
+        let mut e = Editor::new(Scene::new("level"), schema(), dir).unwrap();
+        e.state_mut().scene_path = Some(file.clone());
+        e.check_scene_recovery();
+        e
+    };
+    let mut e = open(dir.path());
+    act(&mut e, r#"{"action": "scene.save"}"#).unwrap();
+    assert_eq!(
+        act(&mut e, r#"{"action": "scene.autosave"}"#).unwrap(),
+        json!(false),
+        "nothing unsaved"
+    );
+    act(&mut e, r#"{"action": "node.create", "args": {"id": "lamp", "components": {"Light": {"range": 8.0}}}}"#).unwrap();
+    assert_eq!(
+        act(&mut e, r#"{"action": "scene.autosave"}"#).unwrap(),
+        json!(true)
+    );
+    assert_eq!(
+        act(&mut e, r#"{"action": "scene.autosave"}"#).unwrap(),
+        json!(false),
+        "unchanged since"
+    );
+    // The editor stops without saving.
+    drop(e);
+    let mut e = open(dir.path());
+    assert!(e.scene().node("lamp").is_none(), "the file is untouched");
+    let offer = e.scene_recovery().cloned().expect("a copy is offered");
+    assert_eq!(offer.nodes, 1);
+    assert_eq!(e.state_json()["recovery"]["nodes"], json!(1));
+    // While it is offered, autosave leaves it alone.
+    act(
+        &mut e,
+        r#"{"action": "node.create", "args": {"id": "other"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        act(&mut e, r#"{"action": "scene.autosave"}"#).unwrap(),
+        json!(false)
+    );
+    act(&mut e, r#"{"action": "scene.recover"}"#).unwrap();
+    assert!(e.scene().node("lamp").is_some(), "the copy came back");
+    assert!(e.session().is_dirty(), "as unsaved changes");
+    assert!(e.scene_recovery().is_none());
+    assert!(
+        act(&mut e, r#"{"action": "scene.recover"}"#).is_err(),
+        "nothing left to recover"
+    );
+    // Saving deletes the copy: the next editor is offered nothing.
+    act(&mut e, r#"{"action": "scene.save"}"#).unwrap();
+    drop(e);
+    let e = open(dir.path());
+    assert!(e.scene_recovery().is_none());
+    let saved = Scene::from_text(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(saved.node("lamp").is_some());
+}
+
+#[test]
+fn discarded_and_closed_scene_copies_are_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("level.scene");
+    let mut e = Editor::new(Scene::new("level"), schema(), dir.path()).unwrap();
+    e.state_mut().scene_path = Some(file.clone());
+    act(&mut e, r#"{"action": "scene.save"}"#).unwrap();
+    act(
+        &mut e,
+        r#"{"action": "node.create", "args": {"id": "lamp"}}"#,
+    )
+    .unwrap();
+    assert_eq!(e.autosave().unwrap(), ["scene"]);
+    drop(e);
+    let mut e = Editor::new(Scene::new("level"), schema(), dir.path()).unwrap();
+    e.state_mut().scene_path = Some(file.clone());
+    e.check_scene_recovery();
+    act(
+        &mut e,
+        r#"{"action": "scene.recover", "args": {"discard": true}}"#,
+    )
+    .unwrap();
+    assert!(e.scene_recovery().is_none());
+    assert!(e.scene().node("lamp").is_none());
+    e.check_scene_recovery();
+    assert!(e.scene_recovery().is_none(), "the copy is gone");
+    // A normal close drops this editor's own copy.
+    act(
+        &mut e,
+        r#"{"action": "node.create", "args": {"id": "lamp"}}"#,
+    )
+    .unwrap();
+    e.autosave_scene().unwrap();
+    e.drop_scene_copy();
+    e.check_scene_recovery();
+    assert!(e.scene_recovery().is_none());
 }

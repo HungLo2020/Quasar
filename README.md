@@ -26,7 +26,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | Crate | Responsibility | Depends on other Quasar crates |
 |---|---|---|
 | `quasar-input` | Portable keyboard/mouse/gamepad state, player routing, hotplug, deadzones/calibration, named actions, axes (keys or gamepad button pairs), chords, serializable bindings with conflict detection and default merging, active-device tracking across input states and per-family prompt names | None |
-| `quasar-window` | Native windows, desktop identity, fullscreen, DPI, cursor capture, native input adapter | quasar-input |
+| `quasar-window` | Native windows, desktop identity, fullscreen, DPI, cursor capture, pointer shapes, native input adapter | quasar-input |
 | `quasar-core` | Fixed-step timing, shared viewport/scaling math and a seeded, splittable deterministic `Rng` | None |
 | `quasar-math` | Shared glam re-export (Vec/Quat/Mat4) with documented right-handed, Y-up, `[0,1]`-depth conventions plus look-at, projection, project/unproject/picking-ray, angle and model-forward (`yaw_rotation_for`, glTF +Z) helpers | None |
 | `quasar-config` | Typed TOML/JSON settings, env/CLI precedence, validation, migrations, common arguments and validated content tables with cross-table references and reload-safe registries | Optional quasar-storage |

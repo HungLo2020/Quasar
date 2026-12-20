@@ -92,7 +92,7 @@ removes `x11rb` but keeps winit identity attributes and Wayland/Windows support:
 cargo check -p quasar-window --no-default-features
 ```
 
-### Cursor capture, fullscreen modes, layouts and clipboard
+### Cursor capture, pointer shapes, fullscreen modes, layouts and clipboard
 
 - `GameWindow::capture_cursor` returns the active `CursorCapture`. On X11,
   where winit has no locked mode, it uses `CursorCapture::Emulated`: the cursor
@@ -100,6 +100,13 @@ cargo check -p quasar-window --no-default-features
   raw motion event (forward `DeviceEvent`s to `process_device`), so relative
   mouse look never hits the screen edge. Elsewhere it tries `Locked`, then
   `Confined`.
+- `GameWindow::set_cursor_shape(CursorShape::…)` sets the pointer's look
+  over the window with the platform's own cursors: `Default` (arrow),
+  `Pointer` (hand), `Text` (I-beam), `ResizeHorizontal`, `ResizeVertical`,
+  `Move`, `Grab`, `Grabbing`, `Crosshair`, `NotAllowed` and `Progress`.
+  Setting the shape already shown does nothing, so a host can call it every
+  frame with what is under the pointer (`quasar_ui::CursorHint` names the
+  same shapes for UIs).
 - `set_fullscreen_mode(FullscreenMode::{Windowed, Borderless, Exclusive(..)})`
   returns a `FullscreenOutcome` naming the applied mode and any fallback.
   `video_modes()` lists modes sorted by size, refresh and depth, and

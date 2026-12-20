@@ -93,7 +93,7 @@ struct DiskStamp {
 }
 
 /// FNV-1a: stable across runs (recovery descriptions store it).
-fn hash_bytes(bytes: &[u8]) -> u64 {
+pub(crate) fn hash_bytes(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in bytes {
         h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
@@ -260,7 +260,7 @@ fn remove_recovery(dir: &Path, path: &str) {
 
 /// Writes `bytes` to a temporary file and renames it over `file`, so a
 /// crash mid-write leaves the previous copy.
-fn write_atomic(file: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(file: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = file.with_extension("tmp");
     std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, file).map_err(|e| format!("{}: {e}", file.display()))

@@ -211,11 +211,30 @@ pub struct DockStack {
     /// The whole stack.
     pub rect: Rect,
     pub tab_bar: Rect,
+    /// The part of the tab bar the tabs show in: the whole bar, or less
+    /// when the tabs overflow it and scroll buttons take its right end
+    /// ([`crate::dock::DockArea`] scrolls them). Tabs outside it are hidden.
+    pub tab_strip: Rect,
     pub tabs: Vec<DockTab>,
     /// Where the active panel draws.
     pub content: Rect,
     /// The active panel.
     pub active: Option<String>,
+}
+
+impl DockStack {
+    /// The tab under `point`, if it shows there (not scrolled away).
+    pub fn visible_tab_at(&self, point: Vec2) -> Option<&DockTab> {
+        if !self.tab_strip.contains(point) {
+            return None;
+        }
+        self.tabs.iter().find(|t| t.rect.contains(point))
+    }
+
+    /// Whether the tabs are wider than the bar (so they scroll).
+    pub fn overflows(&self) -> bool {
+        self.tab_strip.width < self.tab_bar.width
+    }
 }
 
 /// A split's handle.
@@ -266,7 +285,7 @@ impl DockFrame {
             return Some(DockHit::Splitter(i));
         }
         for stack in &self.stacks {
-            if let Some(tab) = stack.tabs.iter().find(|t| t.rect.contains(point)) {
+            if let Some(tab) = stack.visible_tab_at(point) {
                 return Some(DockHit::Tab(tab.panel.clone()));
             }
             if stack.content.contains(point) || stack.tab_bar.contains(point) {
@@ -337,7 +356,9 @@ impl DockFrame {
                 let index = stack
                     .tabs
                     .iter()
-                    .filter(|t| t.rect.x + t.rect.width / 2.0 < point.x)
+                    .filter(|t| {
+                        t.rect.x + t.rect.width / 2.0 < point.x.min(stack.tab_strip.right())
+                    })
                     .count();
                 return Some(DockDrop::Tab {
                     target: first.panel.clone(),
@@ -399,7 +420,11 @@ impl DockFrame {
                         .tabs
                         .last()
                         .map_or(s.tab_bar.x, |t| t.rect.x + t.rect.width),
-                };
+                }
+                .clamp(
+                    s.tab_strip.x + 1.5,
+                    (s.tab_strip.right() - 1.5).max(s.tab_strip.x + 1.5),
+                );
                 Some(Rect::new(
                     x - 1.5,
                     s.tab_bar.y + 2.0,
@@ -783,6 +808,7 @@ fn arrange(
                 path: path.clone(),
                 rect,
                 tab_bar,
+                tab_strip: tab_bar,
                 tabs,
                 content: Rect::new(
                     rect.x,

@@ -348,14 +348,24 @@ for event in &frame.events {
     if let Some(change) = dock.event(event) { /* rebuild; save on Changed */ }
 }
 if let Some(change) = dock.pointer(input.pointer, input.primary_down) { /* same */ }
+if let Some(change) = dock.wheel(input.pointer, input.scroll) { /* same */ }
 ```
 
 People drag splitters to resize, drag tabs to move panels (onto a tab bar, a
 side or the middle of a stack, or an outer edge of the dock, with a preview),
 close tabs with × or a middle-click, double-click a tab to maximize its
 stack, and the host reopens panels with `DockArea::show` (they return where
-they were). `DockArea::cursor` says which pointer shape suits (resize arrows
-over splitters). The same changes are available as data operations on
+they were). A tab bar whose tabs don't fit scrolls: the wheel over it
+(`DockArea::wheel`) or the ‹ › buttons at its right end move it, and a tab
+that is shown, moved or reopened scrolls into view (`DockArea::reveal` does
+it for a host); `DockStack::tab_strip` is the part of the bar the tabs show
+in, and hidden tabs are never hit.
+
+`DockArea::cursor` says which pointer shape suits (resize arrows over
+splitters, a move cursor while a tab is dragged) and `Ui::cursor_at` does the
+same for widgets (an I-beam over text fields, left-right arrows while a
+slider is dragged). Both return a `CursorHint`; a desktop host passes it on
+to `quasar_window::GameWindow::set_cursor_shape`, which has a shape for each. The same changes are available as data operations on
 `DockLayout`: `dock`, `dock_edge`, `insert_tab`, `remove`, `restore` and
 `apply_drop`. Colours come from the theme (`DockStyle::from_theme`) unless
 `DockArea::style` is set.

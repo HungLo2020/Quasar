@@ -225,9 +225,18 @@ can use):
 - **Close and reopen**: press a tab's × or middle-click it; the Window menu
   lists every panel with a check mark and reopens a closed one where it was.
   The Viewport always stays.
+- **Many tabs**: when a stack's tabs don't fit, its tab bar scrolls with the
+  wheel or the ‹ › buttons at its right end; a tab you show or move there
+  scrolls into view.
 - **Maximize**: double-click a tab, or Window > Maximize panel (Ctrl+M), to
   give its stack the whole window; again to restore. Window > Reset layout
   brings back the default arrangement.
+
+The pointer changes shape with what it is over: resize arrows on the gaps
+between panels, a move cursor while a tab is dragged, an I-beam over text
+fields, the code editor and the terminal, a crosshair for viewport tools, an
+open hand over a gizmo handle and a closed hand while dragging in the
+viewport or moving an asset.
 
 The layout is saved with the editor session. Agents arrange panels with
 `panel.move {"panel": "Terminal", "side": "right"}` (a window edge),
@@ -476,14 +485,24 @@ there for anything the named actions don't cover.
 
 ### Autosave, recovery and outside changes
 
-While a plugin document has unsaved changes, the window writes a recovery
-copy every 20 seconds (`doc.autosave` does it at once) to `.quasar/recovery`
-in the project folder (without a project, `.quasar-recovery` in the asset
-folder); the file itself is only written by a save, and saving or closing
-deletes the copy. If the editor stops with unsaved changes, the document
-reopens as it was saved and offers the copy: **Recover them** (or
-`doc.recover {path}`) loads it as unsaved changes, **Discard** (`doc.recover
-{path, discard: true}`) deletes it.
+While the scene or a plugin document has unsaved changes, the window writes a
+recovery copy every 20 seconds (`scene.autosave` and `doc.autosave` do it at
+once) to `.quasar/recovery` in the project folder (without a project,
+`.quasar-recovery` in the asset folder); the files themselves are only
+written by a save. Saving deletes the copy, and so do closing a document,
+opening another scene and closing the window normally.
+
+If the editor stops with unsaved changes (a crash, a killed process, a power
+cut), the copy is still there next time:
+
+- **The scene** opens as it was saved and a dialog offers the copy, saying
+  how old it is and how many nodes it holds: **Restore** (`scene.recover`)
+  loads it as unsaved changes, **Discard** (`scene.recover {discard: true}`)
+  deletes it. Agents see the offer under `recovery` in `editor.state`. While
+  it waits, autosave leaves the old copy alone.
+- **A document** reopens as it was saved and offers the copy: **Recover
+  them** (or `doc.recover {path}`) loads it as unsaved changes, **Discard**
+  (`doc.recover {path, discard: true}`) deletes it.
 
 About once a second the window checks open documents' files
 (`doc.check` does it at once). A file changed by another program reloads
@@ -492,8 +511,7 @@ conflict: the status bar says so, `doc.save` refuses to overwrite the other
 program's change, and the panel offers **Take the file's** (`doc.reload`)
 or **Keep mine** (`doc.save {force: true}`).
 
-Limitations: the scene itself has no recovery copy yet (only plugin
-documents); tile images are drawn in 2D only; isometric and hexagonal maps
+Limitations: tile images are drawn in 2D only; isometric and hexagonal maps
 are not supported by `quasar-tilemap`.
 
 ### Screen readers

@@ -2,6 +2,37 @@
 //! interaction types (tooltips, drag and drop, clipboard) used by [`crate::Ui`].
 use crate::{Color, NodeId, RichSpan, Vec2};
 
+/// The pointer shape that suits what is under the pointer, for hosts that
+/// can set one (`quasar_window::GameWindow::set_cursor_shape` has a shape
+/// for each). [`crate::Ui::cursor_at`] and
+/// [`crate::dock::DockArea::cursor`] report one.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum CursorHint {
+    /// The ordinary arrow.
+    #[default]
+    Default,
+    /// Something clickable, like a link.
+    Pointer,
+    /// Text that can be selected or typed into.
+    Text,
+    /// Over a splitter between left and right panels.
+    ResizeHorizontal,
+    /// Over a splitter between upper and lower panels.
+    ResizeVertical,
+    /// Moving something (dragging a tab).
+    Move,
+    /// Something that can be dragged.
+    Grab,
+    /// Dragging.
+    Grabbing,
+    /// Picking a point precisely.
+    Crosshair,
+    /// Can't drop or act here.
+    NotAllowed,
+    /// Busy, but still usable.
+    Progress,
+}
+
 /// Keyboard modifiers held during an input event.
 ///
 /// Mirrors `quasar_input::Modifiers` without depending on it; the optional

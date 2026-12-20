@@ -322,6 +322,9 @@ impl Context {
         if let Some(setup) = &self.setup {
             setup(&mut editor);
         }
+        // The recovery folder is final now: offer a copy a crashed editor
+        // left for this scene.
+        editor.check_scene_recovery();
         // After setup, so shortcuts can name the game's own actions.
         if let Some(p) = &self.project {
             if let Some(theme) = &p.theme {

@@ -26,6 +26,9 @@
 //! - click a tab to show it, middle-click or press its `×` to close it
 //!   (panels marked fixed have no close button), double-click it to
 //!   maximize its stack over the whole dock and again to restore;
+//! - scroll a tab bar whose tabs don't fit: with the wheel over it or
+//!   the arrow buttons at its right end ([`DockArea::wheel`]); a tab
+//!   that is shown, moved or reopened scrolls into view;
 //! - reopen closed panels with [`DockArea::show`] (a host lists them in a
 //!   menu with [`DockArea::is_open`]); they come back where they were.
 use super::{
@@ -99,24 +102,18 @@ pub enum DockAreaEvent {
     Maximized(Option<String>),
 }
 
-/// The pointer shape that suits what is under the pointer, for hosts that
-/// can set one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DockCursor {
-    Default,
-    /// Over a splitter between left and right panels.
-    ResizeHorizontal,
-    /// Over a splitter between upper and lower panels.
-    ResizeVertical,
-    /// Dragging a tab.
-    Move,
-}
+/// The pointer shape a [`DockArea`] asks for ([`DockArea::cursor`]): one
+/// of `Default`, `ResizeHorizontal`, `ResizeVertical` and `Move`.
+pub type DockCursor = crate::CursorHint;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Part {
     Tab(String),
     Close(String),
     Splitter(usize),
+    /// A tab bar's scroll button: the stack's first panel, and the
+    /// direction (-1 left, 1 right).
+    Scroll(String, i8),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +121,7 @@ enum Hover {
     Splitter(usize),
     Tab(String),
     Close(String),
+    Scroll(String, i8),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +140,12 @@ enum Drag {
 /// Distance a tab must be dragged before it moves.
 const TAB_DRAG_START: f32 = 6.0;
 
+/// Width of each scroll button of an overflowing tab bar.
+pub const TAB_SCROLL_BUTTON: f32 = 20.0;
+
+/// Units one wheel line scrolls a tab bar.
+const WHEEL_STEP: f32 = 40.0;
+
 /// See the module docs.
 #[derive(Clone, Debug)]
 pub struct DockArea {
@@ -159,6 +163,11 @@ pub struct DockArea {
     close_rects: Vec<(String, Rect)>,
     drag: Option<Drag>,
     hover: Option<Hover>,
+    /// How far each overflowing tab bar is scrolled, by its stack's first
+    /// panel.
+    tab_scroll: BTreeMap<String, f32>,
+    /// A panel whose tab scrolls into view at the next arrange.
+    reveal: Option<String>,
 }
 
 impl Default for DockArea {
@@ -183,6 +192,8 @@ impl DockArea {
             close_rects: Vec::new(),
             drag: None,
             hover: None,
+            tab_scroll: BTreeMap::new(),
+            reveal: None,
         }
     }
 
@@ -220,6 +231,23 @@ impl DockArea {
         self.drag = None;
     }
 
+    /// Scrolls `panel`'s tab into view at the next arrange (a host that
+    /// shows a panel itself, by [`DockLayout::activate`], calls this).
+    pub fn reveal(&mut self, panel: &str) {
+        self.reveal = Some(panel.to_owned());
+    }
+
+    /// How far the tab bar holding `panel` is scrolled (0 when its tabs
+    /// fit).
+    pub fn tab_scroll(&self, panel: &str) -> f32 {
+        self.frame
+            .stack_of(panel)
+            .and_then(|s| s.tabs.first())
+            .and_then(|t| self.tab_scroll.get(&t.panel))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
     /// The rectangles of the last [`DockArea::arrange`] or build.
     pub fn frame(&self) -> &DockFrame {
         &self.frame
@@ -248,6 +276,9 @@ impl DockArea {
                     Part::Tab(t) => format!("tab:{t}"),
                     Part::Close(t) => format!("close:{t}"),
                     Part::Splitter(i) => format!("splitter:{i}"),
+                    Part::Scroll(t, d) => {
+                        format!("scroll-{}:{t}", if *d < 0 { "left" } else { "right" })
+                    }
                 };
                 (name, *n)
             })
@@ -305,7 +336,103 @@ impl DockArea {
             .unwrap_or(&self.layout)
             .arrange(rect, self.metrics, &width);
         self.rect = rect;
+        self.scroll_tabs();
         &self.frame
+    }
+
+    /// Narrows overflowing tab bars to their scroll strip and shifts their
+    /// tabs by the bar's scroll.
+    fn scroll_tabs(&mut self) {
+        let reveal = self.reveal.take();
+        let mut kept = BTreeMap::new();
+        for stack in &mut self.frame.stacks {
+            let Some(key) = stack.tabs.first().map(|t| t.panel.clone()) else {
+                continue;
+            };
+            let bar = stack.tab_bar;
+            let total: f32 = stack.tabs.iter().map(|t| t.rect.width).sum();
+            if total <= bar.width + 0.5 {
+                continue;
+            }
+            let strip = Rect::new(
+                bar.x,
+                bar.y,
+                (bar.width - 2.0 * TAB_SCROLL_BUTTON).max(0.0),
+                bar.height,
+            );
+            stack.tab_strip = strip;
+            let mut scroll = self.tab_scroll.get(&key).copied().unwrap_or(0.0);
+            if let Some(tab) = stack
+                .tabs
+                .iter()
+                .find(|t| Some(&t.panel) == reveal.as_ref())
+            {
+                let start = tab.rect.x - bar.x;
+                let end = start + tab.rect.width;
+                if start < scroll {
+                    scroll = start;
+                } else if end > scroll + strip.width {
+                    scroll = end - strip.width;
+                }
+            }
+            scroll = scroll.clamp(0.0, (total - strip.width).max(0.0));
+            for tab in &mut stack.tabs {
+                tab.rect.x -= scroll;
+            }
+            kept.insert(key, scroll);
+        }
+        self.tab_scroll = kept;
+    }
+
+    /// Scrolls the tab bar under `pointer` by a wheel movement (`scroll`
+    /// in lines, as [`crate::UiInput::scroll`]): down or right shows later
+    /// tabs.
+    pub fn wheel(&mut self, pointer: Option<Vec2>, scroll: Vec2) -> Option<DockAreaEvent> {
+        let p = pointer?;
+        let amount = -(scroll.y + scroll.x) * WHEEL_STEP;
+        if amount == 0.0 {
+            return None;
+        }
+        let key = self
+            .frame
+            .stacks
+            .iter()
+            .find(|s| s.tab_bar.contains(p) && s.overflows())?
+            .tabs
+            .first()?
+            .panel
+            .clone();
+        self.scroll_bar(&key, amount)
+    }
+
+    /// Scrolls the tab bar whose first tab is `key` by `amount` units.
+    fn scroll_bar(&mut self, key: &str, amount: f32) -> Option<DockAreaEvent> {
+        let stack = self
+            .frame
+            .stacks
+            .iter()
+            .find(|s| s.tabs.first().is_some_and(|t| t.panel == key))?;
+        let total: f32 = stack.tabs.iter().map(|t| t.rect.width).sum();
+        let max = (total - stack.tab_strip.width).max(0.0);
+        let now = self.tab_scroll.get(key).copied().unwrap_or(0.0);
+        let next = (now + amount).clamp(0.0, max);
+        if (next - now).abs() < 0.01 {
+            return None;
+        }
+        self.tab_scroll.insert(key.to_owned(), next);
+        // Arrange again so hit tests match what the next build shows.
+        let shift = next - now;
+        if let Some(stack) = self
+            .frame
+            .stacks
+            .iter_mut()
+            .find(|s| s.tabs.first().is_some_and(|t| t.panel == key))
+        {
+            for tab in &mut stack.tabs {
+                tab.rect.x -= shift;
+            }
+        }
+        Some(DockAreaEvent::Redraw)
     }
 
     fn closable(&self, panel: &str) -> bool {
@@ -438,7 +565,9 @@ impl DockArea {
                     s,
                     s,
                 );
-                self.close_rects.push((tab.panel.clone(), r));
+                if r.x >= stack.tab_strip.x - 0.5 && r.right() <= stack.tab_strip.right() + 0.5 {
+                    self.close_rects.push((tab.panel.clone(), r));
+                }
                 if tab.active || hovered {
                     let close = panel(
                         ui,
@@ -468,6 +597,11 @@ impl DockArea {
                 }
             }
         }
+        if stack.overflows()
+            && let Some(key) = stack.tabs.first().map(|t| t.panel.clone())
+        {
+            self.build_scroll_buttons(ui, bar, bar_origin, stack, &key, style);
+        }
         if self.maximized.is_some()
             && let Ok(hint) = ui.add_child(
                 bar,
@@ -479,6 +613,72 @@ impl DockArea {
             )
         {
             let _ = ui.set_text_color(hint, Some(style.dim_text));
+        }
+    }
+
+    /// The arrows at the right end of an overflowing tab bar.
+    fn build_scroll_buttons(
+        &mut self,
+        ui: &mut Ui,
+        bar: NodeId,
+        bar_origin: Vec2,
+        stack: &DockStack,
+        key: &str,
+        style: &DockStyle,
+    ) {
+        let total: f32 = stack.tabs.iter().map(|t| t.rect.width).sum();
+        let scroll = self.tab_scroll.get(key).copied().unwrap_or(0.0);
+        let max = (total - stack.tab_strip.width).max(0.0);
+        // A divider-like backing so tabs don't show through.
+        let back_rect = Rect::new(
+            stack.tab_strip.right(),
+            stack.tab_bar.y,
+            stack.tab_bar.right() - stack.tab_strip.right(),
+            stack.tab_bar.height,
+        );
+        let back = panel(ui, bar, place_in(back_rect, bar_origin), false);
+        let _ = ui.set_style(back, Some(NodeStyle::filled(style.bar)));
+        for (i, (dir, glyph, enabled)) in [(-1i8, "‹", scroll > 0.5), (1, "›", scroll < max - 0.5)]
+            .into_iter()
+            .enumerate()
+        {
+            let r = Rect::new(
+                back_rect.x + i as f32 * TAB_SCROLL_BUTTON,
+                back_rect.y,
+                TAB_SCROLL_BUTTON,
+                back_rect.height,
+            );
+            let node = panel(
+                ui,
+                back,
+                place_in(r, Vec2::new(back_rect.x, back_rect.y)),
+                false,
+            );
+            let _ = ui.set_pointer_events(node, true);
+            let hot = enabled && self.hover == Some(Hover::Scroll(key.to_owned(), dir));
+            let _ = ui.set_style(
+                node,
+                Some(NodeStyle {
+                    background: hot.then_some(style.tab_hover),
+                    border: None,
+                    radius: 3.0,
+                }),
+            );
+            if let Ok(label) = ui.add_child(
+                node,
+                Widget::label(UiText::literal(glyph), TextStyle::Body),
+                LayoutItem::anchored(Anchor::Center),
+            ) {
+                let color = if !enabled {
+                    style.dim_text.with_alpha(90)
+                } else if hot {
+                    style.text
+                } else {
+                    style.dim_text
+                };
+                let _ = ui.set_text_color(label, Some(color));
+            }
+            self.parts.push((node, Part::Scroll(key.to_owned(), dir)));
         }
     }
 
@@ -604,6 +804,7 @@ impl DockArea {
                             .stacks
                             .iter()
                             .any(|s| s.active.as_deref() == Some(panel.as_str()));
+                        self.reveal = Some(panel.clone());
                         if !was && self.layout.activate(&panel) {
                             Some(DockAreaEvent::Activated(panel))
                         } else {
@@ -613,6 +814,18 @@ impl DockArea {
                     (Part::Splitter(i), PointerButton::Primary) => {
                         self.drag = Some(Drag::Splitter(i));
                         Some(DockAreaEvent::Redraw)
+                    }
+                    (Part::Scroll(key, dir), PointerButton::Primary) => {
+                        let step = self
+                            .frame
+                            .stacks
+                            .iter()
+                            .find(|s| s.tabs.first().is_some_and(|t| t.panel == key))
+                            .map_or(80.0, |s| (s.tab_strip.width * 0.6).max(60.0));
+                        Some(
+                            self.scroll_bar(&key, step * f32::from(dir))
+                                .unwrap_or(DockAreaEvent::Redraw),
+                        )
                     }
                     _ => None,
                 }
@@ -654,6 +867,7 @@ impl DockArea {
                         && self.layout.apply_drop(&panel, &drop).is_ok()
                     {
                         self.maximized = None;
+                        self.reveal = Some(panel);
                         return Some(DockAreaEvent::Changed);
                     }
                     return moving.then_some(DockAreaEvent::Redraw);
@@ -686,26 +900,38 @@ impl DockArea {
             }
             None => {
                 let g = self.style.map_or(3.0, |s| s.splitter_grab);
-                let hover = if let Some(i) = self.frame.splitters.iter().position(|s| {
-                    let r = match s.axis {
-                        DockAxis::Horizontal => s.rect.inset(Edges::new(-g, 0.0, -g, 0.0)),
-                        DockAxis::Vertical => s.rect.inset(Edges::new(0.0, -g, 0.0, -g)),
+                let hover =
+                    if let Some(i) = self.frame.splitters.iter().position(|s| {
+                        let r = match s.axis {
+                            DockAxis::Horizontal => s.rect.inset(Edges::new(-g, 0.0, -g, 0.0)),
+                            DockAxis::Vertical => s.rect.inset(Edges::new(0.0, -g, 0.0, -g)),
+                        };
+                        r.contains(p)
+                    }) {
+                        Some(Hover::Splitter(i))
+                    } else if let Some((panel, _)) =
+                        self.close_rects.iter().find(|(_, r)| r.contains(p))
+                    {
+                        Some(Hover::Close(panel.clone()))
+                    } else if let Some(stack) = self.frame.stacks.iter().find(|s| {
+                        s.overflows() && s.tab_bar.contains(p) && !s.tab_strip.contains(p)
+                    }) {
+                        let dir = if p.x < stack.tab_strip.right() + TAB_SCROLL_BUTTON {
+                            -1
+                        } else {
+                            1
+                        };
+                        stack
+                            .tabs
+                            .first()
+                            .map(|t| Hover::Scroll(t.panel.clone(), dir))
+                    } else {
+                        self.frame
+                            .stacks
+                            .iter()
+                            .find_map(|s| s.visible_tab_at(p))
+                            .map(|t| Hover::Tab(t.panel.clone()))
                     };
-                    r.contains(p)
-                }) {
-                    Some(Hover::Splitter(i))
-                } else if let Some((panel, _)) =
-                    self.close_rects.iter().find(|(_, r)| r.contains(p))
-                {
-                    Some(Hover::Close(panel.clone()))
-                } else {
-                    self.frame
-                        .stacks
-                        .iter()
-                        .flat_map(|s| &s.tabs)
-                        .find(|t| t.rect.contains(p))
-                        .map(|t| Hover::Tab(t.panel.clone()))
-                };
                 self.set_hover(hover)
             }
         }
@@ -758,6 +984,7 @@ impl DockArea {
         let before = self.layout.clone();
         self.layout.restore(panel, near.as_ref());
         self.closed.retain(|(p, _)| p != panel);
+        self.reveal = Some(panel.to_owned());
         if let Some(m) = &self.maximized
             && self.layout.stack_alone(m) != self.layout.stack_alone(panel)
         {
@@ -1102,5 +1329,74 @@ mod tests {
         assert_eq!(dock.pointer(Some(Vec2::new(1.0, 1.0)), false), None);
         let frame = dock.arrange(RECT, &width).clone();
         assert!(frame.content_of("terminal").is_some());
+    }
+
+    #[test]
+    fn overflowing_tab_bars_scroll() {
+        // A narrow left column holding many tabs.
+        let names = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"];
+        let mut dock = DockArea::new(DockLayout::new(DockNode::split(
+            DockAxis::Horizontal,
+            0.2,
+            DockNode::tabs(&names),
+            DockNode::tabs(&["viewport"]),
+        )));
+        build(&mut dock);
+        let stack = dock.frame().stack_of("alpha").unwrap().clone();
+        assert!(stack.overflows());
+        assert_eq!(
+            stack.tab_strip.width,
+            stack.tab_bar.width - 2.0 * TAB_SCROLL_BUTTON
+        );
+        assert!(!dock.frame().stack_of("viewport").unwrap().overflows());
+        assert_eq!(dock.tab_scroll("alpha"), 0.0);
+        let names_built: Vec<_> = dock.part_nodes().into_iter().map(|(n, _)| n).collect();
+        assert!(names_built.contains(&"scroll-right:alpha".to_owned()));
+        // A hidden tab is not under the pointer where it would be.
+        let last = stack.tabs.last().unwrap().rect;
+        assert!(last.x > stack.tab_strip.right());
+        assert_eq!(
+            dock.frame()
+                .hit(Vec2::new(last.x + 2.0, last.y + 2.0))
+                .filter(|h| matches!(h, super::super::DockHit::Tab(_))),
+            None
+        );
+        // The wheel over the bar scrolls it, the arrows too.
+        let over = Vec2::new(stack.tab_bar.x + 5.0, stack.tab_bar.y + 5.0);
+        assert_eq!(
+            dock.wheel(Some(over), Vec2::new(0.0, -1.0)),
+            Some(DockAreaEvent::Redraw)
+        );
+        assert_eq!(dock.tab_scroll("alpha"), WHEEL_STEP);
+        assert_eq!(
+            dock.wheel(Some(Vec2::new(900.0, 300.0)), Vec2::new(0.0, -1.0)),
+            None
+        );
+        build(&mut dock);
+        assert_eq!(dock.tab_scroll("alpha"), WHEEL_STEP, "kept across builds");
+        press(
+            &mut dock,
+            Part::Scroll("alpha".into(), -1),
+            PointerButton::Primary,
+            1,
+        );
+        assert_eq!(dock.tab_scroll("alpha"), 0.0);
+        // Far right ends at the last tab.
+        for _ in 0..20 {
+            dock.wheel(Some(over), Vec2::new(0.0, -1.0));
+        }
+        build(&mut dock);
+        let stack = dock.frame().stack_of("alpha").unwrap().clone();
+        let last = stack.tabs.last().unwrap().rect;
+        assert!((last.right() - stack.tab_strip.right()).abs() < 0.5);
+        // Showing a panel scrolls its tab into view.
+        dock.reveal("alpha");
+        build(&mut dock);
+        assert_eq!(dock.tab_scroll("alpha"), 0.0);
+        let first = dock.frame().stack_of("alpha").unwrap().tabs[0].rect;
+        assert_eq!(
+            dock.frame().hit(Vec2::new(first.x + 2.0, first.y + 2.0)),
+            Some(super::super::DockHit::Tab("alpha".into()))
+        );
     }
 }

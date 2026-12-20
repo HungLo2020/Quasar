@@ -51,6 +51,13 @@ pub enum EditorAction {
         #[serde(default)]
         path: Option<String>,
     },
+    #[serde(rename = "scene.autosave")]
+    SceneAutosave {},
+    #[serde(rename = "scene.recover")]
+    SceneRecover {
+        #[serde(default)]
+        discard: bool,
+    },
     #[serde(rename = "select")]
     Select {
         ids: Vec<String>,
@@ -541,6 +548,18 @@ pub fn catalog() -> Vec<ActionInfo> {
             "scene.save",
             "Saves the scene to its file, or to `path`.",
             object(json!({"path": {"type": "string"}}), &[]),
+            false,
+        ),
+        info(
+            "scene.autosave",
+            "Writes a recovery copy of the scene now if it has unsaved changes (the window does it every 20 seconds); the scene file is untouched.",
+            none.clone(),
+            false,
+        ),
+        info(
+            "scene.recover",
+            "Loads the recovery copy an editor that stopped without saving left for this scene, as unsaved changes; with discard, deletes it. `editor.state` shows a copy under `recovery`.",
+            object(json!({"discard": {"type": "boolean"}}), &[]),
             false,
         ),
         info(

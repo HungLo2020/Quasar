@@ -74,8 +74,8 @@ pub use locale::{LocaleError, Localization, StringTable};
 pub use math::{Edges, Rect, Vec2};
 pub use paint::{PaintCommand, PaintSink};
 pub use pointer::{
-    ActiveTooltip, ButtonState, Clipboard, DoubleClick, DragPayload, DragState, DropTarget,
-    FnClipboard, MemoryClipboard, Modifiers, PointerButton, Tooltip, TooltipPlacement,
+    ActiveTooltip, ButtonState, Clipboard, CursorHint, DoubleClick, DragPayload, DragState,
+    DropTarget, FnClipboard, MemoryClipboard, Modifiers, PointerButton, Tooltip, TooltipPlacement,
 };
 pub use sprite::{SliceMode, SlicePiece, SpriteSlice, SpriteStyle, ThemeSprites, nine_slice};
 pub use theme::{Color, TextStyle, Theme};

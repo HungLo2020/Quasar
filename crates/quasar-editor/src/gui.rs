@@ -1271,6 +1271,9 @@ impl Application for WorkbenchApp {
                     self.access.reset();
                 }
             }
+            if let Some(window) = context.window {
+                window.set_cursor_shape(cursor_shape(self.bench.cursor(&editor)));
+            }
             let draw = self.gate.should_draw(&self.bench, &editor, &input);
             if draw {
                 context.request_redraw();
@@ -1364,6 +1367,25 @@ impl DesktopApplication for WorkbenchApp {
     }
 }
 
+/// The window's pointer shape for a UI's cursor hint.
+pub fn cursor_shape(hint: quasar_ui::CursorHint) -> quasar_window::CursorShape {
+    use quasar_ui::CursorHint as H;
+    use quasar_window::CursorShape as S;
+    match hint {
+        H::Default => S::Default,
+        H::Pointer => S::Pointer,
+        H::Text => S::Text,
+        H::ResizeHorizontal => S::ResizeHorizontal,
+        H::ResizeVertical => S::ResizeVertical,
+        H::Move => S::Move,
+        H::Grab => S::Grab,
+        H::Grabbing => S::Grabbing,
+        H::Crosshair => S::Crosshair,
+        H::NotAllowed => S::NotAllowed,
+        H::Progress => S::Progress,
+    }
+}
+
 /// The system clipboard (in process when there is none), shared by the
 /// workbench's text fields and the code panels.
 pub(crate) fn system_clipboard() -> crate::code_panel::SharedClipboard {
@@ -1437,6 +1459,9 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
         config,
     )
     .map_err(|e| e.to_string())?;
+    // A normal close: the scene's recovery copy is not needed (a reload
+    // carries unsaved changes in its session file).
+    editor.lock().drop_scene_copy();
     let pending = crate::reload::take_pending(&mut editor.lock());
     if let Some((exe, session)) = pending {
         crate::reload::relaunch(&exe, &session)?;

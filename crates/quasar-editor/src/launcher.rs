@@ -854,6 +854,10 @@ mod window {
                     Err(e) => self.launcher.status = e,
                 }
             }
+            if let Some(window) = context.window {
+                let hint = self.launcher.ui().cursor_at(input.pointer);
+                window.set_cursor_shape(crate::gui::cursor_shape(hint));
+            }
             // Draw only when something changed (and once more after).
             let key = (format!("{input:?}"), self.launcher.paint_key());
             if key.0 != self.gate.0 || key.1 != self.gate.1 {

@@ -1511,6 +1511,26 @@ impl Ui {
         false
     }
 
+    /// The pointer shape for what is at `pointer` after the last update:
+    /// an I-beam over a text field (and while selecting its text), left-right
+    /// arrows while a slider is dragged, otherwise the arrow.
+    pub fn cursor_at(&self, pointer: Option<Vec2>) -> crate::CursorHint {
+        if self.slider_drag.is_some() {
+            return crate::CursorHint::ResizeHorizontal;
+        }
+        if self.text_drag.is_some() {
+            return crate::CursorHint::Text;
+        }
+        match pointer
+            .and_then(|p| self.interactive_at(p))
+            .and_then(|id| self.nodes.get(&id))
+            .map(|n| &n.widget)
+        {
+            Some(Widget::TextInput { .. }) => crate::CursorHint::Text,
+            _ => crate::CursorHint::Default,
+        }
+    }
+
     fn interactive_at(&self, pointer: Vec2) -> Option<NodeId> {
         self.layout
             .iter()
