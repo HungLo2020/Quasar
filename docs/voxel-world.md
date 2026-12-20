@@ -16,7 +16,7 @@ per colour and a sky-light channel when the config has a sky; games add
 their own channels to the returned schema.
 
 ```rust
-use quasar_voxel::{BitPacking, ThresholdPalette};
+use quasar_voxel::{BitPacking, PaletteGrowth, ThresholdPalette};
 use quasar_voxel_world::{LightConfig, SectionPolicy};
 
 let policy = SectionPolicy {
@@ -27,6 +27,7 @@ let policy = SectionPolicy {
         max_indexed_bits: 8,
         direct_bits: 15,
         packing: BitPacking::NonSpanning,
+        growth: PaletteGrowth::KeepOrder,
     })
 };
 let (schema, channels) = policy.schema();

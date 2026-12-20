@@ -127,13 +127,33 @@ pub enum PaletteLayout {
     Direct { bits: u8 },
 }
 
-/// Decides paletted encodings. Palette order is always first use; policies
-/// choose widths, the switch to direct storage and word packing.
+/// How a full palette is rebuilt when a new value needs a wider one.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum PaletteGrowth {
+    /// Keep the old palette (entries no voxel uses any more included) and
+    /// append the new value. Cheapest; palette order is first use.
+    #[default]
+    KeepOrder,
+    /// Rebuild the palette from the voxels in index order, dropping unused
+    /// entries, then append the new value. The new width still comes from
+    /// `layout(old capacity + 1)`, as formats that re-encode a palette on
+    /// resize pick it, even when entries were dropped.
+    Compact,
+}
+
+/// Decides paletted encodings: widths, the switch to direct storage, word
+/// packing and how a full palette grows. Palette order is first use, or
+/// index order after a [`PaletteGrowth::Compact`] growth.
 pub trait PalettePolicy: Send + Sync + Debug {
     /// Layout for `distinct` values (`>= 2`) of a raw type `raw_bits` wide.
     fn layout(&self, distinct: usize, raw_bits: u32) -> PaletteLayout;
     fn packing(&self) -> BitPacking {
         BitPacking::NonSpanning
+    }
+    /// How a full palette is rebuilt on growth.
+    fn growth(&self) -> PaletteGrowth {
+        PaletteGrowth::KeepOrder
     }
 }
 
@@ -169,6 +189,7 @@ pub struct ThresholdPalette {
     pub max_indexed_bits: u8,
     pub direct_bits: u8,
     pub packing: BitPacking,
+    pub growth: PaletteGrowth,
 }
 
 impl PalettePolicy for ThresholdPalette {
@@ -184,6 +205,9 @@ impl PalettePolicy for ThresholdPalette {
     }
     fn packing(&self) -> BitPacking {
         self.packing
+    }
+    fn growth(&self) -> PaletteGrowth {
+        self.growth
     }
 }
 
@@ -430,6 +454,29 @@ impl<R: Raw> Paletted<R> {
     }
     fn grow(&mut self, len: usize, policy: &dyn PalettePolicy) {
         let layout = policy.layout(self.palette.len() + 1, R::BITS);
+        if policy.growth() == PaletteGrowth::Compact
+            && matches!(layout, PaletteLayout::Indexed { .. })
+        {
+            // Fresh palette in index order: map old slots to new ones as
+            // they are first met.
+            let mut remap = vec![u32::MAX; self.palette.len()];
+            let mut palette = Vec::new();
+            let mut slots = Vec::with_capacity(len);
+            self.packed.for_each(len, |_, slot| {
+                let new = &mut remap[slot as usize];
+                if *new == u32::MAX {
+                    *new = palette.len() as u32;
+                    palette.push(self.palette[slot as usize]);
+                }
+                slots.push(*new);
+            });
+            let mut next = Self::with_layout(len, palette, layout, policy.packing());
+            for (i, slot) in slots.into_iter().enumerate() {
+                next.packed.set(i, slot);
+            }
+            *self = next;
+            return;
+        }
         let mut next = Self::with_layout(len, self.palette.clone(), layout, policy.packing());
         let direct = next.direct;
         let palette = &self.palette;
@@ -753,6 +800,7 @@ mod tests {
                 max_indexed_bits: 8,
                 direct_bits: 15,
                 packing: BitPacking::NonSpanning,
+                growth: PaletteGrowth::KeepOrder,
             },
         );
         exercise(
@@ -762,11 +810,70 @@ mod tests {
                 max_indexed_bits: 9,
                 direct_bits: 13,
                 packing: BitPacking::Spanning,
+                growth: PaletteGrowth::KeepOrder,
+            },
+        );
+        exercise(
+            StorageKind::Paletted,
+            &ThresholdPalette {
+                min_bits: 4,
+                max_indexed_bits: 8,
+                direct_bits: 15,
+                packing: BitPacking::Spanning,
+                growth: PaletteGrowth::Compact,
             },
         );
         let mut nibble = Storage::<u8>::Uniform(3);
         nibble.set(LEN, 5, 12, StorageKind::Nibble, &FastPalette);
         assert_eq!((nibble.get(4), nibble.get(5)), (3, 12));
+    }
+
+    #[test]
+    fn compact_growth_rebuilds_the_palette_in_index_order() {
+        let policy = ThresholdPalette {
+            min_bits: 1,
+            max_indexed_bits: 8,
+            direct_bits: 16,
+            packing: BitPacking::NonSpanning,
+            growth: PaletteGrowth::Compact,
+        };
+        let mut storage = Storage::<u16>::Uniform(0);
+        storage.set(LEN, 5, 1, StorageKind::Paletted, &policy);
+        // Full at 1 bit: [0, 1]. Growing to 2 bits re-reads in index order.
+        storage.set(LEN, 0, 2, StorageKind::Paletted, &policy);
+        let Storage::Paletted(p) = &storage else {
+            panic!()
+        };
+        // Index 0 still held 0 when the palette grew; 2 is appended.
+        assert_eq!(p.palette(), &[0, 1, 2]);
+        assert_eq!(p.packed().bits(), 2);
+        storage.set(LEN, 1, 3, StorageKind::Paletted, &policy);
+        // Remove 1 so it is unused, then grow past 4 entries.
+        storage.set(LEN, 5, 0, StorageKind::Paletted, &policy);
+        storage.set(LEN, 2, 4, StorageKind::Paletted, &policy);
+        let Storage::Paletted(p) = &storage else {
+            panic!()
+        };
+        // 1 dropped; order follows position (2 at 0, 3 at 1, 0 from 3 on).
+        assert_eq!(p.palette(), &[2, 3, 0, 4]);
+        assert_eq!(p.packed().bits(), 3, "width from old capacity + 1");
+        let expected = [2u16, 3, 4, 0, 0, 0];
+        for (i, v) in expected.iter().enumerate() {
+            assert_eq!(storage.get(i), *v);
+        }
+        // KeepOrder keeps the unused entry and first-use order.
+        let keep = ThresholdPalette {
+            growth: PaletteGrowth::KeepOrder,
+            ..policy
+        };
+        let mut storage = Storage::<u16>::Uniform(0);
+        for (i, v) in [(5, 1), (0, 2), (1, 3), (5, 0), (2, 4)] {
+            storage.set(LEN, i, v, StorageKind::Paletted, &keep);
+        }
+        let Storage::Paletted(p) = &storage else {
+            panic!()
+        };
+        assert_eq!(p.palette(), &[0, 1, 2, 3, 4]);
     }
 
     #[test]
@@ -776,6 +883,7 @@ mod tests {
             max_indexed_bits: 8,
             direct_bits: 12,
             packing: BitPacking::NonSpanning,
+            growth: PaletteGrowth::KeepOrder,
         };
         let mut storage = Storage::<u16>::Uniform(7);
         storage.set(LEN, 0, 9, StorageKind::Paletted, &policy);

@@ -17,7 +17,7 @@ pub struct SectionChannels {
 /// the word packing and the light storage; nothing here is tied to one game.
 ///
 /// ```
-/// use quasar_voxel::{BitPacking, ThresholdPalette};
+/// use quasar_voxel::{BitPacking, PaletteGrowth, ThresholdPalette};
 /// use quasar_voxel_world::{LightConfig, SectionPolicy};
 ///
 /// let policy = SectionPolicy {
@@ -27,6 +27,7 @@ pub struct SectionChannels {
 ///         max_indexed_bits: 8,
 ///         direct_bits: 15,
 ///         packing: BitPacking::NonSpanning,
+///         growth: PaletteGrowth::KeepOrder,
 ///     },
 ///     light: LightConfig::default(),
 ///     nibble_light: true,

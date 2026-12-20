@@ -78,11 +78,13 @@ pub use layout::{
     ChunkLayout, Cube, Cube8, Cube16, Cube32, Cube64, Face, IndexOrder, Xyz, Xzy, Yzx,
 };
 pub use orient::Orientation;
-pub use propagate::{PropagationRules, PropagationStats, Propagator, QueueDiscipline, sky_seeds};
+pub use propagate::{
+    Dependency, PropagationRules, PropagationStats, Propagator, QueueDiscipline, sky_seeds,
+};
 pub use query::{CellHit, CellVisit, RayHit, TieBreak, traverse};
 pub use storage::{
-    BitPacking, FastPalette, PackedWords, PaletteLayout, PalettePolicy, Paletted, Raw, Sparse,
-    Storage, StorageKind, ThresholdPalette, Value,
+    BitPacking, FastPalette, PackedWords, PaletteGrowth, PaletteLayout, PalettePolicy, Paletted,
+    Raw, Sparse, Storage, StorageKind, ThresholdPalette, Value,
 };
 pub use up::Up;
 pub use volume::{Cursor, FxHashMap, FxHasher, Snapshot, Volume, VoxelSource};

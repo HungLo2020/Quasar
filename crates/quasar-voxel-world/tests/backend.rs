@@ -1,7 +1,8 @@
 use quasar_jobs::{JobPool, JobPoolConfig};
 use quasar_math::IVec3;
 use quasar_voxel::{
-    BitPacking, Chunk, Cube16, Cube32, Face, QueueDiscipline, ThresholdPalette, Volume,
+    BitPacking, Chunk, Cube16, Cube32, Face, PaletteGrowth, QueueDiscipline, ThresholdPalette,
+    Volume,
 };
 use quasar_voxel_world::conformance::{self, LightBlocks};
 use quasar_voxel_world::*;
@@ -49,6 +50,7 @@ fn palette(direct_bits: u8, packing: BitPacking) -> ThresholdPalette {
         max_indexed_bits: 8,
         direct_bits,
         packing,
+        growth: PaletteGrowth::KeepOrder,
     }
 }
 

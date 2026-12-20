@@ -55,6 +55,28 @@ pub trait PropagationRules<L: ChunkLayout> {
     fn emission(&self, volume: &Volume<L>, cursor: &mut Cursor, at: IVec3) -> u8;
 }
 
+/// When a neighbour of a cell being cleared counts as lit by that cell, and so
+/// is cleared too (see [`Propagator::remove`]).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Dependency {
+    /// Any lit neighbour whose level is below the cleared level
+    /// (`level < old`), whatever the rules say about the face between them.
+    /// Removes too much rather than too little; the refill restores every
+    /// cell that still has a source. This is the usual rule of incremental
+    /// light engines (Minecraft's included).
+    #[default]
+    LevelBelow,
+    /// Any lit neighbour at or below the cleared level (`level <= old`).
+    /// Like [`LevelBelow`](Self::LevelBelow), but also clears light that
+    /// moved on without loss (sky light falling straight down).
+    NotAbove,
+    /// Only a neighbour whose level the cleared cell could have produced
+    /// through the current rules (`level <= old - cost`). Exact when the
+    /// rules' answer for the cleared cell has not changed since the light was
+    /// spread; wrong for a cell that was just made to block light.
+    ExactCost,
+}
+
 /// Changes made by one propagation call.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PropagationStats {
@@ -69,7 +91,7 @@ pub struct Propagator {
     discipline: QueueDiscipline,
     buckets: Vec<VecDeque<(IVec3, u8)>>,
     fifo: VecDeque<(IVec3, u8)>,
-    removal: VecDeque<(IVec3, u8)>,
+    removal: VecDeque<(IVec3, u8, Dependency)>,
     dirty: Vec<IVec3>,
     /// Chunk of the last interior write (skips duplicate dirty entries).
     last_interior: Option<IVec3>,
@@ -211,6 +233,11 @@ impl Propagator {
     /// removes light that depended on them, then refills from surviving
     /// neighbours and emitters. Equivalent to a full rebuild of the affected
     /// region.
+    ///
+    /// The edited cells clear their neighbours with
+    /// [`Dependency::NotAbove`], because the rules now describe the cells
+    /// after the edit (a new wall blocks the faces its light used to leave
+    /// through); everything further out uses [`Dependency::ExactCost`].
     pub fn update<L: ChunkLayout, R: PropagationRules<L>>(
         &mut self,
         volume: &mut Volume<L>,
@@ -220,35 +247,22 @@ impl Propagator {
     ) -> PropagationStats {
         let mut stats = PropagationStats::default();
         let mut cursor = Cursor::default();
-        let mut rules_cursor = Cursor::default();
         let mut relight: Vec<IVec3> = Vec::new();
         for &cell in cells {
             let old = volume.get_with(&mut cursor, channel, cell);
             if old > 0 && self.write(volume, &mut cursor, channel, cell, 0, &mut stats) {
-                self.removal.push_back((cell, old));
+                self.removal.push_back((cell, old, Dependency::NotAbove));
             }
             relight.push(cell);
         }
-        while let Some((cell, old)) = self.removal.pop_front() {
-            for face in Face::ALL {
-                let to = cell + face.normal();
-                if !volume.contains(L::chunk_of(to)) {
-                    continue;
-                }
-                let level = volume.get_with(&mut cursor, channel, to);
-                if level == 0 {
-                    continue;
-                }
-                let dependent = rules
-                    .cost_from(volume, &mut rules_cursor, to, face, old)
-                    .is_some_and(|cost| level <= old.saturating_sub(cost));
-                if dependent {
-                    self.write(volume, &mut cursor, channel, to, 0, &mut stats);
-                    self.removal.push_back((to, level));
-                }
-                relight.push(to);
-            }
-        }
+        self.drain_removal(
+            volume,
+            channel,
+            rules,
+            Dependency::ExactCost,
+            &mut relight,
+            &mut stats,
+        );
         // Neighbours of edited cells re-spread too: an opened cell had no
         // light to remove, so its light comes from them.
         for &cell in cells {
@@ -259,8 +273,125 @@ impl Propagator {
                 }
             }
         }
-        // Refill: every touched cell re-spreads its surviving level (read now,
-        // after all removals) or its own emission.
+        self.refill(volume, channel, rules, relight, &mut stats);
+        self.finish(stats)
+    }
+
+    /// Clears each seed cell (`(cell, old)`: `old` is the level it had, which
+    /// may already be overwritten) and every cell that depended on it, judged
+    /// by `dependency` at every step, then refills the touched cells from
+    /// surviving neighbours and their own emission.
+    ///
+    /// [`update`](Self::update) is the convenient call that always reaches
+    /// the same result as a fresh pass. This is the primitive for a game that
+    /// must reproduce another engine's incremental results exactly, including
+    /// ones that are path dependent (see also [`pull_in`](Self::pull_in)).
+    pub fn remove<L: ChunkLayout, R: PropagationRules<L>>(
+        &mut self,
+        volume: &mut Volume<L>,
+        channel: ChannelId<u8>,
+        seeds: &[(IVec3, u8)],
+        dependency: Dependency,
+        rules: &R,
+    ) -> PropagationStats {
+        let mut stats = PropagationStats::default();
+        let mut cursor = Cursor::default();
+        let mut relight: Vec<IVec3> = Vec::new();
+        for &(cell, old) in seeds {
+            if !volume.contains(L::chunk_of(cell)) {
+                continue;
+            }
+            self.write(volume, &mut cursor, channel, cell, 0, &mut stats);
+            if old > 0 {
+                self.removal.push_back((cell, old, dependency));
+            }
+            relight.push(cell);
+        }
+        self.drain_removal(volume, channel, rules, dependency, &mut relight, &mut stats);
+        self.refill(volume, channel, rules, relight, &mut stats);
+        self.finish(stats)
+    }
+
+    /// Re-spreads the current level of every lit neighbour of `cells` (into
+    /// them, and onwards wherever that raises a level). Nothing is lowered and
+    /// the cells' own emission is not added: call [`add`](Self::add) for that.
+    pub fn pull_in<L: ChunkLayout, R: PropagationRules<L>>(
+        &mut self,
+        volume: &mut Volume<L>,
+        channel: ChannelId<u8>,
+        cells: &[IVec3],
+        rules: &R,
+    ) -> PropagationStats {
+        let mut stats = PropagationStats::default();
+        let mut cursor = Cursor::default();
+        for &cell in cells {
+            for face in Face::ALL {
+                let from = cell + face.normal();
+                if !volume.contains_with(&mut cursor, L::chunk_of(from)) {
+                    continue;
+                }
+                let level = volume.get_with(&mut cursor, channel, from);
+                if level > 0 {
+                    self.push(from, level);
+                }
+            }
+        }
+        self.spread(volume, channel, rules, &mut stats);
+        self.finish(stats)
+    }
+
+    /// Clears dependants of queued removal entries. Cells cleared here judge
+    /// their own neighbours with `cascade`. Every lit neighbour met is added
+    /// to `relight`.
+    fn drain_removal<L: ChunkLayout, R: PropagationRules<L>>(
+        &mut self,
+        volume: &mut Volume<L>,
+        channel: ChannelId<u8>,
+        rules: &R,
+        cascade: Dependency,
+        relight: &mut Vec<IVec3>,
+        stats: &mut PropagationStats,
+    ) {
+        let mut cursor = Cursor::default();
+        let mut rules_cursor = Cursor::default();
+        while let Some((cell, old, dependency)) = self.removal.pop_front() {
+            for face in Face::ALL {
+                let to = cell + face.normal();
+                if !volume.contains(L::chunk_of(to)) {
+                    continue;
+                }
+                let level = volume.get_with(&mut cursor, channel, to);
+                if level == 0 {
+                    continue;
+                }
+                let dependent = match dependency {
+                    Dependency::LevelBelow => level < old,
+                    Dependency::NotAbove => level <= old,
+                    Dependency::ExactCost => rules
+                        .cost_from(volume, &mut rules_cursor, to, face, old)
+                        .is_some_and(|cost| level <= old.saturating_sub(cost)),
+                };
+                if dependent {
+                    self.write(volume, &mut cursor, channel, to, 0, stats);
+                    self.removal.push_back((to, level, cascade));
+                }
+                relight.push(to);
+            }
+        }
+    }
+
+    /// Every touched cell re-spreads its surviving level (read now, after all
+    /// removals) or its own emission.
+    fn refill<L: ChunkLayout, R: PropagationRules<L>>(
+        &mut self,
+        volume: &mut Volume<L>,
+        channel: ChannelId<u8>,
+        rules: &R,
+        relight: Vec<IVec3>,
+        stats: &mut PropagationStats,
+    ) {
+        let mut cursor = Cursor::default();
+        let mut rules_cursor = Cursor::default();
         for cell in relight {
             let emitted = rules
                 .emission(volume, &mut rules_cursor, cell)
@@ -269,13 +400,12 @@ impl Propagator {
             let seed = emitted.max(current);
             if seed > 0 {
                 if seed > current {
-                    self.write(volume, &mut cursor, channel, cell, seed, &mut stats);
+                    self.write(volume, &mut cursor, channel, cell, seed, stats);
                 }
                 self.push(cell, seed);
             }
         }
-        self.spread(volume, channel, rules, &mut stats);
-        self.finish(stats)
+        self.spread(volume, channel, rules, stats);
     }
 }
 
@@ -525,6 +655,104 @@ mod tests {
             engine.update(&mut volume, light, &[hole], &rules);
             assert_eq!(volume.get(light, hole - IVec3::Y), 0);
         }
+    }
+
+    /// Rules where an opaque cell also blocks light leaving it (face
+    /// occlusion between the two cells), like Minecraft's block light.
+    struct Occluding(Light);
+    impl PropagationRules<Cube16> for Occluding {
+        fn cost(
+            &self,
+            volume: &Volume<Cube16>,
+            cursor: &mut Cursor,
+            to: IVec3,
+            travel: Face,
+        ) -> Option<u8> {
+            let from = to - travel.normal();
+            if volume.get_with(cursor, self.0.block, from) == 1 {
+                return None;
+            }
+            self.0.cost(volume, cursor, to, travel)
+        }
+        fn emission(&self, volume: &Volume<Cube16>, cursor: &mut Cursor, at: IVec3) -> u8 {
+            self.0.emission(volume, cursor, at)
+        }
+    }
+
+    /// An opaque block with a 1-wide air tunnel along +X from x = 0 to 12,
+    /// lit by an emitter at its start.
+    fn tunnel() -> (Volume<Cube16>, ChannelId<u16>, ChannelId<u8>, Occluding) {
+        let (mut volume, block, light) = world();
+        for y in -3..=3 {
+            for z in -3..=3 {
+                for x in -2..=14 {
+                    let open = y == 0 && z == 0 && (0..=12).contains(&x);
+                    volume.set(block, IVec3::new(x, y, z), if open { 0 } else { 1 });
+                }
+            }
+        }
+        volume.set(block, IVec3::ZERO, 2);
+        let rules = Occluding(Light { block, sky: false });
+        Propagator::new(QueueDiscipline::BucketFifo).add(
+            &mut volume,
+            light,
+            &[(IVec3::ZERO, 14)],
+            &rules,
+        );
+        (volume, block, light, rules)
+    }
+
+    #[test]
+    fn a_new_wall_darkens_the_light_behind_it() {
+        let (mut volume, block, light, rules) = tunnel();
+        assert_eq!(volume.get(light, IVec3::new(4, 0, 0)), 10);
+        let wall = IVec3::new(2, 0, 0);
+        volume.set(block, wall, 1);
+        Propagator::new(QueueDiscipline::BucketFifo).update(&mut volume, light, &[wall], &rules);
+        assert_eq!(volume.get(light, IVec3::new(1, 0, 0)), 13);
+        for x in 2..=12 {
+            assert_eq!(volume.get(light, IVec3::new(x, 0, 0)), 0, "x = {x}");
+        }
+    }
+
+    #[test]
+    fn remove_and_pull_in_drive_removal_by_hand() {
+        let (mut volume, block, light, rules) = tunnel();
+        let mut engine = Propagator::new(QueueDiscipline::BucketFifo);
+        // ExactCost judges the wall cell by the rules after the edit: it
+        // blocks every face, so nothing past it counts as dependent.
+        let wall = IVec3::new(2, 0, 0);
+        let old = volume.get(light, wall);
+        volume.set(block, wall, 1);
+        engine.remove(
+            &mut volume,
+            light,
+            &[(wall, old)],
+            Dependency::ExactCost,
+            &rules,
+        );
+        assert_eq!(volume.get(light, wall), 0);
+        assert_eq!(
+            volume.get(light, IVec3::new(3, 0, 0)),
+            11,
+            "stale light kept"
+        );
+        // LevelBelow clears it.
+        let stale = volume.get(light, IVec3::new(3, 0, 0));
+        engine.remove(
+            &mut volume,
+            light,
+            &[(IVec3::new(3, 0, 0), stale + 1)],
+            Dependency::LevelBelow,
+            &rules,
+        );
+        assert_eq!(volume.get(light, IVec3::new(8, 0, 0)), 0);
+        // Opening the wall again: pull the neighbours' light into it.
+        volume.set(block, wall, 0);
+        let stats = engine.pull_in(&mut volume, light, &[wall], &rules);
+        assert_eq!(volume.get(light, wall), 12);
+        assert_eq!(volume.get(light, IVec3::new(4, 0, 0)), 10);
+        assert!(stats.changed >= 11);
     }
 
     #[test]

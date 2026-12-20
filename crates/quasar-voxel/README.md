@@ -11,7 +11,8 @@ visibility, streaming and rendering live in `quasar-voxel-mesh`,
 * **Layouts:** cubic chunks with a power-of-two edge fixed at compile
   time (`Cube16`, `Cube32`, ...), monomorphised index orders.
 * **Channels:** a `Schema` of typed per-voxel attributes, each stored
-  uniform, paletted (with a `PalettePolicy` for exact external formats),
+  uniform, paletted (with a `PalettePolicy` for exact external formats,
+  including how a full palette grows),
   dense, nibble-packed or sparse.
 * **Volumes and grids:** deterministic chunk maps with procedural
   `VoxelSource`s and edit deltas; `Grid`s place volumes in the world
@@ -22,7 +23,8 @@ visibility, streaming and rendering live in `quasar-voxel-mesh`,
   and dirty-chunk tracking; deterministic `codec` encodings.
 * **Queries:** DDA raycasts with tie-break policy, density hits,
   AABB overlap and sweep.
-* **Propagation** and **connectivity/splitting** with pluggable rules.
+* **Propagation** (a fixpoint `update`, or `remove`/`pull_in` steps for
+  exact incremental rules) and **connectivity/splitting** with pluggable rules.
 * **Up:** `Up` gives a fixed or per-position (planet) up direction to
   light, navigation and far terrain.
 

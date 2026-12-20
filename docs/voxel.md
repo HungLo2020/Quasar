@@ -37,7 +37,11 @@ assert_eq!(world.get(block, IVec3::new(3, 4, 5)), 1);
 - **Channels.** A channel can be uniform, dense, paletted, nibble or sparse.
   Uniform chunks cost no per-voxel memory. `channel_with_policy` takes a
   `PalettePolicy` (`FastPalette` or `ThresholdPalette` with `BitPacking`)
-  when a game must match an external palette format bit for bit.
+  when a game must match an external palette format bit for bit. A full
+  palette grows by appending (`PaletteGrowth::KeepOrder`, first-use order) or,
+  with `PaletteGrowth::Compact`, by rebuilding it from the voxels in index
+  order with unused entries dropped, as formats that re-encode a palette on
+  resize do.
 - **Lower-resolution channels.** `schema.coarse_channel(name, kind, default,
   shift)` stores one value per `2^shift` voxels along each axis (`shift` 2:
   one per 4x4x4 block, 64 per 16³ chunk) for data that changes slowly, such
@@ -98,8 +102,13 @@ Batches, change lists and chunks have deterministic binary encodings in
   `Cursor` so repeated lookups stay in one chunk. A `QueueDiscipline` decides
   visit order. `add` seeds new light, and seeds equal to the current level
   re-spread into newly loaded neighbours. `update` recomputes the region
-  after opacity or emission edits and matches a full rebuild. `sky_seeds`
-  seeds sky light down columns.
+  after opacity or emission edits and matches a full rebuild, also when the
+  edit makes a cell block light it used to pass on. `sky_seeds` seeds sky
+  light down columns. A game that must reproduce another engine's
+  incremental results exactly (even path-dependent ones) drives the steps
+  itself: `remove` clears seed cells and their dependants by a `Dependency`
+  rule (`LevelBelow`, `NotAbove` or `ExactCost`) and refills, and `pull_in`
+  re-spreads the neighbours' light into given cells.
 - `Up` says which way is up: `Up::Fixed(face)` (`Up::Y` for most worlds) or
   `Up::Radial { center }` for a cube planet, where each cell's up is the axis
   it lies furthest along from the centre. `at(cell)` gives a face for grid
