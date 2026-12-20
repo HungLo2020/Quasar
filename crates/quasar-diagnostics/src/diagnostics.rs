@@ -70,6 +70,17 @@ impl Diagnostics {
     pub fn new(sink: Arc<dyn Sink>) -> Self {
         Self::with_config(sink, DiagnosticsConfig::default())
     }
+    /// Human-readable records at `min_level` and above, written to stderr
+    /// (a [`TextSink`](crate::TextSink) with default settings otherwise).
+    pub fn stderr(min_level: Level) -> Self {
+        Self::with_config(
+            Arc::new(crate::TextSink::new(std::io::stderr())),
+            DiagnosticsConfig {
+                min_level,
+                ..DiagnosticsConfig::default()
+            },
+        )
+    }
     pub fn with_config(sink: Arc<dyn Sink>, config: DiagnosticsConfig) -> Self {
         Self {
             inner: Some(Arc::new(Inner {

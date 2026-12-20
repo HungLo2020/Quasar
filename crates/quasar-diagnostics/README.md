@@ -29,6 +29,8 @@ span.finish();
 - `MemorySink` is a bounded ring buffer with a dropped-record counter.
 - `CallbackSink` and `TextSink` are small built-ins; applications can implement
   `Sink` for JSON, files, overlays or crash reporting.
+- `Diagnostics::stderr(level)` writes human-readable records at `level` and above
+  to stderr through a `TextSink`.
 - `Record` has a timestamp, level, target, name, structured `Field` values, span
   id, duration and optional `Failure` chain.
 - `Diagnostics::span` emits one duration record when dropped or `finish`ed.

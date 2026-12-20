@@ -14,21 +14,13 @@ pub mod settings;
 pub mod world;
 
 use content::Content;
-use quasar_diagnostics::{Diagnostics, DiagnosticsConfig, Level, TextSink};
+use quasar_diagnostics::{Diagnostics, Level};
 use quasar_jobs::JobPool;
 use settings::GameSettings;
-use std::sync::Arc;
 use world::{GameError, GameRules, GameWorld};
 
 pub fn diagnostics(settings: &GameSettings) -> Diagnostics {
-    let sink = Arc::new(TextSink::new(std::io::stderr()));
-    Diagnostics::with_config(
-        sink,
-        DiagnosticsConfig {
-            min_level: settings.log_level,
-            ..DiagnosticsConfig::default()
-        },
-    )
+    Diagnostics::stderr(settings.log_level)
 }
 
 /// Load assets and generated sounds on a caller-owned manual job pool, then

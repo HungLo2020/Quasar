@@ -40,7 +40,8 @@ runtime, background thread or mandatory third-party logging dependency.
 
 Nothing is collected implicitly. The caller supplies every field. Records own
 strings, so sinks must treat them as potentially sensitive. Use a bounded
-`MemorySink`, a custom sink with retention policy, or `TextSink`; configure
+`MemorySink`, a custom sink with retention policy, or `TextSink`
+(`Diagnostics::stderr(level)` is a `TextSink` on stderr); configure
 `DiagnosticsConfig` to cap field and error size. Timestamps are Unix wall-clock
 nanoseconds from `SystemTime`, not a privacy-preserving monotonic clock.
 

@@ -9,13 +9,12 @@ pub mod ship;
 pub mod world;
 
 use quasar_app::{AppContext, Application, Flow, HeadlessConfig, run_headless as run_app_headless};
-use quasar_diagnostics::{Diagnostics, DiagnosticsConfig, Level, TextSink};
+use quasar_diagnostics::{Diagnostics, Level};
 use quasar_frame::OffscreenTarget;
 use quasar_math::IVec3;
 use quasar_voxel::{GridId, GridTransform};
 use quasar_voxel_mesh::MeshBuffers;
 use settings::Settings;
-use std::sync::Arc;
 use std::time::Instant;
 
 /// Renderer-facing changes produced by the simulation.
@@ -67,14 +66,7 @@ fn err(error: impl std::fmt::Display) -> DriftError {
 }
 
 pub fn diagnostics(settings: &Settings) -> Diagnostics {
-    let sink = Arc::new(TextSink::new(std::io::stderr()));
-    Diagnostics::with_config(
-        sink,
-        DiagnosticsConfig {
-            min_level: settings.log_level,
-            ..DiagnosticsConfig::default()
-        },
-    )
+    Diagnostics::stderr(settings.log_level)
 }
 
 pub fn run_headless(settings: Settings, diagnostics: Diagnostics) -> Result<()> {
