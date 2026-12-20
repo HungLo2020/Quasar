@@ -13,6 +13,5 @@ proc-macro = true
 [dependencies]
 bevy_ecs_macro_logic = "=0.20.1"
 bevy_macro_utils = "=0.20.1"
-proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }

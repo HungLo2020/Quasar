@@ -9,11 +9,11 @@ publish.workspace = true
 [features]
 default = ["gpu", "native"]
 gpu = ["dep:vulkanic-gal", "dep:quasar-frame"]
-vulkan = ["dep:raw-window-handle", "vulkanic-gal/vulkan"]
+vulkan = ["vulkanic-gal/vulkan"]
 gles = ["vulkanic-gal/gles"]
 metal = ["vulkanic-gal/metal"]
 dx12 = ["vulkanic-gal/dx12"]
-native = ["dep:raw-window-handle", "vulkanic-gal/vulkan", "vulkanic-gal/metal", "vulkanic-gal/dx12", "vulkanic-gal/gles"]
+native = ["vulkanic-gal/vulkan", "vulkanic-gal/metal", "vulkanic-gal/dx12", "vulkanic-gal/gles"]
 png = ["dep:png"]
 assets = ["dep:quasar-assets", "png"]
 text = ["dep:quasar-text", "gpu"]
@@ -24,7 +24,6 @@ quasar-core.workspace = true
 quasar-text = { workspace = true, optional = true }
 quasar-frame = { workspace = true, optional = true }
 vulkanic-gal = { workspace = true, optional = true }
-raw-window-handle = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
 
 [dev-dependencies]

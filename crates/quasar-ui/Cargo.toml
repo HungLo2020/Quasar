@@ -36,7 +36,6 @@ serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 accesskit.workspace = true
-proptest = "1"
 tempfile.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan", "diagnostics"] }
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }

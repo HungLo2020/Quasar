@@ -36,6 +36,3 @@ vulkanic-gal = { workspace = true, features = ["vulkan"] }
 [[bin]]
 name = "physics-playground"
 path = "src/main.rs"
-
-[dev-dependencies]
-tempfile.workspace = true

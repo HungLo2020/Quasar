@@ -21,5 +21,4 @@ quasar-components = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
-quasar-math.workspace = true
 serde_json.workspace = true

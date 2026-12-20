@@ -3271,7 +3271,6 @@ dependencies = [
  "quasar-sim",
  "quasar-spatial",
  "quasar-window",
- "tempfile",
  "vulkanic-gal",
 ]
 
@@ -3672,7 +3671,6 @@ name = "quasar-core"
 version = "0.2.33"
 dependencies = [
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -3699,7 +3697,6 @@ version = "0.2.33"
 dependencies = [
  "bevy_ecs_macro_logic",
  "bevy_macro_utils",
- "proc-macro2",
  "quote",
  "syn 2.0.119",
 ]
@@ -3849,7 +3846,6 @@ dependencies = [
  "quasar-core",
  "quasar-frame",
  "quasar-text",
- "raw-window-handle",
  "tempfile",
  "vulkanic-gal",
 ]
@@ -3896,7 +3892,6 @@ dependencies = [
  "quasar-math",
  "quasar-profile",
  "quasar-render-3d",
- "quasar-spatial",
  "quasar-voxel",
  "quasar-voxel-mesh",
  "quasar-voxel-view",
@@ -4026,7 +4021,6 @@ name = "quasar-ui"
 version = "0.2.33"
 dependencies = [
  "accesskit",
- "proptest",
  "quasar-config",
  "quasar-frame",
  "quasar-input",
@@ -4042,7 +4036,6 @@ dependencies = [
 name = "quasar-voxel"
 version = "0.2.33"
 dependencies = [
- "proptest",
  "quasar-core",
  "quasar-jobs",
  "quasar-math",
@@ -4108,7 +4101,6 @@ version = "0.2.33"
 dependencies = [
  "quasar-components",
  "quasar-ecs",
- "quasar-math",
  "quasar-runtime",
  "serde",
  "serde_json",
