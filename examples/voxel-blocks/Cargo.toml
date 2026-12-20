@@ -50,6 +50,7 @@ path = "src/main.rs"
 [dev-dependencies]
 quasar-test.workspace = true
 tempfile.workspace = true
-quasar-editor = { workspace = true, features = ["voxel"] }
+quasar-editor = { workspace = true, features = ["voxel", "gui"] }
 quasar-scene.workspace = true
 serde_json.workspace = true
+quasar-ui.workspace = true

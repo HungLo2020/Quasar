@@ -208,11 +208,37 @@ fn incremental_column_lighting_matches_a_full_recompute() {
     assert!(checked > 100_000);
 }
 
+#[test]
+fn background_streaming_in_a_tall_world_keeps_light_exact() {
+    // The MattMC-sized shape, flown through with generation in the
+    // background and columns lit within a per-tick budget, then settled.
+    use voxel_blocks::content::Content;
+    use voxel_blocks::terrain::Shape;
+    use voxel_blocks::world::travel_input;
+    let mut world = BlockWorld::with_shape(Content::new(), Shape::tall(), 0x7a11, 2, 2);
+    world.sync_meshing = true;
+    world.settle_with(|w| drop(w.take_mesh_updates()));
+    world.sync_meshing = false;
+    let full = world.columns().len();
+    let start = world.player.position;
+    for _ in 0..240 {
+        world.update(travel_input(&world));
+        drop(world.take_mesh_updates());
+    }
+    assert!(
+        (world.player.position - start).length() > 30.0,
+        "the player flew on"
+    );
+    world.settle_with(|w| drop(w.take_mesh_updates()));
+    assert!(world.columns().len() >= full, "a full view");
+    assert_light_is_exact(&world, "after flying through a tall world");
+}
+
 /// Asserts both light channels equal a from-scratch recompute everywhere.
 fn assert_light_is_exact(world: &BlockWorld, context: &str) {
     let reference = world.reference_light();
     for (cx, cz) in world.columns() {
-        for y in 0..voxel_blocks::terrain::WORLD_TOP {
+        for y in 0..world.top() {
             for z in 0..16 {
                 for x in 0..16 {
                     let p = IVec3::new(cx * 16 + x, y, cz * 16 + z);

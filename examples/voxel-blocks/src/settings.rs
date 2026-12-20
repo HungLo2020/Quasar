@@ -21,9 +21,13 @@ pub struct Settings {
     pub workers: usize,
     pub screenshot: Option<PathBuf>,
     pub autoplay: bool,
+    /// Fly straight ahead so new terrain streams in every tick (stress).
+    pub travel: bool,
     pub occlusion: bool,
     /// Bevelled stone and valley mist instead of the classic look.
     pub sculpted: bool,
+    /// A MattMC-sized world: 384 blocks tall with mountains (stress runs).
+    pub tall: bool,
     pub benchmark: bool,
     pub benchmark_frames: usize,
     pub benchmark_file: Option<PathBuf>,
@@ -64,8 +68,10 @@ impl Default for Settings {
             workers: 0,
             screenshot: None,
             autoplay: false,
+            travel: false,
             occlusion: true,
             sculpted: false,
+            tall: false,
             benchmark: false,
             benchmark_frames: 240,
             benchmark_file: None,
@@ -79,6 +85,15 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The world shape these settings ask for.
+    pub fn shape(&self) -> crate::terrain::Shape {
+        if self.tall {
+            crate::terrain::Shape::tall()
+        } else {
+            crate::terrain::Shape::classic()
+        }
+    }
+
     pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, BlocksError> {
         let mut settings = Self::default();
         let mut arguments = arguments.into_iter();
@@ -115,8 +130,10 @@ impl Settings {
                 "--clients" => settings.clients = number(&mut arguments, "--clients")?,
                 "--name" => settings.name = value(&mut arguments, "--name")?,
                 "--autoplay" => settings.autoplay = true,
+                "--travel" => settings.travel = true,
                 "--no-occlusion" => settings.occlusion = false,
                 "--sculpted" => settings.sculpted = true,
+                "--tall" => settings.tall = true,
                 "--benchmark" => settings.benchmark = true,
                 "--ticks" => settings.ticks = number(&mut arguments, "--ticks")?,
                 "--seed" => settings.seed = number(&mut arguments, "--seed")?,
@@ -186,8 +203,11 @@ OPTIONS:
     --pipeline FILE            Draw the world through a shader-pack pipeline (JSON + WGSL)
     --workers N                Generation/meshing threads (default: all cores)
     --autoplay                 Drive the scripted player (walk, dig, build, fly)
+    --travel                   Fly straight ahead so terrain streams every tick (stress;
+                               headless meshes in the background like the window does)
     --no-occlusion             Draw every chunk (disable connectivity culling)
     --sculpted                 Bevelled, chipped stone and valley mist
+    --tall                     MattMC-sized world: 384 blocks tall, mountains (stress runs)
     --width N --height N       Window or screenshot dimensions
     --screenshot PATH          Write a PNG after the run
     --benchmark                Native: collect frame data, then exit

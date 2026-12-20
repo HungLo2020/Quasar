@@ -4,16 +4,73 @@ use quasar_core::noise::{Fractal, Noise};
 use quasar_math::IVec3;
 use quasar_voxel::{AIR, ChannelId, Chunk, ChunkLayout, Cube16, Schema, VoxelSource};
 
-/// World height in chunks (16 blocks each).
+/// World height in chunks (16 blocks each) of the classic shape.
 pub const HEIGHT_CHUNKS: i32 = 5;
+/// The top of the classic world (exclusive).
 pub const WORLD_TOP: i32 = HEIGHT_CHUNKS * 16;
-const SEA: i32 = 26;
+
+/// How tall the world is and where its surface sits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    /// World height in chunks (16 blocks each).
+    pub height_chunks: i32,
+    /// Lowest surface height before relief is added.
+    pub base: i32,
+    /// Sea level: ground at or below `sea + 1` is beach.
+    pub sea: i32,
+    /// Relief multiplier for the rolling hills.
+    pub relief: f32,
+    /// Height of the extra mountain layer (0 = none).
+    pub mountains: f32,
+    /// Ore seams only form at or below this height.
+    pub ore_top: i32,
+}
+
+impl Shape {
+    /// The small default world: 80 blocks tall, hills around y 20-40.
+    pub const fn classic() -> Self {
+        Self {
+            height_chunks: HEIGHT_CHUNKS,
+            base: 20,
+            sea: 26,
+            relief: 1.0,
+            mountains: 0.0,
+            ore_top: 18,
+        }
+    }
+
+    /// A MattMC-sized world (`--tall`): 384 blocks (24 chunks) tall like a
+    /// Minecraft 1.18+ world, a deep stone layer with caves and ore under
+    /// hills around y 64-105 and mountains up to about y 200.
+    pub const fn tall() -> Self {
+        Self {
+            height_chunks: 24,
+            base: 64,
+            sea: 70,
+            relief: 2.0,
+            mountains: 95.0,
+            ore_top: 56,
+        }
+    }
+
+    /// The top of the world (exclusive).
+    pub const fn top(&self) -> i32 {
+        self.height_chunks * 16
+    }
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self::classic()
+    }
+}
 
 #[derive(Clone)]
 pub struct Terrain {
     pub seed: u64,
     pub block: ChannelId<u16>,
     pub blocks: Blocks,
+    pub shape: Shape,
 }
 
 fn seed32(seed: u64) -> u32 {
@@ -36,10 +93,20 @@ fn noise(seed: u64, x: f32, z: f32, scale: f32) -> f32 {
 impl Terrain {
     pub fn height(&self, x: i32, z: i32) -> i32 {
         let (x, z) = (x as f32, z as f32);
+        let shape = &self.shape;
         let hills = noise(self.seed, x, z, 48.0) * 14.0
             + noise(self.seed ^ 1, x, z, 17.0) * 5.0
             + noise(self.seed ^ 2, x, z, 6.0) * 1.5;
-        (20.0 + hills) as i32
+        let mut height = shape.base as f32 + hills * shape.relief;
+        if shape.mountains > 0.0 {
+            // Broad ranges: zero over most of the map, rising smoothly to
+            // `mountains` blocks where the low-frequency noise peaks.
+            let n = noise(self.seed ^ 0x6d, x, z, 220.0);
+            let t = ((n - 0.55) / 0.45).clamp(0.0, 1.0);
+            let ridge = noise(self.seed ^ 0x6e, x, z, 31.0);
+            height += t * t * (3.0 - 2.0 * t) * shape.mountains * (0.75 + 0.25 * ridge);
+        }
+        (height as i32).min(shape.top() - 10)
     }
     fn cave(&self, p: IVec3, surface: i32) -> bool {
         if p.y < 3 || p.y > surface - 4 {
@@ -56,7 +123,7 @@ impl Terrain {
     /// Crystal seams: thin sheets where 3D fractal noise crosses zero,
     /// only well below the surface.
     fn ore(&self, p: IVec3) -> bool {
-        if p.y > 18 {
+        if p.y > self.shape.ore_top {
             return false;
         }
         let n = Noise::new(self.seed ^ 0x0e5).fbm3(
@@ -69,7 +136,7 @@ impl Terrain {
     }
     fn tree_at(&self, x: i32, z: i32) -> Option<i32> {
         let h = self.height(x, z);
-        (h > SEA + 1 && hash2(self.seed ^ 0x7ee, x, z).is_multiple_of(61)).then_some(h)
+        (h > self.shape.sea + 1 && hash2(self.seed ^ 0x7ee, x, z).is_multiple_of(61)).then_some(h)
     }
     /// The block at a world cell.
     pub fn block_at(&self, p: IVec3) -> u16 {
@@ -79,7 +146,7 @@ impl Terrain {
             if self.cave(p, h) {
                 return AIR;
             }
-            let beach = h <= SEA + 1;
+            let beach = h <= self.shape.sea + 1;
             return if p.y == h {
                 if beach { b.sand } else { b.grass }
             } else if p.y > h - 4 {
@@ -133,7 +200,7 @@ fn tree_cell(
 
 impl VoxelSource<Cube16> for Terrain {
     fn generate(&self, schema: &Schema, coord: IVec3, _lod: u32, chunk: &mut Chunk<Cube16>) {
-        if coord.y < 0 || coord.y >= HEIGHT_CHUNKS {
+        if coord.y < 0 || coord.y >= self.shape.height_chunks {
             return;
         }
         let origin = coord * 16;
@@ -154,7 +221,9 @@ impl VoxelSource<Cube16> for Terrain {
         for (z, row) in heights.iter().enumerate() {
             for (x, &ground) in row.iter().enumerate() {
                 let (tx, tz) = (origin.x + x as i32 - 2, origin.z + z as i32 - 2);
-                if ground > SEA + 1 && hash2(self.seed ^ 0x7ee, tx, tz).is_multiple_of(61) {
+                if ground > self.shape.sea + 1
+                    && hash2(self.seed ^ 0x7ee, tx, tz).is_multiple_of(61)
+                {
                     trees.push((
                         tx,
                         tz,
@@ -171,7 +240,7 @@ impl VoxelSource<Cube16> for Terrain {
             let p = origin + local;
             let h = heights[local.z as usize + 2][local.x as usize + 2];
             *v = if p.y <= h {
-                let beach = h <= SEA + 1;
+                let beach = h <= self.shape.sea + 1;
                 if self.cave(p, h) {
                     AIR
                 } else if p.y == h {
@@ -202,7 +271,7 @@ impl quasar_voxel_mesh::ColumnSampler for Terrain {
     fn sample(&self, x: i32, z: i32, step: i32) -> quasar_voxel_mesh::Column {
         use crate::content::tex;
         let h = self.height(x + step / 2, z + step / 2);
-        let beach = h <= SEA + 1;
+        let beach = h <= self.shape.sea + 1;
         quasar_voxel_mesh::Column {
             height: h,
             top: if beach { tex::SAND } else { tex::GRASS_TOP },

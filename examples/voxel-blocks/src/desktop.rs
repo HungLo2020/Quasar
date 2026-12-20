@@ -92,15 +92,13 @@ impl BlocksApp {
                 self.settings.sculpted,
             )
             .map_err(|e| BlocksError::invalid(e.to_string()))?;
-            let mut world = BlockWorld::with_content(
+            let world = BlockWorld::with_shape(
                 content,
+                self.settings.shape(),
                 self.settings.seed,
                 self.settings.radius,
                 self.settings.workers,
             );
-            if self.settings.benchmark {
-                world.settle();
-            }
             self.world = Some(world);
         }
         if self.graphics.is_some() {
@@ -130,6 +128,24 @@ impl BlocksApp {
             let pipeline = quasar_render_graph::pipeline::DataPipeline::load(&gal, path)
                 .map_err(|e| BlocksError::invalid(format!("pipeline: {e}")))?;
             graphics.set_pipeline(Some(pipeline));
+        }
+        if self.settings.benchmark
+            && let Some(world) = &mut self.world
+            && world.stats.meshes_built == 0
+        {
+            // Settle before measuring, uploading meshes as they finish so
+            // they never pile up on the CPU side.
+            let mut error = None;
+            world.settle_with(|world| {
+                if let Err(e) = graphics.sync(&gal, world)
+                    && error.is_none()
+                {
+                    error = Some(e);
+                }
+            });
+            if let Some(e) = error {
+                return Err(BlocksError::invalid(format!("upload: {e}")));
+            }
         }
         self.surface = Some(surface);
         self.graphics = Some(graphics);
@@ -179,7 +195,9 @@ impl BlocksApp {
         }
         let input = self.input(context);
         if let Some(world) = &mut self.world {
-            let input = if self.settings.autoplay {
+            let input = if self.settings.travel {
+                voxel_blocks::world::travel_input(world)
+            } else if self.settings.autoplay {
                 autoplay_input(world)
             } else {
                 input

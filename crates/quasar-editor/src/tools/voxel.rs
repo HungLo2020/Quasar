@@ -25,13 +25,67 @@ use std::any::Any;
 pub const KIND: &str = "voxel-structure";
 pub const SUFFIX: &str = ".structure.json";
 pub const TOOL: &str = "voxel.place";
-/// Cells drawn at most (surface cells first).
-const MAX_DRAWN: usize = 4000;
-
 /// An open structure file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct StructureDoc {
     pub structure: Structure,
+    /// The surface cells (at least one open face) and their colours, kept
+    /// up to date by each edit: a MattMC-sized region has tens of
+    /// thousands, too many to find again after every click.
+    surface: std::collections::BTreeMap<Cell, [u8; 4]>,
+}
+
+impl PartialEq for StructureDoc {
+    fn eq(&self, other: &Self) -> bool {
+        self.structure == other.structure
+    }
+}
+
+const SIDES: [[i32; 3]; 6] = [
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, -1, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+];
+
+impl StructureDoc {
+    pub fn new(structure: Structure) -> Self {
+        let mut doc = Self {
+            structure,
+            surface: Default::default(),
+        };
+        let cells: Vec<Cell> = doc.structure.cells().map(|(c, _)| c).collect();
+        for c in cells {
+            doc.refresh(c);
+        }
+        doc
+    }
+
+    /// Re-checks whether `c` is a surface cell.
+    fn refresh(&mut self, c: Cell) {
+        let s = &self.structure;
+        let shown = s.get(c).filter(|_| {
+            SIDES
+                .iter()
+                .any(|d| s.get([c[0] + d[0], c[1] + d[1], c[2] + d[2]]).is_none())
+        });
+        match shown {
+            Some(block) => {
+                self.surface.insert(c, color_of(block));
+            }
+            None => {
+                self.surface.remove(&c);
+            }
+        }
+    }
+
+    /// Cells with at least one open face, in position order, with the
+    /// colour the tool draws them in.
+    pub fn surface(&self) -> impl Iterator<Item = (Cell, [u8; 4])> + '_ {
+        self.surface.iter().map(|(c, color)| (*c, *color))
+    }
 }
 
 fn block_of(v: &Value) -> Result<Option<String>, String> {
@@ -46,37 +100,57 @@ impl Document for StructureDoc {
     /// `{"cells": [[x, y, z, block or null], ...]}` or
     /// `{"fill": {"from": [x,y,z], "to": [x,y,z], "block": name or null}}`.
     fn apply(&mut self, op: &Value) -> Result<Value, String> {
-        let mut next = self.structure.clone();
-        let mut undo = Vec::new();
-        if let Some(cells) = op.get("cells").and_then(Value::as_array) {
-            for c in cells {
-                let a = c
-                    .as_array()
-                    .filter(|a| a.len() == 4)
-                    .ok_or("cells are [x, y, z, block]")?;
-                let mut cell = [0; 3];
-                for (i, v) in a[..3].iter().enumerate() {
-                    cell[i] = v
-                        .as_i64()
-                        .and_then(|v| i32::try_from(v).ok())
-                        .ok_or("cell coordinates are integers")?;
+        // Edits apply in place (a copy of a large structure per click would
+        // cost milliseconds); a refused cell rolls back the ones before it.
+        let s = &mut self.structure;
+        let mut undo: Vec<(Cell, Option<String>)> = Vec::new();
+        let result = (|| -> Result<(), String> {
+            if let Some(cells) = op.get("cells").and_then(Value::as_array) {
+                for c in cells {
+                    let a = c
+                        .as_array()
+                        .filter(|a| a.len() == 4)
+                        .ok_or("cells are [x, y, z, block]")?;
+                    let mut cell = [0; 3];
+                    for (i, v) in a[..3].iter().enumerate() {
+                        cell[i] = v
+                            .as_i64()
+                            .and_then(|v| i32::try_from(v).ok())
+                            .ok_or("cell coordinates are integers")?;
+                    }
+                    let block = block_of(&a[3])?;
+                    let old = s.set(cell, block.as_deref())?;
+                    undo.push((cell, old));
                 }
-                let block = block_of(&a[3])?;
-                let old = next.set(cell, block.as_deref())?;
-                undo.push(json!([cell[0], cell[1], cell[2], old]));
+                Ok(())
+            } else if let Some(fill) = op.get("fill") {
+                let from = cell_arg(fill, "from")?;
+                let to = cell_arg(fill, "to")?;
+                let block = block_of(fill.get("block").unwrap_or(&Value::Null))?;
+                undo.extend(s.fill(from, to, block.as_deref())?);
+                Ok(())
+            } else {
+                Err("a structure op has 'cells' or 'fill'".into())
             }
-        } else if let Some(fill) = op.get("fill") {
-            let from = cell_arg(fill, "from")?;
-            let to = cell_arg(fill, "to")?;
-            let block = block_of(fill.get("block").unwrap_or(&Value::Null))?;
-            for (cell, old) in next.fill(from, to, block.as_deref())? {
-                undo.push(json!([cell[0], cell[1], cell[2], old]));
+        })();
+        if let Err(e) = result {
+            for (cell, old) in undo.into_iter().rev() {
+                s.set(cell, old.as_deref())
+                    .expect("restoring a previous block");
             }
-        } else {
-            return Err("a structure op has 'cells' or 'fill'".into());
+            return Err(e);
         }
-        undo.reverse();
-        self.structure = next;
+        for (c, _) in &undo {
+            self.refresh(*c);
+            for d in SIDES {
+                self.refresh([c[0] + d[0], c[1] + d[1], c[2] + d[2]]);
+            }
+        }
+        let undo: Vec<Value> = undo
+            .into_iter()
+            .rev()
+            .map(|(c, old)| json!([c[0], c[1], c[2], old]))
+            .collect();
         Ok(json!({"cells": undo}))
     }
 
@@ -240,27 +314,13 @@ fn paint(
     input: Option<&ToolInput>,
 ) -> Vec<ViewPaint> {
     let mut out = Vec::new();
-    let s = active(editor);
-    if let Some(s) = s {
-        let surface = s.cells().filter(|(c, _)| {
-            [
-                [1, 0, 0],
-                [-1, 0, 0],
-                [0, 1, 0],
-                [0, -1, 0],
-                [0, 0, 1],
-                [0, 0, -1],
-            ]
-            .iter()
-            .any(|d| s.get([c[0] + d[0], c[1] + d[1], c[2] + d[2]]).is_none())
-        });
-        for (c, block) in surface.take(MAX_DRAWN) {
+    let doc = editor.active_as::<StructureDoc>().map(|(_, d)| d);
+    let s = doc.map(|d| &d.structure);
+    if let Some(doc) = doc {
+        out.reserve(doc.surface.len() + 12);
+        for (c, color) in doc.surface() {
             let (min, max) = cell_box(c);
-            out.push(ViewPaint::Solid {
-                min,
-                max,
-                color: color_of(block),
-            });
+            out.push(ViewPaint::Solid { min, max, color });
         }
     }
     if let Some(input) = input
@@ -293,9 +353,7 @@ impl EditorPlugin for VoxelPlugin {
     fn build(&self, editor: &mut Editor) -> Result<(), String> {
         editor.register_document(DocumentKind::new(KIND, SUFFIX, |_, bytes| {
             let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
-            Ok(Box::new(StructureDoc {
-                structure: Structure::from_json(text)?,
-            }) as Box<dyn Document>)
+            Ok(Box::new(StructureDoc::new(Structure::from_json(text)?)) as Box<dyn Document>)
         }))?;
         let cells_schema = json!({"type": "array", "items": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3}});
         let cell_schema =

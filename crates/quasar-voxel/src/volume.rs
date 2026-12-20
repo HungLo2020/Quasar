@@ -203,16 +203,34 @@ impl<L: ChunkLayout> Volume<L> {
     }
     /// Drops unedited chunks for which `keep` is false (they regenerate
     /// from the source on demand). Returns how many were evicted.
+    ///
+    /// This visits every loaded chunk; when the caller knows which chunks
+    /// left (a streamed column), [`evict_generated_at`](Self::evict_generated_at)
+    /// touches only those.
     pub fn evict_generated(&mut self, mut keep: impl FnMut(IVec3) -> bool) -> usize {
         let doomed: Vec<IVec3> = self
-            .chunk_coords()
-            .into_iter()
-            .filter(|c| !self.chunk(*c).is_some_and(Chunk::is_edited) && !keep(*c))
+            .slots
+            .iter()
+            .flatten()
+            .filter(|(c, chunk)| !chunk.is_edited() && !keep(*c))
+            .map(|(c, _)| *c)
             .collect();
         for coord in &doomed {
             self.remove_chunk(*coord);
         }
         doomed.len()
+    }
+    /// Drops the unedited chunks among `coords` (edited ones stay). Returns
+    /// how many were evicted.
+    pub fn evict_generated_at(&mut self, coords: impl IntoIterator<Item = IVec3>) -> usize {
+        let mut evicted = 0;
+        for coord in coords {
+            if self.chunk(coord).is_some_and(|c| !c.is_edited()) {
+                self.remove_chunk(coord);
+                evicted += 1;
+            }
+        }
+        evicted
     }
     /// Reads a voxel; absent chunks read as the channel default.
     #[inline]

@@ -74,11 +74,13 @@ pub fn chunk_connectivity<L: ChunkLayout, T: Value>(
     let n = L::EDGE as i32;
     // 0 = opaque, 1 = open and unvisited, 2 = visited.
     let mut state = vec![0u8; L::VOLUME];
-    for (i, s) in state.iter_mut().enumerate() {
-        if !policy.opaque(chunk.get_index(channel, i)) {
-            *s = 1;
+    // One pass over the storage (decodes packed palettes in bulk rather
+    // than per cell).
+    chunk.storage(channel).for_each(L::VOLUME, |i, raw| {
+        if !policy.opaque(T::from_raw(raw)) {
+            state[i] = 1;
         }
-    }
+    });
     let mut result = Connectivity::NONE;
     let faces_of = |p: IVec3| -> u8 {
         let mut mask = 0u8;
@@ -145,7 +147,7 @@ pub trait TraversalPolicy {
 #[derive(Debug, Default)]
 pub struct VisibilityGraph {
     masks: FxHashMap<IVec3, Connectivity>,
-    queue: VecDeque<(IVec3, u8, Option<Face>)>,
+    queue: VecDeque<(IVec3, Connectivity, u8, Option<Face>)>,
     visited: FxHashMap<IVec3, ()>,
 }
 
@@ -174,36 +176,45 @@ impl VisibilityGraph {
         let mut out = Vec::new();
         self.queue.clear();
         self.visited.clear();
-        if !self.masks.contains_key(&start) || !policy.admit(start) {
+        let Some(&start_mask) = self.masks.get(&start) else {
+            return out;
+        };
+        if !policy.admit(start) {
             return out;
         }
-        // Direction set (bit per face travelled) forbids stepping back.
-        self.queue.push_back((start, 0, None));
+        // Direction set (bit per face travelled) forbids stepping back. The
+        // queue carries each chunk's mask, so a visit costs one map lookup
+        // per neighbour plus one insert per newly queued chunk.
+        self.queue.push_back((start, start_mask, 0, None));
         self.visited.insert(start, ());
         let order = policy.face_order();
-        while let Some((chunk, travelled, entered)) = self.queue.pop_front() {
+        let connectivity = policy.use_connectivity();
+        while let Some((chunk, mask, travelled, entered)) = self.queue.pop_front() {
             out.push(chunk);
-            let mask = self.masks[&chunk];
             for face in order {
                 if travelled & face.opposite().bit() != 0 {
                     continue;
                 }
-                if policy.use_connectivity()
+                if connectivity
                     && let Some(entry) = entered
                     && !mask.connects(entry, face)
                 {
                     continue;
                 }
                 let next = chunk + face.normal();
-                if self.visited.contains_key(&next)
-                    || !self.masks.contains_key(&next)
-                    || !policy.admit(next)
-                {
+                let Some(&next_mask) = self.masks.get(&next) else {
+                    continue;
+                };
+                if self.visited.contains_key(&next) || !policy.admit(next) {
                     continue;
                 }
                 self.visited.insert(next, ());
-                self.queue
-                    .push_back((next, travelled | face.bit(), Some(face.opposite())));
+                self.queue.push_back((
+                    next,
+                    next_mask,
+                    travelled | face.bit(),
+                    Some(face.opposite()),
+                ));
             }
         }
         out

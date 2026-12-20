@@ -45,6 +45,8 @@ pub mod conformance;
 mod connect;
 mod dense;
 mod edit;
+#[cfg(feature = "jobs")]
+mod gen_queue;
 mod grid;
 mod layout;
 mod orient;
@@ -64,6 +66,8 @@ pub use edit::{
     Brush, BrushOp, BrushShape, Change, DENSITY_SCALE, EditBatch, EditOp, EditOptions, EditResult,
     quantize_density,
 };
+#[cfg(feature = "jobs")]
+pub use gen_queue::GenerationQueue;
 pub use grid::{
     DensityGrid, Grid, GridId, GridKind, GridTransform, Scene, SceneGrid, SceneHit, SolidGrid,
 };

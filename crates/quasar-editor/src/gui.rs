@@ -305,19 +305,24 @@ fn edged() -> Vec<u8> {
 }
 
 /// Draws [`ViewPaint::Solid`] boxes: one shared cube mesh, tinted per
-/// box, depth-tested against what the game's renderer drew.
+/// box, depth-tested against what the game's renderer drew. Opaque boxes
+/// are instanced, [`SOLIDS_PER_PASS`] to a pass, with as many passes as the
+/// tools paint (a MattMC-sized voxel region shows tens of thousands).
 struct SolidPass {
-    state: quasar_render_3d::RenderState3D,
+    states: Vec<quasar_render_3d::RenderState3D>,
     cube: quasar_render_3d::Mesh,
     /// The face texture ([`edged`]).
     white: (vulkanic_gal::Texture, vulkanic_gal::TextureView),
 }
 
+/// Boxes one 3D pass takes (the render-3d instance budget).
+const SOLIDS_PER_PASS: usize = 4096;
+
 impl SolidPass {
     fn new(gpu: &Gpu) -> GraphicsResult<Self> {
         let cube = quasar_render_3d::MeshData::cube();
         Ok(Self {
-            state: quasar_render_3d::RenderState3D::new(gpu)?,
+            states: Vec::new(),
             cube: quasar_render_3d::Mesh::upload(gpu, &cube.vertices, &cube.indices)?,
             white: quasar_frame::rgba8_texture(gpu, "viewport solid", EDGE, EDGE, &edged())?,
         })
@@ -329,8 +334,8 @@ impl SolidPass {
         target: &RenderTarget,
         camera: &quasar_render_graph::CameraOverride,
         solids: &[ViewPaint],
-    ) -> GraphicsResult<CommandBuffer> {
-        use quasar_render_3d::{Camera3D, Draw3D, Mat4, Material, PassOptions};
+    ) -> GraphicsResult<Vec<CommandBuffer>> {
+        use quasar_render_3d::{Camera3D, Draw3D, Mat4, Material, PassOptions, SubmissionConfig};
         let draws: Vec<_> = solids
             .iter()
             .filter_map(|p| match p {
@@ -362,15 +367,31 @@ impl SolidPass {
             clear_color: None,
             clear_depth: false,
         };
-        Ok(self
-            .state
-            .prepare(gpu, target, camera, &draws, options)?
-            .commands)
+        let passes = draws.len().div_ceil(SOLIDS_PER_PASS);
+        while self.states.len() < passes {
+            self.states
+                .push(quasar_render_3d::RenderState3D::with_submission(
+                    gpu,
+                    SubmissionConfig {
+                        instancing: true,
+                        max_instances: SOLIDS_PER_PASS,
+                        ..SubmissionConfig::default()
+                    },
+                )?);
+        }
+        draws
+            .chunks(SOLIDS_PER_PASS)
+            .zip(&mut self.states)
+            .map(|(draws, state)| Ok(state.prepare(gpu, target, camera, draws, options)?.commands))
+            .collect()
     }
 
     fn release(mut self, gpu: &Gpu) -> GraphicsResult<()> {
         self.cube.release(gpu)?;
-        self.state.release(gpu)
+        for state in &mut self.states {
+            state.release(gpu)?;
+        }
+        Ok(())
     }
 }
 
@@ -790,7 +811,7 @@ impl WorkbenchView {
                     Some(p) => p,
                     None => layer.solids.insert(SolidPass::new(gpu)?),
                 };
-                commands.push(pass.render(gpu, target.target(), &frame.camera, solids)?);
+                commands.extend(pass.render(gpu, target.target(), &frame.camera, solids)?);
             }
             Ok(commands)
         })();

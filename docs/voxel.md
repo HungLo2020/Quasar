@@ -40,9 +40,14 @@ assert_eq!(world.get(block, IVec3::new(3, 4, 5)), 1);
   when a game must match an external palette format bit for bit.
 - **Sources.** `Volume::with_source` attaches a deterministic `VoxelSource`.
   `ensure_chunk` generates missing chunks, and with the `jobs` feature
-  `ensure_chunks_parallel` does the same on the job pool. `edited_chunks` is
-  the delta to persist or replicate. `evict_generated` drops chunks that can
-  be regenerated.
+  `ensure_chunks_parallel` does the same on the job pool, waiting for every
+  chunk. `GenerationQueue` starts the same jobs without waiting: `request`
+  a chunk, `poll` finished ones (in coordinate order) each frame and insert
+  them, `cancel` chunks that left the view. Use it when a large view
+  streams, so a frame never stalls on terrain. `edited_chunks` is the delta
+  to persist or replicate. `evict_generated` drops chunks that can be
+  regenerated, and `evict_generated_at` drops only the listed ones (cheaper
+  when a column leaves the view).
 - **Snapshots.** `Volume::snapshot(channel, coord, pad, &mut snap)` copies a
   chunk plus a border of neighbour voxels into a reusable flat buffer. Every
   extractor reads snapshots.

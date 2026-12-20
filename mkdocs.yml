@@ -116,6 +116,7 @@ nav:
       - Measurements:
           - measurements/index.md
           - Editor build time: measurements/editor-build.md
+          - Voxel stress (MattMC-sized world): measurements/voxel-stress.md
   - Checks and releases: releasing.md
   - Changelog:
       - changelog/CHANGELOG.md

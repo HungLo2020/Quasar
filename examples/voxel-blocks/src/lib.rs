@@ -69,8 +69,10 @@ pub fn run_headless(settings: Settings, diagnostics: Diagnostics) -> Result<()> 
             settings,
             diagnostics,
             world: None,
+            shot: None,
             samples: Vec::new(),
             settle_ms: 0.0,
+            settle_stages: Default::default(),
         },
         config,
     )
@@ -81,8 +83,32 @@ struct HeadlessApp {
     settings: Settings,
     diagnostics: Diagnostics,
     world: Option<world::BlockWorld>,
+    /// The offscreen renderer for `--screenshot`, made before the world
+    /// settles so meshes upload as they finish instead of piling up.
+    shot: Option<(quasar_frame::Gpu, render::Graphics)>,
     samples: Vec<f64>,
     settle_ms: f64,
+    /// Stage times of the initial settle (the world's timings restart after it).
+    settle_stages: world::WorldTimings,
+}
+
+/// Hands finished meshes to the screenshot renderer, or drops them when
+/// there is none (nothing would draw them).
+fn drain_meshes(
+    shot: &mut Option<(quasar_frame::Gpu, render::Graphics)>,
+    world: &mut world::BlockWorld,
+    error: &mut Option<BlocksError>,
+) {
+    match shot {
+        Some((gal, graphics)) => {
+            if let Err(e) = graphics.sync(gal, world)
+                && error.is_none()
+            {
+                *error = Some(err(e));
+            }
+        }
+        None => drop(world.take_mesh_updates()),
+    }
 }
 
 fn percentile(samples: &[f64], p: f64) -> f64 {
@@ -99,16 +125,37 @@ impl Application for HeadlessApp {
     fn setup(&mut self, _: &mut AppContext<'_>) -> Result<()> {
         let content = content::Content::from_settings(&self.settings.packs, self.settings.sculpted)
             .map_err(err)?;
-        let mut world = world::BlockWorld::with_content(
+        let mut world = world::BlockWorld::with_shape(
             content,
+            self.settings.shape(),
             self.settings.seed,
             self.settings.radius,
             self.settings.workers,
         );
         world.sync_meshing = true;
+        if self.settings.screenshot.is_some() {
+            let gal = quasar_frame::Gpu::headless().map_err(err)?;
+            let mut graphics = render::Graphics::new(&gal).map_err(err)?;
+            graphics.occlusion = self.settings.occlusion;
+            graphics.set_far_levels(self.settings.far_levels);
+            if let Some(path) = &self.settings.pipeline {
+                let pipeline =
+                    quasar_render_graph::pipeline::DataPipeline::load(&gal, path).map_err(err)?;
+                graphics.set_pipeline(Some(pipeline));
+            }
+            self.shot = Some((gal, graphics));
+        }
         let started = Instant::now();
-        world.settle();
+        let mut error = None;
+        let shot = &mut self.shot;
+        world.settle_with(|world| drain_meshes(shot, world, &mut error));
+        if let Some(error) = error {
+            return Err(error);
+        }
         self.settle_ms = started.elapsed().as_secs_f64() * 1e3;
+        self.settle_stages = std::mem::take(&mut world.timings);
+        // Travel measures the real loop: meshing runs in the background.
+        world.sync_meshing = !self.settings.travel;
         self.diagnostics.event_with(
             Level::Info,
             "voxel-blocks.app",
@@ -126,7 +173,9 @@ impl Application for HeadlessApp {
         let Some(world) = &mut self.world else {
             return Ok(Flow::Continue);
         };
-        let input = if self.settings.autoplay {
+        let input = if self.settings.travel {
+            world::travel_input(world)
+        } else if self.settings.autoplay {
             world::autoplay_input(world)
         } else {
             world::Input::default()
@@ -134,7 +183,12 @@ impl Application for HeadlessApp {
         let started = Instant::now();
         world.update(input);
         self.samples.push(started.elapsed().as_secs_f64() * 1e3);
-        Ok(Flow::Continue)
+        let mut error = None;
+        drain_meshes(&mut self.shot, world, &mut error);
+        match error {
+            Some(error) => Err(error),
+            None => Ok(Flow::Continue),
+        }
     }
     fn shutdown(&mut self, _: &mut AppContext<'_>) -> Result<()> {
         let Some(world) = &mut self.world else {
@@ -163,10 +217,31 @@ impl Application for HeadlessApp {
             "voxel-blocks settle_ms={:.1} meshes_built={} tick_mean_ms={mean:.3} tick_p99_ms={p99:.3}",
             self.settle_ms, s.meshes_built
         );
+        for (label, t) in [("settle", self.settle_stages), ("ticks", world.timings)] {
+            println!(
+                "voxel-blocks stages {label}_generate_ms={:.1} {label}_light_ms={:.1} {label}_mesh_prepare_ms={:.1} {label}_mesh_wait_ms={:.1} {label}_unload_ms={:.1}",
+                t.generate_ms, t.light_ms, t.mesh_prepare_ms, t.mesh_wait_ms, t.unload_ms,
+            );
+        }
+        println!(
+            "voxel-blocks volume_mb={:.1} pending_meshes={}",
+            world.volume.memory_bytes() as f64 / 1048576.0,
+            s.pending_meshes
+        );
         let mut prepare_us = None;
-        if let Some(path) = &self.settings.screenshot {
-            prepare_us = Some(render_screenshot(world, &self.settings, path)?);
-            println!("screenshot={}", path.display());
+        if let (Some(path), Some((gal, graphics))) = (&self.settings.screenshot, self.shot.take()) {
+            prepare_us = Some(render_screenshot(
+                gal,
+                graphics,
+                world,
+                &self.settings,
+                path,
+            )?);
+            println!(
+                "screenshot={} prepare_us={:.1}",
+                path.display(),
+                prepare_us.unwrap_or_default()
+            );
         }
         if let Some(path) = &self.settings.benchmark_file {
             let json = format!(
@@ -188,21 +263,13 @@ impl Application for HeadlessApp {
 /// Renders the world offscreen, writes a PNG and returns the mean CPU
 /// time of preparing the voxel pass over several frames (µs).
 fn render_screenshot(
+    gal: quasar_frame::Gpu,
+    mut graphics: render::Graphics,
     world: &mut world::BlockWorld,
     settings: &Settings,
     path: &std::path::Path,
 ) -> Result<f64> {
     let (width, height) = (settings.width, settings.height);
-    use quasar_frame::Gpu;
-    let gal = Gpu::headless().map_err(err)?;
-    let mut graphics = render::Graphics::new(&gal).map_err(err)?;
-    graphics.occlusion = settings.occlusion;
-    graphics.set_far_levels(settings.far_levels);
-    if let Some(path) = &settings.pipeline {
-        let pipeline =
-            quasar_render_graph::pipeline::DataPipeline::load(&gal, path).map_err(err)?;
-        graphics.set_pipeline(Some(pipeline));
-    }
     let target = OffscreenTarget::new(&gal, width, height).map_err(err)?;
     let mut prepare = Vec::new();
     let mut image = Vec::new();
@@ -234,8 +301,10 @@ fn render_screenshot(
         .and_then(|mut header| header.write_image_data(&image))
         .map_err(|e| BlocksError::invalid(format!("write screenshot: {e}")))?;
     let stats = graphics.voxel_stats;
+    let (geometry, pages) = graphics.geometry();
     println!(
-        "voxel-blocks render records={} occlusion_culled={} gpu_culled={} cpu_culled={} batches={} direct={} triangles={}",
+        "voxel-blocks render geometry_mb={:.1} pages={pages} records={} occlusion_culled={} gpu_culled={} cpu_culled={} batches={} direct={} triangles={}",
+        geometry as f64 / 1048576.0,
         stats.records,
         stats.occlusion_culled,
         stats.gpu_culled_records,

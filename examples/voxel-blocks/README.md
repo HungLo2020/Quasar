@@ -10,6 +10,7 @@ cargo run --release -p voxel-blocks
 cargo run --release -p voxel-blocks -- --headless --autoplay --ticks 600 --screenshot /tmp/blocks.png
 cargo run --release -p voxel-blocks -- --headless --ticks 1 --radius 32 --screenshot /tmp/far.png --benchmark-file /tmp/blocks.json
 cargo run --release -p voxel-blocks -- --benchmark --benchmark-frames 240 --benchmark-file /tmp/blocks-frames.json
+cargo run --release -p voxel-blocks -- --headless --tall --travel --radius 32 --ticks 1200
 ```
 
 ## Controls
@@ -38,7 +39,9 @@ faces), glass (translucent, sorted), leaves (cutout), a lamp (light level
   `PropagationRules`. Sky light falls without loss, leaves dim it, and lamps
   emit. Edits relight incrementally with `Propagator::update`.
 - `quasar-voxel-view`: a `StreamingPlanner` loads whole columns around the
-  player (4 per tick, ahead of the view first). Per-chunk `Connectivity`
+  player (4 per tick, ahead of the view first). In the window their chunks
+  generate in the background (`quasar_voxel::GenerationQueue`), and
+  finished columns are lit within 3 ms per tick (`world::LOAD_BUDGET`). Per-chunk `Connectivity`
   masks feed a `VisibilityGraph` traversal, which skips chunks hidden behind
   terrain ("cave culling") through `VoxelRenderer::set_visible_chunks`.
 - `quasar-voxel-mesh`: `CulledModelExtractor` jobs on a `quasar-jobs` pool,
@@ -46,17 +49,34 @@ faces), glass (translucent, sorted), leaves (cutout), a lamp (light level
 - `quasar-render-voxel`: packed quads and model vertices in paged arenas, GPU
   culling with multi-draw indirect, fog, an outline overlay and a 2D HUD.
 
-Newly loaded columns seed sky light only on the faces of their all-air
-chunks, which are filled uniformly, and reseed from loaded neighbours. A test
-checks the result against a full recompute.
+Newly loaded columns fill their all-air chunks with sky light uniformly and
+seed only the cells whose light can still raise a neighbour: the bottom of
+the open sky, and the side cells facing a loaded neighbour that is darker.
+Loaded neighbours then flood in only where they would raise the new column.
+Tests check the result against a full recompute, also after flying through
+a tall world with background streaming.
+
+## A MattMC-sized world (stress)
+
+`--tall` makes the world 384 blocks (24 chunks) tall like Minecraft 1.18+:
+deep stone with caves and ore under hills around y 64-105, and mountains up
+to about y 200. `--travel` flies straight ahead so terrain streams in every
+tick (headless runs then mesh in the background like the window). At
+radius 32 that is about 88,000 chunks and 33 million quads.
+`tests/editor_stress.rs` (ignored; run with `--release -- --ignored`) opens
+a full-height 48 x 384 x 48 region of it in the editor's voxel tool. Results
+and fixes: [docs/measurements/voxel-stress.md](../../docs/measurements/voxel-stress.md).
+A dedicated server (`--server`) sets `BlockWorld::meshing = false`.
 
 ## Headless and benchmarks
 
 `--headless` runs fixed ticks without a window. Meshing waits for its jobs
 each tick, so results are deterministic regardless of thread count. The run
 prints counts, a world hash, the settle time (generate, light and mesh the
-view radius) and tick timings. `--screenshot` renders offscreen and reports
-the voxel renderer's CPU prepare time. `--benchmark-file` writes the same
+view radius), tick timings, and where main-thread time went during the
+settle and the ticks (`settle_*_ms`, `ticks_*_ms`). `--screenshot` renders offscreen (meshes
+upload as they finish, so they never pile up on the CPU) and reports the
+voxel renderer's CPU prepare time and GPU geometry size. `--benchmark-file` writes the same
 numbers as JSON. `--no-occlusion` disables connectivity culling for
 comparison.
 

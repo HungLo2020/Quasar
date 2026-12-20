@@ -5226,6 +5226,7 @@ dependencies = [
  "quasar-scene",
  "quasar-sim",
  "quasar-test",
+ "quasar-ui",
  "quasar-voxel",
  "quasar-voxel-mesh",
  "quasar-voxel-view",

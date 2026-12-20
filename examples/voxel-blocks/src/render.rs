@@ -184,6 +184,11 @@ impl Graphics {
         Ok(self.far_stats.pending)
     }
 
+    /// GPU geometry held for the loaded world (bytes) and its arena pages.
+    pub fn geometry(&self) -> (u64, usize) {
+        (self.voxels.geometry_bytes(), self.voxels.page_count())
+    }
+
     pub fn last_stats(&self) -> RendererStats {
         self.stats
     }
