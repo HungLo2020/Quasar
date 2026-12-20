@@ -1,8 +1,20 @@
+/// How a texture is sampled when drawn scaled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Filter {
+    /// Nearest texel, rebuilt from the pixel centre with a small tie bias
+    /// and kept inside the source rectangle: stable across GPUs and exact
+    /// in `quasar-render-2d`'s CPU reference renderer.
     #[default]
     Nearest,
+    /// Bilinear filtering.
     Linear,
+    /// The GPU's nearest sampler (clamp to edge) at the texture coordinate
+    /// interpolated from the quad's corners, as OpenGL and Vulkan 2D
+    /// renderers sample. Use it for pixel parity with such a renderer on
+    /// fractional positions and sizes and on minified quads; elsewhere it
+    /// matches `Nearest`. Where a sampler is not involved (presenting a
+    /// framebuffer) it acts as `Nearest`.
+    NearestSampled,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Scaling {

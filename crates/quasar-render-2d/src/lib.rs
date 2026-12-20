@@ -15,7 +15,10 @@ pub use pixel::{PixelState, Priority2D};
 pub mod reference;
 mod texture;
 pub use atlas::{AnimationClip, AnimationFrame, SpriteAtlas};
-pub use canvas::{BlendMode, Canvas, CustomPass, Quad, Sprite, SpriteTransform};
+pub use canvas::{
+    BlendComponent, BlendFactor, BlendFactors, BlendMode, BlendOperation, Canvas, CustomPass, Quad,
+    Sprite, SpriteTransform,
+};
 #[cfg(feature = "gpu")]
 pub use gpu::{
     CustomPassContext, DynamicTexture, FramebufferPresenter, LoadOp, PassRecorder, Prepared2D,

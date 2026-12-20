@@ -20,6 +20,8 @@ struct Output {
     @location(1) @interpolate(flat) clip: vec4<f32>, @location(2) @interpolate(flat) effects: vec2<u32>,
     @location(3) @interpolate(flat) origin_x: vec4<f32>, @location(4) @interpolate(flat) axis_y: vec2<f32>,
     @location(5) @interpolate(flat) source: vec4<f32>,
+    // Texel coordinate interpolated from the corners (Filter::NearestSampled).
+    @location(6) uv: vec2<f32>,
 }
 @vertex fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Output {
     // Two triangles split along the top-left to bottom-right diagonal.
@@ -28,8 +30,9 @@ struct Output {
     let logical = q.origin_x.xy + p.x * q.origin_x.zw + p.y * q.axis_y;
     let screen = frame.viewport.xy + logical / frame.size.xy * frame.viewport.zw;
     let corner = q.corners[u32(p.x) + 2u * u32(p.y)];
+    let uv = q.source.xy + p * q.source.zw;
     return Output(vec4(screen.x * 2. - 1., 1. - screen.y * 2., 0., 1.), q.color * unpack4x8unorm(corner),
-        q.clip, q.effects, q.origin_x, q.axis_y, q.source);
+        q.clip, q.effects, q.origin_x, q.axis_y, q.source, uv);
 }
 @fragment fn fragment(input: Output) -> @location(0) vec4<f32> {
     // The quad position is solved from the pixel centre exactly as the CPU
@@ -44,7 +47,9 @@ struct Output {
     let t = input.source.xy + uv * input.source.zw;
     let size = vec2<i32>(textureDimensions(image));
     var texel: vec4<f32>;
-    if (input.effects.x & (1u << 19u)) != 0u {
+    if (input.effects.x & (1u << 20u)) != 0u {
+        texel = textureSampleLevel(image, image_sampler, input.uv / vec2<f32>(size), 0.);
+    } else if (input.effects.x & (1u << 19u)) != 0u {
         texel = textureSampleLevel(image, image_sampler, t / vec2<f32>(size), 0.);
     } else {
         let low = max(vec2<i32>(floor(input.source.xy)), vec2<i32>(0));

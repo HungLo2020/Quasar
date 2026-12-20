@@ -94,28 +94,42 @@ impl CustomPassContext<'_> {
 /// Records a canvas's custom passes. See [`RenderState2D::prepare_with`].
 pub type PassRecorder<'r> = dyn FnMut(CustomPassContext<'_>) -> GraphicsResult<()> + 'r;
 fn blend_state(blend: BlendMode) -> Option<gpu::BlendState> {
-    use gpu::{BlendComponent, BlendFactor as F, BlendOperation as Op};
-    let c = |src_factor, dst_factor| BlendComponent {
-        src_factor,
-        dst_factor,
-        operation: Op::Add,
+    use crate::{BlendComponent, BlendFactor as F, BlendOperation as Op};
+    let factor = |f: F| match f {
+        F::Zero => gpu::BlendFactor::Zero,
+        F::One => gpu::BlendFactor::One,
+        F::Src => gpu::BlendFactor::Src,
+        F::OneMinusSrc => gpu::BlendFactor::OneMinusSrc,
+        F::SrcAlpha => gpu::BlendFactor::SrcAlpha,
+        F::OneMinusSrcAlpha => gpu::BlendFactor::OneMinusSrcAlpha,
+        F::Dst => gpu::BlendFactor::Dst,
+        F::OneMinusDst => gpu::BlendFactor::OneMinusDst,
+        F::DstAlpha => gpu::BlendFactor::DstAlpha,
+        F::OneMinusDstAlpha => gpu::BlendFactor::OneMinusDstAlpha,
     };
-    match blend {
-        BlendMode::Alpha => Some(gpu::BlendState::ALPHA_BLENDING),
-        BlendMode::Replace => None,
-        BlendMode::Additive => Some(gpu::BlendState {
-            color: c(F::SrcAlpha, F::One),
-            alpha: c(F::SrcAlpha, F::One),
-        }),
-        BlendMode::Invert => Some(gpu::BlendState {
-            color: c(F::OneMinusDst, F::OneMinusSrc),
-            alpha: c(F::One, F::Zero),
-        }),
-        BlendMode::Multiply => Some(gpu::BlendState {
-            color: c(F::Dst, F::Zero),
-            alpha: c(F::Zero, F::One),
-        }),
-    }
+    let component = |c: BlendComponent| {
+        let operation = match c.operation {
+            Op::Add => gpu::BlendOperation::Add,
+            Op::Subtract => gpu::BlendOperation::Subtract,
+            Op::ReverseSubtract => gpu::BlendOperation::ReverseSubtract,
+            Op::Min => gpu::BlendOperation::Min,
+            Op::Max => gpu::BlendOperation::Max,
+        };
+        // Min and Max require One factors.
+        let (src, dst) = match c.operation {
+            Op::Min | Op::Max => (F::One, F::One),
+            _ => (c.src_factor, c.dst_factor),
+        };
+        gpu::BlendComponent {
+            src_factor: factor(src),
+            dst_factor: factor(dst),
+            operation,
+        }
+    };
+    blend.factors().map(|f| gpu::BlendState {
+        color: component(f.color),
+        alpha: component(f.alpha),
+    })
 }
 fn pack_color(c: crate::Color) -> u32 {
     u32::from_le_bytes(c.0)
@@ -681,10 +695,17 @@ impl RenderState2D {
             let source = q
                 .source
                 .unwrap_or(Rect::new(0., 0., image.0 as f32, image.1 as f32));
-            let linear =
-                q.palette.is_none() && q.filter.unwrap_or(options.filter) == Filter::Linear;
+            let filter = match q.palette {
+                Some(_) => Filter::Nearest,
+                None => q.filter.unwrap_or(options.filter),
+            };
+            // `linear` picks the sampler; bit 19 samples at the solved
+            // coordinate (linear), bit 20 at the interpolated one.
+            let linear = filter == Filter::Linear;
+            let interpolated = filter == Filter::NearestSampled;
             let flags = u32::from(q.palette.is_some())
                 | (u32::from(linear) << 19)
+                | (u32::from(interpolated) << 20)
                 | (q.palette
                     .and_then(|p| p.transparent_index)
                     .map_or(0, |i| u32::from(i) + 1)

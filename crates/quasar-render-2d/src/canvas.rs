@@ -42,6 +42,108 @@ pub enum BlendMode {
     /// `src * dst`; alpha keeps `dst_a` (`DST_COLOR, ZERO, ZERO, ONE`).
     /// Transparent texels should be white to leave `dst` unchanged.
     Multiply,
+    /// Premultiplied alpha: `src + dst * (1 - a)`, alpha the same (`ONE,
+    /// ONE_MINUS_SRC_ALPHA` for both): premultiplied images and offscreen
+    /// layers composited back.
+    Premultiplied,
+    /// Pure additive: `src + dst`, alpha the same (`ONE, ONE`): light glows
+    /// and particles. [`Additive`](Self::Additive) weights `src` by its alpha.
+    AddOne,
+    /// Source-colour additive: `src * src + dst`; alpha keeps `dst_a`
+    /// (`SRC_COLOR, ONE, ZERO, ONE`): glint and shine overlays.
+    AddSourceColor,
+    /// Inverse source-colour modulate: `dst * (1 - src)`; alpha keeps
+    /// `dst_a` (`ZERO, ONE_MINUS_SRC_COLOR, ZERO, ONE`): vignettes and
+    /// darkening masks.
+    InverseModulate,
+    /// Any colour and alpha factors and operations, like a GPU blend state.
+    Custom(BlendFactors),
+}
+
+/// A blend factor ([`BlendComponent`]). `Src`/`Dst` are the colours, `*Alpha`
+/// their alpha; all values are 0..1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BlendFactor {
+    Zero,
+    One,
+    Src,
+    OneMinusSrc,
+    SrcAlpha,
+    OneMinusSrcAlpha,
+    Dst,
+    OneMinusDst,
+    DstAlpha,
+    OneMinusDstAlpha,
+}
+
+/// How the weighted source and destination are combined.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum BlendOperation {
+    /// `src * src_factor + dst * dst_factor`.
+    #[default]
+    Add,
+    /// `src * src_factor - dst * dst_factor`.
+    Subtract,
+    /// `dst * dst_factor - src * src_factor`.
+    ReverseSubtract,
+    /// `min(src, dst)` (factors ignored; set them to `One`).
+    Min,
+    /// `max(src, dst)` (factors ignored; set them to `One`).
+    Max,
+}
+
+/// One blend equation: `operation(src * src_factor, dst * dst_factor)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BlendComponent {
+    pub src_factor: BlendFactor,
+    pub dst_factor: BlendFactor,
+    pub operation: BlendOperation,
+}
+
+impl BlendComponent {
+    /// `src * src_factor + dst * dst_factor`.
+    pub const fn add(src_factor: BlendFactor, dst_factor: BlendFactor) -> Self {
+        Self {
+            src_factor,
+            dst_factor,
+            operation: BlendOperation::Add,
+        }
+    }
+}
+
+/// Colour and alpha blend equations for [`BlendMode::Custom`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BlendFactors {
+    pub color: BlendComponent,
+    pub alpha: BlendComponent,
+}
+
+impl BlendMode {
+    /// The factors this mode blends with (`None` for
+    /// [`Replace`](Self::Replace), which turns blending off).
+    pub fn factors(self) -> Option<BlendFactors> {
+        use BlendFactor as F;
+        let pair = |color, alpha| Some(BlendFactors { color, alpha });
+        let add = BlendComponent::add;
+        match self {
+            Self::Replace => None,
+            Self::Alpha => pair(
+                add(F::SrcAlpha, F::OneMinusSrcAlpha),
+                add(F::One, F::OneMinusSrcAlpha),
+            ),
+            Self::Additive => pair(add(F::SrcAlpha, F::One), add(F::SrcAlpha, F::One)),
+            Self::Invert => pair(add(F::OneMinusDst, F::OneMinusSrc), add(F::One, F::Zero)),
+            Self::Multiply => pair(add(F::Dst, F::Zero), add(F::Zero, F::One)),
+            Self::Premultiplied => pair(
+                add(F::One, F::OneMinusSrcAlpha),
+                add(F::One, F::OneMinusSrcAlpha),
+            ),
+            Self::AddOne => pair(add(F::One, F::One), add(F::One, F::One)),
+            Self::AddSourceColor => pair(add(F::Src, F::One), add(F::Zero, F::One)),
+            Self::InverseModulate => pair(add(F::Zero, F::OneMinusSrc), add(F::Zero, F::One)),
+            Self::Custom(factors) => Some(factors),
+        }
+    }
 }
 
 /// A point in a [`Canvas`]'s draw order where the caller records its own

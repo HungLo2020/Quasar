@@ -109,6 +109,41 @@ fn reference_blend_modes_follow_their_formulas() {
     assert_eq!(run(BlendMode::Invert), [inv(0), inv(1), inv(2), 128]);
     let mul = |c: usize| f(src[c] as f32 * dst[c] as f32 / 255.0);
     assert_eq!(run(BlendMode::Multiply), [mul(0), mul(1), mul(2), 255]);
+    let pre = |c: usize| f(src[c] as f32 + dst[c] as f32 * (1.0 - a));
+    assert_eq!(run(BlendMode::Premultiplied), [pre(0), pre(1), pre(2), 255]);
+    let one = |c: usize| f(src[c] as f32 + dst[c] as f32);
+    assert_eq!(run(BlendMode::AddOne), [one(0), one(1), one(2), 255]);
+    let glint = |c: usize| f(src[c] as f32 * src[c] as f32 / 255.0 + dst[c] as f32);
+    assert_eq!(
+        run(BlendMode::AddSourceColor),
+        [glint(0), glint(1), glint(2), 255]
+    );
+    let vignette = |c: usize| f(dst[c] as f32 * (1.0 - src[c] as f32 / 255.0));
+    assert_eq!(
+        run(BlendMode::InverseModulate),
+        [vignette(0), vignette(1), vignette(2), 255]
+    );
+    // Custom factors: a named preset written out gives the same pixels, and
+    // operations other than Add work.
+    let alpha = BlendMode::Alpha.factors().unwrap();
+    assert_eq!(run(BlendMode::Custom(alpha)), run(BlendMode::Alpha));
+    let max = BlendComponent {
+        src_factor: BlendFactor::One,
+        dst_factor: BlendFactor::One,
+        operation: BlendOperation::Max,
+    };
+    let sub = BlendComponent {
+        src_factor: BlendFactor::One,
+        dst_factor: BlendFactor::One,
+        operation: BlendOperation::ReverseSubtract,
+    };
+    assert_eq!(
+        run(BlendMode::Custom(BlendFactors {
+            color: max,
+            alpha: sub
+        })),
+        [200, 200, 255, 127]
+    );
     // White inverts to its complement: the crosshair case.
     let mut canvas = Canvas::new(1, 1).unwrap();
     canvas.clear = Color(dst);
@@ -299,12 +334,24 @@ fn gpu_gradients_and_blend_modes_match_reference() {
         BlendMode::Invert,
         BlendMode::Multiply,
         BlendMode::Alpha,
+        BlendMode::Premultiplied,
+        BlendMode::AddOne,
+        BlendMode::AddSourceColor,
+        BlendMode::InverseModulate,
+        BlendMode::Custom(BlendFactors {
+            color: BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::ReverseSubtract,
+            },
+            alpha: BlendComponent::add(BlendFactor::Zero, BlendFactor::One),
+        }),
     ]
     .into_iter()
     .enumerate()
     {
         canvas.set_blend(mode);
-        let x = 46.0 + i as f32 * 10.0;
+        let x = 2.0 + i as f32 * 9.0;
         canvas.rect(Rect::new(x, 34.0, 8.0, 12.0), [200, 120, 40, 160]);
         canvas.vertical_gradient(
             Rect::new(x, 48.0, 8.0, 12.0),
@@ -718,4 +765,70 @@ fn gpu_inventory_screen_batching_numbers() {
         assert!(stats.batches < stats.quads / 4, "{stats:?}");
         assert_eq!(stats.texture_upload_bytes, 0, "atlases upload once");
     }
+}
+
+/// Fractional and minified sprites, the cases where sampler parity matters.
+fn sampled_scene(textures: &mut Textures, filter: Filter) -> Canvas {
+    let atlas = checker(textures, 16, 16);
+    let mut canvas = Canvas::new(64, 64).unwrap();
+    let mut sprite = Sprite::new(atlas, Rect::new(3.3, 2.7, 23.4, 17.9));
+    sprite.filter = Some(filter);
+    canvas.sprite(sprite);
+    let mut sprite = Sprite::new(atlas, Rect::new(30.0, 30.0, 7.0, 7.0));
+    sprite.filter = Some(filter);
+    canvas.sprite(sprite);
+    canvas
+}
+
+#[test]
+fn nearest_sampled_takes_the_texel_under_the_coordinate() {
+    let mut textures = Textures::default();
+    let canvas = sampled_scene(&mut textures, Filter::NearestSampled);
+    let pixels = reference::rasterize(&canvas, &textures).unwrap();
+    let atlas = textures.get(canvas.quads()[0].texture).unwrap();
+    // 16 texels into 7 pixels: pixel x samples floor((x + 0.5) * 16 / 7).
+    for x in 0..7u32 {
+        let t = ((x as f32 + 0.5) * 16.0 / 7.0).floor() as u32;
+        let i = ((t * 16 + t) * 4) as usize; // the diagonal texel (t, t)
+        assert_eq!(
+            pixel(&pixels, 64, 30 + x, 30 + x),
+            <[u8; 4]>::try_from(&atlas.rgba[i..i + 4]).unwrap()
+        );
+    }
+    // Whole-pixel positions at integer scale match Nearest exactly.
+    let mut nearest = Canvas::new(32, 32).unwrap();
+    let mut sampled = Canvas::new(32, 32).unwrap();
+    let atlas = checker(&mut textures, 8, 8);
+    for (canvas, filter) in [
+        (&mut nearest, Filter::Nearest),
+        (&mut sampled, Filter::NearestSampled),
+    ] {
+        let mut sprite = Sprite::new(atlas, Rect::new(4.0, 4.0, 24.0, 16.0));
+        sprite.filter = Some(filter);
+        canvas.sprite(sprite);
+    }
+    assert_eq!(
+        reference::rasterize(&nearest, &textures).unwrap(),
+        reference::rasterize(&sampled, &textures).unwrap()
+    );
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires Vulkan; run cargo test -p quasar-render-2d -- --include-ignored"]
+fn gpu_nearest_sampled_matches_the_sampler_rule() {
+    let mut renderer = Renderer2D::headless().unwrap();
+    let mut textures = Textures::default();
+    let canvas = sampled_scene(&mut textures, Filter::NearestSampled);
+    let expected = reference::rasterize(&canvas, &textures).unwrap();
+    let pixels = renderer.render_to_image(&canvas, &textures).unwrap();
+    // The reference takes floor() of the solved coordinate; the GPU
+    // interpolates it, so a texel edge exactly at a pixel centre may round
+    // either way. Count the pixels that differ.
+    let differing = pixels
+        .chunks(4)
+        .zip(expected.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(differing <= 8, "{differing} pixels differ");
 }

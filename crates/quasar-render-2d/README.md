@@ -81,8 +81,13 @@ Built for Minecraft-style GUIs drawn pixel-identically:
   `sprite_with_corners` set them. Quads are drawn as two triangles split along
   the top-left to bottom-right diagonal, on the GPU and in the reference alike.
 - **Blend modes per draw.** `Canvas::set_blend` captures a `BlendMode` per quad:
-  `Alpha` (default), `Replace`, `Additive`, `Invert` (crosshair and text caret)
-  and `Multiply`. Each enum variant documents its exact formula.
+  `Alpha` (default), `Replace`, `Additive`, `Invert` (crosshair and text caret),
+  `Multiply`, `Premultiplied` (premultiplied images and layers), `AddOne`
+  (`ONE, ONE` glows and particles), `AddSourceColor` (glint overlays),
+  `InverseModulate` (vignettes) and `Custom(BlendFactors)` with any colour and
+  alpha factors and operation, like a GPU blend state (no wgpu types).
+  Each enum variant documents its exact formula; `BlendMode::factors` returns
+  them, and the reference renderer evaluates the same table.
 - **Custom passes mid-canvas.** `Canvas::custom_pass(key)` marks a point in the
   draw order with the current clip and transform. `Renderer2D::render_to_image_with`,
   `present_with` and `RenderState2D::prepare_with` call your recorder there with
@@ -101,6 +106,13 @@ Built for Minecraft-style GUIs drawn pixel-identically:
   right or below. Tested at scales 1, 2, 3, 4, 0.5, 0.75, 1.25, 1.5 and 2.5 with
   zero difference. Linear filtering and interpolated corner colours are within
   2/255 of the reference.
+- **Sampler parity.** `Filter::NearestSampled` samples with the GPU's nearest,
+  clamp-to-edge sampler at the texture coordinate interpolated from the quad's
+  corners, as OpenGL and Vulkan 2D renderers do. Use it when screens must match
+  such a renderer on fractional positions and sizes and on minified quads; at
+  whole-pixel positions and integer scales it matches `Nearest`. The reference
+  renderer takes `floor` of the coordinate there, which is close to but not
+  bit-exact with a GPU.
 
 Batching numbers for an inventory-sized screen (854x480, GUI scale 2: 180 slots
 with counts and durability bars, creative tabs, recipe book, a 30-line tooltip,

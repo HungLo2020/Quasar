@@ -8,6 +8,9 @@
 //! centre exactly on a texel edge (fractional scales) takes the texel to
 //! the right or below on every GPU. At integer scales with integer
 //! positions no pixel centre lies on an edge, so sprites are exact copies.
+//! `Filter::NearestSampled` uses the GPU's nearest sampler at the
+//! interpolated coordinate instead; here it takes `floor(position)` clamped
+//! to the texture, which is close to but not bit-exact with a GPU.
 use crate::{BlendMode, Canvas, Color, CustomPass, Filter, Image, Result, Textures};
 /// Ties within this many texels of a texel edge go to the next texel.
 pub const TEXEL_TIE: f32 = 1.0 / 512.0;
@@ -119,10 +122,17 @@ pub fn rasterize_with_passes(
                 }
                 let tx = source.x + u * source.width;
                 let ty = source.y + v * source.height;
-                let mut texel =
-                    if q.palette.is_none() && q.filter.unwrap_or(filter) == Filter::Linear {
-                        sample(image, tx, ty, Filter::Linear)
-                    } else {
+                let quad_filter = match q.palette {
+                    Some(_) => Filter::Nearest,
+                    None => q.filter.unwrap_or(filter),
+                };
+                let mut texel = match quad_filter {
+                    Filter::Linear => sample(image, tx, ty, Filter::Linear),
+                    // The hardware rule: floor of the coordinate, clamped
+                    // to the texture's edge only (close to, not bit-exact
+                    // with, a GPU's interpolation).
+                    Filter::NearestSampled => sample(image, tx, ty, Filter::Nearest),
+                    Filter::Nearest => {
                         let texel = |t: f32, low: f32, size: f32, max: u32| {
                             let low_i = (low.floor() as i32).max(0);
                             let high = ((low + size).ceil() as i32).min(max as i32) - 1;
@@ -131,7 +141,8 @@ pub fn rasterize_with_passes(
                         let x = texel(tx, source.x, source.width, image.width);
                         let y = texel(ty, source.y, source.height, image.height);
                         sample(image, x as f32 + 0.5, y as f32 + 0.5, Filter::Nearest)
-                    };
+                    }
+                };
                 if let Some(p) = q.palette {
                     let index = texel[0] as u8;
                     if p.transparent_index == Some(index) || q.pixels.exclude_index == Some(index) {
@@ -189,7 +200,8 @@ fn corner_tint(color: Color, corners: Option<[Color; 4]>, u: f32, v: f32) -> [f3
         base[i] * (wa * a.0[i] as f32 + wb * b.0[i] as f32 + wc * c.0[i] as f32) / 255.0
     })
 }
-/// `src` and `dst` are 0..255 per channel; see [`BlendMode`].
+/// `src` and `dst` are 0..255 per channel; see [`BlendMode`]. The named
+/// modes keep their closed forms; the others evaluate their factors.
 fn blend(mode: BlendMode, src: [f32; 4], dst: [f32; 4]) -> [f32; 4] {
     let a = src[3] / 255.0;
     std::array::from_fn(|c| match (mode, c) {
@@ -201,7 +213,40 @@ fn blend(mode: BlendMode, src: [f32; 4], dst: [f32; 4]) -> [f32; 4] {
         (BlendMode::Invert, _) => src[c] * (1.0 - dst[c] / 255.0) + dst[c] * (1.0 - src[c] / 255.0),
         (BlendMode::Multiply, 3) => dst[3],
         (BlendMode::Multiply, _) => src[c] * dst[c] / 255.0,
+        (mode, _) => match mode.factors() {
+            Some(factors) => blend_factors(factors, src, dst, c),
+            None => src[c],
+        },
     })
+}
+/// One channel of a factor blend, 0..255 in and out.
+fn blend_factors(factors: crate::BlendFactors, src: [f32; 4], dst: [f32; 4], c: usize) -> f32 {
+    use crate::{BlendFactor as F, BlendOperation as Op};
+    let component = if c == 3 { factors.alpha } else { factors.color };
+    let s = src.map(|v| v / 255.0);
+    let d = dst.map(|v| v / 255.0);
+    let weight = |f: F| match f {
+        F::Zero => 0.0,
+        F::One => 1.0,
+        F::Src => s[c],
+        F::OneMinusSrc => 1.0 - s[c],
+        F::SrcAlpha => s[3],
+        F::OneMinusSrcAlpha => 1.0 - s[3],
+        F::Dst => d[c],
+        F::OneMinusDst => 1.0 - d[c],
+        F::DstAlpha => d[3],
+        F::OneMinusDstAlpha => 1.0 - d[3],
+    };
+    let a = s[c] * weight(component.src_factor);
+    let b = d[c] * weight(component.dst_factor);
+    let out = match component.operation {
+        Op::Add => a + b,
+        Op::Subtract => a - b,
+        Op::ReverseSubtract => b - a,
+        Op::Min => s[c].min(d[c]),
+        Op::Max => s[c].max(d[c]),
+    };
+    out.clamp(0.0, 1.0) * 255.0
 }
 fn sample(image: &Image, x: f32, y: f32, filter: Filter) -> [f32; 4] {
     let pixel = |x: i32, y: i32| {
@@ -215,7 +260,7 @@ fn sample(image: &Image, x: f32, y: f32, filter: Filter) -> [f32; 4] {
             image.rgba[index + 3] as f32,
         ]
     };
-    if filter == Filter::Nearest {
+    if filter != Filter::Linear {
         return pixel(x.floor() as i32, y.floor() as i32);
     }
     let x = x - 0.5;
