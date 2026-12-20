@@ -82,14 +82,20 @@ fn light_conforms_with_many_configs() {
         },
         LightConfig {
             sky: Some(Sky {
-                direction: Face::NegY,
+                up: Up::Y,
                 keeps_full_strength: false,
             }),
             ..LightConfig::default()
         },
         LightConfig {
+            sky: Some(Sky::on(Face::NegX)),
+            ..LightConfig::default()
+        },
+        LightConfig {
             sky: Some(Sky {
-                direction: Face::PosX,
+                up: Up::Radial {
+                    center: IVec3::new(0, 4, 0),
+                },
                 keeps_full_strength: true,
             }),
             ..LightConfig::default()
@@ -297,10 +303,7 @@ fn a_world_without_fixed_height_lets_the_sky_in_above_loaded_chunks() {
 #[test]
 fn sky_can_shine_from_the_side() {
     let config = LightConfig {
-        sky: Some(Sky {
-            direction: Face::PosX,
-            keeps_full_strength: true,
-        }),
+        sky: Some(Sky::on(Face::NegX)),
         bounds: Some(Bounds::new(IVec3::splat(0), IVec3::splat(16))),
         ..LightConfig::default()
     };
@@ -315,6 +318,47 @@ fn sky_can_shine_from_the_side() {
     assert_eq!(w.sky(IVec3::new(3, 8, 8)), 15);
     assert_eq!(w.sky(IVec3::new(5, 8, 8)), 14, "shadow east of the stone");
     assert_eq!(w.sky(IVec3::new(15, 8, 8)), 14, "the shadow runs on");
+}
+
+#[test]
+fn a_planet_is_lit_on_every_side() {
+    // A 12-block cube planet centred in a 2x2x2 block of chunks, with the
+    // sky all around it; light is bounded to those chunks.
+    let center = IVec3::splat(16);
+    let config = LightConfig {
+        sky: Some(Sky {
+            up: Up::Radial { center },
+            keeps_full_strength: true,
+        }),
+        bounds: Some(Bounds::new(IVec3::ZERO, IVec3::splat(32))),
+        ..LightConfig::default()
+    };
+    let chunks: Vec<IVec3> = (0..8)
+        .map(|i| IVec3::new(i & 1, (i >> 1) & 1, i >> 2))
+        .collect();
+    let mut w = Small::new(config, &chunks);
+    for x in 10..22 {
+        for y in 10..22 {
+            for z in 10..22 {
+                w.set(IVec3::new(x, y, z), STONE);
+            }
+        }
+    }
+    w.light(&chunks);
+    // Every face's surface sees the full sky, the core none.
+    for face in Face::ALL {
+        // The first open cell outside the planet on that side.
+        let n = face.normal();
+        let above = center + n * 6 + if face.is_positive() { IVec3::ZERO } else { n };
+        assert_eq!(w.sky(above), 15, "{face:?} side is sunlit at {above}");
+    }
+    assert_eq!(w.sky(center), 0, "the core is dark");
+    // A shaft dug into the -X side from the outside stays fully lit.
+    for x in 10..14 {
+        w.edit(IVec3::new(x, 16, 16), AIR);
+    }
+    assert_eq!(w.sky(IVec3::new(13, 16, 16)), 15, "shaft lit to its floor");
+    assert_eq!(w.sky(IVec3::new(14, 16, 16)), 0, "solid beyond the shaft");
 }
 
 #[test]

@@ -42,7 +42,7 @@ let (schema, channels) = policy.schema();
 | `max_level` | Brightest level (15 fits nibbles; up to 255). |
 | `step` | Smallest cost of entering a cell. A cell costs `max(step, opacity)`; an opacity at or above `max_level` stops light. |
 | `block_channels` | 1 for white light, 3 for RGB (or any number). Blocks emit and filter each channel separately, so red glass passes red and stops blue. |
-| `sky` | `None` (caves, space, underworlds) or a `Sky` with the direction light travels (`Face::NegY` for a sky above, any face for a sun on the side) and `keeps_full_strength` (full sky light moving that way through clear cells loses nothing, so open shafts stay fully lit). |
+| `sky` | `None` (caves, space, underworlds) or a `Sky` with `up`, the side the sky is on (`Up::Y` for a sky above, `Sky::on(face)` for a sun on one side, `Up::Radial { center }` for a planet lit from every side, each cell's sky on its own up side), and `keeps_full_strength` (full sky light moving down through clear cells loses nothing, so open shafts stay fully lit). |
 | `bounds` | `None` for an unbounded world, `Bounds::height(min_y, max_y)` for a fixed height, or any box. |
 | `order` | The queue discipline, so the update order is reproducible and can match a reference. |
 
@@ -52,8 +52,8 @@ let (schema, channels) = policy.schema();
 (a slab's bottom, one side of a half wall; return `true` from
 `has_face_blocking` to turn the per-face checks on).
 
-Sky light enters at the bounds and wherever the next cell against the sky's
-direction is in an unloaded chunk, so worlds need no fixed height. When a
+Sky light enters at the bounds and wherever the cell above (on the sky's
+side, per cell for a radial sky) is in an unloaded chunk, so worlds need no fixed height. When a
 chunk loads on the sky side of a lit chunk, `light_chunks` takes back the
 sky light that came in through the gap. `light_chunks` floods newly loaded
 chunks from emitters, the sky and light already in loaded neighbors;

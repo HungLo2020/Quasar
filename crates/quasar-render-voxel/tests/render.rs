@@ -1284,3 +1284,51 @@ fn fs_program(in: VertexOutput, @builtin(front_facing) front: bool) -> PackOut {
     }
     assert_eq!(images[0], images[1], "GPU and CPU culling agree");
 }
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn far_terrain_can_face_any_direction() {
+    use quasar_voxel::Face;
+    use quasar_voxel_view::FarConfig;
+    let gpu = Gpu::headless().unwrap();
+    // Flat green ground 4 blocks high, rising along +X from the plane x = 0
+    // (one face of a planet).
+    let ground = |_x: i32, _z: i32, _step: i32| Column {
+        height: 3,
+        top: 2,
+        side: 2,
+    };
+    let config = FarConfig {
+        max_level: 2,
+        radius: 2,
+        ..FarConfig::default()
+    };
+    let camera_at = DVec3::new(30.0, 8.0, 8.0);
+    let mut seen = Vec::new();
+    for up in [Face::PosX, Face::PosY] {
+        let mut renderer =
+            VoxelRenderer::new(&gpu, materials(&gpu), VoxelRendererConfig::default()).unwrap();
+        let mut far = FarTerrain::facing(&mut renderer, GRID, config, up, DVec3::ZERO);
+        let local = far.local_camera(camera_at);
+        if up == Face::PosX {
+            assert!((local[0] - 8.0).abs() < 1e-9 || (local[1] - 8.0).abs() < 1e-9);
+        }
+        let stats = far
+            .update(&gpu, &mut renderer, local, |_, _| false, &ground)
+            .unwrap();
+        assert!(stats.tiles > 0 && stats.quads > 0, "{up:?}: {stats:?}");
+        // Look back toward the plane along -X.
+        let cam = camera(camera_at, DVec3::new(0.0, 8.0, 8.0));
+        let (rgba, _) = render(
+            &gpu,
+            &mut renderer,
+            &cam,
+            &unlit(),
+            &VoxelPassOptions::default(),
+            &[],
+        );
+        seen.push(pixel(&rgba, 32, 32));
+    }
+    assert_eq!(seen[0], [0, 255, 0, 255], "ground rising along +X faces the camera");
+    assert_ne!(seen[1], [0, 255, 0, 255], "the same tiles facing +Y lie edge-on");
+}

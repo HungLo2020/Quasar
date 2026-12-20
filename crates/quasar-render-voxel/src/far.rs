@@ -6,10 +6,15 @@
 //! (overhangs, caves, floating islands) with
 //! [`quasar_voxel_mesh::LayeredMesher`] instead; each vertical slice of a
 //! tile is one chunk key (`chunk.y` = slice index).
+//!
+//! Tiles are laid out on the grid's local XZ plane with columns rising along
+//! local +Y. [`FarTerrain::facing`] turns that grid so columns rise along
+//! any face, at any origin: one per face of a cube planet, or terrain on a
+//! wall. [`FarTerrain::local_camera`] maps a camera into the tile plane.
 use crate::{ChunkKey, ChunkPlacement, VoxelRenderer};
 use quasar_frame::{Gpu, GraphicsResult};
-use quasar_math::IVec3;
-use quasar_voxel::{GridId, GridTransform};
+use quasar_math::{DQuat, DVec3, IVec3};
+use quasar_voxel::{Face, GridId, GridTransform};
 use quasar_voxel_mesh::{
     ColumnSampler, HeightfieldMesher, LayerSampler, LayeredMesher, MeshBuffers,
 };
@@ -37,6 +42,7 @@ pub struct FarTerrain {
     pub layered: LayeredMesher,
     /// Most tiles meshed and uploaded per update (nearest first).
     pub budget: usize,
+    transform: GridTransform,
     uploaded: BTreeSet<FarTile>,
     /// Slice indices uploaded per tile (`chunk.y` of their keys).
     slices: BTreeMap<FarTile, Vec<i32>>,
@@ -49,8 +55,41 @@ impl FarTerrain {
     /// Registers `grid` (block-sized cells, identity transform) on the
     /// renderer.
     pub fn new(renderer: &mut VoxelRenderer, grid: GridId, config: FarConfig) -> Self {
-        renderer.set_grid(grid, GridTransform::default(), 1.0);
+        Self::with_transform(renderer, grid, config, GridTransform::default())
+    }
+
+    /// Far terrain whose columns rise along `up`, with the tile plane
+    /// through `origin` (block coordinates). Samplers and `loaded` see tile
+    /// coordinates: `(x, z)` across the plane, heights along `up`.
+    pub fn facing(
+        renderer: &mut VoxelRenderer,
+        grid: GridId,
+        config: FarConfig,
+        up: Face,
+        origin: DVec3,
+    ) -> Self {
+        let rotation = match up {
+            Face::PosY => DQuat::IDENTITY,
+            // Turn over about X so the tile plane keeps its x axis.
+            Face::NegY => DQuat::from_rotation_x(std::f64::consts::PI),
+            _ => DQuat::from_rotation_arc(DVec3::Y, up.normal().as_dvec3()),
+        };
+        let transform = GridTransform {
+            position: origin,
+            rotation,
+        };
+        Self::with_transform(renderer, grid, config, transform)
+    }
+
+    fn with_transform(
+        renderer: &mut VoxelRenderer,
+        grid: GridId,
+        config: FarConfig,
+        transform: GridTransform,
+    ) -> Self {
+        renderer.set_grid(grid, transform, 1.0);
         Self {
+            transform,
             grid,
             selector: FarSelector::new(config),
             mesher: HeightfieldMesher {
@@ -65,6 +104,13 @@ impl FarTerrain {
             uploaded: BTreeSet::new(),
             slices: BTreeMap::new(),
         }
+    }
+
+    /// A camera at `world` (block coordinates) in tile coordinates, for
+    /// [`update`](Self::update).
+    pub fn local_camera(&self, world: DVec3) -> [f64; 2] {
+        let local = self.transform.rotation.inverse() * (world - self.transform.position);
+        [local.x, local.z]
     }
 
     fn key(&self, tile: FarTile, slice: i32) -> ChunkKey {

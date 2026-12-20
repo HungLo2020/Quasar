@@ -88,7 +88,10 @@ The `voxel` feature extracts grids from `quasar-voxel` volumes.
 `walkable_grid` marks open cells above solid ground with enough headroom, and
 `occupancy_grid` marks solid cells as blocked. `sync_changes` applies an edit's
 change events incrementally, so voxel worlds keep their navigation grids
-current without rebuilding them.
+current without rebuilding them. `walkable_grid_with_up` and
+`sync_changes_with_up` take a `quasar_voxel::Up`, so "below" and "above" can
+be any face or depend on position: agents stand on walls, ceilings or every
+side of a cube planet (`Up::Radial`).
 
 The `navmesh` feature provides a built-in `NavMesh` (Y-up walkable triangles):
 point location, A* over the triangle adjacency graph and a funnel pass that

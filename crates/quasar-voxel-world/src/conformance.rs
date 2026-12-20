@@ -265,7 +265,7 @@ fn reference<P: LightProperties>(
         let o = opacity(to);
         if let (LightKind::Sky, Some(sky)) = (kind, config.sky)
             && sky.keeps_full_strength
-            && travel == sky.direction
+            && travel == sky.travel(to)
             && level == max
             && o == 0
         {
@@ -282,9 +282,9 @@ fn reference<P: LightProperties>(
         let source = match kind {
             LightKind::Block(c) => props.emission(block(p), c).min(max),
             LightKind::Sky => match config.sky {
-                Some(sky) if !inside(p - sky.direction.normal()) => {
+                Some(sky) if !inside(p + sky.up.at(p).normal()) => {
                     // Entering from outside at full sky.
-                    cost(None, p, sky.direction, max).map_or(0, |c| max.saturating_sub(c))
+                    cost(None, p, sky.travel(p), max).map_or(0, |c| max.saturating_sub(c))
                 }
                 _ => 0,
             },
@@ -499,7 +499,7 @@ pub fn light<P: LightProperties>(policy: &SectionPolicy, props: &P, ids: LightBl
     let sky_above = spots_inside
         && config
             .sky
-            .is_some_and(|s| s.direction == Face::NegY && s.keeps_full_strength)
+            .is_some_and(|s| s.up == quasar_voxel::Up::Y && s.keeps_full_strength)
         && world.ch.sky_light.is_some()
         && top >= 22;
     if sky_above {

@@ -100,6 +100,13 @@ Batches, change lists and chunks have deterministic binary encodings in
   re-spread into newly loaded neighbours. `update` recomputes the region
   after opacity or emission edits and matches a full rebuild. `sky_seeds`
   seeds sky light down columns.
+- `Up` says which way is up: `Up::Fixed(face)` (`Up::Y` for most worlds) or
+  `Up::Radial { center }` for a cube planet, where each cell's up is the axis
+  it lies furthest along from the centre. `at(cell)` gives a face for grid
+  rules and `vector(point)` a smooth direction for cameras and physics.
+  `quasar-voxel-world` sky light, `quasar-nav`'s walkable grids and
+  `FarTerrain::facing` take it, so planets and wall-walking worlds use the
+  same stack as flat ones.
 
 ## Meshing
 
@@ -247,7 +254,10 @@ Ground beyond the loaded area draws as coarse heightfield tiles:
   geometry (`ChunkKey::level`, placement scale `2^level`), meshing and
   uploading nearest tiles first within a per-update budget. `update` takes a
   `ColumnSampler`, `update_layered` a `LayerSampler` (each slice is its own
-  key, `chunk.y` = slice index).
+  key, `chunk.y` = slice index). Tiles lie on the grid's XZ plane with
+  columns rising along +Y; `FarTerrain::facing(renderer, grid, config, up,
+  origin)` turns them to rise along any face (one per side of a cube planet),
+  and `local_camera` maps a camera into tile coordinates.
 
 Voxel Blocks shows it with `--far N` (add `--far-layered` for layered
 columns with tree crowns); `tests/render.rs` there checks retained

@@ -28,3 +28,5 @@ pub use light::{
     LightStats, Sky,
 };
 pub use policy::{SectionChannels, SectionPolicy, words_for};
+/// Re-exported for [`Sky::up`].
+pub use quasar_voxel::Up;

@@ -12,12 +12,13 @@
 //!   glass can pass red and stop blue.
 //! * A block can stop light on some of its sides only
 //!   ([`LightProperties::blocks_face`]), such as a half wall or a slab.
-//! * The sky ([`Sky`]) shines in from any of the six directions, or there is
-//!   none (caves, space, underworlds). Light enters at the world's bounds and
-//!   wherever the next cell against the sky's direction is in an unloaded
-//!   chunk, so worlds need no fixed height. With
-//!   [`Sky::keeps_full_strength`], full sky light travelling in the sky's
-//!   direction through fully clear cells loses nothing (sunlit shafts).
+//! * The sky ([`Sky`]) shines in from any of the six directions, from all
+//!   around a planet ([`Up::Radial`]: each cell's sky is on its own up side),
+//!   or there is none (caves, space, underworlds). Light enters at the
+//!   world's bounds and wherever the cell above (on the sky's side) is in an
+//!   unloaded chunk, so worlds need no fixed height. With
+//!   [`Sky::keeps_full_strength`], full sky light travelling down through
+//!   fully clear cells loses nothing (sunlit shafts).
 //! * [`LightConfig::bounds`] optionally limits light to a box.
 //! * [`LightConfig::order`] picks the queue discipline, so the update order is
 //!   reproducible and can match a reference.
@@ -29,7 +30,7 @@
 use quasar_math::IVec3;
 use quasar_voxel::{
     ChannelId, ChunkLayout, Cursor, Face, PropagationRules, PropagationStats, Propagator,
-    QueueDiscipline, Volume,
+    QueueDiscipline, Up, Volume,
 };
 
 /// Which light a property query is about.
@@ -66,11 +67,13 @@ pub trait LightProperties: Send + Sync {
 /// A sky shining into the world.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sky {
-    /// The direction sky light travels (`Face::NegY` for a sky above).
-    pub direction: Face,
-    /// Full sky light travelling in [`direction`](Self::direction) into a
-    /// cell with opacity 0 keeps full strength, so open shafts stay fully lit
-    /// all the way down. When false, sky light fades like block light.
+    /// Which side the sky is on: [`Up::Y`] for a sky above, a fixed face for
+    /// a sun on one side, [`Up::Radial`] for the sky all around a planet.
+    /// Sky light travels down, away from it.
+    pub up: Up,
+    /// Full sky light travelling down into a cell with opacity 0 keeps full
+    /// strength, so open shafts stay fully lit all the way down. When false,
+    /// sky light fades like block light.
     pub keeps_full_strength: bool,
 }
 
@@ -78,9 +81,22 @@ impl Sky {
     /// A sky above the world (light travels down) whose shafts keep full
     /// strength.
     pub const ABOVE: Self = Self {
-        direction: Face::NegY,
+        up: Up::Y,
         keeps_full_strength: true,
     };
+
+    /// A sky on the `side` face of the world with full-strength shafts.
+    pub const fn on(side: Face) -> Self {
+        Self {
+            up: Up::Fixed(side),
+            keeps_full_strength: true,
+        }
+    }
+
+    /// The direction sky light travels at `cell`.
+    pub fn travel(&self, cell: IVec3) -> Face {
+        self.up.at(cell).opposite()
+    }
 }
 
 /// A box of cells light stays in: `min` inclusive, `max` exclusive.
@@ -200,7 +216,7 @@ impl<P: LightProperties> LightRules<'_, P> {
         let Some(sky) = self.config.sky else {
             return false;
         };
-        let up = at - sky.direction.normal();
+        let up = at + sky.up.at(at).normal();
         self.config.inside(at) && (!self.config.inside(up) || !volume.contains(L::chunk_of(up)))
     }
 
@@ -213,8 +229,7 @@ impl<P: LightProperties> LightRules<'_, P> {
             return 0;
         }
         let block = volume.get_with(cursor, self.block, at);
-        if self.props.has_face_blocking() && self.props.blocks_face(block, sky.direction.opposite())
-        {
+        if self.props.has_face_blocking() && self.props.blocks_face(block, sky.up.at(at)) {
             return 0;
         }
         let opacity = self.props.opacity(block, LightKind::Sky);
@@ -252,7 +267,7 @@ impl<L: ChunkLayout, P: LightProperties> PropagationRules<L> for LightRules<'_, 
         let opacity = self.opacity(volume, cursor, to);
         if let (LightKind::Sky, Some(sky)) = (self.kind, self.config.sky)
             && sky.keeps_full_strength
-            && travel == sky.direction
+            && travel == sky.travel(to)
             && level == self.config.max_level
             && opacity == 0
         {
@@ -424,13 +439,21 @@ impl LightEngine {
             // Sky that entered lit chunks through the gap this load closed.
             let mut closed = Vec::new();
             if let (LightKind::Sky, Some(sky)) = (kind, self.config.sky) {
+                // A fixed sky shines through one face; a radial one can
+                // reach a chunk's neighbours on any side.
+                let below: &[Face] = match sky.up {
+                    Up::Fixed(up) => &[up.opposite()][..],
+                    Up::Radial { .. } => &Face::ALL[..],
+                };
                 for &chunk in &chunks {
-                    let below = chunk + sky.direction.normal();
-                    let known = chunks
-                        .binary_search_by_key(&(below.x, below.y, below.z), |c| (c.x, c.y, c.z))
-                        .is_ok();
-                    if volume.contains(below) && !known {
-                        closed.extend(boundary::<L>(below, sky.direction.opposite()));
+                    for &down in below {
+                        let n = chunk + down.normal();
+                        let known = chunks
+                            .binary_search_by_key(&(n.x, n.y, n.z), |c| (c.x, c.y, c.z))
+                            .is_ok();
+                        if volume.contains(n) && !known {
+                            closed.extend(boundary::<L>(n, down.opposite()));
+                        }
                     }
                 }
             }
@@ -474,15 +497,29 @@ impl LightEngine {
 }
 
 /// The cells of `chunk` where sky light can enter: per line along the sky's
-/// direction, the first cell inside the bounds.
+/// direction, the first cell inside the bounds. With a radial sky, every
+/// cell whose up neighbour lies in another chunk or outside the bounds.
 fn sky_entries<L: ChunkLayout>(config: &LightConfig, chunk: IVec3) -> Vec<IVec3> {
     let Some(sky) = config.sky else {
         return Vec::new();
     };
+    let up = match sky.up {
+        Up::Fixed(up) => up,
+        Up::Radial { .. } => {
+            let origin = L::origin(chunk);
+            return (0..L::VOLUME)
+                .map(|i| origin + L::local(i).as_ivec3())
+                .filter(|&at| {
+                    let above = at + sky.up.at(at).normal();
+                    config.inside(at) && (L::chunk_of(above) != chunk || !config.inside(above))
+                })
+                .collect();
+        }
+    };
     let edge = L::EDGE as i32;
-    let step = sky.direction.normal();
+    let step = up.opposite().normal();
     let mut out = Vec::new();
-    for start in boundary::<L>(chunk, sky.direction.opposite()) {
+    for start in boundary::<L>(chunk, up) {
         let mut at = start;
         for _ in 0..edge {
             if config.inside(at) {

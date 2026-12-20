@@ -323,3 +323,86 @@ fn voxel_walkable_grids_repair_flow_fields_after_mining() {
     .unwrap();
     assert!(air.is_blocked(GridCell::new3(0, 0, 0)) && !air.is_blocked(GridCell::new3(0, 3, 0)));
 }
+
+#[cfg(feature = "voxel")]
+#[test]
+fn agents_walk_around_a_planet_with_radial_up() {
+    use quasar_math::IVec3 as V;
+    use quasar_nav::voxel::*;
+    use quasar_voxel::{Cube16, EditBatch, EditOptions, Schema, StorageKind, Up, Volume};
+    let mut schema = Schema::new();
+    let block = schema.channel("block", StorageKind::Paletted, 0u16);
+    let mut volume = Volume::<Cube16>::new(schema);
+    // A 6-block cube planet centred on (8, 8, 8).
+    let mut batch = EditBatch::new();
+    batch.fill(block, V::splat(5), V::splat(10), 1);
+    volume.apply(&batch, EditOptions::default());
+    let up = Up::Radial {
+        center: V::splat(8),
+    };
+    let bounds = VoxelNavBounds {
+        min: V::ZERO,
+        max: V::splat(15),
+    };
+    let solid = |v: u16| v != 0;
+    let mut grid = walkable_grid_with_up(&volume, block, bounds, 1, up, solid).unwrap();
+    // Standing cells on top, on the side and underneath.
+    for at in [
+        V::new(7, 11, 7),
+        V::new(11, 7, 8),
+        V::new(7, 4, 8),
+        V::new(8, 8, 4),
+    ] {
+        assert!(
+            !grid.is_blocked(bounds.cell(at).unwrap()),
+            "can stand at {at}"
+        );
+    }
+    // The flat-world grid only finds the top.
+    let flat = walkable_grid(&volume, block, bounds, 1, solid).unwrap();
+    assert!(flat.is_blocked(bounds.cell(V::new(7, 4, 8)).unwrap()));
+    // Paths run across each face. Crossing an edge is a diagonal past a
+    // blocked corner, which the grid doesn't cut (like climbing a step), so
+    // games link faces themselves.
+    let goal = bounds.cell(V::new(5, 4, 10)).unwrap();
+    let underside = grid
+        .distance_field(&[goal], &FieldOptions::default())
+        .unwrap();
+    let start = bounds.cell(V::new(10, 4, 5)).unwrap();
+    assert!(underside.distance(start).is_some(), "across the underside");
+    let goal = bounds.cell(V::new(5, 11, 10)).unwrap();
+    let mut field = grid
+        .distance_field(&[goal], &FieldOptions::default())
+        .unwrap();
+    assert!(
+        field
+            .distance(bounds.cell(V::new(10, 11, 5)).unwrap())
+            .is_some()
+    );
+    // Raising a block on top re-syncs incrementally like a flat world.
+    let mut build = EditBatch::new();
+    build.set(block, V::new(7, 11, 8), 1);
+    let result = volume.apply(&build, EditOptions::default());
+    let dirty = sync_changes_with_up(
+        &mut grid,
+        &volume,
+        block,
+        bounds,
+        1,
+        up,
+        &result.changes,
+        solid,
+    )
+    .unwrap();
+    field.update_region(&grid, &dirty).unwrap();
+    let rebuilt = walkable_grid_with_up(&volume, block, bounds, 1, up, solid).unwrap();
+    for i in 0..rebuilt.len() {
+        let c = rebuilt.cell(i).unwrap();
+        assert_eq!(
+            grid.is_blocked(c),
+            rebuilt.is_blocked(c),
+            "synced cell {:?}",
+            c
+        );
+    }
+}
