@@ -8,7 +8,6 @@
 //! decides the visit set or order is a [`TraversalPolicy`].
 use quasar_math::{IVec3, Vec3};
 use quasar_voxel::{ChannelId, ChunkLayout, Face, FxHashMap, Value, Volume};
-use std::collections::VecDeque;
 
 /// Face-to-face connectivity of one chunk (bit per unordered face pair).
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -17,23 +16,66 @@ pub struct Connectivity(pub u16);
 impl Connectivity {
     pub const ALL: Self = Self(0x7fff);
     pub const NONE: Self = Self(0);
-    fn bit(a: Face, b: Face) -> u16 {
-        let (i, j) = if a.index() < b.index() {
-            (a.index(), b.index())
-        } else {
-            (b.index(), a.index())
-        };
+    const fn bit(a: usize, b: usize) -> u16 {
+        let (i, j) = if a < b { (a, b) } else { (b, a) };
         // Pairs (i < j) enumerated row by row: 15 bits.
         let index = i * 6 - i * (i + 1) / 2 + (j - i - 1);
         1 << index
     }
+    /// `PAIRS[a][b]`: the bit for faces `a` and `b` (0 when equal).
+    const PAIRS: [[u16; 6]; 6] = {
+        let mut table = [[0; 6]; 6];
+        let mut a = 0;
+        while a < 6 {
+            let mut b = 0;
+            while b < 6 {
+                if a != b {
+                    table[a][b] = Self::bit(a, b);
+                }
+                b += 1;
+            }
+            a += 1;
+        }
+        table
+    };
     pub fn connects(self, a: Face, b: Face) -> bool {
-        a == b || self.0 & Self::bit(a, b) != 0
+        a == b || self.0 & Self::PAIRS[a.index()][b.index()] != 0
+    }
+    /// `EXITS[entry][byte][half]`: faces (bit per face) that the pair bits
+    /// in byte `half` of a mask, equal to `byte`, connect to `entry`.
+    const EXITS: [[[u8; 2]; 256]; 6] = {
+        let mut table = [[[0; 2]; 256]; 6];
+        let mut entry = 0;
+        while entry < 6 {
+            let mut byte = 0;
+            while byte < 256 {
+                let mut half = 0;
+                while half < 2 {
+                    let bits = (byte as u16) << (8 * half);
+                    let mut face = 0;
+                    while face < 6 {
+                        if bits & Self::PAIRS[entry][face] != 0 {
+                            table[entry][byte][half] |= 1 << face;
+                        }
+                        face += 1;
+                    }
+                    half += 1;
+                }
+                byte += 1;
+            }
+            entry += 1;
+        }
+        table
+    };
+    /// Faces (bit per face) reachable from `entry`, `entry` included.
+    #[inline]
+    pub fn exits(self, entry: Face) -> u8 {
+        let table = &Self::EXITS[entry.index()];
+        let [low, high] = self.0.to_le_bytes();
+        entry.bit() | table[low as usize][0] | table[high as usize][1]
     }
     pub fn set(&mut self, a: Face, b: Face) {
-        if a != b {
-            self.0 |= Self::bit(a, b);
-        }
+        self.0 |= Self::PAIRS[a.index()][b.index()];
     }
 }
 
@@ -149,11 +191,17 @@ pub trait TraversalPolicy {
 }
 
 /// Connectivity masks for loaded chunks plus a reusable traversal.
+///
+/// Masks live in a dense grid that wraps around (each chunk goes to the slot
+/// its coordinates pick modulo the grid's size), so a traversal reads
+/// neighbouring chunks from neighbouring memory instead of hashing them. The
+/// grid resizes itself to the loaded extent; a chunk whose slot is taken
+/// waits in a small overflow map until the next resize. Results don't depend
+/// on where a chunk is stored.
 #[derive(Debug, Default)]
 pub struct VisibilityGraph {
-    masks: FxHashMap<IVec3, Connectivity>,
-    queue: VecDeque<(IVec3, Connectivity, u8, Option<Face>)>,
-    visited: FxHashMap<IVec3, ()>,
+    grid: MaskGrid,
+    queue: Vec<(u8, u8)>,
 }
 
 impl VisibilityGraph {
@@ -161,76 +209,325 @@ impl VisibilityGraph {
         Self::default()
     }
     pub fn set(&mut self, chunk: IVec3, connectivity: Connectivity) {
-        self.masks.insert(chunk, connectivity);
+        self.grid.set(chunk, connectivity);
     }
     pub fn remove(&mut self, chunk: IVec3) {
-        self.masks.remove(&chunk);
+        self.grid.remove(chunk);
     }
     pub fn get(&self, chunk: IVec3) -> Option<Connectivity> {
-        self.masks.get(&chunk).copied()
+        self.grid.get(chunk)
     }
     pub fn len(&self) -> usize {
-        self.masks.len()
+        self.grid.len
     }
     pub fn is_empty(&self) -> bool {
-        self.masks.is_empty()
+        self.grid.len == 0
     }
     /// Visible chunks in visit order. Chunks without a mask (not loaded) are
-    /// not entered. `start` is the camera's chunk.
+    /// not entered. `start` is the camera's chunk. [`TraversalPolicy::admit`]
+    /// is asked at most once per chunk, so it must not change its answer
+    /// during a traversal.
     pub fn traverse(&mut self, start: IVec3, policy: &impl TraversalPolicy) -> Vec<IVec3> {
-        let mut out = Vec::new();
+        // Sized like the last result, which is usually close.
+        let mut out = Vec::with_capacity(self.queue.capacity());
         self.queue.clear();
-        self.visited.clear();
-        let Some(&start_mask) = self.masks.get(&start) else {
+        let (visited, rejected) = self.grid.next_marks();
+        let Some((_, mark)) = self.grid.entry(start) else {
             return out;
         };
         if !policy.admit(start) {
             return out;
         }
-        // Direction set (bit per face travelled) forbids stepping back. The
-        // queue carries each chunk's mask, so a visit costs one map lookup
-        // per neighbour plus one insert per newly queued chunk.
-        self.queue.push_back((start, start_mask, 0, None));
-        self.visited.insert(start, ());
+        // Breadth first: `out` doubles as the queue (chunks leave it in the
+        // order they joined), `queue` holds each chunk's faces travelled so
+        // far (stepping back is forbidden) and the faces it may leave by.
+        // Each chunk carries a mark: queued this traversal, refused by the
+        // policy this traversal, or neither.
+        *mark = visited;
+        out.push(start);
+        self.queue.push((0, ALL_FACES));
         let order = policy.face_order();
         let connectivity = policy.use_connectivity();
-        while let Some((chunk, mask, travelled, entered)) = self.queue.pop_front() {
-            out.push(chunk);
+        let mut head = 0;
+        while head < out.len() {
+            let chunk = out[head];
+            let (travelled, exits) = self.queue[head];
+            head += 1;
             for face in order {
-                if travelled & face.opposite().bit() != 0 {
-                    continue;
-                }
-                if connectivity
-                    && let Some(entry) = entered
-                    && !mask.connects(entry, face)
-                {
+                if exits & face.bit() == 0 {
                     continue;
                 }
                 let next = chunk + face.normal();
-                let Some(&next_mask) = self.masks.get(&next) else {
+                let Some((next_mask, mark)) = self.grid.entry(next) else {
                     continue;
                 };
-                if self.visited.contains_key(&next) || !policy.admit(next) {
+                if *mark == visited || *mark == rejected {
                     continue;
                 }
-                self.visited.insert(next, ());
-                self.queue.push_back((
-                    next,
-                    next_mask,
-                    travelled | face.bit(),
-                    Some(face.opposite()),
-                ));
+                if !policy.admit(next) {
+                    *mark = rejected;
+                    continue;
+                }
+                *mark = visited;
+                let travelled = travelled | face.bit();
+                let entry = face.opposite();
+                let open = if connectivity {
+                    next_mask.exits(entry)
+                } else {
+                    ALL_FACES
+                };
+                out.push(next);
+                self.queue
+                    .push((travelled, open & !opposite_faces(travelled)));
             }
         }
         out
     }
 }
 
+const ALL_FACES: u8 = 0x3f;
+
+/// The faces opposite to each face in `faces` (bit per face).
+fn opposite_faces(faces: u8) -> u8 {
+    // Faces come in (negative, positive) pairs on adjacent bits.
+    ((faces & 0x15) << 1) | ((faces & 0x2a) >> 1)
+}
+
+/// One grid slot: a chunk's mask and this traversal's mark for it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Slot {
+    chunk: IVec3,
+    /// Connectivity bits, plus [`OCCUPIED`].
+    mask: u16,
+    mark: u16,
+}
+
+const OCCUPIED: u16 = 0x8000;
+/// Overflow entries tolerated before a resize, at least.
+const MIN_OVERFLOW: usize = 64;
+
+/// Wrapping dense grid of masks, power-of-two sized per axis.
+#[derive(Debug)]
+struct MaskGrid {
+    slots: Vec<Slot>,
+    /// log2 of the size along x, y, z.
+    bits: [u32; 3],
+    /// Chunks whose slot was taken (mask, mark).
+    overflow: FxHashMap<IVec3, (Connectivity, u16)>,
+    len: usize,
+    /// Overflow size that triggers a resize.
+    overflow_limit: usize,
+    /// Removals since the last resize, and the size then.
+    removed: usize,
+    len_at_resize: usize,
+    /// Traversal counter: marks `2 * epoch` (visited) and `2 * epoch + 1`
+    /// (refused) belong to the current traversal.
+    epoch: u16,
+}
+
+impl Default for MaskGrid {
+    fn default() -> Self {
+        Self {
+            slots: vec![Slot::default(); 64],
+            bits: [2; 3],
+            overflow: FxHashMap::default(),
+            len: 0,
+            overflow_limit: MIN_OVERFLOW,
+            removed: 0,
+            len_at_resize: 0,
+            epoch: 0,
+        }
+    }
+}
+
+impl MaskGrid {
+    #[inline]
+    fn index(&self, c: IVec3) -> usize {
+        // 4 x 4 x 4 bricks of slots, so neighbours along any axis are
+        // usually in the same or an adjacent cache line.
+        let [bx, by, bz] = self.bits;
+        let x = c.x as u32 & ((1 << bx) - 1);
+        let y = c.y as u32 & ((1 << by) - 1);
+        let z = c.z as u32 & ((1 << bz) - 1);
+        let inner = (x & 3) | (z & 3) << 2 | (y & 3) << 4;
+        let outer = (x >> 2) | (z >> 2) << (bx - 2) | (y >> 2) << (bx + bz - 4);
+        (outer << 6 | inner) as usize
+    }
+
+    fn get(&self, c: IVec3) -> Option<Connectivity> {
+        let slot = &self.slots[self.index(c)];
+        if slot.mask & OCCUPIED != 0 && slot.chunk == c {
+            return Some(Connectivity(slot.mask & !OCCUPIED));
+        }
+        self.overflow.get(&c).map(|&(mask, _)| mask)
+    }
+
+    /// The chunk's mask and its traversal mark.
+    #[inline]
+    fn entry(&mut self, c: IVec3) -> Option<(Connectivity, &mut u16)> {
+        let index = self.index(c);
+        let slot = &mut self.slots[index];
+        if slot.mask & OCCUPIED != 0 && slot.chunk == c {
+            return Some((Connectivity(slot.mask & !OCCUPIED), &mut slot.mark));
+        }
+        if self.overflow.is_empty() {
+            return None;
+        }
+        self.overflow.get_mut(&c).map(|(mask, mark)| (*mask, mark))
+    }
+
+    /// Starts a traversal: returns its (visited, refused) marks.
+    fn next_marks(&mut self) -> (u16, u16) {
+        self.epoch += 1;
+        if self.epoch > u16::MAX / 2 {
+            // Marks from 32,767 traversals ago would look current: clear.
+            for slot in &mut self.slots {
+                slot.mark = 0;
+            }
+            for (_, mark) in self.overflow.values_mut() {
+                *mark = 0;
+            }
+            self.epoch = 1;
+        }
+        (self.epoch * 2, self.epoch * 2 + 1)
+    }
+
+    fn set(&mut self, c: IVec3, connectivity: Connectivity) {
+        let mask = connectivity.0 & !OCCUPIED | OCCUPIED;
+        let index = self.index(c);
+        let slot = &mut self.slots[index];
+        if slot.mask & OCCUPIED != 0 && slot.chunk == c {
+            slot.mask = mask;
+            return;
+        }
+        if slot.mask & OCCUPIED == 0 {
+            // The chunk may wait in the overflow from when this slot was
+            // taken; it moves here.
+            if self.overflow.remove(&c).is_none() {
+                self.len += 1;
+            }
+            *slot = Slot {
+                chunk: c,
+                mask,
+                mark: 0,
+            };
+            return;
+        }
+        match self.overflow.insert(c, (connectivity, 0)) {
+            Some(_) => {}
+            None => self.len += 1,
+        }
+        self.maybe_resize();
+    }
+
+    fn remove(&mut self, c: IVec3) {
+        let index = self.index(c);
+        let slot = &mut self.slots[index];
+        if slot.mask & OCCUPIED != 0 && slot.chunk == c {
+            *slot = Slot::default();
+        } else if self.overflow.remove(&c).is_none() {
+            return;
+        }
+        self.len -= 1;
+        self.removed += 1;
+        self.maybe_resize();
+    }
+
+    /// Resizes when the overflow has grown, or after enough removals that
+    /// its chunks may fit now (the loaded region moved).
+    fn maybe_resize(&mut self) {
+        if self.overflow.is_empty() {
+            return;
+        }
+        if self.overflow.len() > self.overflow_limit
+            || (self.removed > self.len_at_resize / 2 + MIN_OVERFLOW
+                && self.overflow.len() >= MIN_OVERFLOW / 4)
+        {
+            self.resize();
+        }
+    }
+
+    /// Picks a size that fits the bounding box of every chunk (capped at 16
+    /// slots per chunk) and reinserts them.
+    fn resize(&mut self) {
+        let mut entries: Vec<(IVec3, Connectivity)> = Vec::with_capacity(self.len);
+        entries.extend(
+            self.slots
+                .iter()
+                .filter(|s| s.mask & OCCUPIED != 0)
+                .map(|s| (s.chunk, Connectivity(s.mask & !OCCUPIED))),
+        );
+        entries.extend(self.overflow.drain().map(|(c, (mask, _))| (c, mask)));
+        let (mut min, mut max) = (IVec3::MAX, IVec3::MIN);
+        for &(c, _) in &entries {
+            min = min.min(c);
+            max = max.max(c);
+        }
+        // Extent plus a margin, so a region that streams one chunk ahead
+        // before it evicts still fits.
+        let mut bits = [0, 1, 2].map(|axis| {
+            let extent = (max[axis] as i64 - min[axis] as i64 + 3).max(1) as u64;
+            extent.next_power_of_two().trailing_zeros().clamp(2, 20)
+        });
+        let cap = (entries.len() * 16)
+            .max(4096)
+            .next_power_of_two()
+            .trailing_zeros();
+        while bits.iter().sum::<u32>() > cap.max(6) {
+            let largest = (0..3).max_by_key(|&a| (bits[a], a)).unwrap_or(0);
+            bits[largest] -= 1;
+        }
+        self.bits = bits;
+        self.slots.clear();
+        self.slots
+            .resize(1 << bits.iter().sum::<u32>(), Slot::default());
+        self.len = 0;
+        for (c, mask) in entries {
+            let index = self.index(c);
+            let slot = &mut self.slots[index];
+            if slot.mask & OCCUPIED == 0 {
+                *slot = Slot {
+                    chunk: c,
+                    mask: mask.0 | OCCUPIED,
+                    mark: 0,
+                };
+            } else {
+                self.overflow.insert(c, (mask, 0));
+            }
+            self.len += 1;
+        }
+        self.overflow_limit = MIN_OVERFLOW.max(self.len / 8).max(self.overflow.len() * 2);
+        self.removed = 0;
+        self.len_at_resize = self.len;
+    }
+}
+
+/// An inward frustum plane and, per axis, whether its normal is
+/// non-negative (the chunk corner furthest along it is on the max side).
+#[derive(Clone, Copy, Debug)]
+struct FrustumPlane {
+    normal: [f64; 3],
+    offset: f64,
+    positive: [bool; 3],
+}
+
+impl FrustumPlane {
+    /// Passes every box (fills the slots of planes a frustum leaves out).
+    const OPEN: Self = Self {
+        normal: [0.0; 3],
+        offset: 0.0,
+        positive: [true; 3],
+    };
+}
+
 /// View frustum and range test for chunks of a layout, in grid voxel space
 /// relative to `camera_origin` (camera-relative matrices keep precision).
 #[derive(Clone, Debug)]
 pub struct ChunkFrustum {
-    frustum: Option<quasar_spatial::Frustum<3>>,
+    /// Inward frustum planes (unit normal, offset). A plane the matrix
+    /// doesn't bound (an infinite far plane), or all six when it gives no
+    /// frustum, is [`FrustumPlane::OPEN`].
+    planes: [FrustumPlane; 6],
     pub edge: f64,
     pub camera: Vec3,
     pub max_distance: f32,
@@ -245,17 +542,27 @@ impl ChunkFrustum {
         max_distance: f32,
     ) -> Self {
         let m = view_projection.as_dmat4().to_cols_array_2d();
+        let mut planes = [FrustumPlane::OPEN; 6];
+        if let Ok(frustum) =
+            quasar_spatial::Frustum::from_view_projection(m, quasar_spatial::ClipDepth::ZeroToOne)
+        {
+            debug_assert!(frustum.planes().len() <= 6);
+            for (slot, plane) in planes.iter_mut().zip(frustum.planes()) {
+                *slot = FrustumPlane {
+                    normal: plane.normal(),
+                    offset: plane.offset(),
+                    positive: plane.normal().map(|n| n >= 0.0),
+                };
+            }
+        }
         Self {
-            frustum: quasar_spatial::Frustum::from_view_projection(
-                m,
-                quasar_spatial::ClipDepth::ZeroToOne,
-            )
-            .ok(),
+            planes,
             edge: edge as f64,
             camera,
             max_distance,
         }
     }
+    #[inline]
     pub fn contains(&self, chunk: IVec3) -> bool {
         let min = chunk.as_dvec3() * self.edge;
         let max = min + quasar_math::DVec3::splat(self.edge);
@@ -264,13 +571,22 @@ impl ChunkFrustum {
         if (centre - self.camera).length() - radius > self.max_distance {
             return false;
         }
-        match (
-            &self.frustum,
-            quasar_spatial::Aabb3::new(min.to_array(), max.to_array()),
-        ) {
-            (Some(f), Ok(aabb)) => f.intersects_aabb(&aabb),
-            _ => true,
+        // The same sums as `quasar_spatial::Plane::intersects_aabb`, in the
+        // same order (so the same answers), without building an `Aabb`:
+        // each plane's support corner is `min + edge` (`max`, exactly) on
+        // axes where its normal is non-negative and `min` elsewhere. All six
+        // planes are tested without early exits, which runs them side by side.
+        let min = min.to_array();
+        let mut inside = true;
+        for plane in &self.planes {
+            let mut support = 0.0;
+            for ((&normal, &positive), &low) in plane.normal.iter().zip(&plane.positive).zip(&min) {
+                let corner = if positive { low + self.edge } else { low };
+                support += normal * corner;
+            }
+            inside &= support + plane.offset >= 0.0;
         }
+        inside
     }
 }
 
@@ -281,6 +597,7 @@ pub struct FrustumPolicy<'a> {
 }
 
 impl TraversalPolicy for FrustumPolicy<'_> {
+    #[inline]
     fn admit(&self, chunk: IVec3) -> bool {
         self.frustum.contains(chunk)
     }

@@ -306,13 +306,10 @@ impl Graphics {
         let started = std::time::Instant::now();
         let aspect = target.width as f32 / target.height.max(1) as f32;
         let far = ((world.view_radius as f32 + 1.0) * EDGE as f32).max(self.far_reach());
-        let projection = quasar_math::perspective(75f32.to_radians(), aspect, 0.05, far + 64.0)
-            .ok_or_else(|| quasar_frame::error("invalid projection"))?;
         let eye = world.player.eye();
         let forward = world.player.forward();
-        let camera = VoxelCamera::looking(eye.as_dvec3(), forward, Vec3::Y, projection)
+        let (camera, world_vp) = view_camera(eye, forward, aspect, far)
             .ok_or_else(|| quasar_frame::error("invalid camera"))?;
-        let world_vp = camera.relative_view_projection() * Mat4::from_translation(-eye);
         let visible = if self.occlusion {
             world.visible_chunks(world_vp, far)
         } else {
@@ -573,4 +570,14 @@ fn draw_hud(canvas: &mut Canvas, world: &BlockWorld, voxels: &VoxelStats, prepar
             Color([150, 150, 150, 255]),
         );
     }
+}
+
+/// The player camera looking along `forward`, and its view projection in
+/// grid voxel space relative to `eye` (what cave culling tests chunks
+/// against). `None` for a degenerate projection or direction.
+pub fn view_camera(eye: Vec3, forward: Vec3, aspect: f32, far: f32) -> Option<(VoxelCamera, Mat4)> {
+    let projection = quasar_math::perspective(75f32.to_radians(), aspect, 0.05, far + 64.0)?;
+    let camera = VoxelCamera::looking(eye.as_dvec3(), forward, Vec3::Y, projection)?;
+    let world_vp = camera.relative_view_projection() * Mat4::from_translation(-eye);
+    Some((camera, world_vp))
 }

@@ -4,7 +4,8 @@ Renderer-neutral planning for voxel worlds: what is visible, what to
 stream, which LOD to show, and where geometry lives on the GPU.
 
 * `visibility`: per-chunk face connectivity and a policy-driven
-  traversal (cave culling) with frustum and range tests.
+  traversal (cave culling) with frustum and range tests, over a dense
+  wrap-around grid of masks (about 0.5 ms for 11,000 visible chunks).
 * `streaming`: ordered load/unload plans around viewers with budgets.
 * `far`: heightfield tiles that double in size per level, covering the
   ground beyond the loaded area without overlap or holes.

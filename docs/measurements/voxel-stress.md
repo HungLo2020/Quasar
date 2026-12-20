@@ -64,13 +64,33 @@ and the surface was found again from scratch on every paint. Edits now
 apply in place (a refused cell rolls back), and the surface set is kept up
 to date by each edit. Workbench frames stay under 0.1 ms.
 
+## Cave culling
+
+The cave-culling walk (`VisibilityGraph::traverse`) was the largest CPU
+cost left per frame: it visited about 11,000 chunks through two hash maps
+(an 88,000-entry mask map and a visited set). The masks now live in a dense
+grid that wraps around the loaded region, each slot holding the chunk's
+mask and a per-traversal mark, so neighbours are read from nearby memory.
+The traversal also reuses its buffers and asks the frustum about each chunk
+once, and the frustum test runs its six planes without building boxes.
+
+```sh
+cargo run --release -p voxel-blocks -- --headless --tall --radius 32 --ticks 1
+```
+
+| Radius 32, tall world, 8 view directions | Before | After |
+|---|---|---|
+| `cull_median_ms` (one traversal) | 0.9-1.3 ms | 0.51 ms |
+| Visible chunks per traversal | 11,432 | 11,432 |
+| `cull_hash` (visit orders) | `a291b8d8898165b9` | `a291b8d8898165b9` |
+
+The same hash means the same chunks in the same order. A randomized test
+(`dense_grid_traversal_matches_the_reference`) also compares the new walk
+with the old one through streaming, teleports and slot collisions. The
+`tall world radius 32, cave culling` budget run fails above 1 ms.
+
 ## Still open
 
-- **Cave-culling walk:** 2.4 ms of the 3.3 ms per-frame render preparation
-  at radius 32 walks 10,500 visible chunks through hash maps
-  (`VisibilityGraph::traverse`). The time is mostly cache misses on an
-  88,000-entry map. A dense grid around the camera would cut it. Minecraft
-  pays a similar cost, so it is not a blocker.
 - **Generation:** about 1.3 ms of CPU per chunk column for the example's
   terrain. It runs on the job pool, so it no longer stalls frames.
 - **GPU time** wasn't measured (the machine has no GPU). The windowed run
@@ -80,6 +100,7 @@ to date by each edit. Workbench frames stay under 0.1 ms.
 ## Budgets
 
 `examples/voxel-blocks/budgets.json` has a `tall world radius 16, flying`
-run (settle, mean and p99 tick, heap, RSS). `tools/full_checks.py` runs it
+run (settle, mean and p99 tick, heap, RSS) and a `tall world radius 32,
+cave culling` run (`cull_median_ms`, settle, heap, RSS). `tools/full_checks.py` runs it
 and the editor stress test, so every release checks them. The dedicated
 server and radius-8 heap budgets were tightened to 32 MB.

@@ -215,6 +215,11 @@ impl Application for HeadlessApp {
             world.volume.memory_bytes() as f64 / 1048576.0,
             s.pending_meshes
         );
+        let cull = cull_benchmark(world);
+        println!(
+            "voxel-blocks cull_median_ms={:.4} cull_visible={} cull_hash={:016x}",
+            cull.median_ms, cull.visible, cull.hash
+        );
         let mut prepare_us = None;
         if let (Some(path), Some((gal, graphics))) = (&self.settings.screenshot, self.shot.take()) {
             prepare_us = Some(render_screenshot(
@@ -244,6 +249,57 @@ impl Application for HeadlessApp {
                 .map_err(|e| BlocksError::invalid(format!("write {}: {e}", path.display())))?;
         }
         Ok(())
+    }
+}
+
+/// Cave-culling cost from the final player position.
+struct CullBenchmark {
+    /// Median time of one `visible_chunks` call (ms).
+    median_ms: f64,
+    /// Mean visible chunks per call.
+    visible: usize,
+    /// Hash of every visit order, so runs can show identical results.
+    hash: u64,
+}
+
+/// Times `visible_chunks` looking in eight directions around the player
+/// at 16:9 (one warm-up pass, then sixteen timed rounds). The median
+/// resists background jobs that are still running.
+fn cull_benchmark(world: &mut world::BlockWorld) -> CullBenchmark {
+    use std::hash::{Hash, Hasher};
+    const DIRECTIONS: usize = 8;
+    const ROUNDS: usize = 16;
+    let far = (world.view_radius as f32 + 1.0) * world::EDGE as f32;
+    let eye = world.player.eye();
+    let views: Vec<_> = (0..DIRECTIONS)
+        .filter_map(|i| {
+            let yaw = i as f32 * std::f32::consts::TAU / DIRECTIONS as f32;
+            let forward = quasar_math::Vec3::new(yaw.sin(), -0.2, -yaw.cos()).normalize();
+            render::view_camera(eye, forward, 16.0 / 9.0, far).map(|(_, vp)| vp)
+        })
+        .collect();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut visible = 0;
+    for &vp in &views {
+        if let Some(chunks) = world.visible_chunks(vp, far) {
+            visible += chunks.len();
+            for c in chunks {
+                c.to_array().hash(&mut hasher);
+            }
+        }
+    }
+    let mut samples = Vec::with_capacity(ROUNDS * views.len());
+    for _ in 0..ROUNDS {
+        for &vp in &views {
+            let started = Instant::now();
+            std::hint::black_box(world.visible_chunks(vp, far));
+            samples.push(started.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+    CullBenchmark {
+        median_ms: percentile(&samples, 0.5),
+        visible: visible / views.len().max(1),
+        hash: hasher.finish(),
     }
 }
 

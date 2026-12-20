@@ -45,6 +45,17 @@
         "rss_peak_mb": 300,
         "wall_s": 40.0
       }
+    },
+    {
+      "name": "tall world radius 32, cave culling",
+      "args": ["--headless", "--ticks", "1", "--radius", "32", "--tall"],
+      "budgets": {
+        "cull_median_ms": 1.0,
+        "settle_ms": 30000,
+        "heap_peak_mb": 160,
+        "rss_peak_mb": 300,
+        "wall_s": 60.0
+      }
     }
   ]
 }

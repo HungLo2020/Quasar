@@ -124,6 +124,155 @@ fn traversal_respects_connectivity_direction_and_policy_order() {
     );
 }
 
+/// The traversal as first written (hash maps, a mask check per neighbour):
+/// the dense grid must give exactly its visit order.
+fn reference_traverse(
+    masks: &std::collections::HashMap<IVec3, Connectivity>,
+    start: IVec3,
+    policy: &impl TraversalPolicy,
+) -> Vec<IVec3> {
+    let mut out = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    let Some(&start_mask) = masks.get(&start) else {
+        return out;
+    };
+    if !policy.admit(start) {
+        return out;
+    }
+    queue.push_back((start, start_mask, 0u8, None::<Face>));
+    visited.insert(start);
+    while let Some((chunk, mask, travelled, entered)) = queue.pop_front() {
+        out.push(chunk);
+        for face in policy.face_order() {
+            if travelled & face.opposite().bit() != 0 {
+                continue;
+            }
+            if policy.use_connectivity()
+                && let Some(entry) = entered
+                && !mask.connects(entry, face)
+            {
+                continue;
+            }
+            let next = chunk + face.normal();
+            let Some(&next_mask) = masks.get(&next) else {
+                continue;
+            };
+            if visited.contains(&next) || !policy.admit(next) {
+                continue;
+            }
+            visited.insert(next);
+            queue.push_back((
+                next,
+                next_mask,
+                travelled | face.bit(),
+                Some(face.opposite()),
+            ));
+        }
+    }
+    out
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> i32 {
+        (self.next() % n) as i32
+    }
+}
+
+#[test]
+fn dense_grid_traversal_matches_the_reference() {
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut graph = VisibilityGraph::new();
+    let mut masks = std::collections::HashMap::new();
+    let set = |graph: &mut VisibilityGraph, masks: &mut std::collections::HashMap<_, _>, c, m| {
+        graph.set(c, m);
+        masks.insert(c, m);
+    };
+    let mut centre = IVec3::ZERO;
+    for round in 0..40 {
+        // The loaded region moves (streaming), sometimes far (a teleport),
+        // and stray chunks far away force slot collisions.
+        centre += if round % 13 == 12 {
+            IVec3::new(5000, -300, 70_000)
+        } else {
+            IVec3::new(rng.below(3) - 1, 0, rng.below(3) - 1)
+        };
+        for _ in 0..1500 {
+            let c = centre + IVec3::new(rng.below(21) - 10, rng.below(9) - 4, rng.below(21) - 10);
+            let mask = match rng.below(4) {
+                0 => Connectivity::ALL,
+                1 => Connectivity::NONE,
+                _ => Connectivity(rng.below(0x8000) as u16),
+            };
+            set(&mut graph, &mut masks, c, mask);
+        }
+        for _ in 0..20 {
+            let far = IVec3::new(rng.below(1 << 20), rng.below(512), -rng.below(1 << 20));
+            set(&mut graph, &mut masks, far, Connectivity::ALL);
+        }
+        let keys: Vec<IVec3> = masks.keys().copied().collect();
+        for c in keys {
+            if (c - centre).abs().max_element() > 12 || rng.below(50) == 0 {
+                graph.remove(c);
+                masks.remove(&c);
+            }
+        }
+        assert_eq!(graph.len(), masks.len());
+        for (c, m) in &masks {
+            assert_eq!(graph.get(*c), Some(*m));
+        }
+        let mut order = Face::ALL;
+        for i in (1..6).rev() {
+            order.swap(i, rng.below(i as u64 + 1) as usize);
+        }
+        let salt = rng.next();
+        let admit = move |c: IVec3| {
+            let h = (c.x as u64).wrapping_mul(0x9e37_79b9)
+                ^ (c.y as u64).wrapping_mul(0x85eb_ca6b)
+                ^ (c.z as u64).wrapping_mul(0xc2b2_ae35)
+                ^ salt;
+            !h.is_multiple_of(7)
+        };
+        for connectivity in [true, false] {
+            let policy = Admit(Box::new(admit), order, connectivity);
+            for _ in 0..4 {
+                let start =
+                    centre + IVec3::new(rng.below(5) - 2, rng.below(3) - 1, rng.below(5) - 2);
+                assert_eq!(
+                    graph.traverse(start, &policy),
+                    reference_traverse(&masks, start, &policy),
+                    "round {round}, start {start}, connectivity {connectivity}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn traversal_marks_survive_their_counter_wrapping() {
+    let mut graph = VisibilityGraph::new();
+    for x in -2..=2 {
+        graph.set(IVec3::new(x, 0, 0), Connectivity::ALL);
+    }
+    let odd = Admit(Box::new(|c: IVec3| c.x != 1), Face::ALL, true);
+    let expected = graph.traverse(IVec3::ZERO, &odd);
+    assert_eq!(
+        expected,
+        [IVec3::ZERO, IVec3::new(-1, 0, 0), IVec3::new(-2, 0, 0)]
+    );
+    // Marks are 16-bit and are cleared when the traversal counter wraps.
+    for _ in 0..70_000 {
+        assert_eq!(graph.traverse(IVec3::ZERO, &odd), expected);
+    }
+}
+
 #[test]
 fn frustum_rejects_chunks_behind_and_beyond_range() {
     let view = quasar_math::look_to(Vec3::new(8.0, 8.0, 8.0), -Vec3::Z, Vec3::Y).unwrap();

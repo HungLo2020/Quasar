@@ -119,8 +119,11 @@ view radius), tick timings, and where main-thread time went during the
 settle and the ticks (`settle_*_ms`, `ticks_*_ms`). `--screenshot` renders offscreen (meshes
 upload as they finish, so they never pile up on the CPU) and reports the
 voxel renderer's CPU prepare time and GPU geometry size. `--benchmark-file` writes the same
-numbers as JSON. `--no-occlusion` disables connectivity culling for
-comparison.
+numbers as JSON. Every headless run ends by timing cave culling
+(`visible_chunks`) from the player in eight directions: `cull_median_ms` is
+the median call, `cull_visible` the mean visible chunks, and `cull_hash` a
+hash of the visit orders (equal hashes mean identical culling).
+`--no-occlusion` disables connectivity culling for comparison.
 
 ## Server, networking, packs and pipelines
 
@@ -150,6 +153,7 @@ bevelled stone and valley mist. `--help` lists every option.
 
 Voxel Blocks is Quasar's voxel stress test. [`budgets.json`](budgets.json)
 sets time and memory budgets for headless runs (settle time, tick mean and
-p99, heap and RSS peaks, worker-count independence), checked by
+p99, heap and RSS peaks, worker-count independence, and cave culling in a
+radius-32 tall world), checked by
 `python3 tools/check_budgets.py --only voxel-blocks` and by
 `tools/full_checks.py` before every release.
