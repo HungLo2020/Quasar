@@ -436,7 +436,10 @@ the brush, `remove` clears them, `paint` changes the block of solid ones and
 neighbouring block). Every stamp reads the structure as it was before the
 stroke. Radius (0.5 to 32, default 2), shape (`sphere` or `cube`) and mode
 (default `add`) are also `voxel.sculpt` tool settings, which the Voxels
-panel sets.
+panel sets. Voxel Blocks' showcase arch is a worked example: the strokes in
+`examples/voxel-blocks/tests/editor/arch.actions` make
+`assets/structures/arch.structure.json`, which `--showcase` stamps into the
+world.
 
 The voxel tool draws a structure's blocks as solid, lit cubes (each block
 outlined) on the GPU, depth-tested against the game's renderer when the

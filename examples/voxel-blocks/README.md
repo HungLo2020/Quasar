@@ -63,11 +63,19 @@ together (it is off by default, and the stress budgets never use it):
   HUD shows the biome you look at.
 - **Layered far terrain** (`--far 3 --far-layered` unless `--far` is
   given), with seas.
+- **The editor's sculpt brush.** A rock arch over the garden
+  (`assets/structures/arch.structure.json`) is made only by `voxel.sculpt`
+  strokes in the editor, from `tests/editor/arch.actions`: sphere strokes
+  add stone along a curve, a smooth stroke rounds it, paint strokes put
+  grass on top and crystal ore down a leg, and a remove stroke cuts a
+  window. `tests/editor.rs` checks the committed file matches the script
+  (`QUASAR_BLESS=1` rewrites it); the hut beside it is made the same way
+  with the place and fill tools.
 
 Once the spawn area loads, a garden is built in front of you: a sand
 terrace with red, green and blue lamps on posts, a white lamp in rose
 glass, and a spring on a pillar whose water falls and spreads over the
-terrace. You hover over it, flying. Add `--night` (or press `N`) to see the
+terrace, under the sculpted arch. You hover in front of it, flying. Add `--night` (or press `N`) to see the
 light colours. `tests/showcase.rs` checks the light channels against a full
 recompute, the flow, draining and the vertex format, and the
 `showcase_night` golden image checks the garden's colours.

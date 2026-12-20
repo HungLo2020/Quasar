@@ -14,6 +14,7 @@ use quasar_voxel_mesh::{
     CatalogModels, FineShade, FluidExtractor, FluidInput, FluidOptions, FluidStyle, MeshSink,
     ModelQuad, ModelSource, Quad, SmoothVertex, VariantModels,
 };
+use quasar_voxel_world::structure::Structure;
 
 /// Fluid level of still water (a source). Flowing water is `1..=7`, falling
 /// water [`FALLING`]; the mesher draws anything from [`FALLING`] up as full.
@@ -285,10 +286,17 @@ fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
     })
 }
 
+/// The rock arch the editor's sculpt brush made
+/// (`assets/structures/arch.structure.json`).
+pub fn arch() -> Structure {
+    Structure::from_json(include_str!("../assets/structures/arch.structure.json"))
+        .expect("the committed arch structure parses")
+}
+
 /// Builds the showcase garden in front of the spawn point: a sand terrace
 /// with red, green and blue lamp posts, a white lamp in a rose-glass
 /// lantern, and a spring on a stone pillar whose water falls onto the
-/// terrace and spreads. Moves the player to overlook it (flying) and
+/// terrace and spreads, under a rock arch sculpted in the editor. Moves the player to overlook it (flying) and
 /// returns the water sources placed.
 pub fn build_garden(world: &mut BlockWorld) -> Vec<IVec3> {
     let b = world.content.blocks;
@@ -372,15 +380,42 @@ pub fn build_garden(world: &mut BlockWorld) -> Vec<IVec3> {
     if let Some(level) = level {
         batch.set(level, spring, SOURCE);
     }
+    // Across the back wall, a rock arch sculpted in the editor
+    // (`tests/editor/arch.actions`), with rock filled in under its feet.
+    let arch = arch();
+    let mut feet: std::collections::BTreeMap<(i32, i32), i32> = Default::default();
+    for (cell, name) in arch.cells() {
+        let Some(id) = world.content.catalog.find(name).filter(|&id| id != AIR) else {
+            continue;
+        };
+        set(&mut batch, at(cell[0], cell[1] + 1, R + cell[2]), id);
+        let low = feet.entry((cell[0], cell[2])).or_insert(cell[1]);
+        *low = (*low).min(cell[1]);
+    }
+    for ((r, d), low) in feet {
+        if low > 0 {
+            continue; // under the span, not a foot
+        }
+        let mut below = at(r, low, R + d);
+        for _ in 0..12 {
+            if below.y < floor - 3 && world.is_solid(below) {
+                break;
+            }
+            set(&mut batch, below, b.stone);
+            below.y -= 1;
+        }
+    }
     world.apply(&batch);
-    // Hover over the near edge of the terrace, looking across it.
+    // Hover in front of the terrace, looking square across it at the arch.
+    let back_f = back.as_vec3();
     let player = &mut world.player;
     player.position = Vec3::new(
         centre.x as f32 + 0.5,
-        floor as f32 + 4.0,
+        floor as f32 + 5.0,
         centre.z as f32 + 0.5,
-    ) - ahead * 9.5;
-    player.pitch = -0.42;
+    ) - back_f * 12.5;
+    player.yaw = back_f.x.atan2(-back_f.z);
+    player.pitch = -0.3;
     player.flying = true;
     player.velocity = Vec3::ZERO;
     vec![spring]

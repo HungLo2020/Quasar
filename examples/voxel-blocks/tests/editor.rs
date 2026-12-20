@@ -1,8 +1,10 @@
-//! Editor gate (E6): the hut structure in `assets/structures` is made only
-//! by the editor's voxel plugin actions, from the script in
-//! `tests/editor/hut.actions`, and the game stamps it into its world.
+//! Editor gate (E6): the structures in `assets/structures` are made only
+//! by the editor's voxel plugin actions, from the scripts in
+//! `tests/editor/` (`hut.actions` with the place and fill tools,
+//! `arch.actions` with the sculpt brush), and the game stamps them into its
+//! world.
 //!
-//! Run with `QUASAR_BLESS=1` after changing the script to rewrite the
+//! Run with `QUASAR_BLESS=1` after changing a script to rewrite the
 //! committed structure.
 use quasar_editor::tools::voxel::VoxelPlugin;
 use quasar_editor::{ActionRequest, Editor, OpenSchema};
@@ -17,9 +19,9 @@ fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Runs the action script in an empty asset folder; returns the file it
-/// wrote.
-fn build_hut() -> String {
+/// Runs `tests/editor/<name>.actions` in an empty asset folder; returns
+/// the `structures/<name>.structure.json` it wrote.
+fn build(name: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     let mut editor = Editor::new(Scene::new("tools"), Arc::new(OpenSchema), dir.path()).unwrap();
     let content = voxel_blocks::content::Content::new();
@@ -28,7 +30,8 @@ fn build_hut() -> String {
         .map(|d| d.name.clone())
         .collect();
     editor.add_plugin(VoxelPlugin::with_blocks(blocks)).unwrap();
-    let script = std::fs::read_to_string(root().join("tests/editor/hut.actions")).unwrap();
+    let script =
+        std::fs::read_to_string(root().join(format!("tests/editor/{name}.actions"))).unwrap();
     for (n, line) in script
         .lines()
         .enumerate()
@@ -48,21 +51,29 @@ fn build_hut() -> String {
             .perform(request)
             .unwrap_or_else(|e| panic!("line {}: {e}", n + 1));
     }
-    std::fs::read_to_string(dir.path().join("structures/hut.structure.json")).unwrap()
+    std::fs::read_to_string(dir.path().join(format!("structures/{name}.structure.json"))).unwrap()
 }
 
-#[test]
-fn the_hut_is_made_by_editor_actions_and_stamps_into_the_world() {
-    let made = build_hut();
-    let committed = root().join("assets/structures/hut.structure.json");
+/// Checks the committed structure matches what its script makes
+/// (`QUASAR_BLESS=1` rewrites it) and returns it.
+fn built(name: &str) -> String {
+    let made = build(name);
+    let committed = root().join(format!("assets/structures/{name}.structure.json"));
     if std::env::var_os("QUASAR_BLESS").is_some() {
         std::fs::write(&committed, &made).unwrap();
     }
     assert_eq!(
         std::fs::read_to_string(&committed).unwrap(),
         made,
-        "assets/structures/hut.structure.json differs from what the editor script makes (QUASAR_BLESS=1 rewrites it)"
+        "{} differs from what the editor script makes (QUASAR_BLESS=1 rewrites it)",
+        committed.display()
     );
+    made
+}
+
+#[test]
+fn the_hut_is_made_by_editor_actions_and_stamps_into_the_world() {
+    let made = built("hut");
     let hut = Structure::from_json(&made).unwrap();
     // Walls, roof, a door, two windows and a lamp; the undone stone is gone.
     assert_eq!(hut.get([2, 1, 0]), None);
@@ -105,4 +116,39 @@ fn the_hut_is_made_by_editor_actions_and_stamps_into_the_world() {
     let mut bad = Structure::new("bad");
     bad.set([0, 0, 0], Some("no such block")).unwrap();
     assert!(world.stamp(&bad, origin).is_err());
+}
+
+#[test]
+fn the_arch_is_sculpted_by_editor_actions() {
+    let arch = Structure::from_json(&built("arch")).unwrap();
+    // Two legs joined over the top: solid at both feet and the crown,
+    // open underneath.
+    assert_eq!(
+        arch.get([-7, 0, 0]),
+        Some("ore"),
+        "a vein down the left leg"
+    );
+    assert!(arch.get([6, 4, 0]).is_some(), "right leg");
+    assert_eq!(arch.get([0, 7, 0]), Some("grass"), "grass over the crown");
+    assert_eq!(arch.get([0, 2, 0]), None, "open under the arch");
+    // The undone cube stamp left nothing behind; the window is cut.
+    assert_eq!(arch.get([0, 3, 0]), None);
+    assert_eq!(arch.get([6, 1, 0]), None, "window through the right foot");
+    // Smoothing left no lone cells: every block touches another.
+    for (cell, _) in arch.cells() {
+        let touching = [
+            [1, 0, 0],
+            [-1, 0, 0],
+            [0, 1, 0],
+            [0, -1, 0],
+            [0, 0, 1],
+            [0, 0, -1],
+        ]
+        .iter()
+        .any(|d| {
+            arch.get([cell[0] + d[0], cell[1] + d[1], cell[2] + d[2]])
+                .is_some()
+        });
+        assert!(touching, "lone block at {cell:?}");
+    }
 }

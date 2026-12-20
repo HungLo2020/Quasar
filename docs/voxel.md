@@ -300,8 +300,10 @@ lit identically. `OverlayBox` draws selection outlines and ghost previews.
   shading through a game vertex format (`showcase::vertex_format`); water
   meshed by `FluidExtractor` that falls and spreads; grass tufts and flowers
   with `VariantModels` variants and offsets; a biome map in a coarse channel
-  (`shift` 2) that tints the grass; and layered far terrain. `--night`
-  darkens the sky so block light shows.
+  (`shift` 2) that tints the grass; and layered far terrain. The garden it
+  builds sits under a rock arch made with the editor's `voxel.sculpt`
+  brush (`tests/editor/arch.actions`). `--night` darkens the sky so block
+  light shows.
 - `examples/voxel-drift`: a Space Engineers-style asteroid and ship, plus a
   small cube planet you can land on and walk round (`G`, or `--walk`). The
   planet's grid uses `Up::Radial`: moss grows on whichever face is up for
