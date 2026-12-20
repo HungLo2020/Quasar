@@ -79,7 +79,7 @@ fn range_queries_follow_section_key_then_insertion_order() {
     Sections::place(&mut world, d, DVec3::new(5.0, 5.0, 20.0)); // (0,0,1)
     let s = world.resource::<Sections>();
     let all = s.query(DVec3::splat(-100.0), DVec3::splat(100.0));
-    // Minecraft key order: x, then z, then y. (0,0,0) < (0,0,1) < (1,0,0).
+    // Default key order: x, then z, then y. (0,0,0) < (0,0,1) < (1,0,0).
     assert_eq!(all, [b, c, d, a]);
     assert_eq!(
         s.query(DVec3::new(0.0, 0.0, 0.0), DVec3::new(5.5, 10.0, 10.0)),

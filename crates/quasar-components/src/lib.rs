@@ -4,8 +4,7 @@
 //! * [`transform`]: `Transform` and `GlobalTransform` with deterministic
 //!   hierarchy propagation over `ChildOf`/`Children`.
 //! * [`sections`]: spatial-section membership with range queries that visit
-//!   sections in key order and entities in insertion order (Minecraft's
-//!   entity-section rules).
+//!   sections in key order and entities in insertion order.
 //! * [`replication`]: tracking ranges and intervals, synched data with dirty
 //!   tracking, and per-entity viewer sets, as data for `quasar-replicate`.
 //! * [`save`]: save and load of registered components for persistent
@@ -36,7 +35,7 @@ use quasar_runtime::{App, Frame, Plugin, PostTick};
 /// transforms at the end of every tick and frame, and keeps
 /// [`Sectioned`] entities' section membership current after every tick.
 pub struct ComponentsPlugin {
-    /// Section edge length in world units (16 for Minecraft).
+    /// Section edge length in world units (for example 16).
     pub section_size: f64,
 }
 

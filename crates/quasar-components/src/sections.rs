@@ -3,9 +3,10 @@
 //! Space is cut into cubic sections. Each section lists its entities in
 //! insertion order; an entity that moves to another section is appended to
 //! that section's list. Range queries visit sections in ascending
-//! [`SectionKey`] order (by default Minecraft's packed `SectionPos` long)
-//! and entities in each section in list order, which is the order Minecraft
-//! uses for `getEntities` and for trackers built on it.
+//! [`SectionKey`] order (by default [`packed_section_key`]: x, then z, then
+//! y) and entities in each section in list order. A parity port can match
+//! another engine's entity order by passing its own key to
+//! [`Sections::with_order`].
 
 use quasar_ecs::component::{Immutable, StorageType};
 use quasar_ecs::lifecycle::{ComponentHook, HookContext};
@@ -17,9 +18,10 @@ use std::collections::BTreeMap;
 /// Orders sections; smaller keys are visited first.
 pub type SectionKey = i64;
 
-/// Minecraft's `SectionPos.asLong`: x in the top 22 bits, z in the next
-/// 22, y in the low 20 (as a signed long).
-pub fn minecraft_section_key(pos: IVec3) -> SectionKey {
+/// Packs section coordinates into one signed key: x in the top 22 bits, z in
+/// the next 22, y in the low 20, so sections sort by x, then z, then y. This
+/// is the same packing as Minecraft's `SectionPos.asLong`.
+pub fn packed_section_key(pos: IVec3) -> SectionKey {
     ((i64::from(pos.x) & 0x3F_FFFF) << 42)
         | (i64::from(pos.y) & 0xF_FFFF)
         | ((i64::from(pos.z) & 0x3F_FFFF) << 20)
@@ -70,9 +72,9 @@ pub struct Sections {
 }
 
 impl Sections {
-    /// Sections of edge `size`, ordered by [`minecraft_section_key`].
+    /// Sections of edge `size`, ordered by [`packed_section_key`].
     pub fn new(size: f64) -> Self {
-        Self::with_order(size, minecraft_section_key)
+        Self::with_order(size, packed_section_key)
     }
 
     /// Sections ordered by a custom key.
