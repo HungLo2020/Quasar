@@ -16,7 +16,7 @@ use quasar_profile::{BenchmarkSession, FrameSample};
 use quasar_window::{DesktopConfig, WindowConfig, winit::event::WindowEvent};
 use std::sync::Arc;
 use std::time::Duration;
-use vulkanic_gal::{InstanceDescriptor, InstanceFlags, PresentMode};
+use vulkanic_gal::{InstanceDescriptor, InstanceFlags};
 
 pub fn run(settings: Settings) -> Result<()> {
     let config = AppConfig {
@@ -99,12 +99,7 @@ impl App {
             size.height,
             descriptor,
         )?;
-        surface.config.present_mode = if self.settings.benchmark {
-            PresentMode::AutoNoVsync
-        } else {
-            PresentMode::AutoVsync
-        };
-        surface.reconfigure(&gal)?;
+        surface.set_vsync(&gal, !self.settings.benchmark)?;
         for (key, value) in [
             (
                 "build",

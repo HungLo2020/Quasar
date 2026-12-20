@@ -18,7 +18,6 @@ use quasar_window::{
     },
 };
 use std::time::Duration;
-use vulkanic_gal::PresentMode;
 
 pub fn run(settings: Settings, diagnostics: quasar_diagnostics::Diagnostics) -> Result<()> {
     let config = AppConfig {
@@ -86,13 +85,8 @@ impl PlaygroundApp {
         let (gal, mut surface) =
             FrameSurface::for_window(window.shared_native(), size.width, size.height)
                 .map_err(|e| PlaygroundError::invalid(format!("create graphics: {e}")))?;
-        surface.config.present_mode = if self.settings.benchmark {
-            PresentMode::AutoNoVsync
-        } else {
-            PresentMode::AutoVsync
-        };
         surface
-            .reconfigure(&gal)
+            .set_vsync(&gal, !self.settings.benchmark)
             .map_err(|e| PlaygroundError::invalid(e.to_string()))?;
 
         let graphics = render::Graphics::new(&gal)

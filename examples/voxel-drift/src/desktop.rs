@@ -19,7 +19,6 @@ use voxel_drift::render::Graphics;
 use voxel_drift::settings::Settings;
 use voxel_drift::world::{DriftWorld, Input, autoplay};
 use voxel_drift::{DriftError, Result};
-use vulkanic_gal::PresentMode;
 
 const DIGITS: [Key; 9] = [
     Key::Digit1,
@@ -99,13 +98,8 @@ impl DriftApp {
         let (gal, mut surface) =
             FrameSurface::for_window(window.shared_native(), size.width, size.height)
                 .map_err(|e| DriftError::invalid(format!("create graphics: {e}")))?;
-        surface.config.present_mode = if self.settings.benchmark {
-            PresentMode::AutoNoVsync
-        } else {
-            PresentMode::AutoVsync
-        };
         surface
-            .reconfigure(&gal)
+            .set_vsync(&gal, !self.settings.benchmark)
             .map_err(|e| DriftError::invalid(e.to_string()))?;
         let mut graphics = Graphics::new(&gal)
             .map_err(|e| DriftError::invalid(format!("create renderers: {e}")))?;

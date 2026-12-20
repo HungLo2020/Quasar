@@ -914,6 +914,16 @@ impl FrameSurface {
         self.dirty = true;
         self.configure(gpu)
     }
+    /// Presents with `PresentMode::AutoVsync` when `vsync` is true, otherwise
+    /// `AutoNoVsync` (benchmarks), and reconfigures the surface.
+    pub fn set_vsync(&mut self, gpu: &Gpu, vsync: bool) -> GraphicsResult<()> {
+        self.config.present_mode = if vsync {
+            PresentMode::AutoVsync
+        } else {
+            PresentMode::AutoNoVsync
+        };
+        self.reconfigure(gpu)
+    }
     pub fn render(
         &mut self,
         gpu: &Gpu,

@@ -32,7 +32,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
-use vulkanic_gal::PresentMode;
 
 /// Game actions plus UI navigation actions installed on one input state.
 fn desktop_bindings(game: &Bindings) -> Result<Bindings, GameError> {
@@ -358,13 +357,8 @@ impl StarfallApp {
         let size = window.inner_size();
         let (gal, mut surface) = FrameSurface::for_window(window.clone(), size.width, size.height)
             .map_err(|e| GameError::invalid(format!("create graphics: {e}")))?;
-        surface.config.present_mode = if self.settings.benchmark {
-            PresentMode::AutoNoVsync
-        } else {
-            PresentMode::AutoVsync
-        };
         surface
-            .reconfigure(&gal)
+            .set_vsync(&gal, !self.settings.benchmark)
             .map_err(|e| GameError::invalid(e.to_string()))?;
 
         let texture = self

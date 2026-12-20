@@ -19,7 +19,8 @@ bind group entries from `(binding, resource)` pairs.
 
 `FrameSurface::for_window(Arc<Window>, width, height)` returns `(Gpu, FrameSurface)`.
 `for_window_with_descriptor` additionally accepts native instance options.
-The owned window stays alive through surface recreation. `render` acquires,
+`set_vsync(&gpu, false)` switches to `AutoNoVsync` presentation (benchmarks) and
+reconfigures. The owned window stays alive through surface recreation. `render` acquires,
 prepares and presents; `acquire`/`present` exposes each step. Drop an unpresented
 `SurfaceFrame` to abandon it. Resize/reconfiguration rejects a still-acquired
 frame. Zero size and timeout/occlusion defer presentation; outdated/lost surfaces
