@@ -1,4 +1,3 @@
-// Migrated from Quasar's GLSL using upstream Naga 30.0.1.
 diagnostic(off, derivative_uniformity);
 struct FragmentOutput {
     @location(0) outputColor: vec4<f32>,

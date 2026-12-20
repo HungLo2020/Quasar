@@ -29,7 +29,8 @@ constructors retain scalar rendering and the existing custom-fragment ABI.
 both. The `visibility`, `config` and `diagnostics` features independently enable
 spatial culling, configuration adapters and diagnostics hooks. They are absent
 from the renderer's default dependency set. Requesting culling without the
-visibility feature returns `UnsupportedFeature` at construction.
+visibility feature is an error at construction ("enable render3d visibility for
+frustum culling").
 
 Instancing groups compatible **consecutive** opaque draws with the same mesh,
 texture bindings and pipeline. It preserves order and never sorts a scene.
