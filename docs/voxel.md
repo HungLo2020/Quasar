@@ -117,6 +117,25 @@ vertex) and `PackedSmoothVertex` (16 B per vertex). `PlaneSorter` and
 feature, `RemeshQueue` meshes dirty chunks on the job pool and drops results
 for stale revisions.
 
+**Position-aware models.** `ModelSource::quads_at` receives the block's
+world voxel position (the default ignores it). `VariantModels` wraps any
+model source: `.variants(block, &[(weight, model)])` picks a library model
+by weight and `.jitter(block, max)` moves the block's quads by up to `max`,
+both from `position_hash(position, seed)`, so a block keeps its look when
+its chunk remeshes. Jittered quads are never culled.
+
+**Fine shading.** The compact `Quad::ao` (0 to 3) and `Quad::light` (a
+nibble each of block and sky light) fit Quasar's packed formats. Set
+`VertexShade { fine: true, .. }` to also fill `Quad::fine` with a
+`FineShade`: smooth light with its fractions (an average of 15, 14, 14 and
+13 is 14, of 15, 0, 0 and 0 is 3.75), coloured block light from
+`CulledInput::colour_light` (red, green and blue channels, e.g. from
+`quasar-voxel-world`'s RGB light), and inset faces such as a slab's top
+shaded between their own cell and the cell in front by depth. Read
+`Quad::fine_shade()`, which falls back to the compact values. A game's own
+vertex format or `MeshSink` keeps the precision; it is off by default
+because it costs time per quad.
+
 **Parity.** To reproduce a reference mesher, implement its rules as policies
 for `CulledModelExtractor`. Then record both outputs with
 `quasar_voxel::conformance::Recording` and `quasar_voxel_mesh::record_mesh`,

@@ -32,7 +32,8 @@ pub use bevel::{BevelExtractor, BevelInput, BevelOptions};
 pub use culled::{
     CatalogFaces, CatalogLayers, CatalogModels, CellInfo, CulledInput, CulledModelExtractor,
     ExtractStats, FacePolicy, IterationOrder, LayerRouter, ModelLibrary, ModelQuad, ModelSource,
-    ShadeInput, ShadeSource, VertexShade, box_quads, cube_face, cube_quad, opaque_table,
+    ShadeInput, ShadeSource, VariantModels, VertexShade, box_quads, cube_face, cube_quad,
+    opaque_table, position_hash,
 };
 pub use format::{
     GpuLayer, ModelVertex, POSITION_BIAS, POSITION_SCALE, PackError, PackedQuad,
@@ -44,7 +45,7 @@ pub use greedy::{
 };
 pub use heightfield::{Column, ColumnSampler, HeightTile, HeightfieldMesher};
 pub use quad::{
-    CountingSink, LayerBuffers, MeshBuffers, MeshSink, Quad, SmoothVertex, record_mesh,
+    CountingSink, FineShade, LayerBuffers, MeshBuffers, MeshSink, Quad, SmoothVertex, record_mesh,
 };
 #[cfg(feature = "jobs")]
 pub use queue::RemeshQueue;

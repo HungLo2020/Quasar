@@ -180,6 +180,7 @@ impl PackedQuad {
             tint: u32::MAX,
             flipped: w0 >> 31 != 0,
             size: [w as u8, h as u8],
+            fine: None,
         }
     }
 }

@@ -49,6 +49,7 @@ fn culled(w: &World, coord: IVec3) -> MeshBuffers {
             orientation: Some(&orient),
             block_light: None,
             sky_light: None,
+            colour_light: None,
             opaque: &opaque,
         },
         &CatalogModels {
@@ -187,6 +188,7 @@ fn policies_and_iteration_order_control_output_exactly() {
                 orientation: None,
                 block_light: None,
                 sky_light: None,
+                colour_light: None,
                 opaque: &[],
             },
             &OneQuad,
@@ -223,6 +225,7 @@ fn policies_and_iteration_order_control_output_exactly() {
                 orientation: None,
                 block_light: None,
                 sky_light: None,
+                colour_light: None,
                 opaque: &[],
             },
             &OneQuad,
@@ -253,6 +256,7 @@ fn policies_and_iteration_order_control_output_exactly() {
                 orientation: None,
                 block_light: None,
                 sky_light: None,
+                colour_light: None,
                 opaque: &[],
             },
             &OneQuad,
@@ -295,6 +299,7 @@ fn rotated_blocks_and_custom_models_follow_orientation() {
             orientation: Some(&orient),
             block_light: None,
             sky_light: None,
+            colour_light: None,
             opaque: &opaque,
         },
         &CatalogModels {
@@ -708,6 +713,7 @@ fn translucent_sorters_order_back_to_front() {
         tint: u32::MAX,
         flipped: false,
         size: [1, 1],
+        fine: None,
     };
     let quads = vec![quad_at(1.0), quad_at(5.0), quad_at(3.0)];
     let mut order = Vec::new();
@@ -766,6 +772,7 @@ fn packed_quads_texture_like_model_quads() {
             tint: u32::MAX,
             flipped: false,
             size: [1, 1],
+            fine: None,
         };
         let decoded = PackedQuad::encode(&quad).unwrap().decode();
         for (p, uv) in decoded.positions.iter().zip(decoded.uv) {

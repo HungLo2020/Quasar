@@ -1238,6 +1238,7 @@ fn mesh_chunk(content: &Content, job: &MeshJob) -> MeshBuffers {
             orientation: None,
             block_light: Some(&job.block_light),
             sky_light: Some(&job.sky_light),
+            colour_light: None,
             opaque: &content.opaque,
         },
         &CatalogModels {

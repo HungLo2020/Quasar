@@ -534,6 +534,7 @@ fn build_quad(face: Face, slice: i32, u: i32, v: i32, w: i32, h: i32, k: u64) ->
         tint: u32::MAX,
         flipped,
         size: [w as u8, h as u8],
+        fine: None,
     }
 }
 

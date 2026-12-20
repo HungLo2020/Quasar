@@ -208,6 +208,7 @@ impl HeightfieldMesher {
             tint: u32::MAX,
             flipped: false,
             size: [w as u8, h as u8],
+            fine: None,
         }
     }
 }

@@ -16,6 +16,7 @@ fn run(blocks: &Snapshot<u16>, catalog: &BlockCatalog, order: IterationOrder) ->
             orientation: None,
             block_light: None,
             sky_light: None,
+            colour_light: None,
             opaque: &opaque,
         },
         &CatalogModels {
