@@ -493,7 +493,8 @@ fn sculpt_paint(
     view: &crate::view::ViewCamera,
     input: Option<&ToolInput>,
 ) -> Vec<ViewPaint> {
-    let mut out = paint_structure(editor);
+    // Only the brush: the voxel tool's paint (always drawn) shows the blocks.
+    let mut out = Vec::new();
     let s = active(editor);
     if let Some(input) = input
         && let (Some(ray), Some(ground)) = (input.rays.last(), input.ground.last())
