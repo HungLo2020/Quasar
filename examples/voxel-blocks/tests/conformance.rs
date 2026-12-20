@@ -1,38 +1,44 @@
-//! Phase 2 gate (voxel half): the Minecraft-policy conformance kit passes
-//! against this fixture's block registry.
+//! Phase 2 gate (voxel half): this fixture's block registry passes
+//! `quasar-voxel-world`'s light conformance kit.
 
-use quasar_voxel_world::SectionPolicy;
+use quasar_voxel::{BitPacking, ThresholdPalette};
 use quasar_voxel_world::conformance::{self, LightBlocks};
+use quasar_voxel_world::{Bounds, LightConfig, SectionPolicy};
 use voxel_blocks::content::Content;
 
-fn policy(content: &Content) -> (SectionPolicy, u32) {
-    let states = content.catalog.defs().len() as u32;
-    (SectionPolicy::minecraft(states), states)
-}
-
 #[test]
-fn sections_conform_to_the_minecraft_policy() {
-    let content = Content::new();
-    let (policy, states) = policy(&content);
-    let report = conformance::sections(&policy, states);
-    println!("{report}");
-    report.assert_passed();
-}
-
-#[test]
-fn light_conforms_to_minecraft_rules() {
+fn content_light_conforms() {
     let content = Content::new();
     let b = content.blocks;
     let ids = LightBlocks {
         air: quasar_voxel::AIR.into(),
-        stone: b.stone.into(),
-        glass: b.glass.into(),
-        leaves: b.leaves.into(),
-        torch: b.torch.into(),
-        glowstone: b.glowstone.into(),
+        opaque: b.stone.into(),
+        clear: b.glass.into(),
+        filter: b.leaves.into(),
+        emitter: b.torch.into(),
+        opaque_emitter: b.glowstone.into(),
     };
-    let (policy, _) = policy(&content);
-    let report = conformance::light(&policy, &content, ids);
-    println!("{report}");
-    report.assert_passed();
+    for light in [
+        LightConfig::default(),
+        LightConfig {
+            bounds: Some(Bounds::height(0, 24)),
+            ..LightConfig::default()
+        },
+    ] {
+        let policy = SectionPolicy {
+            light,
+            ..SectionPolicy::new(
+                "voxel-blocks",
+                ThresholdPalette {
+                    min_bits: 4,
+                    max_indexed_bits: 8,
+                    direct_bits: 16,
+                    packing: BitPacking::NonSpanning,
+                },
+            )
+        };
+        let report = conformance::light(&policy, &content, ids);
+        println!("{report}");
+        report.assert_passed();
+    }
 }

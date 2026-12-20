@@ -48,6 +48,7 @@ fn chunk_meshes_contain_the_surface_and_pack_losslessly() {
             orientation: None,
             block_light: None,
             sky_light: None,
+            colour_light: None,
             opaque: &content.opaque,
         },
         &CatalogModels {

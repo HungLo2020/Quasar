@@ -38,6 +38,12 @@ assert_eq!(world.get(block, IVec3::new(3, 4, 5)), 1);
   Uniform chunks cost no per-voxel memory. `channel_with_policy` takes a
   `PalettePolicy` (`FastPalette` or `ThresholdPalette` with `BitPacking`)
   when a game must match an external palette format bit for bit.
+- **Lower-resolution channels.** `schema.coarse_channel(name, kind, default,
+  shift)` stores one value per `2^shift` voxels along each axis (`shift` 2:
+  one per 4x4x4 block, 64 per 16³ chunk) for data that changes slowly, such
+  as biomes, temperature, moisture or pathing cost. Reads, writes, edits,
+  snapshots and the codec still use voxel coordinates; a write sets the
+  whole coarse cell. Visibility and collision need full-resolution channels.
 - **Sources.** `Volume::with_source` attaches a deterministic `VoxelSource`.
   `ensure_chunk` generates missing chunks, and with the `jobs` feature
   `ensure_chunks_parallel` does the same on the job pool, waiting for every
@@ -94,6 +100,13 @@ Batches, change lists and chunks have deterministic binary encodings in
   re-spread into newly loaded neighbours. `update` recomputes the region
   after opacity or emission edits and matches a full rebuild. `sky_seeds`
   seeds sky light down columns.
+- `Up` says which way is up: `Up::Fixed(face)` (`Up::Y` for most worlds) or
+  `Up::Radial { center }` for a cube planet, where each cell's up is the axis
+  it lies furthest along from the centre. `at(cell)` gives a face for grid
+  rules and `vector(point)` a smooth direction for cameras and physics.
+  `quasar-voxel-world` sky light, `quasar-nav`'s walkable grids and
+  `FarTerrain::facing` take it, so planets and wall-walking worlds use the
+  same stack as flat ones.
 
 ## Meshing
 
@@ -102,6 +115,7 @@ Batches, change lists and chunks have deterministic binary encodings in
 | `CulledModelExtractor` | per-block model quads; the parity-capable path | `ModelSource`, `FacePolicy`, `ShadeSource`, `LayerRouter`, `IterationOrder` |
 | `GreedyExtractor` | full-cube terrain, fewest quads | `GreedyMaterials`, `GreedyOptions` (AO, light) |
 | `SurfaceNetsExtractor` | density volumes, material blending, LOD skirts | `SmoothOptions` |
+| `FluidExtractor` | liquids stored as a kind and a level per cell | `FluidOptions`, `FluidStyle` per kind |
 
 Extractors write to a `MeshSink`. `MeshBuffers` collects quads and smooth
 triangles per layer, and `CountingSink` only counts them. They then pack to
@@ -110,6 +124,36 @@ vertex) and `PackedSmoothVertex` (16 B per vertex). `PlaneSorter` and
 `CentroidSorter` order translucent quads for a camera. With the `jobs`
 feature, `RemeshQueue` meshes dirty chunks on the job pool and drops results
 for stale revisions.
+
+**Fluids.** `FluidExtractor` reads a fluid-kind channel (0 for none) and a
+level channel (1 to `FluidOptions::max_level`, default 8). Each top corner
+takes the average height of the cells around it (empty cells count as 0,
+opaque blocks are skipped; full height when one has the same fluid above),
+so pools are flat, flows slope down to a thin edge and falls join the pool
+below. Flat tops use the kind's `still` material, sloped ones `flowing` with
+texture coordinates turned downhill; sides and bottoms appear only against
+cells that are neither the same fluid nor opaque. Spreading the fluid is
+the game's simulation (for example `quasar-voxel`'s propagator with its own
+rules).
+
+**Position-aware models.** `ModelSource::quads_at` receives the block's
+world voxel position (the default ignores it). `VariantModels` wraps any
+model source: `.variants(block, &[(weight, model)])` picks a library model
+by weight and `.jitter(block, max)` moves the block's quads by up to `max`,
+both from `position_hash(position, seed)`, so a block keeps its look when
+its chunk remeshes. Jittered quads are never culled.
+
+**Fine shading.** The compact `Quad::ao` (0 to 3) and `Quad::light` (a
+nibble each of block and sky light) fit Quasar's packed formats. Set
+`VertexShade { fine: true, .. }` to also fill `Quad::fine` with a
+`FineShade`: smooth light with its fractions (an average of 15, 14, 14 and
+13 is 14, of 15, 0, 0 and 0 is 3.75), coloured block light from
+`CulledInput::colour_light` (red, green and blue channels, e.g. from
+`quasar-voxel-world`'s RGB light), and inset faces such as a slab's top
+shaded between their own cell and the cell in front by depth. Read
+`Quad::fine_shade()`, which falls back to the compact values. A game's own
+vertex format or `MeshSink` keeps the precision; it is off by default
+because it costs time per quad.
 
 **Parity.** To reproduce a reference mesher, implement its rules as policies
 for `CulledModelExtractor`. Then record both outputs with
@@ -152,6 +196,35 @@ the caller's encoder:
 5. `prepare_depth` renders voxel shadow casters into a `quasar-render-3d`
    `ShadowTarget` layer.
 
+### Game vertex formats
+
+The built-in quad formats hold a position, normal, UV, material, AO, a light
+pair and a tint. A game that needs more per vertex (a block id for a shader
+pack, a mid-texture coordinate, a tangent, wind sway weights) supplies its own
+format with `VoxelRenderer::with_vertex_format`:
+
+```rust
+let format = VoxelVertexFormat::new(14, WGSL, |quad: &Quad, words: &mut Vec<u32>| {
+    for p in quad.positions {
+        words.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
+    }
+    words.extend([u32::from(quad.material), block_id(quad)]);
+});
+let renderer = VoxelRenderer::with_vertex_format(&gpu, materials, config, format)?;
+```
+
+`encode` writes exactly `words_per_quad` words per quad (translucent quads are
+re-encoded in sorted order). `WGSL` defines
+`fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput`: it
+reads `geometry[quad * CUSTOM_WORDS + i]`, places the corner with
+`place(instance, position, normal)` and fills `uv`, `material0`/`material1`,
+`ao`, `light` and `tint`. Corners are in the quad's own order (triangles
+`0 1 2` and `0 2 3`). `VertexOutput.custom` (interpolated `vec4<f32>`) and
+`custom_flat` (flat `vec4<u32>`) carry anything else to a fragment program
+(`VoxelPassOptions::programs`). GPU culling, sorting, shadows and depth passes
+work unchanged. With a custom format every quad uses it; smooth surface-net
+geometry keeps the built-in format. `UploadStats::custom_quads` counts them.
+
 ### Far terrain
 
 Ground beyond the loaded area draws as coarse heightfield tiles:
@@ -166,11 +239,28 @@ Ground beyond the loaded area draws as coarse heightfield tiles:
   faces merged along rows, side faces toward lower neighbours, and skirts on
   the tile border so tiles of different levels meet without cracks. Quads
   pack as `PackedQuad`s.
+- `quasar_voxel_mesh::LayeredMesher` meshes columns with several solid
+  spans instead, for terrain one height per column can't show: overhangs,
+  arches, cave mouths, floating islands, tree crowns. A `LayerSampler`
+  appends each cell's `Segment`s (`bottom..=top` with top, side and bottom
+  materials); every span gets its top, its exposed bottom and the parts of
+  its sides the neighbouring column leaves open. Span ends round to whole
+  cells but a span never vanishes. Border sides get skirts (openings reach
+  `skirt` cells lower and a band under each top is always drawn), and tiles
+  are cut into vertical `LayeredSlice`s of `LAYER_SLICE` cells, so any world
+  height packs as `PackedQuad`s. The sampler can read the game's generator,
+  loaded chunks or its own saved far-terrain store.
 - `quasar_render_voxel::FarTerrain` keeps the tiles on their own grid as LOD
   geometry (`ChunkKey::level`, placement scale `2^level`), meshing and
-  uploading nearest tiles first within a per-update budget.
+  uploading nearest tiles first within a per-update budget. `update` takes a
+  `ColumnSampler`, `update_layered` a `LayerSampler` (each slice is its own
+  key, `chunk.y` = slice index). Tiles lie on the grid's XZ plane with
+  columns rising along +Y; `FarTerrain::facing(renderer, grid, config, up,
+  origin)` turns them to rise along any face (one per side of a cube planet),
+  and `local_camera` maps a camera into tile coordinates.
 
-Voxel Blocks shows it with `--far N`; `tests/render.rs` there checks retained
+Voxel Blocks shows it with `--far N` (add `--far-layered` for layered
+columns with tree crowns); `tests/render.rs` there checks retained
 terrain (no uploads without edits, one edit re-uploads only its chunks), that
 GPU-culled and CPU fallback frames are identical, and golden images of both.
 

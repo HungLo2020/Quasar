@@ -1147,3 +1147,196 @@ fn fs_program(in: VertexOutput, @builtin(front_facing) front: bool) -> PackOut {
     });
     assert!(result.is_err(), "compile errors come back as errors");
 }
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn game_vertex_formats_carry_their_own_data_to_fragment_programs() {
+    use vulkanic_gal::*;
+    let gpu = Gpu::headless().unwrap();
+    let mut b = blocks();
+    for x in 4..8 {
+        for y in 4..8 {
+            for z in 4..8 {
+                b.volume.set(b.block, IVec3::new(x, y, z), 1);
+            }
+        }
+    }
+    // Twelve position words, then the material and a game "block id".
+    // The encoder draws red blocks green to prove it decides.
+    let wgsl = r#"
+fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
+    let base = quad * CUSTOM_WORDS;
+    let p = vec3<f32>(
+        bitcast<f32>(geometry[base + corner * 3u]),
+        bitcast<f32>(geometry[base + corner * 3u + 1u]),
+        bitcast<f32>(geometry[base + corner * 3u + 2u]),
+    );
+    let a = vec3<f32>(bitcast<f32>(geometry[base]), bitcast<f32>(geometry[base + 1u]), bitcast<f32>(geometry[base + 2u]));
+    let b = vec3<f32>(bitcast<f32>(geometry[base + 3u]), bitcast<f32>(geometry[base + 4u]), bitcast<f32>(geometry[base + 5u]));
+    let c = vec3<f32>(bitcast<f32>(geometry[base + 6u]), bitcast<f32>(geometry[base + 7u]), bitcast<f32>(geometry[base + 8u]));
+    var out = place(instance, p, normalize(cross(b - a, c - a)));
+    out.uv = vec2<f32>(f32(corner & 1u), f32(corner >> 1u));
+    out.material0 = geometry[base + 12u];
+    out.material1 = out.material0;
+    out.custom_flat = vec4<u32>(geometry[base + 13u], 0u, 0u, 0u);
+    return out;
+}
+"#;
+    let format = VoxelVertexFormat::new(14, wgsl, |quad: &Quad, words: &mut Vec<u32>| {
+        for p in quad.positions {
+            words.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
+        }
+        let material = if quad.material == 0 { 2 } else { quad.material };
+        words.extend([material, 42]);
+    });
+    let program = r#"
+struct PackOut {
+    @location(0) color: vec4<f32>,
+    @location(1) id: vec4<f32>,
+};
+@fragment
+fn fs_program(in: VertexOutput, @builtin(front_facing) front: bool) -> PackOut {
+    var out: PackOut;
+    out.color = shade(in, front);
+    out.id = vec4<f32>(f32(in.custom_flat.x) / 255.0, 0.0, 0.0, 1.0);
+    return out;
+}
+"#;
+    let cam = camera(DVec3::new(6.0, 6.0, -10.0), DVec3::new(6.0, 6.0, 6.0));
+    let mut images = Vec::new();
+    for cull in [CullMode::Auto, CullMode::Cpu] {
+        let mut renderer = VoxelRenderer::with_vertex_format(
+            &gpu,
+            materials(&gpu),
+            VoxelRendererConfig {
+                cull,
+                ..Default::default()
+            },
+            format.clone(),
+        )
+        .unwrap();
+        renderer.set_grid(GRID, GridTransform::default(), 1.0);
+        let mesh = greedy_mesh(&b, IVec3::ZERO);
+        let stats = renderer
+            .upload(
+                &gpu,
+                ChunkKey::new(GRID, IVec3::ZERO),
+                ChunkPlacement::new(IVec3::ZERO),
+                &mesh,
+            )
+            .unwrap();
+        assert_eq!(stats.custom_quads, 6, "one quad per cube face");
+        assert_eq!(stats.packed_quads + stats.model_quads, 0);
+        assert_eq!(stats.bytes, 6 * 14 * 4);
+        let (rgba, _) = render(
+            &gpu,
+            &mut renderer,
+            &cam,
+            &unlit(),
+            &VoxelPassOptions::default(),
+            &[],
+        );
+        assert_eq!(
+            pixel(&rgba, 32, 32),
+            [0, 255, 0, 255],
+            "{cull:?}: encoder's material"
+        );
+        assert_eq!(pixel(&rgba, 2, 2), [0, 0, 0, 255], "{cull:?}: clear colour");
+        images.push(rgba);
+
+        let ids = gpu.device.create_texture(&TextureDescriptor {
+            label: Some("block ids"),
+            size: Extent3d {
+                width: SIZE,
+                height: SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let options = VoxelPassOptions {
+            programs: Some(VoxelPrograms {
+                layers: [Some(program.to_string()), None, None],
+                outputs: vec![(
+                    ids.create_view(&TextureViewDescriptor::default()),
+                    TextureFormat::Rgba8Unorm,
+                )],
+            }),
+            ..VoxelPassOptions::default()
+        };
+        let (rgba, _) = render(&gpu, &mut renderer, &cam, &unlit(), &options, &[]);
+        assert_eq!(
+            pixel(&rgba, 32, 32),
+            [0, 255, 0, 255],
+            "{cull:?}: program shades"
+        );
+        let written = quasar_frame::read_rgba(&gpu, &ids).unwrap();
+        assert_eq!(
+            pixel(&written, 32, 32),
+            [42, 0, 0, 255],
+            "{cull:?}: game data reached the fragment"
+        );
+        assert_eq!(pixel(&written, 2, 2), [0, 0, 0, 0], "{cull:?}: cleared");
+    }
+    assert_eq!(images[0], images[1], "GPU and CPU culling agree");
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn far_terrain_can_face_any_direction() {
+    use quasar_voxel::Face;
+    use quasar_voxel_view::FarConfig;
+    let gpu = Gpu::headless().unwrap();
+    // Flat green ground 4 blocks high, rising along +X from the plane x = 0
+    // (one face of a planet).
+    let ground = |_x: i32, _z: i32, _step: i32| Column {
+        height: 3,
+        top: 2,
+        side: 2,
+    };
+    let config = FarConfig {
+        max_level: 2,
+        radius: 2,
+        ..FarConfig::default()
+    };
+    let camera_at = DVec3::new(30.0, 8.0, 8.0);
+    let mut seen = Vec::new();
+    for up in [Face::PosX, Face::PosY] {
+        let mut renderer =
+            VoxelRenderer::new(&gpu, materials(&gpu), VoxelRendererConfig::default()).unwrap();
+        let mut far = FarTerrain::facing(&mut renderer, GRID, config, up, DVec3::ZERO);
+        let local = far.local_camera(camera_at);
+        if up == Face::PosX {
+            assert!((local[0] - 8.0).abs() < 1e-9 || (local[1] - 8.0).abs() < 1e-9);
+        }
+        let stats = far
+            .update(&gpu, &mut renderer, local, |_, _| false, &ground)
+            .unwrap();
+        assert!(stats.tiles > 0 && stats.quads > 0, "{up:?}: {stats:?}");
+        // Look back toward the plane along -X.
+        let cam = camera(camera_at, DVec3::new(0.0, 8.0, 8.0));
+        let (rgba, _) = render(
+            &gpu,
+            &mut renderer,
+            &cam,
+            &unlit(),
+            &VoxelPassOptions::default(),
+            &[],
+        );
+        seen.push(pixel(&rgba, 32, 32));
+    }
+    assert_eq!(
+        seen[0],
+        [0, 255, 0, 255],
+        "ground rising along +X faces the camera"
+    );
+    assert_ne!(
+        seen[1],
+        [0, 255, 0, 255],
+        "the same tiles facing +Y lie edge-on"
+    );
+}

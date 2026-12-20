@@ -16,6 +16,8 @@ pub struct Settings {
     pub radius: i32,
     /// Far terrain LOD levels beyond the loaded area (0 = off).
     pub far_levels: u32,
+    /// Far terrain from layered columns (tree crowns over the ground).
+    pub far_layered: bool,
     /// A shader-pack pipeline file to draw the world through.
     pub pipeline: Option<PathBuf>,
     pub workers: usize,
@@ -64,6 +66,7 @@ impl Default for Settings {
             height: 720,
             radius: 8,
             far_levels: 0,
+            far_layered: false,
             pipeline: None,
             workers: 0,
             screenshot: None,
@@ -141,6 +144,7 @@ impl Settings {
                 "--height" => settings.height = number(&mut arguments, "--height")?,
                 "--radius" => settings.radius = number(&mut arguments, "--radius")?,
                 "--far" => settings.far_levels = number(&mut arguments, "--far")?,
+                "--far-layered" => settings.far_layered = true,
                 "--pipeline" => {
                     settings.pipeline = Some(PathBuf::from(value(&mut arguments, "--pipeline")?))
                 }
@@ -200,6 +204,7 @@ OPTIONS:
     --seed N                   World seed
     --radius N                 View radius in chunks (default 8)
     --far N                    Far terrain LOD levels beyond the view radius (0-8, default 0)
+    --far-layered              Far terrain from layered columns (tree crowns overhang the ground)
     --pipeline FILE            Draw the world through a shader-pack pipeline (JSON + WGSL)
     --workers N                Generation/meshing threads (default: all cores)
     --autoplay                 Drive the scripted player (walk, dig, build, fly)

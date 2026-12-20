@@ -137,6 +137,7 @@ impl Application for HeadlessApp {
             let gal = quasar_frame::Gpu::headless().map_err(err)?;
             let mut graphics = render::Graphics::new(&gal).map_err(err)?;
             graphics.occlusion = self.settings.occlusion;
+            graphics.far_layered = self.settings.far_layered;
             graphics.set_far_levels(self.settings.far_levels);
             if let Some(path) = &self.settings.pipeline {
                 let pipeline =

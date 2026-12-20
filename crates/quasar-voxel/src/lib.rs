@@ -21,6 +21,8 @@
 //! * **Queries:** DDA raycasts with tie-break policy, density hits,
 //!   AABB overlap and sweep.
 //! * **Propagation** and **connectivity/splitting** with pluggable rules.
+//! * **Up:** [`Up`] gives a fixed or per-position (planet) up direction to
+//!   light, navigation and far terrain.
 //!
 //! ```
 //! use quasar_voxel::{Cube16, EditBatch, EditOptions, Schema, StorageKind, TieBreak, Volume};
@@ -53,6 +55,7 @@ mod orient;
 mod propagate;
 mod query;
 mod storage;
+mod up;
 mod volume;
 
 pub use catalog::{
@@ -81,4 +84,5 @@ pub use storage::{
     BitPacking, FastPalette, PackedWords, PaletteLayout, PalettePolicy, Paletted, Raw, Sparse,
     Storage, StorageKind, ThresholdPalette, Value,
 };
+pub use up::Up;
 pub use volume::{Cursor, FxHashMap, FxHasher, Snapshot, Volume, VoxelSource};

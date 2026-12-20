@@ -1,40 +1,64 @@
 # Voxel backend (`quasar-voxel-world`)
 
 The voxel backend joins `quasar-voxel` (storage, propagation) to
-`quasar-world` (cells, streaming, persistence) with policies that can
-reproduce Minecraft's chunk behaviour. Umbrella feature: `voxel-world`.
+`quasar-world` (cells, streaming, persistence). Every rule is the game's: the
+crate ships general mechanisms and no presets for any one game. Umbrella
+feature: `voxel-world`.
 
 ## Section policies
 
-`SectionPolicy` decides how 16x16x16 sections (`Cube16`, cells in `x`, `z`,
-`y` order) store blocks and light. `SectionPolicy::minecraft(states)`:
+`SectionPolicy` decides how chunks store blocks and light: the block
+palette (`ThresholdPalette`: smallest width, widest palette, direct-id width,
+spanning or non-spanning word packing), the light channels (from its
+`LightConfig`) and whether light is nibbles (levels up to 15) or a byte per
+cell. `policy.schema()` creates the block channel, one block-light channel
+per colour and a sky-light channel when the config has a sky; games add
+their own channels to the returned schema.
 
-| Distinct states | Bits per entry | Storage |
-| --- | --- | --- |
-| 1 | 0 | single value |
-| 2 to 16 | 4 | palette, first-use order |
-| 17 to 256 | 5 to 8 | palette |
-| more | `ceil(log2(states))` | global ids |
+```rust
+use quasar_voxel::{BitPacking, ThresholdPalette};
+use quasar_voxel_world::{LightConfig, SectionPolicy};
 
-Entries never span 64-bit words; light is 2,048-byte nibble arrays with the
-even index in the low nibble. `policy.schema()` creates the block,
-block-light and sky-light channels.
+let policy = SectionPolicy {
+    light: LightConfig { block_channels: 3, ..LightConfig::default() }, // RGB
+    nibble_light: true,
+    ..SectionPolicy::new("my-game", ThresholdPalette {
+        min_bits: 4,
+        max_indexed_bits: 8,
+        direct_bits: 15,
+        packing: BitPacking::NonSpanning,
+    })
+};
+let (schema, channels) = policy.schema();
+```
 
 ## Light
 
-`LightEngine` runs block and sky light over `quasar-voxel`'s propagator
-(highest level first, FIFO within a level, six face neighbors):
+`LightEngine` runs light over `quasar-voxel`'s propagator with the game's
+`LightConfig` and `LightProperties`:
 
-* entering a cell costs `max(1, light_block)`; 15 stops light;
-* sky light falling straight down from 15 into a cell with `light_block 0`
-  stays 15, so open shafts are fully lit while light under a leaf canopy
-  keeps dropping one level per cell;
-* the top cell of each column receives sky from above the world.
+| Setting | What it does |
+| --- | --- |
+| `max_level` | Brightest level (15 fits nibbles; up to 255). |
+| `step` | Smallest cost of entering a cell. A cell costs `max(step, opacity)`; an opacity at or above `max_level` stops light. |
+| `block_channels` | 1 for white light, 3 for RGB (or any number). Blocks emit and filter each channel separately, so red glass passes red and stops blue. |
+| `sky` | `None` (caves, space, underworlds) or a `Sky` with `up`, the side the sky is on (`Up::Y` for a sky above, `Sky::on(face)` for a sun on one side, `Up::Radial { center }` for a planet lit from every side, each cell's sky on its own up side), and `keeps_full_strength` (full sky light moving down through clear cells loses nothing, so open shafts stay fully lit). |
+| `bounds` | `None` for an unbounded world, `Bounds::height(min_y, max_y)` for a fixed height, or any box. |
+| `order` | The queue discipline, so the update order is reproducible and can match a reference. |
 
-`light_chunks` floods newly loaded chunks from emitters, the sky and light
-already in loaded neighbors; `on_edit` relights after block changes.
-`PropagationRules::cost_from` (new in `quasar-voxel`) lets rules depend on
-the level being spread, which the sky rule needs.
+`LightProperties` describes blocks: `opacity(block, kind)` per light kind
+(each block channel and the sky), `emission(block, channel)`, and
+`blocks_face(block, face)` for blocks that stop light on some sides only
+(a slab's bottom, one side of a half wall; return `true` from
+`has_face_blocking` to turn the per-face checks on).
+
+Sky light enters at the bounds and wherever the cell above (on the sky's
+side, per cell for a radial sky) is in an unloaded chunk, so worlds need no fixed height. When a
+chunk loads on the sky side of a lit chunk, `light_chunks` takes back the
+sky light that came in through the gap. `light_chunks` floods newly loaded
+chunks from emitters, the sky and light already in loaded neighbors;
+`on_edit` relights after block changes. `LightRules` (the per-channel
+`PropagationRules`) is public for games that drive a `Propagator` directly.
 
 ## Generation pipeline
 
@@ -44,23 +68,26 @@ automatically. `run_wave` runs every ready task (in stage, then cell order)
 on a `JobPool` scope; tasks read a snapshot and return their own cell's
 data, and results are applied in task order, so output is the same with 0,
 1 or N workers. Cross-cell features are written by pulling (each cell places
-the parts of nearby features inside it). `minecraft_stages()` gives a
-Minecraft-shaped stage list; a port supplies its version's exact list.
+the parts of nearby features inside it). The game lists its own stages and
+radii.
 
 ## Codecs
 
 `ColumnCodec<L>` implements `quasar_world::CellCodec` for a column of
-sections (with or without derived light). It is the fixture's own format;
-Minecraft's region and NBT formats stay in the port.
+sections (with or without derived light). It is the crate's own format;
+games with an existing save format write their own `CellCodec`.
 
 ## Conformance kit
 
-`conformance::sections(policy, states)` checks palette thresholds, words
-per section, first-use order, packing, cell index and nibble layout, both
-for sections grown one write at a time and for compacted ones.
-`conformance::light(policy, props, ids)` builds a 3x3-column world, lights
-it in two batches, applies placements and removals, and after each step
-compares every loaded cell with an independent reference implementation of
-the rules, plus in-game spot values (torch falloff, overhangs, canopies,
-light around a wall). A port runs both from its own tests with its block
+`conformance::sections::<L>(policy)` checks that chunks store what the
+policy says: bits per entry at every palette threshold, words per chunk,
+first-use palette order, the word packing and the nibble layout, both for
+chunks grown one write at a time and for compacted ones.
+`conformance::light(policy, props, ids)` builds a 3x3x2-chunk world with
+blocks in six roles (air, opaque, clear, filter, emitter, opaque emitter),
+lights it in two batches, applies placements and removals, and after each
+step compares every loaded cell of every light channel with an independent
+reference implementation of the same config and properties, plus spot values
+derived from the config (an emitter's falloff, overhangs, canopies, light
+around a wall). Games run both from their own tests with their own block
 registry; `examples/voxel-blocks/tests/conformance.rs` is the fixture's.

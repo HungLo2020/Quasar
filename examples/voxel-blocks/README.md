@@ -98,7 +98,8 @@ The server steps a tick only when every client's command for it has
 arrived, so a run gives the same results over TCP, UDP or the in-memory
 link. `--pack DIR` layers a data pack over the base blocks (repeatable; see
 `tests/packs/`), `--far N` adds far-terrain LOD levels beyond the view
-radius, `--pipeline FILE` draws through a shader-pack pipeline (for example
+radius (`--far-layered` builds them from layered columns, so tree crowns
+overhang the ground), `--pipeline FILE` draws through a shader-pack pipeline (for example
 `assets/pipelines/dusk/pipeline.json`, see the
 [frame composer](../../docs/render-graph.md)) and `--sculpted` adds
 bevelled stone and valley mist. `--help` lists every option.

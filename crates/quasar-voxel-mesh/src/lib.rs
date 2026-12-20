@@ -11,17 +11,23 @@
 //! * [`SurfaceNetsExtractor`]: smooth density surfaces with material blending
 //!   and LOD seam skirts.
 //!
+//! * [`FluidExtractor`]: fluid surfaces from a kind and a level per cell,
+//!   with sloped tops that flow downhill.
 //! * [`HeightfieldMesher`]: coarse blocky heightfields for far terrain
 //!   beyond the loaded area.
+//! * [`LayeredMesher`]: far terrain from columns with several solid spans
+//!   (overhangs, caves, floating islands), split into packable slices.
 //!
 //! Output encodes to compact GPU formats ([`PackedQuad`], [`ModelVertex`],
 //! [`PackedSmoothVertex`]) with matching WGSL decoders in [`WGSL_FORMATS`];
 //! translucent quads sort with a [`TranslucentSorter`].
 mod bevel;
 mod culled;
+mod fluid;
 mod format;
 mod greedy;
 mod heightfield;
+mod layered;
 mod quad;
 #[cfg(feature = "jobs")]
 mod queue;
@@ -32,8 +38,10 @@ pub use bevel::{BevelExtractor, BevelInput, BevelOptions};
 pub use culled::{
     CatalogFaces, CatalogLayers, CatalogModels, CellInfo, CulledInput, CulledModelExtractor,
     ExtractStats, FacePolicy, IterationOrder, LayerRouter, ModelLibrary, ModelQuad, ModelSource,
-    ShadeInput, ShadeSource, VertexShade, box_quads, cube_face, cube_quad, opaque_table,
+    ShadeInput, ShadeSource, VariantModels, VertexShade, box_quads, cube_face, cube_quad,
+    opaque_table, position_hash,
 };
+pub use fluid::{FluidExtractor, FluidInput, FluidOptions, FluidStyle};
 pub use format::{
     GpuLayer, ModelVertex, POSITION_BIAS, POSITION_SCALE, PackError, PackedQuad,
     PackedSmoothVertex, UV_SCALE, WGSL_FORMATS, canonical_corners, canonical_swaps, oct_decode,
@@ -43,8 +51,9 @@ pub use greedy::{
     CatalogGreedy, GREEDY_MAX_MATERIAL, GreedyExtractor, GreedyMaterials, GreedyOptions,
 };
 pub use heightfield::{Column, ColumnSampler, HeightTile, HeightfieldMesher};
+pub use layered::{LAYER_SLICE, LayerSampler, LayeredMesher, LayeredSlice, LayeredTile, Segment};
 pub use quad::{
-    CountingSink, LayerBuffers, MeshBuffers, MeshSink, Quad, SmoothVertex, record_mesh,
+    CountingSink, FineShade, LayerBuffers, MeshBuffers, MeshSink, Quad, SmoothVertex, record_mesh,
 };
 #[cfg(feature = "jobs")]
 pub use queue::RemeshQueue;

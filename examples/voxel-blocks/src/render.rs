@@ -47,6 +47,8 @@ pub struct Graphics {
     /// Uploads of the last sync.
     pub sync_stats: SyncStats,
     far: Option<FarTerrain>,
+    /// Far terrain meshes layered columns (`--far-layered`).
+    pub far_layered: bool,
     far_key: Option<(i32, i32, u64)>,
     /// Far terrain counts of the last update.
     pub far_stats: FarStats,
@@ -99,6 +101,7 @@ impl Graphics {
             mist: false,
             sync_stats: SyncStats::default(),
             far: None,
+            far_layered: false,
             far_key: None,
             far_stats: FarStats::default(),
             pipeline: None,
@@ -174,13 +177,23 @@ impl Graphics {
             f64::from(chunk.0 * EDGE + EDGE / 2),
             f64::from(chunk.1 * EDGE + EDGE / 2),
         ];
-        self.far_stats = far.update(
-            gal,
-            &mut self.voxels,
-            camera,
-            |x, z| world.draws_column(x, z),
-            &world.terrain,
-        )?;
+        self.far_stats = if self.far_layered {
+            far.update_layered(
+                gal,
+                &mut self.voxels,
+                camera,
+                |x, z| world.draws_column(x, z),
+                &world.terrain,
+            )?
+        } else {
+            far.update(
+                gal,
+                &mut self.voxels,
+                camera,
+                |x, z| world.draws_column(x, z),
+                &world.terrain,
+            )?
+        };
         Ok(self.far_stats.pending)
     }
 

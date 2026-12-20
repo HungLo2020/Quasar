@@ -123,6 +123,7 @@ impl BlocksApp {
             .map_err(|e| BlocksError::invalid(format!("create renderers: {e}")))?;
         graphics.occlusion = self.settings.occlusion;
         graphics.mist = self.settings.sculpted;
+        graphics.far_layered = self.settings.far_layered;
         graphics.set_far_levels(self.settings.far_levels);
         if let Some(path) = &self.settings.pipeline {
             let pipeline = quasar_render_graph::pipeline::DataPipeline::load(&gal, path)

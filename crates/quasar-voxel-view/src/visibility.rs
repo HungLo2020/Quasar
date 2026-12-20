@@ -72,6 +72,11 @@ pub fn chunk_connectivity<L: ChunkLayout, T: Value>(
     }
     let chunk = volume.chunk(coord).expect("non-uniform implies present");
     let n = L::EDGE as i32;
+    debug_assert_eq!(
+        channel.shift(),
+        0,
+        "visibility needs a full-resolution channel"
+    );
     // 0 = opaque, 1 = open and unvisited, 2 = visited.
     let mut state = vec![0u8; L::VOLUME];
     // One pass over the storage (decodes packed palettes in bulk rather

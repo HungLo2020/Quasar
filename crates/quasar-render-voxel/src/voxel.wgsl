@@ -58,6 +58,9 @@ struct VertexOutput {
     @location(8) tint: vec4<f32>,
     @location(9) local: vec3<f32>,
     @location(10) @interpolate(flat) smooth_surface: u32,
+    // Free for game vertex formats and fragment programs; zero by default.
+    @location(11) custom: vec4<f32>,
+    @location(12) @interpolate(flat) custom_flat: vec4<u32>,
 };
 
 fn place(instance_index: u32, local: vec3<f32>, normal: vec3<f32>) -> VertexOutput {
@@ -73,6 +76,13 @@ fn place(instance_index: u32, local: vec3<f32>, normal: vec3<f32>) -> VertexOutp
     out.tint = vec4<f32>(1.0);
     out.blend = 0.0;
     out.smooth_surface = 0u;
+    out.uv = vec2<f32>(0.0);
+    out.material0 = 0u;
+    out.material1 = 0u;
+    out.ao = 1.0;
+    out.light = vec2<f32>(0.0, 1.0);
+    out.custom = vec4<f32>(0.0);
+    out.custom_flat = vec4<u32>(0u);
     return out;
 }
 
@@ -109,6 +119,14 @@ fn vs_model(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     out.light = v.light;
     out.tint = unpack_tint(geometry[base + 4u]);
     return out;
+}
+
+// Quads in the game's VoxelVertexFormat; `custom_vertex` is appended
+// after this file by the renderer.
+@vertex
+fn vs_custom(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
+    let order = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
+    return custom_vertex(vertex / 6u, order[vertex % 6u], instance);
 }
 
 @vertex

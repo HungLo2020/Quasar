@@ -7,7 +7,7 @@ agents, steering, ECS, renderer or global world.
 ```toml
 quasar-nav = { path = "crates/quasar-nav" }
 # Optional layers
-# features = ["jobs", "spatial", "tilemap", "navmesh", "physics3d"]
+# features = ["jobs", "spatial", "tilemap", "navmesh", "physics3d", "voxel"]
 ```
 
 ## Core APIs
@@ -71,6 +71,15 @@ assert_eq!(path.nodes.first(), Some(&GridCell::new2(0, 0)));
   deterministic routing and capsule steering. Re-bake after geometry changes;
   the graph is flat XZ at one fixed feet height, capped at 262,144 cells. See
   [3D collision](../../docs/collision-3d.md). No agent or world ownership is imposed.
+
+## Voxel worlds
+
+The `voxel` feature builds grids from `quasar-voxel` volumes:
+`walkable_grid` (open cells over solid ground with headroom),
+`occupancy_grid` (solid cells blocked) and `sync_changes` to repair them from
+edit change events. `walkable_grid_with_up` and `sync_changes_with_up` take a
+`quasar_voxel::Up`, so agents can stand on walls, ceilings or every side of a
+cube planet.
 
 ## Optional navmesh
 

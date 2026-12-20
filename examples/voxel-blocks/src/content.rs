@@ -445,20 +445,21 @@ pub fn texture_layers() -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Minecraft's light properties for this content (the voxel backend's
-/// conformance kit runs against them): opaque blocks stop light, cutout
-/// blocks (leaves) cost one level, everything else lets light through.
+/// Light properties of this content for `quasar-voxel-world`'s light engine
+/// and conformance kit: opaque blocks stop light, cutout blocks (leaves) dim
+/// it by their filter, everything else lets light through. The world lights
+/// itself with its own rules over `quasar-voxel`'s propagator (`world.rs`).
 impl quasar_voxel_world::LightProperties for Content {
-    fn light_block(&self, block: u32) -> u8 {
+    fn opacity(&self, block: u32, _: quasar_voxel_world::LightKind) -> u8 {
         let b = block as usize;
         if self.opaque.get(b).copied().unwrap_or(false) {
-            15
+            u8::MAX
         } else {
             self.filter.get(b).copied().unwrap_or(0)
         }
     }
 
-    fn emission(&self, block: u32) -> u8 {
+    fn emission(&self, block: u32, _: usize) -> u8 {
         self.emission.get(block as usize).copied().unwrap_or(0)
     }
 }

@@ -14,6 +14,10 @@
 //!   writes indirect arguments for `multi_draw_indirect` when the device
 //!   supports `INDIRECT_FIRST_INSTANCE`; otherwise (or with
 //!   [`CullMode::Cpu`]) the CPU culls and issues direct draws.
+//! * A game can replace the quad format with its own
+//!   ([`VoxelRenderer::with_vertex_format`], [`VoxelVertexFormat`]): it
+//!   encodes each quad into its own words and supplies the WGSL that decodes
+//!   them, and can pass extra data to fragment programs.
 //! * Translucent chunks draw back to front and re-sort their quads when the
 //!   camera crosses a quad plane.
 //! * Lighting and shadows use render-3d's shared [`quasar_render_3d::LIGHTING_WGSL`]
@@ -48,8 +52,10 @@ use vulkanic_gal::*;
 const STREAM_PACKED: u8 = 0;
 const STREAM_MODEL: u8 = 1;
 const STREAM_SMOOTH: u8 = 2;
+const STREAM_CUSTOM: u8 = 3;
 /// Bytes per addressable element: a packed quad, a model quad (four
 /// 20-byte vertices) and a smooth vertex. Draw ranges index these elements.
+/// The custom stream's element is one quad of the game's format.
 const ELEMENT_BYTES: [u64; 3] = [12, 80, 16];
 const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 /// Format of the normal G-buffer ([`VoxelPassOptions::gbuffer`]).
@@ -83,6 +89,56 @@ impl Default for VoxelRendererConfig {
             max_lights: 64,
             cull: CullMode::Auto,
         }
+    }
+}
+
+/// A game-defined vertex format for quads (see the crate docs).
+///
+/// With one set, every quad (packed or model) goes into one custom stream:
+/// `encode` writes exactly `words_per_quad` words per quad, and `wgsl`
+/// defines how the vertex shader reads them:
+///
+/// ```wgsl
+/// fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput
+/// ```
+///
+/// The quad's words start at `geometry[quad * CUSTOM_WORDS]`; `corner` is
+/// `0..4` in the quad's own order (triangles `0 1 2` and `0 2 3`). Build the
+/// output with `place(instance, local_position, normal)`, then fill `uv`,
+/// `material0`/`material1`, `ao`, `light` and `tint`. Extra data for a
+/// fragment program ([`VoxelPrograms`]) goes in `custom` (interpolated) and
+/// `custom_flat` (flat); both default to zero. Smooth (surface-net)
+/// geometry keeps its built-in format.
+#[derive(Clone)]
+pub struct VoxelVertexFormat {
+    /// 32-bit words written per quad (at least 1).
+    pub words_per_quad: u32,
+    /// WGSL defining `custom_vertex`; may add helper functions.
+    pub wgsl: String,
+    /// Appends `words_per_quad` words for one quad.
+    #[allow(clippy::type_complexity)]
+    pub encode: std::sync::Arc<dyn Fn(&Quad, &mut Vec<u32>) + Send + Sync>,
+}
+
+impl VoxelVertexFormat {
+    pub fn new(
+        words_per_quad: u32,
+        wgsl: impl Into<String>,
+        encode: impl Fn(&Quad, &mut Vec<u32>) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            words_per_quad,
+            wgsl: wgsl.into(),
+            encode: std::sync::Arc::new(encode),
+        }
+    }
+}
+
+impl std::fmt::Debug for VoxelVertexFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VoxelVertexFormat")
+            .field("words_per_quad", &self.words_per_quad)
+            .finish_non_exhaustive()
     }
 }
 
@@ -331,6 +387,8 @@ pub struct UploadStats {
     pub packed_quads: usize,
     pub model_quads: usize,
     pub smooth_triangles: usize,
+    /// Quads in the game's [`VoxelVertexFormat`].
+    pub custom_quads: usize,
     pub bytes: usize,
 }
 
@@ -340,6 +398,7 @@ struct Stream {
 }
 
 struct Translucent {
+    stream: u8,
     quads: Vec<Quad>,
     sorter: PlaneSorter,
     order: Vec<u32>,
@@ -373,7 +432,8 @@ enum PassKind {
 pub struct VoxelRenderer {
     config: VoxelRendererConfig,
     gpu_cull: bool,
-    streams: [Stream; 3],
+    streams: [Stream; 4],
+    custom: Option<VoxelVertexFormat>,
     draws: DrawList,
     chunks: BTreeMap<ChunkKey, ChunkData>,
     grid_slots: Vec<Option<(GridId, GridTransform, f64)>>,
@@ -510,13 +570,29 @@ impl VoxelRenderer {
         materials: VoxelMaterials,
         config: VoxelRendererConfig,
     ) -> GraphicsResult<Self> {
-        checked(gpu, || Self::create(gpu, materials, config))?
+        checked(gpu, || Self::create(gpu, materials, config, None))?
+    }
+
+    /// Like [`new`](Self::new), with quads in a game-defined format.
+    pub fn with_vertex_format(
+        gpu: &Gpu,
+        materials: VoxelMaterials,
+        config: VoxelRendererConfig,
+        format: VoxelVertexFormat,
+    ) -> GraphicsResult<Self> {
+        if format.words_per_quad == 0 {
+            return Err(error(
+                "a voxel vertex format needs at least one word per quad",
+            ));
+        }
+        checked(gpu, || Self::create(gpu, materials, config, Some(format)))?
     }
 
     fn create(
         gpu: &Gpu,
         materials: VoxelMaterials,
         config: VoxelRendererConfig,
+        custom: Option<VoxelVertexFormat>,
     ) -> GraphicsResult<Self> {
         if config.page_bytes < 1 << 16
             || config.page_bytes > gpu.device.limits().max_storage_buffer_binding_size
@@ -525,11 +601,22 @@ impl VoxelRenderer {
                 "voxel page size must be 64 KiB..=max storage binding size",
             ));
         }
+        let custom_wgsl = match &custom {
+            Some(f) => format!(
+                "const CUSTOM_WORDS: u32 = {}u;\n{}",
+                f.words_per_quad, f.wgsl
+            ),
+            None => "const CUSTOM_WORDS: u32 = 1u;\n\
+                fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {\n\
+                \x20   return place(instance, vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0));\n}\n"
+                .to_string(),
+        };
         let source = format!(
-            "diagnostic(off, derivative_uniformity);\n{}\n{}\n{}",
+            "diagnostic(off, derivative_uniformity);\n{}\n{}\n{}\n{}",
             quasar_render_3d::LIGHTING_WGSL,
             quasar_voxel_mesh::WGSL_FORMATS,
-            include_str!("voxel.wgsl")
+            include_str!("voxel.wgsl"),
+            custom_wgsl
         );
         let module = gpu.device.create_shader_module(ShaderModuleDescriptor {
             label: Some("quasar voxels"),
@@ -661,7 +748,8 @@ impl VoxelRenderer {
         Ok(Self {
             config,
             gpu_cull,
-            streams: [stream(), stream(), stream()],
+            streams: [stream(), stream(), stream(), stream()],
+            custom,
             draws: DrawList::new(),
             chunks: BTreeMap::new(),
             grid_slots: Vec::new(),
@@ -797,14 +885,45 @@ impl VoxelRenderer {
         self.streams.iter().map(|s| s.arena.page_count()).sum()
     }
 
+    /// Bytes per addressable element of a stream.
+    fn element_bytes(&self, stream: u8) -> u64 {
+        match stream {
+            STREAM_CUSTOM => self
+                .custom
+                .as_ref()
+                .map_or(4, |f| u64::from(f.words_per_quad) * 4),
+            s => ELEMENT_BYTES[s as usize],
+        }
+    }
+
+    /// Streams with a pipeline: the custom stream replaces packed and model.
+    fn streams_in_use(&self) -> &'static [u8] {
+        if self.custom.is_some() {
+            &[STREAM_CUSTOM, STREAM_SMOOTH]
+        } else {
+            &[STREAM_PACKED, STREAM_MODEL, STREAM_SMOOTH]
+        }
+    }
+
+    fn encode_custom(format: &VoxelVertexFormat, quad: &Quad, words: &mut Vec<u32>) {
+        let start = words.len();
+        (format.encode)(quad, words);
+        assert_eq!(
+            words.len() - start,
+            format.words_per_quad as usize,
+            "VoxelVertexFormat::encode wrote the wrong number of words"
+        );
+    }
+
     fn allocate(&mut self, gpu: &Gpu, stream: u8, bytes: &[u8]) -> GraphicsResult<PageAllocation> {
+        let element = self.element_bytes(stream);
         let s = &mut self.streams[stream as usize];
         let (allocation, new_page) = s
             .arena
             // Ranges are addressed by element index, so they must start on an
             // element boundary (12, 80 and 16 bytes are all 4-byte multiples,
             // as buffer writes require).
-            .allocate(bytes.len() as u64, ELEMENT_BYTES[stream as usize])
+            .allocate(bytes.len() as u64, element)
             .ok_or_else(|| error("voxel geometry larger than a page"))?;
         if new_page {
             let mut usage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
@@ -881,6 +1000,7 @@ impl VoxelRenderer {
         // Reused staging bytes: steady-state uploads do not allocate (except
         // the CPU copy translucent layers keep for re-sorting).
         let mut bytes = std::mem::take(&mut self.upload_scratch);
+        let mut words = Vec::new();
         for (layer, buffers) in &mesh.layers {
             let draw_key = |stream: u8| DrawKey {
                 grid: key.grid,
@@ -889,12 +1009,57 @@ impl VoxelRenderer {
                 layer: *layer,
                 stream,
             };
+            if let Some(format) = self.custom.clone()
+                && !buffers.quads.is_empty()
+            {
+                words.clear();
+                let mut bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+                for quad in &buffers.quads {
+                    Self::encode_custom(&format, quad, &mut words);
+                    for v in quad.positions {
+                        let g = to_grid(v);
+                        bounds = (bounds.0.min(g), bounds.1.max(g));
+                    }
+                }
+                bytes.clear();
+                bytes.extend(words.iter().flat_map(|w| w.to_ne_bytes()));
+                let allocation = self.allocate(gpu, STREAM_CUSTOM, &bytes)?;
+                let k = draw_key(STREAM_CUSTOM);
+                let count = buffers.quads.len();
+                self.draws.insert(DrawRecord {
+                    key: k,
+                    page: allocation.page,
+                    first: (allocation.range.offset / self.element_bytes(STREAM_CUSTOM)) as u32,
+                    count: count as u32,
+                    base_vertex: 0,
+                    min: bounds.0,
+                    max: bounds.1,
+                    instance,
+                });
+                data.allocations.push((k, STREAM_CUSTOM, allocation));
+                stats.custom_quads += count;
+                stats.bytes += bytes.len();
+                if *layer == Layer::Translucent {
+                    data.translucent.push(Translucent {
+                        stream: STREAM_CUSTOM,
+                        quads: buffers.quads.clone(),
+                        sorter: PlaneSorter::default(),
+                        order: Vec::new(),
+                        allocation,
+                    });
+                }
+            }
+            let quads: &[Quad] = if self.custom.is_some() {
+                &[]
+            } else {
+                &buffers.quads
+            };
             let packable = |q: &Quad| *layer != Layer::Translucent && PackedQuad::encode(q).is_ok();
             bytes.clear();
             let mut packed = 0usize;
             let mut model = 0usize;
             let mut bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-            for quad in &buffers.quads {
+            for quad in quads {
                 match (*layer != Layer::Translucent).then(|| PackedQuad::encode(quad)) {
                     Some(Ok(p)) => {
                         bytes.extend(p.0.iter().flat_map(|w| w.to_ne_bytes()));
@@ -927,7 +1092,7 @@ impl VoxelRenderer {
             if model > 0 {
                 bytes.clear();
                 let mut bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-                for quad in buffers.quads.iter().filter(|q| !packable(q)) {
+                for quad in quads.iter().filter(|q| !packable(q)) {
                     bytes.extend(
                         ModelVertex::quad(quad)
                             .iter()
@@ -956,12 +1121,8 @@ impl VoxelRenderer {
                 stats.bytes += bytes.len();
                 if *layer == Layer::Translucent {
                     data.translucent.push(Translucent {
-                        quads: buffers
-                            .quads
-                            .iter()
-                            .filter(|q| !packable(q))
-                            .copied()
-                            .collect(),
+                        stream: STREAM_MODEL,
+                        quads: quads.iter().filter(|q| !packable(q)).copied().collect(),
                         sorter: PlaneSorter::default(),
                         order: Vec::new(),
                         allocation,
@@ -1073,6 +1234,7 @@ impl VoxelRenderer {
         let entry_point = match stream {
             STREAM_PACKED => "vs_packed",
             STREAM_MODEL => "vs_model",
+            STREAM_CUSTOM => "vs_custom",
             _ => "vs_smooth",
         };
         let layer_constant = [(
@@ -1583,6 +1745,7 @@ impl VoxelRenderer {
     fn resort(&mut self, gpu: &Gpu, camera: DVec3) -> usize {
         let mut resorted = 0;
         let mut bytes = std::mem::take(&mut self.upload_scratch);
+        let mut words: Vec<u32> = Vec::new();
         for &key in &self.translucent_keys {
             let Some(&slot) = self.grid_index.get(&key.grid) else {
                 continue;
@@ -1601,15 +1764,24 @@ impl VoxelRenderer {
             for t in &mut data.translucent {
                 if t.sorter.sort(&t.quads, local, &mut t.order) {
                     bytes.clear();
-                    bytes.extend(
-                        t.order
-                            .iter()
-                            .flat_map(|i| ModelVertex::quad(&t.quads[*i as usize]))
-                            .flat_map(|v| v.0)
-                            .flat_map(u32::to_ne_bytes),
-                    );
+                    match (t.stream, &self.custom) {
+                        (STREAM_CUSTOM, Some(format)) => {
+                            words.clear();
+                            for i in &t.order {
+                                Self::encode_custom(format, &t.quads[*i as usize], &mut words);
+                            }
+                            bytes.extend(words.iter().flat_map(|w| w.to_ne_bytes()));
+                        }
+                        _ => bytes.extend(
+                            t.order
+                                .iter()
+                                .flat_map(|i| ModelVertex::quad(&t.quads[*i as usize]))
+                                .flat_map(|v| v.0)
+                                .flat_map(u32::to_ne_bytes),
+                        ),
+                    }
                     let buffer =
-                        &self.streams[STREAM_MODEL as usize].buffers[t.allocation.page as usize];
+                        &self.streams[t.stream as usize].buffers[t.allocation.page as usize];
                     gpu.queue
                         .write_buffer(buffer, t.allocation.range.offset, &bytes);
                     resorted += 1;
@@ -1917,7 +2089,7 @@ impl VoxelRenderer {
             extras,
         };
         for &(layer_index, _) in &layers {
-            for stream in [STREAM_PACKED, STREAM_MODEL, STREAM_SMOOTH] {
+            for &stream in self.streams_in_use() {
                 self.pipeline(gpu, stream, kind_for(layer_index))?;
             }
         }
@@ -2105,7 +2277,7 @@ impl VoxelRenderer {
             let allocation = self.allocate(gpu, STREAM_PACKED, &[0u8; 16])?;
             self.streams[0].arena.free(allocation);
         }
-        let stream = (0..3u8)
+        let stream = (0..4u8)
             .find(|s| !self.streams[*s as usize].buffers.is_empty())
             .unwrap();
         let group0 = self.group(gpu, stream, 0, shadow);
@@ -2158,7 +2330,7 @@ impl VoxelRenderer {
                     stats.cpu_culled += 1;
                 }
             }
-            for stream in [STREAM_PACKED, STREAM_MODEL, STREAM_SMOOTH] {
+            for &stream in self.streams_in_use() {
                 self.pipeline(gpu, stream, PassKind::Depth)?;
             }
             let mut groups = Vec::new();

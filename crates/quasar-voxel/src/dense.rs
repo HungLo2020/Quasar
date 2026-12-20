@@ -185,10 +185,8 @@ impl<T: Value> DenseView<T> {
                 for y in lo.y..hi.y {
                     let start = row(self, y, z);
                     for x in lo.x..hi.x {
-                        let local = IVec3::new(x, y, z) - base;
-                        let index = L::index(local.x as u32, local.y as u32, local.z as u32);
-                        self.values[start + (x - lo.x) as usize] =
-                            chunk.get_index(self.channel, index);
+                        let local = (IVec3::new(x, y, z) - base).as_uvec3();
+                        self.values[start + (x - lo.x) as usize] = chunk.get(self.channel, local);
                     }
                 }
             }

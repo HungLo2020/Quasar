@@ -161,6 +161,7 @@ fn measure() -> Vec<Metric> {
                 orientation: None,
                 block_light: None,
                 sky_light: None,
+                colour_light: None,
                 opaque: &opaque16,
             },
             &models,

@@ -1,4 +1,5 @@
-//! A staged generation pipeline (Minecraft's chunk status pyramid).
+//! A staged generation pipeline (a status pyramid: each stage may read
+//! neighbors that finished the stages before it).
 //!
 //! A [`Pipeline`] is a list of [`Stage`]s. Running stage `s` on a cell needs
 //! every cell within the stage's radius to have finished `s` stages first,
@@ -198,25 +199,4 @@ impl Pipeline {
         }
         Ok(waves)
     }
-}
-
-/// A Minecraft-shaped stage list: structure starts, structure references
-/// (radius 8), biomes, noise, surface, carvers, features (radius 1),
-/// initialize light, light (radius 1), spawn, full. A port supplies the
-/// exact list and radii of the version it targets; only the radii matter
-/// for scheduling, and the work is the game's.
-pub fn minecraft_stages() -> Vec<Stage> {
-    vec![
-        Stage::new("structure_starts", 0),
-        Stage::new("structure_references", 8),
-        Stage::new("biomes", 0),
-        Stage::new("noise", 0),
-        Stage::new("surface", 0),
-        Stage::new("carvers", 0),
-        Stage::new("features", 1),
-        Stage::new("initialize_light", 0),
-        Stage::new("light", 1),
-        Stage::new("spawn", 0),
-        Stage::new("full", 0),
-    ]
 }

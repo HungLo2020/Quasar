@@ -1,14 +1,16 @@
 //! Voxel backend for Quasar's world model.
 //!
-//! * [`policy`]: section policies; [`SectionPolicy::minecraft`] is
-//!   Minecraft's paletted 16x16x16 sections with nibble light.
-//! * [`light`]: block and sky light with Minecraft's rules and a
-//!   reproducible propagation order, over `quasar-voxel`'s propagator.
+//! * [`policy`]: section policies: how chunks store blocks (palette widths,
+//!   word packing) and light (nibbles or bytes).
+//! * [`light`]: configurable light: levels, colour channels, a sky from any
+//!   direction or none, blocks that stop light on some sides, optional
+//!   bounds and a reproducible update order, over `quasar-voxel`'s
+//!   propagator.
 //! * [`generate`]: a staged generation pipeline (status pyramid) that runs
 //!   waves of tasks on the job pool with thread-count-independent results.
 //! * [`codec`]: a chunk-column codec for `quasar-world` stores.
-//! * [`conformance`]: the Minecraft-policy conformance kit that ports run
-//!   against their own block registry.
+//! * [`conformance`]: a kit games run from their own tests to check their
+//!   section policy and light rules against independent references.
 //! * [`structure`]: named-block structures (prefabs) saved as JSON, which
 //!   games stamp into their worlds and the editor's voxel tools edit.
 
@@ -20,6 +22,11 @@ pub mod policy;
 pub mod structure;
 
 pub use codec::{Column, ColumnCodec};
-pub use generate::{Pipeline, Stage, StageCtx, minecraft_stages};
-pub use light::{BlockLightRules, Height, LightEngine, LightProperties, LightStats, SkyLightRules};
+pub use generate::{Pipeline, Stage, StageCtx};
+pub use light::{
+    Bounds, LightChannels, LightConfig, LightEngine, LightKind, LightProperties, LightRules,
+    LightStats, Sky,
+};
 pub use policy::{SectionChannels, SectionPolicy, words_for};
+/// Re-exported for [`Sky::up`].
+pub use quasar_voxel::Up;

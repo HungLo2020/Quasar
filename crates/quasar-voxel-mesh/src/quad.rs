@@ -24,9 +24,43 @@ pub struct Quad {
     pub flipped: bool,
     /// Size in cells along the quad's two axes (1×1 for per-block faces).
     pub size: [u8; 2],
+    /// Exact shading when the extractor computed more than the compact
+    /// [`ao`](Self::ao) and [`light`](Self::light) fields hold (fractional
+    /// light, colour channels, AO for inset faces). `None` means the compact
+    /// fields are exact; read [`Self::fine_shade`] either way.
+    pub fine: Option<FineShade>,
+}
+
+/// Per-vertex shading at full precision, for vertex formats that keep more
+/// than [`Quad`]'s compact fields (see `docs/voxel.md`, "Fine shading").
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FineShade {
+    /// Ambient light reaching each vertex: 0 fully occluded ..= 1 open.
+    pub ao: [f32; 4],
+    /// Light per vertex in levels (fractional): block light red, green and
+    /// blue (all equal for white light), then sky light.
+    pub light: [[f32; 4]; 4],
+}
+
+impl FineShade {
+    /// The values the compact fields stand for.
+    pub fn from_compact(ao: [u8; 4], light: [u8; 4]) -> Self {
+        Self {
+            ao: ao.map(|a| f32::from(a.min(3)) / 3.0),
+            light: light.map(|l| {
+                let b = f32::from(l & 15);
+                [b, b, b, f32::from(l >> 4)]
+            }),
+        }
+    }
 }
 
 impl Quad {
+    /// Exact per-vertex shading: [`Self::fine`], or the compact fields.
+    pub fn fine_shade(&self) -> FineShade {
+        self.fine
+            .unwrap_or_else(|| FineShade::from_compact(self.ao, self.light))
+    }
     pub fn centroid(&self) -> Vec3 {
         (self.positions[0] + self.positions[1] + self.positions[2] + self.positions[3]) * 0.25
     }

@@ -422,6 +422,7 @@ impl Fleet {
                         orientation: Some(&orientation),
                         block_light: None,
                         sky_light: None,
+                        colour_light: None,
                         opaque: &content.opaque,
                     },
                     &CatalogModels {
@@ -432,6 +433,7 @@ impl Fleet {
                     &VertexShade {
                         ao: true,
                         smooth_light: false,
+                        fine: false,
                     },
                     &CatalogLayers(&content.catalog),
                     |_| true,

@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Voxel backend for Quasar's world model: section policies (Minecraft's 16x16x16 paletted sections with nibble light is one), a block and sky light engine with Minecraft's rules, a staged generation pipeline on the job pool, chunk-column codecs and a conformance kit."
+description = "Voxel backend for Quasar's world model: section policies, a configurable light engine (levels, colour channels, any sky direction, per-side blocking), a staged generation pipeline on the job pool, chunk-column codecs and a conformance kit."
 
 [dependencies]
 quasar-jobs.workspace = true

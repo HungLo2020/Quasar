@@ -5,9 +5,13 @@
 //! [`sync_changes`] updates that grid from edit change events and returns the
 //! cells to pass to [`crate::DistanceField::update_region`], so mining or
 //! building repairs flow fields incrementally.
+//!
+//! "Below" and "above" follow an [`Up`]: [`walkable_grid_with_up`] and
+//! [`sync_changes_with_up`] let agents stand on walls, ceilings or every
+//! side of a planet ([`Up::Radial`]); the plain functions use `+Y`.
 use crate::{Grid, GridCell, NavResult};
 use quasar_math::IVec3;
-use quasar_voxel::{Change, ChannelId, ChunkLayout, Value, Volume};
+use quasar_voxel::{Change, ChannelId, ChunkLayout, Face, Up, Value, Volume};
 
 /// Maps voxel space to a nav grid covering `min..=max` (inclusive voxels).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,18 +44,34 @@ fn walkable<L: ChunkLayout, T: Value>(
     channel: ChannelId<T>,
     voxel: IVec3,
     clearance: i32,
+    up: &Up,
     solid: &mut impl FnMut(T) -> bool,
 ) -> bool {
-    solid(volume.get(channel, voxel - IVec3::Y))
-        && (0..clearance.max(1)).all(|dy| !solid(volume.get(channel, voxel + IVec3::Y * dy)))
+    let n = up.at(voxel).normal();
+    solid(volume.get(channel, voxel - n))
+        && (0..clearance.max(1)).all(|dy| !solid(volume.get(channel, voxel + n * dy)))
 }
 
-/// A nav grid whose open cells are the standable voxels.
+/// A nav grid whose open cells are the standable voxels (up is `+Y`).
 pub fn walkable_grid<L: ChunkLayout, T: Value>(
     volume: &Volume<L>,
     channel: ChannelId<T>,
     bounds: VoxelNavBounds,
     clearance: i32,
+    solid: impl FnMut(T) -> bool,
+) -> NavResult<Grid<3>> {
+    walkable_grid_with_up(volume, channel, bounds, clearance, Up::Y, solid)
+}
+
+/// A nav grid whose open cells are the standable voxels: solid below and
+/// `clearance` open cells above, with below and above taken from `up` at
+/// each cell.
+pub fn walkable_grid_with_up<L: ChunkLayout, T: Value>(
+    volume: &Volume<L>,
+    channel: ChannelId<T>,
+    bounds: VoxelNavBounds,
+    clearance: i32,
+    up: Up,
     mut solid: impl FnMut(T) -> bool,
 ) -> NavResult<Grid<3>> {
     let dims = bounds.dimensions();
@@ -64,6 +84,7 @@ pub fn walkable_grid<L: ChunkLayout, T: Value>(
             channel,
             bounds.voxel(cell),
             clearance,
+            &up,
             &mut solid,
         ));
     }
@@ -96,15 +117,51 @@ pub fn sync_changes<L: ChunkLayout, T: Value>(
     bounds: VoxelNavBounds,
     clearance: i32,
     changes: &[Change],
+    solid: impl FnMut(T) -> bool,
+) -> NavResult<Vec<GridCell<3>>> {
+    sync_changes_with_up(
+        grid,
+        volume,
+        channel,
+        bounds,
+        clearance,
+        Up::Y,
+        changes,
+        solid,
+    )
+}
+
+/// [`sync_changes`] for a grid built by [`walkable_grid_with_up`] with the
+/// same `up`.
+#[allow(clippy::too_many_arguments)]
+pub fn sync_changes_with_up<L: ChunkLayout, T: Value>(
+    grid: &mut Grid<3>,
+    volume: &Volume<L>,
+    channel: ChannelId<T>,
+    bounds: VoxelNavBounds,
+    clearance: i32,
+    up: Up,
+    changes: &[Change],
     mut solid: impl FnMut(T) -> bool,
 ) -> NavResult<Vec<GridCell<3>>> {
+    // A fixed up touches one column; a radial up can change between
+    // neighbouring cells, so every axis is re-checked.
+    let axes: Vec<IVec3> = match up {
+        Up::Fixed(face) => vec![face.normal()],
+        Up::Radial { .. } => [Face::PosX, Face::PosY, Face::PosZ]
+            .map(Face::normal)
+            .to_vec(),
+    };
+    let reach = clearance.max(1);
     let mut touched: Vec<IVec3> = Vec::new();
     for change in changes
         .iter()
         .filter(|c| usize::from(c.channel) == channel.index())
     {
-        for dy in -clearance.max(1)..=1 {
-            touched.push(change.voxel + IVec3::Y * dy);
+        for n in &axes {
+            for d in -reach..=reach {
+                touched.push(change.voxel + *n * d);
+            }
         }
     }
     touched.sort_by_key(|v| (v.x, v.y, v.z));
@@ -114,7 +171,7 @@ pub fn sync_changes<L: ChunkLayout, T: Value>(
         let Some(cell) = bounds.cell(voxel) else {
             continue;
         };
-        let blocked = !walkable(volume, channel, voxel, clearance, &mut solid);
+        let blocked = !walkable(volume, channel, voxel, clearance, &up, &mut solid);
         if grid.set_blocked(cell, blocked)? {
             dirty.push(cell);
         }

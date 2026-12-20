@@ -60,14 +60,15 @@ pub struct StreamConfig {
 }
 
 impl StreamConfig {
-    /// Minecraft-style column streaming: full chunks at level 33 and below,
-    /// propagation dropped past level 44 (border and generation levels sit
-    /// between). Pair with [`minecraft_statuses`].
-    pub fn minecraft() -> Self {
+    /// Streaming over `neighborhood`: cells at `load_level` and below are
+    /// wanted, and levels up to `load_level + margin` stay in the graph (for
+    /// statuses between "wanted" and "dropped", such as border cells that
+    /// are generated but not simulated).
+    pub fn new(neighborhood: Neighborhood, load_level: u32, margin: u32) -> Self {
         Self {
-            neighborhood: Neighborhood::Columns,
-            max_level: 44,
-            load_level: 33,
+            neighborhood,
+            max_level: load_level + margin,
+            load_level,
             budget: Budget::default(),
         }
     }
@@ -101,17 +102,6 @@ impl StatusLadder {
             .find(|(t, _)| level <= *t)
             .map(|(_, s)| s.as_str())
     }
-}
-
-/// Minecraft's chunk levels: entity ticking at 31 and below, block ticking
-/// at 32, full at 33, and inaccessible (border and generation) above.
-pub fn minecraft_statuses() -> StatusLadder {
-    StatusLadder::new([
-        (31, "entity_ticking"),
-        (32, "block_ticking"),
-        (33, "full"),
-        (44, "inaccessible"),
-    ])
 }
 
 /// Where a resident cell is in its life.

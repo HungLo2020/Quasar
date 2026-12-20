@@ -306,6 +306,7 @@ impl BevelExtractor {
                 tint,
                 flipped: u16::from(ao[0]) + u16::from(ao[2]) < u16::from(ao[1]) + u16::from(ao[3]),
                 size: [1, 1],
+                fine: None,
             });
         }
         if !shape.bevelled {
@@ -488,5 +489,6 @@ fn facet(
         tint,
         flipped: false,
         size: [1, 1],
+        fine: None,
     })
 }

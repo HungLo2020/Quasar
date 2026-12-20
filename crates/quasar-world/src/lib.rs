@@ -1,8 +1,8 @@
 //! Quasar's shared world model.
 //!
 //! * [`cell`]: cells, neighborhoods and the level (dimension) registry.
-//! * [`graph`]: tickets and level-based distance propagation, the generic
-//!   form of Minecraft's chunk ticket system.
+//! * [`graph`]: tickets and level-based distance propagation (player,
+//!   forced and expiring tickets; games map levels to their own statuses).
 //! * [`stream`]: deterministic load and unload plans under per-update,
 //!   in-flight and memory budgets, with level-to-status ladders.
 //! * [`store`]: cell codecs and stores (memory, directory) for save and load.
@@ -32,6 +32,5 @@ pub use runtime::{SOURCE_TICKET, StreamingSource, WorldPlugin, WorldStreams, upd
 pub use store::{CellCodec, CellStore, DirStore, JsonCodec, MemoryStore, Persistence, StoreError};
 pub use stream::{
     Budget, Residency, StatusLadder, StreamConfig, StreamPlan, StreamStats, Streamer,
-    minecraft_statuses,
 };
 pub use worker::{LoadHandle, StoreWorker, WorkerStats};

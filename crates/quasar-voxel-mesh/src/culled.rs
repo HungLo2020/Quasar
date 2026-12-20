@@ -3,7 +3,9 @@
 //! Every output-deciding rule is a trait so a game can reproduce a reference
 //! mesher exactly:
 //!
-//! * [`ModelSource`]: the quads a block emits (in order) for an orientation.
+//! * [`ModelSource`]: the quads a block emits (in order) for an orientation
+//!   and, optionally, its position ([`VariantModels`] picks random variants
+//!   and offsets by position).
 //! * [`FacePolicy`]: whether a quad with a cull face is hidden by its neighbour.
 //! * [`ShadeSource`]: per-vertex ambient occlusion and light.
 //! * [`LayerRouter`]: which render layer receives each quad.
@@ -11,7 +13,7 @@
 //!
 //! Quasar's defaults (driven by a [`BlockCatalog`] and [`ModelLibrary`]) give
 //! standard voxel-game results with 4-level AO and smooth light.
-use crate::quad::{MeshSink, Quad};
+use crate::quad::{FineShade, MeshSink, Quad};
 use quasar_math::{IVec3, Vec2, Vec3};
 use quasar_voxel::{AIR, BlockCatalog, Face, FaceShape, Layer, Orientation, Snapshot};
 
@@ -133,6 +135,127 @@ impl ModelLibrary {
 pub trait ModelSource {
     /// Appends `block`'s quads for `orientation` (already rotated) to `out`.
     fn quads(&self, block: u16, orientation: Orientation, out: &mut Vec<ModelQuad>);
+    /// Appends `block`'s quads at world voxel `position`. Override it for
+    /// models that depend on position (random variants, offsets, connected
+    /// textures); the default ignores the position.
+    fn quads_at(
+        &self,
+        block: u16,
+        orientation: Orientation,
+        position: IVec3,
+        out: &mut Vec<ModelQuad>,
+    ) {
+        let _ = position;
+        self.quads(block, orientation, out);
+    }
+}
+
+/// A well-mixed, deterministic hash of a voxel position and a seed: the
+/// same position always gets the same value, neighbours get unrelated ones.
+pub fn position_hash(position: IVec3, seed: u64) -> u64 {
+    let mut h = seed ^ 0x9e37_79b9_7f4a_7c15;
+    for v in [position.x, position.y, position.z] {
+        h = (h ^ u64::from(v as u32)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h ^= h >> 31;
+    }
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 29)
+}
+
+/// Position-dependent models over another [`ModelSource`]: weighted random
+/// model variants per block (stone that is not all the same) and random
+/// offsets (grass and flowers that do not sit on a grid), both chosen by
+/// [`position_hash`], so a block keeps its look when its chunk is remeshed.
+pub struct VariantModels<'a, M> {
+    pub base: M,
+    pub library: &'a ModelLibrary,
+    pub seed: u64,
+    variants: Vec<Vec<(u32, u32)>>,
+    jitter: Vec<Vec3>,
+}
+
+impl<'a, M: ModelSource> VariantModels<'a, M> {
+    pub fn new(base: M, library: &'a ModelLibrary, seed: u64) -> Self {
+        Self {
+            base,
+            library,
+            seed,
+            variants: Vec::new(),
+            jitter: Vec::new(),
+        }
+    }
+    /// `block` picks one of `models` (library ids) by weight.
+    pub fn variants(mut self, block: u16, models: &[(u32, u32)]) -> Self {
+        let i = usize::from(block);
+        if self.variants.len() <= i {
+            self.variants.resize(i + 1, Vec::new());
+        }
+        self.variants[i] = models.iter().filter(|(w, _)| *w > 0).copied().collect();
+        self
+    }
+    /// `block` moves by up to `max` (block units, per axis) from its cell.
+    pub fn jitter(mut self, block: u16, max: Vec3) -> Self {
+        let i = usize::from(block);
+        if self.jitter.len() <= i {
+            self.jitter.resize(i + 1, Vec3::ZERO);
+        }
+        self.jitter[i] = max;
+        self
+    }
+}
+
+impl<M: ModelSource> ModelSource for VariantModels<'_, M> {
+    fn quads(&self, block: u16, orientation: Orientation, out: &mut Vec<ModelQuad>) {
+        self.base.quads(block, orientation, out);
+    }
+    fn quads_at(
+        &self,
+        block: u16,
+        orientation: Orientation,
+        position: IVec3,
+        out: &mut Vec<ModelQuad>,
+    ) {
+        let start = out.len();
+        let hash = position_hash(position, self.seed);
+        let variants = self
+            .variants
+            .get(usize::from(block))
+            .map_or(&[][..], Vec::as_slice);
+        let total: u64 = variants.iter().map(|(w, _)| u64::from(*w)).sum();
+        let picked = (total > 0)
+            .then(|| {
+                let mut roll = hash % total;
+                variants.iter().find_map(|&(w, model)| {
+                    if roll < u64::from(w) {
+                        Some(model)
+                    } else {
+                        roll -= u64::from(w);
+                        None
+                    }
+                })
+            })
+            .flatten()
+            .and_then(|m| self.library.get(m));
+        match picked {
+            Some(quads) => out.extend(quads.iter().map(|q| q.rotated(orientation))),
+            None => self.base.quads_at(block, orientation, position, out),
+        }
+        let max = self
+            .jitter
+            .get(usize::from(block))
+            .copied()
+            .unwrap_or(Vec3::ZERO);
+        if max != Vec3::ZERO {
+            let unit = |shift: u32| ((hash >> shift) & 0xffff) as f32 / 65535.0 * 2.0 - 1.0;
+            let offset = Vec3::new(unit(16), unit(32), unit(48)) * max;
+            for q in &mut out[start..] {
+                q.positions = q.positions.map(|p| p + offset);
+                // Moved quads no longer lie on the cell boundary.
+                q.cull = None;
+                q.face = q.face.filter(|f| offset[f.axis()] == 0.0);
+            }
+        }
+    }
 }
 
 /// Default models: catalog cubes (with per-face materials) or library models.
@@ -225,23 +348,51 @@ pub struct ShadeInput<'a> {
     pub blocks: &'a Snapshot<u16>,
     pub block_light: Option<&'a Snapshot<u8>>,
     pub sky_light: Option<&'a Snapshot<u8>>,
+    /// Coloured block light (red, green, blue). When set, fine shading
+    /// reads block light from these instead of `block_light`.
+    pub colour_light: Option<[&'a Snapshot<u8>; 3]>,
     /// Per block ID: occludes ambient light (AO) and light sampling.
     pub opaque: &'a [bool],
 }
 
 impl ShadeInput<'_> {
     #[inline]
-    fn opaque_at(&self, p: IVec3) -> bool {
+    pub fn opaque_at(&self, p: IVec3) -> bool {
         let b = self.blocks.at(p.x, p.y, p.z) as usize;
         self.opaque.get(b).copied().unwrap_or(false)
     }
+    /// Block and sky light at a snapshot cell.
     #[inline]
-    fn light_at(&self, p: IVec3) -> (u8, u8) {
+    pub fn light_at(&self, p: IVec3) -> (u8, u8) {
         (
             self.block_light.map_or(0, |s| s.at(p.x, p.y, p.z)),
             self.sky_light.map_or(0, |s| s.at(p.x, p.y, p.z)),
         )
     }
+    /// Red, green, blue block light and sky light at a snapshot cell.
+    #[inline]
+    pub fn light4_at(&self, p: IVec3) -> [f32; 4] {
+        let (b, s) = self.light_at(p);
+        match self.colour_light {
+            Some([r, g, bl]) => [
+                f32::from(r.at(p.x, p.y, p.z)),
+                f32::from(g.at(p.x, p.y, p.z)),
+                f32::from(bl.at(p.x, p.y, p.z)),
+                f32::from(s),
+            ],
+            None => {
+                let b = f32::from(b);
+                [b, b, b, f32::from(s)]
+            }
+        }
+    }
+}
+
+/// One vertex's shading sampled from one layer of cells.
+struct CornerSample {
+    ao: u8,
+    compact: (u8, u8),
+    light: [f32; 4],
 }
 
 /// Fills a quad's AO, light and triangulation.
@@ -252,10 +403,17 @@ pub trait ShadeSource {
 /// Default shading: 4-level vertex AO (side, side, corner) with the
 /// anisotropy-correcting diagonal flip, and smooth light averaged over the
 /// non-opaque cells around each vertex in front of the face.
+///
+/// With [`fine`](Self::fine), quads also carry [`FineShade`]: smooth light
+/// with its fractions, coloured light, and inset faces (slabs, paths) shaded
+/// between their own cell and the cell in front by depth. It costs extra
+/// time per quad, so it is off by default; turn it on when the vertex format
+/// keeps the precision.
 #[derive(Clone, Copy, Debug)]
 pub struct VertexShade {
     pub ao: bool,
     pub smooth_light: bool,
+    pub fine: bool,
 }
 
 impl Default for VertexShade {
@@ -263,6 +421,7 @@ impl Default for VertexShade {
         Self {
             ao: true,
             smooth_light: true,
+            fine: false,
         }
     }
 }
@@ -276,8 +435,81 @@ pub(crate) fn tangents(axis: usize) -> (usize, usize) {
     }
 }
 
-impl ShadeSource for VertexShade {
-    fn shade(&self, input: &ShadeInput<'_>, cell: IVec3, model: &ModelQuad, quad: &mut Quad) {
+impl VertexShade {
+    /// AO and light of the vertex in direction (`side_u`, `side_v`) in the
+    /// layer of cells at `front`.
+    fn corner(
+        &self,
+        input: &ShadeInput<'_>,
+        front: IVec3,
+        side_u: IVec3,
+        side_v: IVec3,
+    ) -> CornerSample {
+        let s1 = input.opaque_at(front + side_u);
+        let s2 = input.opaque_at(front + side_v);
+        let c = input.opaque_at(front + side_u + side_v);
+        let ao = if !self.ao {
+            3
+        } else if s1 && s2 {
+            0
+        } else {
+            3 - (u8::from(s1) + u8::from(s2) + u8::from(c))
+        };
+        if !self.smooth_light {
+            return CornerSample {
+                ao,
+                compact: input.light_at(front),
+                light: input.light4_at(front),
+            };
+        }
+        let mut sum = (0u32, 0u32);
+        let mut fine = [0f32; 4];
+        let mut count = 0u32;
+        for (offset, blocked) in [
+            (IVec3::ZERO, false),
+            (side_u, s1),
+            (side_v, s2),
+            (side_u + side_v, c || (s1 && s2)),
+        ] {
+            if !blocked {
+                let p = front + offset;
+                let (b, s) = input.light_at(p);
+                sum.0 += u32::from(b);
+                sum.1 += u32::from(s);
+                match input.colour_light {
+                    Some([r, g, bl]) => {
+                        fine[0] += f32::from(r.at(p.x, p.y, p.z));
+                        fine[1] += f32::from(g.at(p.x, p.y, p.z));
+                        fine[2] += f32::from(bl.at(p.x, p.y, p.z));
+                    }
+                    None => fine[0] += f32::from(b),
+                }
+                fine[3] += f32::from(s);
+                count += 1;
+            }
+        }
+        let count = count.max(1);
+        if input.colour_light.is_none() {
+            fine[1] = fine[0];
+            fine[2] = fine[0];
+        }
+        CornerSample {
+            ao,
+            compact: ((sum.0 / count) as u8, (sum.1 / count) as u8),
+            light: fine.map(|f| f / count as f32),
+        }
+    }
+}
+
+impl VertexShade {
+    /// The compact-only path (no [`FineShade`]): the fast default.
+    fn shade_compact(
+        &self,
+        input: &ShadeInput<'_>,
+        cell: IVec3,
+        model: &ModelQuad,
+        quad: &mut Quad,
+    ) {
         let Some(face) = model.face.filter(|_| model.shade) else {
             let (b, s) = input.light_at(cell);
             quad.light = [b | (s << 4); 4];
@@ -341,6 +573,78 @@ impl ShadeSource for VertexShade {
     }
 }
 
+impl ShadeSource for VertexShade {
+    fn shade(&self, input: &ShadeInput<'_>, cell: IVec3, model: &ModelQuad, quad: &mut Quad) {
+        if !self.fine {
+            self.shade_compact(input, cell, model, quad);
+            return;
+        }
+        let Some(face) = model.face.filter(|_| model.shade) else {
+            let (b, s) = input.light_at(cell);
+            quad.light = [b | (s << 4); 4];
+            quad.ao = [3; 4];
+            if input.colour_light.is_some() {
+                quad.fine = Some(FineShade {
+                    ao: [1.0; 4],
+                    light: [input.light4_at(cell); 4],
+                });
+            }
+            return;
+        };
+        let n = face.normal();
+        // How far the quad sits inside the cell from its boundary face
+        // (0 = flush with the boundary).
+        let depth = model
+            .positions
+            .iter()
+            .map(|p| {
+                let c = p[face.axis()];
+                if face.is_positive() { 1.0 - c } else { c }
+            })
+            .fold(0f32, f32::max)
+            .clamp(0.0, 1.0);
+        // Compact values: quads flush with the cell boundary sample the
+        // neighbour layer; inset quads sample their own cell.
+        let flush = depth <= 0.001;
+        let front = if flush { cell + n } else { cell };
+        let (ua, va) = tangents(face.axis());
+        let mut fine = FineShade::default();
+        let mut exact = true;
+        for (corner, p) in model.positions.iter().enumerate() {
+            let du = if p[ua] >= 0.5 { 1 } else { -1 };
+            let dv = if p[va] >= 0.5 { 1 } else { -1 };
+            let mut side_u = IVec3::ZERO;
+            side_u[ua] = du;
+            let mut side_v = IVec3::ZERO;
+            side_v[va] = dv;
+            let own = self.corner(input, front, side_u, side_v);
+            quad.ao[corner] = own.ao;
+            let (b, s) = own.compact;
+            quad.light[corner] = (b & 15) | ((s & 15) << 4);
+            // Fine values: inset quads blend the neighbour layer and their
+            // own by depth, so a slab's top is shaded between the two.
+            let (ao, light) = if flush {
+                (f32::from(own.ao) / 3.0, own.light)
+            } else {
+                let out = self.corner(input, cell + n, side_u, side_v);
+                let t = depth;
+                let lerp = |a: f32, b: f32| a * (1.0 - t) + b * t;
+                (
+                    lerp(f32::from(out.ao) / 3.0, f32::from(own.ao) / 3.0),
+                    std::array::from_fn(|i| lerp(out.light[i], own.light[i])),
+                )
+            };
+            let compact = FineShade::from_compact([own.ao; 4], [quad.light[corner]; 4]);
+            exact &= ao == compact.ao[0] && light == compact.light[0];
+            fine.ao[corner] = ao;
+            fine.light[corner] = light;
+        }
+        quad.fine = (!exact).then_some(fine);
+        quad.flipped = u16::from(quad.ao[0]) + u16::from(quad.ao[2])
+            < u16::from(quad.ao[1]) + u16::from(quad.ao[3]);
+    }
+}
+
 /// Picks the render layer of each quad.
 pub trait LayerRouter {
     fn layer(&self, block: u16, quad: &ModelQuad) -> Layer;
@@ -372,6 +676,8 @@ pub struct CulledInput<'a> {
     pub orientation: Option<&'a Snapshot<u8>>,
     pub block_light: Option<&'a Snapshot<u8>>,
     pub sky_light: Option<&'a Snapshot<u8>>,
+    /// Coloured block light (see [`ShadeInput::colour_light`]).
+    pub colour_light: Option<[&'a Snapshot<u8>; 3]>,
     /// Per block ID: occludes AO/light (see [`ShadeInput::opaque`]).
     pub opaque: &'a [bool],
 }
@@ -423,8 +729,10 @@ impl CulledModelExtractor {
             blocks: input.blocks,
             block_light: input.block_light,
             sky_light: input.sky_light,
+            colour_light: input.colour_light,
             opaque: input.opaque,
         };
+        let origin = input.blocks.coord() * n;
         let mut stats = ExtractStats::default();
         let [slow, mid, fast] = self.order.0;
         let orientation_at =
@@ -446,7 +754,7 @@ impl CulledModelExtractor {
                         orientation: orientation_at(cell),
                     };
                     self.scratch.clear();
-                    models.quads(block, own.orientation, &mut self.scratch);
+                    models.quads_at(block, own.orientation, origin + cell, &mut self.scratch);
                     for model in &self.scratch {
                         if let Some(face) = model.cull {
                             let np = cell + face.normal();
@@ -471,6 +779,7 @@ impl CulledModelExtractor {
                             tint: model.tint,
                             flipped: false,
                             size: [1, 1],
+                            fine: None,
                         };
                         shade.shade(&shade_input, cell, model, &mut quad);
                         sink.quad(layers.layer(block, model), &quad);
