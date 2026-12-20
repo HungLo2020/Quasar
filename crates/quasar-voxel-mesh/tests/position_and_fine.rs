@@ -224,8 +224,8 @@ fn inset_faces_blend_shading_by_depth() {
     let top = quads.iter().find(|q| q.normal.y > 0.5).unwrap();
     // Halfway in: half the own cell's light, half the layer above's.
     let fine = top.fine_shade();
-    for corner in 0..4 {
-        assert_eq!(fine.light[corner][0], 8.0, "corner {corner}");
+    for (corner, light) in fine.light.iter().enumerate() {
+        assert_eq!(light[0], 8.0, "corner {corner}");
     }
     // The compact value keeps the old rule (the slab's own cell).
     assert_eq!(top.light[0] & 15, 12);
