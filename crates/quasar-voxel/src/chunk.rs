@@ -30,12 +30,48 @@ pub struct ChannelDef {
     pub policy: Arc<dyn PalettePolicy>,
     /// Derived channels (light, caches) are not part of edit deltas.
     pub derived: bool,
+    /// Resolution: one value per `2^shift` voxels along each axis (0 for
+    /// one value per voxel). See [`Schema::coarse_channel`].
+    pub shift: u8,
+}
+
+impl ChannelDef {
+    /// Values this channel stores per chunk of layout `L`.
+    pub fn stored_len<L: ChunkLayout>(&self) -> usize {
+        coarse_len::<L>(self.shift)
+    }
+}
+
+/// Values per chunk of `L` for a channel of resolution `shift`.
+#[inline]
+pub(crate) fn coarse_len<L: ChunkLayout>(shift: u8) -> usize {
+    if shift == 0 {
+        L::VOLUME
+    } else {
+        let n = (L::EDGE >> shift).max(1);
+        n * n * n
+    }
+}
+
+/// Storage index of chunk-local `local` in a channel of resolution `shift`:
+/// the layout's order at full resolution, otherwise `x`, then `z`, then `y`
+/// over the coarse cells.
+#[inline]
+pub(crate) fn coarse_index<L: ChunkLayout>(shift: u8, local: UVec3) -> usize {
+    if shift == 0 {
+        L::index_of(local)
+    } else {
+        let n = (L::EDGE >> shift).max(1) as u32;
+        let c = local >> u32::from(shift);
+        ((c.y * n + c.z) * n + c.x) as usize
+    }
 }
 
 /// Typed handle to a channel of a [`Schema`].
 #[derive(Debug)]
 pub struct ChannelId<T> {
     index: u16,
+    shift: u8,
     _value: PhantomData<fn() -> T>,
 }
 impl<T> Clone for ChannelId<T> {
@@ -60,10 +96,19 @@ impl<T> ChannelId<T> {
     pub fn index(self) -> usize {
         usize::from(self.index)
     }
-    /// Re-types a raw index. Accessors panic if the raw width does not match.
+    /// The channel's resolution (see [`ChannelDef::shift`]).
+    pub fn shift(self) -> u8 {
+        self.shift
+    }
+    /// Re-types a raw index of a full-resolution channel. Accessors panic if
+    /// the raw width does not match. Use [`Schema::find`] for coarse ones.
     pub fn from_index(index: usize) -> Self {
+        Self::with_shift(index, 0)
+    }
+    fn with_shift(index: usize, shift: u8) -> Self {
         Self {
             index: index as u16,
+            shift,
             _value: PhantomData,
         }
     }
@@ -111,8 +156,27 @@ impl Schema {
             default: default.to_raw().to_u32(),
             policy,
             derived: false,
+            shift: 0,
         });
         ChannelId::from_index(self.channels.len() - 1)
+    }
+    /// Adds a lower-resolution channel: one value per `2^shift` voxels along
+    /// each axis (`shift` 2 stores one value per 4x4x4 block), for data that
+    /// changes slowly across space such as biomes, climate, moisture or
+    /// pathing cost. Reads and writes still take voxel coordinates; a write
+    /// sets the whole coarse cell. `shift` must be smaller than the chunk
+    /// layout's `LOG2` (at most 5).
+    pub fn coarse_channel<T: Value>(
+        &mut self,
+        name: &str,
+        kind: StorageKind,
+        default: T,
+        shift: u8,
+    ) -> ChannelId<T> {
+        assert!(shift <= 5, "coarse channel shift {shift} is above 5");
+        let id = self.channel(name, kind, default);
+        self.channels[id.index()].shift = shift;
+        ChannelId::with_shift(id.index(), shift)
     }
     /// Adds a derived channel (excluded from edit deltas; e.g. light).
     pub fn derived_channel<T: Value>(
@@ -137,7 +201,8 @@ impl Schema {
     /// Channel by name.
     pub fn find<T: Value>(&self, name: &str) -> Option<ChannelId<T>> {
         let index = self.channels.iter().position(|c| c.name == name)?;
-        (self.channels[index].raw == raw_kind::<T::Raw>()).then(|| ChannelId::from_index(index))
+        (self.channels[index].raw == raw_kind::<T::Raw>())
+            .then(|| ChannelId::with_shift(index, self.channels[index].shift))
     }
     pub fn def<T>(&self, id: ChannelId<T>) -> &ChannelDef {
         &self.channels[id.index()]
@@ -260,8 +325,10 @@ impl<L: ChunkLayout> Chunk<L> {
     }
     #[inline]
     pub fn get<T: Value>(&self, id: ChannelId<T>, local: UVec3) -> T {
-        T::from_raw(self.storage(id).get(L::index_of(local)))
+        T::from_raw(self.storage(id).get(coarse_index::<L>(id.shift, local)))
     }
+    /// Reads by storage index (the layout's order; coarse channels use
+    /// their own order, see [`Schema::coarse_channel`]).
     #[inline]
     pub fn get_index<T: Value>(&self, id: ChannelId<T>, index: usize) -> T {
         T::from_raw(self.storage(id).get(index))
@@ -275,7 +342,7 @@ impl<L: ChunkLayout> Chunk<L> {
         local: UVec3,
         value: T,
     ) -> T {
-        self.set_index(schema, id, L::index_of(local), value)
+        self.set_index(schema, id, coarse_index::<L>(id.shift, local), value)
     }
     pub fn set_index<T: Value>(
         &mut self,
@@ -287,7 +354,13 @@ impl<L: ChunkLayout> Chunk<L> {
         let def = &schema.channels()[id.index()];
         let storage = <T::Raw as Raw>::data_mut(&mut self.channels[id.index()])
             .expect("channel raw width mismatch");
-        let old = storage.set(L::VOLUME, index, value.to_raw(), def.kind, &*def.policy);
+        let old = storage.set(
+            def.stored_len::<L>(),
+            index,
+            value.to_raw(),
+            def.kind,
+            &*def.policy,
+        );
         if old != value.to_raw() {
             self.bump();
         }
@@ -301,7 +374,7 @@ impl<L: ChunkLayout> Chunk<L> {
         value: u32,
     ) -> u32 {
         let def = &schema.channels()[channel];
-        let old = self.channels[channel].set_u32(L::VOLUME, index, value, def);
+        let old = self.channels[channel].set_u32(def.stored_len::<L>(), index, value, def);
         if old != value {
             self.bump();
         }
@@ -311,12 +384,13 @@ impl<L: ChunkLayout> Chunk<L> {
     /// most compact storage (uniform when all values match). The fast path
     /// for generators.
     pub fn write_all<T: Value>(&mut self, schema: &Schema, id: ChannelId<T>, values: &[T]) {
+        let def = &schema.channels()[id.index()];
+        let len = def.stored_len::<L>();
         assert_eq!(
             values.len(),
-            L::VOLUME,
-            "write_all needs one value per voxel"
+            len,
+            "write_all needs one value per stored cell"
         );
-        let def = &schema.channels()[id.index()];
         let first = values[0].to_raw();
         let storage = if values.iter().all(|v| v.to_raw() == first) {
             Storage::Uniform(first)
@@ -328,7 +402,7 @@ impl<L: ChunkLayout> Chunk<L> {
             };
             if def.kind != StorageKind::Dense {
                 for (i, v) in raw.iter().enumerate() {
-                    storage.set(L::VOLUME, i, *v, def.kind, &*def.policy);
+                    storage.set(len, i, *v, def.kind, &*def.policy);
                 }
             }
             storage
@@ -344,7 +418,7 @@ impl<L: ChunkLayout> Chunk<L> {
     /// Re-encodes every channel compactly.
     pub fn compact(&mut self, schema: &Schema) {
         for (data, def) in self.channels.iter_mut().zip(schema.channels()) {
-            data.compact(L::VOLUME, def);
+            data.compact(def.stored_len::<L>(), def);
         }
     }
     pub fn memory_bytes(&self) -> usize {
@@ -359,6 +433,11 @@ impl<L: ChunkLayout> Chunk<L> {
     pub(crate) fn data_mut(&mut self) -> &mut [ChannelData] {
         &mut self.channels
     }
+    /// Raw read of a channel at chunk-local `local`.
+    pub fn get_raw_local(&self, schema: &Schema, channel: usize, local: UVec3) -> u32 {
+        let shift = schema.channels()[channel].shift;
+        self.channels[channel].get_u32(coarse_index::<L>(shift, local))
+    }
 }
 
 #[cfg(test)]
@@ -372,5 +451,51 @@ mod tests {
         schema.channel("block", StorageKind::Paletted, 0u16);
         let chunk = Chunk::<crate::layout::Cube16>::new(&schema);
         assert!(chunk.memory_bytes() <= 64, "{}", chunk.memory_bytes());
+    }
+
+    #[test]
+    fn coarse_channels_store_one_value_per_block_of_voxels() {
+        use crate::layout::Cube16;
+        let mut schema = Schema::new();
+        let biome = schema.coarse_channel("biome", StorageKind::Paletted, 0u8, 2);
+        assert_eq!(schema.def(biome).stored_len::<Cube16>(), 64);
+        let mut chunk = Chunk::<Cube16>::new(&schema);
+        chunk.set(&schema, biome, UVec3::new(5, 9, 2), 7);
+        // The whole 4x4x4 cell (4..8, 8..12, 0..4) reads 7.
+        assert_eq!(chunk.get(biome, UVec3::new(4, 8, 0)), 7);
+        assert_eq!(chunk.get(biome, UVec3::new(7, 11, 3)), 7);
+        assert_eq!(chunk.get(biome, UVec3::new(8, 8, 0)), 0);
+        assert_eq!(chunk.get_index(biome, (2 * 4) * 4 + 1), 7);
+        let values: Vec<u8> = (0..64).map(|i| (i % 3) as u8).collect();
+        chunk.write_all(&schema, biome, &values);
+        assert_eq!(chunk.get(biome, UVec3::new(15, 15, 15)), values[63]);
+        assert_eq!(schema.find::<u8>("biome"), Some(biome));
+        assert_eq!(schema.find::<u8>("biome").unwrap().shift(), 2);
+    }
+
+    #[test]
+    fn coarse_channels_work_through_volumes_snapshots_and_the_codec() {
+        use crate::layout::Cube16;
+        use crate::volume::{Snapshot, Volume};
+        use quasar_math::IVec3;
+        let mut schema = Schema::new();
+        let block = schema.channel("block", StorageKind::Paletted, 0u16);
+        let climate = schema.coarse_channel("climate", StorageKind::Dense, 0u8, 3);
+        let mut volume = Volume::<Cube16>::new(schema);
+        volume.set(block, IVec3::new(1, 1, 1), 5);
+        volume.set(climate, IVec3::new(-3, 2, 9), 42);
+        // One value per 8x8x8 cell: -8..0, 0..8, 8..16.
+        assert_eq!(volume.get(climate, IVec3::new(-8, 0, 8)), 42);
+        assert_eq!(volume.get(climate, IVec3::new(-1, 7, 15)), 42);
+        assert_eq!(volume.get(climate, IVec3::new(0, 7, 15)), 0);
+        assert_eq!(volume.get_raw(climate.index(), IVec3::new(-2, 3, 10)), 42);
+        let mut snap = Snapshot::<u8>::default();
+        volume.snapshot(climate, IVec3::new(-1, 0, 0), 1, &mut snap);
+        assert_eq!(snap.at(8, 7, 9), 42);
+        assert_eq!(snap.at(16, 0, 9), 0, "padding reads the next chunk");
+        let chunk = volume.chunk(IVec3::new(-1, 0, 0)).unwrap();
+        let bytes = crate::codec::encode_chunk(volume.schema(), chunk, true);
+        let back = crate::codec::decode_chunk::<Cube16>(volume.schema(), &bytes).unwrap();
+        assert_eq!(back.get(climate, UVec3::new(13, 2, 9)), 42);
     }
 }

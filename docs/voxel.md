@@ -38,6 +38,12 @@ assert_eq!(world.get(block, IVec3::new(3, 4, 5)), 1);
   Uniform chunks cost no per-voxel memory. `channel_with_policy` takes a
   `PalettePolicy` (`FastPalette` or `ThresholdPalette` with `BitPacking`)
   when a game must match an external palette format bit for bit.
+- **Lower-resolution channels.** `schema.coarse_channel(name, kind, default,
+  shift)` stores one value per `2^shift` voxels along each axis (`shift` 2:
+  one per 4x4x4 block, 64 per 16³ chunk) for data that changes slowly, such
+  as biomes, temperature, moisture or pathing cost. Reads, writes, edits,
+  snapshots and the codec still use voxel coordinates; a write sets the
+  whole coarse cell. Visibility and collision need full-resolution channels.
 - **Sources.** `Volume::with_source` attaches a deterministic `VoxelSource`.
   `ensure_chunk` generates missing chunks, and with the `jobs` feature
   `ensure_chunks_parallel` does the same on the job pool, waiting for every

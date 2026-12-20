@@ -251,9 +251,7 @@ impl<L: ChunkLayout> Volume<L> {
     /// Raw read of any channel by index.
     pub fn get_raw(&self, channel: usize, voxel: IVec3) -> u32 {
         match self.chunk(L::chunk_of(voxel)) {
-            Some(chunk) => chunk
-                .channel_data(channel)
-                .get_u32(L::index_of(L::local_of(voxel))),
+            Some(chunk) => chunk.get_raw_local(&self.schema, channel, L::local_of(voxel)),
             None => self.defaults[channel],
         }
     }
@@ -278,7 +276,9 @@ impl<L: ChunkLayout> Volume<L> {
         let derived = self.schema.channels()[channel].derived;
         let schema = self.schema.clone();
         let chunk = self.chunk_mut(coord).expect("ensured");
-        let old = chunk.set_raw(&schema, channel, L::index_of(L::local_of(voxel)), value);
+        let shift = schema.channels()[channel].shift;
+        let index = crate::chunk::coarse_index::<L>(shift, L::local_of(voxel));
+        let old = chunk.set_raw(&schema, channel, index, value);
         if old != value && !derived {
             chunk.mark_edited();
         }
@@ -473,7 +473,27 @@ impl<R: Raw> Snapshot<R> {
                     let chunk = neighbour.expect("non-uniform implies present");
                     let storage = chunk.storage(id);
                     let contiguous_x = <L::Order as crate::layout::IndexOrder>::AXES[0] == 0;
-                    if dx == 0 && dy == 0 && dz == 0 || !contiguous_x {
+                    if id.shift() != 0 {
+                        // Coarse channel: read each voxel through its cell.
+                        for y in y0..y1 {
+                            for z in z0..z1 {
+                                let dst = self.index(
+                                    (x0 + p) as usize,
+                                    (y + p) as usize,
+                                    (z + p) as usize,
+                                );
+                                for x in x0..x1 {
+                                    let local = UVec3::new(
+                                        (x - offset.x) as u32,
+                                        (y - offset.y) as u32,
+                                        (z - offset.z) as u32,
+                                    );
+                                    self.data[dst + (x - x0) as usize] =
+                                        chunk.get(id, local).to_raw();
+                                }
+                            }
+                        }
+                    } else if dx == 0 && dy == 0 && dz == 0 || !contiguous_x {
                         self.scratch.resize(L::VOLUME, R::default());
                         storage.decode_into(&mut self.scratch);
                         for y in y0..y1 {

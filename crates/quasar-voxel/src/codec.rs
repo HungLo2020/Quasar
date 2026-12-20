@@ -152,7 +152,7 @@ pub fn encode_chunk<L: ChunkLayout>(
         w.0.push(1);
         let mut palette: Vec<u32> = Vec::new();
         let mut runs: Vec<(u32, u32)> = Vec::new();
-        data.for_each_u32(L::VOLUME, |_, value| {
+        data.for_each_u32(def.stored_len::<L>(), |_, value| {
             let slot = match palette.iter().position(|p| *p == value) {
                 Some(slot) => slot as u32,
                 None => {
@@ -209,34 +209,35 @@ pub fn decode_chunk<L: ChunkLayout>(schema: &Schema, bytes: &[u8]) -> Result<Chu
                 chunk.data_mut()[index] = uniform_data(def.raw, value);
             }
             1 => {
+                let len = def.stored_len::<L>();
                 let palette_len = r.u()? as usize;
-                if palette_len > L::VOLUME {
+                if palette_len > len {
                     return Err(CodecError::Invalid("palette larger than chunk"));
                 }
                 let palette = (0..palette_len)
                     .map(|_| r.u32())
                     .collect::<Result<Vec<_>, _>>()?;
                 let runs = r.u()? as usize;
-                let mut values = Vec::with_capacity(L::VOLUME);
+                let mut values = Vec::with_capacity(len);
                 for _ in 0..runs {
                     let slot = r.u()? as usize;
                     let n = r.u()? as usize;
                     let value = *palette
                         .get(slot)
                         .ok_or(CodecError::Invalid("palette index"))?;
-                    if values.len() + n > L::VOLUME {
+                    if values.len() + n > len {
                         return Err(CodecError::Invalid("runs exceed chunk volume"));
                     }
                     values.extend(std::iter::repeat_n(value, n));
                 }
-                if values.len() != L::VOLUME {
+                if values.len() != len {
                     return Err(CodecError::Invalid("runs do not cover the chunk"));
                 }
                 edited |= !def.derived && values.iter().any(|v| *v != def.default);
                 let data = &mut chunk.data_mut()[index];
                 for (i, v) in values.iter().enumerate() {
                     if *v != def.default {
-                        data.set_u32(L::VOLUME, i, *v, def);
+                        data.set_u32(len, i, *v, def);
                     }
                 }
             }
