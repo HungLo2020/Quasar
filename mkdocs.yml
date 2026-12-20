@@ -116,6 +116,7 @@ nav:
       - Measurements:
           - measurements/index.md
           - Editor build time: measurements/editor-build.md
+  - Checks and releases: releasing.md
   - Changelog:
       - changelog/CHANGELOG.md
       - Release pages: changelog/changelog/index.md

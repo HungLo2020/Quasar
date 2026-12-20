@@ -17,12 +17,18 @@ def gh_json(arguments):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("commit", nargs="?", help="Commit SHA (defaults to HEAD)")
-    parser.add_argument("--timeout", type=int, default=3600, help="Overall timeout in seconds")
-    parser.add_argument("--interval", type=int, default=10, help="Polling interval in seconds")
+    parser.add_argument("--repo", default="HungLo2020/Quasar", help="owner/name on GitHub")
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=3 * 3600,
+        help="Overall timeout in seconds (Full checks and its release job included)",
+    )
+    parser.add_argument("--interval", type=int, default=30, help="Polling interval in seconds")
     parser.add_argument(
         "--settle",
         type=int,
-        default=15,
+        default=60,
         help="Seconds to keep polling after all known runs complete, to catch late-triggered workflows",
     )
     parser.add_argument(
@@ -33,8 +39,9 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    commit = args.commit or subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], text=True
+    # The runs API matches only full SHAs.
+    commit = subprocess.check_output(
+        ["git", "rev-parse", f"{args.commit or 'HEAD'}^{{commit}}"], text=True
     ).strip()
     started = time.monotonic()
     waiting_for_first_run = True
@@ -47,18 +54,21 @@ def main() -> int:
             print(f"error: timed out after {args.timeout}s waiting for workflows", file=sys.stderr)
             return 2
         try:
-            runs = gh_json(
-                [
-                    "run",
-                    "list",
-                    "--commit",
-                    commit,
-                    "--limit",
-                    "100",
-                    "--json",
-                    "databaseId,workflowName,status,conclusion,url",
-                ]
+            # REST through `gh api`: `gh run list` needs GraphQL, which some
+            # agent environments refuse.
+            data = gh_json(
+                ["api", f"repos/{args.repo}/actions/runs?head_sha={commit}&per_page=100"]
             )
+            runs = [
+                {
+                    "databaseId": run["id"],
+                    "workflowName": run["name"],
+                    "status": run["status"],
+                    "conclusion": run["conclusion"],
+                    "url": run["html_url"],
+                }
+                for run in data.get("workflow_runs", [])
+            ]
         except FileNotFoundError:
             print("error: gh is not installed", file=sys.stderr)
             return 2

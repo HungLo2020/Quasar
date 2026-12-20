@@ -1,7 +1,8 @@
 name: Check
-# A last-ditch catch for breakage, not the release gate: the update-and-push
-# skill runs the local checks and tools/full_checks.py (feature matrix, GPU,
-# native X11, demos, docs). Keeps no caches or artifacts.
+# The quick check on every push and pull request. The release gate is the
+# Full checks workflow (full-checks.yml: every tools/full_checks.py section,
+# GPU, native X11, demos, docs), which also tags releases once this workflow
+# and its own jobs pass (docs/releasing.md). Keeps no caches or artifacts.
 on:
   push:
     branches: [main]
@@ -28,6 +29,7 @@ jobs:
       # has no section in docs/changelog (tools/changelog.py).
       - run: python3 tools/changelog.py self-test
       - run: python3 tools/changelog.py check
+      - run: python3 tools/release.py self-test
       # Default lints on every crate and target; tools/full_checks.py adds the
       # per-feature clippy matrix.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

@@ -57,10 +57,13 @@ same device/driver and compare distributions, not absolute numbers across hosts.
   ignored Vulkan render test (`.png` headless screenshot is also supported).
 - Starfall tests assert non-uniform 3D+HUD pixels, >10 draws, exact replay and
   deterministic state hashes.
-- The current GitHub workflow runs formatting and the ordinary workspace tests
-  on Linux, plus selected compile checks on Windows/macOS. It does not run the
-  ignored GPU tests or native rendering/benchmark matrix. Those checks are
-  available locally through `tools/full_checks.py` or individual test commands.
+- The Check workflow runs formatting and the ordinary workspace tests on Linux,
+  plus selected compile checks on Windows/macOS. The Full checks workflow runs
+  the ignored GPU tests and the native rendering/benchmark matrix on Mesa's
+  software Vulkan and GL on every push to `main` ([checks and
+  releases](releasing.md)); they also run locally through
+  `tools/full_checks.py` or individual test commands. Software rendering proves
+  correctness, not GPU performance.
 - `ProfileThresholds::check` remains opt-in. `BenchmarkSession` applies configured
   limits in live Nightwatch runs; native validation verifies a threshold failure
   writes its artifact, releases resources and exits unsuccessfully. Other example

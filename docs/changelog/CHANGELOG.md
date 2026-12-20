@@ -9,8 +9,9 @@ under "Unreleased".
 
 How it works: the release commit (the `update-and-push` skill in `.agents/skills`) bumps the version and writes
 its section in the same commit, so the tag `vX.Y.Z` holds its own changelog entry. `python3 tools/changelog.py
-check` runs in CI and fails while the workspace version in `Cargo.toml` has no section, and a release is tagged
-only after CI is green. `python3 tools/changelog.py notes X.Y.Z` prints a release's notes.
+check` runs in CI and fails while the workspace version in `Cargo.toml` has no section. When every workflow on
+the release commit is green, the Full checks workflow tags it and publishes the section
+(`python3 tools/changelog.py notes X.Y.Z`) as the GitHub release notes; see [Checks and releases](../releasing.md).
 
 ## Releases
 

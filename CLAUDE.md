@@ -9,3 +9,7 @@
   the project owner has said to.
 - Stress-test voxel work with the existing `examples/voxel-blocks`
   (`budgets.json`, `tools/check_budgets.py`); don't add another block game.
+- Every push to `main` runs the Full checks workflow (the whole
+  `tools/full_checks.py` matrix on GitHub Actions). A release commit
+  (`Release Quasar X.Y.Z`) is tagged and published by that workflow, never by
+  hand: [docs/releasing.md](docs/releasing.md).

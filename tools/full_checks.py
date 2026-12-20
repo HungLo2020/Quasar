@@ -8,6 +8,13 @@ before it was cut down to a last-ditch catch. Run it locally before a release
     python3 tools/full_checks.py --list       # sections and steps
     python3 tools/full_checks.py -s gpu-composition --keep-going
     python3 tools/full_checks.py --clean-between   # small disks: clean target/ per section
+    python3 tools/full_checks.py --clean-below 22  # small disks: clean target/ when free space < 22 GB
+    python3 tools/full_checks.py -s desktop --shard 2/3   # every third step, from the second
+
+GitHub Actions runs every section on each push to main, split into parallel
+jobs with `--shard` (.github/workflows/full-checks.yml); a green run on a
+release commit tags and publishes the release (docs/releasing.md).
+Each step builds what it needs, so any shard can run on its own.
 
 Steps that ran under `xvfb-run` use it when installed, run on the current
 display otherwise (except the forced-scale X11 check, which needs Xvfb), and
@@ -279,7 +286,7 @@ SECTIONS: list[list] = [
             ],
             [
                 "Verify DPI-scaled physical metadata",
-                "xvfb-run -a env WINIT_X11_SCALE_FACTOR=2 QUASAR_X11_TESTS=1 cargo test --locked -p quasar-window --test x11_native -- --test-threads=1\nxvfb-run -a env WINIT_X11_SCALE_FACTOR=2 python3 tools/x11_window_smoke.py --timeout 15"
+                "cargo build --locked -p quasar-window --example desktop_identity\nxvfb-run -a env WINIT_X11_SCALE_FACTOR=2 QUASAR_X11_TESTS=1 cargo test --locked -p quasar-window --test x11_native -- --test-threads=1\nxvfb-run -a env WINIT_X11_SCALE_FACTOR=2 python3 tools/x11_window_smoke.py --timeout 15"
             ],
             [
                 "cargo clippy --workspace --all-targets --locked -- -D warnings",
@@ -515,6 +522,17 @@ def main() -> int:
     parser.add_argument("--keep-going", action="store_true", help="continue after a failing step")
     parser.add_argument("--list", action="store_true", help="list sections and steps")
     parser.add_argument(
+        "--shard",
+        metavar="K/N",
+        help="run only steps K, K+N, K+2N, ... (1-based) of each selected section",
+    )
+    parser.add_argument(
+        "--clean-below",
+        type=float,
+        metavar="GB",
+        help="run `cargo clean` before a step when the disk has less than GB gigabytes free",
+    )
+    parser.add_argument(
         "--clean-between",
         action="store_true",
         help="run `cargo clean` after each section (keeps target/ small on space-limited machines)",
@@ -524,15 +542,30 @@ def main() -> int:
     for wanted in args.section or []:
         if wanted not in names:
             parser.error(f"unknown section {wanted!r}; choose from {', '.join(names)}")
+    shard, shards = 1, 1
+    if args.shard:
+        try:
+            shard, shards = (int(part) for part in args.shard.split("/"))
+        except ValueError:
+            parser.error("--shard takes K/N, for example 2/3")
+        if not 1 <= shard <= shards:
+            parser.error("--shard K/N needs 1 <= K <= N")
     failed: list[str] = []
     skipped: list[str] = []
     for name, steps in SECTIONS:
         if args.section and name not in args.section:
             continue
-        for label, script in steps:
+        for index, (label, script) in enumerate(steps):
+            if index % shards != shard - 1:
+                continue
             if args.list:
                 print(f"{name}: {label}")
                 continue
+            if args.clean_below is not None:
+                free_gb = shutil.disk_usage(ROOT).free / 1e9
+                if free_gb < args.clean_below:
+                    print(f"== {free_gb:.1f} GB free: cargo clean", flush=True)
+                    subprocess.run(["cargo", "clean"], cwd=ROOT, check=False)
             runnable, reason = prepare(script)
             if runnable is None:
                 skipped.append(f"{name}: {label} ({reason})")

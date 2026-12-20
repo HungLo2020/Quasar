@@ -1,0 +1,130 @@
+name: Full checks
+
+# The release gate: every section of tools/full_checks.py (feature matrix,
+# optional-feature tests, native X11, GPU on Mesa's lavapipe Vulkan and
+# llvmpipe GL, demos, benchmarks and budgets, docs), split into parallel
+# cached jobs. Runs on every push to main. When the pushed commit is a release
+# commit ("Release Quasar X.Y.Z", see docs/releasing.md) whose tag does not
+# exist yet, the release job waits for every other workflow on the commit,
+# then creates the vX.Y.Z tag and its GitHub release page from the changelog.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Tag and publish the workspace version from this commit if its tag is missing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One run at a time per branch; a newer push waits, and replaces any older
+# run that has not started. A release commit gets its own group, so a later
+# push can never replace it before it is tagged.
+concurrency:
+  group: full-checks-${{ github.ref }}${{ startsWith(github.event.head_commit.message, 'Release Quasar ') && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # No debug info: a third of the build time and most of target/'s size.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          FORCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.release && 'true' || 'false' }}
+        run: python3 tools/release.py plan
+
+  checks:
+    name: ${{ matrix.name }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Sections with many steps are split round-robin with --shard;
+          # every step builds what it needs, so shards are independent.
+          - { name: headless 1/2, args: -s headless --shard 1/2 }
+          - { name: headless 2/2, args: -s headless --shard 2/2 }
+          - { name: desktop 1/4, args: -s desktop --shard 1/4 }
+          - { name: desktop 2/4, args: -s desktop --shard 2/4 }
+          - { name: desktop 3/4, args: -s desktop --shard 3/4 }
+          - { name: desktop 4/4, args: -s desktop --shard 4/4 }
+          - { name: retro-2d, args: -s retro-2d }
+          - { name: gpu-composition 1/2, args: -s gpu-composition --shard 1/2 }
+          - { name: gpu-composition 2/2, args: -s gpu-composition --shard 2/2 }
+          - { name: voxel, args: -s voxel }
+          - { name: engine 1/2, args: -s engine --shard 1/2 }
+          - { name: engine 2/2, args: -s engine --shard 2/2 }
+          - { name: audio-native and wiki, args: -s audio-native -s wiki }
+    steps:
+      - name: Free disk space
+        # The runner image's SDKs Quasar never uses; frees about 30 GB.
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h /
+      - uses: actions/checkout@v4
+        with:
+          # changelog.py check --tags reads the release tags.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy, rust-analyzer
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-0 libasound2-dev libwayland-dev \
+            libx11-dev libxrandr-dev libxi-dev libxcursor-dev libvulkan-dev libudev-dev \
+            mesa-vulkan-drivers libegl1 libgles2 libgl1-mesa-dri \
+            xvfb x11-utils xdotool x11-xkb-utils
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: full-${{ matrix.name }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: tools/full_checks.py ${{ matrix.args }}
+        run: python3 tools/full_checks.py --keep-going --clean-below 6 ${{ matrix.args }}
+      - name: Disk left
+        if: always()
+        run: df -h /
+
+  release:
+    name: Tag and publish v${{ needs.plan.outputs.version }}
+    needs: [plan, checks]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Wait for every other workflow on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release.py wait --sha "$GITHUB_SHA" --exclude-run "$GITHUB_RUN_ID"
+      - name: Create the tag and release page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: python3 tools/release.py publish --version "$VERSION" --sha "$GITHUB_SHA"

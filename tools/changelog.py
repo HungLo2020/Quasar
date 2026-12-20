@@ -18,7 +18,8 @@ Changes on main that are not released yet sit at the top of the newest page unde
 
 The release commit (the update-and-push skill) holds the version bump and its section, so the
 tag vX.Y.Z contains its own changelog. CI runs `check`, which fails while the workspace
-version in Cargo.toml has no section, and the skill tags only a commit whose CI is green.
+version in Cargo.toml has no section, and the Full checks workflow tags only a release commit whose
+every workflow is green, publishing `notes` as its release page (tools/release.py, docs/releasing.md).
 """
 from __future__ import annotations
 

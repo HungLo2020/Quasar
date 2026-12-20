@@ -67,6 +67,7 @@ made on.
 ## Project records
 
 - [Changelog](changelog/CHANGELOG.md): what changed in each release
+- [Checks and releases](releasing.md): what CI runs and how a release is tagged
 - [History](history/index.md): audits, migration guides and implementation reports
 - [Benchmarks](benchmarks/index.md) and [Measurements](measurements/index.md)
 - [Maintaining this wiki](wiki.md)

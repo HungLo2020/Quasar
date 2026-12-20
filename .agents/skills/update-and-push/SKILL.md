@@ -1,18 +1,20 @@
 ---
 name: update-and-push
-description: Bumps the Quasar workspace version (third/patch digit by default), writes the required changelog section, verifies the tree, commits and pushes it, waits for every GitHub workflow to succeed, then tags that commit as vX.Y.Z and publishes its release notes. Use when the user says "update and push", "ship it", "cut a release", "bump the version", "push and tag", or asks to publish the current state.
+description: Bumps the Quasar workspace version (third/patch digit by default), writes the required changelog section, commits it as "Release Quasar X.Y.Z" and pushes it, then waits while GitHub Actions runs the full check matrix and, when everything is green, tags that commit as vX.Y.Z and publishes its release notes. Use when the user says "update and push", "ship it", "cut a release", "bump the version", "push and tag", or asks to publish the current state.
 license: MIT
 compatibility: Requires git, cargo, python3, and an authenticated GitHub CLI (gh).
 metadata:
   author: Quasar
-  version: "1.1"
+  version: "2.0"
 ---
 
 # Update and push
 
 Ship the current tree as a versioned Quasar release. Keep the steps in order:
-bump → changelog → verify → push → CI green → tag. Tagging last means every
-`vX.Y.Z` tag points at a commit whose workflows are known to pass.
+bump → changelog → push → full checks green → tag. You never push the tag:
+the Full checks workflow tags and publishes the release commit itself once
+every job on it has passed (docs/releasing.md), so every `vX.Y.Z` tag points
+at a commit whose workflows are known to pass.
 
 **Every release needs a changelog (required).** The release commit holds the
 version bump and that version's section in `docs/changelog`, so the tag
@@ -43,14 +45,12 @@ Copy this checklist into your response and tick items off:
 - [ ] 2. Bump root workspace version
 - [ ] 3. Write the changelog section
 - [ ] 3b. Refresh Cargo.lock
-- [ ] 4. run fmt + tests + clippy + verify scripts
-- [ ] 5. Commit
-- [ ] 6. Push branch
-- [ ] 7. Wait for all workflows on the commit
-- [ ] 8. Create and push vX.Y.Z tag
-- [ ] 9. Publish the GitHub release with the changelog notes
-- [ ] 10. Confirm no tag-triggered workflow runs
-- [ ] 11. Report version, commit, tag, changelog section, and CI results
+- [ ] 4. Quick local checks (fmt, changelog)
+- [ ] 5. Commit as "Release Quasar X.Y.Z"
+- [ ] 6. Push main
+- [ ] 7. Wait for every workflow; Full checks tags and publishes
+- [ ] 8. Confirm the tag and release page
+- [ ] 9. Report version, commit, tag, release URL, and CI results
 ```
 
 ### 1. Inspect
@@ -110,7 +110,7 @@ python3 tools/changelog.py notes X.Y.Z
 ```
 
 `check` must pass (no TODO, at least one change, pages and indexes in order);
-`notes` prints the release notes exactly as step 9 publishes them.
+`notes` prints the release notes exactly as the release job publishes them.
 
 ### 3b. Refresh Cargo.lock
 
@@ -126,29 +126,26 @@ The lock diff should contain only the workspace package versions (`pong`,
 `tilequest`, `quasar-*`, `vulkanic-gal`). If dependencies changed unexpectedly,
 stop and investigate instead of hand-editing the lockfile.
 
-### 4. Verify
+### 4. Quick local checks
 
-These local checks are the release gate; CI is only a light last-ditch catch.
-Do not continue if a command you can run fails. On a shared desktop, run the
-heavy ones under a memory limit (`systemd-run --user --scope -p MemoryMax=8G
--p MemorySwapMax=0 ...`).
+The release gate is the **Full checks** workflow on GitHub Actions
+(`.github/workflows/full-checks.yml`): every section of `tools/full_checks.py`
+(feature matrix, optional-feature tests, native X11, GPU on Mesa's software
+Vulkan and GL, demos, benchmarks and budgets, docs) in parallel cached jobs,
+on every push to main. Do not run `tools/full_checks.py` locally for a release;
+run only the quick checks that catch a bad release commit before it is pushed:
 
 ```bash
 cargo fmt --all -- --check
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-python3 tools/verify_pong.py
-python3 tools/verify_tilemap.py
-python3 tools/full_checks.py --keep-going
+python3 tools/changelog.py check --tags
+python3 tools/release.py self-test
 ```
 
-`tools/full_checks.py` runs the feature matrix, optional-feature tests, native
-X11, GPU, demo and documentation checks. Its GPU and window steps need a
-Vulkan device, OpenGL and a display (Xvfb when installed); it reports steps it
-skips. If a graphics environment is unavailable, say so; never claim they ran.
-Fix failures, rerun the affected command, and include the fix in the release
-commit. Check `git status` afterwards and leave ignored artifacts such as
-`target/`, `dist/`, and `data/` out of the commit.
+(`cargo check` already ran in step 3b.) To reproduce a CI failure locally, run
+the failing job's command, for example
+`python3 tools/full_checks.py -s desktop --shard 2/4 --keep-going`.
+Check `git status` afterwards and leave ignored artifacts such as `target/`,
+`dist/`, and `data/` out of the commit.
 
 ### 5. Commit
 
@@ -158,11 +155,11 @@ git commit -m "Release Quasar X.Y.Z"
 git show --stat --oneline HEAD
 ```
 
-The commit must contain the version bump, `Cargo.lock`, the release
-references and the changelog section.
-
-Match the existing release style. Do not amend a commit that is already pushed
-unless the user explicitly asks.
+The subject must start with exactly `Release Quasar X.Y.Z`: that is what tells
+the Full checks workflow to tag and publish this commit. The commit must
+contain the version bump, `Cargo.lock`, the release references and the
+changelog section. Do not amend a commit that is already pushed unless the
+user explicitly asks.
 
 ### 6. Push
 
@@ -171,83 +168,71 @@ git push origin HEAD
 git rev-parse HEAD
 ```
 
-Never force-push. Save the printed SHA for the remaining steps.
+Never force-push. Save the printed SHA for the remaining steps. Do not push a
+tag: the workflow creates it.
 
-### 7. Wait for workflows on the commit
-
-```bash
-python3 .agents/skills/update-and-push/scripts/wait_for_checks.py
-```
-
-The script polls every workflow run for `HEAD` until all complete and exits
-non-zero if any run fails or is cancelled. If a run fails:
-
-```bash
-gh run view <run-id> --log-failed
-```
-
-Fix the cause, commit, push, and repeat from step 4. Tag only when the current
-tip commit is green. Treat `skipped` and `neutral` as acceptable; `cancelled`
-and `failure` are not.
-
-### 8. Tag the green commit
-
-Existing Quasar tags are lightweight and look like `v0.2.1`:
-
-```bash
-git tag "vX.Y.Z"
-git push origin "vX.Y.Z"
-```
-
-The tag must point at the commit that passed CI. Verify it:
-
-```bash
-git rev-parse HEAD
-git ls-remote --tags origin "refs/tags/vX.Y.Z"
-```
-
-### 9. Publish the GitHub release
-
-The release notes are the changelog section; `notes` refuses a missing,
-empty or TODO section.
-
-```bash
-python3 tools/changelog.py notes X.Y.Z > /tmp/quasar-X.Y.Z-notes.md
-gh release create "vX.Y.Z" --verify-tag --title "Quasar X.Y.Z" \
-  --notes-file /tmp/quasar-X.Y.Z-notes.md --latest
-gh release view "vX.Y.Z" --json tagName,isLatest
-```
-
-`--verify-tag` makes sure the release uses the tag from step 8 instead of
-creating a new one. If the release cannot be created, report it; the tag and
-the changelog in it still stand.
-
-### 10. Confirm no tag-triggered workflow runs
-
-CI runs on pushes to `main` and on pull requests, not on tags, so the tag
-starts no workflow. If one does run for it (a workflow changed), wait for it:
+### 7. Wait for every workflow, including the release job
 
 ```bash
 python3 .agents/skills/update-and-push/scripts/wait_for_checks.py
 ```
 
-If a tag-triggered run fails, report it and ask before deleting or moving the
-tag. A published tag should be treated as immutable.
+The script polls every workflow run for `HEAD` (through `gh api`) until all
+complete and exits non-zero if any run fails or is cancelled. Full checks
+takes about 40 minutes; its last job, **Tag and publish vX.Y.Z**, waits for
+the commit's other workflows (Check, Wiki Pages), then creates the `vX.Y.Z`
+tag on this exact commit and the GitHub release page with the changelog
+section as its notes. It runs only when the subject starts with `Release
+Quasar X.Y.Z` and the tag does not exist yet, so a tag always points at a
+commit whose every workflow passed.
 
-### 11. Report
+If a run fails, read its failed job's log:
+
+```bash
+gh api "repos/HungLo2020/Quasar/actions/runs/RUN_ID/jobs?per_page=100" \
+  --jq '.jobs[] | select(.conclusion=="failure") | [.id,.name] | @tsv'
+gh api "repos/HungLo2020/Quasar/actions/jobs/JOB_ID/logs" | tail -200
+```
+
+Fix the cause and push the fix as a new commit whose subject again starts with
+the release subject, for example `Release Quasar X.Y.Z (retry: fix clippy on
+1.101)`, then repeat this step. A commit with any other subject is checked but
+never released. A release run that was cancelled can be re-run with
+`gh api -X POST repos/HungLo2020/Quasar/actions/runs/RUN_ID/rerun`.
+
+### 8. Confirm the tag and release page
+
+```bash
+git fetch --tags origin
+git rev-parse "vX.Y.Z^{commit}"     # must be the SHA from step 6 (or the retry)
+gh api repos/HungLo2020/Quasar/releases/tags/vX.Y.Z --jq '.html_url'
+```
+
+The tag is lightweight, like every earlier Quasar tag. Tags and releases made
+by the workflow's token start no further workflow runs.
+
+If the workflow cannot publish (for example the repository's Actions token is
+limited to read access), the release job fails and says why; report it rather
+than tagging by hand, unless the user asks for the manual fallback
+(`git tag vX.Y.Z SHA && git push origin vX.Y.Z`, then
+`gh release create vX.Y.Z --verify-tag --title "Quasar X.Y.Z" --notes-file
+<(python3 tools/changelog.py notes X.Y.Z) --latest`). Running Full checks by
+hand from the Actions tab with "release" ticked publishes the workspace
+version from the chosen commit of main when its tag is missing.
+
+### 9. Report
 
 Give the user:
 
 - old → new version
 - commit SHA and commit subject
-- tag name and that it was pushed
-- the changelog section (page and heading) and the GitHub release URL
-- workflow names and final conclusions
-- any checks that could not run locally and why
+- tag name and the GitHub release URL
+- the changelog section (page and heading)
+- workflow names, final conclusions and how long Full checks took
 
 ## Failure rules
 
-- Never tag before the commit's workflows are green.
+- Never tag before the commit's workflows are green; let the workflow tag.
 - Never release without a changelog section for the version; never paper over
   `tools/changelog.py check` failing.
 - Never reuse, move, or force-push an existing tag.
