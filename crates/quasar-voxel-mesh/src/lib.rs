@@ -15,6 +15,8 @@
 //!   with sloped tops that flow downhill.
 //! * [`HeightfieldMesher`]: coarse blocky heightfields for far terrain
 //!   beyond the loaded area.
+//! * [`LayeredMesher`]: far terrain from columns with several solid spans
+//!   (overhangs, caves, floating islands), split into packable slices.
 //!
 //! Output encodes to compact GPU formats ([`PackedQuad`], [`ModelVertex`],
 //! [`PackedSmoothVertex`]) with matching WGSL decoders in [`WGSL_FORMATS`];
@@ -25,6 +27,7 @@ mod fluid;
 mod format;
 mod greedy;
 mod heightfield;
+mod layered;
 mod quad;
 #[cfg(feature = "jobs")]
 mod queue;
@@ -48,6 +51,7 @@ pub use greedy::{
     CatalogGreedy, GREEDY_MAX_MATERIAL, GreedyExtractor, GreedyMaterials, GreedyOptions,
 };
 pub use heightfield::{Column, ColumnSampler, HeightTile, HeightfieldMesher};
+pub use layered::{LAYER_SLICE, LayerSampler, LayeredMesher, LayeredSlice, LayeredTile, Segment};
 pub use quad::{
     CountingSink, FineShade, LayerBuffers, MeshBuffers, MeshSink, Quad, SmoothVertex, record_mesh,
 };

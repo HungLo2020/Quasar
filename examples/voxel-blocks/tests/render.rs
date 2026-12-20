@@ -162,7 +162,27 @@ fn far_terrain_fills_the_ground_beyond_the_loaded_area() {
         restored == without,
         "near-only image changed after removing far terrain"
     );
-    check("far_terrain", with);
+    check("far_terrain", with.clone());
+
+    // Layered columns draw the same ground plus tree crowns, and clear the
+    // same way.
+    graphics.far_layered = true;
+    graphics.set_far_levels(4);
+    while graphics.update_far(&gpu, &world).unwrap() > 0 {}
+    let layered_stats = graphics.far_stats;
+    assert_eq!(layered_stats.tiles, stats.tiles, "same tile selection");
+    assert!(
+        layered_stats.quads > stats.quads,
+        "crowns add faces: {layered_stats:?} vs {stats:?}"
+    );
+    let layered = frame(&gpu, &mut graphics, &target, &mut world);
+    assert!(
+        sky(&layered) <= sky(&with) + (SIZE.0 * SIZE.1 / 500) as usize,
+        "layered far terrain covers as much as the heightfield"
+    );
+    graphics.set_far_levels(0);
+    let restored = frame(&gpu, &mut graphics, &target, &mut world);
+    assert!(restored == without, "layered far slices all removed");
     target.release(&gpu).unwrap();
     graphics.release(&gpu).unwrap();
     gpu.wait().unwrap();

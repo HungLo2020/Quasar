@@ -232,11 +232,25 @@ Ground beyond the loaded area draws as coarse heightfield tiles:
   faces merged along rows, side faces toward lower neighbours, and skirts on
   the tile border so tiles of different levels meet without cracks. Quads
   pack as `PackedQuad`s.
+- `quasar_voxel_mesh::LayeredMesher` meshes columns with several solid
+  spans instead, for terrain one height per column can't show: overhangs,
+  arches, cave mouths, floating islands, tree crowns. A `LayerSampler`
+  appends each cell's `Segment`s (`bottom..=top` with top, side and bottom
+  materials); every span gets its top, its exposed bottom and the parts of
+  its sides the neighbouring column leaves open. Span ends round to whole
+  cells but a span never vanishes. Border sides get skirts (openings reach
+  `skirt` cells lower and a band under each top is always drawn), and tiles
+  are cut into vertical `LayeredSlice`s of `LAYER_SLICE` cells, so any world
+  height packs as `PackedQuad`s. The sampler can read the game's generator,
+  loaded chunks or its own saved far-terrain store.
 - `quasar_render_voxel::FarTerrain` keeps the tiles on their own grid as LOD
   geometry (`ChunkKey::level`, placement scale `2^level`), meshing and
-  uploading nearest tiles first within a per-update budget.
+  uploading nearest tiles first within a per-update budget. `update` takes a
+  `ColumnSampler`, `update_layered` a `LayerSampler` (each slice is its own
+  key, `chunk.y` = slice index).
 
-Voxel Blocks shows it with `--far N`; `tests/render.rs` there checks retained
+Voxel Blocks shows it with `--far N` (add `--far-layered` for layered
+columns with tree crowns); `tests/render.rs` there checks retained
 terrain (no uploads without edits, one edit re-uploads only its chunks), that
 GPU-culled and CPU fallback frames are identical, and golden images of both.
 

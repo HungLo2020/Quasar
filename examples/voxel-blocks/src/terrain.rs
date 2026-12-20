@@ -285,3 +285,52 @@ impl quasar_voxel_mesh::ColumnSampler for Terrain {
         }
     }
 }
+
+/// Layered far columns (`--far-layered`): the ground as one span and, at
+/// fine levels, tree crowns as leaf spans floating over it, with the trunk
+/// as its own span under the crown's centre.
+impl quasar_voxel_mesh::LayerSampler for Terrain {
+    fn sample(&self, x: i32, z: i32, step: i32, out: &mut Vec<quasar_voxel_mesh::Segment>) {
+        use crate::content::tex;
+        use quasar_voxel_mesh::{ColumnSampler, Segment};
+        let ground = ColumnSampler::sample(self, x, z, step);
+        out.push(Segment {
+            bottom: 0,
+            top: ground.height,
+            top_material: ground.top,
+            side_material: ground.side,
+            bottom_material: tex::STONE,
+        });
+        if step > 2 {
+            return;
+        }
+        let (cx, cz) = (x + step / 2, z + step / 2);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                let (tx, tz) = (cx + dx, cz + dz);
+                let Some(base) = self.tree_at(tx, tz) else {
+                    continue;
+                };
+                let top = base + 4 + (hash2(self.seed ^ 5, tx, tz) % 2) as i32;
+                if (dx, dz) == (0, 0) {
+                    out.push(Segment {
+                        bottom: base + 1,
+                        top: top - 2,
+                        top_material: tex::LOG_TOP,
+                        side_material: tex::LOG_SIDE,
+                        bottom_material: tex::LOG_TOP,
+                    });
+                }
+                if dx.abs() <= 2 && dz.abs() <= 2 {
+                    let crown = if dx.abs() <= 1 && dz.abs() <= 1 {
+                        top + 1
+                    } else {
+                        top
+                    };
+                    out.push(Segment::solid(top - 1, crown, tex::LEAVES));
+                }
+                return;
+            }
+        }
+    }
+}
