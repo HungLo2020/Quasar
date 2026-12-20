@@ -15,7 +15,7 @@ wiki page that explains how to use it.
 | [`quasar-ecs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ecs) | ECS facade over standalone `bevy_ecs` with ordered entity lists, game IDs and fixed-slot pools | [ECS benchmark](benchmarks/ecs.md) |
 | [`quasar-ecs-macros`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ecs-macros) | Derive macros behind `quasar-ecs`; use them through `quasar-ecs` or `quasar` | - |
 | [`quasar-world`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-world) | Levels, cells, tickets, budgeted deterministic streaming and cell persistence | [World model](world.md) |
-| [`quasar-voxel-world`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel-world) | Voxel backend for the world model: section policies, Minecraft light rules, generation pipeline | [Voxel backend](voxel-world.md) |
+| [`quasar-voxel-world`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel-world) | Voxel backend for the world model: section policies, configurable light (colour channels, any sky direction, per-side blocking), generation pipeline | [Voxel backend](voxel-world.md) |
 | [`quasar-brush`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-brush) | Brush world backend: convex brushes, box traces, cells and portals, JSON maps | [Brush backend](brush.md) |
 | [`quasar-components`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-components) | Transforms with hierarchy, spatial sections, replication data, save/load | - |
 | [`quasar-scene`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-scene) | Versioned scene documents, prefabs, migrations and deterministic JSON | [Scenes](scenes.md) |

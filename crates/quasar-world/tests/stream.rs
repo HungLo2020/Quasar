@@ -147,9 +147,16 @@ fn failed_loads_retry_and_late_completions_are_ignored() {
 }
 
 #[test]
-fn minecraft_ladder_names_statuses() {
-    let ladder = minecraft_statuses();
-    let mut s = Streamer::new(StreamConfig::minecraft());
+fn a_ladder_names_statuses() {
+    // A game's own statuses: simulated near the source, generated further
+    // out, then only kept in the graph.
+    let ladder = StatusLadder::new([
+        (31, "entity_ticking"),
+        (32, "block_ticking"),
+        (33, "full"),
+        (44, "inaccessible"),
+    ]);
+    let mut s = Streamer::new(StreamConfig::new(Neighborhood::Columns, 33, 11));
     s.add_ticket(PLAYER, Cell::column(0, 0), 31);
     s.update(1);
     let status = |x| ladder.status(s.level(Cell::column(x, 0)));
@@ -173,7 +180,7 @@ fn scripted_run() -> String {
             max_cells: Some(150),
             ..Budget::default()
         },
-        ..StreamConfig::minecraft()
+        ..StreamConfig::new(Neighborhood::Columns, 33, 11)
     });
     let portal = TicketKind::expiring("portal", 40);
     let a = s.add_source(PLAYER, Cell::column(0, 0), 4);

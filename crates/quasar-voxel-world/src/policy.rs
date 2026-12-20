@@ -1,51 +1,67 @@
-//! Section policies: how a voxel section stores blocks and light.
+//! Section policies: how a block world's chunks store blocks and light.
 
+use crate::light::{LightChannels, LightConfig};
 use quasar_voxel::{BitPacking, ChannelId, PalettePolicy, Schema, StorageKind, ThresholdPalette};
 use std::sync::Arc;
 
 /// The channels a section policy creates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SectionChannels {
-    /// Block state ids, paletted by the policy.
+    /// Block ids, paletted by the policy.
     pub block: ChannelId<u32>,
-    /// Block light, 0 to 15 (derived: rebuilt by the light engine).
-    pub block_light: ChannelId<u8>,
-    /// Sky light, 0 to 15 (derived).
-    pub sky_light: ChannelId<u8>,
+    /// Light channels (derived: rebuilt by the light engine).
+    pub light: LightChannels,
 }
 
-/// How sections store blocks and light. Sections are 16x16x16 with cells in
-/// `x`, then `z`, then `y` order (use `quasar_voxel::Cube16`).
+/// How chunks store blocks and light. The game picks the palette widths,
+/// the word packing and the light storage; nothing here is tied to one game.
+///
+/// ```
+/// use quasar_voxel::{BitPacking, ThresholdPalette};
+/// use quasar_voxel_world::{LightConfig, SectionPolicy};
+///
+/// let policy = SectionPolicy {
+///     name: "my-game",
+///     palette: ThresholdPalette {
+///         min_bits: 4,
+///         max_indexed_bits: 8,
+///         direct_bits: 15,
+///         packing: BitPacking::NonSpanning,
+///     },
+///     light: LightConfig::default(),
+///     nibble_light: true,
+/// };
+/// let (schema, channels) = policy.schema();
+/// assert_eq!(channels.light.block_light.len(), 1);
+/// assert!(channels.light.sky_light.is_some());
+/// # let _ = schema;
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct SectionPolicy {
     pub name: &'static str,
     /// Block palette widths and the switch to direct (global) ids.
     pub palette: ThresholdPalette,
-    /// Light stored as 4-bit nibbles (true) or a byte per cell (false).
+    /// Which light channels to create: one per block light colour, plus sky
+    /// light when the config has a sky.
+    pub light: LightConfig,
+    /// Light stored as 4-bit nibbles (true; needs `max_level <= 15`) or a
+    /// byte per cell (false).
     pub nibble_light: bool,
 }
 
 impl SectionPolicy {
-    /// Minecraft's block-state sections (1.16 and later): one value means a
-    /// single-value palette (0 bits), up to 16 values use 4 bits, then 5 to 8
-    /// bits, past 256 values global ids of `ceil(log2(registry_states))`
-    /// bits; entries never span 64-bit words; light is nibble arrays with
-    /// the even index in the low nibble.
-    pub fn minecraft(registry_states: u32) -> Self {
-        let global = (u32::BITS - registry_states.max(2).saturating_sub(1).leading_zeros()) as u8;
+    /// A policy with `palette`, default light (white block light and a sky,
+    /// 0 to 15) in nibbles.
+    pub fn new(name: &'static str, palette: ThresholdPalette) -> Self {
         Self {
-            name: "minecraft",
-            palette: ThresholdPalette {
-                min_bits: 4,
-                max_indexed_bits: 8,
-                direct_bits: global,
-                packing: BitPacking::NonSpanning,
-            },
+            name,
+            palette,
+            light: LightConfig::default(),
             nibble_light: true,
         }
     }
 
-    /// Bits per entry for a section with `distinct` block states: 0 for a
+    /// Bits per entry for a chunk with `distinct` block values: 0 for a
     /// single value, otherwise the palette policy's width.
     pub fn bits_for(&self, distinct: usize) -> u8 {
         if distinct <= 1 {
@@ -57,7 +73,7 @@ impl SectionPolicy {
         }
     }
 
-    /// Whether `distinct` states use global ids instead of a palette.
+    /// Whether `distinct` values use direct ids instead of a palette.
     pub fn is_direct(&self, distinct: usize) -> bool {
         distinct > 1
             && matches!(
@@ -66,9 +82,9 @@ impl SectionPolicy {
             )
     }
 
-    /// 64-bit words for 4,096 entries of `bits` bits.
-    pub fn words_for(&self, bits: u8) -> usize {
-        words_for(4096, bits, self.palette.packing)
+    /// 64-bit words for `cells` entries of `bits` bits.
+    pub fn words_for(&self, cells: usize, bits: u8) -> usize {
+        words_for(cells, bits, self.palette.packing)
     }
 
     /// A schema with this policy's block and light channels. Games add
@@ -80,22 +96,52 @@ impl SectionPolicy {
     }
 
     /// Adds the policy's channels to an existing schema.
+    ///
+    /// # Panics
+    ///
+    /// If `nibble_light` is set and the light's `max_level` is above 15.
     pub fn add_channels(&self, schema: &mut Schema) -> SectionChannels {
+        assert!(
+            !self.nibble_light || self.light.max_level <= 15,
+            "nibble light holds levels up to 15, not {}",
+            self.light.max_level
+        );
         let block = schema.channel_with_policy(
             "block",
             StorageKind::Paletted,
             0u32,
             Arc::new(self.palette),
         );
-        let light = if self.nibble_light {
+        let kind = if self.nibble_light {
             StorageKind::Nibble
         } else {
             StorageKind::Dense
         };
+        let block_light = match self.light.block_channels {
+            1 => vec![schema.derived_channel("block_light", kind, 0u8)],
+            n => (0..n)
+                .map(|i| {
+                    let name = match i {
+                        0 => "block_light_r".to_owned(),
+                        1 => "block_light_g".to_owned(),
+                        2 => "block_light_b".to_owned(),
+                        i => format!("block_light_{i}"),
+                    };
+                    schema.derived_channel(&name, kind, 0u8)
+                })
+                .collect(),
+        };
+        let sky_light = self
+            .light
+            .sky
+            .map(|_| schema.derived_channel("sky_light", kind, 0u8));
         SectionChannels {
             block,
-            block_light: schema.derived_channel("block_light", light, 0u8),
-            sky_light: schema.derived_channel("sky_light", light, 0u8),
+            light: LightChannels {
+                block,
+                block_light,
+                sky_light,
+            },
         }
     }
 }

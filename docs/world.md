@@ -29,9 +29,11 @@ re-propagates from the surviving border. `drain_changes` lists changed cells
 in cell order. A property test checks the incremental updates against a full
 recompute for all three neighborhoods.
 
-`StatusLadder` maps levels to a game's statuses. `minecraft_statuses()` gives
-entity ticking (31 and below), block ticking (32), full (33) and inaccessible
-(up to 44); `StreamConfig::minecraft()` matches it.
+`StatusLadder` maps levels to a game's own statuses, for example "simulated"
+up to level 31, "generated" up to 33 and "kept" up to 44.
+`StreamConfig::new(neighborhood, load_level, margin)` wants cells at
+`load_level` and below and keeps levels up to `load_level + margin` in the
+graph.
 
 ## Streaming
 

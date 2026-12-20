@@ -6,13 +6,19 @@ stack and remains the reference for its design. The usage guide is
 
 ## 1. Goals and targets
 
-Quasar's voxel stack must serve three target game styles without forking:
+Quasar's voxel stack is a general-purpose engine feature. It must serve many
+kinds of voxel game without forking, with every game-specific rule supplied
+by the game through extension points (policies, rules, properties, sinks):
 
-| Target | Shape of the problem |
+| Game style | Shape of the problem |
 |---|---|
-| **MattMC** (priority) | Minecraft-style block world: 16³ sections in tall columns, a block-state palette, per-block baked model quads, ambient occlusion, block + sky light, translucent layers, section visibility culling, distant LOD. Must be able to reach **exact parity with its Frozen Java reference** using Quasar machinery plus MattMC-supplied policies. |
-| **Planetfall** | Top-down survival: chunked multi-layer planets with mining, a free-form buildable ship, picking and ghost placement previews, hordes that path over voxel terrain. |
-| **Space Engineers-style** | Two kinds of volume in one scene: smooth, deformable **voxel maps** (density + material, huge and mostly procedural, LOD with seams) and **block grids** (oriented cubic blocks, multi-cell blocks, slopes, many grids moving as rigid bodies, splitting when cut). |
+| **Block worlds** | Infinite or tall worlds of cubic blocks: paletted chunks, per-block model quads, ambient occlusion, block and sky light (white or coloured), translucent layers, chunk visibility culling, distant LOD. Some games (MattMC, a Minecraft port) need **exact parity with a reference implementation**; they get it by supplying their own policies, never through presets in Quasar. |
+| **Planet and top-down survival** | Chunked multi-layer planets with mining, a free-form buildable ship, picking and ghost placement previews, hordes that path over voxel terrain. |
+| **Smooth terrain and building** (Space Engineers-style) | Two kinds of volume in one scene: smooth, deformable **voxel maps** (density + material, huge and mostly procedural, LOD with seams) and **block grids** (oriented cubic blocks, multi-cell blocks, slopes, many grids moving as rigid bodies, splitting when cut). |
+
+When a game needs something the stack cannot do yet, the stack grows a
+general feature that other games can use too; the game's exact rules stay
+in the game.
 
 Non-negotiables:
 
@@ -48,7 +54,7 @@ Non-negotiables:
 
 | Use | Edge | Why |
 |---|---|---|
-| MattMC-style worlds | 16 | Matches section granularity, so dirty/remesh/visibility units line up with the parity-defined unit. |
+| Block worlds | 16 | Matches section granularity, so dirty/remesh/visibility units line up with the parity-defined unit. |
 | Planetfall terrain and ships | 32 | Fewer chunks and draws; 34-cell padded columns fit `u64` masks. |
 | SE voxel maps | 32 cells per LOD node | Fixed cell count per node at every LOD (node voxel size doubles per level). |
 | SE block grids | 16 | Grids are often small; 16 keeps sparse grids cheap and splitting local. |
@@ -78,8 +84,9 @@ modules (§8.4).
 
 ## 3. Parity model ("mechanism vs policy")
 
-MattMC needs Quasar to reproduce vanilla's **observable outputs**, not to run
-vanilla's algorithms. Every subsystem therefore separates:
+Games with a reference to match (a port such as MattMC) need to reproduce
+its **observable outputs**, not to run its algorithms, and other games need
+their own rules. Every subsystem therefore separates:
 
 - **Mechanism** (Quasar): data structures, traversal, scheduling, memory,
   parallelism and GPU residency.
@@ -94,7 +101,7 @@ vanilla's algorithms. Every subsystem therefore separates:
 | Shading in meshes | per-vertex AO and light | `ShadeSource` |
 | Translucency | quad order for a camera | `TranslucentSorter` |
 | Visibility | which chunks are visited and in what order | `ConnectivityPolicy`, `TraversalPolicy` |
-| Light-like propagation | resulting levels; observable update order | `PropagationRules`, `QueueDiscipline` |
+| Light-like propagation | resulting levels; observable update order | `PropagationRules`, `QueueDiscipline`; for light, `LightConfig` + `LightProperties` in `quasar-voxel-world` |
 | Raycast | which cell/face is hit, tie-breaking, sub-cell shapes | `CellHitTest`, `TieBreak` |
 
 Rules that apply everywhere:
@@ -457,7 +464,7 @@ art (no external textures or assets). Each has a native window mode and a
 headless mode with deterministic replay, screenshots and a benchmark, like
 the existing Quasar examples.
 
-### 13.1 `examples/voxel-blocks` (MattMC-style defaults)
+### 13.1 `examples/voxel-blocks` (block world)
 
 - Infinite procedural terrain in 16³ chunks, columns with a fixed height.
 - A handful of original block types: solid, grass-like top/side, glass

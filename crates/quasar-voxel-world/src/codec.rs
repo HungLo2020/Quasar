@@ -1,7 +1,7 @@
 //! A chunk-column codec for `quasar-world` persistence.
 //!
 //! A column is the sections of one cell, bottom to top. The format is the
-//! fixture's own (Minecraft's region and NBT formats stay in the port):
+//! crate's own (games with an existing save format write their own codec):
 //! a magic, a section count, then per section its `y` and the
 //! `quasar_voxel::codec` chunk bytes.
 

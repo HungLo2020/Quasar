@@ -13,7 +13,7 @@ fn app() -> (App, LevelId) {
         StreamConfig {
             max_level: 12,
             load_level: 10,
-            ..StreamConfig::minecraft()
+            ..StreamConfig::new(Neighborhood::Columns, 10, 2)
         },
     );
     (app, level)
