@@ -189,6 +189,35 @@ the caller's encoder:
 5. `prepare_depth` renders voxel shadow casters into a `quasar-render-3d`
    `ShadowTarget` layer.
 
+### Game vertex formats
+
+The built-in quad formats hold a position, normal, UV, material, AO, a light
+pair and a tint. A game that needs more per vertex (a block id for a shader
+pack, a mid-texture coordinate, a tangent, wind sway weights) supplies its own
+format with `VoxelRenderer::with_vertex_format`:
+
+```rust
+let format = VoxelVertexFormat::new(14, WGSL, |quad: &Quad, words: &mut Vec<u32>| {
+    for p in quad.positions {
+        words.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
+    }
+    words.extend([u32::from(quad.material), block_id(quad)]);
+});
+let renderer = VoxelRenderer::with_vertex_format(&gpu, materials, config, format)?;
+```
+
+`encode` writes exactly `words_per_quad` words per quad (translucent quads are
+re-encoded in sorted order). `WGSL` defines
+`fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput`: it
+reads `geometry[quad * CUSTOM_WORDS + i]`, places the corner with
+`place(instance, position, normal)` and fills `uv`, `material0`/`material1`,
+`ao`, `light` and `tint`. Corners are in the quad's own order (triangles
+`0 1 2` and `0 2 3`). `VertexOutput.custom` (interpolated `vec4<f32>`) and
+`custom_flat` (flat `vec4<u32>`) carry anything else to a fragment program
+(`VoxelPassOptions::programs`). GPU culling, sorting, shadows and depth passes
+work unchanged. With a custom format every quad uses it; smooth surface-net
+geometry keeps the built-in format. `UploadStats::custom_quads` counts them.
+
 ### Far terrain
 
 Ground beyond the loaded area draws as coarse heightfield tiles:
