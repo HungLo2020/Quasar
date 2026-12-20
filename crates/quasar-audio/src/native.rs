@@ -708,71 +708,29 @@ fn open_device(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *slot = Some(error.to_string());
     };
+    // One stream builder per CPAL sample format; `mixer`, `receiver` and the
+    // callback move into whichever arm runs.
+    macro_rules! build {
+        ($sample:ty) => {
+            build_stream::<$sample>(
+                &device,
+                &stream_config,
+                mixer,
+                receiver,
+                shared.clone(),
+                error_callback,
+            )?
+        };
+    }
     let stream = match sample_format {
-        cpal::SampleFormat::F32 => build_stream::<f32>(
-            &device,
-            &stream_config,
-            mixer,
-            receiver,
-            shared.clone(),
-            error_callback,
-        )?,
-        cpal::SampleFormat::I16 => build_stream::<i16>(
-            &device,
-            &stream_config,
-            mixer,
-            receiver,
-            shared.clone(),
-            error_callback,
-        )?,
-        cpal::SampleFormat::U16 => build_stream::<u16>(
-            &device,
-            &stream_config,
-            mixer,
-            receiver,
-            shared.clone(),
-            error_callback,
-        )?,
-        cpal::SampleFormat::I32 => build_stream::<i32>(
-            &device,
-            &stream_config,
-            mixer,
-            receiver,
-            shared.clone(),
-            error_callback,
-        )?,
-        cpal::SampleFormat::U32 => build_stream::<u32>(
-            &device,
-            &stream_config,
-            mixer,
-            receiver,
-            shared.clone(),
-            error_callback,
-        )?,
-        cpal::SampleFormat::I8 => build_stream::<i8>(
-            &device,
-            &stream_config,
-            mixer,
-            receiver,
-            shared.clone(),
-            error_callback,
-        )?,
-        cpal::SampleFormat::U8 => build_stream::<u8>(
-            &device,
-            &stream_config,
-            mixer,
-            receiver,
-            shared.clone(),
-            error_callback,
-        )?,
-        cpal::SampleFormat::F64 => build_stream::<f64>(
-            &device,
-            &stream_config,
-            mixer,
-            receiver,
-            shared.clone(),
-            error_callback,
-        )?,
+        cpal::SampleFormat::F32 => build!(f32),
+        cpal::SampleFormat::I16 => build!(i16),
+        cpal::SampleFormat::U16 => build!(u16),
+        cpal::SampleFormat::I32 => build!(i32),
+        cpal::SampleFormat::U32 => build!(u32),
+        cpal::SampleFormat::I8 => build!(i8),
+        cpal::SampleFormat::U8 => build!(u8),
+        cpal::SampleFormat::F64 => build!(f64),
         other => {
             return Err(AudioError::Unsupported(format!(
                 "CPAL sample format {other:?}"
