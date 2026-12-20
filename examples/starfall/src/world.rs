@@ -27,14 +27,6 @@ impl Vec3 {
     pub fn distance_xz(self, other: Self) -> f32 {
         (self - other).length_xz()
     }
-    pub fn normalized_xz(self) -> Self {
-        let length = self.length_xz();
-        if length > 1e-6 {
-            Self::new(self.x / length, 0., self.z / length)
-        } else {
-            Self::new(0., 0., 0.)
-        }
-    }
     pub fn clamp_arena(self, radius: f32) -> Self {
         let length = self.length_xz();
         if length > radius {

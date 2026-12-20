@@ -14,7 +14,7 @@ pub mod settings;
 pub mod world;
 
 use content::Content;
-use quasar_diagnostics::{Diagnostics, Level};
+use quasar_diagnostics::Diagnostics;
 use quasar_jobs::JobPool;
 use settings::GameSettings;
 use world::{GameError, GameRules, GameWorld};
@@ -110,14 +110,4 @@ pub fn render_screenshot(
     gal.wait()
         .map_err(|error| GameError::invalid(error.to_string()))?;
     Ok(())
-}
-
-pub fn log_level_name(level: Level) -> &'static str {
-    match level {
-        Level::Trace => "trace",
-        Level::Debug => "debug",
-        Level::Info => "info",
-        Level::Warn => "warn",
-        Level::Error => "error",
-    }
 }

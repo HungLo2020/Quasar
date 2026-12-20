@@ -9,7 +9,7 @@
 //! frame the server builds a snapshot (every live slot in order) and
 //! records its hash.
 
-use quasar_ecs::slots::{Slot, SlotPolicy, SlotPool, spawn_at_slot, spawn_in_slot};
+use quasar_ecs::slots::{SlotPolicy, SlotPool, spawn_at_slot, spawn_in_slot};
 use quasar_runtime::prelude::*;
 use std::time::Duration;
 
@@ -341,9 +341,4 @@ pub fn run_frames(seed: u64, clients: u32, frames: u64) -> App {
         app.frame(Duration::from_millis(FRAME_MS));
     }
     app
-}
-
-/// The slot an entity occupies.
-pub fn slot_of(world: &World, e: Entity) -> Option<u32> {
-    world.get::<Slot<GEntities>>(e).map(|s| s.index())
 }
