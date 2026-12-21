@@ -1,9 +1,13 @@
 // GPU frustum culling: one thread per draw record writes its indirect
 // arguments, with instance_count 0 for culled records. Draw order is the
-// record order, so culling never reorders geometry.
+// record order, so culling never reorders geometry. Face-direction groups
+// that cannot face the camera are culled too.
 
 struct CullRecord {
+    // w: face group (0 any direction, else face index + 1, faces in
+    // -X +X -Y +Y -Z +Z order), as bits
     min: vec4<f32>,
+    // w: layer index, as bits
     max: vec4<f32>,
     // x: first vertex, y: vertex count, z: instance, w: grid
     draw: vec4<u32>,
@@ -13,7 +17,8 @@ struct GridData {
 };
 struct Planes {
     planes: array<vec4<f32>, 6>,
-    // x: record count, y: plane count
+    // x: record count, y: plane count, z: layers whose face groups are
+    // skipped when they cannot face the camera (bit per layer)
     info: vec4<u32>,
 };
 struct DrawArgs {
@@ -56,6 +61,24 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             inside = false;
             break;
         }
+    }
+    let facing = bitcast<u32>(r.min.w);
+    let layer = bitcast<u32>(r.max.w);
+    if (inside && facing != 0u && (frustum.info.z & (1u << layer)) != 0u) {
+        // The camera sits at the origin of camera-relative space: it can
+        // see a +axis group only from beyond the group's lowest plane on
+        // that axis, a -axis group only from below its highest.
+        let face = facing - 1u;
+        let positive = (face & 1u) == 1u;
+        var normal = model[face / 2u].xyz;
+        var corner = r.max.xyz;
+        if (positive) {
+            corner = r.min.xyz;
+        } else {
+            normal = -normal;
+        }
+        let world = (model * vec4<f32>(corner, 1.0)).xyz;
+        inside = dot(normal, -world) > 0.0;
     }
     var out: DrawArgs;
     out.vertex_count = r.draw.y;

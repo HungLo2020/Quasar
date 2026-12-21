@@ -20,6 +20,11 @@ VulkanicGAL device and frame:
   (`VoxelRenderer::with_vertex_format`, `VoxelVertexFormat`): it
   encodes each quad into its own words and supplies the WGSL that decodes
   them, and can pass extra data to fragment programs.
+  A game whose meshing workers already wrote the words uploads them as
+  they are (`VoxelRenderer::upload_encoded`, `EncodedLayer`).
+* Opaque and cutout quads are uploaded in face-direction groups, and
+  each pass skips, per chunk, the groups that cannot face its camera
+  (`VoxelPassOptions::face_groups`).
 * Shader packs record their own geometry passes
   (`VoxelRenderer::prepare_pass`, `VoxelGeometryPass`): a WGSL vertex hook
   and fragment program per layer (or full GLSL/SPIR-V stages with the

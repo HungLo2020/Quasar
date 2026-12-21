@@ -149,7 +149,11 @@ Extractors write to a `MeshSink`. `MeshBuffers` collects quads and smooth
 triangles per layer, and `CountingSink` only counts them. They then pack to
 GPU formats: `PackedQuad` (12 B per axis quad), `ModelVertex` (20 B per
 vertex) and `PackedSmoothVertex` (16 B per vertex). `PlaneSorter` and
-`CentroidSorter` order translucent quads for a camera. With the `jobs`
+`CentroidSorter` order translucent quads for a camera, from the quads or from
+compact `SortKey`s (a point on the plane, the normal and the centre, 36 bytes
+a quad) that a mesher can keep instead of whole quads. `Quad::facing()` gives
+the axis direction a quad faces, from its corners, or `None` when it is not in
+an axis plane. With the `jobs`
 feature, `RemeshQueue` meshes dirty chunks on the job pool and drops results
 for stale revisions.
 
@@ -270,6 +274,19 @@ the caller's encoder:
 5. `prepare_depth` renders voxel shadow casters into a `quasar-render-3d`
    `ShadowTarget` layer.
 
+**Face-direction groups.** `upload` keeps each opaque and cutout layer's quads
+grouped by the way they face (`-X, +X, -Y, +Y, -Z, +Z`, then the rest), each
+group its own draw record (`DrawKey::facing`) with its own bounds. Per chunk a
+pass draws a `+X` group only while the camera is beyond the group's lowest `x`
+(`DrawRecord::faces_camera`), and so on; the rest are always drawn. In open
+terrain that skips about half the quads before the vertex stage, on the CPU
+path and in the GPU cull pass alike. It only skips faces the rasteriser would
+cull anyway, so it applies to layers that cull back faces (opaque; the
+built-in cutout layer is double-sided) and never changes a pixel.
+`VoxelPassOptions::face_groups` (and `VoxelGeometryPass::face_groups`)
+switches it off for a pass, and `VoxelStats::facing_culled` counts the groups
+the CPU skipped. Translucent layers stay one sorted range.
+
 ### Game vertex formats
 
 The built-in quad formats hold a position, normal, UV, material, AO, a light
@@ -291,8 +308,8 @@ let renderer = VoxelRenderer::with_vertex_format(&gpu, materials, config, format
 here) and `Quad::colors` a colour per vertex, so the format can write them
 without a side table.
 
-`encode` writes exactly `words_per_quad` words per quad (translucent quads are
-re-encoded in sorted order). `WGSL` defines
+`encode` writes exactly `words_per_quad` words per quad (translucent quads keep
+their words and are reordered when sorted, never re-encoded). `WGSL` defines
 `fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput`: it
 reads `geometry[quad * CUSTOM_WORDS + i]`, places the corner with
 `place(instance, position, normal)` and fills `uv`, `material0`/`material1`,
@@ -302,6 +319,20 @@ reads `geometry[quad * CUSTOM_WORDS + i]`, places the corner with
 (`VoxelPassOptions::programs`). GPU culling, sorting, shadows and depth passes
 work unchanged. With a custom format every quad uses it; smooth surface-net
 geometry keeps the built-in format. `UploadStats::custom_quads` counts them.
+
+**Encoding on meshing workers.** `upload` encodes on the calling thread. A
+game whose meshers already write final words hands them over instead with
+`VoxelRenderer::upload_encoded(gpu, key, placement, &[EncodedLayer])`: the
+render thread only copies them into the geometry pages. An `EncodedLayer` is a
+layer's `words`, its `groups` (`FaceGroup { facing, quads, min, max }`: runs
+of quads in word order, bounds in chunk-local voxel units, one run per
+direction) and, for translucent layers, one `SortKey` per quad so Quasar can
+sort back to front (leave `sort_keys` empty to draw in upload order or set it
+with `set_translucent_order`). `EncodedLayer::new` makes a single ungrouped
+run. `VoxelVertexFormat::encode_layer(layer, &quads)` and `encode_mesh(&mesh)`
+build them from quads with the same grouping `upload` uses; the format is
+`Send + Sync`, so a worker can hold a clone. Wrong word counts or a direction
+given twice are refused.
 
 Voxel Blocks' showcase format (`examples/voxel-blocks/src/showcase.rs`, 24
 words per quad) is a complete example: it stores `Quad::fine_shade()` per
@@ -334,7 +365,9 @@ owning geometry, instances and grid transforms; the pass brings the rest:
   chunks back to front; `Some(keys)` draws exactly those chunks in that
   order, for packs and engines that sort themselves.
   `VoxelRenderer::set_translucent_order(gpu, key, order)` fixes the order of
-  one chunk's translucent quads until its next upload.
+  one chunk's translucent quads until its next upload. A chunk's
+  face-direction groups are drawn in a fixed order within it, and still
+  skipped when they cannot face the pass camera (`face_groups`).
 
 A WGSL program (`ProgramSource::Wgsl`) is appended to the voxel shader. It may
 define `fn vs_program(v: VertexOutput) -> VertexOutput`, which runs after the

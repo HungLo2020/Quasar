@@ -737,6 +737,70 @@ fn translucent_sorters_order_back_to_front() {
         vec![0, 1, 2],
         "farthest first; equal distances keep emission order"
     );
+    // Sort keys give the same orders as the quads they came from.
+    let keys: Vec<SortKey> = quads.iter().map(SortKey::of).collect();
+    for camera in [
+        Vec3::new(0.5, 0.5, 10.0),
+        Vec3::new(0.5, 0.5, 4.0),
+        Vec3::new(2.0, -1.0, 2.0),
+    ] {
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        CentroidSorter::default().sort(&quads, camera, &mut a);
+        CentroidSorter::default().sort_keys(&keys, camera, &mut b);
+        assert_eq!(a, b);
+    }
+    let mut by_keys = PlaneSorter::default();
+    let mut order = Vec::new();
+    assert!(by_keys.sort_keys(&keys, Vec3::new(0.5, 0.5, 10.0), &mut order));
+    assert!(!by_keys.sort_keys(&keys, Vec3::new(0.7, 0.5, 9.0), &mut order));
+    assert!(by_keys.sort_keys(&keys, Vec3::new(0.5, 0.5, 4.0), &mut order));
+    assert_eq!(order, vec![0, 1, 2]);
+}
+
+#[test]
+fn quads_know_which_way_they_face() {
+    let mut w = world();
+    w.volume.set(w.block, IVec3::new(5, 5, 5), w.stone);
+    w.volume.set(w.block, IVec3::new(7, 5, 5), w.glass);
+    let mesh = culled(&w, IVec3::ZERO);
+    let quads: Vec<&Quad> = mesh.layers.iter().flat_map(|(_, b)| &b.quads).collect();
+    assert!(!quads.is_empty());
+    for quad in quads {
+        // Cube faces lie in their axis plane, wound to face outward.
+        assert_eq!(quad.facing(), quad.face, "{quad:?}");
+    }
+    let mut tilted = Quad {
+        positions: [
+            Vec3::new(0., 0., 0.),
+            Vec3::new(1., 0., 1.),
+            Vec3::new(1., 1., 1.),
+            Vec3::new(0., 1., 0.),
+        ],
+        normal: Vec3::new(-1.0, 0.0, 1.0).normalize(),
+        face: None,
+        uv: [quasar_math::Vec2::ZERO; 4],
+        material: 0,
+        ao: [3; 4],
+        light: [0; 4],
+        tint: u32::MAX,
+        colors: None,
+        user: 0,
+        flipped: false,
+        size: [1, 1],
+        fine: None,
+    };
+    assert_eq!(tilted.facing(), None, "a diagonal plane faces no axis");
+    tilted.positions = [
+        Vec3::new(0., 0., 2.),
+        Vec3::new(0., 1., 2.),
+        Vec3::new(1., 1., 2.),
+        Vec3::new(1., 0., 2.),
+    ];
+    assert_eq!(
+        tilted.facing(),
+        Some(Face::NegZ),
+        "clockwise from +Z faces -Z"
+    );
 }
 
 #[cfg(feature = "jobs")]

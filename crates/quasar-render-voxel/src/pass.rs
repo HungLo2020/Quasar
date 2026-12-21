@@ -103,9 +103,16 @@ pub struct VoxelGeometryPass {
     /// The pass's bind group (group 1) and its layout.
     pub bind_group: Option<(BindGroupLayout, BindGroup)>,
     /// The game's draw order: chunks drawn in exactly this order in each
-    /// layer, with no culling. `None`: CPU frustum culling against this
-    /// pass's camera, translucent chunks back to front.
+    /// layer, with no frustum culling (a chunk's face-direction groups in
+    /// a fixed order: `-X, +X, -Y, +Y, -Z, +Z`, then the rest). `None`:
+    /// CPU frustum culling against this pass's camera, translucent chunks
+    /// back to front.
     pub order: Option<Vec<ChunkKey>>,
+    /// Skip face-direction groups that cannot face this pass's camera
+    /// (default `true`; see [`VoxelPassOptions::face_groups`]), in layers
+    /// whose program culls back faces. Turn it off for a pass that wants
+    /// every face whatever its culling.
+    pub face_groups: bool,
 }
 
 impl VoxelGeometryPass {
@@ -120,6 +127,7 @@ impl VoxelGeometryPass {
             layers: [None, None, None],
             bind_group: None,
             order: None,
+            face_groups: true,
         }
     }
 }
@@ -396,6 +404,10 @@ impl VoxelRenderer {
             if pass.layers[index].is_none() {
                 continue;
             }
+            let skip_facing = pass.face_groups
+                && pass.layers[index]
+                    .as_ref()
+                    .is_some_and(|p| p.cull == Some(Face::Back));
             let records = self.draws.records().filter(|r| r.key.layer == layer);
             match &pass.order {
                 Some(order) => {
@@ -411,6 +423,15 @@ impl VoxelRenderer {
                     for key in order {
                         for r in by_chunk.remove(key).unwrap_or_default() {
                             stats.records += 1;
+                            if skip_facing
+                                && !faces_origin(
+                                    &self.grid_matrix(self.instance_grid(r.instance), origin),
+                                    &r,
+                                )
+                            {
+                                stats.facing_culled += 1;
+                                continue;
+                            }
                             draws.push((index as u8, r));
                         }
                     }
@@ -420,13 +441,15 @@ impl VoxelRenderer {
                     for r in records {
                         stats.records += 1;
                         let model = self.grid_matrix(self.instance_grid(r.instance), origin);
-                        if box_visible(&planes, &model, r.min, r.max) {
+                        if !box_visible(&planes, &model, r.min, r.max) {
+                            stats.cpu_culled += 1;
+                        } else if skip_facing && !faces_origin(&model, r) {
+                            stats.facing_culled += 1;
+                        } else {
                             let distance = model
                                 .transform_point3((r.min + r.max) * 0.5)
                                 .length_squared();
                             visible.push((distance, *r));
-                        } else {
-                            stats.cpu_culled += 1;
                         }
                     }
                     if layer == Layer::Translucent {
@@ -565,14 +588,19 @@ impl VoxelRenderer {
         key: ChunkKey,
         order: &[u32],
     ) -> GraphicsResult<bool> {
-        let custom = self.custom.clone();
+        let custom_words = self.custom.as_ref().map(|f| f.words_per_quad as u64);
         let Some(data) = self.chunks.get_mut(&key) else {
             return Ok(false);
         };
         let Some(t) = data.translucent.first_mut() else {
             return Ok(false);
         };
-        if order.len() != t.quads.len() || order.iter().any(|&i| i as usize >= t.quads.len()) {
+        let per = match t.stream {
+            STREAM_CUSTOM => custom_words.unwrap_or(1),
+            stream => ELEMENT_BYTES[stream as usize] / 4,
+        };
+        let quads = t.words.len() / per as usize;
+        if order.len() != quads || order.iter().any(|&i| i as usize >= quads) {
             return Err(error(
                 "set_translucent_order: give every translucent quad's index once",
             ));
@@ -580,22 +608,7 @@ impl VoxelRenderer {
         t.order = order.to_vec();
         t.fixed = true;
         let mut bytes = Vec::new();
-        match (t.stream, &custom) {
-            (STREAM_CUSTOM, Some(format)) => {
-                let mut words = Vec::new();
-                for i in order {
-                    Self::encode_custom(format, &t.quads[*i as usize], &mut words);
-                }
-                bytes.extend(words.iter().flat_map(|w| w.to_ne_bytes()));
-            }
-            _ => bytes.extend(
-                order
-                    .iter()
-                    .flat_map(|i| ModelVertex::quad(&t.quads[*i as usize]))
-                    .flat_map(|v| v.0)
-                    .flat_map(u32::to_ne_bytes),
-            ),
-        }
+        Self::ordered_bytes(&t.words, order, &mut bytes);
         let buffer = &self.streams[t.stream as usize].buffers[t.allocation.page as usize];
         gpu.queue
             .write_buffer(buffer, t.allocation.range.offset, &bytes);

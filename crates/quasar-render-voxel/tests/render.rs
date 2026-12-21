@@ -176,15 +176,34 @@ fn gpu_and_cpu_culling_render_identical_images_and_cull_offscreen_chunks() {
             [0, 0, 0, 255],
             "{cull:?}: clear colour at the corner"
         );
-        assert_eq!(stats.records, 2);
+        // One record per face direction of each cube.
+        assert_eq!(stats.records, 12);
         if cull == CullMode::Cpu || !renderer.uses_gpu_culling() {
             assert_eq!(
-                stats.cpu_culled, 1,
+                stats.cpu_culled, 6,
                 "the chunk behind the camera is rejected"
+            );
+            assert!(
+                stats.facing_culled >= 3,
+                "faces turned away from the camera are skipped: {stats:?}"
             );
         } else {
             assert!(stats.indirect_batches > 0, "multi-draw indirect path");
         }
+        // Skipping face groups never changes a pixel.
+        let (all_faces, all_stats) = render(
+            &gpu,
+            &mut renderer,
+            &cam,
+            &unlit(),
+            &VoxelPassOptions {
+                face_groups: false,
+                ..VoxelPassOptions::default()
+            },
+            &[],
+        );
+        assert_eq!(all_stats.facing_culled, 0);
+        assert_eq!(all_faces, rgba, "{cull:?}: face groups change no pixel");
         images.push(rgba);
     }
     assert_eq!(
@@ -667,7 +686,8 @@ fn visibility_filters_skip_occluded_chunks() {
         &[],
     );
     assert_eq!(pixel(&rgba, 32, 32), [0, 0, 0, 255], "filtered out");
-    assert_eq!((stats.occlusion_culled, stats.records), (1, 0));
+    // The cube's six face-direction records.
+    assert_eq!((stats.occlusion_culled, stats.records), (6, 0));
     renderer.set_visible_chunks(GRID, None);
     let (rgba, _) = render(
         &gpu,
@@ -1338,5 +1358,274 @@ fn far_terrain_can_face_any_direction() {
         seen[1],
         [0, 255, 0, 255],
         "the same tiles facing +Y lie edge-on"
+    );
+}
+
+/// Blocks scattered through two chunks so every face direction shows, and
+/// a few glass blocks.
+fn scattered() -> Blocks {
+    let mut b = blocks();
+    for (i, x) in (1..30).step_by(3).enumerate() {
+        for y in [2, 6, 11] {
+            for z in [3, 8, 13] {
+                let block = match (i + y as usize + z as usize) % 5 {
+                    0 => 2,
+                    1 => 3,
+                    _ => 1,
+                };
+                b.volume.set(b.block, IVec3::new(x, y, z), block);
+            }
+        }
+    }
+    b
+}
+
+fn scattered_cameras() -> Vec<VoxelCamera> {
+    let centre = DVec3::new(16.0, 7.0, 8.0);
+    [
+        DVec3::new(16.0, 7.0, -30.0),
+        DVec3::new(-20.0, 25.0, 8.0),
+        DVec3::new(50.0, -10.0, 20.0),
+        // Inside the chunks, between blocks.
+        DVec3::new(9.5, 4.5, 5.5),
+        DVec3::new(23.5, 9.0, 10.5),
+    ]
+    .into_iter()
+    .map(|p| camera(p, centre))
+    .collect()
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn face_groups_change_no_pixel_from_any_side_of_a_rotated_grid() {
+    let gpu = Gpu::headless().unwrap();
+    let b = scattered();
+    let transform = GridTransform {
+        position: DVec3::new(0.5, -0.25, 1.0),
+        rotation: DQuat::from_rotation_y(0.35) * DQuat::from_rotation_x(-0.2),
+    };
+    let mut culled = 0;
+    for cull in [CullMode::Auto, CullMode::Cpu] {
+        let mut renderer = VoxelRenderer::new(
+            &gpu,
+            materials(&gpu),
+            VoxelRendererConfig {
+                cull,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        renderer.set_grid(GRID, transform, 1.0);
+        for coord in [IVec3::ZERO, IVec3::X] {
+            renderer
+                .upload(
+                    &gpu,
+                    ChunkKey::new(GRID, coord),
+                    ChunkPlacement::new(coord * 16),
+                    &greedy_mesh(&b, coord),
+                )
+                .unwrap();
+        }
+        for (i, cam) in scattered_cameras().iter().enumerate() {
+            let (grouped, stats) = render(
+                &gpu,
+                &mut renderer,
+                cam,
+                &unlit(),
+                &VoxelPassOptions::default(),
+                &[],
+            );
+            culled += stats.facing_culled;
+            let (all, _) = render(
+                &gpu,
+                &mut renderer,
+                cam,
+                &unlit(),
+                &VoxelPassOptions {
+                    face_groups: false,
+                    ..VoxelPassOptions::default()
+                },
+                &[],
+            );
+            assert!(
+                grouped.chunks(4).any(|p| p != [0, 0, 0, 255]),
+                "{cull:?} camera {i}: something drawn"
+            );
+            assert_eq!(
+                grouped, all,
+                "{cull:?} camera {i}: face groups change no pixel"
+            );
+        }
+    }
+    assert!(culled > 0, "the CPU path skipped face groups");
+}
+
+/// A game format: three position words per corner, then the material.
+fn position_format() -> VoxelVertexFormat {
+    let wgsl = r#"
+fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
+    let base = quad * CUSTOM_WORDS;
+    let p = vec3<f32>(
+        bitcast<f32>(geometry[base + corner * 3u]),
+        bitcast<f32>(geometry[base + corner * 3u + 1u]),
+        bitcast<f32>(geometry[base + corner * 3u + 2u]),
+    );
+    let a = vec3<f32>(bitcast<f32>(geometry[base]), bitcast<f32>(geometry[base + 1u]), bitcast<f32>(geometry[base + 2u]));
+    let b = vec3<f32>(bitcast<f32>(geometry[base + 3u]), bitcast<f32>(geometry[base + 4u]), bitcast<f32>(geometry[base + 5u]));
+    let c = vec3<f32>(bitcast<f32>(geometry[base + 6u]), bitcast<f32>(geometry[base + 7u]), bitcast<f32>(geometry[base + 8u]));
+    var out = place(instance, p, normalize(cross(b - a, c - a)));
+    out.uv = vec2<f32>(f32(corner & 1u), f32(corner >> 1u));
+    out.material0 = geometry[base + 12u];
+    out.material1 = out.material0;
+    return out;
+}
+"#;
+    VoxelVertexFormat::new(13, wgsl, |quad: &Quad, words: &mut Vec<u32>| {
+        for p in quad.positions {
+            words.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
+        }
+        words.push(quad.material);
+    })
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn pre_encoded_uploads_from_worker_threads_draw_like_quad_uploads() {
+    let gpu = Gpu::headless().unwrap();
+    let b = scattered();
+    let format = position_format();
+    let meshes: Vec<(IVec3, MeshBuffers)> = [IVec3::ZERO, IVec3::X]
+        .into_iter()
+        .map(|c| (c, greedy_mesh(&b, c)))
+        .collect();
+    // Encode on worker threads, as a game's mesher would.
+    let encoded: Vec<(IVec3, Vec<EncodedLayer>)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = meshes
+            .iter()
+            .map(|(c, mesh)| {
+                let format = format.clone();
+                scope.spawn(move || (*c, format.encode_mesh(mesh)))
+            })
+            .collect();
+        workers.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    let translucent = encoded
+        .iter()
+        .flat_map(|(_, layers)| layers)
+        .find(|l| l.layer == Layer::Translucent)
+        .expect("glass blocks");
+    assert_eq!(
+        translucent.groups.len(),
+        1,
+        "translucent quads stay one range"
+    );
+    assert_eq!(translucent.sort_keys.len() as u32, translucent.quad_count());
+    let opaque = encoded[0]
+        .1
+        .iter()
+        .find(|l| l.layer == Layer::Opaque)
+        .unwrap();
+    assert_eq!(opaque.groups.len(), 6, "a group per face direction");
+
+    let make = |gpu: &Gpu| {
+        let mut renderer = VoxelRenderer::with_vertex_format(
+            gpu,
+            materials(gpu),
+            VoxelRendererConfig::default(),
+            format.clone(),
+        )
+        .unwrap();
+        renderer.set_grid(GRID, GridTransform::default(), 1.0);
+        renderer
+    };
+    let mut by_quads = make(&gpu);
+    let mut by_words = make(&gpu);
+    for ((coord, mesh), (_, layers)) in meshes.iter().zip(&encoded) {
+        let key = ChunkKey::new(GRID, *coord);
+        let placement = ChunkPlacement::new(coord * 16);
+        let a = by_quads.upload(&gpu, key, placement, mesh).unwrap();
+        let b = by_words
+            .upload_encoded(&gpu, key, placement, layers)
+            .unwrap();
+        assert_eq!(a, b, "same geometry either way");
+    }
+    // The cameras move through translucent quads' planes, so both re-sort.
+    for (i, cam) in scattered_cameras().iter().enumerate() {
+        let (a, sa) = render(
+            &gpu,
+            &mut by_quads,
+            cam,
+            &unlit(),
+            &VoxelPassOptions::default(),
+            &[],
+        );
+        let (b, sb) = render(
+            &gpu,
+            &mut by_words,
+            cam,
+            &unlit(),
+            &VoxelPassOptions::default(),
+            &[],
+        );
+        assert_eq!(sa.resorted_chunks, sb.resorted_chunks, "camera {i}");
+        assert_eq!(a, b, "camera {i}: identical images");
+    }
+
+    // Wrong word counts, repeated directions and a renderer without a
+    // format are refused.
+    let key = ChunkKey::new(GRID, IVec3::ZERO);
+    let placement = ChunkPlacement::new(IVec3::ZERO);
+    let mut short = opaque.clone();
+    short.words.pop();
+    assert!(
+        by_words
+            .upload_encoded(&gpu, key, placement, &[short])
+            .is_err()
+    );
+    let mut twice = opaque.clone();
+    twice.groups[1].facing = twice.groups[0].facing;
+    assert!(
+        by_words
+            .upload_encoded(&gpu, key, placement, &[twice])
+            .is_err()
+    );
+    let mut plain =
+        VoxelRenderer::new(&gpu, materials(&gpu), VoxelRendererConfig::default()).unwrap();
+    plain.set_grid(GRID, GridTransform::default(), 1.0);
+    assert!(
+        plain
+            .upload_encoded(&gpu, key, placement, std::slice::from_ref(opaque))
+            .is_err()
+    );
+
+    // Translucent words without sort keys keep their upload order, and
+    // the game can still set one.
+    by_words.remove(ChunkKey::new(GRID, IVec3::X));
+    let mut unsorted = translucent.clone();
+    unsorted.sort_keys.clear();
+    let quads = unsorted.quad_count();
+    let stats = by_words
+        .upload_encoded(&gpu, key, placement, &[unsorted])
+        .unwrap();
+    assert_eq!(stats.custom_quads, quads as usize);
+    let (_, s) = render(
+        &gpu,
+        &mut by_words,
+        &scattered_cameras()[0],
+        &unlit(),
+        &VoxelPassOptions::default(),
+        &[],
+    );
+    assert_eq!(s.resorted_chunks, 0, "no sort keys: never re-sorted");
+    let reversed: Vec<u32> = (0..quads).rev().collect();
+    assert!(
+        by_words
+            .set_translucent_order(&gpu, key, &reversed)
+            .unwrap()
+    );
+    assert!(
+        by_words
+            .set_translucent_order(&gpu, key, &reversed[1..])
+            .is_err()
     );
 }

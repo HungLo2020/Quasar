@@ -364,3 +364,48 @@ void main() {
     let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
     assert_eq!(pixel(&rgba, 2, 2), [0, 0, 255, 255]);
 }
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn passes_skip_face_groups_turned_away_only_when_back_faces_cull() {
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = renderer(&gpu);
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let mut images = Vec::new();
+    for (order, face_groups, cull) in [
+        (None, true, Some(Face::Back)),
+        (None, false, Some(Face::Back)),
+        (Some(vec![key()]), true, Some(Face::Back)),
+        (Some(vec![key()]), true, None),
+    ] {
+        let mut pass = VoxelGeometryPass::new("faces", camera());
+        pass.shading = unlit();
+        pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+        pass.layers = [
+            Some(VoxelProgram {
+                cull,
+                ..VoxelProgram::wgsl("")
+            }),
+            None,
+            None,
+        ];
+        pass.order = order.clone();
+        pass.face_groups = face_groups;
+        let stats = run(&gpu, &mut renderer, &pass);
+        // The camera looks at the cube's -Z side from in front of it: its
+        // +Z faces (and the -X/+X, -Y/+Y faces, seen edge-on from between
+        // their planes) cannot face it.
+        let skipped = face_groups && cull.is_some();
+        assert_eq!(
+            stats.facing_culled > 0,
+            skipped,
+            "order {:?}, face_groups {face_groups}, cull {cull:?}: {stats:?}",
+            order.is_some()
+        );
+        images.push(quasar_frame::read_rgba(&gpu, &color).unwrap());
+    }
+    assert_eq!(pixel(&images[0], 32, 32), [255, 0, 0, 255]);
+    for image in &images[1..] {
+        assert_eq!(image, &images[0], "skipping face groups changes no pixel");
+    }
+}

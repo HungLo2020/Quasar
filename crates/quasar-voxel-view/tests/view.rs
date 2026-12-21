@@ -498,6 +498,7 @@ fn draw_lists_group_and_serialise_commands() {
         level: 0,
         layer,
         stream,
+        facing: None,
     };
     let record = |k: DrawKey, page: u32, first: u32, count: u32| DrawRecord {
         key: k,
@@ -709,4 +710,36 @@ fn payloads_reach_the_hooks_and_the_visits_and_reach_marks_survive() {
     }
     assert_eq!(graph.reach(IVec3::new(1000, 0, 0)), Reach::No);
     assert_eq!(graph.reach(IVec3::new(5000, 0, 0)), Reach::No);
+}
+
+#[test]
+fn face_groups_face_the_camera_only_from_their_side() {
+    let record = |facing| DrawRecord {
+        key: DrawKey {
+            grid: GridId(1),
+            chunk: IVec3::ZERO,
+            level: 0,
+            layer: Layer::Opaque,
+            stream: 0,
+            facing,
+        },
+        page: 0,
+        first: 0,
+        count: 1,
+        base_vertex: 0,
+        min: Vec3::new(0.0, 4.0, 0.0),
+        max: Vec3::new(16.0, 9.0, 16.0),
+        instance: 0,
+    };
+    let up = record(Some(quasar_voxel::Face::PosY));
+    let down = record(Some(quasar_voxel::Face::NegY));
+    let any = record(None);
+    // Above the group: its up faces can face the camera, its down faces
+    // only while the camera is below their highest plane.
+    assert!(up.faces_camera(Vec3::new(8.0, 20.0, 8.0)));
+    assert!(!down.faces_camera(Vec3::new(8.0, 20.0, 8.0)));
+    assert!(down.faces_camera(Vec3::new(8.0, 8.0, 8.0)));
+    assert!(up.faces_camera(Vec3::new(8.0, 8.0, 8.0)));
+    assert!(!up.faces_camera(Vec3::new(8.0, 4.0, 8.0)), "edge-on");
+    assert!(any.faces_camera(Vec3::new(8.0, -100.0, 8.0)));
 }

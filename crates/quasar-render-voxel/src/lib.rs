@@ -18,6 +18,11 @@
 //!   ([`VoxelRenderer::with_vertex_format`], [`VoxelVertexFormat`]): it
 //!   encodes each quad into its own words and supplies the WGSL that decodes
 //!   them, and can pass extra data to fragment programs.
+//!   A game whose meshing workers already wrote the words uploads them as
+//!   they are (`VoxelRenderer::upload_encoded`, `EncodedLayer`).
+//! * Opaque and cutout quads are uploaded in face-direction groups, and
+//!   each pass skips, per chunk, the groups that cannot face its camera
+//!   (`VoxelPassOptions::face_groups`).
 //! * Translucent chunks draw back to front and re-sort their quads when the
 //!   camera crosses a quad plane.
 //! * Lighting and shadows use render-3d's shared [`quasar_render_3d::LIGHTING_WGSL`]
@@ -25,11 +30,13 @@
 //!   render-3d shadow maps through [`VoxelRenderer::prepare_depth`].
 //! * [`FarTerrain`] fills the ground beyond the loaded area with heightfield
 //!   LOD tiles on their own grid.
+mod encoded;
 pub mod far;
 pub mod hybrid;
 mod materials;
 mod pass;
 
+pub use encoded::{EncodedLayer, FaceGroup};
 pub use far::{FarStats, FarTerrain};
 pub use hybrid::{HybridCommands, HybridFrame, Stage};
 pub use materials::{MaterialDef, MaterialFilter, VoxelMaterials};
@@ -43,9 +50,9 @@ use quasar_render_3d::{
     ColorSpace, Light, Lighting, LightingOptions, LitCamera3D, ShadingModel, ShadowBinding,
     ToonSettings,
 };
-use quasar_voxel::{GridId, GridTransform, Layer};
+use quasar_voxel::{Face as VoxelFace, GridId, GridTransform, Layer};
 use quasar_voxel_mesh::{
-    MeshBuffers, ModelVertex, PackedQuad, PackedSmoothVertex, PlaneSorter, Quad, TranslucentSorter,
+    MeshBuffers, ModelVertex, PackedQuad, PackedSmoothVertex, PlaneSorter, Quad, SortKey,
 };
 use quasar_voxel_view::{DrawKey, DrawList, DrawRecord, PageAllocation, PagedArena};
 use std::collections::{BTreeMap, HashMap};
@@ -292,6 +299,13 @@ pub struct VoxelPassOptions {
     /// A shader pack's programs for the voxel layers, writing its own
     /// G-buffers (see [`VoxelPrograms`]). Not together with `gbuffer`.
     pub programs: Option<VoxelPrograms>,
+    /// Skip face-direction groups that cannot face the camera (default
+    /// `true`): per chunk, a group of `+X` faces is drawn only while the
+    /// camera is beyond the group's lowest `x`, and so on; quads facing any
+    /// other way are always drawn. Applies to layers whose back faces are
+    /// culled anyway (opaque; not the double-sided cutout layer), so it
+    /// never changes a pixel, only skips vertex work earlier.
+    pub face_groups: bool,
 }
 
 /// A shader pack's fragment programs for the voxel layers and the
@@ -343,6 +357,7 @@ impl Default for VoxelPassOptions {
             overlays: Vec::new(),
             gbuffer: None,
             programs: None,
+            face_groups: true,
         }
     }
 }
@@ -373,6 +388,10 @@ pub struct VoxelStats {
     pub resorted_chunks: usize,
     /// Records skipped by a [`VoxelRenderer::set_visible_chunks`] filter.
     pub occlusion_culled: usize,
+    /// Face-direction groups skipped on the CPU because none of their
+    /// faces can face the camera ([`VoxelPassOptions::face_groups`]); the
+    /// GPU-culled path skips them in its cull pass instead.
+    pub facing_culled: usize,
 }
 
 /// Commands to submit in order with the caller's other passes.
@@ -401,7 +420,10 @@ struct Stream {
 
 struct Translucent {
     stream: u8,
-    quads: Vec<Quad>,
+    /// Sort data per quad (empty when the order is fixed).
+    keys: Vec<SortKey>,
+    /// The quads' words in upload order (one element each).
+    words: Vec<u32>,
     sorter: PlaneSorter,
     order: Vec<u32>,
     allocation: PageAllocation,
@@ -413,7 +435,8 @@ struct Translucent {
 struct ChunkData {
     placement: ChunkPlacement,
     instance: u32,
-    allocations: Vec<(DrawKey, u8, PageAllocation)>,
+    allocations: Vec<(u8, PageAllocation)>,
+    keys: Vec<DrawKey>,
     translucent: Vec<Translucent>,
 }
 
@@ -554,6 +577,28 @@ fn frustum_planes(m: Mat4) -> [[f32; 4]; 6] {
         let len = p.truncate().length().max(1e-12);
         (p / len).to_array()
     })
+}
+
+/// Whether any face of a face-direction group can face a camera at the
+/// origin of camera-relative space (`model`: the record's grid to camera
+/// relative). Records facing any way always can.
+fn faces_origin(model: &Mat4, r: &DrawRecord) -> bool {
+    let Some(face) = r.key.facing else {
+        return true;
+    };
+    let axis = model.col(face.axis()).truncate();
+    let (normal, corner) = if face.is_positive() {
+        (axis, r.min)
+    } else {
+        (-axis, r.max)
+    };
+    normal.dot(-model.transform_point3(corner)) > 0.0
+}
+
+/// Face-group code in a GPU cull record: 0 for any direction, else the
+/// face index plus one.
+fn facing_code(facing: Option<VoxelFace>) -> u32 {
+    facing.map_or(0, |f| f.index() as u32 + 1)
 }
 
 fn box_visible(planes: &[[f32; 4]; 6], model: &Mat4, min: Vec3, max: Vec3) -> bool {
@@ -961,15 +1006,13 @@ impl VoxelRenderer {
         )
     }
 
-    /// Uploads (replacing) a chunk's geometry. Translucent layers keep a CPU
-    /// copy for re-sorting. Returns what was uploaded.
-    pub fn upload(
+    /// Starts (replacing) a chunk: frees its old geometry and takes an
+    /// instance slot for its placement.
+    fn begin_chunk(
         &mut self,
-        gpu: &Gpu,
         key: ChunkKey,
         placement: ChunkPlacement,
-        mesh: &MeshBuffers,
-    ) -> GraphicsResult<UploadStats> {
+    ) -> GraphicsResult<ChunkData> {
         let Some(&grid_slot) = self.grid_index.get(&key.grid) else {
             return Err(error(
                 "voxel upload for an unknown grid; call set_grid first",
@@ -998,146 +1041,264 @@ impl VoxelRenderer {
             0,
         ];
         self.instances_dirty = true;
-        let mut data = ChunkData {
+        Ok(ChunkData {
             placement,
             instance,
             allocations: Vec::new(),
+            keys: Vec::new(),
             translucent: Vec::new(),
-        };
-        let mut stats = UploadStats::default();
-        let to_grid = |p: Vec3| origin + p * placement.scale;
-        // Reused staging bytes: steady-state uploads do not allocate (except
-        // the CPU copy translucent layers keep for re-sorting).
-        let mut bytes = std::mem::take(&mut self.upload_scratch);
-        let mut words = Vec::new();
-        for (layer, buffers) in &mesh.layers {
-            let draw_key = |stream: u8| DrawKey {
+        })
+    }
+
+    fn finish_chunk(&mut self, key: ChunkKey, data: ChunkData) {
+        self.draw_version += 1;
+        if !data.translucent.is_empty() {
+            self.translucent_keys.insert(key);
+        }
+        self.chunks.insert(key, data);
+    }
+
+    /// Records one draw per non-empty group of an allocation whose
+    /// elements are laid out group after group. Bounds are chunk-local;
+    /// records hold them in grid voxel units.
+    #[allow(clippy::too_many_arguments)]
+    fn insert_groups(
+        &mut self,
+        key: ChunkKey,
+        layer: Layer,
+        stream: u8,
+        allocation: &PageAllocation,
+        groups: impl IntoIterator<Item = (Option<VoxelFace>, u32, Vec3, Vec3)>,
+        data: &mut ChunkData,
+    ) {
+        let origin = data.placement.origin.as_vec3();
+        let scale = data.placement.scale;
+        let mut first = (allocation.range.offset / self.element_bytes(stream)) as u32;
+        for (facing, count, min, max) in groups {
+            if count == 0 {
+                continue;
+            }
+            let k = DrawKey {
                 grid: key.grid,
                 chunk: key.chunk,
                 level: key.level,
-                layer: *layer,
+                layer,
                 stream,
+                facing,
             };
-            if let Some(format) = self.custom.clone()
-                && !buffers.quads.is_empty()
-            {
-                words.clear();
-                let mut bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-                for quad in &buffers.quads {
-                    Self::encode_custom(&format, quad, &mut words);
-                    for v in quad.positions {
-                        let g = to_grid(v);
-                        bounds = (bounds.0.min(g), bounds.1.max(g));
-                    }
-                }
-                bytes.clear();
-                bytes.extend(words.iter().flat_map(|w| w.to_ne_bytes()));
-                let allocation = self.allocate(gpu, STREAM_CUSTOM, &bytes)?;
-                let k = draw_key(STREAM_CUSTOM);
-                let count = buffers.quads.len();
-                self.draws.insert(DrawRecord {
-                    key: k,
-                    page: allocation.page,
-                    first: (allocation.range.offset / self.element_bytes(STREAM_CUSTOM)) as u32,
-                    count: count as u32,
-                    base_vertex: 0,
-                    min: bounds.0,
-                    max: bounds.1,
-                    instance,
-                });
-                data.allocations.push((k, STREAM_CUSTOM, allocation));
-                stats.custom_quads += count;
-                stats.bytes += bytes.len();
-                if *layer == Layer::Translucent {
-                    data.translucent.push(Translucent {
-                        stream: STREAM_CUSTOM,
-                        quads: buffers.quads.clone(),
-                        sorter: PlaneSorter::default(),
-                        order: Vec::new(),
-                        allocation,
-                        fixed: false,
-                    });
-                }
+            self.draws.insert(DrawRecord {
+                key: k,
+                page: allocation.page,
+                first,
+                count,
+                base_vertex: 0,
+                min: origin + min * scale,
+                max: origin + max * scale,
+                instance: data.instance,
+            });
+            data.keys.push(k);
+            first += count;
+        }
+    }
+
+    /// Copies one encoded custom-format layer into the custom stream.
+    fn insert_encoded(
+        &mut self,
+        gpu: &Gpu,
+        key: ChunkKey,
+        encoded: &EncodedLayer,
+        data: &mut ChunkData,
+        bytes: &mut Vec<u8>,
+        stats: &mut UploadStats,
+    ) -> GraphicsResult<()> {
+        let per = self
+            .custom
+            .as_ref()
+            .map_or(1, |f| f.words_per_quad as usize);
+        let quads = encoded.quad_count() as usize;
+        if encoded.words.len() != quads * per {
+            return Err(error(format!(
+                "encoded {:?} layer: {} words for {quads} quads of {per} words",
+                encoded.layer,
+                encoded.words.len()
+            )));
+        }
+        let mut seen = [false; encoded::GROUPS];
+        for group in &encoded.groups {
+            let index = encoded::group_index(group.facing);
+            if group.quads > 0 && std::mem::replace(&mut seen[index], true) {
+                return Err(error(format!(
+                    "encoded {:?} layer: two groups facing {:?}",
+                    encoded.layer, group.facing
+                )));
             }
-            let quads: &[Quad] = if self.custom.is_some() {
-                &[]
-            } else {
-                &buffers.quads
-            };
-            let packable = |q: &Quad| *layer != Layer::Translucent && PackedQuad::encode(q).is_ok();
-            bytes.clear();
-            let mut packed = 0usize;
-            let mut model = 0usize;
-            let mut bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-            for quad in quads {
-                match (*layer != Layer::Translucent).then(|| PackedQuad::encode(quad)) {
-                    Some(Ok(p)) => {
-                        bytes.extend(p.0.iter().flat_map(|w| w.to_ne_bytes()));
-                        packed += 1;
-                        for v in quad.positions {
-                            let g = to_grid(v);
-                            bounds = (bounds.0.min(g), bounds.1.max(g));
+        }
+        let translucent = encoded.layer == Layer::Translucent;
+        if translucent && !encoded.sort_keys.is_empty() && encoded.sort_keys.len() != quads {
+            return Err(error(
+                "encoded translucent layer: give one sort key per quad, or none",
+            ));
+        }
+        if quads == 0 {
+            return Ok(());
+        }
+        bytes.clear();
+        bytes.extend(encoded.words.iter().flat_map(|w| w.to_ne_bytes()));
+        let allocation = self.allocate(gpu, STREAM_CUSTOM, bytes)?;
+        if translucent {
+            // One range: the order inside it is the draw order.
+            let (min, max) = encoded.groups.iter().filter(|g| g.quads > 0).fold(
+                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                |(lo, hi), g| (lo.min(g.min), hi.max(g.max)),
+            );
+            self.insert_groups(
+                key,
+                encoded.layer,
+                STREAM_CUSTOM,
+                &allocation,
+                [(None, quads as u32, min, max)],
+                data,
+            );
+            let fixed = encoded.sort_keys.is_empty();
+            data.translucent.push(Translucent {
+                stream: STREAM_CUSTOM,
+                keys: encoded.sort_keys.clone(),
+                words: encoded.words.clone(),
+                sorter: PlaneSorter::default(),
+                order: if fixed {
+                    (0..quads as u32).collect()
+                } else {
+                    Vec::new()
+                },
+                allocation,
+                fixed,
+            });
+        } else {
+            self.insert_groups(
+                key,
+                encoded.layer,
+                STREAM_CUSTOM,
+                &allocation,
+                encoded
+                    .groups
+                    .iter()
+                    .map(|g| (g.facing, g.quads, g.min, g.max)),
+                data,
+            );
+        }
+        data.allocations.push((STREAM_CUSTOM, allocation));
+        stats.custom_quads += quads;
+        stats.bytes += bytes.len();
+        Ok(())
+    }
+
+    /// Uploads (replacing) a chunk's geometry. Opaque and cutout quads are
+    /// grouped by face direction ([`Quad::facing`]) so passes can skip the
+    /// groups that cannot face the camera; translucent layers keep their
+    /// sort data for re-sorting. With a [`VoxelVertexFormat`] the quads are
+    /// encoded here, on the calling thread: a game that encodes on its
+    /// meshing workers uses [`Self::upload_encoded`]. Returns what was
+    /// uploaded.
+    pub fn upload(
+        &mut self,
+        gpu: &Gpu,
+        key: ChunkKey,
+        placement: ChunkPlacement,
+        mesh: &MeshBuffers,
+    ) -> GraphicsResult<UploadStats> {
+        let mut data = self.begin_chunk(key, placement)?;
+        let mut stats = UploadStats::default();
+        // Reused staging bytes: steady-state uploads do not allocate (except
+        // the CPU copy translucent layers keep for re-sorting).
+        let mut bytes = std::mem::take(&mut self.upload_scratch);
+        let result = self.upload_layers(gpu, key, mesh, &mut data, &mut bytes, &mut stats);
+        self.upload_scratch = bytes;
+        self.finish_chunk(key, data);
+        result.map(|()| stats)
+    }
+
+    fn upload_layers(
+        &mut self,
+        gpu: &Gpu,
+        key: ChunkKey,
+        mesh: &MeshBuffers,
+        data: &mut ChunkData,
+        bytes: &mut Vec<u8>,
+        stats: &mut UploadStats,
+    ) -> GraphicsResult<()> {
+        for (layer, buffers) in &mesh.layers {
+            let translucent = *layer == Layer::Translucent;
+            if let Some(format) = self.custom.clone() {
+                if !buffers.quads.is_empty() {
+                    let encoded = format.encode_layer(*layer, &buffers.quads);
+                    self.insert_encoded(gpu, key, &encoded, data, bytes, stats)?;
+                }
+            } else if !buffers.quads.is_empty() {
+                let buckets = encoded::face_buckets(&buffers.quads, !translucent);
+                // Packed quads (opaque and cutout quads that fit the compact
+                // format), group by group; the rest are model quads.
+                bytes.clear();
+                let mut packed: Vec<(Option<VoxelFace>, u32, Vec3, Vec3)> = Vec::new();
+                let mut model: [Vec<&Quad>; encoded::GROUPS] = Default::default();
+                for (index, bucket) in buckets.iter().enumerate() {
+                    let mut count = 0;
+                    let mut bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+                    for quad in bucket {
+                        match (!translucent).then(|| PackedQuad::encode(quad)) {
+                            Some(Ok(p)) => {
+                                bytes.extend(p.0.iter().flat_map(|w| w.to_ne_bytes()));
+                                count += 1;
+                                bounds = Self::bounds_with(bounds, quad);
+                            }
+                            _ => model[index].push(quad),
                         }
                     }
-                    _ => model += 1,
+                    packed.push((encoded::group_facing(index), count, bounds.0, bounds.1));
                 }
-            }
-            if packed > 0 {
-                let allocation = self.allocate(gpu, STREAM_PACKED, &bytes)?;
-                let k = draw_key(STREAM_PACKED);
-                self.draws.insert(DrawRecord {
-                    key: k,
-                    page: allocation.page,
-                    first: (allocation.range.offset / ELEMENT_BYTES[STREAM_PACKED as usize]) as u32,
-                    count: packed as u32,
-                    base_vertex: 0,
-                    min: bounds.0,
-                    max: bounds.1,
-                    instance,
-                });
-                data.allocations.push((k, STREAM_PACKED, allocation));
-                stats.packed_quads += packed;
-                stats.bytes += bytes.len();
-            }
-            if model > 0 {
-                bytes.clear();
-                let mut bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-                for quad in quads.iter().filter(|q| !packable(q)) {
-                    bytes.extend(
-                        ModelVertex::quad(quad)
-                            .iter()
-                            .flat_map(|v| v.0)
-                            .flat_map(u32::to_ne_bytes),
-                    );
-                    for v in quad.positions {
-                        let g = to_grid(v);
-                        bounds = (bounds.0.min(g), bounds.1.max(g));
+                let packed_count: u32 = packed.iter().map(|g| g.1).sum();
+                if packed_count > 0 {
+                    let allocation = self.allocate(gpu, STREAM_PACKED, bytes)?;
+                    self.insert_groups(key, *layer, STREAM_PACKED, &allocation, packed, data);
+                    data.allocations.push((STREAM_PACKED, allocation));
+                    stats.packed_quads += packed_count as usize;
+                    stats.bytes += bytes.len();
+                }
+                let model_count: usize = model.iter().map(Vec::len).sum();
+                if model_count > 0 {
+                    let mut words: Vec<u32> = Vec::with_capacity(model_count * 20);
+                    let mut groups = Vec::new();
+                    for (index, bucket) in model.iter().enumerate() {
+                        let mut bounds =
+                            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+                        for quad in bucket {
+                            words.extend(ModelVertex::quad(quad).iter().flat_map(|v| v.0));
+                            bounds = Self::bounds_with(bounds, quad);
+                        }
+                        groups.push((
+                            encoded::group_facing(index),
+                            bucket.len() as u32,
+                            bounds.0,
+                            bounds.1,
+                        ));
                     }
-                }
-                let allocation = self.allocate(gpu, STREAM_MODEL, &bytes)?;
-                let k = draw_key(STREAM_MODEL);
-                self.draws.insert(DrawRecord {
-                    key: k,
-                    page: allocation.page,
-                    first: (allocation.range.offset / ELEMENT_BYTES[STREAM_MODEL as usize]) as u32,
-                    count: model as u32,
-                    base_vertex: 0,
-                    min: bounds.0,
-                    max: bounds.1,
-                    instance,
-                });
-                data.allocations.push((k, STREAM_MODEL, allocation));
-                stats.model_quads += model;
-                stats.bytes += bytes.len();
-                if *layer == Layer::Translucent {
-                    data.translucent.push(Translucent {
-                        stream: STREAM_MODEL,
-                        quads: quads.iter().filter(|q| !packable(q)).copied().collect(),
-                        sorter: PlaneSorter::default(),
-                        order: Vec::new(),
-                        allocation,
-                        fixed: false,
-                    });
+                    bytes.clear();
+                    bytes.extend(words.iter().flat_map(|w| w.to_ne_bytes()));
+                    let allocation = self.allocate(gpu, STREAM_MODEL, bytes)?;
+                    self.insert_groups(key, *layer, STREAM_MODEL, &allocation, groups, data);
+                    data.allocations.push((STREAM_MODEL, allocation));
+                    stats.model_quads += model_count;
+                    stats.bytes += bytes.len();
+                    if translucent {
+                        data.translucent.push(Translucent {
+                            stream: STREAM_MODEL,
+                            keys: model[6].iter().map(|q| SortKey::of(q)).collect(),
+                            words,
+                            sorter: PlaneSorter::default(),
+                            order: Vec::new(),
+                            allocation,
+                            fixed: false,
+                        });
+                    }
                 }
             }
             if !buffers.indices.is_empty() {
@@ -1151,9 +1312,17 @@ impl VoxelRenderer {
                 );
                 let vertex_bytes = bytes.len() as u64;
                 bytes.extend(buffers.indices.iter().flat_map(|i| i.to_ne_bytes()));
-                let allocation = self.allocate(gpu, STREAM_SMOOTH, &bytes)?;
+                let allocation = self.allocate(gpu, STREAM_SMOOTH, bytes)?;
+                let to_grid = |p: Vec3| data.placement.origin.as_vec3() + p * data.placement.scale;
                 let (min, max) = Self::bounds(buffers.vertices.iter().map(|v| to_grid(v.position)));
-                let k = draw_key(STREAM_SMOOTH);
+                let k = DrawKey {
+                    grid: key.grid,
+                    chunk: key.chunk,
+                    level: key.level,
+                    layer: *layer,
+                    stream: STREAM_SMOOTH,
+                    facing: None,
+                };
                 self.draws.insert(DrawRecord {
                     key: k,
                     page: allocation.page,
@@ -1162,20 +1331,55 @@ impl VoxelRenderer {
                     base_vertex: (allocation.range.offset / 16) as i32,
                     min,
                     max,
-                    instance,
+                    instance: data.instance,
                 });
-                data.allocations.push((k, STREAM_SMOOTH, allocation));
+                data.keys.push(k);
+                data.allocations.push((STREAM_SMOOTH, allocation));
                 stats.smooth_triangles += buffers.indices.len() / 3;
                 stats.bytes += bytes.len();
             }
         }
-        self.upload_scratch = bytes;
-        self.draw_version += 1;
-        if !data.translucent.is_empty() {
-            self.translucent_keys.insert(key);
+        Ok(())
+    }
+
+    /// Uploads (replacing) a chunk whose quads the game already encoded in
+    /// this renderer's [`VoxelVertexFormat`] (on its meshing workers, by
+    /// hand or with [`VoxelVertexFormat::encode_layer`]): the render thread
+    /// only copies the words. Each layer's [`FaceGroup`]s become separate
+    /// draws, skipped when they cannot face the camera; translucent layers
+    /// sort by their [`SortKey`]s. Needs a renderer made with
+    /// [`Self::with_vertex_format`].
+    pub fn upload_encoded(
+        &mut self,
+        gpu: &Gpu,
+        key: ChunkKey,
+        placement: ChunkPlacement,
+        layers: &[EncodedLayer],
+    ) -> GraphicsResult<UploadStats> {
+        if self.custom.is_none() {
+            return Err(error(
+                "upload_encoded needs a renderer with a VoxelVertexFormat (with_vertex_format)",
+            ));
         }
-        self.chunks.insert(key, data);
-        Ok(stats)
+        let mut data = self.begin_chunk(key, placement)?;
+        let mut stats = UploadStats::default();
+        let mut bytes = std::mem::take(&mut self.upload_scratch);
+        let mut result = Ok(());
+        for layer in layers {
+            result = self.insert_encoded(gpu, key, layer, &mut data, &mut bytes, &mut stats);
+            if result.is_err() {
+                break;
+            }
+        }
+        self.upload_scratch = bytes;
+        self.finish_chunk(key, data);
+        result.map(|()| stats)
+    }
+
+    fn bounds_with((lo, hi): (Vec3, Vec3), quad: &Quad) -> (Vec3, Vec3) {
+        quad.positions
+            .iter()
+            .fold((lo, hi), |(lo, hi), p| (lo.min(*p), hi.max(*p)))
     }
 
     /// Removes a chunk's geometry; its memory is reused after the current
@@ -1186,8 +1390,10 @@ impl VoxelRenderer {
         };
         self.translucent_keys.remove(&key);
         self.draw_version += 1;
-        for (draw_key, stream, allocation) in data.allocations {
-            self.draws.remove(&draw_key);
+        for draw_key in &data.keys {
+            self.draws.remove(draw_key);
+        }
+        for (stream, allocation) in data.allocations {
             self.streams[stream as usize]
                 .arena
                 .free_after(allocation, self.frame);
@@ -1724,11 +1930,28 @@ impl VoxelRenderer {
         self.instances[instance as usize][4]
     }
 
+    /// The bytes of `words`' elements (`words.len() / order.len()` words
+    /// each) in `order`.
+    fn ordered_bytes(words: &[u32], order: &[u32], bytes: &mut Vec<u8>) {
+        bytes.clear();
+        if order.is_empty() {
+            return;
+        }
+        let per = words.len() / order.len();
+        for &i in order {
+            let start = i as usize * per;
+            bytes.extend(
+                words[start..start + per]
+                    .iter()
+                    .flat_map(|w| w.to_ne_bytes()),
+            );
+        }
+    }
+
     /// Re-sorts translucent chunks whose camera side changed.
     fn resort(&mut self, gpu: &Gpu, camera: DVec3) -> usize {
         let mut resorted = 0;
         let mut bytes = std::mem::take(&mut self.upload_scratch);
-        let mut words: Vec<u32> = Vec::new();
         for &key in &self.translucent_keys {
             let Some(&slot) = self.grid_index.get(&key.grid) else {
                 continue;
@@ -1745,24 +1968,8 @@ impl VoxelRenderer {
                 / f64::from(data.placement.scale))
             .as_vec3();
             for t in &mut data.translucent {
-                if !t.fixed && t.sorter.sort(&t.quads, local, &mut t.order) {
-                    bytes.clear();
-                    match (t.stream, &self.custom) {
-                        (STREAM_CUSTOM, Some(format)) => {
-                            words.clear();
-                            for i in &t.order {
-                                Self::encode_custom(format, &t.quads[*i as usize], &mut words);
-                            }
-                            bytes.extend(words.iter().flat_map(|w| w.to_ne_bytes()));
-                        }
-                        _ => bytes.extend(
-                            t.order
-                                .iter()
-                                .flat_map(|i| ModelVertex::quad(&t.quads[*i as usize]))
-                                .flat_map(|v| v.0)
-                                .flat_map(u32::to_ne_bytes),
-                        ),
-                    }
+                if !t.fixed && t.sorter.sort_keys(&t.keys, local, &mut t.order) {
+                    Self::ordered_bytes(&t.words, &t.order, &mut bytes);
                     let buffer =
                         &self.streams[t.stream as usize].buffers[t.allocation.page as usize];
                     gpu.queue
@@ -1908,11 +2115,11 @@ impl VoxelRenderer {
                         r.min.x.to_bits(),
                         r.min.y.to_bits(),
                         r.min.z.to_bits(),
-                        0,
+                        facing_code(r.key.facing),
                         r.max.x.to_bits(),
                         r.max.y.to_bits(),
                         r.max.z.to_bits(),
-                        0,
+                        u32::from(layer_index),
                         r.first * 6,
                         r.count * 6,
                         r.instance,
@@ -1939,6 +2146,10 @@ impl VoxelRenderer {
         stats.occlusion_culled = cache.occlusion_culled;
         let indirect = &cache.indirect;
         let cull_count = cache.cull_count;
+        // Layers whose face groups are skipped when they cannot face the
+        // camera: those that cull back faces (the cutout layer is
+        // double-sided).
+        let facing_mask: u32 = if options.face_groups { 0b101 } else { 0 };
         // (layer, record) in draw order
         let mut direct: Vec<(u8, DrawRecord)> = Vec::new();
         for &(layer_index, layer) in &layers {
@@ -1948,10 +2159,12 @@ impl VoxelRenderer {
                     continue;
                 }
                 let model = self.grid_matrix(self.instance_grid(r.instance), origin);
-                if box_visible(&planes, &model, r.min, r.max) {
-                    visible.push(*r);
-                } else {
+                if !box_visible(&planes, &model, r.min, r.max) {
                     stats.cpu_culled += 1;
+                } else if facing_mask & (1 << layer_index) != 0 && !faces_origin(&model, r) {
+                    stats.facing_culled += 1;
+                } else {
+                    visible.push(*r);
                 }
             }
             if layer == Layer::Translucent {
@@ -1998,7 +2211,11 @@ impl VoxelRenderer {
                 }
             }
             let mut plane_bytes = f32_bytes(planes.iter().flatten().copied());
-            plane_bytes.extend([cull_count, 6, 0, 0].iter().flat_map(|v| v.to_ne_bytes()));
+            plane_bytes.extend(
+                [cull_count, 6, facing_mask, 0]
+                    .iter()
+                    .flat_map(|v| v.to_ne_bytes()),
+            );
             debug_assert_eq!(plane_bytes.len(), 112);
             uploads.write(&self.cull_planes, 0, &plane_bytes);
             uploads.encode(gpu, &mut encoder, "voxel cull uploads");

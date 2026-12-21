@@ -5,7 +5,7 @@
 //! buffer for `multi_draw_*_indirect`, or drive a per-draw loop where
 //! multi-draw is unavailable.
 use quasar_math::{IVec3, Vec3};
-use quasar_voxel::{GridId, Layer};
+use quasar_voxel::{Face, GridId, Layer};
 
 /// Layout of a non-indexed indirect draw (`DrawIndirectArgs` in the GPU API).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -39,16 +39,22 @@ pub struct DrawKey {
     pub layer: Layer,
     /// Geometry stream (game-defined, e.g. 0 = packed quads, 1 = model, 2 = smooth).
     pub stream: u8,
+    /// Face-direction group: `Some(face)` when every quad of the record
+    /// faces `face` (so it can be skipped when the camera is behind the
+    /// record's plane on that axis, see [`DrawRecord::faces_camera`]);
+    /// `None` for geometry facing any way.
+    pub facing: Option<Face>,
 }
 
 impl DrawKey {
-    fn order(&self) -> (GridId, (i32, i32, i32), u32, Layer, u8) {
+    fn order(&self) -> (GridId, (i32, i32, i32), u32, Layer, u8, Option<Face>) {
         (
             self.grid,
             (self.chunk.x, self.chunk.y, self.chunk.z),
             self.level,
             self.layer,
             self.stream,
+            self.facing,
         )
     }
 }
@@ -78,6 +84,26 @@ pub struct DrawRecord {
     pub max: Vec3,
     /// Per-draw instance slot (chunk origin / transform index).
     pub instance: u32,
+}
+
+impl DrawRecord {
+    /// Whether any quad of a face-direction group can face a camera at
+    /// `camera` (in the record's own grid voxel units): for a `+X` group
+    /// the camera must be beyond the group's lowest `x`, for `-X` below
+    /// its highest `x`, and so on. Always `true` for `facing: None`.
+    pub fn faces_camera(&self, camera: Vec3) -> bool {
+        match self.key.facing {
+            None => true,
+            Some(face) => {
+                let axis = face.axis();
+                if face.is_positive() {
+                    camera[axis] > self.min[axis]
+                } else {
+                    camera[axis] < self.max[axis]
+                }
+            }
+        }
+    }
 }
 
 /// Records grouped for drawing: per page and stream, in key order.

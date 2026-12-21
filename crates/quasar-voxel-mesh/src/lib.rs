@@ -58,4 +58,4 @@ pub use quad::{
 #[cfg(feature = "jobs")]
 pub use queue::RemeshQueue;
 pub use smooth::{SmoothOptions, SmoothStats, SurfaceNetsExtractor};
-pub use sort::{CentroidSorter, PlaneSorter, TranslucentSorter};
+pub use sort::{CentroidSorter, PlaneSorter, SortKey, TranslucentSorter};

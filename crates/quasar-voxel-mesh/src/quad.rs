@@ -71,6 +71,31 @@ impl Quad {
         self.fine
             .unwrap_or_else(|| FineShade::from_compact(self.ao, self.light))
     }
+    /// The axis direction the quad faces, from its corners (wound
+    /// counter-clockwise seen from the front, as the rasteriser sees them):
+    /// `Some` when all four corners lie in one axis plane, `None` for any
+    /// other quad (tilted, or degenerate). A quad facing `+X` can only be
+    /// seen from a camera with `x` greater than its plane, which is what
+    /// face-direction groups skip on.
+    pub fn facing(&self) -> Option<Face> {
+        let [p0, p1, p2, p3] = self.positions;
+        let mut n = (p1 - p0).cross(p2 - p0);
+        if n.length_squared() <= f32::EPSILON {
+            n = (p2 - p0).cross(p3 - p0);
+        }
+        let a = n.abs();
+        let axis = if a.x > a.y && a.x > a.z {
+            0
+        } else if a.y > a.z {
+            1
+        } else {
+            2
+        };
+        if a[axis] <= f32::EPSILON || self.positions.iter().any(|p| p[axis] != p0[axis]) {
+            return None;
+        }
+        Face::from_index(axis * 2 + usize::from(n[axis] > 0.0))
+    }
     pub fn centroid(&self) -> Vec3 {
         (self.positions[0] + self.positions[1] + self.positions[2] + self.positions[3]) * 0.25
     }
