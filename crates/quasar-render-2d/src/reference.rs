@@ -11,7 +11,8 @@
 //! `Filter::NearestSampled` uses the GPU's nearest sampler at the
 //! interpolated coordinate instead; here it takes `floor(position)` clamped
 //! to the texture, which is close to but not bit-exact with a GPU.
-use crate::{BlendMode, Canvas, Color, CustomPass, Filter, Image, Result, Textures};
+use crate::texture::Texels;
+use crate::{BlendMode, Canvas, Color, CustomPass, Filter, Result, Textures};
 /// Ties within this many texels of a texel edge go to the next texel.
 pub const TEXEL_TIE: f32 = 1.0 / 512.0;
 pub fn rasterize(canvas: &Canvas, textures: &Textures) -> Result<Vec<u8>> {
@@ -55,7 +56,7 @@ pub fn rasterize_with_passes(
             pass(p, &mut pixels);
         }
         let image = textures
-            .get(q.texture)
+            .texels(q.texture)
             .ok_or_else(|| crate::invalid("GPU-only texture has no CPU reference pixels"))?;
         let source = q.source.unwrap_or(crate::Rect::new(
             0.0,
@@ -149,13 +150,17 @@ pub fn rasterize_with_passes(
                         continue;
                     }
                     let palette = textures
-                        .get(p.texture)
+                        .texels(p.texture)
                         .ok_or_else(|| crate::invalid("GPU-only palette has no CPU pixels"))?;
                     texel = sample(palette, index as f32 + 0.5, 0.5, Filter::Nearest);
+                } else if image.bytes == 1 {
+                    texel = [255.0, 255.0, 255.0, texel[0]];
                 }
                 let tint = corner_tint(q.color, q.corners, u, v);
                 let src: [f32; 4] = std::array::from_fn(|i| texel[i] * tint[i]);
-                if src[3] < q.pixels.alpha_min as f32 {
+                if src[3] < q.pixels.alpha_min as f32
+                    || (q.pixels.discard_zero_alpha && src[3] <= 0.0)
+                {
                     continue;
                 }
                 if let Some(masks) = &mut masks {
@@ -248,17 +253,18 @@ fn blend_factors(factors: crate::BlendFactors, src: [f32; 4], dst: [f32; 4], c: 
     };
     out.clamp(0.0, 1.0) * 255.0
 }
-fn sample(image: &Image, x: f32, y: f32, filter: Filter) -> [f32; 4] {
+/// One texel, 0..255 per channel; a coverage texture reads as `(r, 0, 0,
+/// 255)`, as the GPU samples it.
+fn sample(image: Texels<'_>, x: f32, y: f32, filter: Filter) -> [f32; 4] {
     let pixel = |x: i32, y: i32| {
         let index = ((y.clamp(0, image.height as i32 - 1) as u32 * image.width
             + x.clamp(0, image.width as i32 - 1) as u32)
-            * 4) as usize;
-        [
-            image.rgba[index] as f32,
-            image.rgba[index + 1] as f32,
-            image.rgba[index + 2] as f32,
-            image.rgba[index + 3] as f32,
-        ]
+            * image.bytes) as usize;
+        match image.data[index..] {
+            [r, ..] if image.bytes == 1 => [r as f32, 0.0, 0.0, 255.0],
+            [r, g, b, a, ..] => [r, g, b, a].map(f32::from),
+            _ => unreachable!("texel inside the image"),
+        }
     };
     if filter != Filter::Linear {
         return pixel(x.floor() as i32, y.floor() as i32);

@@ -498,6 +498,7 @@ fn draw_lists_group_and_serialise_commands() {
         chunk: IVec3::new(x, 0, 0),
         level: 0,
         layer,
+        variant: 0,
         stream,
         facing: None,
     };
@@ -721,6 +722,7 @@ fn face_groups_face_the_camera_only_from_their_side() {
             chunk: IVec3::ZERO,
             level: 0,
             layer: Layer::Opaque,
+            variant: 0,
             stream: 0,
             facing,
         },

@@ -81,6 +81,46 @@ impl Face {
     }
 }
 
+/// A set of [`Face`]s (one bit each, [`Face::bit`]).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FaceMask(u8);
+
+impl FaceMask {
+    pub const NONE: Self = Self(0);
+    pub const ALL: Self = Self(0x3f);
+
+    /// The set of the low six `bits`.
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits & 0x3f)
+    }
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+    /// Just `face`.
+    pub const fn only(face: Face) -> Self {
+        Self(face.bit())
+    }
+    pub const fn with(self, face: Face) -> Self {
+        Self(self.0 | face.bit())
+    }
+    pub const fn without(self, face: Face) -> Self {
+        Self(self.0 & !face.bit())
+    }
+    pub const fn contains(self, face: Face) -> bool {
+        self.0 & face.bit() != 0
+    }
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+impl FromIterator<Face> for FaceMask {
+    fn from_iter<I: IntoIterator<Item = Face>>(faces: I) -> Self {
+        faces.into_iter().fold(Self::NONE, Self::with)
+    }
+}
+
 /// Order of cells inside a chunk's flat arrays. Names list axes from the
 /// fastest-varying to the slowest: `Xzy` is `x + z * edge + y * edge²`.
 pub trait IndexOrder: Copy + Default + Send + Sync + 'static {
@@ -232,7 +272,11 @@ mod tests {
             assert_eq!(face.normal(), -face.opposite().normal());
             assert_eq!(Face::from_normal(face.normal()), Some(face));
             assert_eq!(Face::from_index(face.index()), Some(face));
+            assert!(FaceMask::ALL.contains(face));
+            assert!(!FaceMask::ALL.without(face).contains(face));
+            assert_eq!(FaceMask::only(face), FaceMask::NONE.with(face));
         }
+        assert_eq!(Face::ALL.into_iter().collect::<FaceMask>(), FaceMask::ALL);
         assert_eq!(Face::PosY.axis(), 1);
         assert!(Face::PosZ.is_positive() && !Face::NegZ.is_positive());
     }

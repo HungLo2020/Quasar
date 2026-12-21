@@ -252,8 +252,9 @@ exercise driver, not proof that a human can complete a particular game.
 `quasar-audio` is independent of the renderers, window, input, storage, ECS and
 application loop. `Mixer` is a deterministic sample-frame mixer with no device
 dependency; `OfflineRenderer` writes the same mix to PCM/WAV for headless
-verification. The optional CPAL backend owns a device thread and feeds the same
-`Mixer`.
+verification. The optional native backends (PulseAudio/PipeWire, loaded at run
+time, and CPAL) own a device thread and feed the same `Mixer`, which mixes voice
+by voice in blocks.
 
 A mixer has a master bus, caller-created named buses, and optional voice groups.
 Buses carry gain/mute/voice limits; groups carry admission limits independent of

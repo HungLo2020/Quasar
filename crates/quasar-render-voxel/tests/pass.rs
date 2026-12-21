@@ -140,16 +140,18 @@ fn vertex_programs_move_geometry_and_fragment_programs_write_every_target() {
     let extra = texture(&gpu, TextureFormat::Rgba8Unorm);
     let depth = texture(&gpu, TextureFormat::Depth32Float);
 
-    // The pack's own uniform block in group 1.
-    let uniform = gpu.device.create_buffer(&BufferDescriptor {
-        label: Some("pack uniforms"),
-        size: 16,
-        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let values: [f32; 4] = [0.0, 1.0, 0.0, 0.5];
-    gpu.queue
-        .write_buffer(&uniform, 0, &values.map(f32::to_ne_bytes).concat());
+    // The pack's own uniform blocks in groups 1 and 2.
+    let block = |values: [f32; 4]| {
+        let buffer = gpu.device.create_buffer(&BufferDescriptor {
+            label: Some("pack uniforms"),
+            size: 16,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bytes = values.map(f32::to_ne_bytes).concat();
+        gpu.queue.write_buffer(&buffer, 0, &bytes);
+        buffer
+    };
     let layout = gpu
         .device
         .create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -165,22 +167,27 @@ fn vertex_programs_move_geometry_and_fragment_programs_write_every_target() {
                 count: None,
             }],
         });
-    let group = gpu.device.create_bind_group(&BindGroupDescriptor {
-        label: Some("pack group"),
-        layout: &layout,
-        entries: &[BindGroupEntry {
-            binding: 0,
-            resource: uniform.as_entire_binding(),
-        }],
-    });
+    let group = |values| {
+        gpu.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("pack group"),
+            layout: &layout,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: block(values).as_entire_binding(),
+            }],
+        })
+    };
+    let group_of_colors = group([0.0, 1.0, 0.0, 0.5]);
+    let group_of_shift = group([0.5, 0.0, 0.0, 0.0]);
 
     // Shift every vertex a quarter of the screen right; write the shaded
     // colour and the pack's uniform to two targets.
     let program = r#"
 @group(1) @binding(0) var<uniform> pack: vec4<f32>;
+@group(2) @binding(0) var<uniform> shift: vec4<f32>;
 fn vs_program(v: VertexOutput) -> VertexOutput {
     var out = v;
-    out.clip.x = out.clip.x + 0.5 * out.clip.w;
+    out.clip.x = out.clip.x + shift.x * out.clip.w;
     return out;
 }
 struct PackOut {
@@ -203,7 +210,10 @@ fn fs_program(in: VertexOutput, @builtin(front_facing) front: bool) -> PackOut {
     ];
     pass.depth = Some((view(&depth), true));
     pass.layers[0] = Some(VoxelProgram::wgsl(program));
-    pass.bind_group = Some((layout.clone(), group.clone()));
+    pass.bind_groups = vec![
+        (layout.clone(), group_of_colors.clone()),
+        (layout.clone(), group_of_shift),
+    ];
     let stats = run(&gpu, &mut renderer, &pass);
     assert!(stats.direct_draws > 0);
     let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
@@ -220,8 +230,13 @@ fn fs_program(in: VertexOutput, @builtin(front_facing) front: bool) -> PackOut {
     // More targets than outputs without a fragment program is an error.
     let mut plain = pass.clone();
     plain.layers[0] = Some(VoxelProgram::wgsl(""));
-    plain.bind_group = None;
+    plain.bind_groups.clear();
     assert!(renderer.prepare_pass(&gpu, &plain).is_err());
+    // So are more groups than the device binds.
+    let mut many = pass.clone();
+    let most = gpu.device.limits().max_bind_groups as usize;
+    many.bind_groups = vec![(layout, group_of_colors); most];
+    assert!(renderer.prepare_pass(&gpu, &many).is_err());
     // A broken program is an error, not a panic.
     let mut broken = pass.clone();
     broken.layers[0] = Some(VoxelProgram::wgsl("fn vs_program( {"));
@@ -415,5 +430,214 @@ fn passes_skip_face_groups_turned_away_only_when_back_faces_cull() {
     assert_eq!(pixel(&images[0], 32, 32), [255, 0, 0, 255]);
     for image in &images[1..] {
         assert_eq!(image, &images[0], "skipping face groups changes no pixel");
+    }
+}
+
+/// A renderer whose quads are a position and a colour for programs that want
+/// it, so that a test can put geometry anywhere.
+fn flat_renderer(gpu: &Gpu) -> VoxelRenderer {
+    let wgsl = r#"
+fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
+    let base = quad * CUSTOM_WORDS;
+    let least = vec3<f32>(
+        bitcast<f32>(geometry[base]),
+        bitcast<f32>(geometry[base + 1u]),
+        bitcast<f32>(geometry[base + 2u]),
+    );
+    var corners = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(4.0, 0.0), vec2(4.0, 4.0), vec2(0.0, 4.0));
+    var out = place(instance, least + vec3(corners[corner], 0.0), vec3(0.0, 0.0, -1.0));
+    out.custom = unpack4x8unorm(geometry[base + 3u]);
+    return out;
+}
+"#;
+    let format = VoxelVertexFormat::new(4, wgsl, |_, words| words.extend([0; 4]));
+    let materials = VoxelMaterials::new(
+        gpu,
+        1,
+        &[vec![255; 4]],
+        &[MaterialDef::layer(0)],
+        MaterialFilter::Nearest,
+    )
+    .unwrap();
+    let config = VoxelRendererConfig::default();
+    let mut renderer = VoxelRenderer::with_vertex_format(gpu, materials, config, format).unwrap();
+    renderer.set_grid(GRID, GridTransform::default(), 1.0);
+    renderer
+}
+
+/// A 4 x 4 square in the middle of the view, at the same depth every time.
+fn square(layer: Layer, variant: u8) -> EncodedLayer {
+    let words = [4.0f32, 4.0, 4.0, 0.0].map(f32::to_bits).to_vec();
+    let (min, max) = (Vec3::splat(4.0), Vec3::new(8.0, 8.0, 4.0));
+    EncodedLayer::new(layer, words, 1, min, max).with_variant(variant)
+}
+
+/// Writes one colour, whatever the geometry says.
+fn paint(color: &str) -> VoxelProgram {
+    VoxelProgram {
+        cull: None,
+        ..VoxelProgram::wgsl(format!(
+            "@fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> {{ return vec4({color}); }}"
+        ))
+    }
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const NOTHING: [u8; 4] = [0, 0, 0, 255];
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn variants_have_their_own_programs_and_draw_in_the_games_sequence() {
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = flat_renderer(&gpu);
+    let [near, far] = [0, 1].map(|x| ChunkKey::new(GRID, IVec3::new(x, 0, 0)));
+    let translucent = Layer::Translucent;
+    let own = Layer::Custom(7);
+    // Every square is in the same place: only the order tells them apart.
+    let place = ChunkPlacement::new(IVec3::ZERO);
+    let layers = [
+        square(Layer::Opaque, 0),
+        square(Layer::Opaque, 3),
+        square(translucent, 0),
+        square(own, 1),
+    ];
+    renderer.upload_encoded(&gpu, near, place, &layers).unwrap();
+    renderer
+        .upload_encoded(&gpu, far, place, &[square(Layer::Opaque, 3)])
+        .unwrap();
+
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let depth = texture(&gpu, TextureFormat::Depth32Float);
+    let mut pass = VoxelGeometryPass::new("sequence", camera());
+    pass.shading = unlit();
+    pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+    pass.depth = Some((view(&depth), true));
+    pass.layers[0] = Some(paint("1.0, 0.0, 0.0, 1.0"));
+    pass.layers[2] = Some(paint("0.0, 0.0, 1.0, 1.0"));
+    let green = |layer| LayerVariant {
+        layer,
+        variant: if layer == own { 1 } else { 3 },
+        program: Some(paint("0.0, 1.0, 0.0, 1.0")),
+    };
+    pass.variants = vec![green(Layer::Opaque), green(own)];
+    let mut show = |pass: &VoxelGeometryPass| {
+        let stats = run(&gpu, &mut renderer, pass);
+        let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+        (pixel(&rgba, 32, 32), stats.direct_draws)
+    };
+
+    let step = |chunk, layer, variant| DrawStep {
+        chunk,
+        layer,
+        variant,
+    };
+    let red = step(near, Layer::Opaque, 0);
+    let green = step(near, Layer::Opaque, 3);
+    let green_far = step(far, Layer::Opaque, 3);
+    let blue = step(near, translucent, 0);
+    let custom = step(near, own, 1);
+    let missing = step(far, translucent, 0);
+    // At equal depth the last step shows, across layers and chunks.
+    for (sequence, shown, draws) in [
+        (vec![red, green], GREEN, 2),
+        (vec![green, red], RED, 2),
+        (vec![blue, green_far, red], RED, 3),
+        (vec![red, missing, blue], BLUE, 2),
+        (vec![blue, red, custom], GREEN, 3),
+        (vec![], NOTHING, 0),
+    ] {
+        pass.sequence = Some(sequence);
+        assert_eq!(show(&pass), (shown, draws), "{:?}", pass.sequence);
+    }
+
+    // `order` goes layer by layer, with each variant's own program.
+    pass.sequence = None;
+    pass.order = Some(vec![near, far]);
+    assert_eq!(show(&pass), (BLUE, 4));
+    pass.layers[2] = None;
+    assert_eq!(show(&pass), (GREEN, 3));
+    // A culled pass uses the same programs. One can leave a variant out.
+    pass.order = None;
+    assert_eq!(show(&pass), (GREEN, 3));
+    pass.variants[0].program = None;
+    assert_eq!(show(&pass), (RED, 1));
+    // Without its own entry a variant draws like the rest of its layer.
+    pass.variants.clear();
+    assert_eq!(show(&pass), (RED, 3));
+
+    pass.order = Some(vec![near]);
+    pass.sequence = Some(vec![red]);
+    assert!(renderer.prepare_pass(&gpu, &pass).is_err());
+    // A layer and variant can only come once per chunk.
+    let twice = [square(Layer::Opaque, 2), square(Layer::Opaque, 2)];
+    assert!(renderer.upload_encoded(&gpu, far, place, &twice).is_err());
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn the_game_orders_face_groups() {
+    use quasar_voxel::Face as Side;
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = flat_renderer(&gpu);
+    // Three squares in one place that claim to face different ways.
+    let mut layer = square(Layer::Opaque, 0);
+    let group = layer.groups[0];
+    let at = layer.words[..3].to_vec();
+    layer.words.clear();
+    layer.groups.clear();
+    for (facing, color) in [
+        (Some(Side::NegX), RED),
+        (Some(Side::PosX), GREEN),
+        (None, BLUE),
+    ] {
+        layer.words.extend(&at);
+        layer.words.push(u32::from_le_bytes(color));
+        layer.groups.push(FaceGroup { facing, ..group });
+    }
+    let place = ChunkPlacement::new(IVec3::ZERO);
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let mut pass = VoxelGeometryPass::new("faces", camera());
+    pass.shading = unlit();
+    pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+    pass.layers[0] = Some(VoxelProgram {
+        cull: None,
+        ..VoxelProgram::wgsl(
+            "@fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> { return in.custom; }",
+        )
+    });
+    let one = DrawStep {
+        chunk: key(),
+        layer: Layer::Opaque,
+        variant: 0,
+    };
+    let mut show = |layer: &EncodedLayer, pass: &VoxelGeometryPass| {
+        renderer
+            .upload_encoded(&gpu, key(), place, std::slice::from_ref(layer))
+            .unwrap();
+        run(&gpu, &mut renderer, pass);
+        pixel(&quasar_frame::read_rgba(&gpu, &color).unwrap(), 32, 32)
+    };
+    let mut sides = layer.clone();
+    sides.groups.pop();
+    sides.words.truncate(8);
+    let positive_first = [
+        Side::PosX,
+        Side::PosY,
+        Side::PosZ,
+        Side::NegX,
+        Side::NegY,
+        Side::NegZ,
+    ];
+    for sequence in [false, true] {
+        pass.order = (!sequence).then(|| vec![key()]);
+        pass.sequence = sequence.then(|| vec![one]);
+        pass.face_order = Side::ALL;
+        assert_eq!(show(&sides, &pass), GREEN);
+        pass.face_order = positive_first;
+        assert_eq!(show(&sides, &pass), RED);
+        // Quads facing any other way come last.
+        assert_eq!(show(&layer, &pass), BLUE);
     }
 }

@@ -2,11 +2,11 @@
 
 Independent Quasar audio: WAV/Ogg decoding, deterministic mixing, buses and
 voice groups, voice limits, scheduled playback, spatialization, procedural
-sources, streaming Ogg, offline PCM/WAV rendering and an optional CPAL native
-backend.
+sources, HRTF, surround output, streaming Ogg, offline PCM/WAV rendering and an
+optional native backend (PulseAudio/PipeWire on Linux, CPAL everywhere).
 
 The crate depends only on `crossbeam-channel`, `hound`, `lewton`, and optionally
-`cpal` (and `serde`/`quasar-storage` for the `settings` adapter). It has no
+`cpal` and, on Linux and FreeBSD, `libloading` (and `serde`/`quasar-storage` for the `settings` adapter). It has no
 dependency on VulkanicGAL, the renderers, `quasar-window`, Qt/KDE, an ECS, a
 scene graph, Basalt, or a Quasar application loop.
 
@@ -21,7 +21,7 @@ quasar-audio = { path = "../Quasar/crates/quasar-audio" }
 # quasar-audio = { path = "...", features = ["settings"] }
 ```
 
-`native` is on by default and adds CPAL. Offline rendering works with
+`native` is on by default and adds CPAL and the PulseAudio backend. Offline rendering works with
 `default-features = false`. The `settings` feature is independent of `native`.
 
 ## Quick start
@@ -57,10 +57,44 @@ let handle = engine.play(clip, PlaybackConfig { bus: sfx, ..Default::default() }
 // engine.set_voice_paused(&handle, true)?;
 ```
 
-`AudioEngine::devices()` lists outputs. `AudioEngine::open(Some(name), ...)`
-selects one by the name reported by the platform. Without a device, use
-`Mixer`/`OfflineRenderer`; `AudioEngine::open` returns `AudioError::NoDevice`
-rather than fabricating playback.
+Without a device, use `Mixer`/`OfflineRenderer`; `AudioEngine::open` returns
+an error rather than fabricating playback.
+
+## Devices
+
+`AudioEngine::devices()` lists outputs as `DeviceInfo { name, id, is_default }`:
+the name the player knows from the desktop's sound settings, and the system's
+own id. `AudioEngine::open(Some(name), ...)` takes either; save the id.
+
+`EngineConfig::backend` picks the system to play through:
+
+| `AudioBackend` | Plays through |
+|---|---|
+| `Auto` (default) | On Linux and FreeBSD, the sound server if one runs, else ALSA. Elsewhere CPAL. |
+| `Pulse` | PulseAudio, or PipeWire through its PulseAudio service. `libpulse.so.0` is opened at run time: nothing to link, and a machine without it still starts the game. |
+| `Cpal` | WASAPI, Core Audio or ALSA. |
+
+`AudioBackend::devices` and `default_device` ask one system. `EngineConfig::channels`
+is `None` for the device's own layout, so a 5.1 or 7.1 device gets 5.1 or 7.1
+(see [surround](#surround)).
+
+To follow the default device and survive an unplugged one, a game checks once a
+second:
+
+```rust
+if engine.device_lost() || AudioEngine::default_device() != last_default {
+    engine = engine.reopen()?; // then create buses and restart music
+}
+```
+
+- `default_device()` and `default_device_name()` are cheap to poll (`devices()`
+  is not: ALSA opens every device to name it).
+- `reopen` opens the device the game first asked for, or the default if that one
+  has gone or none was asked for. `open_or_default` does the same at the start.
+  `device()` is what was opened and `requested_device()` what was asked for.
+- A sound server can move the sound by itself, when a device is unplugged, the
+  default changes or the player picks another output for the game. The sound goes
+  on, `device_lost` stays false, and `current_device()` tells where it plays.
 
 ## Sources
 
@@ -125,8 +159,8 @@ requires an ECS, window, renderer or application loop.
 
 `LoopMode::Region { start, end }` is end-exclusive and sample-frame exact for
 clips at unity rate: the intro plays once, then the region repeats until stop.
-When pitch/speed or rate conversion makes the read position fractional, linear
-interpolation can blend one output frame across the seam. For streaming Ogg, the
+When pitch/speed or rate conversion makes the read position fractional,
+interpolation can blend an output frame across the seam. For streaming Ogg, the
 decoder restarts and discards to the region start; this is bounded and explicit,
 but not a gapless seek implementation, with the same one-frame seam caveat.
 
@@ -137,7 +171,53 @@ Set a `Listener` position/forward/up and a `SpatialConfig` per voice. Built-in
 pan. `SpatialModelKind::Custom` accepts a `SpatialModel` implementation for a
 game's exact attenuation/positioning rules. Custom models run on the audio
 thread and must not block, allocate or perform I/O; non-finite results are
-rejected to zero rather than poisoning the mix.
+rejected to zero rather than poisoning the mix. The mixer asks a model once per
+voice and block (up to `MIX_BLOCK_FRAMES`, 1024 frames), not once per frame.
+
+### HRTF
+
+`Hrtf` places sounds around a listener with headphones. The game supplies the
+measurements; the engine finds and blends the nearest directions, delays each
+ear, cross-fades when a sound or the listener moves, and lets the tail of a
+sound ring out.
+
+```rust
+let set = HrtfSet::new(48_000, &responses)?; // Vec<HrtfResponse>, from the game's data
+let hrtf: Arc<dyn SpatialModel> =
+    Arc::new(Hrtf::new(&set, mixer.sample_rate(), distance_model)?);
+// per voice: SpatialModelKind::Custom(hrtf.clone())
+```
+
+An `HrtfResponse` is a direction (azimuth clockwise from the front, elevation),
+an impulse response per ear and the delay before each. `Hrtf::new` resamples the
+set to the mixer's rate. One `Arc` serves every voice, and switching HRTF on or
+off is a `set_voice_spatial`. A stereo source plays as two sounds 30 degrees to
+either side of its direction. Put the emitter at the listener, with
+`MultichannelMode::Spatialize`, for music that stays in front of the head.
+HRTF is for stereo output; on surround it plays on the front pair.
+
+A game with its own filter implements `SpatialModel::render_block` instead
+(`renders_blocks` returns true). It gets both source channels with as much
+history as `history()` asks for (up to `MAX_RENDER_HISTORY`), and the state that
+`voice_state()` made for the voice, and fills a left and a right block.
+
+### Surround
+
+`MixerConfig::channels` can be 1, 2, 4 (quad), 6 (5.1) or 8 (7.1).
+`ChannelLayout` names them and documents the order of the channels in a frame;
+the native backends reorder for the device. On surround output:
+
+- Voices with a built-in distance model come from the speakers around their
+  direction, at constant power. Sounds above, below or at the listener spread
+  over all speakers, as does a lower `pan_strength`. The LFE stays silent.
+- Voices without a position, `MultichannelMode::Direct` and `Attenuate` play on
+  the front pair, as in stereo.
+- A custom model gives a gain per speaker from `SpatialModel::speaker_gains`;
+  `ChannelLayout::pan` offers the built-in directions to combine with the game's
+  own distance rule. A model with only `channel_gains` or `evaluate` knows two
+  speakers and plays on the front pair.
+
+### Matching another audio API
 
 For a game that must sound like another audio API:
 
@@ -145,25 +225,42 @@ For a game that must sound like another audio API:
   becomes left and right gains: `PanLaw::Balance` (default: the far side
   fades, the near side stays at 1), `EqualPower` (cos/sin, centre 0.707) or
   `Linear` (constant sum). A custom model can return its own left and right
-  gains, distance included, from `SpatialModel::channel_gains`.
+  gains, distance included, from `SpatialModel::channel_gains`. They may be
+  slightly negative, as ambisonic panners need (limits `-4..=4`).
 - `SpatialConfig::multichannel` decides what a two-channel source does with
   its position: `Spatialize` (default: gain and pan), `Attenuate` (distance
   gain only, the stereo image stays) or `Direct` (position ignored, as
   OpenAL plays multi-channel buffers, so music and UI stay stereo).
-- HRTF / binaural hook: a model whose `renders()` is true renders each
-  output frame itself from the voice's last `RENDER_HISTORY` (64) mono input
-  samples, newest first (`SpatialModel::render`): convolve them with the
-  impulse responses for the emitter's direction. Voice, bus and master
-  volume still apply.
-- `MixerConfig::resampler` picks clip interpolation for pitch, speed and
-  rate changes: `Resampler::Point`, `Linear` (default) or `Cubic`
-  (Catmull-Rom). Streams use linear.
+- Frame hook: a model whose `renders()` is true renders each output frame
+  itself from the voice's last `RENDER_HISTORY` (64) mono input samples,
+  newest first (`SpatialModel::render`). It is simple but slow; `render_block`
+  (above) is the one for real filters. Voice, bus and master volume still
+  apply to both.
+- `MixerConfig::resampler` picks how clips and streams are interpolated for
+  pitch, speed and rate changes: `Resampler::Point`, `Linear` (default),
+  `Cubic` (Catmull-Rom) or `Lagrange` (the 4-point polynomial, OpenAL Soft's
+  default).
+- `MixerConfig::gain_ramp_frames` moves every gain to its new value over that
+  many frames (default 0: at once), also to silence on stop and pause and back
+  on resume. 64 hides the clicks and the zipper noise of positions updated once
+  a tick. A voice starts at its gain. A stopped voice reports `Stopped` and
+  frees its slot at once while its last frames fade.
+- `MixerConfig::limiter` turns loud passages down instead of cutting samples
+  off at 1 (`LimiterConfig`: ceiling, look-ahead of 1 ms, release). It delays
+  the output by the look-ahead, `Mixer::latency_frames`.
 - Separate pools with their own caps that refuse instead of stealing: give
   each pool a `VoiceGroup`, `Mixer::set_group_limit(group, n)`, and play
   with `VoicePolicy::Reject`; a full pool returns `AudioError::VoiceLimit`
   and the game drops or stops voices by its own rule.
 
 ## Real-time behavior and limits
+
+The mixer works voice by voice through blocks of up to `MIX_BLOCK_FRAMES`, so
+settings changed between two `render` calls (or device callbacks) apply from the
+next block, and one long `render_interleaved` costs far less than many
+`next_frame` calls. `mix_benchmark` prints the cost of 28 voices; on a shared
+4-core cloud machine a second of sound takes 1.2 ms with a custom pan law, 7 ms
+resampled from 44.1 kHz with `Cubic`, and 20 ms with a moving 64-tap HRTF.
 
 Native CPAL streams are created, played and destroyed on one dedicated device
 thread because some backends mark them `!Send`. `AudioEngine` itself is
@@ -185,8 +282,10 @@ exceed a table return an explicit error.
 
 Native device loss is reported through `EngineDiagnostics::device_lost` and
 `error`; the callback emits silence after a backend failure. `reopen` rebuilds
-the engine and device. Active voices are not restored — the game must replay
-from its authoritative simulation state.
+the engine and device ([devices](#devices)). Active voices are not restored: the
+game must replay from its authoritative simulation state. A voice that is moved
+to another rendering model while it plays gets that model's state on the audio
+thread; one that starts with it gets the state on the caller's.
 
 ## Diagnostics
 
@@ -214,13 +313,19 @@ their stable identities.
 
 ## Platform support and verified scope
 
+- The PulseAudio backend is tested against a real PulseAudio server with virtual
+  devices (`tests/pulse.rs`): names, default changes, 5.1 output, an unplugged
+  device and a server that goes away. PipeWire's PulseAudio service speaks the
+  same protocol but is not part of the test.
+- Surround output through CPAL (WASAPI, Core Audio, ALSA) has not been heard on
+  real speakers.
 - Linux ALSA through CPAL was exercised on the development host, including
   device enumeration, clip playback, streaming playback and a device-missing
   error path.
 - CI is configured to compile-check Windows and macOS native builds; neither was
   hardware-validated in this change. arm64 and riscv64 remain unverified.
   Offline rendering is platform-independent.
-- HRTF, OpenAL EFX, WMA/XMA/Wwise, automatic device-loss recovery, band-limited
+- HRTF response sets (none are bundled), OpenAL EFX, WMA/XMA/Wwise, automatic device-loss recovery, band-limited
   resampling and independent pitch-preserving time-stretch are not implemented.
   `pitch` and `speed` both change the resampling step; there is no separate
   time-stretch algorithm. Procedural sources run only at the mixer rate.
@@ -235,12 +340,15 @@ cargo clippy -p quasar-audio --all-targets --all-features -- -D warnings
 cargo run -p audio-example -- --offline /tmp/audio.wav
 cargo run -p audio-example -- --play
 cargo run -p audio-example -- --devices
+cargo run --release -p quasar-audio --example mix_benchmark -- --check
+cargo test -p quasar-audio --test pulse -- --ignored  # needs pulseaudio, pactl, parec
 ```
 
 `tests/offline.rs` covers decode, mixing, resampling, buses, groups, mute,
 pause, exact loop regions, scheduling, pitch/speed, pan/spatial/custom models,
 procedural audio, limits, streaming, invalid inputs, reference timing and golden
-mix hashes. `tests/native.rs` contains opt-in device tests and a compile-time
+mix hashes. `tests/mixing.rs` covers block sizes, ramps, resamplers, the limiter
+and surround; `tests/hrtf.rs` the block hook and `Hrtf`. `tests/native.rs` contains opt-in device tests and a compile-time
 `AudioEngine: Send + Sync` assertion. `tests/settings.rs` covers settings
 round-trips and corrupt-file rejection.
 

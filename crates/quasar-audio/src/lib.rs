@@ -1,10 +1,11 @@
 //! Independent Quasar audio: decoding, deterministic mixing, buses, scheduling,
 //! spatialization, procedural sources, offline PCM/WAV output and an optional
-//! CPAL native backend.
+//! native output.
 //!
 //! The crate has no dependency on the renderers, windowing, VulkanicGAL, an ECS,
 //! a scene graph, Basalt, or an application loop. `Mixer` is deterministic and
-//! device-free; `AudioEngine` is the optional real-time CPAL frontend.
+//! device-free; `AudioEngine` is the optional real-time output through the
+//! system's sound server or CPAL.
 //!
 //! ## Time model
 //!
@@ -27,6 +28,8 @@
 
 mod decode;
 mod error;
+mod hrtf;
+mod layout;
 mod mixer;
 #[cfg(feature = "native")]
 mod native;
@@ -40,18 +43,20 @@ pub use decode::{
     AudioFormat, Clip, MAX_CHANNELS, MAX_DECODED_BYTES, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE,
 };
 pub use error::{AudioError, AudioResult};
+pub use hrtf::{Hrtf, HrtfResponse, HrtfSet};
+pub use layout::{ChannelLayout, MAX_OUTPUT_CHANNELS};
 pub use mixer::{
-    BusConfig, BusId, Frame, LoopMode, LoopRegion, MAX_VOICE_GROUPS, Mixer, MixerConfig,
-    MixerDiagnostics, PlaybackConfig, ProceduralSource, Resampler, SoundSource, Variation,
-    VoiceGroup, VoiceHandle, VoicePolicy, VoiceStatus,
+    BusConfig, BusId, Frame, LimiterConfig, LoopMode, LoopRegion, MAX_VOICE_GROUPS,
+    MIX_BLOCK_FRAMES, Mixer, MixerConfig, MixerDiagnostics, PlaybackConfig, ProceduralSource,
+    Resampler, SoundSource, Variation, VoiceGroup, VoiceHandle, VoicePolicy, VoiceStatus,
 };
 #[cfg(feature = "native")]
-pub use native::{AudioEngine, DeviceInfo, EngineConfig, EngineDiagnostics};
+pub use native::{AudioBackend, AudioEngine, DeviceInfo, EngineConfig, EngineDiagnostics};
 pub use offline::OfflineRenderer;
 #[cfg(feature = "settings")]
 pub use settings::{AudioSettings, BusSettings, SCHEMA_VERSION};
 pub use spatial::{
-    Listener, MultichannelMode, PanLaw, RENDER_HISTORY, SpatialConfig, SpatialGain, SpatialModel,
-    SpatialModelKind, evaluate as evaluate_spatial,
+    Listener, MAX_RENDER_HISTORY, MultichannelMode, PanLaw, RENDER_HISTORY, RenderInput,
+    SpatialConfig, SpatialGain, SpatialModel, SpatialModelKind, evaluate as evaluate_spatial,
 };
 pub use stream::StreamSource;

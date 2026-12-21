@@ -144,6 +144,7 @@ impl StreamSource {
             // grows this buffer for ordinary playback.
             frames: Vec::with_capacity(STREAM_QUEUE_DEPTH * STREAM_CHUNK_FRAMES * 2),
             base: 0,
+            channels,
             sample_rate,
             done: false,
             error: None,
@@ -315,63 +316,63 @@ impl OggDecoder {
 
 pub(crate) struct StreamReader {
     receiver: Receiver<Result<Vec<[f32; 2]>, AudioError>>,
+    /// Decoded frames that are still needed, starting at frame `base`.
     frames: Vec<[f32; 2]>,
     base: u64,
+    channels: u16,
     sample_rate: u32,
     done: bool,
     error: Option<String>,
+}
+/// Frames that a voice can read now, from [`StreamReader::window`].
+pub(crate) struct StreamWindow<'a> {
+    /// Decoded frames.
+    pub(crate) frames: &'a [[f32; 2]],
+    /// Source frame of `frames[0]`.
+    pub(crate) base: u64,
+    /// No more frames will come.
+    pub(crate) done: bool,
 }
 impl StreamReader {
     pub(crate) fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
+    /// Source channels. A mono stream decodes to two equal channels.
+    pub(crate) fn channels(&self) -> u16 {
+        self.channels
+    }
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
-    /// Samples at a source-relative frame position. Returns `(frame, underrun)`.
-    pub(crate) fn sample(&mut self, position: f64) -> (Option<[f32; 2]>, bool) {
-        let needed = position.floor() as u64 + 2;
-        let mut underrun = false;
-        while self.base + (self.frames.len() as u64) < needed && !self.done {
+    /// The decoded frames around source frame `index`, after receiving what
+    /// the decoder has ready until the window reaches `end`.
+    pub(crate) fn window(&mut self, index: u64, end: u64) -> StreamWindow<'_> {
+        while self.base + (self.frames.len() as u64) < end && !self.done {
             match self.receiver.try_recv() {
-                Ok(Ok(frames)) => self.frames.extend_from_slice(&frames),
+                Ok(Ok(frames)) => {
+                    // Drop what was played first, keeping the frame before
+                    // `index` for interpolation, so the reserved buffer is
+                    // never outgrown in ordinary playback.
+                    let played = index.saturating_sub(self.base + 1);
+                    let played = (played as usize).min(self.frames.len());
+                    if played >= STREAM_CHUNK_FRAMES {
+                        self.frames.drain(..played);
+                        self.base += played as u64;
+                    }
+                    self.frames.extend_from_slice(&frames);
+                }
                 Ok(Err(error)) => {
                     self.error = Some(error.to_string());
                     self.done = true;
                 }
-                Err(crossbeam_channel::TryRecvError::Empty) => {
-                    underrun = true;
-                    break;
-                }
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    self.done = true;
-                }
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => self.done = true,
             }
         }
-        if position < self.base as f64 {
-            return (None, underrun);
+        StreamWindow {
+            frames: &self.frames,
+            base: self.base,
+            done: self.done,
         }
-        let index = (position.floor() as u64 - self.base) as usize;
-        let fraction = position - position.floor();
-        let Some(&a) = self.frames.get(index) else {
-            return (None, underrun && !self.done);
-        };
-        let Some(&b) = self.frames.get(index + 1) else {
-            return (Some(a), underrun);
-        };
-        if position - self.base as f64 > 8192.0 {
-            let drain = (position - self.base as f64) as usize - 4096;
-            if drain < self.frames.len() {
-                self.frames.drain(..drain);
-                self.base += drain as u64;
-            }
-        }
-        (
-            Some([
-                a[0] + (b[0] - a[0]) * fraction as f32,
-                a[1] + (b[1] - a[1]) * fraction as f32,
-            ]),
-            underrun,
-        )
     }
 }

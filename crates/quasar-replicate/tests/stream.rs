@@ -597,3 +597,121 @@ fn packet_link_latency_changes_on_a_live_link_and_games_pick_each_delay() {
     assert_eq!(b.next_packet().unwrap().1, b"held");
     assert_eq!(b.incoming(), 0);
 }
+
+/// Takes at most `chunk` bytes per write, then blocks once.
+struct SlowPeer {
+    out: Vec<u8>,
+    chunk: usize,
+    ready: bool,
+}
+impl io::Read for SlowPeer {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+}
+impl io::Write for SlowPeer {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.ready = !self.ready;
+        if !self.ready {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let n = data.len().min(self.chunk);
+        self.out.extend_from_slice(&data[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// #191: buffers keep a read offset. Every packet, raw take and cipher
+/// switch in the middle of a burst must still see exactly the right bytes.
+#[test]
+fn bursts_survive_partial_takes_cipher_switches_and_partial_writes() {
+    let (a, b) = memory_stream_pair();
+    let framing = LengthPrefixed::varint(3, 1 << 16);
+    let mut sender = StreamConnection::new(a, framing, ());
+    let mut receiver = StreamConnection::new(b, framing, ());
+    let packet = |i: usize| vec![i as u8; i * 7 % 300];
+    // Plain, enciphered, plain again, enciphered with another key, all in
+    // one burst.
+    let mut packets = 0;
+    for key in [None, Some(3), None, Some(200)] {
+        sender.set_outbound_cipher(key.map(|k| ciphers(k).0));
+        for _ in 0..250 {
+            sender.send(&packet(packets)).unwrap();
+            packets += 1;
+        }
+        sender.send_raw(b"tail").unwrap();
+    }
+    assert!(sender.flush(0));
+    receiver.fill(0, 1 << 20);
+    let mut i = 0;
+    for key in [None, Some(3), None, Some(200)] {
+        receiver.set_inbound_cipher(key.map(|k| ciphers(k).1));
+        for _ in 0..250 {
+            assert_eq!(receiver.next_packet().unwrap().1, packet(i), "packet {i}");
+            i += 1;
+        }
+        assert_eq!(&receiver.peek_raw()[..4], b"tail");
+        assert_eq!(receiver.take_raw(3), b"tai");
+        assert_eq!(receiver.take_raw(1), b"l");
+    }
+    assert_eq!(receiver.stats().read_backlog, 0);
+    assert!(receiver.next_packet().is_none());
+
+    // A slow peer takes the backlog a few bytes at a time while more is
+    // queued behind it.
+    let slow = SlowPeer {
+        out: Vec::new(),
+        chunk: 777,
+        ready: false,
+    };
+    let mut conn = StreamConnection::new(slow, framing, ());
+    let mut expected = Vec::new();
+    for i in 0..400 {
+        let packet = packet(i);
+        write_varint(&mut expected, packet.len() as u32);
+        expected.extend_from_slice(&packet);
+        conn.send(&packet).unwrap();
+        conn.flush(0);
+        let queued = expected.len() - conn.stream().out.len();
+        assert_eq!(conn.stats().write_backlog, queued);
+    }
+    while !conn.flush(0) {}
+    assert_eq!(conn.stream().out, expected);
+    assert_eq!(conn.written(), 400);
+}
+
+/// #191: taking a burst costs time in proportion to its bytes, not to their
+/// square. Counted against the same bytes in small bursts, so a slow machine
+/// does not fail it (the old front removal was over 20x here).
+#[test]
+fn taking_a_burst_scales_with_its_size() {
+    let take = |bursts: usize, packets: usize| {
+        let (a, b) = memory_stream_pair();
+        let framing = LengthPrefixed::varint(3, 1 << 16);
+        let mut sender = StreamConnection::new(a, framing, ());
+        let mut receiver = StreamConnection::new(b, framing, ());
+        let mut time = Duration::ZERO;
+        for _ in 0..bursts {
+            for _ in 0..packets {
+                sender.send(&[7; 20]).unwrap();
+            }
+            sender.flush(0);
+            receiver.fill(0, 1 << 24);
+            let start = std::time::Instant::now();
+            let mut taken = 0;
+            while receiver.next_packet().is_some() {
+                taken += 1;
+            }
+            time += start.elapsed();
+            assert_eq!(taken, packets);
+        }
+        time
+    };
+    let best = |bursts, packets| (0..5).map(|_| take(bursts, packets)).min().unwrap();
+    let (small, large) = (best(64, 390), best(1, 64 * 390));
+    println!("64 bursts of 390 packets: {small:?}, one of 24,960: {large:?}");
+    assert!(large < small * 6, "{small:?} against {large:?}");
+}

@@ -31,7 +31,7 @@ use std::{error::Error as StdError, fmt};
 pub use texture::PngLoader;
 #[cfg(feature = "png")]
 pub use texture::write_png;
-pub use texture::{Image, TextureId, Textures};
+pub use texture::{CoverageImage, Image, TextureId, Textures};
 #[cfg(feature = "text")]
 mod text;
 #[cfg(feature = "gpu")]

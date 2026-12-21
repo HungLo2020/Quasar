@@ -341,6 +341,52 @@ impl std::error::Error for StreamError {
     }
 }
 
+/// Bytes added at the back and taken off the front. Taking moves only an
+/// offset; the rest is moved to the front once at least as many bytes were
+/// taken as are left, so each byte is moved at most once on average however
+/// small the pieces are.
+#[derive(Default)]
+struct ByteQueue {
+    data: Vec<u8>,
+    start: usize,
+}
+
+impl ByteQueue {
+    fn len(&self) -> usize {
+        self.data.len() - self.start
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.data[self.start..]
+    }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.data[self.start..]
+    }
+
+    /// Takes `n` bytes off the front.
+    fn consume(&mut self, n: usize) {
+        self.start += n;
+        let left = self.len();
+        if left == 0 {
+            self.clear();
+        } else if self.start >= left {
+            self.data.copy_within(self.start.., 0);
+            self.data.truncate(left);
+            self.start = 0;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.data.clear();
+        self.start = 0;
+    }
+}
+
 /// One framed connection over a byte stream.
 ///
 /// Usable alone (a client) or through [`StreamServer`].
@@ -363,11 +409,12 @@ pub struct StreamConnection<S: ByteStream, St> {
     marked_seq: u64,
     last_frame_received: usize,
     last_frame_sent: usize,
-    /// Received bytes not yet decoded, as they came off the stream.
-    raw: Vec<u8>,
+    /// Received bytes not yet decoded, as they came off the stream. Empty
+    /// while there is no inbound cipher (`plain` holds the same bytes).
+    raw: ByteQueue,
     /// The same bytes deciphered with the current inbound cipher.
-    plain: Vec<u8>,
-    write: Vec<u8>,
+    plain: ByteQueue,
+    write: ByteQueue,
     cipher_in: Option<Box<dyn StreamCipher>>,
     cipher_out: Option<Box<dyn StreamCipher>>,
     transform: Option<Box<dyn PacketTransform>>,
@@ -399,9 +446,9 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
             marked_seq: 0,
             last_frame_received: 0,
             last_frame_sent: 0,
-            raw: Vec::new(),
-            plain: Vec::new(),
-            write: Vec::new(),
+            raw: ByteQueue::default(),
+            plain: ByteQueue::default(),
+            write: ByteQueue::default(),
             cipher_in: None,
             cipher_out: None,
             transform: None,
@@ -441,10 +488,14 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
     /// Deciphers every byte not yet decoded, including bytes already read,
     /// with `cipher` (`None`: plain).
     pub fn set_inbound_cipher(&mut self, cipher: Option<Box<dyn StreamCipher>>) {
+        if self.cipher_in.is_some() {
+            // Back to the bytes as they came off the stream.
+            self.plain = std::mem::take(&mut self.raw);
+        }
         self.cipher_in = cipher;
-        self.plain.clone_from(&self.raw);
         if let Some(cipher) = &mut self.cipher_in {
-            cipher.apply(&mut self.plain);
+            self.raw.data.extend_from_slice(self.plain.bytes());
+            cipher.apply(self.plain.bytes_mut());
         }
     }
 
@@ -487,15 +538,24 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
     /// current inbound cipher (look at the first bytes before choosing a
     /// framing).
     pub fn peek_raw(&self) -> &[u8] {
-        &self.plain
+        self.plain.bytes()
     }
 
     /// Takes up to `n` undecoded bytes ([`peek_raw`](Self::peek_raw)) off
     /// the front of the read buffer.
     pub fn take_raw(&mut self, n: usize) -> Vec<u8> {
         let n = n.min(self.plain.len());
-        self.raw.drain(..n);
-        self.plain.drain(..n).collect()
+        let taken = self.plain.bytes()[..n].to_vec();
+        self.consume(n);
+        taken
+    }
+
+    /// Takes `n` undecoded bytes off the read buffer.
+    fn consume(&mut self, n: usize) {
+        self.plain.consume(n);
+        if self.cipher_in.is_some() {
+            self.raw.consume(n);
+        }
     }
 
     /// Queues `bytes` without framing or packet transform (the outbound
@@ -512,8 +572,8 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
         if self.closed.is_some() {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        let start = self.write.len();
-        self.write.extend_from_slice(bytes);
+        let start = self.write.data.len();
+        self.write.data.extend_from_slice(bytes);
         Ok(self.queued(start))
     }
 
@@ -544,12 +604,13 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
         }
     }
 
-    /// Enciphers what was just queued after `start`, and numbers it.
+    /// Enciphers what was just queued after `start` (an index into the
+    /// write buffer's storage), and numbers it.
     fn queued(&mut self, start: usize) -> u64 {
         if let Some(cipher) = &mut self.cipher_out {
-            cipher.apply(&mut self.write[start..]);
+            cipher.apply(&mut self.write.data[start..]);
         }
-        let len = self.write.len() - start;
+        let len = self.write.data.len() - start;
         self.last_frame_sent = len;
         self.queued_total += len as u64;
         self.sent_seq += 1;
@@ -635,12 +696,11 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
             self.stats.packets_sent += 1;
             return self.queue_raw(packet);
         };
-        let packet = match &mut self.transform {
-            Some(t) => t.encode(packet.to_vec())?,
-            None => packet.to_vec(),
-        };
-        let start = self.write.len();
-        framing.encode(&packet, &mut self.write)?;
+        let start = self.write.data.len();
+        match &mut self.transform {
+            Some(t) => framing.encode(&t.encode(packet.to_vec())?, &mut self.write.data)?,
+            None => framing.encode(packet, &mut self.write.data)?,
+        }
         self.stats.packets_sent += 1;
         Ok(self.queued(start))
     }
@@ -655,10 +715,10 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
             if limit == 0 || self.closed.is_some() {
                 break;
             }
-            match self.stream.write(&self.write[..limit]) {
+            match self.stream.write(&self.write.bytes()[..limit]) {
                 Ok(0) => self.close("connection closed"),
                 Ok(n) => {
-                    self.write.drain(..n);
+                    self.write.consume(n);
                     self.written_total += n as u64;
                     self.settle();
                     self.count(now, 0, n);
@@ -679,17 +739,17 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
     pub fn fill(&mut self, now: u64, max_read_buffer: usize) -> bool {
         let mut buf = [0u8; 16 * 1024];
         while self.closed.is_none() {
-            if self.raw.len() >= max_read_buffer {
+            if self.plain.len() >= max_read_buffer {
                 return true;
             }
             match self.stream.read(&mut buf) {
                 Ok(0) => self.close("connection closed"),
                 Ok(n) => {
-                    let start = self.plain.len();
-                    self.raw.extend_from_slice(&buf[..n]);
-                    self.plain.extend_from_slice(&buf[..n]);
+                    let start = self.plain.data.len();
+                    self.plain.data.extend_from_slice(&buf[..n]);
                     if let Some(cipher) = &mut self.cipher_in {
-                        cipher.apply(&mut self.plain[start..]);
+                        self.raw.data.extend_from_slice(&buf[..n]);
+                        cipher.apply(&mut self.plain.data[start..]);
                     }
                     self.last_received = Some(now);
                     self.count(now, n, 0);
@@ -746,7 +806,7 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
             self.stats.packets_received += 1;
             return Ok(Some((self.stage, self.take_raw(n))));
         };
-        let frame = match framing.decode(&self.plain) {
+        let frame = match framing.decode(self.plain.bytes()) {
             Ok(Some(frame)) => frame,
             Ok(None) => return Ok(None),
             Err(error) => {
@@ -756,9 +816,8 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
                 });
             }
         };
-        let packet = self.plain[frame.packet.clone()].to_vec();
-        self.raw.drain(..frame.consumed);
-        self.plain.drain(..frame.consumed);
+        let packet = self.plain.bytes()[frame.packet].to_vec();
+        self.consume(frame.consumed);
         self.last_frame_received = frame.consumed;
         let packet = match &mut self.transform {
             Some(t) => t.decode(packet).map_err(|error| StreamError {

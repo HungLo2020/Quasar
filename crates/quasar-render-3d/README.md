@@ -111,6 +111,35 @@ provide existing Config adapters and explicit Diagnostics handles. See
 [submission and reusable benchmarks](../../docs/render-submission.md) for APIs,
 budgets, shader interfaces, lifetime contracts and example configuration.
 
+## Record batches with your own program
+
+`RecordRenderer` draws many small game-defined records with a game-written
+vertex program: billboards, rain and snow, a sky with sun and stars, clouds,
+trails, grass, debug lines. The engine knows only their size in bytes.
+
+- `RecordBatch::write(gpu, bytes)` replaces the records and `set_uniform` the
+  batch's uniform block. Buffers are kept across frames, and unchanged contents
+  upload nothing.
+- A `RecordProgram` is a `ProgramSource` (WGSL, or GLSL and SPIR-V with the
+  features `glsl` and `spirv`) with its render state: topology, blend and colour
+  writes per target, depth, bias and culling. It reads the records from a
+  storage buffer (group 0, binding 0) and the uniform block (binding 1).
+  `RecordVertices::Run(n)` makes `n` vertices per record in one draw,
+  `Instanced(n)` an instance per record.
+- `encode` records a pass into the caller's encoder and targets, with or without
+  depth; `draw` draws inside a render pass the caller has open; `prepare`
+  returns a command buffer. `RecordDraw`s run in the order given, each with a
+  range of records and the game's own bind groups (group 1 and up).
+- Pipelines are made at a program's first use with a set of target formats, or
+  ahead of time by `warm_up`.
+
+```rust
+let rain = renderer.add_program(gpu, RecordProgram::wgsl(RAIN_WGSL, RecordVertices::Run(6)))?;
+let mut drops = renderer.batch(gpu, 16)?; // bytes per record
+drops.write(gpu, bytemuck::cast_slice(&visible))?;
+renderer.encode(gpu, &mut encoder, &pass, &[RecordDraw::new(rain, &drops)])?;
+```
+
 ## Optional uploaded models and textures
 
 The `model-assets` feature adapts quasar-assets CPU model data to the caller's

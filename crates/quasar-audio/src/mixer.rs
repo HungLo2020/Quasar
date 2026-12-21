@@ -4,13 +4,21 @@
 //! A voice owns immutable `Arc` PCM or a procedural generator; the mixing
 //! thread never decodes files or allocates for normal playback.
 
+mod block;
+mod limiter;
+mod source;
+
+pub use block::MIX_BLOCK_FRAMES;
+pub(crate) use block::Renderer;
+
 use crate::decode::{Clip, MAX_CHANNELS, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 use crate::error::{AudioError, AudioResult};
-use crate::spatial::{
-    self, Listener, MultichannelMode, PanLaw, RENDER_HISTORY, SpatialConfig, SpatialModelKind,
-};
+use crate::layout::ChannelLayout;
+use crate::spatial::{self, Listener, PanLaw, SpatialConfig, SpatialModelKind};
 use crate::stream::{StreamReader, StreamSource};
+use block::{Gains, Scratch};
 use hound::{WavSpec, WavWriter};
+use limiter::Limiter;
 use std::{
     fmt,
     path::Path,
@@ -62,7 +70,8 @@ pub struct BusConfig {
 pub struct MixerConfig {
     /// Output sample rate.
     pub sample_rate: u32,
-    /// Output channel count (1 or 2).
+    /// Output channel count: 1, 2, 4 (quad), 6 (5.1) or 8 (7.1). See
+    /// [`ChannelLayout`] for the order of the channels.
     pub channels: u16,
     /// Maximum simultaneous voices across all buses.
     pub max_voices: usize,
@@ -70,8 +79,63 @@ pub struct MixerConfig {
     pub command_capacity: usize,
     /// How pan positions become left and right gains (stereo output).
     pub pan_law: PanLaw,
-    /// How clips are resampled for pitch, speed and sample-rate changes.
+    /// How clips and streams are resampled for pitch, speed and sample-rate
+    /// changes.
     pub resampler: Resampler,
+    /// Frames over which a changed gain moves to its new value: volumes,
+    /// pan, positions, buses, mute, and to and from silence when a voice is
+    /// stopped, paused or resumed. `0` (the default) changes gains at once,
+    /// which clicks on loud low sounds; 64 is enough to hide it. A voice
+    /// that starts begins at its gain.
+    ///
+    /// A stopped voice's handle reports `Stopped` at once and its slot is
+    /// free, while its last frames fade out.
+    pub gain_ramp_frames: u32,
+    /// Turns the mix down before loud passages instead of cutting off
+    /// samples beyond `-1..=1`. `None` (the default) only cuts them off.
+    pub limiter: Option<LimiterConfig>,
+}
+
+/// Settings of the look-ahead limiter on the output
+/// ([`MixerConfig::limiter`]).
+///
+/// It delays the output by its look-ahead ([`Mixer::latency_frames`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LimiterConfig {
+    /// The highest sample it lets through, above `0` and at most `1`.
+    pub ceiling: f32,
+    /// How long before a peak it starts to turn the mix down, at most 0.1
+    /// seconds.
+    pub lookahead_seconds: f32,
+    /// How long it takes to recover most of the way after a peak, at most
+    /// 10 seconds.
+    pub release_seconds: f32,
+}
+impl Default for LimiterConfig {
+    fn default() -> Self {
+        Self {
+            ceiling: 1.0,
+            lookahead_seconds: 0.001,
+            release_seconds: 0.2,
+        }
+    }
+}
+impl LimiterConfig {
+    fn validate(&self) -> AudioResult<()> {
+        if !(self.ceiling > 0.0 && self.ceiling <= 1.0) {
+            return Err(AudioError::InvalidArgument(
+                "limiter ceiling must be in (0, 1]".into(),
+            ));
+        }
+        if !(0.0..=0.1).contains(&self.lookahead_seconds)
+            || !(0.0..=10.0).contains(&self.release_seconds)
+        {
+            return Err(AudioError::InvalidArgument(
+                "limiter look-ahead must be in [0, 0.1] and release in [0, 10] seconds".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 impl Default for MixerConfig {
     fn default() -> Self {
@@ -82,11 +146,13 @@ impl Default for MixerConfig {
             command_capacity: 256,
             pan_law: PanLaw::Balance,
             resampler: Resampler::Linear,
+            gain_ramp_frames: 0,
+            limiter: None,
         }
     }
 }
 
-/// Interpolation between source frames when a clip plays at another rate.
+/// Interpolation between source frames when a clip or stream plays at another rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Resampler {
     /// The nearest earlier frame (no interpolation).
@@ -97,19 +163,27 @@ pub enum Resampler {
     /// Cubic (Catmull-Rom) through four frames: smoother at large pitch
     /// shifts.
     Cubic,
+    /// The cubic polynomial through four frames (4-point Lagrange), which
+    /// keeps a little more treble than [`Cubic`](Self::Cubic). OpenAL Soft
+    /// resamples this way by default.
+    Lagrange,
 }
 impl MixerConfig {
-    fn validate(&self) -> AudioResult<()> {
+    pub(crate) fn validate(&self) -> AudioResult<()> {
         if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&self.sample_rate) {
             return Err(AudioError::InvalidArgument(format!(
                 "mixer sample rate {} is outside {MIN_SAMPLE_RATE}..={MAX_SAMPLE_RATE}",
                 self.sample_rate
             )));
         }
-        if !(1..=MAX_CHANNELS).contains(&self.channels) {
+        ChannelLayout::require(self.channels)?;
+        if self.gain_ramp_frames > MAX_SAMPLE_RATE {
             return Err(AudioError::InvalidArgument(
-                "mixer supports mono or stereo output".into(),
+                "gain_ramp_frames must be at most 192000".into(),
             ));
+        }
+        if let Some(limiter) = &self.limiter {
+            limiter.validate()?;
         }
         if self.max_voices == 0 || self.max_voices > 65_536 {
             return Err(AudioError::InvalidArgument(
@@ -449,15 +523,21 @@ struct Voice {
     handle: VoiceHandle,
     source: VoiceSource,
     config: PlaybackConfig,
-    /// Recent mono input, newest first, for [`SpatialModel::render`].
-    history: [f32; RENDER_HISTORY],
+    gains: Gains,
+    /// For a [`SpatialModel`](crate::SpatialModel) that renders its output.
+    renderer: Option<Box<Renderer>>,
     /// A region loop has wrapped at least once.
     wrapped: bool,
     start_frame: Frame,
     position: f64,
     started: bool,
     paused: bool,
+    /// The source has ended.
     finished: bool,
+    /// Frames of the renderer's tail still to play after that.
+    tail: usize,
+    /// Stopped, and fading out.
+    stopping: bool,
     sequence: u64,
 }
 struct Bus {
@@ -506,6 +586,11 @@ pub struct Mixer {
     frame: Frame,
     token: Arc<()>,
     voices: Vec<Voice>,
+    /// Stopped voices that are fading out and ended ones with a tail.
+    ending: Vec<Voice>,
+    layout: ChannelLayout,
+    scratch: Scratch,
+    limiter: Option<Limiter>,
     group_limits: Vec<(VoiceGroup, usize)>,
     next_id: u64,
     next_bus: u16,
@@ -520,6 +605,7 @@ impl Mixer {
     /// Creates a mixer that shares voice-handle identity with a native engine.
     pub(crate) fn new_with_token(config: MixerConfig, token: Arc<()>) -> AudioResult<Self> {
         config.validate()?;
+        let layout = ChannelLayout::require(config.channels)?;
         let mut mixer = Self {
             config: config.clone(),
             buses: Vec::with_capacity(32),
@@ -530,6 +616,12 @@ impl Mixer {
             frame: 0,
             token,
             voices: Vec::with_capacity(config.max_voices),
+            ending: Vec::with_capacity(config.max_voices),
+            layout,
+            scratch: Scratch::new(layout),
+            limiter: config
+                .limiter
+                .map(|limiter| Limiter::new(limiter, config.sample_rate, layout.channels())),
             group_limits: Vec::with_capacity(MAX_VOICE_GROUPS),
             next_id: 1,
             next_bus: 1,
@@ -648,15 +740,8 @@ impl Mixer {
             .iter()
             .position(|bus| bus.id == id)
             .ok_or(AudioError::NotFound)?;
+        self.stop_bus(id);
         self.buses.remove(index);
-        for voice in &mut self.voices {
-            if voice.config.bus == id {
-                voice.handle.set_status(VoiceStatus::Stopped);
-                voice.finished = true;
-                self.diagnostics.voices_stopped = self.diagnostics.voices_stopped.saturating_add(1);
-            }
-        }
-        self.voices.retain(|voice| !voice.finished);
         Ok(())
     }
     /// Adds a bus with a caller-assigned identity (used by the native command bridge).
@@ -752,9 +837,18 @@ impl Mixer {
     pub fn sample_rate(&self) -> u32 {
         self.config.sample_rate
     }
-    /// Output channel count (1 or 2).
+    /// Output channel count.
     pub fn channels(&self) -> u16 {
         self.config.channels
+    }
+    /// The speakers of the output, in the order of their samples.
+    pub fn layout(&self) -> ChannelLayout {
+        self.layout
+    }
+    /// Frames by which the output is delayed: the limiter's look-ahead, or
+    /// zero without one.
+    pub fn latency_frames(&self) -> usize {
+        self.limiter.as_ref().map_or(0, Limiter::lookahead)
     }
     /// Current mixer frame.
     pub fn frame(&self) -> Frame {
@@ -825,7 +919,8 @@ impl Mixer {
         let source = source.into();
         self.validate_playback(&config, &source)?;
         let prepared = source.prepare(config.looping)?;
-        self.play_prepared_validated(prepared, config, start_frame, handle)
+        let renderer = Renderer::of(&config);
+        self.play_prepared_validated(prepared, renderer, config, start_frame, handle)
     }
 
     /// Plays a source prepared on the control thread. The native command
@@ -835,18 +930,20 @@ impl Mixer {
     pub(crate) fn play_prepared_at(
         &mut self,
         source: PreparedSource,
+        renderer: Option<Box<Renderer>>,
         config: PlaybackConfig,
         start_frame: Frame,
         handle: VoiceHandle,
     ) -> AudioResult<()> {
         self.validate_config(&config)?;
         self.validate_source(&config, source.kind())?;
-        self.play_prepared_validated(source, config, start_frame, handle)
+        self.play_prepared_validated(source, renderer, config, start_frame, handle)
     }
 
     fn play_prepared_validated(
         &mut self,
         source: PreparedSource,
+        renderer: Option<Box<Renderer>>,
         config: PlaybackConfig,
         start_frame: Frame,
         handle: VoiceHandle,
@@ -875,13 +972,16 @@ impl Mixer {
             handle,
             source: voice_source,
             config,
-            history: [0.0; RENDER_HISTORY],
+            gains: Gains::new(),
+            renderer,
             wrapped: false,
             start_frame: actual_start,
             position: 0.0,
             started,
             paused: false,
             finished: false,
+            tail: 0,
+            stopping: false,
             sequence: id,
         });
         Ok(())
@@ -994,7 +1094,7 @@ impl Mixer {
             return Err(AudioError::VoiceLimit);
         }
         let voice = self.voices.remove(index);
-        voice.handle.set_status(VoiceStatus::Stopped);
+        self.silence(voice);
         self.diagnostics.voices_stolen = self.diagnostics.voices_stolen.saturating_add(1);
         Ok(())
     }
@@ -1012,27 +1112,48 @@ impl Mixer {
             return false;
         };
         let voice = self.voices.remove(index);
-        voice.handle.set_status(VoiceStatus::Stopped);
+        self.silence(voice);
         self.diagnostics.voices_stopped = self.diagnostics.voices_stopped.saturating_add(1);
         true
     }
+    /// Marks a removed voice as stopped, and fades it out if gains ramp.
+    fn silence(&mut self, mut voice: Voice) {
+        voice.handle.set_status(VoiceStatus::Stopped);
+        if self.config.gain_ramp_frames > 0
+            && !voice.gains.is_silent()
+            && self.ending.len() < self.ending.capacity()
+        {
+            voice.stopping = true;
+            self.ending.push(voice);
+        }
+    }
+    fn stop_where(&mut self, matches: impl Fn(&Voice) -> bool) {
+        let mut index = 0;
+        while index < self.voices.len() {
+            if matches(&self.voices[index]) {
+                let voice = self.voices.remove(index);
+                self.silence(voice);
+                self.diagnostics.voices_stopped = self.diagnostics.voices_stopped.saturating_add(1);
+            } else {
+                index += 1;
+            }
+        }
+        // Tails of voices that had already ended.
+        if self.config.gain_ramp_frames == 0 {
+            self.ending.retain(|voice| !matches(voice));
+        } else {
+            for voice in self.ending.iter_mut().filter(|voice| matches(voice)) {
+                voice.stopping = true;
+            }
+        }
+    }
     /// Stops every voice.
     pub fn stop_all(&mut self) {
-        for voice in &self.voices {
-            voice.handle.set_status(VoiceStatus::Stopped);
-            self.diagnostics.voices_stopped = self.diagnostics.voices_stopped.saturating_add(1);
-        }
-        self.voices.clear();
+        self.stop_where(|_| true);
     }
     /// Stops every voice on a bus.
     pub fn stop_bus(&mut self, bus: BusId) {
-        for voice in &self.voices {
-            if voice.config.bus == bus {
-                voice.handle.set_status(VoiceStatus::Stopped);
-                self.diagnostics.voices_stopped = self.diagnostics.voices_stopped.saturating_add(1);
-            }
-        }
-        self.voices.retain(|voice| voice.config.bus != bus);
+        self.stop_where(|voice| voice.config.bus == bus);
     }
     /// Pauses/resumes one voice.
     pub fn set_voice_paused(&mut self, handle: &VoiceHandle, paused: bool) -> bool {
@@ -1208,299 +1329,22 @@ impl Mixer {
     }
 
     /// Renders one output frame into `output` (length = channels).
+    ///
+    /// Rendering many frames at once with
+    /// [`render_interleaved`](Self::render_interleaved) costs far less per
+    /// frame.
     pub fn next_frame(&mut self, output: &mut [f32]) -> AudioResult<()> {
-        let channels = self.config.channels as usize;
-        if output.len() != channels {
+        if output.len() != self.config.channels as usize {
             return Err(AudioError::InvalidArgument(
                 "output frame length must equal mixer channels".into(),
             ));
         }
-        output.fill(0.0);
-        if self.paused {
-            return Ok(());
-        }
-        let mut frame = [0.0f32; 2];
-        for voice in &mut self.voices {
-            if !voice.started {
-                if voice.start_frame > self.frame {
-                    continue;
-                }
-                voice.started = true;
-                voice.handle.set_status(if voice.paused {
-                    VoiceStatus::Paused
-                } else {
-                    VoiceStatus::Playing
-                });
-                self.diagnostics.voices_started = self.diagnostics.voices_started.saturating_add(1);
-            }
-            if voice.paused {
-                continue;
-            }
-            let mut local = [0.0f32; 2];
-            let (sample_channels, done, underrun) = Self::mix_voice(
-                voice,
-                self.config.sample_rate,
-                self.config.resampler,
-                &mut local,
-            );
-            if underrun {
-                self.diagnostics.underruns = self.diagnostics.underruns.saturating_add(1);
-            }
-            if done {
-                voice.finished = true;
-            } else {
-                let bus = self.buses.iter().find(|bus| bus.id == voice.config.bus);
-                let (bus_gain, bus_muted) = bus
-                    .map(|bus| (bus.config.volume, bus.config.muted))
-                    .unwrap_or((1.0, false));
-                if bus_muted || self.muted {
-                    continue;
-                }
-                let mut gain = voice.config.volume * bus_gain * self.master_volume;
-                let mut pan = voice.config.pan;
-                // Per-channel gains from a custom model (distance included).
-                let mut channel_gains = None;
-                if let Some(spatial) = &voice.config.spatial {
-                    let mode = if sample_channels == 2 {
-                        spatial.multichannel
-                    } else {
-                        MultichannelMode::Spatialize
-                    };
-                    let custom = match &spatial.model {
-                        SpatialModelKind::Custom(model) => Some(model),
-                        _ => None,
-                    };
-                    if let Some(model) = custom.filter(|m| m.renders())
-                        && mode == MultichannelMode::Spatialize
-                    {
-                        let mono = if sample_channels == 2 {
-                            (local[0] + local[1]) * 0.5
-                        } else {
-                            local[0]
-                        };
-                        voice.history.copy_within(..RENDER_HISTORY - 1, 1);
-                        voice.history[0] = mono;
-                        let mut out = [0.0; 2];
-                        model.render(&self.listener, spatial.position, &voice.history, &mut out);
-                        let gain = gain.clamp(0.0, 4.0);
-                        let out = out.map(|v| finite_or_zero(v) * gain);
-                        if channels == 2 {
-                            frame[0] += out[0];
-                            frame[1] += out[1];
-                        } else {
-                            // Mono output averages the two halves below.
-                            frame[0] += out[0] + out[1];
-                            frame[1] += out[0] + out[1];
-                        }
-                        continue;
-                    }
-                    match mode {
-                        MultichannelMode::Direct => {}
-                        _ => {
-                            let gains = (mode == MultichannelMode::Spatialize)
-                                .then(|| {
-                                    custom.and_then(|m| {
-                                        m.channel_gains(&self.listener, spatial.position)
-                                    })
-                                })
-                                .flatten();
-                            if let Some(gains) = gains {
-                                channel_gains = Some(gains.map(|g| {
-                                    if g.is_finite() {
-                                        g.clamp(0.0, 4.0)
-                                    } else {
-                                        0.0
-                                    }
-                                }));
-                            } else {
-                                let evaluated = spatial::evaluate(
-                                    &self.listener,
-                                    spatial.position,
-                                    &spatial.model,
-                                    spatial.pan_strength,
-                                );
-                                gain *= evaluated.gain;
-                                if mode == MultichannelMode::Spatialize {
-                                    pan = (pan + evaluated.pan).clamp(-1.0, 1.0);
-                                }
-                            }
-                        }
-                    }
-                }
-                gain = gain.clamp(0.0, 4.0);
-                // Mono output cannot represent stereo position; keep the
-                // voice's loudness instead of halving it through pan gains.
-                let [left_pan, right_pan] = match channel_gains {
-                    Some(gains) if channels == 2 => gains,
-                    Some([l, r]) => [l.max(r); 2],
-                    None if channels == 2 => self.config.pan_law.gains(pan),
-                    None => [1.0, 1.0],
-                };
-                if sample_channels == 1 {
-                    frame[0] += local[0] * gain * left_pan;
-                    frame[1] += local[0] * gain * right_pan;
-                } else {
-                    frame[0] += local[0] * gain * left_pan;
-                    frame[1] += local[1] * gain * right_pan;
-                }
-            }
-        }
-        self.voices.retain(|voice| {
-            if voice.finished {
-                voice.handle.set_status(VoiceStatus::Finished);
-                self.diagnostics.voices_finished =
-                    self.diagnostics.voices_finished.saturating_add(1);
-                if matches!(&voice.source, VoiceSource::Stream(reader) if reader.error().is_some())
-                {
-                    self.diagnostics.decode_errors =
-                        self.diagnostics.decode_errors.saturating_add(1);
-                }
-                false
-            } else {
-                true
-            }
-        });
-        let clipped = frame[0].abs() > 1.0 || frame[1].abs() > 1.0;
-        output[0] = frame[0].clamp(-1.0, 1.0);
-        if channels == 2 {
-            output[1] = frame[1].clamp(-1.0, 1.0);
-        } else {
-            output[0] = (frame[0] + frame[1]).clamp(-1.0, 1.0) * 0.5;
-        }
-        let peak = output
-            .iter()
-            .fold(0.0f32, |peak, value| peak.max(value.abs()));
-        self.diagnostics.peak = self.diagnostics.peak.max(peak);
-        if clipped {
-            self.diagnostics.clipped_frames = self.diagnostics.clipped_frames.saturating_add(1);
-        }
-        self.frame += 1;
+        self.mix_block(output);
         Ok(())
     }
 
-    fn mix_voice(
-        voice: &mut Voice,
-        sample_rate: u32,
-        resampler: Resampler,
-        local: &mut [f32; 2],
-    ) -> (usize, bool, bool) {
-        match &mut voice.source {
-            VoiceSource::Clip(clip) => {
-                let frames = clip.frames();
-                if frames == 0 {
-                    return (1, true, false);
-                }
-                match voice.config.looping {
-                    LoopMode::Region(region) if voice.position >= region.end as f64 => {
-                        let span = region.span() as f64;
-                        voice.position = region.start as f64
-                            + (voice.position - region.end as f64).rem_euclid(span);
-                        voice.wrapped = true;
-                    }
-                    LoopMode::Whole if voice.position >= frames as f64 => {
-                        voice.position %= frames as f64;
-                    }
-                    LoopMode::None if voice.position >= frames as f64 => {
-                        return (1, true, false);
-                    }
-                    _ => {}
-                }
-                let index = voice.position.floor() as u64;
-                let fraction = voice.position - index as f64;
-                let looping = voice.config.looping;
-                let next = |i: u64| match looping {
-                    LoopMode::None => (i + 1).min(frames.saturating_sub(1)),
-                    LoopMode::Whole => (i + 1) % frames,
-                    LoopMode::Region(region) => {
-                        if i + 1 >= region.end {
-                            region.start
-                        } else {
-                            i + 1
-                        }
-                    }
-                };
-                let wrapped = voice.wrapped;
-                let previous = |i: u64| match looping {
-                    LoopMode::Whole if i == 0 => frames - 1,
-                    LoopMode::Region(region) if i == region.start && wrapped => region.end - 1,
-                    _ => i.saturating_sub(1),
-                };
-                let sample = |channel: usize| match resampler {
-                    Resampler::Point => clip.sample_at(index, channel),
-                    Resampler::Linear => lerp(
-                        clip.sample_at(index, channel),
-                        clip.sample_at(next(index), channel),
-                        fraction,
-                    ),
-                    Resampler::Cubic => {
-                        let n1 = next(index);
-                        cubic(
-                            clip.sample_at(previous(index), channel),
-                            clip.sample_at(index, channel),
-                            clip.sample_at(n1, channel),
-                            clip.sample_at(next(n1), channel),
-                            fraction,
-                        )
-                    }
-                };
-                let left = sample(0);
-                let right = if clip.channels() == 2 {
-                    sample(1)
-                } else {
-                    left
-                };
-                local[0] = left;
-                local[1] = right;
-                let step = f64::from(clip.sample_rate()) / f64::from(sample_rate)
-                    * f64::from(voice.config.pitch)
-                    * f64::from(voice.config.speed);
-                voice.position += step;
-                voice.handle.set_position(voice.position.max(0.0) as u64);
-                if matches!(voice.config.looping, LoopMode::None) && voice.position >= frames as f64
-                {
-                    voice.finished = true;
-                }
-                (clip.channels() as usize, false, false)
-            }
-            VoiceSource::Stream(reader) => {
-                let step = f64::from(reader.sample_rate()) / f64::from(sample_rate)
-                    * f64::from(voice.config.pitch)
-                    * f64::from(voice.config.speed);
-                let (frame, underrun) = reader.sample(voice.position);
-                if let Some(frame) = frame {
-                    local[0] = finite_or_zero(frame[0]);
-                    local[1] = finite_or_zero(frame[1]);
-                    voice.position += step;
-                    voice.handle.set_position(voice.position.max(0.0) as u64);
-                    (2, false, underrun)
-                } else if reader.error().is_some() {
-                    (2, true, underrun)
-                } else if underrun {
-                    (2, false, true)
-                } else {
-                    (2, true, false)
-                }
-            }
-            VoiceSource::Procedural(generator) => {
-                let channels = generator.channels() as usize;
-                let mut buffer = [0.0f32; 2];
-                if !generator.next_frame(&mut buffer[..channels]) {
-                    return (channels, true, false);
-                }
-                local[0] = finite_or_zero(buffer[0]).clamp(-1.0, 1.0);
-                local[1] = if channels == 2 {
-                    finite_or_zero(buffer[1]).clamp(-1.0, 1.0)
-                } else {
-                    local[0]
-                };
-                voice.handle.set_position(voice.position as u64);
-                voice.position += 1.0;
-                (channels, false, false)
-            }
-        }
-    }
-
-    /// Renders interleaved frames into `output`.
+    /// Renders interleaved frames into `output`, in passes of up to
+    /// [`MIX_BLOCK_FRAMES`].
     pub fn render_interleaved(&mut self, frames: usize, output: &mut [f32]) -> AudioResult<()> {
         let channels = self.config.channels as usize;
         let expected = frames
@@ -1511,8 +1355,8 @@ impl Mixer {
                 "output length must be frames * channels".into(),
             ));
         }
-        for frame in output.chunks_exact_mut(channels) {
-            self.next_frame(frame)?;
+        for block in output.chunks_mut(MIX_BLOCK_FRAMES * channels) {
+            self.mix_block(block);
         }
         Ok(())
     }
@@ -1716,17 +1560,4 @@ pub(crate) fn validate_listener(listener: &Listener) -> AudioResult<()> {
 }
 fn finite_or_zero(value: f32) -> f32 {
     if value.is_finite() { value } else { 0.0 }
-}
-fn lerp(a: f32, b: f32, fraction: f64) -> f32 {
-    a + (b - a) * fraction as f32
-}
-/// Catmull-Rom through four samples, `fraction` between `b` and `c`.
-fn cubic(a: f32, b: f32, c: f32, d: f32, fraction: f64) -> f32 {
-    let t = fraction as f32;
-    let t2 = t * t;
-    let t3 = t2 * t;
-    0.5 * ((2.0 * b)
-        + (-a + c) * t
-        + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
-        + (-a + 3.0 * b - 3.0 * c + d) * t3)
 }

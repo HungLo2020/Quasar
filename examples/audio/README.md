@@ -5,7 +5,7 @@ positional/non-positional effects, multiple buses, a procedural voice, a
 voice-group limit, WAV and Ogg clips, and deterministic offline output.
 
 It does not create a window or require VulkanicGAL. Offline mode is suitable for
-headless CI; `--play` uses the optional CPAL backend.
+headless CI; `--play` uses the optional native backend.
 
 ## Commands
 

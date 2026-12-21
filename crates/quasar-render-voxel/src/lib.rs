@@ -41,7 +41,9 @@ pub use encoded::{EncodedLayer, FaceGroup};
 pub use far::{FarStats, FarTerrain};
 pub use hybrid::{HybridCommands, HybridFrame, Stage};
 pub use materials::{MaterialDef, MaterialFilter, VoxelMaterials};
-pub use pass::{PassTarget, ProgramSource, VoxelGeometryPass, VoxelProgram};
+pub use pass::{
+    DrawStep, LayerVariant, PassTarget, ProgramSource, VoxelGeometryPass, VoxelProgram,
+};
 
 use quasar_frame::{
     Gpu, GraphicsResult, RenderTarget, bind_entries, error, texture_2d, validation_scope as checked,
@@ -430,6 +432,7 @@ struct Stream {
 
 struct Translucent {
     stream: u8,
+    variant: u8,
     /// Sort data per quad (empty when the order is fixed).
     keys: Vec<SortKey>,
     /// The quads' words in upload order (one element each).
@@ -1075,7 +1078,7 @@ impl VoxelRenderer {
     fn insert_groups(
         &mut self,
         key: ChunkKey,
-        layer: Layer,
+        (layer, variant): (Layer, u8),
         stream: u8,
         allocation: &PageAllocation,
         groups: impl IntoIterator<Item = (Option<VoxelFace>, u32, Vec3, Vec3)>,
@@ -1093,6 +1096,7 @@ impl VoxelRenderer {
                 chunk: key.chunk,
                 level: key.level,
                 layer,
+                variant,
                 stream,
                 facing,
             };
@@ -1125,6 +1129,14 @@ impl VoxelRenderer {
             .custom
             .as_ref()
             .map_or(1, |f| f.words_per_quad as usize);
+        if data.keys.iter().any(|k| {
+            k.stream == STREAM_CUSTOM && k.layer == encoded.layer && k.variant == encoded.variant
+        }) {
+            return Err(error(format!(
+                "two encoded {:?} layers of variant {} in one chunk",
+                encoded.layer, encoded.variant
+            )));
+        }
         let quads = encoded.quad_count() as usize;
         if encoded.words.len() != quads * per {
             return Err(error(format!(
@@ -1163,7 +1175,7 @@ impl VoxelRenderer {
             );
             self.insert_groups(
                 key,
-                encoded.layer,
+                (encoded.layer, encoded.variant),
                 STREAM_CUSTOM,
                 &allocation,
                 [(None, quads as u32, min, max)],
@@ -1172,6 +1184,7 @@ impl VoxelRenderer {
             let fixed = encoded.sort_keys.is_empty();
             data.translucent.push(Translucent {
                 stream: STREAM_CUSTOM,
+                variant: encoded.variant,
                 keys: encoded.sort_keys.clone(),
                 words: encoded.words.clone(),
                 sorter: PlaneSorter::default(),
@@ -1186,7 +1199,7 @@ impl VoxelRenderer {
         } else {
             self.insert_groups(
                 key,
-                encoded.layer,
+                (encoded.layer, encoded.variant),
                 STREAM_CUSTOM,
                 &allocation,
                 encoded
@@ -1273,7 +1286,7 @@ impl VoxelRenderer {
                 let packed_count: u32 = packed.iter().map(|g| g.1).sum();
                 if packed_count > 0 {
                     let allocation = self.allocate(gpu, STREAM_PACKED, bytes)?;
-                    self.insert_groups(key, *layer, STREAM_PACKED, &allocation, packed, data);
+                    self.insert_groups(key, (*layer, 0), STREAM_PACKED, &allocation, packed, data);
                     data.allocations.push((STREAM_PACKED, allocation));
                     stats.packed_quads += packed_count as usize;
                     stats.bytes += bytes.len();
@@ -1299,13 +1312,14 @@ impl VoxelRenderer {
                     bytes.clear();
                     bytes.extend(words.iter().flat_map(|w| w.to_ne_bytes()));
                     let allocation = self.allocate(gpu, STREAM_MODEL, bytes)?;
-                    self.insert_groups(key, *layer, STREAM_MODEL, &allocation, groups, data);
+                    self.insert_groups(key, (*layer, 0), STREAM_MODEL, &allocation, groups, data);
                     data.allocations.push((STREAM_MODEL, allocation));
                     stats.model_quads += model_count;
                     stats.bytes += bytes.len();
                     if translucent {
                         data.translucent.push(Translucent {
                             stream: STREAM_MODEL,
+                            variant: 0,
                             keys: model[6].iter().map(|q| SortKey::of(q)).collect(),
                             words,
                             sorter: PlaneSorter::default(),
@@ -1335,6 +1349,7 @@ impl VoxelRenderer {
                     chunk: key.chunk,
                     level: key.level,
                     layer: *layer,
+                    variant: 0,
                     stream: STREAM_SMOOTH,
                     facing: None,
                 };
@@ -1360,7 +1375,8 @@ impl VoxelRenderer {
     /// Uploads (replacing) a chunk whose quads the game already encoded in
     /// this renderer's [`VoxelVertexFormat`] (on its meshing workers, by
     /// hand or with [`VoxelVertexFormat::encode_layer`]): the render thread
-    /// only copies the words. Each layer's [`FaceGroup`]s become separate
+    /// only copies the words. A layer can come in several
+    /// [variants](EncodedLayer::variant). Each layer's [`FaceGroup`]s become separate
     /// draws, skipped when they cannot face the camera; translucent layers
     /// sort by their [`SortKey`]s. Needs a renderer made with
     /// [`Self::with_vertex_format`].

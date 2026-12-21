@@ -9,7 +9,9 @@ mod outline;
 mod particles;
 mod post;
 mod primitives;
+mod program;
 mod props;
+mod records;
 mod screen;
 mod shadows;
 mod skinning;
@@ -36,6 +38,7 @@ pub use post::{
     sort_back_to_front,
 };
 pub use primitives::MeshData;
+pub use program::{PassTarget, ProgramSource};
 pub use props::{
     MAX_PROP_LODS, PreparedProps, PropCull, PropInstance, PropKindId, PropMeshId, PropPassOptions,
     PropRenderer, PropSet, PropShading, PropStats, PropView,
@@ -43,6 +46,10 @@ pub use props::{
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries, error, texture_2d};
 /// Shared math types and conventions (re-exported for convenience).
 pub use quasar_math;
+pub use records::{
+    PassDepth, PassFormats, RecordBatch, RecordDraw, RecordPass, RecordProgram, RecordProgramId,
+    RecordRenderer, RecordStats, RecordVertices,
+};
 pub use screen::{EdgeSettings, GodRaySource, GodRays, ScreenEffects};
 pub use shadows::{
     PreparedShadows, ShadowBinding, ShadowCaster, ShadowConfig, ShadowFilter, ShadowRenderState3D,

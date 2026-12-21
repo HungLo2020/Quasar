@@ -79,7 +79,11 @@ struct Output {
             texel = textureLoad(palette,vec2<i32>(index,0),0);
         }
     }
+    // Bit 21: a coverage texture, white with the red channel as alpha.
+    if (input.effects.x & (1u << 21u)) != 0u { texel = vec4(1., 1., 1., texel.r); }
     let color = texel * input.tint;
-    if color.a * 255. + 0.00001 < f32(input.effects.y) { discard; }
+    // effects.y: the byte threshold, then bit 8 for "exactly zero".
+    if color.a * 255. + 0.00001 < f32(input.effects.y & 255u) { discard; }
+    if (input.effects.y & 256u) != 0u && color.a <= 0. { discard; }
     return color;
 }

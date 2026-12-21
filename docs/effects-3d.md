@@ -160,6 +160,11 @@ target's depth), so dust and mist sit in the air without hard intersection
 lines. `clear()` removes every live and queued particle at the next
 prepare, for scene changes and loads.
 
+For effects whose particles the game moves itself, or any other batch of small
+records with its own vertex program (weather, sky, clouds, trails), use
+`RecordRenderer`: see the
+[render-3d README](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-3d/README.md#record-batches-with-your-own-program).
+
 ## Decals
 
 `DecalRenderer` projects textures onto whatever opaque geometry lies inside

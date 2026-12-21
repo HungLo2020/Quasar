@@ -11,6 +11,10 @@ pub struct PixelState {
     pub color_write: bool,
     /// Inclusive threshold on sampled alpha * tint alpha, in bytes.
     pub alpha_min: u8,
+    /// Also drop pixels whose sampled alpha * tint alpha is exactly zero, as
+    /// a shader's `if (color.a <= 0.0) discard;` does. `alpha_min: 1` drops
+    /// faint pixels below half a level too, which still blend visibly.
+    pub discard_zero_alpha: bool,
     /// Exclude this raw index from coverage, independent of palette color/alpha.
     pub exclude_index: Option<u8>,
 }
@@ -22,6 +26,7 @@ impl Default for PixelState {
             write_mask: 0,
             color_write: true,
             alpha_min: 0,
+            discard_zero_alpha: false,
             exclude_index: None,
         }
     }

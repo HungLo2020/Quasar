@@ -24,3 +24,7 @@ quasar-profile.workspace = true
 [[example]]
 name = "voxel_benchmark"
 path = "examples/voxel_benchmark.rs"
+
+[[example]]
+name = "propagation_benchmark"
+path = "examples/propagation_benchmark.rs"

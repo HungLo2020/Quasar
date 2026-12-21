@@ -30,8 +30,10 @@ VulkanicGAL device and frame:
   (`VoxelRenderer::prepare_pass`, `VoxelGeometryPass`): a WGSL vertex hook
   and fragment program per layer (or full GLSL/SPIR-V stages with the
   `glsl`/`spirv` features), per-program blend, alpha cutoff, depth and cull
-  state, the pack's bind group, its own camera and targets, and the game's
-  draw order.
+  state, the pack's bind groups, its own camera and targets, and the game's
+  draw order. Layers can be split further into variants with their own
+  programs (`EncodedLayer::with_variant`, `LayerVariant`), drawn in any
+  sequence of chunk, layer and variant (`DrawStep`).
 * Translucent chunks draw back to front and re-sort their quads when the
   camera crosses a quad plane.
 * Lighting and shadows use render-3d's shared `quasar_render_3d::LIGHTING_WGSL`

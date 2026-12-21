@@ -7,11 +7,10 @@
 //! a reference implementation's observable update order. Results are
 //! deterministic for a given discipline.
 use crate::chunk::ChannelId;
-use crate::edit::dirty_for;
-use crate::layout::{ChunkLayout, Face};
+use crate::layout::{ChunkLayout, Face, FaceMask};
 use crate::volume::{Cursor, Volume};
 use quasar_math::IVec3;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 /// Order in which queued cells are processed.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -69,6 +68,14 @@ pub trait PropagationRules<L: ChunkLayout> {
     ) -> Option<u8> {
         let _ = tag;
         self.cost_from(volume, cursor, to, travel, level)
+    }
+    /// The least any cost of these rules can be (default 0). Spreading reads
+    /// the neighbour's level first and never asks the cost when even this
+    /// one could not raise it, so ordinary light that loses at least one
+    /// level per cell should return 1. Rules with a free direction (sky light
+    /// falling straight down) must keep 0. Asked once per call.
+    fn min_cost(&self) -> u8 {
+        0
     }
     /// The order every neighbour walk visits faces in (default
     /// [`Face::ALL`]: -X, +X, -Y, +Y, -Z, +Z): spreading, removal, and the
@@ -186,8 +193,72 @@ pub enum Dependency {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PropagationStats {
     pub changed: usize,
-    /// Chunks whose level data (or halo) changed, sorted.
+    /// Chunks whose level data (or halo) changed, each once, in the
+    /// propagator's [`DirtyOrder`] (sorted by default).
     pub dirty: Vec<IVec3>,
+}
+
+/// Order of [`PropagationStats::dirty`]
+/// ([`Propagator::set_dirty_order`]).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DirtyOrder {
+    /// By x, then y, then z (the default).
+    #[default]
+    Sorted,
+    /// In the order the call first dirtied them (a save or remesh queue that
+    /// follows the writes).
+    FirstWrite,
+}
+
+/// One queued step of [`Propagator::run_in`]: a cell and the faces light
+/// leaves it (or is cleared) through.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct QueueEntry {
+    pub cell: IVec3,
+    /// For a spread, the level the cell holds (or is raised to); for a
+    /// removal, the level it had.
+    pub level: u8,
+    /// Faces it spreads (or clears) through.
+    pub faces: FaceMask,
+    /// Passed to [`PropagationRules::cost_tagged`] when light leaves the
+    /// cell (0: an ordinary cell).
+    pub tag: u8,
+    /// Raise the cell to `level` when its turn comes (an emitter). Without
+    /// it the entry only spreads. Either way it is dropped unless the cell
+    /// then holds exactly `level`. Ignored for removals.
+    pub raise: bool,
+}
+
+impl QueueEntry {
+    /// Spreads the `level` that `cell` already holds through every face.
+    pub const fn spread(cell: IVec3, level: u8) -> Self {
+        Self {
+            cell,
+            level,
+            faces: FaceMask::ALL,
+            tag: 0,
+            raise: false,
+        }
+    }
+    /// Raises `cell` to `level`, then spreads it through every face.
+    pub const fn raise(cell: IVec3, level: u8) -> Self {
+        Self {
+            raise: true,
+            ..Self::spread(cell, level)
+        }
+    }
+    /// Clears what `cell` lit through every face when its level was `old`.
+    pub const fn removal(cell: IVec3, old: u8) -> Self {
+        Self::spread(cell, old)
+    }
+    /// The same entry through `faces` only.
+    pub const fn through(self, faces: FaceMask) -> Self {
+        Self { faces, ..self }
+    }
+    /// The same entry with `tag`.
+    pub const fn tagged(self, tag: u8) -> Self {
+        Self { tag, ..self }
+    }
 }
 
 /// A queued cell: its level, a face it does not spread through and its
@@ -201,10 +272,65 @@ pub struct Propagator {
     buckets: Vec<VecDeque<Entry>>,
     fifo: VecDeque<Entry>,
     removal: VecDeque<(IVec3, u8, Dependency, Option<Face>, u8)>,
+    /// Queues of [`run_in`](Self::run_in).
+    run_removal: VecDeque<QueueEntry>,
+    run_spread: VecDeque<QueueEntry>,
+    dirty_order: DirtyOrder,
     sink: LinkSink,
-    dirty: Vec<IVec3>,
-    /// Chunk of the last interior write (skips duplicate dirty entries).
-    last_interior: Option<IVec3>,
+    dirty: DirtyChunks,
+}
+
+/// Chunks written to, with their halo neighbours, in first-write order.
+/// Propagation writes long runs in a few chunks, so each chunk's recently
+/// marked neighbours are remembered as a bit set and not listed again.
+#[derive(Debug, Default)]
+struct DirtyChunks {
+    chunks: Vec<IVec3>,
+    /// Direct-mapped by the low chunk coordinate bits: the chunk and which
+    /// of the 27 chunks around it are listed (0: empty).
+    recent: [(IVec3, u32); 32],
+}
+
+impl DirtyChunks {
+    #[inline]
+    fn mark<L: ChunkLayout>(&mut self, cell: IVec3) {
+        let chunk = L::chunk_of(cell);
+        let local = L::local_of(cell);
+        let last = L::EDGE as u32 - 1;
+        // Offsets -1, 0, 1 as three bits per axis, multiplied out to 27.
+        let near = |v: u32| u32::from(v == 0) | 2 | (u32::from(v == last) << 2);
+        let (x, y, z) = (near(local.x), near(local.y), near(local.z));
+        let plane = x * ((y & 1) | ((y & 2) << 2) | ((y & 4) << 4));
+        let around = plane * ((z & 1) | ((z & 2) << 8) | ((z & 4) << 16));
+        let slot = (chunk.x & 3) | ((chunk.z & 3) << 2) | ((chunk.y & 1) << 4);
+        let recent = &mut self.recent[slot as usize];
+        if recent.0 != chunk {
+            *recent = (chunk, 0);
+        }
+        let mut new = around & !recent.1;
+        recent.1 |= new;
+        while new != 0 {
+            let i = new.trailing_zeros() as i32;
+            new &= new - 1;
+            let offset = IVec3::new(i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1);
+            self.chunks.push(chunk + offset);
+        }
+    }
+    fn take(&mut self, order: DirtyOrder) -> Vec<IVec3> {
+        self.recent = Default::default();
+        let mut chunks = std::mem::take(&mut self.chunks);
+        match order {
+            DirtyOrder::Sorted => {
+                chunks.sort_unstable_by_key(|c| (c.x, c.y, c.z));
+                chunks.dedup();
+            }
+            DirtyOrder::FirstWrite => {
+                let mut seen = HashSet::new();
+                chunks.retain(|chunk| seen.insert(*chunk));
+            }
+        }
+        chunks
+    }
 }
 
 /// Level storage that [`Propagator`] reads and writes: a `Volume` channel
@@ -219,6 +345,13 @@ pub trait LevelField {
     /// Chunk shape: [`loaded`](Self::loaded) takes its chunk coordinates
     /// and [`PropagationStats::dirty`] lists them.
     type Layout: ChunkLayout;
+    /// Whether [`set`](Self::set) may store a level where
+    /// [`get`](Self::get) returned `None` (creating a layer the game left
+    /// out). A field that never does can say `false`: the engine then takes
+    /// `None` from `get` as nothing to visit and does not ask
+    /// [`loaded`](Self::loaded) for each neighbour. `get` must then return
+    /// `None` for every cell of a chunk that is not loaded.
+    const CREATES_LAYERS: bool = true;
     /// Whether propagation may visit the cells of `chunk`. Cells of chunks
     /// that are not loaded are never read, written or spread through.
     fn loaded(&mut self, chunk: IVec3) -> bool;
@@ -261,6 +394,10 @@ pub trait FieldRules<F: LevelField + ?Sized> {
         let _ = tag;
         self.cost_from(field, to, travel, level)
     }
+    /// See [`PropagationRules::min_cost`].
+    fn min_cost(&self) -> u8 {
+        0
+    }
     /// See [`PropagationRules::faces`].
     fn faces(&self) -> [Face; 6] {
         Face::ALL
@@ -298,6 +435,7 @@ impl<'a, L: ChunkLayout> VolumeField<'a, L> {
 
 impl<L: ChunkLayout> LevelField for VolumeField<'_, L> {
     type Layout = L;
+    const CREATES_LAYERS: bool = false;
     #[inline]
     fn loaded(&mut self, chunk: IVec3) -> bool {
         self.volume.contains_with(&mut self.cursor, chunk)
@@ -357,6 +495,9 @@ impl<'a, L: ChunkLayout, R: PropagationRules<L>> FieldRules<VolumeField<'a, L>>
             tag,
         )
     }
+    fn min_cost(&self) -> u8 {
+        self.0.min_cost()
+    }
     fn faces(&self) -> [Face; 6] {
         self.0.faces()
     }
@@ -393,6 +534,10 @@ impl Propagator {
     }
     pub fn discipline(&self) -> QueueDiscipline {
         self.discipline
+    }
+    /// Chooses the order of [`PropagationStats::dirty`] for later calls.
+    pub fn set_dirty_order(&mut self, order: DirtyOrder) {
+        self.dirty_order = order;
     }
     fn push(&mut self, cell: IVec3, level: u8) {
         self.push_entry((cell, level, None, 0));
@@ -432,19 +577,7 @@ impl Propagator {
         match field.set(cell, level) {
             Some(old) if old != level => {
                 stats.changed += 1;
-                // Interior cells only dirty their own chunk: skip repeats
-                // (propagation writes long runs within one chunk).
-                let local = F::Layout::local_of(cell).as_ivec3();
-                let edge = F::Layout::EDGE as i32 - 1;
-                if local.min_element() > 0 && local.max_element() < edge {
-                    let chunk = F::Layout::chunk_of(cell);
-                    if self.last_interior != Some(chunk) {
-                        self.last_interior = Some(chunk);
-                        self.dirty.push(chunk);
-                    }
-                } else {
-                    dirty_for::<F::Layout>(cell, 1, &mut self.dirty);
-                }
+                self.dirty.mark::<F::Layout>(cell);
                 true
             }
             Some(_) => true,
@@ -458,6 +591,7 @@ impl Propagator {
         stats: &mut PropagationStats,
     ) {
         let max = rules.max_level();
+        let min_cost = rules.min_cost();
         let faces = rules.faces();
         while let Some((cell, level, skip, tag)) = self.pop() {
             if level == 0 || field.get(cell).unwrap_or(0) != level {
@@ -468,16 +602,9 @@ impl Propagator {
                     continue;
                 }
                 let to = cell + face.normal();
-                if !field.loaded(F::Layout::chunk_of(to)) {
-                    continue;
-                }
-                let Some(cost) = rules.cost_tagged(field, to, face, level, tag) else {
+                let Some(next) = improves(field, rules, to, face, level, tag, min_cost) else {
                     continue;
                 };
-                let next = level.saturating_sub(cost);
-                if next == 0 || next <= field.get(to).unwrap_or(0) {
-                    continue;
-                }
                 if self.write(field, to, next, stats) {
                     self.push(to, next);
                     rules.links(field, to, face, next, &mut self.sink);
@@ -512,10 +639,7 @@ impl Propagator {
         self.sink.links.clear();
     }
     fn finish(&mut self, mut stats: PropagationStats) -> PropagationStats {
-        self.last_interior = None;
-        self.dirty.sort_by_key(|c| (c.x, c.y, c.z));
-        self.dirty.dedup();
-        stats.dirty = std::mem::take(&mut self.dirty);
+        stats.dirty = self.dirty.take(self.dirty_order);
         stats
     }
 
@@ -715,6 +839,203 @@ impl Propagator {
         self.finish(stats)
     }
 
+    /// One incremental update driven by hand: clears what `removals` lit,
+    /// then spreads `spreads` and what the removal left standing, each entry
+    /// only through its own faces.
+    ///
+    /// This is the usual two-queue incremental flood fill of block games,
+    /// for an engine that must match one step for step, light the border of a
+    /// region without touching what is not lit yet, or clear and dirty as
+    /// little as possible. [`update`](Self::update) is the convenient call.
+    /// Unlike the other calls it is always first in, first out, whatever the
+    /// [`QueueDiscipline`]:
+    ///
+    /// 1. **Removal**, `removals` first. The entry's own cell is not touched
+    ///    (clear it before the call, or keep it on purpose). Through each of
+    ///    its faces, a neighbour with a level above 0 and below the entry's
+    ///    is cleared. It is queued for removal through every face but the one
+    ///    back when its own emission is below the level it had, and queued to
+    ///    spread with [`raise`](QueueEntry::raise) when it emits. Any other
+    ///    lit neighbour is queued to spread only back through the face it
+    ///    was met by. [`LinkKind::Clear`] links are queued for removal even
+    ///    when their target already holds 0.
+    /// 2. **Spreading**, `spreads` before the entries the removal queued. As
+    ///    in [`add`](Self::add), except that a cell written by a spread step
+    ///    skips the face it was reached through (the cost is at least 0, so
+    ///    going back never raises anything).
+    ///
+    /// [`PropagationRules::links`] is asked as in the other calls.
+    pub fn run<L: ChunkLayout, R: PropagationRules<L>>(
+        &mut self,
+        volume: &mut Volume<L>,
+        channel: ChannelId<u8>,
+        removals: &[QueueEntry],
+        spreads: &[QueueEntry],
+        rules: &R,
+    ) -> PropagationStats {
+        self.run_in(
+            &mut VolumeField::new(volume, channel),
+            removals,
+            spreads,
+            &VolumeRules(rules),
+        )
+    }
+
+    /// [`run`](Self::run) over any [`LevelField`].
+    pub fn run_in<F: LevelField, R: FieldRules<F>>(
+        &mut self,
+        field: &mut F,
+        removals: &[QueueEntry],
+        spreads: &[QueueEntry],
+        rules: &R,
+    ) -> PropagationStats {
+        let mut stats = PropagationStats::default();
+        let max = rules.max_level();
+        let min_cost = rules.min_cost();
+        let faces = rules.faces();
+        self.run_spread.extend(spreads);
+        self.run_removal.extend(removals);
+        while let Some(entry) = self.run_removal.pop_front() {
+            for face in faces {
+                if !entry.faces.contains(face) {
+                    continue;
+                }
+                let to = entry.cell + face.normal();
+                let level = field.get(to).unwrap_or(0);
+                if level == 0 || (F::CREATES_LAYERS && !field.loaded(F::Layout::chunk_of(to))) {
+                    continue;
+                }
+                if level >= entry.level {
+                    self.run_spread.push_back(
+                        QueueEntry::spread(to, level).through(FaceMask::only(face.opposite())),
+                    );
+                    continue;
+                }
+                let emitted = rules.emission(field, to).min(max);
+                self.write(field, to, 0, &mut stats);
+                if emitted < level {
+                    self.run_removal.push_back(
+                        QueueEntry::removal(to, level)
+                            .through(FaceMask::ALL.without(face.opposite())),
+                    );
+                }
+                if emitted > 0 {
+                    self.run_spread.push_back(QueueEntry::raise(to, emitted));
+                }
+                rules.links(field, to, face, level, &mut self.sink);
+                if !self.sink.links.is_empty() {
+                    self.run_clear_links(field, rules, max, &mut stats);
+                }
+            }
+        }
+        while let Some(entry) = self.run_spread.pop_front() {
+            let QueueEntry {
+                cell,
+                level,
+                faces: through,
+                tag,
+                raise,
+            } = entry;
+            let level = level.min(max);
+            if level == 0 {
+                continue;
+            }
+            let current = field.get(cell).unwrap_or(0);
+            if raise && current < level {
+                if !field.loaded(F::Layout::chunk_of(cell))
+                    || !self.write(field, cell, level, &mut stats)
+                {
+                    continue;
+                }
+            } else if current != level {
+                continue; // stale entry
+            }
+            for face in faces {
+                if !through.contains(face) {
+                    continue;
+                }
+                let to = cell + face.normal();
+                let Some(next) = improves(field, rules, to, face, level, tag, min_cost) else {
+                    continue;
+                };
+                if self.write(field, to, next, &mut stats) {
+                    self.run_spread.push_back(
+                        QueueEntry::spread(to, next)
+                            .through(FaceMask::ALL.without(face.opposite())),
+                    );
+                    rules.links(field, to, face, next, &mut self.sink);
+                    if !self.sink.links.is_empty() {
+                        self.run_spread_links(field, max, &mut stats);
+                    }
+                }
+            }
+        }
+        self.finish(stats)
+    }
+
+    /// Clears queued by [`PropagationRules::links`] during the removal of
+    /// [`run_in`](Self::run_in).
+    fn run_clear_links<F: LevelField, R: FieldRules<F>>(
+        &mut self,
+        field: &mut F,
+        rules: &R,
+        max: u8,
+        stats: &mut PropagationStats,
+    ) {
+        let mut links = std::mem::take(&mut self.sink.links);
+        for link in links.drain(..) {
+            if link.kind != LinkKind::Clear || !field.loaded(F::Layout::chunk_of(link.cell)) {
+                continue;
+            }
+            let current = field.get(link.cell).unwrap_or(0);
+            if current > 0 {
+                self.write(field, link.cell, 0, stats);
+            }
+            self.run_removal.push_back(QueueEntry {
+                cell: link.cell,
+                level: link.level.max(current),
+                faces: skipping(link.skip),
+                tag: link.tag,
+                raise: false,
+            });
+            let emitted = rules.emission(field, link.cell).min(max);
+            if emitted > 0 {
+                self.run_spread
+                    .push_back(QueueEntry::raise(link.cell, emitted));
+            }
+        }
+        self.sink.links = links;
+    }
+
+    /// Raises and sets queued by [`PropagationRules::links`] while
+    /// [`run_in`](Self::run_in) spreads.
+    fn run_spread_links<F: LevelField>(
+        &mut self,
+        field: &mut F,
+        max: u8,
+        stats: &mut PropagationStats,
+    ) {
+        let mut links = std::mem::take(&mut self.sink.links);
+        for link in links.drain(..) {
+            let level = link.level.min(max);
+            let write = match link.kind {
+                LinkKind::Raise => level > field.get(link.cell).unwrap_or(0),
+                LinkKind::Set => true,
+                LinkKind::Clear => false,
+            };
+            if write && self.write(field, link.cell, level, stats) && level > 0 {
+                self.run_spread.push_back(QueueEntry {
+                    cell: link.cell,
+                    level,
+                    faces: skipping(link.skip),
+                    tag: link.tag,
+                    raise: false,
+                });
+            }
+        }
+        self.sink.links = links;
+    }
+
     /// Clears dependants of queued removal entries. Cells cleared here judge
     /// their own neighbours with `cascade`. Every lit neighbour met is added
     /// to `relight`.
@@ -733,11 +1054,8 @@ impl Propagator {
                     continue;
                 }
                 let to = cell + face.normal();
-                if !field.loaded(F::Layout::chunk_of(to)) {
-                    continue;
-                }
                 let level = field.get(to).unwrap_or(0);
-                if level == 0 {
+                if level == 0 || (F::CREATES_LAYERS && !field.loaded(F::Layout::chunk_of(to))) {
                     continue;
                 }
                 let dependent = match dependency {
@@ -799,6 +1117,40 @@ impl Propagator {
         }
         self.spread(field, rules, stats);
     }
+}
+
+/// Every face but `skip`.
+fn skipping(skip: Option<Face>) -> FaceMask {
+    skip.map_or(FaceMask::ALL, |face| FaceMask::ALL.without(face))
+}
+
+/// The level light from a neighbour at `level` gives `to`, when it raises it.
+/// Reads the level first: most neighbours are already as bright, and the
+/// rules usually read the world to answer.
+#[inline(always)]
+fn improves<F: LevelField, R: FieldRules<F>>(
+    field: &mut F,
+    rules: &R,
+    to: IVec3,
+    travel: Face,
+    level: u8,
+    tag: u8,
+    min_cost: u8,
+) -> Option<u8> {
+    let current = match field.get(to) {
+        Some(current) => current,
+        None if F::CREATES_LAYERS => 0,
+        None => return None,
+    };
+    if level.saturating_sub(min_cost) <= current {
+        return None;
+    }
+    if F::CREATES_LAYERS && !field.loaded(F::Layout::chunk_of(to)) {
+        return None;
+    }
+    let cost = rules.cost_tagged(field, to, travel, level, tag)?;
+    let next = level.saturating_sub(cost);
+    (next > current).then_some(next)
 }
 
 /// Sky seeds for columns: walks down from `top_y` in every column of the
@@ -1501,5 +1853,135 @@ mod tests {
         assert_eq!(field.get(IVec3::new(17, 5, 5)), None);
         assert!(field.layers[&IVec3::new(1, 0, 0)].is_none());
         assert!(stats.changed > 0 && stats.dirty.contains(&IVec3::ZERO));
+    }
+
+    /// `Light` with the least cost stated.
+    struct Quick(Light);
+    impl PropagationRules<Cube16> for Quick {
+        fn min_cost(&self) -> u8 {
+            1
+        }
+        fn cost(
+            &self,
+            volume: &Volume<Cube16>,
+            cursor: &mut Cursor,
+            to: IVec3,
+            travel: Face,
+        ) -> Option<u8> {
+            self.0.cost(volume, cursor, to, travel)
+        }
+        fn emission(&self, volume: &Volume<Cube16>, cursor: &mut Cursor, at: IVec3) -> u8 {
+            self.0.emission(volume, cursor, at)
+        }
+    }
+
+    #[test]
+    fn directional_runs_match_a_full_rebuild() {
+        let (mut volume, block, light) = world();
+        let rules = Quick(Light { block, sky: false });
+        let mut rng = quasar_core::Rng::seed_from_u64(21);
+        let mut engine = Propagator::new(QueueDiscipline::BucketFifo);
+        for step in 0..120 {
+            let cell = IVec3::new(
+                rng.range_i32(-6..14),
+                rng.range_i32(-6..14),
+                rng.range_i32(-6..14),
+            );
+            let kind = if step % 4 == 0 {
+                2
+            } else {
+                rng.range_u32(0..2) as u16
+            };
+            volume.set(block, cell, kind);
+            let old = volume.get(light, cell);
+            volume.set(light, cell, 0);
+            // Level 1 clears nothing: it asks lit neighbours to spread in.
+            let removals = [QueueEntry::removal(cell, old.max(1))];
+            let raise = [QueueEntry::raise(cell, 14)];
+            let spreads = if kind == 2 { &raise[..] } else { &[] };
+            engine.run(&mut volume, light, &removals, spreads, &rules);
+        }
+        for (p, level) in reference(&volume, &rules.0, light) {
+            assert_eq!(volume.get(light, p), level, "at {p}");
+        }
+    }
+
+    #[test]
+    fn runs_only_spread_through_the_faces_asked_for() {
+        let (mut volume, block, light) = world();
+        let rules = Light { block, sky: false };
+        let mut engine = Propagator::default();
+        // A lit cell beside a region that was never lit.
+        let lit = IVec3::new(0, 0, 0);
+        volume.set(light, lit, 5);
+        let up = QueueEntry::spread(lit, 5).through(FaceMask::only(Face::PosY));
+        let stats = engine.run(&mut volume, light, &[], &[up], &rules);
+        assert_eq!(volume.get(light, IVec3::new(0, 1, 0)), 4);
+        // Reached from above and around, not from the entry's other faces.
+        assert_eq!(volume.get(light, IVec3::new(1, 0, 0)), 2);
+        assert!(stats.changed > 0);
+        // A removal next to a brighter cell asks it to spread back only
+        // towards the cleared cell.
+        let (mut volume, block, light) = world();
+        let rules = Light { block, sky: false };
+        volume.set(light, IVec3::new(1, 0, 0), 9);
+        let removal = QueueEntry::removal(lit, 3).through(FaceMask::only(Face::PosX));
+        engine.run(&mut volume, light, &[removal], &[], &rules);
+        assert_eq!(volume.get(light, lit), 8);
+        assert_eq!(
+            volume.get(light, IVec3::new(2, 0, 0)),
+            4,
+            "around, not across"
+        );
+        // Entries whose cell changed are dropped; a raise writes the cell.
+        let (mut volume, block, light) = world();
+        let rules = Light { block, sky: false };
+        let stale = QueueEntry::spread(lit, 7);
+        let stats = engine.run(&mut volume, light, &[], &[stale], &rules);
+        assert_eq!(stats, PropagationStats::default());
+        engine.run(
+            &mut volume,
+            light,
+            &[],
+            &[QueueEntry::raise(lit, 7)],
+            &rules,
+        );
+        assert_eq!(volume.get(light, lit), 7);
+        assert_eq!(volume.get(light, IVec3::new(0, -1, 0)), 6);
+    }
+
+    #[test]
+    fn runs_follow_clear_links_into_dark_cells() {
+        let (mut volume, block, light) = world();
+        let rules = Portal {
+            light: Light { block, sky: false },
+            from: IVec3::new(-5, 0, 0),
+            to: IVec3::new(5, 0, 0),
+        };
+        // The portal's target is dark, but what it lit beyond is not.
+        volume.set(light, rules.from, 9);
+        volume.set(light, IVec3::new(6, 0, 0), 8);
+        volume.set(light, IVec3::new(4, 0, 0), 8);
+        let removal = QueueEntry::removal(IVec3::new(-6, 0, 0), 10);
+        Propagator::default().run(&mut volume, light, &[removal], &[], &rules);
+        assert_eq!(volume.get(light, rules.from), 0);
+        assert_eq!(volume.get(light, IVec3::new(6, 0, 0)), 0);
+        assert_eq!(volume.get(light, IVec3::new(4, 0, 0)), 0);
+    }
+
+    #[test]
+    fn dirty_chunks_can_keep_their_first_write_order() {
+        let (mut volume, block, light) = world();
+        let rules = Light { block, sky: false };
+        let mut engine = Propagator::new(QueueDiscipline::Fifo);
+        let seeds = [(IVec3::new(20, 8, 8), 6), (IVec3::new(8, 8, 8), 14)];
+        let sorted = engine.add(&mut volume.clone(), light, &seeds, &rules).dirty;
+        engine.set_dirty_order(DirtyOrder::FirstWrite);
+        let ordered = engine.add(&mut volume, light, &seeds, &rules).dirty;
+        assert_eq!(ordered[0], IVec3::new(1, 0, 0), "written first");
+        assert_ne!(ordered, sorted);
+        let mut again = ordered;
+        again.sort_by_key(|c| (c.x, c.y, c.z));
+        assert_eq!(again, sorted, "the same chunks, each once");
     }
 }

@@ -26,11 +26,11 @@ fn invalid_engine_config_is_rejected_before_opening_a_device() {
     let error = match AudioEngine::open(
         None,
         EngineConfig {
-            channels: Some(6),
+            channels: Some(5),
             ..Default::default()
         },
     ) {
-        Ok(_) => panic!("more than two channels must be rejected"),
+        Ok(_) => panic!("five channels must be rejected"),
         Err(error) => error,
     };
     assert!(matches!(error, AudioError::Unsupported(_)));

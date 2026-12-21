@@ -4,7 +4,8 @@
 //! title-specific attenuation/pan rules. Coordinate units are game-defined;
 //! the mixer treats them as metres for the default models.
 
-use std::{fmt, sync::Arc};
+use crate::layout::ChannelLayout;
+use std::{any::Any, fmt, sync::Arc};
 
 /// A listener's world position and orientation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -124,8 +125,30 @@ impl PanLaw {
 }
 
 /// Recent input samples of a voice for [`SpatialModel::render`] (newest
-/// first). Long enough for a short head-related impulse response.
+/// first). [`SpatialModel::render_block`] can ask for more.
 pub const RENDER_HISTORY: usize = 64;
+
+/// Most past input samples a [`SpatialModel::render_block`] model can ask
+/// for with [`SpatialModel::history`].
+pub const MAX_RENDER_HISTORY: usize = 4096;
+
+/// One voice's input for [`SpatialModel::render_block`].
+#[derive(Debug, Clone, Copy)]
+pub struct RenderInput<'a> {
+    /// The listener.
+    pub listener: &'a Listener,
+    /// The emitter's world position.
+    pub emitter: [f32; 3],
+    /// The mixer's sample rate.
+    pub sample_rate: u32,
+    /// Source channels, one slice for mono or two for stereo, oldest sample
+    /// first. Each slice holds [`history`](Self::history) samples from
+    /// before the block, then the block itself: output frame `n` belongs to
+    /// `samples[history + n]`.
+    pub channels: &'a [&'a [f32]],
+    /// Past samples at the start of every channel.
+    pub history: usize,
+}
 
 /// Built-in distance models. `Custom` lets a game override both gain and pan.
 #[derive(Clone)]
@@ -209,16 +232,43 @@ pub struct SpatialGain {
 
 /// Custom spatial evaluation. Implementations run on the audio thread and
 /// must not block, allocate or perform I/O.
+///
+/// The mixer asks for gains once per voice and rendered block (at most
+/// [`MIX_BLOCK_FRAMES`](crate::MIX_BLOCK_FRAMES) frames), not once per frame.
+/// It uses the first of these that the model provides:
+/// [`render_block`](Self::render_block), [`render`](Self::render),
+/// [`speaker_gains`](Self::speaker_gains),
+/// [`channel_gains`](Self::channel_gains), [`evaluate`](Self::evaluate).
 pub trait SpatialModel: Send + Sync {
     /// Returns gain and pan for an emitter position.
     fn evaluate(&self, listener: &Listener, emitter: [f32; 3]) -> SpatialGain;
     /// Left and right gains for a mono source, distance included, replacing
     /// [`evaluate`](Self::evaluate) and the mixer's pan law (a game's own
     /// pan law, or another engine's). `None` (the default) uses
-    /// `evaluate`.
+    /// `evaluate`. Each gain is limited to `-4..=4`; a surround output plays
+    /// the pair on its front speakers.
     fn channel_gains(&self, listener: &Listener, emitter: [f32; 3]) -> Option<[f32; 2]> {
         let _ = (listener, emitter);
         None
+    }
+    /// Writes a gain for every output channel of `layout` for a mono
+    /// source, distance included, and returns true. `gains` has one entry
+    /// per channel and starts at zero; each gain is limited to `-4..=4`.
+    /// False (the default) uses [`channel_gains`](Self::channel_gains) or
+    /// [`evaluate`](Self::evaluate).
+    ///
+    /// This is how a game's own rule reaches surround speakers.
+    /// [`ChannelLayout::pan`] gives the built-in directions to multiply by
+    /// a distance gain.
+    fn speaker_gains(
+        &self,
+        listener: &Listener,
+        emitter: [f32; 3],
+        layout: ChannelLayout,
+        gains: &mut [f32],
+    ) -> bool {
+        let _ = (listener, emitter, layout, gains);
+        false
     }
     /// Whether [`render`](Self::render) produces this model's output
     /// (default `false`).
@@ -241,6 +291,47 @@ pub trait SpatialModel: Send + Sync {
     ) {
         let _ = (listener, emitter, history);
         *out = [0.0; 2];
+    }
+    /// Whether [`render_block`](Self::render_block) produces this model's
+    /// output (default `false`).
+    fn renders_blocks(&self) -> bool {
+        false
+    }
+    /// Past input samples [`render_block`](Self::render_block) needs before
+    /// its block: the longest impulse response plus the longest delay, at
+    /// most [`MAX_RENDER_HISTORY`]. A voice that ends plays this many more
+    /// frames of silence through the model, so that its tail is heard.
+    fn history(&self) -> usize {
+        0
+    }
+    /// What the model remembers about one voice between blocks, such as the
+    /// direction and filters it last used. Made when the voice starts, on
+    /// the thread that starts it. A voice that is moved to another model
+    /// later gets its state on the mixing thread.
+    fn voice_state(&self) -> Box<dyn Any + Send> {
+        Box::new(())
+    }
+    /// Renders a block of one voice to two ears, distance gain included:
+    /// the hook for HRTF and other filters that are too costly to choose
+    /// for every frame. Unlike [`render`](Self::render) it receives both
+    /// channels of a stereo source, `state` holds what
+    /// [`voice_state`](Self::voice_state) made, and `left` and `right` (the
+    /// length of the block, zeroed) can be filled in a tight loop. The mixer
+    /// then applies voice, bus and master volume. Called only when
+    /// [`renders_blocks`](Self::renders_blocks) is true. [`Hrtf`] is an
+    /// implementation of it.
+    ///
+    /// Blocks vary in length, down to one frame.
+    ///
+    /// [`Hrtf`]: crate::Hrtf
+    fn render_block(
+        &self,
+        input: &RenderInput<'_>,
+        state: &mut (dyn Any + Send),
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        let _ = (input, state, left, right);
     }
 }
 
@@ -336,16 +427,16 @@ fn ordered_range(min: f32, max: f32) -> (f32, f32) {
     let min = min.max(0.0001);
     (min, max.max(min))
 }
-fn subtract(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(crate) fn subtract(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn scale(a: [f32; 3], factor: f32) -> [f32; 3] {
+pub(crate) fn scale(a: [f32; 3], factor: f32) -> [f32; 3] {
     [a[0] * factor, a[1] * factor, a[2] * factor]
 }
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(crate) fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -355,7 +446,7 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 pub(crate) fn length(a: [f32; 3]) -> f32 {
     dot(a, a).sqrt()
 }
-fn normalize(a: [f32; 3]) -> Option<[f32; 3]> {
+pub(crate) fn normalize(a: [f32; 3]) -> Option<[f32; 3]> {
     let length = length(a);
     (length > f32::EPSILON).then(|| scale(a, 1.0 / length))
 }

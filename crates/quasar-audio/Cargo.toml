@@ -9,7 +9,7 @@ description = "Independent Quasar audio mixing, decoding, scheduling and device 
 
 [features]
 default = ["native"]
-native = ["dep:cpal"]
+native = ["dep:cpal", "dep:libloading"]
 settings = ["dep:serde", "dep:quasar-storage"]
 diagnostics = ["dep:quasar-diagnostics"]
 
@@ -22,6 +22,10 @@ cpal = { version = "0.15.3", optional = true }
 serde = { workspace = true, optional = true }
 quasar-storage = { workspace = true, optional = true }
 quasar-diagnostics = { workspace = true, optional = true }
+
+# PulseAudio's library is opened at run time, so that games also start without it.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+libloading = { version = "0.8", optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

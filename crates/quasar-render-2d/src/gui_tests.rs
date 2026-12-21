@@ -1077,3 +1077,278 @@ fn quad_vertex_orders_keep_the_top_left_to_bottom_right_diagonal() {
     assert_eq!(QuadVertexOrder::new([0, 0, 3, 0, 3, 2]), None);
     assert_eq!(QuadVertexOrder::new([0, 1, 3, 0, 3, 4]), None);
 }
+
+/// A 16 x 16 soft mask and the same mask as white RGBA.
+fn glyph_mask(textures: &mut Textures) -> (TextureId, TextureId, Vec<u8>) {
+    let mask: Vec<u8> = (0..=255u32).map(|i| (i * 73 % 256) as u8).collect();
+    let white: Vec<u8> = mask.iter().flat_map(|a| [255, 255, 255, *a]).collect();
+    let coverage = textures.insert_coverage(CoverageImage::new(16, 16, mask.clone()).unwrap());
+    let rgba = textures.insert(Image::new(16, 16, white).unwrap());
+    (coverage, rgba, mask)
+}
+
+fn glyphs(texture: TextureId, filter: Filter) -> Canvas {
+    let mut canvas = Canvas::new(64, 48).unwrap();
+    canvas.clear = Color([30, 60, 90, 255]);
+    for (rect, tint) in [
+        (Rect::new(0.0, 0.0, 16.0, 16.0), [255, 255, 255, 255]),
+        (Rect::new(20.3, 1.7, 33.4, 21.9), [250, 120, 10, 200]),
+        (Rect::new(2.0, 26.0, 9.0, 13.0), [0, 255, 40, 90]),
+    ] {
+        let mut sprite = Sprite::new(texture, rect);
+        sprite.tint = Color(tint);
+        sprite.filter = Some(filter);
+        canvas.sprite(sprite);
+    }
+    canvas
+}
+
+#[test]
+fn coverage_images_draw_as_white_with_their_byte_as_alpha() {
+    assert!(CoverageImage::new(2, 2, vec![0; 16]).is_err());
+    let mut textures = Textures::default();
+    let (coverage, rgba, _) = glyph_mask(&mut textures);
+    assert!(textures.is_coverage(coverage) && !textures.is_coverage(rgba));
+    assert_eq!(textures.dimensions(coverage), Some((16, 16)));
+    for filter in [Filter::Nearest, Filter::Linear, Filter::NearestSampled] {
+        assert_eq!(
+            reference::rasterize(&glyphs(coverage, filter), &textures).unwrap(),
+            reference::rasterize(&glyphs(rgba, filter), &textures).unwrap(),
+            "{filter:?}"
+        );
+    }
+    // Not usable as a palette.
+    let palette = textures.insert_coverage(CoverageImage::new(256, 1, vec![0; 256]).unwrap());
+    let mut canvas = glyphs(rgba, Filter::Nearest);
+    canvas.set_palette(Some(PaletteBinding {
+        texture: palette,
+        transparent_index: None,
+    }));
+    canvas.sprite(Sprite::new(rgba, Rect::new(0.0, 0.0, 16.0, 16.0)));
+    assert!(canvas.validate(&textures).is_err());
+    assert!(textures.remove(coverage));
+    assert_eq!(textures.dimensions(coverage), None);
+}
+
+/// Alphas 0, 128 and 255 under every tint alpha, replacing what is there.
+fn faded_sprites(textures: &mut Textures, pixels: PixelState, blend: BlendMode) -> Canvas {
+    let texels = [[9, 8, 7, 0], [200, 100, 50, 128], [20, 220, 120, 255]];
+    let image = textures.insert(Image::new(3, 1, texels.concat()).unwrap());
+    let mut canvas = Canvas::new(48, 16).unwrap();
+    canvas.clear = Color([10, 200, 90, 255]);
+    canvas.set_pixel_state(pixels);
+    canvas.set_blend(blend);
+    for alpha in 0..=255u8 {
+        let (x, y) = (alpha % 16, alpha / 16);
+        let rect = Rect::new(f32::from(x) * 3.0, f32::from(y), 3.0, 1.0);
+        let mut sprite = Sprite::new(image, rect);
+        sprite.tint = Color([255, 255, 255, alpha]);
+        canvas.sprite(sprite);
+    }
+    canvas
+}
+
+#[test]
+fn zero_alpha_alone_can_be_discarded() {
+    let mut textures = Textures::default();
+    let mut draw = |pixels| {
+        let canvas = faded_sprites(&mut textures, pixels, BlendMode::Replace);
+        reference::rasterize(&canvas, &textures).unwrap()
+    };
+    let kept = |image: &[u8], x: usize, y: usize| image[(y * 48 + x) * 4..][..3] == [10, 200, 90];
+    let all = draw(PixelState::default());
+    let nonzero = draw(PixelState {
+        discard_zero_alpha: true,
+        ..Default::default()
+    });
+    let whole = draw(PixelState {
+        alpha_min: 1,
+        ..Default::default()
+    });
+    // Texel alpha 0 under tint alpha 255, then 128 under tint alpha 1.
+    assert!(!kept(&all, 45, 15) && kept(&nonzero, 45, 15) && kept(&whole, 45, 15));
+    assert!(!kept(&all, 4, 0) && !kept(&nonzero, 4, 0) && kept(&whole, 4, 0));
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "native GPU coverage textures and zero-alpha discard"]
+fn gpu_coverage_and_zero_alpha_match_their_rgba_and_cpu_forms() {
+    let mut renderer = Renderer2D::headless().unwrap();
+    let mut textures = Textures::default();
+    let (coverage, rgba, mask) = glyph_mask(&mut textures);
+    let native = quasar_frame::texture_2d(
+        &renderer.gpu.device,
+        "glyphs",
+        16,
+        16,
+        vulkanic_gal::TextureFormat::R8Unorm,
+        vulkanic_gal::TextureUsages::TEXTURE_BINDING | vulkanic_gal::TextureUsages::COPY_DST,
+    )
+    .unwrap();
+    renderer.gpu.queue.write_texture(
+        native.as_image_copy(),
+        &mask,
+        vulkanic_gal::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(16),
+            rows_per_image: Some(16),
+        },
+        native.size(),
+    );
+    let view = native.create_view(&Default::default());
+    let Renderer2D { gpu, state, .. } = &mut renderer;
+    assert!(state.register_texture(gpu, &mut textures, &view).is_err());
+    let registered = state
+        .register_coverage_texture(gpu, &mut textures, &view)
+        .unwrap();
+    for filter in [Filter::Nearest, Filter::Linear, Filter::NearestSampled] {
+        let expected = renderer
+            .render_to_image(&glyphs(rgba, filter), &textures)
+            .unwrap();
+        for texture in [coverage, registered] {
+            let image = renderer
+                .render_to_image(&glyphs(texture, filter), &textures)
+                .unwrap();
+            assert_close(&image, &expected, 0, "coverage texture");
+        }
+    }
+    // The bytes are indices under a palette.
+    let colors: Vec<_> = (0..=255).map(|i| Color([i, 255 - i, 7, 255])).collect();
+    let palette = textures.insert(Palette::new(colors).unwrap().image());
+    let mut canvas = Canvas::new(16, 16).unwrap();
+    canvas.set_palette(Some(PaletteBinding {
+        texture: palette,
+        transparent_index: None,
+    }));
+    canvas.sprite(Sprite::new(coverage, Rect::new(0.0, 0.0, 16.0, 16.0)));
+    let image = renderer.render_to_image(&canvas, &textures).unwrap();
+    let expected: Vec<u8> = mask.iter().flat_map(|i| [*i, 255 - i, 7, 255]).collect();
+    assert_close(&image, &expected, 0, "indexed coverage");
+    assert_close(
+        &reference::rasterize(&canvas, &textures).unwrap(),
+        &expected,
+        0,
+        "indexed coverage reference",
+    );
+    // Zero-alpha discard: invisible under alpha blending, where a whole-byte
+    // threshold is not; exact under blends that write transparent pixels.
+    let mut draw = |pixels, blend| {
+        let canvas = faded_sprites(&mut textures, pixels, blend);
+        let image = renderer.render_to_image(&canvas, &textures).unwrap();
+        let expected = reference::rasterize(&canvas, &textures).unwrap();
+        assert_close(&image, &expected, 1, "zero-alpha discard");
+        image
+    };
+    let nonzero = PixelState {
+        discard_zero_alpha: true,
+        ..Default::default()
+    };
+    let all = draw(PixelState::default(), BlendMode::Alpha);
+    assert_eq!(draw(nonzero, BlendMode::Alpha), all);
+    assert_ne!(
+        draw(nonzero, BlendMode::Replace),
+        draw(PixelState::default(), BlendMode::Replace)
+    );
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "native GPU recording into the caller's encoder; prints timings"]
+fn gpu_canvases_record_into_the_callers_encoder() {
+    let mut renderer = Renderer2D::headless().unwrap();
+    let mut textures = Textures::default();
+    let atlas = checker(&mut textures, 16, 16);
+    let hud = |shift: f32| {
+        let mut canvas = Canvas::new(256, 256).unwrap();
+        for i in 0..70 {
+            let at = [(i % 10) as f32 * 24.0 + shift, (i / 10) as f32 * 30.0];
+            let mut sprite = Sprite::new(atlas, Rect::new(at[0], at[1], 20.0, 20.0));
+            sprite.tint = Color([255, 255 - i, 255, 180]);
+            canvas.sprite(sprite);
+        }
+        canvas
+    };
+    let (first, second) = (hud(0.0), hud(6.0));
+    let options = renderer.options();
+    let target = quasar_frame::OffscreenTarget::new(&renderer.gpu, 256, 256).unwrap();
+    let Renderer2D { gpu, state, .. } = &mut renderer;
+    let gpu = &*gpu;
+    let separate = target
+        .render(gpu, |gpu, target| {
+            let a = state.prepare(gpu, &first, &textures, target, options, LoadOp::Clear)?;
+            let b = state.prepare(gpu, &second, &textures, target, options, LoadOp::Load)?;
+            Ok(vec![a.commands, b.commands])
+        })
+        .unwrap();
+    // Two canvases in one encoder: each keeps its own quads.
+    let together = target
+        .render(gpu, |gpu, target| {
+            let mut encoder = gpu.encoder("frame");
+            for (canvas, load) in [(&first, LoadOp::Clear), (&second, LoadOp::Load)] {
+                let stats = state.encode(
+                    gpu,
+                    &mut encoder,
+                    canvas,
+                    &textures,
+                    target,
+                    options,
+                    load,
+                    &mut |_| Ok(()),
+                )?;
+                assert_eq!(stats.quads, 70);
+            }
+            Ok(vec![encoder.finish()])
+        })
+        .unwrap();
+    assert_eq!(separate.rgba, together.rgba);
+
+    let frames = 400;
+    let mut times = [std::time::Duration::ZERO; 2];
+    for frame in 0..frames * 2 {
+        let own = frame % 2 == 0;
+        let begin = std::time::Instant::now();
+        // The game's frame: something before the UI and something after.
+        let mut encoder = gpu.encoder("frame");
+        encoder.push_debug_group("world");
+        encoder.pop_debug_group();
+        let mut commands = Vec::new();
+        if own {
+            commands.push(encoder.finish());
+            let ui = state
+                .prepare(
+                    gpu,
+                    &first,
+                    &textures,
+                    target.target(),
+                    options,
+                    LoadOp::Load,
+                )
+                .unwrap();
+            commands.push(ui.commands);
+            encoder = gpu.encoder("after");
+        } else {
+            state
+                .encode(
+                    gpu,
+                    &mut encoder,
+                    &first,
+                    &textures,
+                    target.target(),
+                    options,
+                    LoadOp::Load,
+                    &mut |_| Ok(()),
+                )
+                .unwrap();
+        }
+        commands.push(encoder.finish());
+        gpu.queue.submit(commands);
+        times[usize::from(!own)] += begin.elapsed();
+        gpu.wait().unwrap();
+    }
+    println!(
+        "70-quad HUD, CPU record and submit per frame: own command buffer {:?}, caller's encoder {:?}",
+        times[0] / frames,
+        times[1] / frames
+    );
+}

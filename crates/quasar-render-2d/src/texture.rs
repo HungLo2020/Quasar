@@ -7,6 +7,11 @@ use std::{
     },
 };
 static NEXT: AtomicU64 = AtomicU64::new(2);
+/// Source of [`Textures::revision`] values.
+static REVISION: AtomicU64 = AtomicU64::new(1);
+fn next_revision() -> u64 {
+    REVISION.fetch_add(1, Ordering::Relaxed)
+}
 /// Opaque, non-reused texture identity. Builtins are available in every store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TextureId(pub(crate) u64);
@@ -47,17 +52,73 @@ impl Image {
         &self.rgba
     }
 }
+/// A single-channel image: one byte per texel, how much of the texel is
+/// covered (a font atlas, a soft mask). It draws as white with the byte as
+/// alpha, so the quad's tint gives the colour, at a quarter of the memory of
+/// the same mask as RGBA. Bound with a palette, the bytes are the indices.
+#[derive(Debug, Clone)]
+pub struct CoverageImage {
+    width: u32,
+    height: u32,
+    coverage: Arc<[u8]>,
+}
+impl CoverageImage {
+    pub fn new(width: u32, height: u32, coverage: impl Into<Arc<[u8]>>) -> Result<Self> {
+        let coverage = coverage.into();
+        if width == 0
+            || height == 0
+            || width > 16384
+            || height > 16384
+            || coverage.len() as u64 != u64::from(width) * u64::from(height)
+        {
+            return Err(invalid("invalid coverage image dimensions or byte count"));
+        }
+        Ok(Self {
+            width,
+            height,
+            coverage,
+        })
+    }
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+    pub fn coverage(&self) -> &[u8] {
+        &self.coverage
+    }
+}
+/// CPU texels of either kind of image.
+#[derive(Clone, Copy)]
+pub(crate) struct Texels<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// Bytes per texel: 4 (RGBA) or 1 (coverage).
+    pub bytes: u32,
+    pub data: &'a [u8],
+}
+#[derive(Clone, Copy, Debug)]
+struct External {
+    size: (u32, u32),
+    coverage: bool,
+}
 /// Immutable image assets; GPU renderers cache uploads by identity, not per frame.
 /// Removing an asset invalidates future draw lists referencing it.
 #[derive(Clone, Debug)]
 pub struct Textures {
     pub(crate) images: BTreeMap<TextureId, Image>,
-    external: BTreeMap<TextureId, (u32, u32)>,
+    coverage: BTreeMap<TextureId, CoverageImage>,
+    external: BTreeMap<TextureId, External>,
+    /// Unique to this content: changes with every insertion and removal.
+    revision: u64,
 }
 impl Default for Textures {
     fn default() -> Self {
         Self {
             external: BTreeMap::new(),
+            coverage: BTreeMap::new(),
+            revision: next_revision(),
             images: BTreeMap::from([
                 (TextureId::WHITE, Image::new(1, 1, vec![255; 4]).unwrap()),
                 (TextureId::FONT, crate::font::atlas()),
@@ -69,22 +130,65 @@ impl Textures {
     pub fn insert(&mut self, image: Image) -> TextureId {
         let id = TextureId(NEXT.fetch_add(1, Ordering::Relaxed));
         self.images.insert(id, image);
+        self.revision = next_revision();
+        id
+    }
+    /// Adds a single-channel image ([`CoverageImage`]).
+    pub fn insert_coverage(&mut self, image: CoverageImage) -> TextureId {
+        let id = TextureId(NEXT.fetch_add(1, Ordering::Relaxed));
+        self.coverage.insert(id, image);
+        self.revision = next_revision();
         id
     }
     /// Declares GPU-only image metadata. A GPU renderer must register the image.
     pub fn declare_external(&mut self, width: u32, height: u32) -> Result<TextureId> {
+        self.declare(width, height, false)
+    }
+    pub(crate) fn declare(&mut self, width: u32, height: u32, coverage: bool) -> Result<TextureId> {
         if width == 0 || height == 0 || width > 16384 || height > 16384 {
             return Err(invalid("invalid external image dimensions"));
         }
         let id = TextureId(NEXT.fetch_add(1, Ordering::Relaxed));
-        self.external.insert(id, (width, height));
+        let size = (width, height);
+        self.external.insert(id, External { size, coverage });
+        self.revision = next_revision();
         Ok(id)
     }
     pub fn dimensions(&self, id: TextureId) -> Option<(u32, u32)> {
         self.images
             .get(&id)
             .map(|i| (i.width, i.height))
-            .or_else(|| self.external.get(&id).copied())
+            .or_else(|| self.external.get(&id).map(|e| e.size))
+            .or_else(|| self.coverage.get(&id).map(|i| (i.width, i.height)))
+    }
+    /// Whether `id` is a single-channel coverage texture: a
+    /// [`CoverageImage`], or a view registered as one.
+    pub fn is_coverage(&self, id: TextureId) -> bool {
+        self.coverage.contains_key(&id) || self.external.get(&id).is_some_and(|e| e.coverage)
+    }
+    pub fn get_coverage(&self, id: TextureId) -> Option<&CoverageImage> {
+        self.coverage.get(&id)
+    }
+    /// Texels of an RGBA or coverage image held here.
+    pub(crate) fn texels(&self, id: TextureId) -> Option<Texels<'_>> {
+        let rgba = self.images.get(&id).map(|i| Texels {
+            width: i.width,
+            height: i.height,
+            bytes: 4,
+            data: &i.rgba,
+        });
+        rgba.or_else(|| {
+            self.coverage.get(&id).map(|i| Texels {
+                width: i.width,
+                height: i.height,
+                bytes: 1,
+                data: &i.coverage,
+            })
+        })
+    }
+    #[cfg(feature = "gpu")]
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
     pub fn get(&self, id: TextureId) -> Option<&Image> {
         self.images.get(&id)
@@ -93,7 +197,13 @@ impl Textures {
         if id.0 < 2 {
             false
         } else {
-            self.images.remove(&id).is_some() | self.external.remove(&id).is_some()
+            let removed = self.images.remove(&id).is_some()
+                | self.external.remove(&id).is_some()
+                | self.coverage.remove(&id).is_some();
+            if removed {
+                self.revision = next_revision();
+            }
+            removed
         }
     }
 }

@@ -1,18 +1,21 @@
-//! Optional real-time backend using CPAL.
+//! Optional real-time output through the system's sound server or CPAL.
 //!
 //! The audio callback owns the mixer, drains a bounded lock-free command queue,
 //! renders exact frames and updates atomics for the control thread. It never
 //! opens files, decodes, allocates command storage or waits on a mutex.
 
+mod cpal;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod pulse;
+
 use crate::error::{AudioError, AudioResult};
 use crate::mixer::{
     BusConfig, BusId, Frame, Mixer, MixerConfig, MixerDiagnostics, PlaybackConfig, PreparedSource,
-    SoundSource, VoiceGroup, VoiceHandle, VoiceStatus, validate_gain, validate_listener,
+    Renderer, SoundSource, VoiceGroup, VoiceHandle, VoiceStatus, validate_gain, validate_listener,
     validate_multiplier, validate_pan, validate_spatial,
 };
 use crate::spatial::{Listener, SpatialConfig};
 use crate::stream::StreamSource;
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 #[cfg(feature = "diagnostics")]
 use quasar_diagnostics::{Diagnostics, Field};
@@ -31,7 +34,8 @@ use std::{
 pub struct EngineConfig {
     /// Requested output sample rate.
     pub sample_rate: Option<u32>,
-    /// Requested output channels (1 or 2).
+    /// Requested output channels: 1, 2, 4 (quad), 6 (5.1) or 8 (7.1).
+    /// `None` uses the device's own layout, or stereo if it is another one.
     pub channels: Option<u16>,
     /// Maximum simultaneous voices.
     pub max_voices: usize,
@@ -43,6 +47,12 @@ pub struct EngineConfig {
     pub pan_law: crate::PanLaw,
     /// Clip resampler of the mixer ([`MixerConfig::resampler`]).
     pub resampler: crate::Resampler,
+    /// Frames over which gains change ([`MixerConfig::gain_ramp_frames`]).
+    pub gain_ramp_frames: u32,
+    /// Output limiter ([`MixerConfig::limiter`]).
+    pub limiter: Option<crate::LimiterConfig>,
+    /// Which system to play through.
+    pub backend: AudioBackend,
 }
 impl Default for EngineConfig {
     fn default() -> Self {
@@ -54,17 +64,76 @@ impl Default for EngineConfig {
             buffer_frames: None,
             pan_law: crate::PanLaw::Balance,
             resampler: crate::Resampler::Linear,
+            gain_ramp_frames: 0,
+            limiter: None,
+            backend: AudioBackend::Auto,
         }
+    }
+}
+
+/// The system an [`AudioEngine`] plays through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AudioBackend {
+    /// On Linux and FreeBSD, PulseAudio if it runs and ALSA if not.
+    /// Elsewhere the same as [`Cpal`](Self::Cpal).
+    #[default]
+    Auto,
+    /// PulseAudio, or PipeWire through its PulseAudio service, on Linux and
+    /// FreeBSD. Its library is loaded at run time, so a game also starts on
+    /// a machine without it.
+    Pulse,
+    /// The platform's own interface through CPAL: WASAPI, Core Audio or
+    /// ALSA.
+    Cpal,
+}
+impl AudioBackend {
+    /// Lists the output devices.
+    pub fn devices(self) -> AudioResult<Vec<DeviceInfo>> {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        match (self, pulse::devices()) {
+            (Self::Cpal, _) => {}
+            (Self::Auto, Err(_)) => {}
+            (_, result) => return result,
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        if self == Self::Pulse {
+            return Ok(Vec::new());
+        }
+        cpal::devices()
+    }
+    /// The device that plays when none is named, or `None` without one.
+    pub fn default_device(self) -> Option<DeviceInfo> {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if self != Self::Cpal {
+            match pulse::default_device() {
+                Ok(device) => return device,
+                Err(_) if self == Self::Pulse => return None,
+                Err(_) => {}
+            }
+        }
+        if self == Self::Pulse {
+            return None;
+        }
+        cpal::default_device()
     }
 }
 
 /// A selectable output device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
-    /// Device name as reported by the platform.
+    /// Name for people, as the platform's sound settings show it.
     pub name: String,
-    /// Whether this is the host default output.
+    /// The system's own name for it. PulseAudio's stays the same between
+    /// sessions and languages; elsewhere it equals `name`.
+    pub id: String,
+    /// Whether this is the default output.
     pub is_default: bool,
+}
+impl DeviceInfo {
+    /// Whether `name` is this device's name or id.
+    pub fn is_named(&self, name: &str) -> bool {
+        self.name == name || self.id == name
+    }
 }
 
 /// Native diagnostics. `mixer` is the same data available offline.
@@ -126,8 +195,20 @@ struct Shared {
     sample_rate: u32,
     channels: u16,
     buffer_frames: Option<u32>,
+    backend: AudioBackend,
+    /// The device as it was opened.
+    device: DeviceInfo,
+    /// Id of the device that plays now.
+    current: Mutex<String>,
 }
 impl Shared {
+    fn lose_device(&self, error: String) {
+        self.device_lost.store(true, Ordering::Release);
+        *self
+            .error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error);
+    }
     fn publish(&self, mixer: &Mixer) {
         let d = mixer.diagnostics();
         self.frame.store(d.frame, Ordering::Relaxed);
@@ -180,6 +261,7 @@ enum Command {
     Play {
         handle: VoiceHandle,
         source: PreparedSource,
+        renderer: Option<Box<Renderer>>,
         config: PlaybackConfig,
         start: Frame,
     },
@@ -217,7 +299,8 @@ enum Command {
 pub struct AudioEngine {
     commands: Sender<Command>,
     shared: Arc<Shared>,
-    device_name: Option<String>,
+    /// The device the game asked for, or `None` for the default.
+    requested: Option<String>,
     config: EngineConfig,
     next_bus: AtomicU32,
     next_voice: AtomicU64,
@@ -229,34 +312,47 @@ pub struct AudioEngine {
     diagnostics: Option<Diagnostics>,
 }
 impl AudioEngine {
-    /// Lists output devices for the default host.
-    pub fn devices() -> AudioResult<Vec<DeviceInfo>> {
-        let host = cpal::default_host();
-        let default = host
-            .default_output_device()
-            .and_then(|device| device.name().ok());
-        let devices = host
-            .output_devices()
-            .map_err(|error| AudioError::Device(error.to_string()))?;
-        let mut output = Vec::new();
-        for device in devices {
-            let name = device
-                .name()
-                .map_err(|error| AudioError::Device(error.to_string()))?;
-            output.push(DeviceInfo {
-                is_default: default.as_deref() == Some(name.as_str()),
-                name,
-            });
-        }
-        Ok(output)
-    }
-    /// Opens the default output or a named device.
+    /// Lists output devices, as [`AudioBackend::Auto`] finds them.
     ///
-    /// All CPAL objects are created on a dedicated device thread. If opening
-    /// fails, the error is returned from this call and no engine is produced.
+    /// This can take a while, because some systems open every device to
+    /// name it. To watch for changes, poll
+    /// [`default_device`](Self::default_device) instead.
+    pub fn devices() -> AudioResult<Vec<DeviceInfo>> {
+        AudioBackend::Auto.devices()
+    }
+    /// The device that plays when none is named, as [`AudioBackend::Auto`]
+    /// finds it. Cheap enough to poll once a second: a game that follows the
+    /// default compares it with the last answer and
+    /// [`reopen`](Self::reopen)s when it changes.
+    pub fn default_device() -> Option<DeviceInfo> {
+        AudioBackend::Auto.default_device()
+    }
+    /// The name of [`default_device`](Self::default_device).
+    pub fn default_device_name() -> Option<String> {
+        Self::default_device().map(|device| device.name)
+    }
+    /// Opens the default output, or the device whose name or id
+    /// ([`DeviceInfo`]) is given.
+    ///
+    /// The output is created on a dedicated device thread. If opening fails,
+    /// the error is returned from this call and no engine is produced.
     pub fn open(device_name: Option<&str>, config: EngineConfig) -> AudioResult<Self> {
         validate_engine_config(&config)?;
         Self::open_internal(device_name, config)
+    }
+    /// Opens the named device, or the default output if that fails, for
+    /// example because the device was unplugged. [`device`](Self::device)
+    /// tells which it is.
+    pub fn open_or_default(device_name: Option<&str>, config: EngineConfig) -> AudioResult<Self> {
+        validate_engine_config(&config)?;
+        match Self::open_internal(device_name, config.clone()) {
+            Err(_) if device_name.is_some() => {
+                let mut engine = Self::open_internal(None, config)?;
+                engine.requested = device_name.map(str::to_owned);
+                Ok(engine)
+            }
+            result => result,
+        }
     }
     /// Opens a device and attaches an explicit diagnostics handle, capturing both
     /// startup failures and subsequent command/device failure paths.
@@ -296,8 +392,8 @@ impl AudioEngine {
                     receiver,
                     thread_token,
                 ) {
-                    Ok((stream, shared, name)) => {
-                        if startup_sender.send(Ok((shared, name))).is_err() {
+                    Ok((stream, shared)) => {
+                        if startup_sender.send(Ok(shared)).is_err() {
                             return;
                         }
                         // Keep the stream and its callback alive on this
@@ -311,8 +407,8 @@ impl AudioEngine {
                 }
             })
             .map_err(|error| AudioError::Device(format!("spawn audio device thread: {error}")))?;
-        let (shared, name) = match startup_receiver.recv() {
-            Ok(Ok(startup)) => startup,
+        let shared = match startup_receiver.recv() {
+            Ok(Ok(shared)) => shared,
             Ok(Err(error)) => {
                 let _ = thread.join();
                 return Err(error);
@@ -327,7 +423,7 @@ impl AudioEngine {
         Ok(Self {
             commands: sender,
             shared,
-            device_name: name,
+            requested: device_name.map(str::to_owned),
             config,
             next_bus: AtomicU32::new(1),
             next_voice: AtomicU64::new(1),
@@ -353,9 +449,42 @@ impl AudioEngine {
     pub fn try_open(config: EngineConfig) -> Option<Self> {
         Self::open(None, config).ok()
     }
-    /// Selected device name, if the backend exposed one.
+    /// Name of the device that was opened.
     pub fn device_name(&self) -> Option<&str> {
-        self.device_name.as_deref()
+        Some(&self.shared.device.name)
+    }
+    /// The device that was opened. `is_default` tells whether it was the
+    /// default at that time.
+    pub fn device(&self) -> &DeviceInfo {
+        &self.shared.device
+    }
+    /// The device the game asked for, or `None` for the default. It differs
+    /// from [`device`](Self::device) when
+    /// [`open_or_default`](Self::open_or_default) or
+    /// [`reopen`](Self::reopen) had to fall back.
+    pub fn requested_device(&self) -> Option<&str> {
+        self.requested.as_deref()
+    }
+    /// The device that plays now. A sound server can move the sound to
+    /// another device by itself: when the open one is unplugged, when the
+    /// default changes, or because the player chose so in its settings.
+    /// `None` if that device has gone too.
+    pub fn current_device(&self) -> Option<DeviceInfo> {
+        let id = self
+            .shared
+            .current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if id == self.shared.device.id && self.shared.backend == AudioBackend::Cpal {
+            return Some(self.shared.device.clone());
+        }
+        let devices = self.shared.backend.devices().ok()?;
+        devices.into_iter().find(|device| device.id == id)
+    }
+    /// The system it plays through, never [`AudioBackend::Auto`].
+    pub fn backend(&self) -> AudioBackend {
+        self.shared.backend
     }
     /// Plays immediately.
     pub fn play(
@@ -388,6 +517,7 @@ impl AudioEngine {
         let command = Command::Play {
             handle: handle.clone(),
             source,
+            renderer: Renderer::of(&config),
             config,
             start,
         };
@@ -568,15 +698,19 @@ impl AudioEngine {
     pub fn device_lost(&self) -> bool {
         self.shared.device_lost.load(Ordering::Acquire)
     }
-    /// Reopens the same device and configuration. Active voices, their handles,
-    /// named buses and group limits are not restored; the game must recreate
-    /// them and replay from its own authoritative state. If reopening fails,
-    /// this engine has already been consumed.
+    /// Opens the output again with the same configuration: the device the
+    /// game first asked for, or the default if it asked for none or that
+    /// device has gone. [`device`](Self::device) tells which it is.
+    ///
+    /// Active voices, their handles, named buses and group limits are not
+    /// restored; the game must recreate them and replay from its own
+    /// authoritative state. If reopening fails, this engine has already been
+    /// consumed.
     pub fn reopen(self) -> AudioResult<Self> {
-        let name = self.device_name.clone();
+        let requested = self.requested.clone();
         let config = self.config.clone();
         drop(self);
-        Self::open(name.as_deref(), config)
+        Self::open_or_default(requested.as_deref(), config)
     }
     fn send(&self, command: Command) -> AudioResult<()> {
         let result = match self.commands.try_send(command) {
@@ -594,10 +728,7 @@ impl AudioEngine {
                 "quasar.audio",
                 "command",
                 error,
-                [Field::new(
-                    "device",
-                    self.device_name.as_deref().unwrap_or(""),
-                )],
+                [Field::new("device", self.shared.device.name.as_str())],
             );
         }
         result
@@ -626,13 +757,14 @@ fn validate_engine_config(config: &EngineConfig) -> AudioResult<()> {
             "max_voices must be 1..=65536".into(),
         ));
     }
-    if let Some(channels) = config.channels
-        && !(1..=2).contains(&channels)
-    {
-        return Err(AudioError::Unsupported(
-            "native mixer supports mono or stereo output only".into(),
-        ));
+    // What the mixer would refuse, with the formats that are still open.
+    MixerConfig {
+        channels: config.channels.unwrap_or(2),
+        gain_ramp_frames: config.gain_ramp_frames,
+        limiter: config.limiter,
+        ..MixerConfig::default()
     }
+    .validate()?;
     if let Some(rate) = config.sample_rate
         && !(crate::MIN_SAMPLE_RATE..=crate::MAX_SAMPLE_RATE).contains(&rate)
     {
@@ -650,213 +782,137 @@ fn validate_engine_config(config: &EngineConfig) -> AudioResult<()> {
     Ok(())
 }
 
+/// An open output. Dropping it stops the callback.
+enum Output {
+    Cpal {
+        _stream: ::cpal::Stream,
+    },
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    Pulse {
+        _stream: pulse::Stream,
+    },
+}
+
 fn open_device(
     device_name: Option<&str>,
     config: &EngineConfig,
     receiver: Receiver<Command>,
     token: Arc<()>,
-) -> AudioResult<(cpal::Stream, Arc<Shared>, Option<String>)> {
-    let host = cpal::default_host();
-    let device = match device_name {
-        Some(name) => host
-            .output_devices()
-            .map_err(|error| AudioError::Device(error.to_string()))?
-            .find(|device| device.name().ok().as_deref() == Some(name))
-            .ok_or(AudioError::NotFound)?,
-        None => host.default_output_device().ok_or(AudioError::NoDevice)?,
-    };
-    let (stream_config, sample_format) = select_config(&device, config)?;
-    let sample_rate = stream_config.sample_rate.0;
-    let channels = stream_config.channels;
-    if !(1..=2).contains(&channels) {
-        return Err(AudioError::Unsupported(
-            "native mixer supports mono or stereo output only".into(),
-        ));
-    }
-    let shared = Arc::new(Shared {
-        frame: AtomicU64::new(0),
-        active: AtomicU64::new(0),
-        scheduled: AtomicU64::new(0),
-        started: AtomicU64::new(0),
-        finished: AtomicU64::new(0),
-        stopped: AtomicU64::new(0),
-        stolen: AtomicU64::new(0),
-        late: AtomicU64::new(0),
-        underruns: AtomicU64::new(0),
-        decode_errors: AtomicU64::new(0),
-        clipped: AtomicU64::new(0),
-        peak_bits: AtomicU32::new(0),
-        command_errors: AtomicU64::new(0),
-        device_lost: AtomicBool::new(false),
-        error: Mutex::new(None),
-        sample_rate,
-        channels,
-        buffer_frames: config.buffer_frames.or(match stream_config.buffer_size {
-            cpal::BufferSize::Fixed(frames) => Some(frames),
-            cpal::BufferSize::Default => None,
-        }),
-    });
-    let mixer = Mixer::new_with_token(
-        MixerConfig {
-            sample_rate,
-            channels,
-            max_voices: config.max_voices,
-            command_capacity: config.command_capacity,
-            pan_law: config.pan_law,
-            resampler: config.resampler,
-        },
+) -> AudioResult<(Output, Arc<Shared>)> {
+    let start = Start {
+        config,
+        receiver,
         token,
-    )?;
-    let error_shared = shared.clone();
-    let error_callback = move |error: cpal::StreamError| {
-        error_shared.device_lost.store(true, Ordering::Release);
-        let mut slot = error_shared
-            .error
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *slot = Some(error.to_string());
     };
-    // One stream builder per CPAL sample format; `mixer`, `receiver` and the
-    // callback move into whichever arm runs.
-    macro_rules! build {
-        ($sample:ty) => {
-            build_stream::<$sample>(
-                &device,
-                &stream_config,
-                mixer,
-                receiver,
-                shared.clone(),
-                error_callback,
-            )?
-        };
-    }
-    let stream = match sample_format {
-        cpal::SampleFormat::F32 => build!(f32),
-        cpal::SampleFormat::I16 => build!(i16),
-        cpal::SampleFormat::U16 => build!(u16),
-        cpal::SampleFormat::I32 => build!(i32),
-        cpal::SampleFormat::U32 => build!(u32),
-        cpal::SampleFormat::I8 => build!(i8),
-        cpal::SampleFormat::U8 => build!(u8),
-        cpal::SampleFormat::F64 => build!(f64),
-        other => {
-            return Err(AudioError::Unsupported(format!(
-                "CPAL sample format {other:?}"
-            )));
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if config.backend != AudioBackend::Cpal {
+        match pulse::open(device_name, &start) {
+            Ok((stream, shared)) => return Ok((Output::Pulse { _stream: stream }, shared)),
+            // No sound server, or a name of the other system's.
+            Err(error) if config.backend == AudioBackend::Pulse => return Err(error),
+            Err(_) => {}
         }
-    };
-    stream
-        .play()
-        .map_err(|error| AudioError::Device(error.to_string()))?;
-    let name = device.name().ok();
-    Ok((stream, shared, name))
-}
-
-fn select_config(
-    device: &cpal::Device,
-    config: &EngineConfig,
-) -> AudioResult<(cpal::StreamConfig, cpal::SampleFormat)> {
-    let default = device
-        .default_output_config()
-        .map_err(|error| AudioError::Device(error.to_string()))?;
-    let channels = config.channels.unwrap_or_else(|| default.channels().min(2));
-    if !(1..=2).contains(&channels) {
+    }
+    if config.backend == AudioBackend::Pulse {
         return Err(AudioError::Unsupported(
-            "native mixer supports mono or stereo output only".into(),
+            "PulseAudio is only available on Linux and FreeBSD".into(),
         ));
     }
-    let rate = config.sample_rate.unwrap_or(default.sample_rate().0);
-    let supported = if default.channels() == channels
-        && default.sample_rate().0 == rate
-        && is_supported_format(default.sample_format())
-    {
-        default
-    } else {
-        let ranges = device
-            .supported_output_configs()
-            .map_err(|error| AudioError::Device(error.to_string()))?;
-        let mut found = None;
-        for range in ranges {
-            if range.channels() == channels
-                && range.min_sample_rate().0 <= rate
-                && rate <= range.max_sample_rate().0
-                && is_supported_format(range.sample_format())
-            {
-                found = Some(range.with_sample_rate(cpal::SampleRate(rate)));
-                break;
-            }
-        }
-        found.ok_or_else(|| {
-            AudioError::Unsupported(format!(
-                "no output configuration for {channels} channels at {rate} Hz"
-            ))
-        })?
-    };
-    let sample_format = supported.sample_format();
-    let mut stream_config: cpal::StreamConfig = supported.config();
-    if let Some(frames) = config.buffer_frames {
-        stream_config.buffer_size = cpal::BufferSize::Fixed(frames);
+    let (stream, shared) = cpal::open(device_name, &start)?;
+    Ok((Output::Cpal { _stream: stream }, shared))
+}
+
+/// What a backend needs to start a mixer on the device it opened.
+struct Start<'a> {
+    config: &'a EngineConfig,
+    receiver: Receiver<Command>,
+    token: Arc<()>,
+}
+/// The format and identity of an opened device.
+struct Opened {
+    backend: AudioBackend,
+    device: DeviceInfo,
+    sample_rate: u32,
+    channels: u16,
+    buffer_frames: Option<u32>,
+}
+impl Start<'_> {
+    fn begin(&self, opened: Opened) -> AudioResult<(Playing, Arc<Shared>)> {
+        let config = self.config;
+        let shared = Arc::new(Shared {
+            frame: AtomicU64::new(0),
+            active: AtomicU64::new(0),
+            scheduled: AtomicU64::new(0),
+            started: AtomicU64::new(0),
+            finished: AtomicU64::new(0),
+            stopped: AtomicU64::new(0),
+            stolen: AtomicU64::new(0),
+            late: AtomicU64::new(0),
+            underruns: AtomicU64::new(0),
+            decode_errors: AtomicU64::new(0),
+            clipped: AtomicU64::new(0),
+            peak_bits: AtomicU32::new(0),
+            command_errors: AtomicU64::new(0),
+            device_lost: AtomicBool::new(false),
+            error: Mutex::new(None),
+            sample_rate: opened.sample_rate,
+            channels: opened.channels,
+            buffer_frames: opened.buffer_frames,
+            backend: opened.backend,
+            current: Mutex::new(opened.device.id.clone()),
+            device: opened.device,
+        });
+        let mixer = Mixer::new_with_token(
+            MixerConfig {
+                sample_rate: opened.sample_rate,
+                channels: opened.channels,
+                max_voices: config.max_voices,
+                command_capacity: config.command_capacity,
+                pan_law: config.pan_law,
+                resampler: config.resampler,
+                gain_ramp_frames: config.gain_ramp_frames,
+                limiter: config.limiter,
+            },
+            self.token.clone(),
+        )?;
+        Ok((
+            Playing {
+                mixer,
+                commands: self.receiver.clone(),
+                shared: shared.clone(),
+            },
+            shared,
+        ))
     }
-    Ok((stream_config, sample_format))
 }
 
-fn is_supported_format(format: cpal::SampleFormat) -> bool {
-    matches!(
-        format,
-        cpal::SampleFormat::F32
-            | cpal::SampleFormat::I16
-            | cpal::SampleFormat::U16
-            | cpal::SampleFormat::I32
-            | cpal::SampleFormat::U32
-            | cpal::SampleFormat::I8
-            | cpal::SampleFormat::U8
-            | cpal::SampleFormat::F64
-    )
-}
-
-fn build_stream<T>(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    mut mixer: Mixer,
+/// The mixer and its commands, owned by a backend's callback.
+struct Playing {
+    mixer: Mixer,
     commands: Receiver<Command>,
     shared: Arc<Shared>,
-    error_callback: impl FnMut(cpal::StreamError) + Send + 'static,
-) -> AudioResult<cpal::Stream>
-where
-    T: cpal::Sample + cpal::SizedSample + cpal::FromSample<f32> + 'static,
-{
-    let channels = config.channels as usize;
-    let callback_shared = shared;
-    device
-        .build_output_stream::<T, _, _>(
-            config,
-            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-                while let Ok(command) = commands.try_recv() {
-                    if apply_command(&mut mixer, command).is_err() {
-                        callback_shared
-                            .command_errors
-                            .fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-                if callback_shared.device_lost.load(Ordering::Acquire) {
-                    data.fill(T::from_sample(0.0));
-                    return;
-                }
-                let mut frame = [0.0f32; 2];
-                let mut chunks = data.chunks_exact_mut(channels);
-                for output in chunks.by_ref() {
-                    let _ = mixer.next_frame(&mut frame[..channels]);
-                    for (sample, target) in frame[..channels].iter().zip(output.iter_mut()) {
-                        *target = T::from_sample(*sample);
-                    }
-                }
-                chunks.into_remainder().fill(T::from_sample(0.0));
-                callback_shared.publish(&mixer);
-            },
-            error_callback,
-            None,
-        )
-        .map_err(|error| AudioError::Device(error.to_string()))
+}
+impl Playing {
+    /// Applies waiting commands. Called once per callback.
+    fn begin(&mut self) {
+        while let Ok(command) = self.commands.try_recv() {
+            if apply_command(&mut self.mixer, command).is_err() {
+                self.shared.command_errors.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    /// Mixes interleaved frames. Silent once the device is lost.
+    fn render(&mut self, output: &mut [f32]) {
+        let frames = output.len() / usize::from(self.shared.channels);
+        if self.shared.device_lost.load(Ordering::Acquire)
+            || self.mixer.render_interleaved(frames, output).is_err()
+        {
+            output.fill(0.0);
+        }
+    }
+    fn end(&self) {
+        self.shared.publish(&self.mixer);
+    }
 }
 
 fn apply_command(mixer: &mut Mixer, command: Command) -> AudioResult<()> {
@@ -864,10 +920,11 @@ fn apply_command(mixer: &mut Mixer, command: Command) -> AudioResult<()> {
         Command::Play {
             handle,
             source,
+            renderer,
             config,
             start,
         } => {
-            let result = mixer.play_prepared_at(source, config, start, handle.clone());
+            let result = mixer.play_prepared_at(source, renderer, config, start, handle.clone());
             if result.is_err() {
                 handle.set_status(VoiceStatus::Stopped);
             }

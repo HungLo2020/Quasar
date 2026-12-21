@@ -60,6 +60,12 @@ pub struct FaceGroup {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EncodedLayer {
     pub layer: Layer,
+    /// The game's class of this geometry within its layer, such as a material
+    /// or program variant (0 by default). A pass can give each variant its own
+    /// program ([`VoxelGeometryPass::variants`]) and place in the draw order
+    /// ([`VoxelGeometryPass::sequence`]). A chunk has at most one encoded layer
+    /// per layer and variant.
+    pub variant: u8,
     pub words: Vec<u32>,
     /// The quads of `words` in runs, in order; the counts add up to the
     /// layer's quads. A direction appears at most once per layer. Opaque
@@ -80,6 +86,7 @@ impl EncodedLayer {
     pub fn new(layer: Layer, words: Vec<u32>, quads: u32, min: Vec3, max: Vec3) -> Self {
         Self {
             layer,
+            variant: 0,
             words,
             groups: vec![FaceGroup {
                 facing: None,
@@ -89,6 +96,11 @@ impl EncodedLayer {
             }],
             sort_keys: Vec::new(),
         }
+    }
+
+    /// The same layer with `variant`.
+    pub fn with_variant(self, variant: u8) -> Self {
+        Self { variant, ..self }
     }
 
     /// Makes the layer one run facing any way (no face groups).
@@ -144,6 +156,7 @@ impl VoxelVertexFormat {
         }
         EncodedLayer {
             layer,
+            variant: 0,
             words,
             groups,
             sort_keys: if translucent {

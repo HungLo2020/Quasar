@@ -658,9 +658,10 @@ impl Canvas {
         }
         for q in &self.quads {
             if let Some(p) = q.palette
-                && textures.dimensions(p.texture) != Some((256, 1))
+                && (textures.dimensions(p.texture) != Some((256, 1))
+                    || textures.is_coverage(p.texture))
             {
-                return Err(invalid("palette must reference a live 256x1 texture"));
+                return Err(invalid("palette must reference a live 256x1 RGBA texture"));
             }
             if q.pixels.exclude_index.is_some() && q.palette.is_none() {
                 return Err(invalid("index coverage requires an indexed draw"));

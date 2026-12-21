@@ -51,7 +51,7 @@ wiki page that explains how to use it.
 |---|---|---|
 | [`quasar-input`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-input) | Keyboard, mouse and gamepad state, actions, bindings, hotplug and prompts | [Controller input](controller-input.md) |
 | [`quasar-window`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-window) | Native windows, desktop identity, fullscreen, DPI, cursor capture and pointer shapes | [Window identity](window-identity.md) |
-| [`quasar-audio`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-audio) | WAV/Ogg decoding, deterministic mixing, buses, spatial audio, streaming | [Audio audit](history/audio-audit.md) |
+| [`quasar-audio`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-audio) | WAV/Ogg decoding, deterministic mixing, buses, spatial audio, HRTF, surround, streaming | [Audio audit](history/audio-audit.md) |
 
 ## Rendering and UI
 
@@ -60,7 +60,7 @@ wiki page that explains how to use it.
 | [`vulkanic-gal`](https://github.com/HungLo2020/Quasar/tree/main/crates/vulkanic-gal) | Thin re-export of upstream wgpu, so games never import wgpu directly | [Architecture](architecture.md) |
 | [`quasar-frame`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-frame) | Recording transactions, target caching, acquire/present and offscreen renders | [Render submission](render-submission.md) |
 | [`quasar-render-2d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-2d) | Instanced quads, sprites, atlases, bitmap text, cameras and clipping | [Indexed 2D rendering](retro-rendering.md) |
-| [`quasar-render-3d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-3d) | Meshes, lighting, materials, shadows, transparency, post effects, particles | [3D lighting](lighting-3d.md) |
+| [`quasar-render-3d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-3d) | Meshes, lighting, materials, shadows, transparency, post effects, particles, record batches | [3D lighting](lighting-3d.md) |
 | [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tilemap) | Versioned and Tiled maps, tile queries, atlases, animation and culled draw lists | [Indexed 2D rendering](retro-rendering.md) |
 | [`quasar-text`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text) | Fonts, shaping, bidi, wrapping, caret/selection and glyph atlases | [Text](text.md) |
 | [`quasar-ui`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ui) | Retained menus and HUDs: layout, focus, themes, localisation, controls screen | [UI](ui.md) |

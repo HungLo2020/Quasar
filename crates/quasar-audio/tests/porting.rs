@@ -12,6 +12,7 @@ fn mixer(pan_law: PanLaw, resampler: Resampler) -> Mixer {
         command_capacity: 16,
         pan_law,
         resampler,
+        ..Default::default()
     })
     .unwrap()
 }

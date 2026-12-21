@@ -54,6 +54,13 @@ device or uploading a copy. The caller owns write ordering. Publish a new ID for
 a replacement texture. GPU-only images have dimensions but no CPU pixels, so the
 reference renderer rejects them. Native validation checks device/type compatibility.
 
+**Coverage textures.** A glyph atlas or mask needs one byte per pixel, not four.
+`Textures::insert_coverage(CoverageImage)` takes such an image, and
+`register_coverage_texture` an existing `R8Unorm` view. Both draw as white with
+that alpha, so a quad's colour tints them, with every filter, blend mode and
+pixel state and in the reference renderer too. The bytes also work as palette
+indices, but a coverage texture can't be a palette.
+
 `create_dynamic_texture` returns a stable texture ID. Stage tightly packed RGBA8
 with `update_dynamic_texture` or transfer a Vec with its `_owned` variant.
 A drawing preparation consumes pending pixels into an immutable GPU generation;
@@ -70,6 +77,13 @@ same immediately submitted frame. Geometry and viewport buffers also grow/reuse
 native allocations; per-preparation staging copies preserve ordered snapshots.
 Explicit readback waits. Standalone presentation defaults to waiting;
 `set_frame_overlap(true)` enables polling.
+
+**Drawing inside your own frame.** `RenderState2D::encode` records a canvas into
+the caller's `CommandEncoder` instead of returning a command buffer, for a UI in
+the middle of a frame the game records itself. It draws after what the encoder
+holds and before what follows. Its arguments are those of `prepare_with` plus
+the encoder. In a steady frame neither checks textures or looks for pipelines
+again: bindings are kept per texture until `Textures` changes.
 
 ## GUI drawing
 
@@ -145,7 +159,9 @@ inventory` to get the numbers on your GPU.
 implement reusable palette swaps/animation and stencil priority/masking. Palette
 indices use nearest sampling; changing a palette does not reupload index images.
 Both CPU and GPU apply transparent/excluded indices, alpha thresholds, read/write
-masks and color-write suppression. See [retro rendering](../../docs/retro-rendering.md).
+masks and color-write suppression. `PixelState::discard_zero_alpha` drops only
+pixels whose alpha is exactly zero, as a shader's `if (color.a <= 0.0) discard;`
+does, where `alpha_min: 1` also drops alpha below half a level. See [retro rendering](../../docs/retro-rendering.md).
 
 Optional `text` adds `GpuTextAtlas` and `quasar-text`; bitmap-only applications
 compile no font dependencies. Unchanged glyph atlas pages upload zero bytes.

@@ -75,12 +75,12 @@ pub use grid::{
     DensityGrid, Grid, GridId, GridKind, GridTransform, Scene, SceneGrid, SceneHit, SolidGrid,
 };
 pub use layout::{
-    ChunkLayout, Cube, Cube8, Cube16, Cube32, Cube64, Face, IndexOrder, Xyz, Xzy, Yzx,
+    ChunkLayout, Cube, Cube8, Cube16, Cube32, Cube64, Face, FaceMask, IndexOrder, Xyz, Xzy, Yzx,
 };
 pub use orient::Orientation;
 pub use propagate::{
-    Dependency, FieldRules, LevelField, Link, LinkKind, LinkSink, PropagationRules,
-    PropagationStats, Propagator, QueueDiscipline, VolumeField, sky_seeds,
+    Dependency, DirtyOrder, FieldRules, LevelField, Link, LinkKind, LinkSink, PropagationRules,
+    PropagationStats, Propagator, QueueDiscipline, QueueEntry, VolumeField, sky_seeds,
 };
 pub use query::{BoxHit, CellHit, CellVisit, DAabb, RayHit, TieBreak, traverse};
 pub use storage::{

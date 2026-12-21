@@ -390,8 +390,9 @@ fn native(options: &Options) -> Result {
     if options.devices {
         for device in AudioEngine::devices()? {
             println!(
-                "{}{}",
+                "{} [{}]{}",
                 device.name,
+                device.id,
                 if device.is_default { " (default)" } else { "" }
             );
         }

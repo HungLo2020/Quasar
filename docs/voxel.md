@@ -142,6 +142,21 @@ Batches, change lists and chunks have deterministic binary encodings in
   over `VolumeField` (a `u8` channel), with identical results. Implement
   `FieldRules` and `PropagationRules` on different types: their method
   names match.
+  **Step by step.** `run` (and `run_in` for a `LevelField`) takes the removal
+  and spread queues themselves, as `QueueEntry`s: a cell, its level, the
+  faces it spreads through (`FaceMask`), a tag and whether to raise the cell
+  first. It clears, then spreads, always first in, first out. Use it to match
+  an engine that queues directions, to light the edge of one chunk only, or to
+  clear and dirty as little as possible.
+  **Speed.** Two optional hints help most.
+  `min_cost()` is the least any step can cost, so neighbours that are bright
+  enough already are skipped before their cost is looked up.
+  `LevelField::CREATES_LAYERS = false` says `set` never makes storage where
+  `get` finds none, so the propagator does not try. `cost` is asked only for
+  steps that could raise a level. `set_dirty_order(DirtyOrder::FirstWrite)`
+  lists dirty chunks as they were first written instead of sorted.
+  `propagation_benchmark` compares all this with a loop written by hand for
+  one storage format: about 1.1 to 1.3 times its time.
 - `Up` says which way is up: `Up::Fixed(face)` (`Up::Y` for most worlds) or
   `Up::Radial { center }` for a cube planet, where each cell's up is the axis
   it lies furthest along from the centre. `at(cell)` gives a face for grid
@@ -350,7 +365,8 @@ layer's `words`, its `groups` (`FaceGroup { facing, quads, min, max }`: runs
 of quads in word order, bounds in chunk-local voxel units, one run per
 direction) and, for translucent layers, one `SortKey` per quad so Quasar can
 sort back to front (leave `sort_keys` empty to draw in upload order or set it
-with `set_translucent_order`). `EncodedLayer::new` makes a single ungrouped
+with `set_translucent_order`, or `set_translucent_variant_order` for a
+[variant](#shader-pack-geometry-passes)). `EncodedLayer::new` makes a single ungrouped
 run. `VoxelVertexFormat::encode_layer(layer, &quads)` and `encode_mesh(&mesh)`
 build them from quads with the same grouping `upload` uses; the format is
 `Send + Sync`, so a worker can hold a clone. Wrong word counts or a direction
@@ -380,16 +396,36 @@ owning geometry, instances and grid transforms; the pass brings the rest:
   `blend` per attachment, `alpha_cutoff` (the `ALPHA_CUTOFF` constant),
   `depth_write`, `depth_compare` and `cull` (`None` for double-sided water
   or foliage).
-- `bind_group`: the pack's bind group and layout, bound as group 1
-  (uniforms, shadow maps, earlier targets, noise). Group 0 holds the
-  renderer's resources (listed on `VoxelGeometryPass`).
+- `bind_groups`: the pack's bind groups and layouts, bound as groups 1, 2 and
+  so on, up to the device's `max_bind_groups` (uniforms, shadow maps, earlier
+  targets, noise). Group 0 holds the renderer's resources (listed on
+  `VoxelGeometryPass`), so programs from another system keep their own sets,
+  moved up by one.
 - `order`: `None` culls against the pass's camera and draws translucent
   chunks back to front; `Some(keys)` draws exactly those chunks in that
   order, for packs and engines that sort themselves.
   `VoxelRenderer::set_translucent_order(gpu, key, order)` fixes the order of
-  one chunk's translucent quads until its next upload. A chunk's
-  face-direction groups are drawn in a fixed order within it, and still
-  skipped when they cannot face the pass camera (`face_groups`).
+  one chunk's translucent quads until its next upload.
+- `sequence`: like `order`, across layers and variants. Each
+  `DrawStep { chunk, layer, variant }` is drawn exactly where it stands in
+  the list, so a game that draws class by class, each class in its own chunk
+  order, gets the same winner where faces of two classes lie at equal depth.
+  Geometry that is not listed is not drawn. Set `order` or `sequence`, not
+  both.
+- `variants`: programs for single variants of a layer (`LayerVariant
+  { layer, variant, program }`), for games with more material classes than
+  three layers. The variant is a small number the game picks per
+  `EncodedLayer` (`with_variant(n)`, default 0), and a chunk may hold several
+  per layer. A variant without an entry uses the layer's program; one listed
+  with `None` is not drawn. `Layer::Custom` layers get their programs here
+  and are drawn by a `sequence` only.
+- `face_order`: with `order` or `sequence`, the order of a chunk's
+  face-direction groups (default `-X, +X, -Y, +Y, -Z, +Z`; quads facing any
+  other way last). Groups that cannot face the pass camera are still skipped
+  (`face_groups`).
+
+`ProgramSource` and `PassTarget` are `quasar-render-3d`'s, shared with its
+`RecordRenderer` for weather, sky and other batches in the same targets.
 
 A WGSL program (`ProgramSource::Wgsl`) is appended to the voxel shader. It may
 define `fn vs_program(v: VertexOutput) -> VertexOutput`, which runs after the
@@ -495,6 +531,7 @@ lit identically. `OverlayBox` draws selection outlines and ghost previews.
   stay dark apart from glowing crystals, and the walker's gravity, heading
   and camera follow the local up over the edges between faces.
 - `cargo run --release -p quasar-voxel --example voxel_benchmark -- --check`
+- `cargo run --release -p quasar-voxel --example propagation_benchmark -- --check`
 - `cargo run --release -p quasar-voxel-mesh --example mesh_benchmark -- --check`
 - `cargo run --release -p quasar-render-voxel --example render_benchmark -- --check`
   (needs a GPU)

@@ -3585,6 +3585,7 @@ dependencies = [
  "crossbeam-channel",
  "hound",
  "lewton",
+ "libloading",
  "quasar-core",
  "quasar-diagnostics",
  "quasar-storage",

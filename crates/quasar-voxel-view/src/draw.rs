@@ -37,6 +37,9 @@ pub struct DrawKey {
     /// LOD level (0 for chunks).
     pub level: u32,
     pub layer: Layer,
+    /// Game-defined class within the layer (a material or program variant),
+    /// 0 when it has none.
+    pub variant: u8,
     /// Geometry stream (game-defined, e.g. 0 = packed quads, 1 = model, 2 = smooth).
     pub stream: u8,
     /// Face-direction group: `Some(face)` when every quad of the record
@@ -47,12 +50,14 @@ pub struct DrawKey {
 }
 
 impl DrawKey {
-    fn order(&self) -> (GridId, (i32, i32, i32), u32, Layer, u8, Option<Face>) {
+    #[allow(clippy::type_complexity)]
+    fn order(&self) -> (GridId, (i32, i32, i32), u32, Layer, u8, u8, Option<Face>) {
         (
             self.grid,
             (self.chunk.x, self.chunk.y, self.chunk.z),
             self.level,
             self.layer,
+            self.variant,
             self.stream,
             self.facing,
         )

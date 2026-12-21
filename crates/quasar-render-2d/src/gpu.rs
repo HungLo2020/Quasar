@@ -171,7 +171,9 @@ pub struct RenderState2D {
     pipelines: HashMap<PipelineKey, gpu::RenderPipeline>,
     images: BTreeMap<TextureId, TextureGpu>,
     pending: BTreeMap<TextureId, Vec<u8>>,
-    bindings: HashMap<(gpu::TextureView, gpu::TextureView, bool), gpu::BindGroup>,
+    bindings: HashMap<(TextureId, TextureId, bool), gpu::BindGroup>,
+    /// [`Textures::revision`] that `images` was last checked against.
+    checked: Option<u64>,
     samplers: [gpu::Sampler; 2],
     masks: HashMap<(u32, u32), gpu::Texture>,
     stats: RenderStats,
@@ -274,6 +276,7 @@ impl RenderState2D {
             images: BTreeMap::new(),
             pending: BTreeMap::new(),
             bindings: HashMap::new(),
+            checked: None,
             masks: HashMap::new(),
             stats: RenderStats::default(),
             geometry: None,
@@ -291,9 +294,30 @@ impl RenderState2D {
     /// The native view retains the caller's texture; no resource copy or second device.
     pub fn register_texture(
         &mut self,
-        _gpu: &Gpu,
+        gpu: &Gpu,
         assets: &mut Textures,
         view: &gpu::TextureView,
+    ) -> GraphicsResult<TextureId> {
+        self.register(gpu, assets, view, false)
+    }
+    /// [`Self::register_texture`] for a single-channel `R8Unorm` view whose
+    /// red channel is coverage (a glyph atlas): it draws as white with that
+    /// alpha, with every filter, like a
+    /// [`CoverageImage`](crate::CoverageImage).
+    pub fn register_coverage_texture(
+        &mut self,
+        gpu: &Gpu,
+        assets: &mut Textures,
+        view: &gpu::TextureView,
+    ) -> GraphicsResult<TextureId> {
+        self.register(gpu, assets, view, true)
+    }
+    fn register(
+        &mut self,
+        gpu: &Gpu,
+        assets: &mut Textures,
+        view: &gpu::TextureView,
+        coverage: bool,
     ) -> GraphicsResult<TextureId> {
         if self.released {
             return Err(error("2D renderer released"));
@@ -304,8 +328,18 @@ impl RenderState2D {
             || !texture
                 .usage()
                 .contains(gpu::TextureUsages::TEXTURE_BINDING)
-            || !matches!(
-                texture.format(),
+        {
+            return Err(error(
+                "shared image requires a sampled single-layer texture",
+            ));
+        }
+        let format = texture.format();
+        if coverage && format != gpu::TextureFormat::R8Unorm {
+            return Err(error("a coverage texture must be R8Unorm"));
+        }
+        if !coverage
+            && !matches!(
+                format,
                 gpu::TextureFormat::Rgba8Unorm
                     | gpu::TextureFormat::Bgra8Unorm
                     | gpu::TextureFormat::Rgba8UnormSrgb
@@ -313,11 +347,12 @@ impl RenderState2D {
             )
         {
             return Err(error(
-                "shared image requires a sampled single-layer RGBA8/BGRA8 texture",
+                "shared image must be RGBA8/BGRA8 (register R8Unorm coverage with \
+                 register_coverage_texture)",
             ));
         }
-        quasar_frame::validation_scope(_gpu, || {
-            _gpu.device.create_bind_group(&gpu::BindGroupDescriptor {
+        quasar_frame::validation_scope(gpu, || {
+            gpu.device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("validate shared image"),
                 layout: &self.image_layout,
                 entries: &[
@@ -337,7 +372,7 @@ impl RenderState2D {
             })
         })?;
         let id = assets
-            .declare_external(texture.width(), texture.height())
+            .declare(texture.width(), texture.height(), coverage)
             .map_err(error)?;
         self.images.insert(
             id,
@@ -475,27 +510,31 @@ impl RenderState2D {
             };
         }
         let image = assets
-            .get(id)
+            .texels(id)
             .ok_or_else(|| error("missing texture or unregistered external image"))?;
         let texture = texture_2d(
             &gpu.device,
             "2D immutable image",
-            image.width(),
-            image.height(),
-            gpu::TextureFormat::Rgba8Unorm,
+            image.width,
+            image.height,
+            if image.bytes == 1 {
+                gpu::TextureFormat::R8Unorm
+            } else {
+                gpu::TextureFormat::Rgba8Unorm
+            },
             gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
         )?;
         gpu.queue.write_texture(
             texture.as_image_copy(),
-            image.rgba(),
+            image.data,
             gpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(image.width() * 4),
-                rows_per_image: Some(image.height()),
+                bytes_per_row: Some(image.width * image.bytes),
+                rows_per_image: Some(image.height),
             },
             texture.size(),
         );
-        self.stats.texture_upload_bytes += image.rgba().len();
+        self.stats.texture_upload_bytes += image.data.len();
         self.images.insert(
             id,
             TextureGpu {
@@ -618,20 +657,77 @@ impl RenderState2D {
         record: &mut PassRecorder<'_>,
     ) -> GraphicsResult<Prepared2D> {
         quasar_frame::validation_scope(gpu, || {
-            self.prepare_inner(gpu, canvas, assets, target, options, load, record)
+            let mut encoder = gpu.encoder("2D drawing");
+            let stats = self.encode_inner(
+                gpu,
+                &mut encoder,
+                canvas,
+                assets,
+                target,
+                options,
+                load,
+                record,
+            )?;
+            Ok(Prepared2D {
+                commands: encoder.finish(),
+                stats,
+            })
         })?
     }
-    #[allow(clippy::too_many_arguments, reason = "prepare_with's arguments")]
-    fn prepare_inner(
+    /// [`Self::prepare_with`] into the caller's own `encoder`, for a game
+    /// that draws its UI in the middle of a frame it records itself: no
+    /// command buffer of its own, and no boundary around it.
+    ///
+    /// The uploads are copies in the same encoder, so the canvas draws after
+    /// what `encoder` already holds and before what is recorded next, and
+    /// several canvases can go into one encoder. No render pass may be open
+    /// on `encoder`. After an error the encoder may hold part of the canvas:
+    /// drop it. Validation errors in recorded commands surface when the
+    /// caller finishes the encoder.
+    #[allow(clippy::too_many_arguments, reason = "prepare_with's plus the encoder")]
+    pub fn encode(
         &mut self,
         gpu: &Gpu,
+        encoder: &mut gpu::CommandEncoder,
         canvas: &Canvas,
         assets: &Textures,
         target: &RenderTarget,
         options: DisplayOptions,
         load: LoadOp,
         record: &mut PassRecorder<'_>,
-    ) -> GraphicsResult<Prepared2D> {
+    ) -> GraphicsResult<RenderStats> {
+        quasar_frame::validation_scope(gpu, || {
+            self.encode_inner(gpu, encoder, canvas, assets, target, options, load, record)
+        })?
+    }
+    /// Drops cached images `assets` no longer holds. Only looks again after
+    /// `assets` changed (or another store is used).
+    fn forget_removed(&mut self, assets: &Textures) {
+        if self.checked == Some(assets.revision()) {
+            return;
+        }
+        self.checked = Some(assets.revision());
+        let before = self.images.len();
+        self.images.retain(|id, _| assets.dimensions(*id).is_some());
+        if self.images.len() != before {
+            let images = &self.images;
+            self.bindings.retain(|(image, palette, _), _| {
+                images.contains_key(image) && images.contains_key(palette)
+            });
+        }
+    }
+    #[allow(clippy::too_many_arguments, reason = "encode's arguments")]
+    fn encode_inner(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut gpu::CommandEncoder,
+        canvas: &Canvas,
+        assets: &Textures,
+        target: &RenderTarget,
+        options: DisplayOptions,
+        load: LoadOp,
+        record: &mut PassRecorder<'_>,
+    ) -> GraphicsResult<RenderStats> {
         if self.released {
             return Err(error("2D renderer released"));
         }
@@ -646,8 +742,9 @@ impl RenderState2D {
             .ok_or_else(|| error("invalid 2D viewport"))?;
         for q in &canvas.quads {
             if assets.dimensions(q.texture).is_none()
-                || q.palette
-                    .is_some_and(|p| assets.dimensions(p.texture) != Some((256, 1)))
+                || q.palette.is_some_and(|p| {
+                    assets.dimensions(p.texture) != Some((256, 1)) || assets.is_coverage(p.texture)
+                })
             {
                 return Err(error("missing image or invalid 256x1 palette"));
             }
@@ -668,15 +765,7 @@ impl RenderState2D {
         {
             return Err(error("custom passes out of draw order"));
         }
-        self.images.retain(|id, _| assets.dimensions(*id).is_some());
-        #[allow(
-            clippy::mutable_key_type,
-            reason = "Native handle equality/hash use immutable resource identity."
-        )]
-        let active: std::collections::HashSet<_> =
-            self.images.values().map(|t| t.view.clone()).collect();
-        self.bindings
-            .retain(|(image, palette, _), _| active.contains(image) && active.contains(palette));
+        self.forget_removed(assets);
         self.stats = RenderStats {
             quads: canvas.quads.len(),
             ..Default::default()
@@ -706,6 +795,7 @@ impl RenderState2D {
             let flags = u32::from(q.palette.is_some())
                 | (u32::from(linear) << 19)
                 | (u32::from(interpolated) << 20)
+                | (u32::from(q.palette.is_none() && assets.is_coverage(q.texture)) << 21)
                 | (q.palette
                     .and_then(|p| p.transparent_index)
                     .map_or(0, |i| u32::from(i) + 1)
@@ -719,7 +809,9 @@ impl RenderState2D {
                 q.y[0],
                 q.y[1],
                 f32::from_bits(flags),
-                f32::from_bits(u32::from(q.pixels.alpha_min)),
+                f32::from_bits(
+                    u32::from(q.pixels.alpha_min) | (u32::from(q.pixels.discard_zero_alpha) << 8),
+                ),
                 source.x,
                 source.y,
                 source.width,
@@ -763,21 +855,25 @@ impl RenderState2D {
         let masked = batches
             .iter()
             .any(|b| b.pixels.read_mask != 0 || b.pixels.write_mask != 0);
-        let required: std::collections::HashSet<_> = batches
+        let key = |b: &Batch| (target.format, masked, pipeline_pixels(b.pixels), b.blend);
+        // A steady frame has every pipeline: nothing to count or evict.
+        if batches
             .iter()
-            .map(|b| (target.format, masked, pipeline_pixels(b.pixels), b.blend))
-            .collect();
-        if required.len() > 256 {
-            return Err(error(
-                "2D pipeline state budget exceeded in one preparation",
-            ));
-        }
-        let missing = required
-            .iter()
-            .filter(|key| !self.pipelines.contains_key(key))
-            .count();
-        if self.pipelines.len() + missing > 256 {
-            self.pipelines.retain(|key, _| required.contains(key));
+            .any(|b| !self.pipelines.contains_key(&key(b)))
+        {
+            let required: std::collections::HashSet<_> = batches.iter().map(key).collect();
+            if required.len() > 256 {
+                return Err(error(
+                    "2D pipeline state budget exceeded in one preparation",
+                ));
+            }
+            let missing = required
+                .iter()
+                .filter(|key| !self.pipelines.contains_key(key))
+                .count();
+            if self.pipelines.len() + missing > 256 {
+                self.pipelines.retain(|key, _| required.contains(key));
+            }
         }
         for b in &batches {
             self.image(gpu, assets, b.texture)?;
@@ -787,7 +883,7 @@ impl RenderState2D {
         for b in &batches {
             let a = &self.images[&b.texture].view;
             let p = &self.images[&b.palette].view;
-            let key = (a.clone(), p.clone(), b.linear);
+            let key = (b.texture, b.palette, b.linear);
             self.bindings.entry(key).or_insert_with(|| {
                 gpu.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("2D images"),
@@ -858,7 +954,6 @@ impl RenderState2D {
         )?;
         data.extend_from_slice(&frame_data);
         let upload = quasar_frame::staging_buffer(gpu, "2D frame upload", &data);
-        let mut encoder = gpu.encoder("2D drawing");
         encoder.copy_buffer_to_buffer(
             &upload,
             0,
@@ -972,11 +1067,7 @@ impl RenderState2D {
                             [&(target.format, masked, pipeline_pixels(b.pixels), b.blend)],
                     );
                     pass.set_stencil_reference(u32::from(b.pixels.reference));
-                    let key = (
-                        self.images[&b.texture].view.clone(),
-                        self.images[&b.palette].view.clone(),
-                        b.linear,
-                    );
+                    let key = (b.texture, b.palette, b.linear);
                     pass.set_bind_group(1, &self.bindings[&key], &[]);
                     pass.draw(0..6, b.first..b.first + b.count);
                 }
@@ -984,17 +1075,14 @@ impl RenderState2D {
             if let Some(custom) = canvas.passes.get(segment) {
                 record(CustomPassContext {
                     pass: custom,
-                    encoder: &mut encoder,
+                    encoder: &mut *encoder,
                     target,
                     viewport,
                     canvas: (canvas.width, canvas.height),
                 })?;
             }
         }
-        Ok(Prepared2D {
-            commands: encoder.finish(),
-            stats: self.stats,
-        })
+        Ok(self.stats)
     }
     pub fn release_targets(&mut self, _gpu: &Gpu) -> GraphicsResult<()> {
         self.masks.clear();
