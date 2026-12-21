@@ -29,6 +29,21 @@ re-propagates from the surviving border. `drain_changes` lists changed cells
 in cell order. A property test checks the incremental updates against a full
 recompute for all three neighborhoods.
 
+`DistanceGraph::with_mode(neighborhood, max_level, UpdateMode::Deferred)`
+queues ticket edits instead of propagating them. The game calls
+`run(budget)` when it wants the work done (every tick, or a few hundred
+cells per frame); it returns the unused budget, and `has_work` / `pending`
+say what is left. Several edits between runs share one propagation. The
+deferred order is defined: the classic incremental min-fixed-point graph,
+with level buckets processed lowest first and FIFO inside a bucket, and a
+raise that first writes "no level" and then re-queues the cell's computed
+level (the `UpdateMode::Deferred` docs give every rule). Levels converge to
+the same values as the immediate mode. `set_write_log(true)` records every
+level write in the order it happened, intermediate ones included, for
+`drain_writes`; a game that turns level changes into actions (creating
+holders, scheduling generation) replays that log when its order matters.
+`set_mode` switches modes after finishing queued work.
+
 `StatusLadder` maps levels to a game's own statuses, for example "simulated"
 up to level 31, "generated" up to 33 and "kept" up to 44.
 `StreamConfig::new(neighborhood, load_level, margin)` wants cells at

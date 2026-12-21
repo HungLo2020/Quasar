@@ -13,6 +13,13 @@
 //! the surviving border, like light removal. Results never depend on hash
 //! order, so the same ticket operations give the same levels and the same
 //! change lists on every run.
+//!
+//! [`UpdateMode::Deferred`] queues ticket edits instead and propagates them
+//! when the game calls [`DistanceGraph::run`], with a work budget, so
+//! several edits share one run and a large update can be spread over
+//! frames. Its processing order is defined (see [`UpdateMode::Deferred`]),
+//! and [`DistanceGraph::set_write_log`] records every level write in that
+//! order, intermediate ones included.
 
 use crate::cell::{Cell, Neighborhood};
 use serde::{Deserialize, Serialize};
@@ -67,6 +74,38 @@ pub struct LevelChange {
     pub new: Option<u32>,
 }
 
+/// When a [`DistanceGraph`] propagates ticket edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpdateMode {
+    /// Every ticket edit propagates at once and completely (the default).
+    #[default]
+    Immediate,
+    /// Ticket edits only queue work; [`DistanceGraph::run`] does it. This is
+    /// the classic incremental min-fixed-point level graph, and its order is
+    /// part of the contract:
+    ///
+    /// * Levels run from 0 to `max_level + 1`, where the top level means
+    ///   "no level". A cell's *computed* level is the minimum of its own
+    ///   ticket level and each neighbor's level + 1, capped at the top.
+    /// * A cell whose computed level differs from its level waits in bucket
+    ///   `min(level, computed)`. Buckets are processed lowest first, FIFO
+    ///   inside a bucket; a cell already waiting in the right bucket keeps
+    ///   its place, and one whose bucket changes moves to the end of the
+    ///   new one.
+    /// * A ticket edit re-checks the ticket's cell. Lowering a cell to
+    ///   `level` checks each neighbor (in [`Neighborhood::neighbors`]
+    ///   order) with `min(its pending computed level, level + 1)`, unless
+    ///   `level + 1` is above `max_level`.
+    /// * Raising a cell first writes the top level, re-queues the cell with
+    ///   its computed level (in bucket `computed`) unless that is the top,
+    ///   and re-checks each neighbor from scratch.
+    ///
+    /// Each processed cell costs one unit of [`DistanceGraph::run`]'s
+    /// budget. Levels converge to the same values as
+    /// [`Immediate`](Self::Immediate).
+    Deferred,
+}
+
 /// Tickets plus the propagated level of every cell within reach.
 #[derive(Debug, Clone)]
 pub struct DistanceGraph {
@@ -79,6 +118,14 @@ pub struct DistanceGraph {
     now: u64,
     /// Original level of every cell touched since the last drain.
     changed: BTreeMap<Cell, Option<u32>>,
+    mode: UpdateMode,
+    /// Deferred mode: buckets of waiting cells (with their queue stamp).
+    buckets: BTreeMap<u32, VecDeque<(Cell, u64)>>,
+    /// Deferred mode: each waiting cell's bucket, stamp and computed level.
+    waiting: HashMap<Cell, (u32, u64, u32)>,
+    stamp: u64,
+    /// Every level write in order, when enabled.
+    writes: Option<Vec<LevelChange>>,
 }
 
 impl DistanceGraph {
@@ -93,7 +140,86 @@ impl DistanceGraph {
             next_id: 0,
             now: 0,
             changed: BTreeMap::new(),
+            mode: UpdateMode::Immediate,
+            buckets: BTreeMap::new(),
+            waiting: HashMap::new(),
+            stamp: 0,
+            writes: None,
         }
+    }
+
+    /// Like [`new`](Self::new) with an [`UpdateMode`].
+    pub fn with_mode(neighborhood: Neighborhood, max_level: u32, mode: UpdateMode) -> Self {
+        Self {
+            mode,
+            ..Self::new(neighborhood, max_level)
+        }
+    }
+
+    pub fn mode(&self) -> UpdateMode {
+        self.mode
+    }
+
+    /// Switches mode. Work still queued from deferred mode is finished
+    /// first.
+    pub fn set_mode(&mut self, mode: UpdateMode) {
+        self.run(usize::MAX);
+        self.mode = mode;
+    }
+
+    /// Deferred mode: processes up to `budget` queued cells (see
+    /// [`UpdateMode::Deferred`] for the order) and returns the unused
+    /// budget. Levels are final once [`has_work`](Self::has_work) is false.
+    /// In immediate mode there is never work and this returns `budget`.
+    pub fn run(&mut self, mut budget: usize) -> usize {
+        while budget > 0 {
+            let Some(cell) = self.pop_waiting() else {
+                break;
+            };
+            budget -= 1;
+            let (_, _, computed) = self.waiting.remove(&cell).expect("waiting cell");
+            let level = self.raw_level(cell);
+            let top = self.top();
+            if computed < level {
+                self.set(cell, Some(computed));
+                self.check_neighbors(cell, computed, true);
+            } else if computed > level {
+                self.set(cell, None);
+                if computed != top {
+                    self.enqueue(cell, computed, computed);
+                }
+                self.check_neighbors(cell, level, false);
+            }
+        }
+        budget
+    }
+
+    /// Whether deferred work is queued.
+    pub fn has_work(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// Number of cells waiting in deferred mode.
+    pub fn pending(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// Starts or stops recording every level write in order
+    /// ([`drain_writes`](Self::drain_writes)). Stopping drops the log.
+    pub fn set_write_log(&mut self, on: bool) {
+        match (on, self.writes.is_some()) {
+            (true, false) => self.writes = Some(Vec::new()),
+            (false, true) => self.writes = None,
+            _ => {}
+        }
+    }
+
+    /// Returns and clears the write log: every level write since the last
+    /// call, in the order it happened, including cells written several
+    /// times (a raise writes "no level" before the cell is lowered again).
+    /// Empty while the log is off.
+    pub fn drain_writes(&mut self) -> Vec<LevelChange> {
+        self.writes.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     pub fn neighborhood(&self) -> Neighborhood {
@@ -156,7 +282,10 @@ impl DistanceGraph {
             },
         );
         self.by_cell.entry(cell).or_default().insert(id, level);
-        if level <= self.max_level && self.level(cell).is_none_or(|current| level < current) {
+        if self.mode == UpdateMode::Deferred {
+            self.check_source(cell, true);
+        } else if level <= self.max_level && self.level(cell).is_none_or(|current| level < current)
+        {
             self.set(cell, Some(level));
             self.lower([(level, cell)]);
         }
@@ -171,6 +300,10 @@ impl DistanceGraph {
         let remaining = at.values().copied().min();
         if at.is_empty() {
             self.by_cell.remove(&ticket.cell);
+        }
+        if self.mode == UpdateMode::Deferred {
+            self.check_source(ticket.cell, false);
+            return Some(ticket);
         }
         let stronger_or_equal = remaining.is_some_and(|r| r <= ticket.level);
         if self.level(ticket.cell) == Some(ticket.level) && !stronger_or_equal {
@@ -188,7 +321,10 @@ impl DistanceGraph {
         let cell = self.neighborhood.flatten(cell);
         self.tickets.insert(id, Ticket { cell, level, ..old });
         self.by_cell.entry(cell).or_default().insert(id, level);
-        if level <= self.max_level && self.level(cell).is_none_or(|current| level < current) {
+        if self.mode == UpdateMode::Deferred {
+            self.check_source(cell, true);
+        } else if level <= self.max_level && self.level(cell).is_none_or(|current| level < current)
+        {
             self.set(cell, Some(level));
             self.lower([(level, cell)]);
         }
@@ -247,6 +383,112 @@ impl DistanceGraph {
             None => self.levels.remove(&cell),
         };
         self.changed.entry(cell).or_insert(old);
+        if let Some(writes) = &mut self.writes {
+            writes.push(LevelChange {
+                cell,
+                old,
+                new: level,
+            });
+        }
+    }
+
+    /// The "no level" level of deferred mode.
+    fn top(&self) -> u32 {
+        self.max_level.saturating_add(1)
+    }
+
+    fn raw_level(&self, cell: Cell) -> u32 {
+        self.level(cell).unwrap_or(self.top())
+    }
+
+    /// Deferred mode: the minimum of the cell's own ticket level and each
+    /// neighbor's level + 1.
+    fn computed(&self, cell: Cell) -> u32 {
+        let top = self.top();
+        let mut best = self.own_level(cell).unwrap_or(top);
+        for n in self.neighborhood.neighbors(cell) {
+            if best == 0 {
+                break;
+            }
+            best = best.min(self.raw_level(n).saturating_add(1));
+        }
+        best.min(top)
+    }
+
+    fn pop_waiting(&mut self) -> Option<Cell> {
+        loop {
+            let mut entry = self.buckets.first_entry()?;
+            let bucket = *entry.key();
+            let popped = entry.get_mut().pop_front();
+            if entry.get().is_empty() {
+                entry.remove();
+            }
+            let Some((cell, stamp)) = popped else {
+                continue;
+            };
+            if self
+                .waiting
+                .get(&cell)
+                .is_some_and(|w| w.0 == bucket && w.1 == stamp)
+            {
+                return Some(cell);
+            }
+        }
+    }
+
+    /// Queues `cell` with `computed` in `bucket`. A cell already waiting in
+    /// that bucket keeps its place.
+    fn enqueue(&mut self, cell: Cell, bucket: u32, computed: u32) {
+        if let Some(waiting) = self.waiting.get_mut(&cell)
+            && waiting.0 == bucket
+        {
+            waiting.2 = computed;
+            return;
+        }
+        let stamp = self.stamp;
+        self.stamp += 1;
+        self.waiting.insert(cell, (bucket, stamp, computed));
+        self.buckets
+            .entry(bucket)
+            .or_default()
+            .push_back((cell, stamp));
+    }
+
+    /// Deferred mode: records `cell`'s new computed level (dequeues it when
+    /// that equals its level).
+    fn recheck(&mut self, cell: Cell, computed: u32) {
+        let level = self.raw_level(cell);
+        if computed == level {
+            self.waiting.remove(&cell);
+        } else {
+            self.enqueue(cell, level.min(computed), computed);
+        }
+    }
+
+    fn check_source(&mut self, cell: Cell, lowered: bool) {
+        let computed = if lowered {
+            let pending = self.waiting.get(&cell).map(|w| w.2);
+            let own = self.own_level(cell).unwrap_or(self.top());
+            pending.unwrap_or(self.raw_level(cell)).min(own)
+        } else {
+            self.computed(cell)
+        };
+        self.recheck(cell, computed);
+    }
+
+    fn check_neighbors(&mut self, cell: Cell, level: u32, lowered: bool) {
+        if lowered && level.saturating_add(1) > self.max_level {
+            return;
+        }
+        for n in self.neighborhood.neighbors(cell) {
+            let computed = if lowered {
+                let pending = self.waiting.get(&n).map(|w| w.2);
+                pending.unwrap_or(self.raw_level(n)).min(level + 1)
+            } else {
+                self.computed(n)
+            };
+            self.recheck(n, computed);
+        }
     }
 
     /// Propagates lower levels outward from seeds already set in the graph.

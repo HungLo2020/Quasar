@@ -2,7 +2,8 @@
 //!
 //! * [`cell`]: cells, neighborhoods and the level (dimension) registry.
 //! * [`graph`]: tickets and level-based distance propagation (player,
-//!   forced and expiring tickets; games map levels to their own statuses).
+//!   forced and expiring tickets; games map levels to their own statuses),
+//!   immediate or deferred with a work budget, plus an ordered write log.
 //! * [`stream`]: deterministic load and unload plans under per-update,
 //!   in-flight and memory budgets, with level-to-status ladders.
 //! * [`store`]: cell codecs and stores (memory, directory) for save and load.
@@ -25,7 +26,7 @@ pub mod stream;
 pub mod worker;
 
 pub use cell::{Cell, LevelDesc, LevelId, Levels, Neighborhood};
-pub use graph::{DistanceGraph, LevelChange, Ticket, TicketId, TicketKind};
+pub use graph::{DistanceGraph, LevelChange, Ticket, TicketId, TicketKind, UpdateMode};
 pub use region::{RegionShape, RegionStore};
 #[cfg(feature = "runtime")]
 pub use runtime::{SOURCE_TICKET, StreamingSource, WorldPlugin, WorldStreams, update_streaming};

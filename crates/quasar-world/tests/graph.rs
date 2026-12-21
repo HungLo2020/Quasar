@@ -134,3 +134,115 @@ fn incremental_updates_match_a_full_recompute() {
         }
     }
 }
+
+/// Random ticket edits on a deferred graph, run in batches with small
+/// budgets, compared with an immediate graph after each batch.
+fn deferred_stress(neighborhood: Neighborhood, seed: u64) -> Vec<LevelChange> {
+    let mut rng = Lcg(seed);
+    let mut deferred = DistanceGraph::with_mode(neighborhood, 12, UpdateMode::Deferred);
+    deferred.set_write_log(true);
+    let mut immediate = DistanceGraph::new(neighborhood, 12);
+    let mut live: Vec<TicketId> = Vec::new();
+    let mut log = Vec::new();
+    for step in 0..40 {
+        for _ in 0..1 + rng.next(3) {
+            let c = |r: &mut Lcg| r.next(17) as i32 - 8;
+            if rng.next(10) < 5 || live.is_empty() {
+                let cell = Cell::new(c(&mut rng), c(&mut rng), c(&mut rng));
+                let level = 7 + rng.next(6) as u32;
+                let id = deferred.add_ticket(PLAYER, cell, level);
+                assert_eq!(immediate.add_ticket(PLAYER, cell, level), id);
+                live.push(id);
+            } else {
+                let i = rng.next(live.len() as u64) as usize;
+                let id = live.swap_remove(i);
+                deferred.remove_ticket(id);
+                immediate.remove_ticket(id);
+            }
+        }
+        // Spread the run over several small budgets.
+        let mut runs = 0;
+        while deferred.has_work() {
+            let left = deferred.run(1 + rng.next(40) as usize);
+            assert!(left == 0 || !deferred.has_work());
+            runs += 1;
+            assert!(runs < 100_000, "deferred run does not converge");
+        }
+        assert_eq!(
+            deferred.cells(),
+            immediate.cells(),
+            "{neighborhood:?} step {step}"
+        );
+        // Net changes match the write log replayed.
+        let writes = deferred.drain_writes();
+        let mut net = std::collections::BTreeMap::new();
+        for w in &writes {
+            net.entry(w.cell).or_insert(w.old);
+        }
+        let changes = deferred.drain_changes();
+        for change in &changes {
+            assert_eq!(net.get(&change.cell), Some(&change.old));
+        }
+        immediate.drain_changes();
+        log.extend(writes);
+    }
+    log
+}
+
+#[test]
+fn deferred_runs_converge_to_the_immediate_levels() {
+    for neighborhood in [
+        Neighborhood::Columns,
+        Neighborhood::Plane,
+        Neighborhood::Volume,
+    ] {
+        for seed in 1..3 {
+            let a = deferred_stress(neighborhood, seed);
+            let b = deferred_stress(neighborhood, seed);
+            assert_eq!(a, b, "write logs are reproducible");
+        }
+    }
+}
+
+#[test]
+fn deferred_edits_wait_for_run_and_log_every_write() {
+    let mut g = DistanceGraph::with_mode(Neighborhood::Columns, 3, UpdateMode::Deferred);
+    g.set_write_log(true);
+    let a = g.add_ticket(PLAYER, Cell::column(0, 0), 2);
+    assert_eq!(g.level(Cell::column(0, 0)), None);
+    assert!(g.has_work());
+    // One unit sets the ticket cell; its neighbors then wait in bucket 3.
+    assert_eq!(g.run(1), 0);
+    assert_eq!(g.level(Cell::column(0, 0)), Some(2));
+    assert_eq!(g.pending(), 8);
+    assert_eq!(g.run(100), 92);
+    assert!(!g.has_work());
+    assert_eq!(g.len(), 9);
+    let writes = g.drain_writes();
+    assert_eq!(writes.len(), 9);
+    // Bucket FIFO: neighbors in Neighborhood::neighbors order.
+    let order: Vec<Cell> = writes.iter().map(|w| w.cell).collect();
+    let mut expected = vec![Cell::column(0, 0)];
+    expected.extend(Neighborhood::Columns.neighbors(Cell::column(0, 0)));
+    assert_eq!(order, expected);
+    // Removing it raises every cell to "no level"; a stronger ticket added
+    // in the same batch wins without the cell ever being cleared.
+    g.remove_ticket(a);
+    let b = g.add_ticket(PLAYER, Cell::column(1, 0), 2);
+    g.run(usize::MAX);
+    assert_eq!(g.cells(), g.recompute());
+    let writes = g.drain_writes();
+    assert!(
+        writes
+            .iter()
+            .all(|w| w.cell != Cell::column(1, 0) || w.new == Some(2))
+    );
+    g.remove_ticket(b);
+    // Switching to immediate finishes queued work first.
+    g.set_mode(UpdateMode::Immediate);
+    assert!(g.is_empty() && !g.has_work());
+    g.set_write_log(false);
+    g.add_ticket(PLAYER, Cell::column(0, 0), 3);
+    assert_eq!(g.len(), 1);
+    assert!(g.drain_writes().is_empty());
+}
