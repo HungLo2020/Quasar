@@ -192,7 +192,16 @@ and diff them. `Recording::compare` reports the first differing byte.
   taken wait in a small overflow map), so a traversal reads neighbours from
   nearby memory rather than hashing them. `TraversalPolicy::admit` is asked
   at most once per chunk per traversal. At radius 32 in a 384-block world a
-  traversal visits about 11,000 chunks in about 0.5 ms.
+  traversal visits about 11,000 chunks in about 0.5 ms. The policy also
+  picks each chunk's exits (`exits(chunk, entered, travelled,
+  connectivity)`, asked when the chunk is dequeued; the default
+  `standard_exits` follows connectivity from the entry faces and never steps
+  back), so camera-relative rules such as outward faces or angle masks fit.
+  With `accumulate_entries` a chunk reached again before it is dequeued adds
+  the new entry face, which keeps concave openings visible.
+  `traverse_from(seeds)` starts from several chunks in a given order, each
+  with its entry faces, for a camera above, below or outside the loaded
+  world; `admit_seed` lets the camera's own chunk skip `admit`.
 - `StreamingPlanner` turns viewers and budgets into ordered generate, mesh
   and evict work.
 - `LodSelector` picks octree nodes for density volumes, with two-sided

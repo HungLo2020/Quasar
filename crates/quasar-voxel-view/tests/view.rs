@@ -533,3 +533,91 @@ fn draw_lists_group_and_serialise_commands() {
     assert_eq!(list.len(), 2);
     let _ = Mat4::IDENTITY;
 }
+
+/// Camera chunk at the origin; the policy refuses it so seeds must bypass
+/// `admit`, accumulates entries when asked, and can restrict exits to
+/// faces pointing away from the camera.
+struct Culler {
+    accumulate: bool,
+    outward: bool,
+}
+impl TraversalPolicy for Culler {
+    fn admit(&self, chunk: IVec3) -> bool {
+        chunk != IVec3::ZERO
+    }
+    fn admit_seed(&self, _: IVec3) -> bool {
+        true
+    }
+    fn accumulate_entries(&self) -> bool {
+        self.accumulate
+    }
+    fn exits(&self, chunk: IVec3, entered: u8, travelled: u8, connectivity: Connectivity) -> u8 {
+        let standard = standard_exits(entered, travelled, connectivity, true);
+        if !self.outward {
+            return standard;
+        }
+        let mut mask = 0;
+        for face in Face::ALL {
+            let n = face.normal();
+            if (chunk * n).element_sum() >= 0 {
+                mask |= face.bit();
+            }
+        }
+        standard & mask
+    }
+}
+
+#[test]
+fn traversal_policies_accumulate_entries_pick_exits_and_take_seeds() {
+    let mut graph = VisibilityGraph::new();
+    for chunk in [
+        IVec3::new(0, 0, 0),
+        IVec3::new(1, 0, 0),
+        IVec3::new(0, 0, 1),
+        IVec3::new(2, 0, 1),
+    ] {
+        graph.set(chunk, Connectivity::ALL);
+    }
+    // Only its west and east faces connect: entered from the north alone
+    // it leads nowhere.
+    let mut corner = Connectivity::NONE;
+    corner.set(Face::NegX, Face::PosX);
+    graph.set(IVec3::new(1, 0, 1), corner);
+    let first = Culler {
+        accumulate: false,
+        outward: false,
+    };
+    let seen = graph.traverse(IVec3::ZERO, &first);
+    assert_eq!(seen[0], IVec3::ZERO, "the seed skips admit");
+    assert!(seen.contains(&IVec3::new(1, 0, 1)));
+    assert!(!seen.contains(&IVec3::new(2, 0, 1)));
+    // Entered from the west too in the same wave: the east exit opens.
+    let accumulate = Culler {
+        accumulate: true,
+        outward: false,
+    };
+    let seen = graph.traverse(IVec3::ZERO, &accumulate);
+    assert_eq!(seen.last(), Some(&IVec3::new(2, 0, 1)));
+    // Seeds in the given order, each with its entry faces; a repeat keeps
+    // its first place. Seeded at the corner by its north face only, the
+    // east exit stays shut; by both faces, it opens.
+    let seeds = [
+        (IVec3::new(1, 0, 1), Face::NegZ.bit()),
+        (IVec3::new(0, 0, 1), 0),
+        (IVec3::new(1, 0, 1), Face::NegX.bit()),
+    ];
+    let shut = graph.traverse_from(&seeds, &first);
+    assert_eq!(shut[..2], [IVec3::new(1, 0, 1), IVec3::new(0, 0, 1)]);
+    assert!(!shut.contains(&IVec3::new(2, 0, 1)));
+    let open = graph.traverse_from(&seeds, &accumulate);
+    assert!(open.contains(&IVec3::new(2, 0, 1)));
+    // Outward exits only: from (1, 0, 0) the traversal never turns back
+    // towards x = 0.
+    let outward = Culler {
+        accumulate: true,
+        outward: true,
+    };
+    let seen = graph.traverse_from(&[(IVec3::new(1, 0, 0), 0)], &outward);
+    assert!(!seen.contains(&IVec3::ZERO));
+    assert!(!seen.contains(&IVec3::new(0, 0, 1)));
+}

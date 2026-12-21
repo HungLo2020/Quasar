@@ -27,5 +27,5 @@ pub use residency::{Allocation, PageAllocation, PagedArena, RangeAllocator};
 pub use streaming::{StreamBudget, StreamPlan, StreamingPlanner, Viewer};
 pub use visibility::{
     ChunkFrustum, Connectivity, ConnectivityPolicy, FrustumPolicy, TraversalPolicy,
-    VisibilityGraph, chunk_connectivity,
+    VisibilityGraph, chunk_connectivity, opposite_faces, standard_exits,
 };

@@ -295,7 +295,8 @@ Renderer-neutral planning: what should exist, be meshed and be drawn.
 
 - **Connectivity graph:** per chunk, a 15-bit face-to-face connectivity mask
   from a flood fill of non-opaque cells (`ConnectivityPolicy` decides opacity).
-  `TraversalPolicy` controls queue order, direction order and frustum test, so
+  `TraversalPolicy` controls queue order, direction order, frustum test, exit
+  faces, entry accumulation and seeds, so
   a game can reproduce a reference culler's visit set and order exactly.
 - **Frustum and distance culling** with `quasar-spatial` frusta, camera-relative.
 - **Streaming planner:** desired chunk set from viewers (position, radius,

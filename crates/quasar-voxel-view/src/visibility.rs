@@ -74,9 +74,49 @@ impl Connectivity {
         let [low, high] = self.0.to_le_bytes();
         entry.bit() | table[low as usize][0] | table[high as usize][1]
     }
+    /// Faces reachable from any face in `entered` (bit per face), those
+    /// faces included. 0 for no faces.
+    #[inline]
+    pub fn exits_any(self, entered: u8) -> u8 {
+        let mut out = 0;
+        for face in Face::ALL {
+            if entered & face.bit() != 0 {
+                out |= self.exits(face);
+            }
+        }
+        out
+    }
     pub fn set(&mut self, a: Face, b: Face) {
         self.0 |= Self::PAIRS[a.index()][b.index()];
     }
+}
+
+/// The faces opposite to each face in `faces` (bit per face).
+#[inline]
+pub fn opposite_faces(faces: u8) -> u8 {
+    // Faces come in (negative, positive) pairs on adjacent bits.
+    ((faces & 0x15) << 1) | ((faces & 0x2a) >> 1)
+}
+
+/// The default exit rule ([`TraversalPolicy::exits`]): a chunk entered by
+/// no face (a seed with no entry faces) may leave by every face; otherwise
+/// by the faces its connectivity links to any entered face (every face
+/// when `use_connectivity` is false). Faces that step back against a
+/// direction already travelled (`travelled`, bit per direction) are
+/// removed.
+#[inline]
+pub fn standard_exits(
+    entered: u8,
+    travelled: u8,
+    connectivity: Connectivity,
+    use_connectivity: bool,
+) -> u8 {
+    let open = if entered == 0 || !use_connectivity {
+        ALL_FACES
+    } else {
+        connectivity.exits_any(entered)
+    };
+    open & !opposite_faces(travelled)
 }
 
 /// Decides which cells block visibility.
@@ -188,6 +228,41 @@ pub trait TraversalPolicy {
     fn use_connectivity(&self) -> bool {
         true
     }
+    /// Whether a seed of [`VisibilityGraph::traverse_from`] may be visited.
+    /// Defaults to [`admit`](Self::admit); return `true` to always keep
+    /// the camera's own chunk.
+    fn admit_seed(&self, chunk: IVec3) -> bool {
+        self.admit(chunk)
+    }
+    /// Faces the traversal may leave `chunk` by. `entered` holds every face
+    /// of the chunk it was entered by (0 for a seed with no entry faces),
+    /// `travelled` every direction travelled on the way here (bit per
+    /// face: the face crossed when leaving the previous chunk), and
+    /// `connectivity` the chunk's mask. Asked once per chunk, when it is
+    /// dequeued. The default is [`standard_exits`]: connected to an entry
+    /// face, and never back against a travelled direction. Override it for
+    /// camera-relative rules (outward faces, angle masks).
+    fn exits(&self, chunk: IVec3, entered: u8, travelled: u8, connectivity: Connectivity) -> u8 {
+        let _ = chunk;
+        standard_exits(entered, travelled, connectivity, self.use_connectivity())
+    }
+    /// Whether a chunk reached again before it is dequeued adds the new
+    /// entry face (and travelled directions) to the ones it was queued
+    /// with (default `false`: the first entry decides). With `true`,
+    /// concave openings reached from several neighbours in one wave stay
+    /// visible. The visit order is unchanged: a chunk keeps its first
+    /// place in the queue.
+    fn accumulate_entries(&self) -> bool {
+        false
+    }
+}
+
+/// A chunk waiting in a traversal.
+#[derive(Clone, Copy, Debug, Default)]
+struct Queued {
+    entered: u8,
+    travelled: u8,
+    mask: u16,
 }
 
 /// Connectivity masks for loaded chunks plus a reusable traversal.
@@ -201,7 +276,9 @@ pub trait TraversalPolicy {
 #[derive(Debug, Default)]
 pub struct VisibilityGraph {
     grid: MaskGrid,
-    queue: Vec<(u8, u8)>,
+    queue: Vec<Queued>,
+    /// Queue index of each chunk (accumulating traversals only).
+    index: FxHashMap<IVec3, u32>,
 }
 
 impl VisibilityGraph {
@@ -226,33 +303,71 @@ impl VisibilityGraph {
     /// Visible chunks in visit order. Chunks without a mask (not loaded) are
     /// not entered. `start` is the camera's chunk. [`TraversalPolicy::admit`]
     /// is asked at most once per chunk, so it must not change its answer
-    /// during a traversal.
+    /// during a traversal. Same as [`traverse_from`](Self::traverse_from)
+    /// with the one seed `(start, 0)`.
     pub fn traverse(&mut self, start: IVec3, policy: &impl TraversalPolicy) -> Vec<IVec3> {
+        self.traverse_from(&[(start, 0)], policy)
+    }
+
+    /// Like [`traverse`](Self::traverse) from several seeds, each with the
+    /// faces it counts as entered by (0: it may leave by every face). Seeds
+    /// are visited first, in the order given, if loaded and
+    /// [`TraversalPolicy::admit_seed`] accepts them; a seed listed twice
+    /// keeps its first place (with
+    /// [`accumulate_entries`](TraversalPolicy::accumulate_entries) its
+    /// entry faces add up). Use it for a camera outside the loaded world:
+    /// seed the boundary layer in the order the game defines.
+    pub fn traverse_from(
+        &mut self,
+        seeds: &[(IVec3, u8)],
+        policy: &impl TraversalPolicy,
+    ) -> Vec<IVec3> {
         // Sized like the last result, which is usually close.
         let mut out = Vec::with_capacity(self.queue.capacity());
         self.queue.clear();
+        self.index.clear();
+        let accumulate = policy.accumulate_entries();
         let (visited, rejected) = self.grid.next_marks();
-        let Some((_, mark)) = self.grid.entry(start) else {
-            return out;
-        };
-        if !policy.admit(start) {
-            return out;
-        }
         // Breadth first: `out` doubles as the queue (chunks leave it in the
-        // order they joined), `queue` holds each chunk's faces travelled so
-        // far (stepping back is forbidden) and the faces it may leave by.
-        // Each chunk carries a mark: queued this traversal, refused by the
-        // policy this traversal, or neither.
-        *mark = visited;
-        out.push(start);
-        self.queue.push((0, ALL_FACES));
+        // order they joined), `queue` holds each chunk's entry faces,
+        // travelled directions and mask. Each chunk carries a mark: queued
+        // this traversal, refused by the policy this traversal, or neither.
+        for &(seed, entered) in seeds {
+            let Some((mask, mark)) = self.grid.entry(seed) else {
+                continue;
+            };
+            if *mark == visited {
+                if accumulate {
+                    let i = self.index[&seed] as usize;
+                    self.queue[i].entered |= entered;
+                }
+                continue;
+            }
+            if *mark == rejected {
+                continue;
+            }
+            if !policy.admit_seed(seed) {
+                *mark = rejected;
+                continue;
+            }
+            *mark = visited;
+            if accumulate {
+                self.index.insert(seed, out.len() as u32);
+            }
+            out.push(seed);
+            self.queue.push(Queued {
+                entered,
+                travelled: 0,
+                mask: mask.0,
+            });
+        }
         let order = policy.face_order();
-        let connectivity = policy.use_connectivity();
         let mut head = 0;
         while head < out.len() {
             let chunk = out[head];
-            let (travelled, exits) = self.queue[head];
+            let here = self.queue[head];
             head += 1;
+            let exits = policy.exits(chunk, here.entered, here.travelled, Connectivity(here.mask));
             for face in order {
                 if exits & face.bit() == 0 {
                     continue;
@@ -261,7 +376,20 @@ impl VisibilityGraph {
                 let Some((next_mask, mark)) = self.grid.entry(next) else {
                     continue;
                 };
-                if *mark == visited || *mark == rejected {
+                let entry = face.opposite().bit();
+                let travelled = here.travelled | face.bit();
+                if *mark == visited {
+                    if accumulate {
+                        let i = self.index[&next] as usize;
+                        // Only chunks still waiting take the new entry.
+                        if i >= head {
+                            self.queue[i].entered |= entry;
+                            self.queue[i].travelled |= travelled;
+                        }
+                    }
+                    continue;
+                }
+                if *mark == rejected {
                     continue;
                 }
                 if !policy.admit(next) {
@@ -269,16 +397,15 @@ impl VisibilityGraph {
                     continue;
                 }
                 *mark = visited;
-                let travelled = travelled | face.bit();
-                let entry = face.opposite();
-                let open = if connectivity {
-                    next_mask.exits(entry)
-                } else {
-                    ALL_FACES
-                };
+                if accumulate {
+                    self.index.insert(next, out.len() as u32);
+                }
                 out.push(next);
-                self.queue
-                    .push((travelled, open & !opposite_faces(travelled)));
+                self.queue.push(Queued {
+                    entered: entry,
+                    travelled,
+                    mask: next_mask.0,
+                });
             }
         }
         out
@@ -286,12 +413,6 @@ impl VisibilityGraph {
 }
 
 const ALL_FACES: u8 = 0x3f;
-
-/// The faces opposite to each face in `faces` (bit per face).
-fn opposite_faces(faces: u8) -> u8 {
-    // Faces come in (negative, positive) pairs on adjacent bits.
-    ((faces & 0x15) << 1) | ((faces & 0x2a) >> 1)
-}
 
 /// One grid slot: a chunk's mask and this traversal's mark for it.
 #[derive(Clone, Copy, Debug, Default)]
