@@ -33,7 +33,7 @@ Client/server networking for the Quasar engine layer.
   existing protocol byte for byte. Sends are numbered with write
   completion, buffered sends wait behind a flush barrier, decode errors come back typed without closing, raw bytes can
   be read before framing, and `packet_link_pair` joins in-process ends
-  without bytes.
+  without bytes, with simulated latency settable on a live link and per-packet delays the game picks.
 
 Endpoints create no threads: call `update(now_ms)` each tick.
 

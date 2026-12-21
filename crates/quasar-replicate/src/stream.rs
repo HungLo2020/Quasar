@@ -1207,7 +1207,8 @@ impl StreamListener for MemoryListener {
     }
 }
 
-/// Simulated delivery of a [`packet_link_pair`].
+/// Simulated delivery of a [`packet_link_pair`]. Set at the start, or on a
+/// live end with [`PacketLink::set_latency`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PacketLinkConfig {
     /// Each packet arrives this many ms after it was sent (on the
@@ -1249,8 +1250,9 @@ pub struct PacketLink<St> {
     sent_seq: u64,
     last_due: u64,
     stats: StreamStats,
-    /// Packets behind the flush barrier ([`PacketLink::send_buffered`]).
-    held: Vec<(u64, Vec<u8>)>,
+    /// Packets behind the flush barrier ([`PacketLink::send_buffered`]):
+    /// sequence number, the game's extra delay (else drawn jitter), packet.
+    held: Vec<(u64, Option<u64>, Vec<u8>)>,
 }
 
 /// Two joined [`PacketLink`] ends, both starting in `stage` (a listen
@@ -1297,6 +1299,27 @@ impl<St: Copy> PacketLink<St> {
         self.stage = stage;
     }
 
+    /// The simulated delivery of packets this end sends.
+    pub fn latency(&self) -> PacketLinkConfig {
+        self.config
+    }
+
+    /// Changes the simulated delivery of packets this end sends, on a live
+    /// link (a "simulate lag" option, a debug console). It applies to
+    /// packets flushed from now on; packets already on their way keep
+    /// their due time, and delivery stays in order, so a lower latency
+    /// waits behind packets sent before it. A new `seed` restarts the
+    /// jitter sequence; the same seed carries on with it. Each end sets its
+    /// own sending direction: to delay what one end receives, set it on the
+    /// other end.
+    pub fn set_latency(&mut self, config: PacketLinkConfig) {
+        if config.seed != self.config.seed {
+            self.random =
+                (config.seed ^ (self.side as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)) | 1;
+        }
+        self.config = config;
+    }
+
     /// Queues a packet for the other end and returns its sequence number
     /// (sending any packets held by [`send_buffered`](Self::send_buffered)
     /// first).
@@ -1310,11 +1333,31 @@ impl<St: Copy> PacketLink<St> {
     /// holds it until [`mark_flush`](Self::mark_flush) or the next
     /// [`send`](Self::send); its latency counts from then.
     pub fn send_buffered(&mut self, packet: &[u8]) -> io::Result<u64> {
+        self.hold(packet, None)
+    }
+
+    /// Like [`send`](Self::send), but the packet's extra delay is
+    /// `extra_ms` instead of a jitter drawn from the config: it arrives
+    /// `latency_ms + extra_ms` after it is sent (still in order). For a
+    /// game's own jitter range and random source.
+    pub fn send_delayed(&mut self, packet: &[u8], extra_ms: u64) -> io::Result<u64> {
+        let seq = self.send_buffered_delayed(packet, extra_ms)?;
+        self.mark_flush();
+        Ok(seq)
+    }
+
+    /// [`send_buffered`](Self::send_buffered) with the game's extra delay,
+    /// as in [`send_delayed`](Self::send_delayed).
+    pub fn send_buffered_delayed(&mut self, packet: &[u8], extra_ms: u64) -> io::Result<u64> {
+        self.hold(packet, Some(extra_ms))
+    }
+
+    fn hold(&mut self, packet: &[u8], extra: Option<u64>) -> io::Result<u64> {
         if self.lock().closed.is_some() {
             return Err(io::ErrorKind::NotConnected.into());
         }
         self.sent_seq += 1;
-        self.held.push((self.sent_seq, packet.to_vec()));
+        self.held.push((self.sent_seq, extra, packet.to_vec()));
         self.stats.packets_sent += 1;
         self.stats.bytes_sent += packet.len() as u64;
         Ok(self.sent_seq)
@@ -1327,8 +1370,10 @@ impl<St: Copy> PacketLink<St> {
         }
         let shared = self.shared.clone();
         let mut shared = shared.lock().expect("packet link");
-        for (seq, packet) in std::mem::take(&mut self.held) {
-            let jitter = if self.config.jitter_ms == 0 {
+        for (seq, extra, packet) in std::mem::take(&mut self.held) {
+            let jitter = if let Some(extra) = extra {
+                extra
+            } else if self.config.jitter_ms == 0 {
                 0
             } else {
                 // xorshift64
@@ -1337,7 +1382,11 @@ impl<St: Copy> PacketLink<St> {
                 self.random ^= self.random << 17;
                 self.random % (self.config.jitter_ms + 1)
             };
-            let due = (self.now + self.config.latency_ms + jitter).max(self.last_due);
+            let due = self
+                .now
+                .saturating_add(self.config.latency_ms)
+                .saturating_add(jitter)
+                .max(self.last_due);
             self.last_due = due;
             shared.directions[self.side]
                 .packets

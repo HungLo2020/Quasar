@@ -150,6 +150,10 @@ the same `send` / `next_packet` / stage / `written` / close interface but no
 bytes at all: whole packets, no framing, transform or cipher. That suits a
 listen server and its local client. `latency_ms` and `jitter_ms` delay
 delivery on the receiver's clock (`update(now)`), in order.
+`set_latency(config)` changes them on a live end for the packets it sends from
+then on (packets already on their way keep their due time), and
+`send_delayed(packet, extra_ms)` / `send_buffered_delayed` use the game's own
+extra delay in place of the drawn jitter, for its own range and random source.
 
 ### Prediction and lag compensation
 

@@ -554,3 +554,46 @@ fn packet_links_hold_buffered_packets_until_marked() {
     assert_eq!(got, [vec![1], vec![2], vec![3], vec![4]]);
     assert_eq!(client.written(), 4);
 }
+
+#[test]
+fn packet_link_latency_changes_on_a_live_link_and_games_pick_each_delay() {
+    let (mut a, mut b) = packet_link_pair(0u8, PacketLinkConfig::default());
+    assert_eq!(a.latency(), PacketLinkConfig::default());
+    a.send(b"now").unwrap();
+    assert_eq!(b.next_packet().unwrap().1, b"now");
+
+    // Lag turned on mid-connection: only packets sent from then on wait.
+    a.set_latency(PacketLinkConfig {
+        latency_ms: 100,
+        ..Default::default()
+    });
+    a.send(b"slow").unwrap();
+    b.update(99);
+    assert!(b.next_packet().is_none());
+    b.update(100);
+    assert_eq!(b.next_packet().unwrap().1, b"slow");
+
+    // The game's own jitter: latency plus the chosen extra delay.
+    a.update(200);
+    a.send_delayed(b"late", 30).unwrap();
+    // Turned off again: the next packet waits behind the delayed one.
+    a.set_latency(PacketLinkConfig::default());
+    a.send(b"after").unwrap();
+    b.update(329);
+    assert!(b.next_packet().is_none());
+    b.update(330);
+    assert_eq!(b.next_packet().unwrap().1, b"late");
+    assert_eq!(b.next_packet().unwrap().1, b"after");
+
+    // Buffered packets keep their chosen delay until the flush mark.
+    a.update(400);
+    a.send_buffered_delayed(b"held", 5).unwrap();
+    assert!(b.next_packet().is_none());
+    a.update(410);
+    a.mark_flush();
+    b.update(414);
+    assert!(b.next_packet().is_none());
+    b.update(415);
+    assert_eq!(b.next_packet().unwrap().1, b"held");
+    assert_eq!(b.incoming(), 0);
+}
