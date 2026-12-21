@@ -246,3 +246,19 @@ fn deferred_edits_wait_for_run_and_log_every_write() {
     assert_eq!(g.len(), 1);
     assert!(g.drain_writes().is_empty());
 }
+
+#[test]
+fn change_tracking_can_be_turned_off_for_write_log_readers() {
+    let mut g = DistanceGraph::with_mode(Neighborhood::Columns, 6, UpdateMode::Deferred);
+    g.set_write_log(true);
+    g.set_change_tracking(false);
+    let id = g.add_ticket(PLAYER, Cell::column(0, 0), 3);
+    g.run(usize::MAX);
+    assert!(g.drain_changes().is_empty());
+    assert_eq!(g.drain_writes().len(), g.len());
+    g.set_change_tracking(true);
+    g.remove_ticket(id);
+    g.run(usize::MAX);
+    assert_eq!(g.drain_changes().len(), 49);
+    assert!(g.is_empty() && g.cells().is_empty());
+}
