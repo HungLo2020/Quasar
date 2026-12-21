@@ -621,3 +621,92 @@ fn traversal_policies_accumulate_entries_pick_exits_and_take_seeds() {
     assert!(!seen.contains(&IVec3::ZERO));
     assert!(!seen.contains(&IVec3::new(0, 0, 1)));
 }
+
+/// Admits by payload only (payloads 1 mod 5 are refused).
+struct ByPayload {
+    seen: std::cell::RefCell<Vec<(IVec3, u32)>>,
+}
+impl TraversalPolicy for ByPayload {
+    fn admit(&self, _: IVec3) -> bool {
+        unreachable!("the payload form is used")
+    }
+    fn admit_with(&self, chunk: IVec3, payload: u32) -> bool {
+        self.seen.borrow_mut().push((chunk, payload));
+        payload % 5 != 1
+    }
+    fn admit_seed_with(&self, _: IVec3, _: u32) -> bool {
+        true
+    }
+    fn exits_with(
+        &self,
+        chunk: IVec3,
+        payload: u32,
+        entered: u8,
+        travelled: u8,
+        connectivity: Connectivity,
+    ) -> u8 {
+        assert_eq!(payload, Self::payload(chunk));
+        standard_exits(entered, travelled, connectivity, true)
+    }
+    fn accumulate_entries(&self) -> bool {
+        true
+    }
+}
+impl ByPayload {
+    fn payload(c: IVec3) -> u32 {
+        ((c.x + 8) * 17 * 17 + (c.y + 8) * 17 + (c.z + 8)) as u32
+    }
+}
+
+#[test]
+fn payloads_reach_the_hooks_and_the_visits_and_reach_marks_survive() {
+    let mut graph = VisibilityGraph::new();
+    let mut chunks = Vec::new();
+    for x in -8..=8 {
+        for y in -8..=8 {
+            for z in -8..=8 {
+                let c = IVec3::new(x, y, z);
+                graph.set_with(c, Connectivity::ALL, ByPayload::payload(c));
+                chunks.push(c);
+            }
+        }
+    }
+    // Far chunks that alias grid slots land in the overflow and keep their
+    // payload there (and through the resize they trigger).
+    for i in 0..200 {
+        let c = IVec3::new(1000 + i, 0, 0);
+        graph.set_with(c, Connectivity::ALL, 7);
+        assert_eq!(graph.payload(c), Some(7));
+    }
+    // `set` keeps a payload.
+    graph.set(IVec3::ZERO, Connectivity::ALL);
+    assert_eq!(
+        graph.payload(IVec3::ZERO),
+        Some(ByPayload::payload(IVec3::ZERO))
+    );
+    assert_eq!(graph.reach(IVec3::ZERO), Reach::No, "no traversal yet");
+    let policy = ByPayload {
+        seen: Default::default(),
+    };
+    let mut visits = Vec::new();
+    graph.traverse_into(&[(IVec3::ZERO, 0)], &policy, &mut visits);
+    let plain = graph.traverse_from(&[(IVec3::ZERO, 0)], &policy);
+    assert_eq!(
+        visits.iter().map(|v| v.chunk).collect::<Vec<_>>(),
+        plain,
+        "same visits either way"
+    );
+    assert!(visits.len() > 100);
+    for v in &visits {
+        assert_eq!(v.payload, ByPayload::payload(v.chunk));
+        assert_eq!(graph.reach(v.chunk), Reach::Visited);
+    }
+    for &(chunk, payload) in policy.seen.borrow().iter() {
+        assert_eq!(payload, ByPayload::payload(chunk));
+        if payload % 5 == 1 {
+            assert_eq!(graph.reach(chunk), Reach::Rejected);
+        }
+    }
+    assert_eq!(graph.reach(IVec3::new(1000, 0, 0)), Reach::No);
+    assert_eq!(graph.reach(IVec3::new(5000, 0, 0)), Reach::No);
+}

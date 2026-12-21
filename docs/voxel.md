@@ -225,6 +225,21 @@ and diff them. `Recording::compare` reports the first differing byte.
   `traverse_from(seeds)` starts from several chunks in a given order, each
   with its entry faces, for a camera above, below or outside the loaded
   world; `admit_seed` lets the camera's own chunk skip `admit`.
+  `set_with(chunk, connectivity, payload)` stores a game `u32` with the
+  mask (an index into the game's own section array). The hooks' `_with`
+  forms (`admit_with`, `exits_with`, `admit_seed_with`) get it, and
+  `traverse_into(seeds, policy, &mut visits)` returns each `Visit` with its
+  payload, so a policy never has to look a chunk up by its coordinates.
+  After a traversal `reach(chunk)` says whether it was visited, refused by
+  `admit` or not reached, for later passes that need every chunk the
+  traversal touched. Accumulating traversals keep each chunk's queue index
+  in its grid slot, and neighbours are found by stepping the slot index, so
+  nothing is hashed. `cargo run --release -p quasar-voxel-view --example
+  traversal_benchmark` runs a camera-relative policy over a 65 x 65 x 24
+  section world and checks the visit list against a hand-written,
+  slot-linked traversal: identical visits, about 1.3x its time (0.92 ms vs
+  0.70 ms for 16,560 visits in the open, 0.34 ms vs 0.26 ms for 6,367 in
+  caves); `--check` (in the full checks) fails above 1.75x.
 - `StreamingPlanner` turns viewers and budgets into ordered generate, mesh
   and evict work.
 - `LodSelector` picks octree nodes for density volumes, with two-sided
