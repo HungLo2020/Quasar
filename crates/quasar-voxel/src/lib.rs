@@ -81,7 +81,7 @@ pub use orient::Orientation;
 pub use propagate::{
     Dependency, PropagationRules, PropagationStats, Propagator, QueueDiscipline, sky_seeds,
 };
-pub use query::{CellHit, CellVisit, RayHit, TieBreak, traverse};
+pub use query::{BoxHit, CellHit, CellVisit, DAabb, RayHit, TieBreak, traverse};
 pub use storage::{
     BitPacking, FastPalette, PackedWords, PaletteGrowth, PaletteLayout, PalettePolicy, Paletted,
     Raw, Sparse, Storage, StorageKind, ThresholdPalette, Value,

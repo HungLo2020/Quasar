@@ -7,7 +7,7 @@ use crate::edit::DENSITY_SCALE;
 use crate::layout::{ChunkLayout, Face};
 use crate::storage::{Raw, Value};
 use crate::volume::{Cursor, Volume};
-use quasar_math::{IVec3, Vec3};
+use quasar_math::{DVec3, IVec3, Vec3};
 
 /// Which axis steps first when a ray crosses several cell boundaries at the
 /// same distance (exact float ties). The default steps X, then Y, then Z.
@@ -49,6 +49,40 @@ impl RayHit {
     pub fn adjacent(&self) -> IVec3 {
         self.voxel + self.face.map_or(IVec3::ZERO, Face::normal)
     }
+}
+
+/// An axis-aligned box `[min, max)` in `f64` voxel units. Per-cell
+/// collision boxes ([`Volume::clip_axis_boxes`], [`Volume::raycast_boxes`])
+/// are relative to their cell (`[0, 1)³` is a full cube).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DAabb {
+    pub min: DVec3,
+    pub max: DVec3,
+}
+
+impl DAabb {
+    pub const fn new(min: DVec3, max: DVec3) -> Self {
+        Self { min, max }
+    }
+    /// The full cell `[0, 1)³`.
+    pub const CELL: Self = Self::new(DVec3::ZERO, DVec3::ONE);
+    pub fn translated(self, by: DVec3) -> Self {
+        Self::new(self.min + by, self.max + by)
+    }
+}
+
+/// A hit on a per-cell box ([`Volume::raycast_boxes`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxHit {
+    pub voxel: IVec3,
+    /// The face of the box the ray entered through (`None` if it started
+    /// inside the box).
+    pub face: Option<Face>,
+    /// Distance along the normalised direction.
+    pub t: f64,
+    pub point: DVec3,
+    /// Which of the cell's boxes was hit.
+    pub box_index: usize,
 }
 
 /// Information about the cell being visited.
@@ -373,6 +407,239 @@ impl<L: ChunkLayout> Volume<L> {
         best
     }
 
+    /// Clips a move of the box `[min, max)` along one `axis` (0 = X, 1 = Y,
+    /// 2 = Z) against the solid cells: returns the distance the box may move
+    /// (the same sign as `distance`, never into a solid cell). Cells that
+    /// only touch the box within `epsilon` on the other two axes, or that the
+    /// box already overlaps, do not block. `f64` throughout, so world-scale
+    /// coordinates stay exact. Character controllers clip one axis at a time
+    /// in their own order, then try a step-up; those rules stay in the game.
+    #[allow(clippy::too_many_arguments)]
+    pub fn clip_axis<T: Value>(
+        &self,
+        channel: ChannelId<T>,
+        min: DVec3,
+        max: DVec3,
+        axis: usize,
+        distance: f64,
+        epsilon: f64,
+        mut solid: impl FnMut(IVec3, T) -> bool,
+    ) -> f64 {
+        self.clip_axis_boxes(
+            channel,
+            min,
+            max,
+            axis,
+            distance,
+            epsilon,
+            |cell, value, out| {
+                if solid(cell, value) {
+                    out.push(DAabb::CELL);
+                }
+            },
+        )
+    }
+
+    /// [`clip_axis`](Self::clip_axis) against per-cell collision boxes:
+    /// `boxes(cell, value, out)` pushes the cell's boxes relative to the cell
+    /// (slabs, stairs, fences). A box may reach up to one cell beyond its own
+    /// (a fence 1.5 tall); cells one beyond the swept box are asked too.
+    #[allow(clippy::too_many_arguments)]
+    pub fn clip_axis_boxes<T: Value>(
+        &self,
+        channel: ChannelId<T>,
+        min: DVec3,
+        max: DVec3,
+        axis: usize,
+        distance: f64,
+        epsilon: f64,
+        mut boxes: impl FnMut(IVec3, T, &mut Vec<DAabb>),
+    ) -> f64 {
+        assert!(axis < 3, "axis must be 0, 1 or 2");
+        if distance == 0.0 || !distance.is_finite() {
+            return if distance.is_finite() { 0.0 } else { distance };
+        }
+        let mut swept_min = min;
+        let mut swept_max = max;
+        if distance > 0.0 {
+            swept_max[axis] += distance;
+        } else {
+            swept_min[axis] += distance;
+        }
+        let lo = (swept_min - DVec3::ONE).floor().as_ivec3();
+        let hi = (swept_max + DVec3::ONE).floor().as_ivec3();
+        let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+        let mut cursor = Cursor::default();
+        let mut scratch = Vec::new();
+        let mut d = distance;
+        for y in lo.y..=hi.y {
+            for z in lo.z..=hi.z {
+                for x in lo.x..=hi.x {
+                    let cell = IVec3::new(x, y, z);
+                    scratch.clear();
+                    boxes(
+                        cell,
+                        self.get_with(&mut cursor, channel, cell),
+                        &mut scratch,
+                    );
+                    for local in &scratch {
+                        let shape = local.translated(cell.as_dvec3());
+                        // Must overlap on the other two axes by more than
+                        // epsilon.
+                        if shape.max[a] - epsilon <= min[a]
+                            || shape.min[a] + epsilon >= max[a]
+                            || shape.max[b] - epsilon <= min[b]
+                            || shape.min[b] + epsilon >= max[b]
+                        {
+                            continue;
+                        }
+                        if d > 0.0 && shape.min[axis] >= max[axis] - epsilon {
+                            d = d.min(shape.min[axis] - max[axis]);
+                        } else if d < 0.0 && shape.max[axis] <= min[axis] + epsilon {
+                            d = d.max(shape.max[axis] - min[axis]);
+                        }
+                    }
+                }
+            }
+        }
+        // A box within epsilon of a shape may report a tiny opposite move:
+        // never move backwards.
+        if distance > 0.0 {
+            d.max(0.0)
+        } else {
+            d.min(0.0)
+        }
+    }
+
+    /// The first per-cell box along a ray (`f64`): exact distance, hit face
+    /// and point on the box, not only the cell entry. `boxes` is as for
+    /// [`clip_axis_boxes`](Self::clip_axis_boxes) (boxes are tested from
+    /// the cell that owns them). Cells with no boxes are passed through.
+    pub fn raycast_boxes<T: Value>(
+        &self,
+        channel: ChannelId<T>,
+        origin: DVec3,
+        direction: DVec3,
+        max_distance: f64,
+        mut boxes: impl FnMut(IVec3, T, &mut Vec<DAabb>),
+    ) -> Option<BoxHit> {
+        let length = direction.length();
+        if length == 0.0 || !length.is_finite() || max_distance.is_nan() {
+            return None;
+        }
+        let dir = direction / length;
+        let mut cell = origin.floor().as_ivec3();
+        let step = IVec3::new(
+            dir.x.signum() as i32,
+            dir.y.signum() as i32,
+            dir.z.signum() as i32,
+        );
+        let next_boundary = |o: f64, c: i32, d: f64| {
+            if d > 0.0 {
+                (f64::from(c) + 1.0 - o) / d
+            } else if d < 0.0 {
+                (f64::from(c) - o) / d
+            } else {
+                f64::INFINITY
+            }
+        };
+        let mut t_max = DVec3::new(
+            next_boundary(origin.x, cell.x, dir.x),
+            next_boundary(origin.y, cell.y, dir.y),
+            next_boundary(origin.z, cell.z, dir.z),
+        );
+        let t_delta = DVec3::new(
+            if dir.x != 0.0 {
+                1.0 / dir.x.abs()
+            } else {
+                f64::INFINITY
+            },
+            if dir.y != 0.0 {
+                1.0 / dir.y.abs()
+            } else {
+                f64::INFINITY
+            },
+            if dir.z != 0.0 {
+                1.0 / dir.z.abs()
+            } else {
+                f64::INFINITY
+            },
+        );
+        let mut cursor = Cursor::default();
+        let mut scratch = Vec::new();
+        let mut best: Option<BoxHit> = None;
+        let mut t_enter = 0.0f64;
+        while t_enter <= max_distance && best.is_none_or(|hit| hit.t >= t_enter) {
+            scratch.clear();
+            boxes(
+                cell,
+                self.get_with(&mut cursor, channel, cell),
+                &mut scratch,
+            );
+            for (index, local) in scratch.iter().enumerate() {
+                let shape = local.translated(cell.as_dvec3());
+                let mut near = f64::NEG_INFINITY;
+                let mut far = f64::INFINITY;
+                let mut face = None;
+                let mut miss = false;
+                for axis in 0..3 {
+                    let (o, d) = (origin[axis], dir[axis]);
+                    if d == 0.0 {
+                        if o < shape.min[axis] || o >= shape.max[axis] {
+                            miss = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    let (mut t0, mut t1) = ((shape.min[axis] - o) / d, (shape.max[axis] - o) / d);
+                    // Entering through the min side is the box's negative face.
+                    let mut f = Face::from_index(axis * 2);
+                    if t0 > t1 {
+                        std::mem::swap(&mut t0, &mut t1);
+                        f = Face::from_index(axis * 2 + 1);
+                    }
+                    if t0 > near {
+                        near = t0;
+                        face = f;
+                    }
+                    far = far.min(t1);
+                }
+                if miss || near > far || far < 0.0 {
+                    continue;
+                }
+                let (t, face) = if near < 0.0 {
+                    (0.0, None)
+                } else {
+                    (near, face)
+                };
+                if t <= max_distance && best.is_none_or(|hit| t < hit.t) {
+                    best = Some(BoxHit {
+                        voxel: cell,
+                        face,
+                        t,
+                        point: origin + dir * t,
+                        box_index: index,
+                    });
+                }
+            }
+            // Step to the next cell.
+            let axis = if t_max.x <= t_max.y && t_max.x <= t_max.z {
+                0
+            } else if t_max.y <= t_max.z {
+                1
+            } else {
+                2
+            };
+            if !t_max[axis].is_finite() {
+                break;
+            }
+            t_enter = t_max[axis];
+            cell[axis] += step[axis];
+            t_max[axis] += t_delta[axis];
+        }
+        best
+    }
+
     /// Visits every voxel in the inclusive box in `y`, `z`, `x` order.
     pub fn for_each_in_box<T: Value>(
         &self,
@@ -406,6 +673,77 @@ mod tests {
         let mut schema = Schema::new();
         let block = schema.channel("block", StorageKind::Paletted, 0u16);
         (Volume::new(schema), block)
+    }
+
+    #[test]
+    fn clip_axis_stops_at_cells_and_slides_past_touching_ones() {
+        let (mut volume, block) = blocks();
+        // A wall at x = 5 and a slab (lower half) at (2, 0, 0).
+        for y in 0..4 {
+            volume.set(block, IVec3::new(5, y, 0), 1);
+        }
+        volume.set(block, IVec3::new(2, 0, 0), 2);
+        let solid = |_: IVec3, v: u16| v == 1;
+        let (min, max) = (DVec3::new(0.2, 1.0, 0.2), DVec3::new(0.8, 2.8, 0.8));
+        let moved = volume.clip_axis(block, min, max, 0, 10.0, 1e-7, solid);
+        assert_eq!(moved, 5.0 - 0.8);
+        assert_eq!(
+            volume.clip_axis(block, min, max, 0, -3.0, 1e-7, solid),
+            -3.0
+        );
+        // Standing on y = 1.0: the slab cell below only touches, so moving
+        // along X is free, and falling is stopped by the floor-less air.
+        let (min, max) = (DVec3::new(1.2, 1.0, 0.2), DVec3::new(1.8, 2.8, 0.8));
+        let boxes = |_: IVec3, v: u16, out: &mut Vec<DAabb>| match v {
+            1 => out.push(DAabb::CELL),
+            2 => out.push(DAabb::new(DVec3::ZERO, DVec3::new(1.0, 0.5, 1.0))),
+            _ => {}
+        };
+        assert_eq!(
+            volume.clip_axis_boxes(block, min, max, 0, 2.0, 1e-7, boxes),
+            2.0
+        );
+        // Over the slab, falling stops on its top half-way down the cell.
+        let (min, max) = (DVec3::new(2.2, 1.0, 0.2), DVec3::new(2.8, 2.8, 0.8));
+        assert_eq!(
+            volume.clip_axis_boxes(block, min, max, 1, -2.0, 1e-7, boxes),
+            -0.5
+        );
+        // World-scale coordinates stay exact in f64.
+        let far = 30_000_000.0;
+        volume.set(block, IVec3::new(30_000_005, 0, 0), 1);
+        let (min, max) = (
+            DVec3::new(far + 0.2, 0.0, 0.2),
+            DVec3::new(far + 0.8, 0.9, 0.8),
+        );
+        let moved = volume.clip_axis(block, min, max, 0, 10.0, 1e-7, solid);
+        assert_eq!(max.x + moved, far + 5.0);
+    }
+
+    #[test]
+    fn box_raycasts_report_the_exact_box_face_and_distance() {
+        let (mut volume, block) = blocks();
+        volume.set(block, IVec3::new(4, 0, 0), 2);
+        let boxes = |_: IVec3, v: u16, out: &mut Vec<DAabb>| {
+            if v == 2 {
+                out.push(DAabb::new(DVec3::ZERO, DVec3::new(1.0, 0.5, 1.0)));
+            }
+        };
+        // Over the slab's top half: no hit in that cell.
+        let miss = volume.raycast_boxes(block, DVec3::new(0.5, 0.75, 0.5), DVec3::X, 10.0, boxes);
+        assert_eq!(miss, None);
+        let hit = volume
+            .raycast_boxes(block, DVec3::new(0.5, 0.25, 0.5), DVec3::X, 10.0, boxes)
+            .unwrap();
+        assert_eq!(
+            (hit.voxel, hit.face, hit.t),
+            (IVec3::new(4, 0, 0), Some(Face::NegX), 3.5)
+        );
+        // From above: hits the slab's top face half-way into the cell.
+        let hit = volume
+            .raycast_boxes(block, DVec3::new(4.5, 3.0, 0.5), DVec3::NEG_Y, 10.0, boxes)
+            .unwrap();
+        assert_eq!((hit.face, hit.t, hit.point.y), (Some(Face::PosY), 2.5, 0.5));
     }
 
     #[test]

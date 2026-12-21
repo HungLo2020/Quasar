@@ -97,6 +97,13 @@ Batches, change lists and chunks have deterministic binary encodings in
 - `Volume::raycast` runs a DDA with a `TieBreak` policy and a hit callback
   for sub-cell shapes. `raycast_density` refines hits to the surface.
   `overlaps` and `sweep_aabb` do AABB collision against solid cells.
+  For character movement, `clip_axis` clips a box's move along one axis in
+  `f64` (exact at world scale, touching cells within an epsilon don't
+  block); `clip_axis_boxes` does the same against per-cell collision boxes
+  (`DAabb`, relative to the cell: slabs, stairs, fences up to one cell
+  tall extra), and `raycast_boxes` hits those boxes with the exact distance,
+  face and point (`BoxHit`). Axis order, step-up and ground snapping stay in
+  the game.
 - `Propagator` floods light-like values through a `u8` channel. The game's
   `PropagationRules` decide cost and emission, reading the volume through a
   `Cursor` so repeated lookups stay in one chunk. A `QueueDiscipline` decides

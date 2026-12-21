@@ -22,7 +22,8 @@ visibility, streaming and rendering live in `quasar-voxel-mesh`,
 * **Edits:** ordered `EditBatch`es with density brushes, change events
   and dirty-chunk tracking; deterministic `codec` encodings.
 * **Queries:** DDA raycasts with tie-break policy, density hits,
-  AABB overlap and sweep.
+  AABB overlap and sweep, `f64` per-axis box clipping and box raycasts
+  against per-cell collision boxes.
 * **Propagation** (a fixpoint `update`, or `remove`/`pull_in` steps for
   exact incremental rules) and **connectivity/splitting** with pluggable rules.
 * **Up:** `Up` gives a fixed or per-position (planet) up direction to
