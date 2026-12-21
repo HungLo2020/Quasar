@@ -12,7 +12,8 @@
 //! * [`image`]: golden-image comparison with tolerances and diff images.
 //! * [`state`]: saved-state diffs (byte buffers, keyed dumps, tick journals).
 //! * [`verify`]: verify mode, which runs an old and a new implementation of
-//!   a step on the same state, compares their results and applies one.
+//!   a step on the same state, compares their results and applies one, as
+//!   an ECS step or inline with a plain [`Verifier`].
 
 pub mod gate;
 pub mod image;
@@ -22,8 +23,8 @@ pub mod state;
 pub mod verify;
 
 pub use gate::{GateTimeout, run_until};
-pub use image::{GoldenImage, ImageDiff, RgbaImage, Tolerance};
+pub use image::{GoldenImage, ImageDiff, PIXEL_DIFF_SAMPLES, PixelDiff, RgbaImage, Tolerance};
 pub use lockstep::LockStep;
 pub use script::{InputScript, ScriptError, ScriptedInput, ScriptedInputPlugin};
 pub use state::{ByteDiff, StateDump, diff_bytes};
-pub use verify::{Authority, VerifyExt, VerifyMismatch, VerifyReport, VerifySettings};
+pub use verify::{Authority, Verifier, VerifyExt, VerifyMismatch, VerifyReport, VerifySettings};

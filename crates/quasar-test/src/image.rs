@@ -87,6 +87,28 @@ impl Tolerance {
     };
 }
 
+/// One differing pixel ([`ImageDiff::first_differing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PixelDiff {
+    pub x: u32,
+    pub y: u32,
+    pub expected: [u8; 4],
+    pub actual: [u8; 4],
+}
+
+impl fmt::Display for PixelDiff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "({}, {}) expected {:?} actual {:?}",
+            self.x, self.y, self.expected, self.actual
+        )
+    }
+}
+
+/// How many differing pixels [`ImageDiff`] keeps.
+pub const PIXEL_DIFF_SAMPLES: usize = 8;
+
 /// The result of comparing two images.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageDiff {
@@ -98,6 +120,9 @@ pub struct ImageDiff {
     pub max_channel: u8,
     /// Whether the sizes differ (then nothing else is compared).
     pub size_mismatch: bool,
+    /// The first differing pixels in row order (at most
+    /// [`PIXEL_DIFF_SAMPLES`]), so a failure reads in a terminal or CI log.
+    pub first_differing: Vec<PixelDiff>,
 }
 
 impl ImageDiff {
@@ -113,13 +138,20 @@ impl ImageDiff {
                 total: 0,
                 max_channel: 255,
                 size_mismatch: true,
+                first_differing: Vec::new(),
             };
             return (diff, actual.clone());
         }
         let mut differing = 0;
         let mut max_channel = 0;
         let mut map = Vec::with_capacity(actual.pixels.len());
-        for (e, a) in expected.pixels.chunks(4).zip(actual.pixels.chunks(4)) {
+        let mut first_differing = Vec::new();
+        for (i, (e, a)) in expected
+            .pixels
+            .chunks(4)
+            .zip(actual.pixels.chunks(4))
+            .enumerate()
+        {
             let d = e
                 .iter()
                 .zip(a)
@@ -129,6 +161,14 @@ impl ImageDiff {
             max_channel = max_channel.max(d);
             if d > tolerance.channel {
                 differing += 1;
+                if first_differing.len() < PIXEL_DIFF_SAMPLES {
+                    first_differing.push(PixelDiff {
+                        x: i as u32 % actual.width,
+                        y: i as u32 / actual.width,
+                        expected: e.try_into().unwrap_or_default(),
+                        actual: a.try_into().unwrap_or_default(),
+                    });
+                }
                 map.extend_from_slice(&[255, 0, 255, 255]);
             } else {
                 // Matching pixels dimmed, so differences stand out.
@@ -140,6 +180,7 @@ impl ImageDiff {
             total: u64::from(actual.width) * u64::from(actual.height),
             max_channel,
             size_mismatch: false,
+            first_differing,
         };
         (diff, RgbaImage::new(actual.width, actual.height, map))
     }
@@ -160,7 +201,18 @@ impl fmt::Display for ImageDiff {
             f,
             "{} of {} pixels differ (max channel difference {})",
             self.differing, self.total, self.max_channel
-        )
+        )?;
+        for pixel in &self.first_differing {
+            write!(f, "\n  {pixel}")?;
+        }
+        if self.differing > self.first_differing.len() as u64 {
+            write!(
+                f,
+                "\n  ... {} more",
+                self.differing - self.first_differing.len() as u64
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -196,6 +248,7 @@ impl GoldenImage {
                 total: u64::from(actual.width) * u64::from(actual.height),
                 max_channel: 0,
                 size_mismatch: false,
+                first_differing: Vec::new(),
             });
         }
         let expected = RgbaImage::load_png(&self.path)?;

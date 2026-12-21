@@ -64,6 +64,134 @@ pub struct VerifyReport {
     pub mismatches: Vec<VerifyMismatch>,
 }
 
+/// Verify mode without an ECS schedule: call [`step`](Self::step) at the
+/// call site where a game computes a result, for example in its own server
+/// loop while it migrates. [`VerifyExt::add_verified`] is built on the same
+/// comparison.
+///
+/// ```
+/// use quasar_test::{Authority, Verifier, VerifySettings};
+///
+/// let mut verify = Verifier::new(VerifySettings::default());
+/// let sum = verify.step("sum", 7, || 2 + 2, || 4);
+/// assert_eq!(sum, 4);
+/// assert!(verify.report().mismatches.is_empty());
+/// // Off: only the authoritative side runs, so the check costs nothing.
+/// let mut off = Verifier::off(Authority::New);
+/// assert_eq!(off.step("sum", 8, || unreachable!(), || 5), 5);
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct Verifier {
+    settings: VerifySettings,
+    report: VerifyReport,
+}
+
+impl Verifier {
+    pub fn new(settings: VerifySettings) -> Self {
+        Self {
+            settings,
+            report: VerifyReport::default(),
+        }
+    }
+
+    /// Only `authority` runs; nothing is compared.
+    pub fn off(authority: Authority) -> Self {
+        Self::new(VerifySettings {
+            compare: false,
+            authority,
+            fail_fast: false,
+        })
+    }
+
+    /// Compares when the environment variable `var` is set to anything but
+    /// empty or `0` (and panics on the first mismatch when it is `fail`);
+    /// otherwise only `authority` runs.
+    pub fn from_env(var: &str, authority: Authority) -> Self {
+        let value = std::env::var(var).unwrap_or_default();
+        let compare = !value.is_empty() && value != "0";
+        Self::new(VerifySettings {
+            compare,
+            authority,
+            fail_fast: value == "fail",
+        })
+    }
+
+    /// Whether steps compare both sides (a cheap check before building
+    /// inputs only the comparison needs).
+    pub fn is_on(&self) -> bool {
+        self.settings.compare
+    }
+
+    pub fn settings(&self) -> VerifySettings {
+        self.settings
+    }
+
+    pub fn set_settings(&mut self, settings: VerifySettings) {
+        self.settings = settings;
+    }
+
+    pub fn report(&self) -> &VerifyReport {
+        &self.report
+    }
+
+    /// Takes the report, leaving an empty one.
+    pub fn take_report(&mut self) -> VerifyReport {
+        std::mem::take(&mut self.report)
+    }
+
+    /// Runs `old` and `new` (only the authoritative one when comparing is
+    /// off), records a mismatch with `tick`, and returns the authoritative
+    /// result. Panics on a mismatch with `fail_fast`.
+    pub fn step<O: PartialEq + Debug>(
+        &mut self,
+        name: &'static str,
+        tick: u64,
+        old: impl FnOnce() -> O,
+        new: impl FnOnce() -> O,
+    ) -> O {
+        if !self.settings.compare {
+            return match self.settings.authority {
+                Authority::Old => old(),
+                Authority::New => new(),
+            };
+        }
+        let a = old();
+        let b = new();
+        compare(&self.settings, &mut self.report, name, tick, a, b)
+    }
+}
+
+/// Records the comparison of `a` (old) and `b` (new) and returns the
+/// authoritative one.
+fn compare<O: PartialEq + Debug>(
+    settings: &VerifySettings,
+    report: &mut VerifyReport,
+    name: &'static str,
+    tick: u64,
+    a: O,
+    b: O,
+) -> O {
+    report.count(name);
+    if a != b {
+        let mismatch = VerifyMismatch {
+            name,
+            tick,
+            old: format!("{a:?}"),
+            new: format!("{b:?}"),
+        };
+        assert!(
+            !settings.fail_fast,
+            "verify mismatch in {name} at tick {tick}: old {} new {}",
+            mismatch.old, mismatch.new
+        );
+        report.mismatches.push(mismatch);
+    }
+    match settings.authority {
+        Authority::Old => a,
+        Authority::New => b,
+    }
+}
+
 impl VerifyReport {
     /// The first mismatch.
     pub fn first(&self) -> Option<&VerifyMismatch> {
@@ -123,25 +251,7 @@ impl VerifyExt for App {
                 let b = new(world);
                 let tick = world.resource::<Clock>().tick();
                 let mut report = world.resource_mut::<VerifyReport>();
-                report.count(name);
-                if a != b {
-                    let mismatch = VerifyMismatch {
-                        name,
-                        tick,
-                        old: format!("{a:?}"),
-                        new: format!("{b:?}"),
-                    };
-                    assert!(
-                        !settings.fail_fast,
-                        "verify mismatch in {name} at tick {tick}: old {} new {}",
-                        mismatch.old, mismatch.new
-                    );
-                    report.mismatches.push(mismatch);
-                }
-                match settings.authority {
-                    Authority::Old => a,
-                    Authority::New => b,
-                }
+                compare(&settings, &mut report, name, tick, a, b)
             } else {
                 match settings.authority {
                     Authority::Old => old(world),

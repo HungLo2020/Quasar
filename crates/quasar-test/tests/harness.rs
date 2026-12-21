@@ -128,6 +128,60 @@ fn golden_images_pass_fail_and_write_diffs() {
     assert!(loose.check(&changed).is_ok());
     let (diff, _) = ImageDiff::compare(&image, &changed, Tolerance::EXACT);
     assert_eq!((diff.differing, diff.max_channel), (1, 190));
+    assert_eq!(
+        diff.first_differing,
+        [quasar_test::PixelDiff {
+            x: 0,
+            y: 0,
+            expected: [10; 4],
+            actual: [200, 10, 10, 10],
+        }]
+    );
+    let message = golden.check(&changed).unwrap_err();
+    assert!(
+        message.contains("(0, 0) expected [10, 10, 10, 10] actual [200, 10, 10, 10]"),
+        "{message}"
+    );
+    // Many differences: the first few in row order, then a count.
+    let other = RgbaImage::new(8, 8, vec![0; 8 * 8 * 4]);
+    let (diff, _) = ImageDiff::compare(&image, &other, Tolerance::EXACT);
+    assert_eq!(diff.first_differing.len(), quasar_test::PIXEL_DIFF_SAMPLES);
+    assert_eq!(
+        (diff.first_differing[7].x, diff.first_differing[7].y),
+        (7, 0)
+    );
+    assert!(diff.to_string().ends_with("... 56 more"));
+}
+
+#[test]
+fn a_plain_verifier_compares_at_the_call_site() {
+    use quasar_test::{Authority, Verifier, VerifySettings};
+    let mut verify = Verifier::new(VerifySettings {
+        authority: Authority::New,
+        ..VerifySettings::default()
+    });
+    assert!(verify.is_on());
+    assert_eq!(verify.step("palette", 3, || 1, || 2), 2);
+    assert_eq!(verify.step("palette", 4, || 5, || 5), 5);
+    let report = verify.take_report();
+    assert_eq!(report.compared("palette"), 2);
+    assert_eq!(
+        report
+            .first()
+            .map(|m| (m.tick, m.old.as_str(), m.new.as_str())),
+        Some((3, "1", "2"))
+    );
+    // Off unless the variable is set.
+    let off = Verifier::from_env("QUASAR_TEST_UNSET_VERIFY_VAR", Authority::Old);
+    assert!(!off.is_on());
+    let mut strict = Verifier::new(VerifySettings {
+        fail_fast: true,
+        ..VerifySettings::default()
+    });
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        strict.step("light", 9, || 1, || 2);
+    }));
+    assert!(panic.is_err());
 }
 
 #[test]
