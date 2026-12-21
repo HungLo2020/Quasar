@@ -41,6 +41,9 @@ VulkanicGAL device and frame:
 quasar-render-voxel = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `render-voxel` feature (`quasar::render_voxel`).
+Add `tag = "vX.Y.Z"` to pin a release. The default `native` feature turns on every
+wgpu backend; a game that ships fewer takes `default-features = false` plus its own
+(`vulkan`, `gles`, `metal`, `dx12`), and the choice holds through `quasar-render-3d`.
+Through the `quasar` umbrella crate it is the `render-voxel` feature (`quasar::render_voxel`).
 
 Guide: [Voxels](../../docs/voxel.md). All crates: [docs/crates.md](../../docs/crates.md).

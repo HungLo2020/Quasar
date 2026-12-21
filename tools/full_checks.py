@@ -99,6 +99,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             step("cargo test --locked -p quasar-input -p pong -p quasar-tilemap -p tilequest -p quasar-audio --no-default-features"),
             step("cargo test --locked -p quasar-audio --no-default-features --features settings --test settings"),
             step("cargo test --locked -p quasar-workspace-checks"),
+            step("python3 tools/check_backend_features.py"),
             named(
                 "python3 tools/changelog.py check --tags",
                 "python3 tools/changelog.py self-test && python3 tools/changelog.py check --tags",

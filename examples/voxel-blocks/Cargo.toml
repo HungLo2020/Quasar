@@ -29,7 +29,7 @@ quasar-memory = { workspace = true, features = ["counting-alloc"] }
 quasar-math.workspace = true
 quasar-profile = { workspace = true, features = ["json", "frame"] }
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }
-quasar-render-3d.workspace = true
+quasar-render-3d = { workspace = true, features = ["native"] }
 quasar-render-voxel = { workspace = true, features = ["vulkan"] }
 quasar-render-graph.workspace = true
 quasar-voxel = { workspace = true, features = ["jobs"] }

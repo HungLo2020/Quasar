@@ -27,7 +27,7 @@ quasar-physics = { workspace = true, features = ["dim3"] }
 quasar-config = { workspace = true, features = ["toml", "json"] }
 quasar-diagnostics.workspace = true
 quasar-frame = { workspace = true, optional = true, features = ["vulkan"] }
-quasar-render-3d = { workspace = true, optional = true, features = ["visibility", "config", "diagnostics", "model-assets"] }
+quasar-render-3d = { workspace = true, optional = true, features = ["native", "visibility", "config", "diagnostics", "model-assets"] }
 quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "vulkan", "png"] }
 vulkanic-gal = { workspace = true, optional = true, features = ["vulkan"] }
 quasar-profile = { workspace = true, features = ["config"] }

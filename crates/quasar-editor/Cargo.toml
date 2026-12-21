@@ -76,7 +76,7 @@ quasar-frame = { workspace = true, optional = true, features = ["vulkan", "png"]
 quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "vulkan"] }
 vulkanic-gal = { workspace = true, optional = true, features = ["vulkan"] }
 quasar-render-graph = { workspace = true, optional = true }
-quasar-render-3d = { workspace = true, optional = true }
+quasar-render-3d = { workspace = true, optional = true, features = ["native"] }
 quasar-components = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-tilemap = { workspace = true, optional = true }

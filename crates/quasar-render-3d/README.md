@@ -4,7 +4,11 @@ An optional mesh renderer consuming VulkanicGAL's public API. No window,
 application loop, scene graph, ECS, asset decoder, or frame coordinator is
 required. This is an initial mesh/material layer, not a full game world renderer.
 The default `native` feature forwards upstream Vulkan, Metal, DX12 and GLES;
-individual backend features are available. WGSL and native resource types flow
+individual backend features are available. Crates built on it (`quasar-render-voxel`,
+`quasar-render-graph`, the editor) depend on it with `default-features = false`, so a
+game that asks for one backend (`default-features = false, features = ["vulkan"]`)
+gets only that backend through the whole render stack (`tools/check_backend_features.py`
+guards this). WGSL and native resource types flow
 through VulkanicGAL. No custom backend, shader compiler or retirement engine is
 required. See [native graphics migration](../../docs/history/native-wgpu-migration.md).
 

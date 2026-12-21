@@ -13,7 +13,7 @@ publish = false
 [workspace.dependencies]
 quasar-tilemap = { path = "crates/quasar-tilemap" }
 quasar-frame = { path = "crates/quasar-frame" }
-quasar-render-3d = { path = "crates/quasar-render-3d" }
+quasar-render-3d = { path = "crates/quasar-render-3d", default-features = false }
 quasar-render-2d = { path = "crates/quasar-render-2d", default-features = false }
 quasar-input = { path = "crates/quasar-input" }
 quasar-jobs = { path = "crates/quasar-jobs" }
