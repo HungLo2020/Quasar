@@ -139,6 +139,30 @@ game's exact attenuation/positioning rules. Custom models run on the audio
 thread and must not block, allocate or perform I/O; non-finite results are
 rejected to zero rather than poisoning the mix.
 
+For a game that must sound like another audio API:
+
+- `MixerConfig::pan_law` (and `EngineConfig::pan_law`) picks how pan
+  becomes left and right gains: `PanLaw::Balance` (default: the far side
+  fades, the near side stays at 1), `EqualPower` (cos/sin, centre 0.707) or
+  `Linear` (constant sum). A custom model can return its own left and right
+  gains, distance included, from `SpatialModel::channel_gains`.
+- `SpatialConfig::multichannel` decides what a two-channel source does with
+  its position: `Spatialize` (default: gain and pan), `Attenuate` (distance
+  gain only, the stereo image stays) or `Direct` (position ignored, as
+  OpenAL plays multi-channel buffers, so music and UI stay stereo).
+- HRTF / binaural hook: a model whose `renders()` is true renders each
+  output frame itself from the voice's last `RENDER_HISTORY` (64) mono input
+  samples, newest first (`SpatialModel::render`): convolve them with the
+  impulse responses for the emitter's direction. Voice, bus and master
+  volume still apply.
+- `MixerConfig::resampler` picks clip interpolation for pitch, speed and
+  rate changes: `Resampler::Point`, `Linear` (default) or `Cubic`
+  (Catmull-Rom). Streams use linear.
+- Separate pools with their own caps that refuse instead of stealing: give
+  each pool a `VoiceGroup`, `Mixer::set_group_limit(group, n)`, and play
+  with `VoicePolicy::Reject`; a full pool returns `AudioError::VoiceLimit`
+  and the game drops or stops voices by its own rule.
+
 ## Real-time behavior and limits
 
 Native CPAL streams are created, played and destroyed on one dedicated device

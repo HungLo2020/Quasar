@@ -32,6 +32,19 @@ impl Listener {
     }
 }
 
+/// How a spatial voice whose source has two channels is positioned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MultichannelMode {
+    /// Distance gain and pan apply, as for mono sources (the default).
+    #[default]
+    Spatialize,
+    /// Distance gain applies, pan does not: the stereo image stays.
+    Attenuate,
+    /// Neither applies: the position is ignored (OpenAL plays
+    /// multi-channel buffers this way, so music and UI stay stereo).
+    Direct,
+}
+
 /// Per-emitter spatial configuration.
 #[derive(Clone)]
 pub struct SpatialConfig {
@@ -41,6 +54,8 @@ pub struct SpatialConfig {
     pub model: SpatialModelKind,
     /// Stereo pan strength, normally `1.0`.
     pub pan_strength: f32,
+    /// What happens to a two-channel source.
+    pub multichannel: MultichannelMode,
 }
 impl Default for SpatialConfig {
     fn default() -> Self {
@@ -52,6 +67,7 @@ impl Default for SpatialConfig {
                 rolloff: 1.0,
             },
             pan_strength: 1.0,
+            multichannel: MultichannelMode::Spatialize,
         }
     }
 }
@@ -61,9 +77,55 @@ impl fmt::Debug for SpatialConfig {
             .field("position", &self.position)
             .field("model", &self.model)
             .field("pan_strength", &self.pan_strength)
+            .field("multichannel", &self.multichannel)
             .finish()
     }
 }
+
+/// How a pan position in `[-1, 1]` becomes left and right gains
+/// ([`MixerConfig::pan_law`](crate::MixerConfig::pan_law)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanLaw {
+    /// Balance: the far side fades linearly, the near side stays at 1
+    /// (centre is `1, 1`). The default.
+    #[default]
+    Balance,
+    /// Constant power: `cos` / `sin` of the pan angle (centre is
+    /// `0.707, 0.707`).
+    EqualPower,
+    /// Constant sum: `(1 - pan) / 2`, `(1 + pan) / 2` (centre is
+    /// `0.5, 0.5`).
+    Linear,
+}
+
+impl PanLaw {
+    /// Left and right gains for `pan` (clamped to `[-1, 1]`).
+    pub fn gains(self, pan: f32) -> [f32; 2] {
+        let pan = if pan.is_finite() {
+            pan.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        match self {
+            Self::Balance => {
+                if pan > 0.0 {
+                    [1.0 - pan, 1.0]
+                } else {
+                    [1.0, 1.0 + pan]
+                }
+            }
+            Self::EqualPower => {
+                let angle = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+                [angle.cos(), angle.sin()]
+            }
+            Self::Linear => [(1.0 - pan) * 0.5, (1.0 + pan) * 0.5],
+        }
+    }
+}
+
+/// Recent input samples of a voice for [`SpatialModel::render`] (newest
+/// first). Long enough for a short head-related impulse response.
+pub const RENDER_HISTORY: usize = 64;
 
 /// Built-in distance models. `Custom` lets a game override both gain and pan.
 #[derive(Clone)]
@@ -145,10 +207,41 @@ pub struct SpatialGain {
     pub pan: f32,
 }
 
-/// Custom spatial evaluation. Implementations run on the audio thread.
+/// Custom spatial evaluation. Implementations run on the audio thread and
+/// must not block, allocate or perform I/O.
 pub trait SpatialModel: Send + Sync {
     /// Returns gain and pan for an emitter position.
     fn evaluate(&self, listener: &Listener, emitter: [f32; 3]) -> SpatialGain;
+    /// Left and right gains for a mono source, distance included, replacing
+    /// [`evaluate`](Self::evaluate) and the mixer's pan law (a game's own
+    /// pan law, or another engine's). `None` (the default) uses
+    /// `evaluate`.
+    fn channel_gains(&self, listener: &Listener, emitter: [f32; 3]) -> Option<[f32; 2]> {
+        let _ = (listener, emitter);
+        None
+    }
+    /// Whether [`render`](Self::render) produces this model's output
+    /// (default `false`).
+    fn renders(&self) -> bool {
+        false
+    }
+    /// Renders one output frame of a mono source (a stereo source is
+    /// averaged first) from its last [`RENDER_HISTORY`] input samples,
+    /// newest first, distance gain included: the hook for HRTF / binaural
+    /// panners (convolve `history` with the left and right impulse
+    /// responses for the emitter's direction). Called only when
+    /// [`renders`](Self::renders) is true; the mixer then applies voice,
+    /// bus and master volume.
+    fn render(
+        &self,
+        listener: &Listener,
+        emitter: [f32; 3],
+        history: &[f32; RENDER_HISTORY],
+        out: &mut [f32; 2],
+    ) {
+        let _ = (listener, emitter, history);
+        *out = [0.0; 2];
+    }
 }
 
 /// Default evaluation for built-in models.

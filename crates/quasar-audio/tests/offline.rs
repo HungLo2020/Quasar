@@ -15,6 +15,7 @@ fn config(max_voices: usize) -> MixerConfig {
         channels: 2,
         max_voices,
         command_capacity: 32,
+        ..MixerConfig::default()
     }
 }
 fn mono(values: impl IntoIterator<Item = f32>, rate: u32) -> Clip {
@@ -501,6 +502,7 @@ fn mono_output_downmixes_stereo_and_preserves_peak_bounds() {
         channels: 1,
         max_voices: 2,
         command_capacity: 8,
+        ..MixerConfig::default()
     })
     .unwrap();
     let clip = Clip::from_samples(vec![0.5, -0.25, 0.5, -0.25], 2, 48_000, "stereo").unwrap();

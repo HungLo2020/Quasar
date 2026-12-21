@@ -277,7 +277,9 @@ created and destroyed on one device-owner thread because some backends mark them
 
 WAV and Ogg Vorbis are decoded (`hound`, `lewton`); Ogg can stream. Spatial
 models support listener transforms, inverse/linear/exponential attenuation,
-stereo pan and a game-supplied `SpatialModel`. `AudioSettings` is an optional
+stereo pan with a choice of pan law, unspatialized stereo sources, per-channel
+gains and a binaural render hook from a game-supplied `SpatialModel`, and
+point, linear or cubic resampling. `AudioSettings` is an optional
 schema-versioned adapter for Basalt-resolved paths; it does not hardcode a game
 directory or own game-specific sound names.
 

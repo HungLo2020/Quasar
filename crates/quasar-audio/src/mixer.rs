@@ -6,7 +6,9 @@
 
 use crate::decode::{Clip, MAX_CHANNELS, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 use crate::error::{AudioError, AudioResult};
-use crate::spatial::{self, Listener, SpatialConfig, SpatialModelKind};
+use crate::spatial::{
+    self, Listener, MultichannelMode, PanLaw, RENDER_HISTORY, SpatialConfig, SpatialModelKind,
+};
 use crate::stream::{StreamReader, StreamSource};
 use hound::{WavSpec, WavWriter};
 use std::{
@@ -66,6 +68,10 @@ pub struct MixerConfig {
     pub max_voices: usize,
     /// Reserved command capacity for the native backend.
     pub command_capacity: usize,
+    /// How pan positions become left and right gains (stereo output).
+    pub pan_law: PanLaw,
+    /// How clips are resampled for pitch, speed and sample-rate changes.
+    pub resampler: Resampler,
 }
 impl Default for MixerConfig {
     fn default() -> Self {
@@ -74,8 +80,23 @@ impl Default for MixerConfig {
             channels: 2,
             max_voices: 64,
             command_capacity: 256,
+            pan_law: PanLaw::Balance,
+            resampler: Resampler::Linear,
         }
     }
+}
+
+/// Interpolation between source frames when a clip plays at another rate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Resampler {
+    /// The nearest earlier frame (no interpolation).
+    Point,
+    /// Linear between two frames (the default).
+    #[default]
+    Linear,
+    /// Cubic (Catmull-Rom) through four frames: smoother at large pitch
+    /// shifts.
+    Cubic,
 }
 impl MixerConfig {
     fn validate(&self) -> AudioResult<()> {
@@ -428,6 +449,10 @@ struct Voice {
     handle: VoiceHandle,
     source: VoiceSource,
     config: PlaybackConfig,
+    /// Recent mono input, newest first, for [`SpatialModel::render`].
+    history: [f32; RENDER_HISTORY],
+    /// A region loop has wrapped at least once.
+    wrapped: bool,
     start_frame: Frame,
     position: f64,
     started: bool,
@@ -850,6 +875,8 @@ impl Mixer {
             handle,
             source: voice_source,
             config,
+            history: [0.0; RENDER_HISTORY],
+            wrapped: false,
             start_frame: actual_start,
             position: 0.0,
             started,
@@ -1210,8 +1237,12 @@ impl Mixer {
                 continue;
             }
             let mut local = [0.0f32; 2];
-            let (sample_channels, done, underrun) =
-                Self::mix_voice(voice, self.config.sample_rate, &mut local);
+            let (sample_channels, done, underrun) = Self::mix_voice(
+                voice,
+                self.config.sample_rate,
+                self.config.resampler,
+                &mut local,
+            );
             if underrun {
                 self.diagnostics.underruns = self.diagnostics.underruns.saturating_add(1);
             }
@@ -1227,23 +1258,83 @@ impl Mixer {
                 }
                 let mut gain = voice.config.volume * bus_gain * self.master_volume;
                 let mut pan = voice.config.pan;
+                // Per-channel gains from a custom model (distance included).
+                let mut channel_gains = None;
                 if let Some(spatial) = &voice.config.spatial {
-                    let evaluated = spatial::evaluate(
-                        &self.listener,
-                        spatial.position,
-                        &spatial.model,
-                        spatial.pan_strength,
-                    );
-                    gain *= evaluated.gain;
-                    pan = (pan + evaluated.pan).clamp(-1.0, 1.0);
+                    let mode = if sample_channels == 2 {
+                        spatial.multichannel
+                    } else {
+                        MultichannelMode::Spatialize
+                    };
+                    let custom = match &spatial.model {
+                        SpatialModelKind::Custom(model) => Some(model),
+                        _ => None,
+                    };
+                    if let Some(model) = custom.filter(|m| m.renders())
+                        && mode == MultichannelMode::Spatialize
+                    {
+                        let mono = if sample_channels == 2 {
+                            (local[0] + local[1]) * 0.5
+                        } else {
+                            local[0]
+                        };
+                        voice.history.copy_within(..RENDER_HISTORY - 1, 1);
+                        voice.history[0] = mono;
+                        let mut out = [0.0; 2];
+                        model.render(&self.listener, spatial.position, &voice.history, &mut out);
+                        let gain = gain.clamp(0.0, 4.0);
+                        let out = out.map(|v| finite_or_zero(v) * gain);
+                        if channels == 2 {
+                            frame[0] += out[0];
+                            frame[1] += out[1];
+                        } else {
+                            // Mono output averages the two halves below.
+                            frame[0] += out[0] + out[1];
+                            frame[1] += out[0] + out[1];
+                        }
+                        continue;
+                    }
+                    match mode {
+                        MultichannelMode::Direct => {}
+                        _ => {
+                            let gains = (mode == MultichannelMode::Spatialize)
+                                .then(|| {
+                                    custom.and_then(|m| {
+                                        m.channel_gains(&self.listener, spatial.position)
+                                    })
+                                })
+                                .flatten();
+                            if let Some(gains) = gains {
+                                channel_gains = Some(gains.map(|g| {
+                                    if g.is_finite() {
+                                        g.clamp(0.0, 4.0)
+                                    } else {
+                                        0.0
+                                    }
+                                }));
+                            } else {
+                                let evaluated = spatial::evaluate(
+                                    &self.listener,
+                                    spatial.position,
+                                    &spatial.model,
+                                    spatial.pan_strength,
+                                );
+                                gain *= evaluated.gain;
+                                if mode == MultichannelMode::Spatialize {
+                                    pan = (pan + evaluated.pan).clamp(-1.0, 1.0);
+                                }
+                            }
+                        }
+                    }
                 }
                 gain = gain.clamp(0.0, 4.0);
                 // Mono output cannot represent stereo position; keep the
                 // voice's loudness instead of halving it through pan gains.
-                let (left_pan, right_pan) = if channels == 2 {
-                    pan_gains(pan)
-                } else {
-                    (1.0, 1.0)
+                let [left_pan, right_pan] = match channel_gains {
+                    Some(gains) if channels == 2 => gains,
+                    Some([l, r]) => [l.max(r); 2],
+                    None if channels == 2 => self.config.pan_law.gains(pan),
+                    None => [1.0, 1.0],
                 };
                 if sample_channels == 1 {
                     frame[0] += local[0] * gain * left_pan;
@@ -1287,7 +1378,12 @@ impl Mixer {
         Ok(())
     }
 
-    fn mix_voice(voice: &mut Voice, sample_rate: u32, local: &mut [f32; 2]) -> (usize, bool, bool) {
+    fn mix_voice(
+        voice: &mut Voice,
+        sample_rate: u32,
+        resampler: Resampler,
+        local: &mut [f32; 2],
+    ) -> (usize, bool, bool) {
         match &mut voice.source {
             VoiceSource::Clip(clip) => {
                 let frames = clip.frames();
@@ -1299,6 +1395,7 @@ impl Mixer {
                         let span = region.span() as f64;
                         voice.position = region.start as f64
                             + (voice.position - region.end as f64).rem_euclid(span);
+                        voice.wrapped = true;
                     }
                     LoopMode::Whole if voice.position >= frames as f64 => {
                         voice.position %= frames as f64;
@@ -1310,20 +1407,45 @@ impl Mixer {
                 }
                 let index = voice.position.floor() as u64;
                 let fraction = voice.position - index as f64;
-                let next = match voice.config.looping {
-                    LoopMode::None => (index + 1).min(frames.saturating_sub(1)),
-                    LoopMode::Whole => (index + 1) % frames,
+                let looping = voice.config.looping;
+                let next = |i: u64| match looping {
+                    LoopMode::None => (i + 1).min(frames.saturating_sub(1)),
+                    LoopMode::Whole => (i + 1) % frames,
                     LoopMode::Region(region) => {
-                        if index + 1 >= region.end {
+                        if i + 1 >= region.end {
                             region.start
                         } else {
-                            index + 1
+                            i + 1
                         }
                     }
                 };
-                let left = lerp(clip.sample_at(index, 0), clip.sample_at(next, 0), fraction);
+                let wrapped = voice.wrapped;
+                let previous = |i: u64| match looping {
+                    LoopMode::Whole if i == 0 => frames - 1,
+                    LoopMode::Region(region) if i == region.start && wrapped => region.end - 1,
+                    _ => i.saturating_sub(1),
+                };
+                let sample = |channel: usize| match resampler {
+                    Resampler::Point => clip.sample_at(index, channel),
+                    Resampler::Linear => lerp(
+                        clip.sample_at(index, channel),
+                        clip.sample_at(next(index), channel),
+                        fraction,
+                    ),
+                    Resampler::Cubic => {
+                        let n1 = next(index);
+                        cubic(
+                            clip.sample_at(previous(index), channel),
+                            clip.sample_at(index, channel),
+                            clip.sample_at(n1, channel),
+                            clip.sample_at(next(n1), channel),
+                            fraction,
+                        )
+                    }
+                };
+                let left = sample(0);
                 let right = if clip.channels() == 2 {
-                    lerp(clip.sample_at(index, 1), clip.sample_at(next, 1), fraction)
+                    sample(1)
                 } else {
                     left
                 };
@@ -1598,13 +1720,13 @@ fn finite_or_zero(value: f32) -> f32 {
 fn lerp(a: f32, b: f32, fraction: f64) -> f32 {
     a + (b - a) * fraction as f32
 }
-fn pan_gains(pan: f32) -> (f32, f32) {
-    let pan = pan.clamp(-1.0, 1.0);
-    if pan > 0.0 {
-        (1.0 - pan, 1.0)
-    } else if pan < 0.0 {
-        (1.0, 1.0 + pan)
-    } else {
-        (1.0, 1.0)
-    }
+/// Catmull-Rom through four samples, `fraction` between `b` and `c`.
+fn cubic(a: f32, b: f32, c: f32, d: f32, fraction: f64) -> f32 {
+    let t = fraction as f32;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    0.5 * ((2.0 * b)
+        + (-a + c) * t
+        + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+        + (-a + 3.0 * b - 3.0 * c + d) * t3)
 }

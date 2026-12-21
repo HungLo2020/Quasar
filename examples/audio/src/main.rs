@@ -137,6 +137,7 @@ fn build_mixer() -> Result<(Mixer, BusId, BusId)> {
         channels: CHANNELS,
         max_voices: 64,
         command_capacity: 64,
+        ..MixerConfig::default()
     })?;
     let music_bus = mixer.create_bus("music", 0.45, 4)?;
     let sfx_bus = mixer.create_bus("sfx", 0.8, 32)?;
@@ -224,6 +225,7 @@ fn schedule_demo(mixer: &mut Mixer, music_bus: BusId, sfx_bus: BusId) -> Result<
                     rolloff: 1.0,
                 },
                 pan_strength: 1.0,
+                ..Default::default()
             }),
             ..Default::default()
         },
@@ -238,6 +240,7 @@ fn polyphony_benchmark() -> Result<serde_json::Value> {
         channels: CHANNELS,
         max_voices: VOICES,
         command_capacity: 64,
+        ..MixerConfig::default()
     })?;
     let bus = mixer.create_bus("polyphony", 1.0, VOICES)?;
     let frames = RATE as usize;
@@ -287,6 +290,7 @@ fn streaming_benchmark() -> Result<serde_json::Value> {
         channels: CHANNELS,
         max_voices: 2,
         command_capacity: 8,
+        ..MixerConfig::default()
     })?;
     let allocations = heap_allocations();
     let bytes = heap_allocated_bytes();

@@ -9,6 +9,7 @@ fn mixer() -> Mixer {
         channels: 2,
         max_voices: 8,
         command_capacity: 8,
+        ..MixerConfig::default()
     })
     .unwrap()
 }

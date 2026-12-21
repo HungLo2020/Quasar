@@ -39,6 +39,10 @@ pub struct EngineConfig {
     pub command_capacity: usize,
     /// Requested device buffer frames; `None` uses the backend default.
     pub buffer_frames: Option<u32>,
+    /// Pan law of the mixer ([`MixerConfig::pan_law`]).
+    pub pan_law: crate::PanLaw,
+    /// Clip resampler of the mixer ([`MixerConfig::resampler`]).
+    pub resampler: crate::Resampler,
 }
 impl Default for EngineConfig {
     fn default() -> Self {
@@ -48,6 +52,8 @@ impl Default for EngineConfig {
             max_voices: 64,
             command_capacity: 256,
             buffer_frames: None,
+            pan_law: crate::PanLaw::Balance,
+            resampler: crate::Resampler::Linear,
         }
     }
 }
@@ -696,6 +702,8 @@ fn open_device(
             channels,
             max_voices: config.max_voices,
             command_capacity: config.command_capacity,
+            pan_law: config.pan_law,
+            resampler: config.resampler,
         },
         token,
     )?;
