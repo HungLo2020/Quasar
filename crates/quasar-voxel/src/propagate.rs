@@ -207,6 +207,183 @@ pub struct Propagator {
     last_interior: Option<IVec3>,
 }
 
+/// Level storage that [`Propagator`] reads and writes: a `Volume` channel
+/// ([`VolumeField`]) or a game's own layers (packed 4-bit arrays, layers
+/// that may be absent, several channels sharing one array).
+///
+/// The field is also the world the rules see: [`FieldRules`] read the
+/// game's blocks through it, so a game's field usually holds its block
+/// storage beside its level layers. Packed widths are the field's business:
+/// the engine only sees levels `0..=max_level`.
+pub trait LevelField {
+    /// Chunk shape: [`loaded`](Self::loaded) takes its chunk coordinates
+    /// and [`PropagationStats::dirty`] lists them.
+    type Layout: ChunkLayout;
+    /// Whether propagation may visit the cells of `chunk`. Cells of chunks
+    /// that are not loaded are never read, written or spread through.
+    fn loaded(&mut self, chunk: IVec3) -> bool;
+    /// The level at `cell`, or `None` when none is stored there (a chunk
+    /// that is not loaded, or a layer the game leaves out). Propagation
+    /// reads `None` as 0.
+    fn get(&mut self, cell: IVec3) -> Option<u8>;
+    /// Writes `level` at `cell` and returns the level it replaced (0 for a
+    /// layer that was absent), or `None` when the cell cannot be written
+    /// (not loaded, or a layer the game will not create here): nothing
+    /// changes and nothing spreads from that cell.
+    fn set(&mut self, cell: IVec3, level: u8) -> Option<u8>;
+}
+
+/// Game rules for a level propagated through any [`LevelField`]: the same
+/// contract as [`PropagationRules`] (the rules of a `Volume` channel), with
+/// the world read through the field. Method names match, so implement one
+/// or the other for a type, not both, or calls become ambiguous.
+pub trait FieldRules<F: LevelField + ?Sized> {
+    /// Highest level (15 for 4-bit light).
+    fn max_level(&self) -> u8 {
+        15
+    }
+    /// See [`PropagationRules::cost`].
+    fn cost(&self, field: &mut F, to: IVec3, travel: Face) -> Option<u8>;
+    /// See [`PropagationRules::cost_from`].
+    fn cost_from(&self, field: &mut F, to: IVec3, travel: Face, level: u8) -> Option<u8> {
+        let _ = level;
+        self.cost(field, to, travel)
+    }
+    /// See [`PropagationRules::cost_tagged`].
+    fn cost_tagged(
+        &self,
+        field: &mut F,
+        to: IVec3,
+        travel: Face,
+        level: u8,
+        tag: u8,
+    ) -> Option<u8> {
+        let _ = tag;
+        self.cost_from(field, to, travel, level)
+    }
+    /// See [`PropagationRules::faces`].
+    fn faces(&self) -> [Face; 6] {
+        Face::ALL
+    }
+    /// See [`PropagationRules::emission`].
+    fn emission(&self, field: &mut F, at: IVec3) -> u8;
+    /// See [`PropagationRules::links`].
+    fn links(&self, field: &mut F, reached: IVec3, travel: Face, level: u8, out: &mut LinkSink) {
+        let _ = (field, reached, travel, level, out);
+    }
+}
+
+/// A `u8` channel of a [`Volume`] as a [`LevelField`]: what
+/// [`Propagator::add`] and the other `Volume` calls use.
+pub struct VolumeField<'a, L: ChunkLayout> {
+    volume: &'a mut Volume<L>,
+    channel: ChannelId<u8>,
+    cursor: Cursor,
+    rules_cursor: Cursor,
+}
+
+impl<'a, L: ChunkLayout> VolumeField<'a, L> {
+    pub fn new(volume: &'a mut Volume<L>, channel: ChannelId<u8>) -> Self {
+        Self {
+            volume,
+            channel,
+            cursor: Cursor::default(),
+            rules_cursor: Cursor::default(),
+        }
+    }
+    pub fn volume(&self) -> &Volume<L> {
+        self.volume
+    }
+}
+
+impl<L: ChunkLayout> LevelField for VolumeField<'_, L> {
+    type Layout = L;
+    #[inline]
+    fn loaded(&mut self, chunk: IVec3) -> bool {
+        self.volume.contains_with(&mut self.cursor, chunk)
+    }
+    #[inline]
+    fn get(&mut self, cell: IVec3) -> Option<u8> {
+        self.volume
+            .get_loaded_with(&mut self.cursor, self.channel, cell)
+    }
+    #[inline]
+    fn set(&mut self, cell: IVec3, level: u8) -> Option<u8> {
+        self.volume
+            .set_loaded_with(&mut self.cursor, self.channel, cell, level)
+    }
+}
+
+/// [`PropagationRules`] as the [`FieldRules`] of a [`VolumeField`].
+struct VolumeRules<'r, R>(&'r R);
+
+impl<'a, L: ChunkLayout, R: PropagationRules<L>> FieldRules<VolumeField<'a, L>>
+    for VolumeRules<'_, R>
+{
+    fn max_level(&self) -> u8 {
+        self.0.max_level()
+    }
+    #[inline]
+    fn cost(&self, field: &mut VolumeField<'a, L>, to: IVec3, travel: Face) -> Option<u8> {
+        self.0
+            .cost(field.volume, &mut field.rules_cursor, to, travel)
+    }
+    #[inline]
+    fn cost_from(
+        &self,
+        field: &mut VolumeField<'a, L>,
+        to: IVec3,
+        travel: Face,
+        level: u8,
+    ) -> Option<u8> {
+        self.0
+            .cost_from(field.volume, &mut field.rules_cursor, to, travel, level)
+    }
+    #[inline]
+    fn cost_tagged(
+        &self,
+        field: &mut VolumeField<'a, L>,
+        to: IVec3,
+        travel: Face,
+        level: u8,
+        tag: u8,
+    ) -> Option<u8> {
+        self.0.cost_tagged(
+            field.volume,
+            &mut field.rules_cursor,
+            to,
+            travel,
+            level,
+            tag,
+        )
+    }
+    fn faces(&self) -> [Face; 6] {
+        self.0.faces()
+    }
+    #[inline]
+    fn emission(&self, field: &mut VolumeField<'a, L>, at: IVec3) -> u8 {
+        self.0.emission(field.volume, &mut field.rules_cursor, at)
+    }
+    #[inline]
+    fn links(
+        &self,
+        field: &mut VolumeField<'a, L>,
+        reached: IVec3,
+        travel: Face,
+        level: u8,
+        out: &mut LinkSink,
+    ) {
+        self.0.links(
+            field.volume,
+            &mut field.rules_cursor,
+            reached,
+            travel,
+            level,
+            out,
+        )
+    }
+}
+
 impl Propagator {
     pub fn new(discipline: QueueDiscipline) -> Self {
         Self {
@@ -244,30 +421,29 @@ impl Propagator {
             }
         }
     }
-    fn write<L: ChunkLayout>(
+    #[inline]
+    fn write<F: LevelField>(
         &mut self,
-        volume: &mut Volume<L>,
-        cursor: &mut Cursor,
-        channel: ChannelId<u8>,
+        field: &mut F,
         cell: IVec3,
         level: u8,
         stats: &mut PropagationStats,
     ) -> bool {
-        match volume.set_loaded_with(cursor, channel, cell, level) {
+        match field.set(cell, level) {
             Some(old) if old != level => {
                 stats.changed += 1;
                 // Interior cells only dirty their own chunk: skip repeats
                 // (propagation writes long runs within one chunk).
-                let local = L::local_of(cell).as_ivec3();
-                let edge = L::EDGE as i32 - 1;
+                let local = F::Layout::local_of(cell).as_ivec3();
+                let edge = F::Layout::EDGE as i32 - 1;
                 if local.min_element() > 0 && local.max_element() < edge {
-                    let chunk = L::chunk_of(cell);
+                    let chunk = F::Layout::chunk_of(cell);
                     if self.last_interior != Some(chunk) {
                         self.last_interior = Some(chunk);
                         self.dirty.push(chunk);
                     }
                 } else {
-                    dirty_for::<L>(cell, 1, &mut self.dirty);
+                    dirty_for::<F::Layout>(cell, 1, &mut self.dirty);
                 }
                 true
             }
@@ -275,19 +451,16 @@ impl Propagator {
             None => false,
         }
     }
-    fn spread<L: ChunkLayout, R: PropagationRules<L>>(
+    fn spread<F: LevelField, R: FieldRules<F>>(
         &mut self,
-        volume: &mut Volume<L>,
-        channel: ChannelId<u8>,
+        field: &mut F,
         rules: &R,
         stats: &mut PropagationStats,
     ) {
-        let mut cursor = Cursor::default();
-        let mut rules_cursor = Cursor::default();
         let max = rules.max_level();
         let faces = rules.faces();
         while let Some((cell, level, skip, tag)) = self.pop() {
-            if volume.get_with(&mut cursor, channel, cell) != level || level == 0 {
+            if level == 0 || field.get(cell).unwrap_or(0) != level {
                 continue; // stale entry
             }
             for face in faces {
@@ -295,31 +468,28 @@ impl Propagator {
                     continue;
                 }
                 let to = cell + face.normal();
-                if !volume.contains_with(&mut cursor, L::chunk_of(to)) {
+                if !field.loaded(F::Layout::chunk_of(to)) {
                     continue;
                 }
-                let Some(cost) = rules.cost_tagged(volume, &mut rules_cursor, to, face, level, tag)
-                else {
+                let Some(cost) = rules.cost_tagged(field, to, face, level, tag) else {
                     continue;
                 };
                 let next = level.saturating_sub(cost);
-                if next == 0 || next <= volume.get_with(&mut cursor, channel, to) {
+                if next == 0 || next <= field.get(to).unwrap_or(0) {
                     continue;
                 }
-                if self.write(volume, &mut cursor, channel, to, next, stats) {
+                if self.write(field, to, next, stats) {
                     self.push(to, next);
-                    rules.links(volume, &mut rules_cursor, to, face, next, &mut self.sink);
-                    self.apply_spread_links(volume, &mut cursor, channel, max, stats);
+                    rules.links(field, to, face, next, &mut self.sink);
+                    self.apply_spread_links(field, max, stats);
                 }
             }
         }
     }
     /// Raises and sets queued by [`PropagationRules::links`] while spreading.
-    fn apply_spread_links<L: ChunkLayout>(
+    fn apply_spread_links<F: LevelField>(
         &mut self,
-        volume: &mut Volume<L>,
-        cursor: &mut Cursor,
-        channel: ChannelId<u8>,
+        field: &mut F,
         max: u8,
         stats: &mut PropagationStats,
     ) {
@@ -330,11 +500,11 @@ impl Propagator {
         for link in &links {
             let level = link.level.min(max);
             let write = match link.kind {
-                LinkKind::Raise => level > volume.get_with(cursor, channel, link.cell),
+                LinkKind::Raise => level > field.get(link.cell).unwrap_or(0),
                 LinkKind::Set => true,
                 LinkKind::Clear => false,
             };
-            if write && self.write(volume, cursor, channel, link.cell, level, stats) && level > 0 {
+            if write && self.write(field, link.cell, level, stats) && level > 0 {
                 self.push_entry((link.cell, level, link.skip, link.tag));
             }
         }
@@ -360,21 +530,34 @@ impl Propagator {
         seeds: &[(IVec3, u8)],
         rules: &R,
     ) -> PropagationStats {
+        self.add_in(
+            &mut VolumeField::new(volume, channel),
+            seeds,
+            &VolumeRules(rules),
+        )
+    }
+
+    /// [`add`](Self::add) over any [`LevelField`].
+    pub fn add_in<F: LevelField, R: FieldRules<F>>(
+        &mut self,
+        field: &mut F,
+        seeds: &[(IVec3, u8)],
+        rules: &R,
+    ) -> PropagationStats {
         let mut stats = PropagationStats::default();
-        let mut cursor = Cursor::default();
         let max = rules.max_level();
         for &(cell, level) in seeds {
             let level = level.min(max);
-            let current = volume.get_with(&mut cursor, channel, cell);
+            let current = field.get(cell).unwrap_or(0);
             if level > current {
-                if self.write(volume, &mut cursor, channel, cell, level, &mut stats) {
+                if self.write(field, cell, level, &mut stats) {
                     self.push(cell, level);
                 }
-            } else if level == current && level > 0 && volume.contains(L::chunk_of(cell)) {
+            } else if level == current && level > 0 && field.loaded(F::Layout::chunk_of(cell)) {
                 self.push(cell, level);
             }
         }
-        self.spread(volume, channel, rules, &mut stats);
+        self.spread(field, rules, &mut stats);
         self.finish(stats)
     }
 
@@ -394,20 +577,32 @@ impl Propagator {
         cells: &[IVec3],
         rules: &R,
     ) -> PropagationStats {
+        self.update_in(
+            &mut VolumeField::new(volume, channel),
+            cells,
+            &VolumeRules(rules),
+        )
+    }
+
+    /// [`update`](Self::update) over any [`LevelField`].
+    pub fn update_in<F: LevelField, R: FieldRules<F>>(
+        &mut self,
+        field: &mut F,
+        cells: &[IVec3],
+        rules: &R,
+    ) -> PropagationStats {
         let mut stats = PropagationStats::default();
-        let mut cursor = Cursor::default();
         let mut relight: Vec<IVec3> = Vec::new();
         for &cell in cells {
-            let old = volume.get_with(&mut cursor, channel, cell);
-            if old > 0 && self.write(volume, &mut cursor, channel, cell, 0, &mut stats) {
+            let old = field.get(cell).unwrap_or(0);
+            if old > 0 && self.write(field, cell, 0, &mut stats) {
                 self.removal
                     .push_back((cell, old, Dependency::NotAbove, None, 0));
             }
             relight.push(cell);
         }
         self.drain_removal(
-            volume,
-            channel,
+            field,
             rules,
             Dependency::ExactCost,
             &mut relight,
@@ -419,12 +614,12 @@ impl Propagator {
         for &cell in cells {
             for face in faces {
                 let to = cell + face.normal();
-                if volume.contains(L::chunk_of(to)) {
+                if field.loaded(F::Layout::chunk_of(to)) {
                     relight.push(to);
                 }
             }
         }
-        self.refill(volume, channel, rules, relight, &mut stats);
+        self.refill(field, rules, relight, &mut stats);
         self.finish(stats)
     }
 
@@ -445,21 +640,36 @@ impl Propagator {
         dependency: Dependency,
         rules: &R,
     ) -> PropagationStats {
+        self.remove_in(
+            &mut VolumeField::new(volume, channel),
+            seeds,
+            dependency,
+            &VolumeRules(rules),
+        )
+    }
+
+    /// [`remove`](Self::remove) over any [`LevelField`].
+    pub fn remove_in<F: LevelField, R: FieldRules<F>>(
+        &mut self,
+        field: &mut F,
+        seeds: &[(IVec3, u8)],
+        dependency: Dependency,
+        rules: &R,
+    ) -> PropagationStats {
         let mut stats = PropagationStats::default();
-        let mut cursor = Cursor::default();
         let mut relight: Vec<IVec3> = Vec::new();
         for &(cell, old) in seeds {
-            if !volume.contains(L::chunk_of(cell)) {
+            if !field.loaded(F::Layout::chunk_of(cell)) {
                 continue;
             }
-            self.write(volume, &mut cursor, channel, cell, 0, &mut stats);
+            self.write(field, cell, 0, &mut stats);
             if old > 0 {
                 self.removal.push_back((cell, old, dependency, None, 0));
             }
             relight.push(cell);
         }
-        self.drain_removal(volume, channel, rules, dependency, &mut relight, &mut stats);
-        self.refill(volume, channel, rules, relight, &mut stats);
+        self.drain_removal(field, rules, dependency, &mut relight, &mut stats);
+        self.refill(field, rules, relight, &mut stats);
         self.finish(stats)
     }
 
@@ -473,39 +683,49 @@ impl Propagator {
         cells: &[IVec3],
         rules: &R,
     ) -> PropagationStats {
+        self.pull_in_in(
+            &mut VolumeField::new(volume, channel),
+            cells,
+            &VolumeRules(rules),
+        )
+    }
+
+    /// [`pull_in`](Self::pull_in) over any [`LevelField`].
+    pub fn pull_in_in<F: LevelField, R: FieldRules<F>>(
+        &mut self,
+        field: &mut F,
+        cells: &[IVec3],
+        rules: &R,
+    ) -> PropagationStats {
         let mut stats = PropagationStats::default();
-        let mut cursor = Cursor::default();
         let faces = rules.faces();
         for &cell in cells {
             for face in faces {
                 let from = cell + face.normal();
-                if !volume.contains_with(&mut cursor, L::chunk_of(from)) {
+                if !field.loaded(F::Layout::chunk_of(from)) {
                     continue;
                 }
-                let level = volume.get_with(&mut cursor, channel, from);
+                let level = field.get(from).unwrap_or(0);
                 if level > 0 {
                     self.push(from, level);
                 }
             }
         }
-        self.spread(volume, channel, rules, &mut stats);
+        self.spread(field, rules, &mut stats);
         self.finish(stats)
     }
 
     /// Clears dependants of queued removal entries. Cells cleared here judge
     /// their own neighbours with `cascade`. Every lit neighbour met is added
     /// to `relight`.
-    fn drain_removal<L: ChunkLayout, R: PropagationRules<L>>(
+    fn drain_removal<F: LevelField, R: FieldRules<F>>(
         &mut self,
-        volume: &mut Volume<L>,
-        channel: ChannelId<u8>,
+        field: &mut F,
         rules: &R,
         cascade: Dependency,
         relight: &mut Vec<IVec3>,
         stats: &mut PropagationStats,
     ) {
-        let mut cursor = Cursor::default();
-        let mut rules_cursor = Cursor::default();
         let faces = rules.faces();
         while let Some((cell, old, dependency, skip, tag)) = self.removal.pop_front() {
             for face in faces {
@@ -513,10 +733,10 @@ impl Propagator {
                     continue;
                 }
                 let to = cell + face.normal();
-                if !volume.contains(L::chunk_of(to)) {
+                if !field.loaded(F::Layout::chunk_of(to)) {
                     continue;
                 }
-                let level = volume.get_with(&mut cursor, channel, to);
+                let level = field.get(to).unwrap_or(0);
                 if level == 0 {
                     continue;
                 }
@@ -524,22 +744,23 @@ impl Propagator {
                     Dependency::LevelBelow => level < old,
                     Dependency::NotAbove => level <= old,
                     Dependency::ExactCost => {
-                        let cost = rules.cost_tagged(volume, &mut rules_cursor, to, face, old, tag);
+                        let cost = rules.cost_tagged(field, to, face, old, tag);
                         cost.is_some_and(|cost| level <= old.saturating_sub(cost))
                     }
                 };
                 if dependent {
-                    self.write(volume, &mut cursor, channel, to, 0, stats);
+                    self.write(field, to, 0, stats);
                     self.removal.push_back((to, level, cascade, None, 0));
-                    rules.links(volume, &mut rules_cursor, to, face, level, &mut self.sink);
+                    rules.links(field, to, face, level, &mut self.sink);
                     for link in std::mem::take(&mut self.sink.links) {
-                        if link.kind != LinkKind::Clear || !volume.contains(L::chunk_of(link.cell))
+                        if link.kind != LinkKind::Clear
+                            || !field.loaded(F::Layout::chunk_of(link.cell))
                         {
                             continue;
                         }
-                        let current = volume.get_with(&mut cursor, channel, link.cell);
+                        let current = field.get(link.cell).unwrap_or(0);
                         if current > 0 {
-                            self.write(volume, &mut cursor, channel, link.cell, 0, stats);
+                            self.write(field, link.cell, 0, stats);
                             self.removal.push_back((
                                 link.cell,
                                 link.level.max(current),
@@ -558,30 +779,25 @@ impl Propagator {
 
     /// Every touched cell re-spreads its surviving level (read now, after all
     /// removals) or its own emission.
-    fn refill<L: ChunkLayout, R: PropagationRules<L>>(
+    fn refill<F: LevelField, R: FieldRules<F>>(
         &mut self,
-        volume: &mut Volume<L>,
-        channel: ChannelId<u8>,
+        field: &mut F,
         rules: &R,
         relight: Vec<IVec3>,
         stats: &mut PropagationStats,
     ) {
-        let mut cursor = Cursor::default();
-        let mut rules_cursor = Cursor::default();
         for cell in relight {
-            let emitted = rules
-                .emission(volume, &mut rules_cursor, cell)
-                .min(rules.max_level());
-            let current = volume.get_with(&mut cursor, channel, cell);
+            let emitted = rules.emission(field, cell).min(rules.max_level());
+            let current = field.get(cell).unwrap_or(0);
             let seed = emitted.max(current);
             if seed > 0 {
                 if seed > current {
-                    self.write(volume, &mut cursor, channel, cell, seed, stats);
+                    self.write(field, cell, seed, stats);
                 }
                 self.push(cell, seed);
             }
         }
-        self.spread(volume, channel, rules, stats);
+        self.spread(field, rules, stats);
     }
 }
 
@@ -1130,5 +1346,160 @@ mod tests {
         assert_eq!(volume.get(light, IVec3::new(32, 0, 0)), 13);
         assert_eq!(volume.get(light, IVec3::new(35, 0, 0)), 10);
         assert!(stats.dirty.contains(&IVec3::new(2, 0, 0)));
+    }
+
+    /// A game's own light storage: packed 4-bit layers per chunk (`None`:
+    /// a layer the game leaves out), blocks in a separate volume.
+    struct Packed<'a> {
+        blocks: &'a Volume<Cube16>,
+        cursor: Cursor,
+        layers: std::collections::HashMap<IVec3, Option<Box<[u8; 2048]>>>,
+        /// Chunks whose absent layer `set` will not create.
+        refuse: Vec<IVec3>,
+    }
+
+    impl Packed<'_> {
+        fn slot(cell: IVec3) -> (IVec3, usize) {
+            let local = Cube16::local_of(cell).as_ivec3();
+            (
+                Cube16::chunk_of(cell),
+                (local.x + 16 * (local.z + 16 * local.y)) as usize,
+            )
+        }
+    }
+
+    impl LevelField for Packed<'_> {
+        type Layout = Cube16;
+        fn loaded(&mut self, chunk: IVec3) -> bool {
+            self.layers.contains_key(&chunk)
+        }
+        fn get(&mut self, cell: IVec3) -> Option<u8> {
+            let (chunk, i) = Self::slot(cell);
+            let layer = self.layers.get(&chunk)?.as_ref()?;
+            Some((layer[i / 2] >> ((i & 1) * 4)) & 15)
+        }
+        fn set(&mut self, cell: IVec3, level: u8) -> Option<u8> {
+            let (chunk, i) = Self::slot(cell);
+            let refuse = self.refuse.contains(&chunk);
+            let slot = self.layers.get_mut(&chunk)?;
+            if slot.is_none() {
+                if level == 0 {
+                    return Some(0);
+                }
+                if refuse {
+                    return None;
+                }
+                *slot = Some(Box::new([0; 2048]));
+            }
+            let byte = &mut slot.as_mut().unwrap()[i / 2];
+            let shift = (i & 1) * 4;
+            let old = (*byte >> shift) & 15;
+            *byte = (*byte & !(15 << shift)) | (level << shift);
+            Some(old)
+        }
+    }
+
+    /// The same rules, reading blocks through the game's field.
+    struct PackedLight(Light);
+    impl FieldRules<Packed<'_>> for PackedLight {
+        fn cost(&self, field: &mut Packed<'_>, to: IVec3, travel: Face) -> Option<u8> {
+            self.0.cost(field.blocks, &mut field.cursor, to, travel)
+        }
+        fn emission(&self, field: &mut Packed<'_>, at: IVec3) -> u8 {
+            self.0.emission(field.blocks, &mut field.cursor, at)
+        }
+    }
+
+    #[test]
+    fn game_fields_with_packed_absent_layers_match_volume_channels() {
+        for discipline in [QueueDiscipline::BucketFifo, QueueDiscipline::Fifo] {
+            let (mut volume, block, light) = world();
+            let mut blocks = volume.clone();
+            let rules = Light { block, sky: false };
+            let mut rng = quasar_core::Rng::seed_from_u64(5);
+            let mut by_volume = Propagator::new(discipline);
+            let mut by_field = Propagator::new(discipline);
+            // Every layer starts absent: the field creates them as light
+            // arrives.
+            let mut layers: std::collections::HashMap<IVec3, Option<Box<[u8; 2048]>>> = volume
+                .chunk_coords()
+                .into_iter()
+                .map(|c| (c, None))
+                .collect();
+            for step in 0..80 {
+                let p = IVec3::new(
+                    rng.range_i32(-12..28),
+                    rng.range_i32(-12..28),
+                    rng.range_i32(-12..28),
+                );
+                let kind = if step % 3 == 0 {
+                    2
+                } else {
+                    rng.range_u32(0..2) as u16
+                };
+                volume.set(block, p, kind);
+                blocks.set(block, p, kind);
+                let a = by_volume.update(&mut volume, light, &[p], &rules);
+                let mut field = Packed {
+                    blocks: &blocks,
+                    cursor: Cursor::default(),
+                    layers: std::mem::take(&mut layers),
+                    refuse: Vec::new(),
+                };
+                let b =
+                    by_field.update_in(&mut field, &[p], &PackedLight(Light { block, sky: false }));
+                layers = field.layers;
+                assert_eq!(
+                    a, b,
+                    "{discipline:?} step {step}: same changes and dirty chunks"
+                );
+            }
+            let mut field = Packed {
+                blocks: &blocks,
+                cursor: Cursor::default(),
+                layers,
+                refuse: Vec::new(),
+            };
+            for y in -16..32 {
+                for z in -16..32 {
+                    for x in -16..32 {
+                        let p = IVec3::new(x, y, z);
+                        assert_eq!(
+                            field.get(p).unwrap_or(0),
+                            volume.get(light, p),
+                            "{discipline:?} at {p}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_field_can_refuse_to_store_levels_in_absent_layers() {
+        let (volume, block, _) = world();
+        let mut blocks = volume.clone();
+        blocks.set(block, IVec3::new(14, 5, 5), 2);
+        let rules = PackedLight(Light { block, sky: false });
+        let mut field = Packed {
+            blocks: &blocks,
+            cursor: Cursor::default(),
+            layers: volume
+                .chunk_coords()
+                .into_iter()
+                .map(|c| (c, None))
+                .collect(),
+            refuse: vec![IVec3::new(1, 0, 0)],
+        };
+        let stats = Propagator::default().add_in(&mut field, &[(IVec3::new(14, 5, 5), 14)], &rules);
+        assert_eq!(field.get(IVec3::new(15, 5, 5)), Some(13));
+        assert_eq!(
+            field.get(IVec3::new(16, 5, 5)),
+            None,
+            "refused layer stays absent"
+        );
+        assert_eq!(field.get(IVec3::new(17, 5, 5)), None);
+        assert!(field.layers[&IVec3::new(1, 0, 0)].is_none());
+        assert!(stats.changed > 0 && stats.dirty.contains(&IVec3::ZERO));
     }
 }

@@ -79,8 +79,8 @@ pub use layout::{
 };
 pub use orient::Orientation;
 pub use propagate::{
-    Dependency, Link, LinkKind, LinkSink, PropagationRules, PropagationStats, Propagator,
-    QueueDiscipline, sky_seeds,
+    Dependency, FieldRules, LevelField, Link, LinkKind, LinkSink, PropagationRules,
+    PropagationStats, Propagator, QueueDiscipline, VolumeField, sky_seeds,
 };
 pub use query::{BoxHit, CellHit, CellVisit, DAabb, RayHit, TieBreak, traverse};
 pub use storage::{

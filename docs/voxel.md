@@ -128,6 +128,20 @@ Batches, change lists and chunks have deterministic binary encodings in
   sets the order every neighbour walk visits faces in (default `Face::ALL`);
   with links the result can depend on which neighbour reaches a cell first,
   so a game matching another engine sets that engine's order.
+  **Game-owned storage.** The same propagator runs over any `LevelField`, so
+  a game whose levels live in its own format (packed 4-bit layers that its
+  save files and network packets read, layers it leaves out for empty
+  sections, several channels in one array) needs no copy into a `Volume`.
+  The field says which chunks are `loaded`, `get`s a level (`None`: nothing
+  stored there, read as 0) and `set`s one (returning the old level, or
+  `None` to refuse, e.g. a layer it will not create); its `Layout` names the
+  chunk shape for `PropagationStats::dirty`. The rules implement
+  `FieldRules<TheField>` (the same methods as `PropagationRules`, reading
+  the game's blocks through the field), and `add_in`, `update_in`,
+  `remove_in` and `pull_in_in` take the field. The `Volume` calls are these
+  over `VolumeField` (a `u8` channel), with identical results. Implement
+  `FieldRules` and `PropagationRules` on different types: their method
+  names match.
 - `Up` says which way is up: `Up::Fixed(face)` (`Up::Y` for most worlds) or
   `Up::Radial { center }` for a cube planet, where each cell's up is the axis
   it lies furthest along from the centre. `at(cell)` gives a face for grid

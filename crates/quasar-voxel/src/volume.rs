@@ -248,6 +248,18 @@ impl<L: ChunkLayout> Volume<L> {
             None => T::from_raw(<T::Raw as Raw>::from_u32(self.defaults[id.index()])),
         }
     }
+    /// [`Self::get_with`] that tells an unloaded chunk (`None`) from a
+    /// stored value.
+    #[inline]
+    pub fn get_loaded_with<T: Value>(
+        &self,
+        cursor: &mut Cursor,
+        id: ChannelId<T>,
+        voxel: IVec3,
+    ) -> Option<T> {
+        self.chunk_cached(cursor, L::chunk_of(voxel))
+            .map(|chunk| chunk.get(id, L::local_of(voxel)))
+    }
     /// Raw read of any channel by index.
     pub fn get_raw(&self, channel: usize, voxel: IVec3) -> u32 {
         match self.chunk(L::chunk_of(voxel)) {
