@@ -289,6 +289,41 @@ quads, and tints each vertex with the block light's colour where it
 outshines the sky. A quad's `flipped` flag asks for the other diagonal:
 start the corners one on.
 
+### Shader-pack geometry passes
+
+`VoxelPassOptions::programs` swaps the fragment stage of the normal frame.
+A shader pack that draws terrain several times a frame (a shadow pass from
+the light, the main G-buffer pass, extra passes) records each one with
+`VoxelRenderer::prepare_pass(gpu, &VoxelGeometryPass)`. The renderer keeps
+owning geometry, instances and grid transforms; the pass brings the rest:
+
+- `camera`: the pass's own view and projection (the light's for shadows).
+- `targets`: up to 8 colour attachments (`PassTarget { view, format,
+  clear }`) and an optional `Depth32Float` `depth` with a clear flag. With
+  no colour targets the pass is depth only.
+- `layers`: a `VoxelProgram` for the solid, cutout and translucent layers
+  (a layer without one is not drawn), each with its own render state:
+  `blend` per attachment, `alpha_cutoff` (the `ALPHA_CUTOFF` constant),
+  `depth_write`, `depth_compare` and `cull` (`None` for double-sided water
+  or foliage).
+- `bind_group`: the pack's bind group and layout, bound as group 1
+  (uniforms, shadow maps, earlier targets, noise). Group 0 holds the
+  renderer's resources (listed on `VoxelGeometryPass`).
+- `order`: `None` culls against the pass's camera and draws translucent
+  chunks back to front; `Some(keys)` draws exactly those chunks in that
+  order, for packs and engines that sort themselves.
+  `VoxelRenderer::set_translucent_order(gpu, key, order)` fixes the order of
+  one chunk's translucent quads until its next upload.
+
+A WGSL program (`ProgramSource::Wgsl`) is appended to the voxel shader. It may
+define `fn vs_program(v: VertexOutput) -> VertexOutput`, which runs after the
+built-in vertex decode for every stream (shadow distortion, waving leaves,
+water displacement), and `@fragment fn fs_program`, which writes every
+target. With neither it draws like the built-in pass. Complete GLSL stages
+(`ProgramSource::Glsl`, feature `glsl`) and SPIR-V (`ProgramSource::SpirV`,
+feature `spirv`) go through naga with the same bindings (`set = 0` and
+`set = 1`). Pass draws are direct; GPU culling stays with `prepare`.
+
 ### Far terrain
 
 Ground beyond the loaded area draws as coarse heightfield tiles:

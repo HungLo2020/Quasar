@@ -20,6 +20,12 @@ VulkanicGAL device and frame:
   (`VoxelRenderer::with_vertex_format`, `VoxelVertexFormat`): it
   encodes each quad into its own words and supplies the WGSL that decodes
   them, and can pass extra data to fragment programs.
+* Shader packs record their own geometry passes
+  (`VoxelRenderer::prepare_pass`, `VoxelGeometryPass`): a WGSL vertex hook
+  and fragment program per layer (or full GLSL/SPIR-V stages with the
+  `glsl`/`spirv` features), per-program blend, alpha cutoff, depth and cull
+  state, the pack's bind group, its own camera and targets, and the game's
+  draw order.
 * Translucent chunks draw back to front and re-sort their quads when the
   camera crosses a quad plane.
 * Lighting and shadows use render-3d's shared `quasar_render_3d::LIGHTING_WGSL`

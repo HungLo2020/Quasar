@@ -14,6 +14,9 @@ gles = ["vulkanic-gal/gles", "quasar-render-3d/gles"]
 metal = ["vulkanic-gal/metal", "quasar-render-3d/metal"]
 dx12 = ["vulkanic-gal/dx12", "quasar-render-3d/dx12"]
 native = ["vulkan", "metal", "dx12", "gles"]
+# GLSL and SPIR-V programs for VoxelGeometryPass.
+glsl = ["vulkanic-gal/glsl"]
+spirv = ["vulkanic-gal/spirv"]
 
 [dependencies]
 quasar-voxel.workspace = true

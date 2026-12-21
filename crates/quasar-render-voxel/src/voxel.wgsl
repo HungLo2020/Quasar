@@ -92,6 +92,11 @@ fn unpack_tint(t: u32) -> vec4<f32> {
 
 @vertex
 fn vs_packed(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
+    return vertex_packed(vertex, instance);
+}
+
+// Also called by pass programs' vertex wrappers (entry points can't be).
+fn vertex_packed(vertex: u32, instance: u32) -> VertexOutput {
     let quad = vertex / 6u;
     let w0 = geometry[quad * 3u];
     let corner = qv_quad_corner(w0, vertex % 6u);
@@ -107,6 +112,11 @@ fn vs_packed(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
 
 @vertex
 fn vs_model(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
+    return vertex_model(vertex, instance);
+}
+
+// Also called by pass programs' vertex wrappers (entry points can't be).
+fn vertex_model(vertex: u32, instance: u32) -> VertexOutput {
     let order = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
     let index = (vertex / 6u) * 4u + order[vertex % 6u];
     let base = index * 5u;
@@ -125,12 +135,22 @@ fn vs_model(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
 // after this file by the renderer.
 @vertex
 fn vs_custom(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
+    return vertex_custom(vertex, instance);
+}
+
+// Also called by pass programs' vertex wrappers (entry points can't be).
+fn vertex_custom(vertex: u32, instance: u32) -> VertexOutput {
     let order = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
     return custom_vertex(vertex / 6u, order[vertex % 6u], instance);
 }
 
 @vertex
 fn vs_smooth(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
+    return vertex_smooth(vertex, instance);
+}
+
+// Also called by pass programs' vertex wrappers (entry points can't be).
+fn vertex_smooth(vertex: u32, instance: u32) -> VertexOutput {
     let base = vertex * 4u;
     let v = qv_smooth_vertex(geometry[base], geometry[base + 1u], geometry[base + 2u], geometry[base + 3u]);
     var out = place(instance, v.position, v.normal);

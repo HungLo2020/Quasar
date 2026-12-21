@@ -28,10 +28,12 @@
 pub mod far;
 pub mod hybrid;
 mod materials;
+mod pass;
 
 pub use far::{FarStats, FarTerrain};
 pub use hybrid::{HybridCommands, HybridFrame, Stage};
 pub use materials::{MaterialDef, MaterialFilter, VoxelMaterials};
+pub use pass::{PassTarget, ProgramSource, VoxelGeometryPass, VoxelProgram};
 
 use quasar_frame::{
     Gpu, GraphicsResult, RenderTarget, bind_entries, error, texture_2d, validation_scope as checked,
@@ -403,6 +405,9 @@ struct Translucent {
     sorter: PlaneSorter,
     order: Vec<u32>,
     allocation: PageAllocation,
+    /// Order set by the game ([`VoxelRenderer::set_translucent_order`]):
+    /// not re-sorted.
+    fixed: bool,
 }
 
 struct ChunkData {
@@ -478,6 +483,8 @@ pub struct VoxelRenderer {
     cull_group: Option<(u64, BindGroup)>,
     /// Chunks with translucent layers (re-sorted per frame).
     translucent_keys: std::collections::BTreeSet<ChunkKey>,
+    pass_modules: HashMap<u64, pass::ProgramModules>,
+    pass_pipelines: HashMap<pass::ProgramPipelineKey, RenderPipeline>,
 }
 
 /// Per-frame draw inputs reused while geometry and filters are unchanged.
@@ -801,6 +808,8 @@ impl VoxelRenderer {
             cull_cache: None,
             cull_group: None,
             translucent_keys: std::collections::BTreeSet::new(),
+            pass_modules: HashMap::new(),
+            pass_pipelines: HashMap::new(),
         })
     }
 
@@ -1046,6 +1055,7 @@ impl VoxelRenderer {
                         sorter: PlaneSorter::default(),
                         order: Vec::new(),
                         allocation,
+                        fixed: false,
                     });
                 }
             }
@@ -1126,6 +1136,7 @@ impl VoxelRenderer {
                         sorter: PlaneSorter::default(),
                         order: Vec::new(),
                         allocation,
+                        fixed: false,
                     });
                 }
             }
@@ -1734,7 +1745,7 @@ impl VoxelRenderer {
                 / f64::from(data.placement.scale))
             .as_vec3();
             for t in &mut data.translucent {
-                if t.sorter.sort(&t.quads, local, &mut t.order) {
+                if !t.fixed && t.sorter.sort(&t.quads, local, &mut t.order) {
                     bytes.clear();
                     match (t.stream, &self.custom) {
                         (STREAM_CUSTOM, Some(format)) => {

@@ -148,7 +148,9 @@ full-screen passes, so a pipeline file can also use:
   `VoxelPassOptions::programs` and `LitRenderState3D::set_program_outputs`
   (with `with_fragment_shader`) draw with them, so G-buffer contents are
   defined by the pack. The voxel renderer documents the vertex inputs its
-  programs receive on `VoxelPrograms`.
+  programs receive on `VoxelPrograms`. Packs that need their own vertex
+  stage, render state, bind group or extra passes (shadow, main, extra)
+  draw terrain with `VoxelRenderer::prepare_pass` ([Voxels](voxel.md)).
 
 Voxel Blocks ships the `dusk` pack (`assets/pipelines/dusk`: dusk sky from
 depth, distance haze, half-resolution bloom, grade, vignette); run it with
