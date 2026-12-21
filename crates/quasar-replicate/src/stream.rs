@@ -42,6 +42,14 @@
 //!   number and [`written`](StreamConnection::written) the highest one whose
 //!   bytes the stream has fully taken (order a close after a goodbye
 //!   packet, or signal flow control).
+//! * Write vs write-and-flush:
+//!   [`send_buffered`](StreamConnection::send_buffered) encodes a packet
+//!   now (with the transform and cipher in force now) but keeps it behind
+//!   a flush barrier: [`flush`](StreamConnection::flush) writes only up to
+//!   the last [`mark_flush`](StreamConnection::mark_flush), and
+//!   [`send`](StreamConnection::send) marks after its packet. So a
+//!   packet's [`written`](StreamConnection::written) completion fires only
+//!   after the game flushed it, as in netty-style stacks.
 //! * Typed errors: [`try_next_packet`](StreamConnection::try_next_packet)
 //!   returns a [`StreamError`] (framing or transform, with the
 //!   `io::Error`) and leaves the connection open, so the game can answer
@@ -349,6 +357,10 @@ pub struct StreamConnection<S: ByteStream, St> {
     written_total: u64,
     /// End offset (in `queued_total` terms) of each packet not yet written.
     pending_ends: VecDeque<(u64, u64)>,
+    /// The flush barrier: bytes (in `queued_total` terms) and packets that
+    /// `flush` may write.
+    marked_total: u64,
+    marked_seq: u64,
     last_frame_received: usize,
     last_frame_sent: usize,
     /// Received bytes not yet decoded, as they came off the stream.
@@ -383,6 +395,8 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
             queued_total: 0,
             written_total: 0,
             pending_ends: VecDeque::new(),
+            marked_total: 0,
+            marked_seq: 0,
             last_frame_received: 0,
             last_frame_sent: 0,
             raw: Vec::new(),
@@ -486,14 +500,48 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
 
     /// Queues `bytes` without framing or packet transform (the outbound
     /// cipher still applies), for example a reply to a sniffed legacy
-    /// request. Returns its sequence number like [`send`](Self::send).
+    /// request. Returns its sequence number like [`send`](Self::send), and
+    /// marks a flush like it.
     pub fn send_raw(&mut self, bytes: &[u8]) -> io::Result<u64> {
+        let seq = self.queue_raw(bytes)?;
+        self.mark_flush();
+        Ok(seq)
+    }
+
+    fn queue_raw(&mut self, bytes: &[u8]) -> io::Result<u64> {
         if self.closed.is_some() {
             return Err(io::ErrorKind::NotConnected.into());
         }
         let start = self.write.len();
         self.write.extend_from_slice(bytes);
         Ok(self.queued(start))
+    }
+
+    /// Makes everything queued so far writable: the next
+    /// [`flush`](Self::flush) (or [`update`](Self::update)) writes up to
+    /// here. [`send`](Self::send) and [`send_raw`](Self::send_raw) imply it.
+    pub fn mark_flush(&mut self) {
+        self.marked_total = self.queued_total;
+        self.marked_seq = self.sent_seq;
+        self.settle();
+    }
+
+    /// Packets queued behind the flush barrier
+    /// ([`send_buffered`](Self::send_buffered) since the last
+    /// [`mark_flush`](Self::mark_flush)).
+    pub fn buffered(&self) -> u64 {
+        self.sent_seq - self.marked_seq
+    }
+
+    /// Moves `written` past every flushed packet whose bytes are out.
+    fn settle(&mut self) {
+        while let Some(&(seq, end)) = self.pending_ends.front() {
+            if end > self.written_total || seq > self.marked_seq {
+                break;
+            }
+            self.written_seq = seq;
+            self.pending_ends.pop_front();
+        }
     }
 
     /// Enciphers what was just queued after `start`, and numbers it.
@@ -505,18 +553,9 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
         self.last_frame_sent = len;
         self.queued_total += len as u64;
         self.sent_seq += 1;
-        if len == 0 {
-            // Nothing to wait for.
-            if self.pending_ends.is_empty() {
-                self.written_seq = self.sent_seq;
-            } else {
-                self.pending_ends
-                    .push_back((self.sent_seq, self.queued_total));
-            }
-        } else {
-            self.pending_ends
-                .push_back((self.sent_seq, self.queued_total));
-        }
+        // Settled once flushed (at once for an empty packet).
+        self.pending_ends
+            .push_back((self.sent_seq, self.queued_total));
         self.sent_seq
     }
 
@@ -577,12 +616,24 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
     /// Unframed ([`set_unframed`](Self::set_unframed)), the bytes go as
     /// they are.
     pub fn send(&mut self, packet: &[u8]) -> io::Result<u64> {
+        let seq = self.send_buffered(packet)?;
+        self.mark_flush();
+        Ok(seq)
+    }
+
+    /// Queues a packet like [`send`](Self::send) (encoded now, with the
+    /// packet transform and cipher in force now) behind the flush barrier:
+    /// [`flush`](Self::flush) leaves it in the buffer until a later
+    /// [`mark_flush`](Self::mark_flush) or `send`. Its
+    /// [`written`](Self::written) completion waits for that too. A game
+    /// mirroring a "write" vs "write and flush" API uses this for "write".
+    pub fn send_buffered(&mut self, packet: &[u8]) -> io::Result<u64> {
         if self.closed.is_some() {
             return Err(io::ErrorKind::NotConnected.into());
         }
         let Some(framing) = &mut self.framing else {
             self.stats.packets_sent += 1;
-            return self.send_raw(packet);
+            return self.queue_raw(packet);
         };
         let packet = match &mut self.transform {
             Some(t) => t.encode(packet.to_vec())?,
@@ -594,22 +645,22 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
         Ok(self.queued(start))
     }
 
-    /// Writes what the stream takes, until it says `WouldBlock`. Returns
-    /// whether everything queued is written.
+    /// Writes what the stream takes up to the flush barrier
+    /// ([`mark_flush`](Self::mark_flush)), until it says `WouldBlock`.
+    /// Returns whether everything up to the barrier is written (packets
+    /// behind it, from [`send_buffered`](Self::send_buffered), stay).
     pub fn flush(&mut self, now: u64) -> bool {
-        while !self.write.is_empty() && self.closed.is_none() {
-            match self.stream.write(&self.write) {
+        loop {
+            let limit = (self.marked_total - self.written_total) as usize;
+            if limit == 0 || self.closed.is_some() {
+                break;
+            }
+            match self.stream.write(&self.write[..limit]) {
                 Ok(0) => self.close("connection closed"),
                 Ok(n) => {
                     self.write.drain(..n);
                     self.written_total += n as u64;
-                    while let Some(&(seq, end)) = self.pending_ends.front() {
-                        if end > self.written_total {
-                            break;
-                        }
-                        self.written_seq = seq;
-                        self.pending_ends.pop_front();
-                    }
+                    self.settle();
                     self.count(now, 0, n);
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
@@ -618,7 +669,7 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
             }
         }
         let _ = self.stream.flush();
-        self.write.is_empty()
+        self.marked_total == self.written_total
     }
 
     /// Reads what the stream has, until it says `WouldBlock` or the read
@@ -883,7 +934,25 @@ impl<L: StreamListener, St: Copy> StreamServer<L, St> {
         }
     }
 
-    /// Flushes what is queued for `id` and closes it.
+    /// Queues a packet on a connection behind its flush barrier
+    /// ([`StreamConnection::send_buffered`]).
+    pub fn send_buffered(&mut self, id: ConnectionId, packet: &[u8]) -> io::Result<u64> {
+        match self.connection_mut(id) {
+            Some(conn) => conn.send_buffered(packet),
+            None => Err(io::ErrorKind::NotConnected.into()),
+        }
+    }
+
+    /// Makes everything queued on a connection writable
+    /// ([`StreamConnection::mark_flush`]).
+    pub fn mark_flush(&mut self, id: ConnectionId) {
+        if let Some(conn) = self.connection_mut(id) {
+            conn.mark_flush();
+        }
+    }
+
+    /// Flushes what is queued for `id` up to its flush barrier and closes
+    /// it.
     pub fn disconnect(&mut self, id: ConnectionId, reason: &str) {
         let now = self.now;
         if let Some(mut accepted) = self.connections.remove(&id) {
@@ -1180,6 +1249,8 @@ pub struct PacketLink<St> {
     sent_seq: u64,
     last_due: u64,
     stats: StreamStats,
+    /// Packets behind the flush barrier ([`PacketLink::send_buffered`]).
+    held: Vec<(u64, Vec<u8>)>,
 }
 
 /// Two joined [`PacketLink`] ends, both starting in `stage` (a listen
@@ -1199,6 +1270,7 @@ pub fn packet_link_pair<St: Copy>(
         sent_seq: 0,
         last_due: 0,
         stats: StreamStats::default(),
+        held: Vec::new(),
     };
     (end(0), end(1))
 }
@@ -1225,33 +1297,57 @@ impl<St: Copy> PacketLink<St> {
         self.stage = stage;
     }
 
-    /// Queues a packet for the other end and returns its sequence number.
+    /// Queues a packet for the other end and returns its sequence number
+    /// (sending any packets held by [`send_buffered`](Self::send_buffered)
+    /// first).
     pub fn send(&mut self, packet: &[u8]) -> io::Result<u64> {
-        let shared = self.shared.clone();
-        let mut shared = shared.lock().expect("packet link");
-        if shared.closed.is_some() {
+        let seq = self.send_buffered(packet)?;
+        self.mark_flush();
+        Ok(seq)
+    }
+
+    /// Like [`StreamConnection::send_buffered`]: numbers the packet now but
+    /// holds it until [`mark_flush`](Self::mark_flush) or the next
+    /// [`send`](Self::send); its latency counts from then.
+    pub fn send_buffered(&mut self, packet: &[u8]) -> io::Result<u64> {
+        if self.lock().closed.is_some() {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        let jitter = if self.config.jitter_ms == 0 {
-            0
-        } else {
-            // xorshift64
-            self.random ^= self.random << 13;
-            self.random ^= self.random >> 7;
-            self.random ^= self.random << 17;
-            self.random % (self.config.jitter_ms + 1)
-        };
-        let due = (self.now + self.config.latency_ms + jitter).max(self.last_due);
-        self.last_due = due;
         self.sent_seq += 1;
-        let seq = self.sent_seq;
-        shared.directions[self.side]
-            .packets
-            .push_back((due, seq, packet.to_vec()));
-        drop(shared);
+        self.held.push((self.sent_seq, packet.to_vec()));
         self.stats.packets_sent += 1;
         self.stats.bytes_sent += packet.len() as u64;
-        Ok(seq)
+        Ok(self.sent_seq)
+    }
+
+    /// Sends every held packet, in order.
+    pub fn mark_flush(&mut self) {
+        if self.held.is_empty() {
+            return;
+        }
+        let shared = self.shared.clone();
+        let mut shared = shared.lock().expect("packet link");
+        for (seq, packet) in std::mem::take(&mut self.held) {
+            let jitter = if self.config.jitter_ms == 0 {
+                0
+            } else {
+                // xorshift64
+                self.random ^= self.random << 13;
+                self.random ^= self.random >> 7;
+                self.random ^= self.random << 17;
+                self.random % (self.config.jitter_ms + 1)
+            };
+            let due = (self.now + self.config.latency_ms + jitter).max(self.last_due);
+            self.last_due = due;
+            shared.directions[self.side]
+                .packets
+                .push_back((due, seq, packet));
+        }
+    }
+
+    /// Packets held behind the flush barrier.
+    pub fn buffered(&self) -> u64 {
+        self.held.len() as u64
     }
 
     /// Sequence number of the last packet sent (0 before the first).

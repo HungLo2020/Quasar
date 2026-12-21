@@ -31,7 +31,7 @@ Client/server networking for the Quasar engine layer.
   wire protocol (game-defined framing, stages, stream ciphers and packet
   transforms, with no engine handshake or keepalive), for speaking an
   existing protocol byte for byte. Sends are numbered with write
-  completion, decode errors come back typed without closing, raw bytes can
+  completion, buffered sends wait behind a flush barrier, decode errors come back typed without closing, raw bytes can
   be read before framing, and `packet_link_pair` joins in-process ends
   without bytes.
 

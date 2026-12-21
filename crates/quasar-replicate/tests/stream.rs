@@ -501,3 +501,56 @@ fn packet_links_carry_packets_in_order_with_latency() {
     drop(a);
     assert!(!b.is_open());
 }
+
+#[test]
+fn buffered_packets_wait_for_a_flush_mark_and_keep_their_encoding() {
+    let (a, b) = memory_stream_pair();
+    let mut ours = StreamConnection::new(a, framing(), State::Play);
+    let mut theirs = StreamConnection::new(b, framing(), State::Play);
+    let small = [5u8; 3];
+    let big = [9u8; 300];
+    assert_eq!(ours.send_buffered(&small).unwrap(), 1);
+    // Compression turns on after the first packet was queued: it stays
+    // uncompressed, the second is compressed.
+    ours.set_packet_transform(Some(Box::new(Threshold(64))));
+    assert_eq!(ours.send_buffered(&big).unwrap(), 2);
+    assert_eq!(ours.buffered(), 2);
+    assert!(ours.flush(0), "nothing up to the barrier");
+    assert_eq!(ours.written(), 0);
+    theirs.fill(0, 1 << 20);
+    assert_eq!(theirs.next_packet(), None, "nothing written yet");
+    ours.mark_flush();
+    assert_eq!(ours.buffered(), 0);
+    assert!(ours.flush(1));
+    assert_eq!(ours.written(), 2);
+    theirs.fill(1, 1 << 20);
+    assert_eq!(theirs.next_packet(), Some((State::Play, small.to_vec())));
+    theirs.set_packet_transform(Some(Box::new(Threshold(64))));
+    assert_eq!(theirs.next_packet(), Some((State::Play, big.to_vec())));
+    // `send` marks the packets queued before it too.
+    ours.send_buffered(&[1]).unwrap();
+    ours.send_buffered(&[]).unwrap();
+    assert!(ours.flush(2));
+    assert_eq!((ours.sent(), ours.written(), ours.buffered()), (4, 2, 2));
+    assert_eq!(ours.send(&[2]).unwrap(), 5);
+    assert!(ours.flush(3));
+    assert_eq!(ours.written(), 5);
+    theirs.fill(3, 1 << 20);
+    let got: Vec<Vec<u8>> = std::iter::from_fn(|| theirs.next_packet().map(|(_, p)| p)).collect();
+    assert_eq!(got, [vec![1], vec![], vec![2]]);
+}
+
+#[test]
+fn packet_links_hold_buffered_packets_until_marked() {
+    let (mut server, mut client) = packet_link_pair(State::Play, PacketLinkConfig::default());
+    assert_eq!(client.send_buffered(&[1]).unwrap(), 1);
+    assert_eq!(client.send_buffered(&[2]).unwrap(), 2);
+    assert_eq!((client.buffered(), server.incoming()), (2, 0));
+    assert_eq!(client.send(&[3]).unwrap(), 3);
+    assert_eq!((client.buffered(), server.incoming()), (0, 3));
+    client.send_buffered(&[4]).unwrap();
+    client.mark_flush();
+    let got: Vec<Vec<u8>> = std::iter::from_fn(|| server.next_packet().map(|(_, p)| p)).collect();
+    assert_eq!(got, [vec![1], vec![2], vec![3], vec![4]]);
+    assert_eq!(client.written(), 4);
+}

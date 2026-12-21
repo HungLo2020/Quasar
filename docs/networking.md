@@ -123,6 +123,14 @@ A game that runs its own connection loop gets more control per connection:
   goodbye packet is out or signal flow control. `last_frame_sent` and
   `last_frame_received` give each packet's wire size (prefix and
   compression included).
+- Write vs write-and-flush: `send_buffered` encodes a packet now (with the
+  transform and cipher in force now, so a later packet that switches them
+  doesn't change it) but keeps it behind a flush barrier. `flush` (and
+  `update`) write only up to the last `mark_flush`, and `send` marks after
+  its own packet, so `written()` reaches a buffered packet only after the
+  game flushed it, as in netty-style stacks. `buffered()` counts the packets
+  behind the barrier; `StreamServer::send_buffered` / `mark_flush` and
+  `PacketLink` have the same calls.
 - `try_next_packet` returns a typed `StreamError` (`kind` is `Framing` or
   `Transform`, `error` the `io::Error`) and leaves the connection open, so
   the game can send a disconnect packet with a reason before it closes.
