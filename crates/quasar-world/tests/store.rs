@@ -214,11 +214,14 @@ fn levels_are_runtime_data() {
     );
 }
 
+type Log = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+type Gate = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
 /// A store that logs every call and can hold the worker inside a write.
 struct LoggingStore {
     inner: MemoryStore,
-    log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    log: Log,
+    gate: Gate,
 }
 
 impl CellStore for LoggingStore {
@@ -248,11 +251,7 @@ impl CellStore for LoggingStore {
     }
 }
 
-fn logging_store() -> (
-    LoggingStore,
-    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
-) {
+fn logging_store() -> (LoggingStore, Log, Gate) {
     let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     (
