@@ -259,6 +259,8 @@ fn the_vertex_format_packs_fine_coloured_light_per_corner() {
         ao: [3; 4],
         light: [0; 4],
         tint: u32::MAX,
+        colors: None,
+        user: 0,
         flipped,
         size: [1, 1],
         fine: Some(FineShade {

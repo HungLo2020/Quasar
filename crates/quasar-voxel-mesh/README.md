@@ -7,8 +7,10 @@ Extractors read padded `quasar_voxel::Snapshot`s and write into a
 
 * `CulledModelExtractor`: per-block model quads with injectable
   `ModelSource`, `FacePolicy`, `ShadeSource`, `LayerRouter` and
-  `IterationOrder`. The path for games that must reproduce a reference
-  mesher exactly.
+  `IterationOrder`, neighbour-aware models (`quads_in` with a
+  `CellContext`), per-cell `CellEmitter`s in the same walk (`FluidCells`),
+  and per-vertex colours and a game payload on each quad. The path for
+  games that must reproduce a reference mesher exactly.
 * `GreedyExtractor`: binary greedy meshing of full cubes.
 * `SurfaceNetsExtractor`: smooth density surfaces with material blending
   and LOD seam skirts.

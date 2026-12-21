@@ -147,99 +147,117 @@ impl FluidExtractor {
         for y in 0..n {
             for z in 0..n {
                 for x in 0..n {
-                    let cell = IVec3::new(x, y, z);
-                    let kind = input.kind(cell);
-                    let Some(style) = styles.get(usize::from(kind)).copied().flatten() else {
-                        continue;
-                    };
-                    if kind == 0 {
-                        continue;
-                    }
-                    stats.cells += 1;
-                    let covered = input.kind(cell + IVec3::Y) == kind;
-                    // Corner heights at (x, z), (x+1, z), (x, z+1), (x+1, z+1).
-                    let h = if covered {
-                        [1.0; 4]
-                    } else {
-                        [
-                            self.corner(&input, kind, x, y, z),
-                            self.corner(&input, kind, x + 1, y, z),
-                            self.corner(&input, kind, x, y, z + 1),
-                            self.corner(&input, kind, x + 1, y, z + 1),
-                        ]
-                    };
-                    let height_at = |p: Vec3| -> f32 {
-                        let i = usize::from(p.x > 0.5) + 2 * usize::from(p.z > 0.5);
-                        h[i]
-                    };
-                    for face in [
-                        Face::PosY,
-                        Face::NegY,
-                        Face::NegX,
-                        Face::PosX,
-                        Face::NegZ,
-                        Face::PosZ,
-                    ] {
-                        let next = cell + face.normal();
-                        if input.kind(next) == kind || input.opaque(next) && face != Face::PosY {
-                            stats.culled += 1;
-                            continue;
-                        }
-                        let mut positions = cube_face(face);
-                        if face != Face::NegY {
-                            for p in &mut positions {
-                                if p.y > 0.5 {
-                                    p.y = height_at(*p);
-                                }
-                            }
-                        }
-                        // Sides squeezed to nothing (a dry edge) are skipped.
-                        if face.axis() != 1 && positions.iter().all(|p| p.y <= 1e-4) {
-                            stats.culled += 1;
-                            continue;
-                        }
-                        let (material, uv) = if face == Face::PosY {
-                            self.top_uv(h, &style)
-                        } else {
-                            let uv = positions.map(|p| match face.axis() {
-                                0 => Vec2::new(p.z, 1.0 - p.y),
-                                1 => Vec2::new(p.x, p.z),
-                                _ => Vec2::new(p.x, 1.0 - p.y),
-                            });
-                            (style.side, uv)
-                        };
-                        let flat = face != Face::PosY || h.iter().all(|v| (v - h[0]).abs() < 1e-4);
-                        let origin = cell.as_vec3();
-                        let world = positions.map(|p| origin + p);
-                        let normal = (world[1] - world[0])
-                            .cross(world[3] - world[0])
-                            .normalize_or_zero();
-                        let light_from = if face == Face::PosY && !covered {
-                            cell
-                        } else {
-                            next
-                        };
-                        let quad = Quad {
-                            positions: world,
-                            normal,
-                            // Only flat, whole-cell faces are axis quads.
-                            face: (flat && face.axis() == 1).then_some(face),
-                            uv,
-                            material,
-                            ao: [3; 4],
-                            light: [input.light(light_from); 4],
-                            tint: u32::MAX,
-                            flipped: false,
-                            size: [1, 1],
-                            fine: None,
-                        };
-                        sink.quad(style.layer, &quad);
-                        stats.quads += 1;
-                    }
+                    self.extract_cell(&input, styles, IVec3::new(x, y, z), sink, &mut stats);
                 }
             }
         }
         stats
+    }
+
+    /// Meshes the fluid of one cell (snapshot-local coordinates, inside
+    /// the padding), adding to `stats`. [`extract`](Self::extract) runs it
+    /// for every cell in `Y, Z, X` order; [`FluidCells`] runs it inside a
+    /// [`CulledModelExtractor`](crate::CulledModelExtractor) walk.
+    pub fn extract_cell(
+        &self,
+        input: &FluidInput<'_>,
+        styles: &[Option<FluidStyle>],
+        cell: IVec3,
+        sink: &mut dyn MeshSink,
+        stats: &mut ExtractStats,
+    ) {
+        let input = *input;
+        let (x, y, z) = (cell.x, cell.y, cell.z);
+        let kind = input.kind(cell);
+        let Some(style) = styles.get(usize::from(kind)).copied().flatten() else {
+            return;
+        };
+        if kind == 0 {
+            return;
+        }
+        stats.cells += 1;
+        let covered = input.kind(cell + IVec3::Y) == kind;
+        // Corner heights at (x, z), (x+1, z), (x, z+1), (x+1, z+1).
+        let h = if covered {
+            [1.0; 4]
+        } else {
+            [
+                self.corner(&input, kind, x, y, z),
+                self.corner(&input, kind, x + 1, y, z),
+                self.corner(&input, kind, x, y, z + 1),
+                self.corner(&input, kind, x + 1, y, z + 1),
+            ]
+        };
+        let height_at = |p: Vec3| -> f32 {
+            let i = usize::from(p.x > 0.5) + 2 * usize::from(p.z > 0.5);
+            h[i]
+        };
+        for face in [
+            Face::PosY,
+            Face::NegY,
+            Face::NegX,
+            Face::PosX,
+            Face::NegZ,
+            Face::PosZ,
+        ] {
+            let next = cell + face.normal();
+            if input.kind(next) == kind || input.opaque(next) && face != Face::PosY {
+                stats.culled += 1;
+                continue;
+            }
+            let mut positions = cube_face(face);
+            if face != Face::NegY {
+                for p in &mut positions {
+                    if p.y > 0.5 {
+                        p.y = height_at(*p);
+                    }
+                }
+            }
+            // Sides squeezed to nothing (a dry edge) are skipped.
+            if face.axis() != 1 && positions.iter().all(|p| p.y <= 1e-4) {
+                stats.culled += 1;
+                continue;
+            }
+            let (material, uv) = if face == Face::PosY {
+                self.top_uv(h, &style)
+            } else {
+                let uv = positions.map(|p| match face.axis() {
+                    0 => Vec2::new(p.z, 1.0 - p.y),
+                    1 => Vec2::new(p.x, p.z),
+                    _ => Vec2::new(p.x, 1.0 - p.y),
+                });
+                (style.side, uv)
+            };
+            let flat = face != Face::PosY || h.iter().all(|v| (v - h[0]).abs() < 1e-4);
+            let origin = cell.as_vec3();
+            let world = positions.map(|p| origin + p);
+            let normal = (world[1] - world[0])
+                .cross(world[3] - world[0])
+                .normalize_or_zero();
+            let light_from = if face == Face::PosY && !covered {
+                cell
+            } else {
+                next
+            };
+            let quad = Quad {
+                positions: world,
+                normal,
+                // Only flat, whole-cell faces are axis quads.
+                face: (flat && face.axis() == 1).then_some(face),
+                uv,
+                material,
+                ao: [3; 4],
+                light: [input.light(light_from); 4],
+                tint: u32::MAX,
+                colors: None,
+                user: 0,
+                flipped: false,
+                size: [1, 1],
+                fine: None,
+            };
+            sink.quad(style.layer, &quad);
+            stats.quads += 1;
+        }
     }
 
     /// Material and texture coordinates of a top with corner heights `h`:
@@ -262,5 +280,44 @@ impl FluidExtractor {
             Vec2::new(q.x * c - q.y * s, q.x * s + q.y * c) + Vec2::splat(0.5)
         });
         (style.flowing, uv)
+    }
+}
+
+/// Fluid faces emitted per cell inside a
+/// [`CulledModelExtractor::extract_with`](crate::CulledModelExtractor::extract_with)
+/// walk, right after each cell's block model, so models and liquids
+/// interleave in the layer buffers the way a mesher that does both per
+/// cell orders them. The fluid snapshots must cover the same chunk with
+/// the same padding as the block snapshot.
+pub struct FluidCells<'a> {
+    pub extractor: FluidExtractor,
+    pub input: FluidInput<'a>,
+    pub styles: &'a [Option<FluidStyle>],
+    /// Fluid cells and culled faces so far (quads are counted by the
+    /// extractor).
+    pub stats: ExtractStats,
+}
+
+impl<'a> FluidCells<'a> {
+    pub fn new(
+        extractor: FluidExtractor,
+        input: FluidInput<'a>,
+        styles: &'a [Option<FluidStyle>],
+    ) -> Self {
+        Self {
+            extractor,
+            input,
+            styles,
+            stats: ExtractStats::default(),
+        }
+    }
+}
+
+impl crate::culled::CellEmitter for FluidCells<'_> {
+    fn after(&mut self, cell: &crate::culled::CellContext<'_>, sink: &mut dyn MeshSink) -> usize {
+        let before = self.stats.quads;
+        self.extractor
+            .extract_cell(&self.input, self.styles, cell.local, sink, &mut self.stats);
+        self.stats.quads - before
     }
 }

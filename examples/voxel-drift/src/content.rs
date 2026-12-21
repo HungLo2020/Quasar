@@ -63,6 +63,8 @@ fn slope_model(material: u32) -> Vec<ModelQuad> {
         material,
         shade: false,
         tint: u32::MAX,
+        colors: None,
+        user: 0,
     });
     // Triangles as quads with a repeated corner.
     quads.push(ModelQuad {
@@ -73,6 +75,8 @@ fn slope_model(material: u32) -> Vec<ModelQuad> {
         material,
         shade: false,
         tint: u32::MAX,
+        colors: None,
+        user: 0,
     });
     quads.push(ModelQuad {
         positions: [v(1., 0., 1.), v(1., 0., 0.), v(1., 1., 0.), v(1., 1., 0.)],
@@ -82,6 +86,8 @@ fn slope_model(material: u32) -> Vec<ModelQuad> {
         material,
         shade: false,
         tint: u32::MAX,
+        colors: None,
+        user: 0,
     });
     quads
 }

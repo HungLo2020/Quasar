@@ -10,6 +10,14 @@
 //! * [`ShadeSource`]: per-vertex ambient occlusion and light.
 //! * [`LayerRouter`]: which render layer receives each quad.
 //! * [`IterationOrder`]: the cell visit order.
+//! * [`CellEmitter`]: extra quads per cell in the same walk (a game's
+//!   marker quads, or liquid faces through [`crate::FluidCells`]), written
+//!   to the same sink right before or after the cell's model quads.
+//!
+//! Models may read the cells around them ([`ModelSource::quads_in`] gets a
+//! [`CellContext`]), and quads carry per-vertex colour
+//! ([`ModelQuad::colors`]) and the game's own payload
+//! ([`ModelQuad::user`]) through to the output.
 //!
 //! Quasar's defaults (driven by a [`BlockCatalog`] and [`ModelLibrary`]) give
 //! standard voxel-game results with 4-level AO and smooth light.
@@ -30,6 +38,10 @@ pub struct ModelQuad {
     /// Apply ambient occlusion and smooth light.
     pub shade: bool,
     pub tint: u32,
+    /// RGBA8 colour per vertex, copied to [`Quad::colors`].
+    pub colors: Option<[u32; 4]>,
+    /// The game's own data, copied to [`Quad::user`] unchanged.
+    pub user: u64,
 }
 
 impl ModelQuad {
@@ -90,6 +102,8 @@ pub fn cube_quad(face: Face, material: u32) -> ModelQuad {
         material,
         shade: true,
         tint: u32::MAX,
+        colors: None,
+        user: 0,
     }
 }
 
@@ -131,6 +145,73 @@ impl ModelLibrary {
     }
 }
 
+/// A cell being meshed, with read access to the padded snapshots around it
+/// (connected textures, fences and panes, liquid corners).
+#[derive(Clone, Copy)]
+pub struct CellContext<'a> {
+    pub block: u16,
+    pub orientation: Orientation,
+    /// World voxel position.
+    pub position: IVec3,
+    /// Position in the snapshots (chunk-local; neighbours up to the
+    /// padding away are readable).
+    pub local: IVec3,
+    pub input: &'a CulledInput<'a>,
+}
+
+impl CellContext<'_> {
+    /// Block at `offset` from this cell (within the padding).
+    #[inline]
+    pub fn block_at(&self, offset: IVec3) -> u16 {
+        let p = self.local + offset;
+        self.input.blocks.at(p.x, p.y, p.z)
+    }
+    /// Orientation at `offset` from this cell.
+    #[inline]
+    pub fn orientation_at(&self, offset: IVec3) -> Orientation {
+        let p = self.local + offset;
+        Orientation(self.input.orientation.map_or(0, |s| s.at(p.x, p.y, p.z)))
+    }
+    /// Block and sky light at `offset` from this cell.
+    #[inline]
+    pub fn light_at(&self, offset: IVec3) -> (u8, u8) {
+        let p = self.local + offset;
+        (
+            self.input.block_light.map_or(0, |s| s.at(p.x, p.y, p.z)),
+            self.input.sky_light.map_or(0, |s| s.at(p.x, p.y, p.z)),
+        )
+    }
+    /// The neighbour across `face`.
+    #[inline]
+    pub fn neighbour(&self, face: Face) -> CellInfo {
+        CellInfo {
+            block: self.block_at(face.normal()),
+            orientation: self.orientation_at(face.normal()),
+        }
+    }
+}
+
+/// Extra quads per cell, emitted in the extractor's walk
+/// ([`CulledModelExtractor::extract_with`]). Both hooks run for every
+/// cell in visit order, air and excluded blocks included, and write to the
+/// extractor's sink, so their quads interleave with the model quads per
+/// layer exactly as a mesher that emits everything per cell would.
+pub trait CellEmitter {
+    /// Before the cell's model quads (marker quads). Returns quads emitted.
+    fn before(&mut self, cell: &CellContext<'_>, sink: &mut dyn MeshSink) -> usize {
+        let _ = (cell, sink);
+        0
+    }
+    /// After the cell's model quads (liquid faces). Returns quads emitted.
+    fn after(&mut self, cell: &CellContext<'_>, sink: &mut dyn MeshSink) -> usize {
+        let _ = (cell, sink);
+        0
+    }
+}
+
+/// No extra quads.
+impl CellEmitter for () {}
+
 /// Quads emitted by a block.
 pub trait ModelSource {
     /// Appends `block`'s quads for `orientation` (already rotated) to `out`.
@@ -147,6 +228,13 @@ pub trait ModelSource {
     ) {
         let _ = position;
         self.quads(block, orientation, out);
+    }
+    /// Appends the quads of the cell `cell` describes, with its neighbours
+    /// readable. The extractor calls this one; override it for models that
+    /// depend on neighbouring cells. The default calls
+    /// [`quads_at`](Self::quads_at).
+    fn quads_in(&self, cell: &CellContext<'_>, out: &mut Vec<ModelQuad>) {
+        self.quads_at(cell.block, cell.orientation, cell.position, out);
     }
 }
 
@@ -215,6 +303,27 @@ impl<M: ModelSource> ModelSource for VariantModels<'_, M> {
         position: IVec3,
         out: &mut Vec<ModelQuad>,
     ) {
+        self.variant(block, orientation, position, out, |out| {
+            self.base.quads_at(block, orientation, position, out)
+        });
+    }
+    fn quads_in(&self, cell: &CellContext<'_>, out: &mut Vec<ModelQuad>) {
+        self.variant(cell.block, cell.orientation, cell.position, out, |out| {
+            self.base.quads_in(cell, out)
+        });
+    }
+}
+
+impl<M: ModelSource> VariantModels<'_, M> {
+    /// Picks a variant (or `base`) and applies the jitter.
+    fn variant(
+        &self,
+        block: u16,
+        orientation: Orientation,
+        position: IVec3,
+        out: &mut Vec<ModelQuad>,
+        base: impl FnOnce(&mut Vec<ModelQuad>),
+    ) {
         let start = out.len();
         let hash = position_hash(position, self.seed);
         let variants = self
@@ -238,7 +347,7 @@ impl<M: ModelSource> ModelSource for VariantModels<'_, M> {
             .and_then(|m| self.library.get(m));
         match picked {
             Some(quads) => out.extend(quads.iter().map(|q| q.rotated(orientation))),
-            None => self.base.quads_at(block, orientation, position, out),
+            None => base(out),
         }
         let max = self
             .jitter
@@ -722,6 +831,24 @@ impl CulledModelExtractor {
         include: impl Fn(u16) -> bool,
         sink: &mut dyn MeshSink,
     ) -> ExtractStats {
+        self.extract_with(input, models, faces, shade, layers, include, &mut (), sink)
+    }
+
+    /// Like [`extract`](Self::extract), with `emitter` called for every
+    /// cell in the same walk, before and after its model quads
+    /// ([`CellEmitter`]). Its quads count in the returned stats.
+    #[allow(clippy::too_many_arguments)]
+    pub fn extract_with<M: ModelSource, F: FacePolicy, S: ShadeSource, R: LayerRouter>(
+        &mut self,
+        input: CulledInput<'_>,
+        models: &M,
+        faces: &F,
+        shade: &S,
+        layers: &R,
+        include: impl Fn(u16) -> bool,
+        emitter: &mut dyn CellEmitter,
+        sink: &mut dyn MeshSink,
+    ) -> ExtractStats {
         let pad = input.blocks.pad() as i32;
         assert!(pad >= 1, "culled extraction needs a padded snapshot");
         let n = input.blocks.edge() as i32 - 2 * pad;
@@ -745,16 +872,25 @@ impl CulledModelExtractor {
                     cell[mid] = b;
                     cell[fast] = c;
                     let block = input.blocks.at(cell.x, cell.y, cell.z);
+                    let context = CellContext {
+                        block,
+                        orientation: orientation_at(cell),
+                        position: origin + cell,
+                        local: cell,
+                        input: &input,
+                    };
+                    stats.quads += emitter.before(&context, sink);
                     if block == AIR || !include(block) {
+                        stats.quads += emitter.after(&context, sink);
                         continue;
                     }
                     stats.cells += 1;
                     let own = CellInfo {
                         block,
-                        orientation: orientation_at(cell),
+                        orientation: context.orientation,
                     };
                     self.scratch.clear();
-                    models.quads_at(block, own.orientation, origin + cell, &mut self.scratch);
+                    models.quads_in(&context, &mut self.scratch);
                     for model in &self.scratch {
                         if let Some(face) = model.cull {
                             let np = cell + face.normal();
@@ -777,6 +913,8 @@ impl CulledModelExtractor {
                             ao: [3; 4],
                             light: [0; 4],
                             tint: model.tint,
+                            colors: model.colors,
+                            user: model.user,
                             flipped: false,
                             size: [1, 1],
                             fine: None,
@@ -785,6 +923,7 @@ impl CulledModelExtractor {
                         sink.quad(layers.layer(block, model), &quad);
                         stats.quads += 1;
                     }
+                    stats.quads += emitter.after(&context, sink);
                 }
             }
         }

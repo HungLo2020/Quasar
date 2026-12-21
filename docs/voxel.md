@@ -134,7 +134,7 @@ Batches, change lists and chunks have deterministic binary encodings in
 
 | Extractor | Use | Policies |
 |---|---|---|
-| `CulledModelExtractor` | per-block model quads; the parity-capable path | `ModelSource`, `FacePolicy`, `ShadeSource`, `LayerRouter`, `IterationOrder` |
+| `CulledModelExtractor` | per-block model quads; the parity-capable path | `ModelSource`, `FacePolicy`, `ShadeSource`, `LayerRouter`, `IterationOrder`, `CellEmitter` |
 | `GreedyExtractor` | full-cube terrain, fewest quads | `GreedyMaterials`, `GreedyOptions` (AO, light) |
 | `SurfaceNetsExtractor` | density volumes, material blending, LOD skirts | `SmoothOptions` |
 | `FluidExtractor` | liquids stored as a kind and a level per cell | `FluidOptions`, `FluidStyle` per kind |
@@ -164,6 +164,23 @@ model source: `.variants(block, &[(weight, model)])` picks a library model
 by weight and `.jitter(block, max)` moves the block's quads by up to `max`,
 both from `position_hash(position, seed)`, so a block keeps its look when
 its chunk remeshes. Jittered quads are never culled.
+
+**Neighbour-aware models, per-cell emitters, colours and payloads.** The
+extractor asks `ModelSource::quads_in(&CellContext, out)`, which defaults
+to `quads_at`. A `CellContext` has the cell's block, orientation, world and
+snapshot positions and reads the padded snapshots around it
+(`block_at(offset)`, `orientation_at`, `light_at`, `neighbour(face)`), for
+connected textures, fences and panes, or liquid corners.
+`CulledModelExtractor::extract_with(.., emitter, sink)` also calls a
+`CellEmitter` for every cell in the same walk, air included: `before` and
+`after` the cell's model quads, writing to the same sink, so a game's
+marker quads and liquids interleave with the models per layer exactly as
+a mesher that emits everything per cell orders them. `FluidCells` is that
+emitter for `FluidExtractor` (which also offers `extract_cell` for one
+cell). `ModelQuad::colors` (an RGBA8 colour per vertex, for baked model
+colours or blended biome tints; `ShadeSource` may set `Quad::colors` too)
+and `ModelQuad::user` (a `u64` Quasar never reads: a block id for shader
+packs, material flags) are copied to the output `Quad`.
 
 **Fine shading.** The compact `Quad::ao` (0 to 3) and `Quad::light` (a
 nibble each of block and sky light) fit Quasar's packed formats. Set
@@ -244,10 +261,14 @@ let format = VoxelVertexFormat::new(14, WGSL, |quad: &Quad, words: &mut Vec<u32>
     for p in quad.positions {
         words.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
     }
-    words.extend([u32::from(quad.material), block_id(quad)]);
+    words.extend([u32::from(quad.material), quad.user as u32]);
 });
 let renderer = VoxelRenderer::with_vertex_format(&gpu, materials, config, format)?;
 ```
+
+`Quad::user` carries whatever the game's `ModelQuad::user` held (a block id
+here) and `Quad::colors` a colour per vertex, so the format can write them
+without a side table.
 
 `encode` writes exactly `words_per_quad` words per quad (translucent quads are
 re-encoded in sorted order). `WGSL` defines

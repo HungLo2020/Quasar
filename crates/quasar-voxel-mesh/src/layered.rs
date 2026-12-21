@@ -329,6 +329,8 @@ impl LayeredMesher {
             ao: [3; 4],
             light: [self.light; 4],
             tint: u32::MAX,
+            colors: None,
+            user: 0,
             flipped: false,
             size: [w as u8, h as u8],
             fine: None,

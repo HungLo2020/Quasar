@@ -162,3 +162,114 @@ fn a_column_joins_at_full_height() {
         "one bottom"
     );
 }
+
+/// A model that reads its neighbour: one translucent top quad carrying the
+/// block above as its payload and a colour per corner.
+struct Weed;
+impl ModelSource for Weed {
+    fn quads(&self, _: u16, _: quasar_voxel::Orientation, _: &mut Vec<ModelQuad>) {
+        unreachable!("the extractor asks quads_in");
+    }
+    fn quads_in(&self, cell: &CellContext<'_>, out: &mut Vec<ModelQuad>) {
+        let mut q = cube_quad(quasar_voxel::Face::PosY, 5);
+        q.cull = None;
+        q.user = u64::from(cell.block_at(IVec3::Y)) << 32 | 0xfeed;
+        q.colors = Some([0xff0000ff, 0xff00ff00, 0xffff0000, cell.position.x as u32]);
+        out.push(q);
+    }
+}
+
+struct Never;
+impl FacePolicy for Never {
+    fn hidden(&self, _: CellInfo, _: CellInfo, _: quasar_voxel::Face) -> bool {
+        false
+    }
+}
+
+#[test]
+fn fluid_faces_interleave_with_models_in_one_walk() {
+    let mut w = world();
+    w.volume.set(w.block, IVec3::new(4, 5, 4), 2);
+    w.volume.set(w.block, IVec3::new(7, 5, 4), 2);
+    w.volume.set(w.block, IVec3::new(7, 6, 4), STONE);
+    for x in 5..7 {
+        w.water(IVec3::new(x, 5, 4), 8);
+    }
+    let alone = w.mesh();
+    let mut kind = Snapshot::new();
+    let mut level = Snapshot::new();
+    let mut blocks = Snapshot::new();
+    w.volume.snapshot(w.kind, IVec3::ZERO, 1, &mut kind);
+    w.volume.snapshot(w.level, IVec3::ZERO, 1, &mut level);
+    w.volume.snapshot(w.block, IVec3::ZERO, 1, &mut blocks);
+    let styles = [
+        None,
+        Some(FluidStyle {
+            still: 10,
+            flowing: 11,
+            side: 12,
+            layer: Layer::Translucent,
+        }),
+    ];
+    let opaque = [false, true, false];
+    let mut fluids = FluidCells::new(
+        FluidExtractor::default(),
+        FluidInput {
+            kind: &kind,
+            level: &level,
+            blocks: &blocks,
+            opaque: &opaque,
+            block_light: None,
+            sky_light: None,
+        },
+        &styles,
+    );
+    struct Translucent;
+    impl LayerRouter for Translucent {
+        fn layer(&self, _: u16, _: &ModelQuad) -> Layer {
+            Layer::Translucent
+        }
+    }
+    let mut out = MeshBuffers::new();
+    let stats = CulledModelExtractor::default().extract_with(
+        CulledInput {
+            blocks: &blocks,
+            orientation: None,
+            block_light: None,
+            sky_light: None,
+            colour_light: None,
+            opaque: &opaque,
+        },
+        &Weed,
+        &Never,
+        &VertexShade::default(),
+        &Translucent,
+        |b| b == 2,
+        &mut fluids,
+        &mut out,
+    );
+    let quads = &out.layer(Layer::Translucent).unwrap().quads;
+    assert_eq!(stats.quads, quads.len());
+    assert_eq!(quads.len(), alone.len() + 2);
+    // Walk order: each quad's cell x never goes back.
+    let xs: Vec<f32> = quads
+        .iter()
+        .map(|q| q.positions.iter().map(|p| p.x).fold(f32::MAX, f32::min))
+        .collect();
+    assert!(xs.windows(2).all(|w| w[0] <= w[1] + 1.0), "{xs:?}");
+    assert_eq!(quads.first().unwrap().material, 5);
+    assert_eq!(quads.last().unwrap().material, 5);
+    // The fluid quads are exactly what the fluid extractor makes alone.
+    let water: Vec<String> = quads
+        .iter()
+        .filter(|q| q.material != 5)
+        .map(|q| format!("{q:?}"))
+        .collect();
+    let expected: Vec<String> = alone.iter().map(|q| format!("{q:?}")).collect();
+    assert_eq!(water, expected);
+    // Neighbour-aware payload and per-vertex colour reach the output.
+    assert_eq!(quads[0].user, 0xfeed);
+    assert_eq!(quads.last().unwrap().user, u64::from(STONE) << 32 | 0xfeed);
+    assert_eq!(quads[0].colors.unwrap()[3], 4);
+    assert_eq!(quads.last().unwrap().colors.unwrap()[3], 7);
+}

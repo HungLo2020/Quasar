@@ -21,6 +21,16 @@ pub struct Quad {
     pub light: [u8; 4],
     /// RGBA8 tint (`0xffffffff` = none).
     pub tint: u32,
+    /// RGBA8 colour per vertex (baked model colours, blended biome tints),
+    /// multiplied with [`tint`](Self::tint) by the vertex format that keeps
+    /// it. `None`: no per-vertex colour (the compact path stays small).
+    pub colors: Option<[u32; 4]>,
+    /// The game's own data, carried unchanged from the [`ModelQuad`] (a
+    /// block id for shader packs, material flags, a tint index). Quasar
+    /// never reads it.
+    ///
+    /// [`ModelQuad`]: crate::ModelQuad
+    pub user: u64,
     pub flipped: bool,
     /// Size in cells along the quad's two axes (1×1 for per-block faces).
     pub size: [u8; 2],

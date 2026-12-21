@@ -348,6 +348,8 @@ fn cross_model(material: u32, height: f32) -> Vec<ModelQuad> {
                 material,
                 shade: true,
                 tint: u32::MAX,
+                colors: None,
+                user: 0,
             });
         }
     }
