@@ -14,7 +14,8 @@
 //! same with neighbour links between section slots and no hashing at all.
 //! Both must visit the same sections in the same order. Prints JSON; with
 //! `--check`, exits non-zero when the visits differ or the graph is more
-//! than 1.75x slower (median of 41 traversals).
+//! than 1.4x slower (median of 41 traversals each, run in alternating
+//! order; it is about 1.2x on a quiet machine).
 use quasar_core::Rng;
 use quasar_math::{IVec3, Vec3, look_at, perspective};
 use quasar_voxel::Face;
@@ -252,13 +253,19 @@ fn main() {
         let start = slot_of(camera).unwrap();
         let mut visits: Vec<Visit> = Vec::new();
         let (mut graph_ms, mut reference_ms) = (Vec::new(), Vec::new());
-        for _ in 0..41 {
-            let t = Instant::now();
-            graph.traverse_into(&[(camera, 0)], &policy, &mut visits);
-            graph_ms.push(t.elapsed().as_secs_f64() * 1e3);
-            let t = Instant::now();
-            reference.run(&world, &frustum, start, camera);
-            reference_ms.push(t.elapsed().as_secs_f64() * 1e3);
+        // Alternate which runs first, so neither gets the other's warm
+        // caches every time.
+        for round in 0..41 {
+            for graph_turn in [round % 2 == 0, round % 2 == 1] {
+                let t = Instant::now();
+                if graph_turn {
+                    graph.traverse_into(&[(camera, 0)], &policy, &mut visits);
+                    graph_ms.push(t.elapsed().as_secs_f64() * 1e3);
+                } else {
+                    reference.run(&world, &frustum, start, camera);
+                    reference_ms.push(t.elapsed().as_secs_f64() * 1e3);
+                }
+            }
         }
         let same = visits.len() == reference.queue.len()
             && visits
@@ -267,7 +274,7 @@ fn main() {
                 .all(|(v, &r)| v.payload == r && v.chunk == world.coords[r as usize]);
         let (g, r) = (median(graph_ms), median(reference_ms));
         let ratio = g / r;
-        ok &= same && ratio <= 1.75;
+        ok &= same && ratio <= 1.4;
         cases.push(format!(
             "{{\"case\":\"{name}\",\"visits\":{},\"same_visits\":{same},\"graph_ms\":{g:.3},\
              \"reference_ms\":{r:.3},\"ratio\":{ratio:.2}}}",
@@ -276,7 +283,7 @@ fn main() {
     }
     println!("[{}]", cases.join(",\n "));
     if check && !ok {
-        eprintln!("traversal benchmark: visits differ or the graph is over 1.75x the reference");
+        eprintln!("traversal benchmark: visits differ or the graph is over 1.4x the reference");
         std::process::exit(1);
     }
 }

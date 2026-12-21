@@ -292,16 +292,13 @@ pub trait TraversalPolicy {
     }
 }
 
-/// A chunk waiting in a traversal.
+/// A chunk waiting in a traversal: its node, entry faces and travelled
+/// directions.
 #[derive(Clone, Copy, Debug, Default)]
 struct Queued {
-    chunk: IVec3,
-    /// The chunk's home index in the grid.
-    home: u32,
-    payload: u32,
+    node: u32,
     entered: u8,
     travelled: u8,
-    mask: u16,
 }
 
 /// One visited chunk ([`VisibilityGraph::traverse_into`]): its coordinates
@@ -325,18 +322,17 @@ pub enum Reach {
 
 /// Connectivity masks for loaded chunks plus a reusable traversal.
 ///
-/// Masks live in a dense grid that wraps around (each chunk goes to the slot
-/// its coordinates pick modulo the grid's size), so a traversal reads
-/// neighbouring chunks from neighbouring memory instead of hashing them. The
-/// grid resizes itself to the loaded extent; a chunk whose slot is taken
-/// waits in a small overflow map until the next resize. Results don't depend
-/// on where a chunk is stored.
+/// Chunks are nodes in dense arrays, each linked to its six face neighbours
+/// (links are kept up to date as chunks are added and removed), so a
+/// traversal walks from node to node like a hand-written section graph:
+/// no hashing, no coordinate arithmetic, and per-node traversal state in
+/// small arrays of its own. Results don't depend on where a chunk is stored.
 #[derive(Debug, Default)]
 pub struct VisibilityGraph {
-    grid: MaskGrid,
+    nodes: Nodes,
     queue: Vec<Queued>,
-    /// Marks of the last traversal (visited, refused).
-    marks: (u16, u16),
+    /// Marks of the last traversal (visited, refused); 0 before the first.
+    marks: (u32, u32),
 }
 
 impl VisibilityGraph {
@@ -345,7 +341,7 @@ impl VisibilityGraph {
     }
     /// Stores a chunk's mask (keeping its payload, 0 for a new chunk).
     pub fn set(&mut self, chunk: IVec3, connectivity: Connectivity) {
-        self.grid.set(chunk, connectivity, None);
+        self.nodes.set(chunk, connectivity, None);
     }
     /// Stores a chunk's mask with a game payload (an index into the game's
     /// own per-chunk data, for example). Traversal hooks get it
@@ -353,11 +349,13 @@ impl VisibilityGraph {
     /// and [`traverse_into`](Self::traverse_into) returns it with each
     /// visit.
     pub fn set_with(&mut self, chunk: IVec3, connectivity: Connectivity, payload: u32) {
-        self.grid.set(chunk, connectivity, Some(payload));
+        self.nodes.set(chunk, connectivity, Some(payload));
     }
     /// A chunk's payload ([`set_with`](Self::set_with)).
     pub fn payload(&self, chunk: IVec3) -> Option<u32> {
-        self.grid.slot(chunk).map(|s| s.payload)
+        self.nodes
+            .node(chunk)
+            .map(|n| self.nodes.state[n as usize].payload)
     }
     /// What the last traversal did with `chunk`: visited, refused by the
     /// admit hook, or not reached. Valid until the next traversal or a
@@ -366,25 +364,32 @@ impl VisibilityGraph {
         if self.marks.0 == 0 {
             return Reach::No;
         }
-        match self.grid.slot(chunk).map(|s| s.mark) {
+        match self
+            .nodes
+            .node(chunk)
+            .map(|n| self.nodes.state[n as usize].mark)
+        {
             Some(mark) if mark == self.marks.0 => Reach::Visited,
             Some(mark) if mark == self.marks.1 => Reach::Rejected,
             _ => Reach::No,
         }
     }
     pub fn remove(&mut self, chunk: IVec3) {
-        self.grid.remove(chunk);
+        if self.nodes.remove(chunk) {
+            // Node indices moved: last traversal's marks no longer apply.
+            self.marks = (0, 0);
+        }
     }
     pub fn get(&self, chunk: IVec3) -> Option<Connectivity> {
-        self.grid
-            .slot(chunk)
-            .map(|s| Connectivity(s.mask & !OCCUPIED))
+        self.nodes
+            .node(chunk)
+            .map(|n| Connectivity(self.nodes.state[n as usize].mask))
     }
     pub fn len(&self) -> usize {
-        self.grid.len
+        self.nodes.chunk.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.grid.len == 0
+        self.nodes.chunk.is_empty()
     }
     /// Visible chunks in visit order. Chunks without a mask (not loaded) are
     /// not entered. `start` is the camera's chunk. [`TraversalPolicy::admit`]
@@ -409,7 +414,10 @@ impl VisibilityGraph {
         policy: &impl TraversalPolicy,
     ) -> Vec<IVec3> {
         self.run(seeds, policy);
-        self.queue.iter().map(|q| q.chunk).collect()
+        self.queue
+            .iter()
+            .map(|q| self.nodes.chunk[q.node as usize])
+            .collect()
     }
 
     /// Like [`traverse_from`](Self::traverse_from), but fills `out` (cleared
@@ -422,113 +430,112 @@ impl VisibilityGraph {
     ) {
         self.run(seeds, policy);
         out.clear();
+        let nodes = &self.nodes;
         out.extend(self.queue.iter().map(|q| Visit {
-            chunk: q.chunk,
-            payload: q.payload,
+            chunk: nodes.chunk[q.node as usize],
+            payload: nodes.state[q.node as usize].payload,
         }));
     }
 
     fn run(&mut self, seeds: &[(IVec3, u8)], policy: &impl TraversalPolicy) {
         self.queue.clear();
         let accumulate = policy.accumulate_entries();
-        let (visited, rejected) = self.grid.next_marks();
+        let (visited, rejected) = self.nodes.next_marks();
         self.marks = (visited, rejected);
-        // Breadth first: `queue` holds each chunk in visit order with its
-        // entry faces, travelled directions, mask and payload. Each chunk's
-        // slot carries a mark (queued this traversal, refused by the policy
-        // this traversal, or neither) and, once queued, its queue index.
+        let Nodes {
+            index,
+            chunk,
+            state,
+            links,
+            ..
+        } = &mut self.nodes;
+        let queue = &mut self.queue;
+        // Breadth first: `queue` holds each node in visit order with its
+        // entry faces and travelled directions. Each node carries a mark
+        // (queued this traversal, refused by the policy this traversal, or
+        // neither) and, once queued, its queue index.
         for &(seed, entered) in seeds {
-            let home = self.grid.index(seed);
-            let Some(slot) = self.grid.slot_at(home, seed) else {
+            let Some(&n) = index.get(&seed) else {
                 continue;
             };
-            if slot.mark == visited {
+            let node = &mut state[n as usize];
+            if node.mark == visited {
                 if accumulate {
-                    self.queue[slot.queued as usize].entered |= entered;
+                    queue[node.queued as usize].entered |= entered;
                 }
                 continue;
             }
-            if slot.mark == rejected {
+            if node.mark == rejected {
                 continue;
             }
-            if !policy.admit_seed_with(seed, slot.payload) {
-                slot.mark = rejected;
+            if !policy.admit_seed_with(seed, node.payload) {
+                node.mark = rejected;
                 continue;
             }
-            slot.mark = visited;
-            slot.queued = self.queue.len() as u32;
-            self.queue.push(Queued {
-                chunk: seed,
-                home: home as u32,
-                payload: slot.payload,
+            node.mark = visited;
+            node.queued = queue.len() as u32;
+            queue.push(Queued {
+                node: n,
                 entered,
                 travelled: 0,
-                mask: slot.mask & !OCCUPIED,
             });
         }
-        // Per face: the step, its bits, and the grid index bits of its axis
-        // (neighbour indices are found by carrying through those bits).
-        let axis_bits = self.grid.axis_bits();
-        let order = policy.face_order().map(|face| {
-            (
-                face.normal(),
-                face.bit(),
-                face.opposite().bit(),
-                axis_bits[face.axis()],
-                face.is_positive(),
-            )
-        });
+        // Per face in the policy's order: its index, bit and the bit of
+        // the face a neighbour is entered by.
+        let order = policy
+            .face_order()
+            .map(|face| (face.index(), face.bit(), face.opposite().bit()));
         let mut head = 0;
-        while head < self.queue.len() {
-            let here = self.queue[head];
+        while head < queue.len() {
+            let here = queue[head];
             head += 1;
+            let h = here.node as usize;
             let exits = policy.exits_with(
-                here.chunk,
-                here.payload,
+                chunk[h],
+                state[h].payload,
                 here.entered,
                 here.travelled,
-                Connectivity(here.mask),
+                Connectivity(state[h].mask),
             );
             if exits == 0 {
                 continue;
             }
-            for (normal, bit, entry, axis, positive) in order {
+            let near = links[h];
+            for (face, bit, entry) in order {
                 if exits & bit == 0 {
                     continue;
                 }
-                let next = here.chunk + normal;
-                let home = step_index(here.home, axis, positive);
-                let Some(slot) = self.grid.slot_at(home as usize, next) else {
+                let next = near[face];
+                if next == NO_NODE {
                     continue;
-                };
-                if slot.mark == visited {
+                }
+                let n = next as usize;
+                let node = &mut state[n];
+                if node.mark == visited {
                     if accumulate {
-                        let i = slot.queued as usize;
+                        let i = node.queued as usize;
                         // Only chunks still waiting take the new entry.
                         if i >= head {
-                            let queued = &mut self.queue[i];
-                            queued.entered |= entry;
-                            queued.travelled |= here.travelled | bit;
+                            let waiting = &mut queue[i];
+                            waiting.entered |= entry;
+                            waiting.travelled |= here.travelled | bit;
                         }
                     }
                     continue;
                 }
-                if slot.mark == rejected {
+                if node.mark == rejected {
                     continue;
                 }
-                if !policy.admit_with(next, slot.payload) {
-                    slot.mark = rejected;
+                if !policy.admit_with(chunk[n], node.payload) {
+                    node.mark = rejected;
                     continue;
                 }
-                slot.mark = visited;
-                slot.queued = self.queue.len() as u32;
-                self.queue.push(Queued {
-                    chunk: next,
-                    home,
-                    payload: slot.payload,
+                node.mark = visited;
+                node.queued = queue.len() as u32;
+                queue.push(Queued {
+                    node: next,
                     entered: entry,
                     travelled: here.travelled | bit,
-                    mask: slot.mask & !OCCUPIED,
                 });
             }
         }
@@ -536,132 +543,47 @@ impl VisibilityGraph {
 }
 
 const ALL_FACES: u8 = 0x3f;
+/// No neighbour node.
+const NO_NODE: u32 = u32::MAX;
 
-/// The grid index one step along an axis whose coordinate lives in the
-/// index bits `axis` (carrying across that axis's separate bit fields, and
-/// wrapping like the grid does).
-#[inline]
-fn step_index(index: u32, axis: u32, positive: bool) -> u32 {
-    let moved = if positive {
-        (index | !axis).wrapping_add(1) & axis
-    } else {
-        (index & axis).wrapping_sub(1) & axis
-    };
-    moved | (index & !axis)
-}
-
-/// One grid slot: a chunk's mask, payload and this traversal's mark and
-/// queue index for it.
+/// What a traversal reads and writes of a node when it reaches it, in one
+/// 16-byte record (one cache line access per neighbour).
 #[derive(Clone, Copy, Debug, Default)]
-struct Slot {
-    chunk: IVec3,
-    /// Connectivity bits, plus [`OCCUPIED`].
-    mask: u16,
-    mark: u16,
-    payload: u32,
+struct NodeState {
+    /// This traversal's mark (see [`Nodes::next_marks`]).
+    mark: u32,
     /// Queue index while `mark` is this traversal's "visited".
     queued: u32,
+    payload: u32,
+    mask: u16,
 }
 
-const OCCUPIED: u16 = 0x8000;
-/// Overflow entries tolerated before a resize, at least.
-const MIN_OVERFLOW: usize = 64;
-
-/// Wrapping dense grid of masks, power-of-two sized per axis.
-#[derive(Debug)]
-struct MaskGrid {
-    slots: Vec<Slot>,
-    /// log2 of the size along x, y, z.
-    bits: [u32; 3],
-    /// Chunks whose slot was taken (a full slot each).
-    overflow: FxHashMap<IVec3, Slot>,
-    len: usize,
-    /// Overflow size that triggers a resize.
-    overflow_limit: usize,
-    /// Removals since the last resize, and the size then.
-    removed: usize,
-    len_at_resize: usize,
+/// Chunks as dense nodes linked to their face neighbours.
+#[derive(Debug, Default)]
+struct Nodes {
+    index: FxHashMap<IVec3, u32>,
+    chunk: Vec<IVec3>,
+    state: Vec<NodeState>,
+    /// Neighbour node per face ([`Face::index`] order), or [`NO_NODE`].
+    links: Vec<[u32; 6]>,
     /// Traversal counter: marks `2 * epoch` (visited) and `2 * epoch + 1`
     /// (refused) belong to the current traversal.
-    epoch: u16,
+    epoch: u32,
 }
 
-impl Default for MaskGrid {
-    fn default() -> Self {
-        Self {
-            slots: vec![Slot::default(); 64],
-            bits: [2; 3],
-            overflow: FxHashMap::default(),
-            len: 0,
-            overflow_limit: MIN_OVERFLOW,
-            removed: 0,
-            len_at_resize: 0,
-            epoch: 0,
-        }
-    }
-}
-
-impl MaskGrid {
-    /// The index bits that hold each axis's coordinate.
-    fn axis_bits(&self) -> [u32; 3] {
-        let [bx, by, bz] = self.bits;
-        [
-            self.index(IVec3::new((1 << bx) - 1, 0, 0)) as u32,
-            self.index(IVec3::new(0, (1 << by) - 1, 0)) as u32,
-            self.index(IVec3::new(0, 0, (1 << bz) - 1)) as u32,
-        ]
-    }
-
+impl Nodes {
     #[inline]
-    fn index(&self, c: IVec3) -> usize {
-        // 4 x 4 x 4 bricks of slots, so neighbours along any axis are
-        // usually in the same or an adjacent cache line.
-        let [bx, by, bz] = self.bits;
-        let x = c.x as u32 & ((1 << bx) - 1);
-        let y = c.y as u32 & ((1 << by) - 1);
-        let z = c.z as u32 & ((1 << bz) - 1);
-        let inner = (x & 3) | (z & 3) << 2 | (y & 3) << 4;
-        let outer = (x >> 2) | (z >> 2) << (bx - 2) | (y >> 2) << (bx + bz - 4);
-        (outer << 6 | inner) as usize
-    }
-
-    fn slot(&self, c: IVec3) -> Option<&Slot> {
-        let slot = &self.slots[self.index(c)];
-        if slot.mask & OCCUPIED != 0 && slot.chunk == c {
-            return Some(slot);
-        }
-        self.overflow.get(&c)
-    }
-
-    /// The chunk's slot (in the grid or the overflow).
-    #[inline]
-    fn slot_mut(&mut self, c: IVec3) -> Option<&mut Slot> {
-        self.slot_at(self.index(c), c)
-    }
-
-    /// Like [`slot_mut`](Self::slot_mut) with the chunk's home index known.
-    #[inline]
-    fn slot_at(&mut self, index: usize, c: IVec3) -> Option<&mut Slot> {
-        let slot = &mut self.slots[index];
-        if slot.mask & OCCUPIED != 0 && slot.chunk == c {
-            return Some(slot);
-        }
-        if self.overflow.is_empty() {
-            return None;
-        }
-        self.overflow.get_mut(&c)
+    fn node(&self, chunk: IVec3) -> Option<u32> {
+        self.index.get(&chunk).copied()
     }
 
     /// Starts a traversal: returns its (visited, refused) marks.
-    fn next_marks(&mut self) -> (u16, u16) {
+    fn next_marks(&mut self) -> (u32, u32) {
         self.epoch += 1;
-        if self.epoch > u16::MAX / 2 {
-            // Marks from 32,767 traversals ago would look current: clear.
-            for slot in &mut self.slots {
-                slot.mark = 0;
-            }
-            for slot in self.overflow.values_mut() {
-                slot.mark = 0;
+        if self.epoch > u32::MAX / 2 - 1 {
+            // Old marks would look current: clear.
+            for state in &mut self.state {
+                state.mark = 0;
             }
             self.epoch = 1;
         }
@@ -669,105 +591,63 @@ impl MaskGrid {
     }
 
     /// Stores a mask; `payload` `None` keeps the chunk's payload (0 when
-    /// new).
+    /// new). A new chunk is linked to its loaded neighbours both ways.
     fn set(&mut self, c: IVec3, connectivity: Connectivity, payload: Option<u32>) {
-        let mask = connectivity.0 & !OCCUPIED | OCCUPIED;
-        if let Some(slot) = self.slot_mut(c) {
-            slot.mask = mask;
+        if let Some(n) = self.node(c) {
+            let state = &mut self.state[n as usize];
+            state.mask = connectivity.0;
             if let Some(payload) = payload {
-                slot.payload = payload;
+                state.payload = payload;
             }
             return;
         }
-        let fresh = Slot {
-            chunk: c,
-            mask,
+        let n = self.chunk.len() as u32;
+        let mut near = [NO_NODE; 6];
+        for face in Face::ALL {
+            if let Some(m) = self.node(c + face.normal()) {
+                near[face.index()] = m;
+                self.links[m as usize][face.opposite().index()] = n;
+            }
+        }
+        self.index.insert(c, n);
+        self.chunk.push(c);
+        self.state.push(NodeState {
             mark: 0,
-            payload: payload.unwrap_or(0),
             queued: 0,
-        };
-        self.len += 1;
-        let index = self.index(c);
-        let slot = &mut self.slots[index];
-        if slot.mask & OCCUPIED == 0 {
-            *slot = fresh;
-            return;
-        }
-        self.overflow.insert(c, fresh);
-        self.maybe_resize();
-    }
-
-    fn remove(&mut self, c: IVec3) {
-        let index = self.index(c);
-        let slot = &mut self.slots[index];
-        if slot.mask & OCCUPIED != 0 && slot.chunk == c {
-            *slot = Slot::default();
-        } else if self.overflow.remove(&c).is_none() {
-            return;
-        }
-        self.len -= 1;
-        self.removed += 1;
-        self.maybe_resize();
-    }
-
-    /// Resizes when the overflow has grown, or after enough removals that
-    /// its chunks may fit now (the loaded region moved).
-    fn maybe_resize(&mut self) {
-        if self.overflow.is_empty() {
-            return;
-        }
-        if self.overflow.len() > self.overflow_limit
-            || (self.removed > self.len_at_resize / 2 + MIN_OVERFLOW
-                && self.overflow.len() >= MIN_OVERFLOW / 4)
-        {
-            self.resize();
-        }
-    }
-
-    /// Picks a size that fits the bounding box of every chunk (capped at 16
-    /// slots per chunk) and reinserts them.
-    fn resize(&mut self) {
-        let mut entries: Vec<Slot> = Vec::with_capacity(self.len);
-        entries.extend(self.slots.iter().filter(|s| s.mask & OCCUPIED != 0));
-        entries.extend(self.overflow.drain().map(|(_, slot)| slot));
-        let (mut min, mut max) = (IVec3::MAX, IVec3::MIN);
-        for &Slot { chunk: c, .. } in &entries {
-            min = min.min(c);
-            max = max.max(c);
-        }
-        // Extent plus a margin, so a region that streams one chunk ahead
-        // before it evicts still fits.
-        let mut bits = [0, 1, 2].map(|axis| {
-            let extent = (max[axis] as i64 - min[axis] as i64 + 3).max(1) as u64;
-            extent.next_power_of_two().trailing_zeros().clamp(2, 20)
+            payload: payload.unwrap_or(0),
+            mask: connectivity.0,
         });
-        let cap = (entries.len() * 16)
-            .max(4096)
-            .next_power_of_two()
-            .trailing_zeros();
-        while bits.iter().sum::<u32>() > cap.max(6) {
-            let largest = (0..3).max_by_key(|&a| (bits[a], a)).unwrap_or(0);
-            bits[largest] -= 1;
-        }
-        self.bits = bits;
-        self.slots.clear();
-        self.slots
-            .resize(1 << bits.iter().sum::<u32>(), Slot::default());
-        self.len = 0;
-        for entry in entries {
-            let entry = Slot { mark: 0, ..entry };
-            let index = self.index(entry.chunk);
-            let slot = &mut self.slots[index];
-            if slot.mask & OCCUPIED == 0 {
-                *slot = entry;
-            } else {
-                self.overflow.insert(entry.chunk, entry);
+        self.links.push(near);
+    }
+
+    /// Removes a chunk (unlinking its neighbours; the last node takes its
+    /// place). Returns whether it was there.
+    fn remove(&mut self, c: IVec3) -> bool {
+        let Some(n) = self.index.remove(&c) else {
+            return false;
+        };
+        for face in Face::ALL {
+            let m = self.links[n as usize][face.index()];
+            if m != NO_NODE {
+                self.links[m as usize][face.opposite().index()] = NO_NODE;
             }
-            self.len += 1;
         }
-        self.overflow_limit = MIN_OVERFLOW.max(self.len / 8).max(self.overflow.len() * 2);
-        self.removed = 0;
-        self.len_at_resize = self.len;
+        let last = self.chunk.len() as u32 - 1;
+        if n != last {
+            // Point the moved node's neighbours and index at its new place.
+            for face in Face::ALL {
+                let m = self.links[last as usize][face.index()];
+                if m != NO_NODE {
+                    self.links[m as usize][face.opposite().index()] = n;
+                }
+            }
+            self.index.insert(self.chunk[last as usize], n);
+        }
+        let n = n as usize;
+        self.chunk.swap_remove(n);
+        self.state.swap_remove(n);
+        self.links.swap_remove(n);
+        true
     }
 }
 

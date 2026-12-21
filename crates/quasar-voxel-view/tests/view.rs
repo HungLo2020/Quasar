@@ -267,7 +267,8 @@ fn traversal_marks_survive_their_counter_wrapping() {
         expected,
         [IVec3::ZERO, IVec3::new(-1, 0, 0), IVec3::new(-2, 0, 0)]
     );
-    // Marks are 16-bit and are cleared when the traversal counter wraps.
+    // Marks are per-traversal counters: many traversals in a row keep
+    // giving the same answer.
     for _ in 0..70_000 {
         assert_eq!(graph.traverse(IVec3::ZERO, &odd), expected);
     }

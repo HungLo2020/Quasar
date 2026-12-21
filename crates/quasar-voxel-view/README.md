@@ -6,10 +6,10 @@ stream, which LOD to show, and where geometry lives on the GPU.
 * `visibility`: per-chunk face connectivity and a policy-driven
   traversal (cave culling; exit rules, entry accumulation and seeds are
   policy hooks, with a per-chunk game payload passed to the hooks and
-  returned with each visit) with frustum and range tests, over a dense
-  wrap-around grid of masks (about 0.5 ms for 11,000 visible chunks;
-  `examples/traversal_benchmark.rs` keeps it close to a hand-written
-  slot-linked traversal).
+  returned with each visit) with frustum and range tests, over chunk
+  nodes linked to their face neighbours (about 0.5 ms for 11,000 visible
+  chunks; `examples/traversal_benchmark.rs` keeps it within about 1.2x of
+  a hand-written slot-linked traversal).
 * `streaming`: ordered load/unload plans around viewers with budgets.
 * `far`: level-of-detail tiles that double in size per level, covering the
   ground beyond the loaded area without overlap or holes, with pluggable

@@ -228,10 +228,12 @@ and diff them. `Recording::compare` reports the first differing byte.
 - `chunk_connectivity` computes a 15-bit `Connectivity` mask per chunk. A
   `VisibilityGraph` traverses the masks for cave-style occlusion culling with
   an injectable `TraversalPolicy`. The default `FrustumPolicy` combines a
-  `ChunkFrustum` with a range check. The graph keeps masks in a dense grid
-  that wraps around and resizes to the loaded region (chunks whose slot is
-  taken wait in a small overflow map), so a traversal reads neighbours from
-  nearby memory rather than hashing them. `TraversalPolicy::admit` is asked
+  `ChunkFrustum` with a range check. The graph keeps chunks as dense nodes,
+  each linked to its six face neighbours (links are updated as chunks are
+  set and removed), so a traversal walks node to node like a hand-written
+  section graph: no hashing or coordinate arithmetic per step, and each
+  node's traversal state (mark, queue index, payload, mask) in one 16-byte
+  record. `TraversalPolicy::admit` is asked
   at most once per chunk per traversal. At radius 32 in a 384-block world a
   traversal visits about 11,000 chunks in about 0.5 ms. The policy also
   picks each chunk's exits (`exits(chunk, entered, travelled,
@@ -250,14 +252,13 @@ and diff them. `Recording::compare` reports the first differing byte.
   payload, so a policy never has to look a chunk up by its coordinates.
   After a traversal `reach(chunk)` says whether it was visited, refused by
   `admit` or not reached, for later passes that need every chunk the
-  traversal touched. Accumulating traversals keep each chunk's queue index
-  in its grid slot, and neighbours are found by stepping the slot index, so
-  nothing is hashed. `cargo run --release -p quasar-voxel-view --example
+  traversal touched. `cargo run --release -p quasar-voxel-view --example
   traversal_benchmark` runs a camera-relative policy over a 65 x 65 x 24
   section world and checks the visit list against a hand-written,
-  slot-linked traversal: identical visits, about 1.3x its time (0.92 ms vs
-  0.70 ms for 16,560 visits in the open, 0.34 ms vs 0.26 ms for 6,367 in
-  caves); `--check` (in the full checks) fails above 1.75x.
+  slot-linked traversal (run in alternating order): identical visits, about
+  1.2x its time, building the visit list included (0.80 ms vs 0.63 ms for
+  16,560 visits in the open, 0.30 ms vs 0.26 ms for 6,367 in caves);
+  `--check` (in the full checks) fails above 1.4x.
 - `StreamingPlanner` turns viewers and budgets into ordered generate, mesh
   and evict work.
 - `LodSelector` picks octree nodes for density volumes, with two-sided
