@@ -61,6 +61,7 @@ impl QuadVertexOrder {
     pub fn corners(self) -> [u8; 6] {
         self.0
     }
+    #[cfg(feature = "gpu")]
     pub(crate) fn packed(self) -> u32 {
         self.0
             .iter()
