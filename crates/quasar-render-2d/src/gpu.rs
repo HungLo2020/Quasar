@@ -220,7 +220,7 @@ impl RenderState2D {
             entries: &[
                 gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: gpu::ShaderStages::FRAGMENT,
+                    visibility: gpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: gpu::BindingType::Texture {
                         sample_type: gpu::TextureSampleType::Float { filterable: true },
                         view_dimension: gpu::TextureViewDimension::D2,
@@ -817,6 +817,13 @@ impl RenderState2D {
         if data.is_empty() {
             data.resize(QUAD_BYTES, 0);
         }
+        // Filter::NearestSampled computes clip positions from pixels when the
+        // canvas maps one-to-one onto the target.
+        let one_to_one = if (canvas.width, canvas.height) == (viewport.width, viewport.height) {
+            (target.width as f32, target.height as f32)
+        } else {
+            (0., 0.)
+        };
         let uniform: [f32; 12] = [
             canvas.width as f32,
             canvas.height as f32,
@@ -828,8 +835,8 @@ impl RenderState2D {
             viewport.height as f32 / target.height as f32,
             viewport.x as f32,
             viewport.y as f32,
-            0.,
-            0.,
+            one_to_one.0,
+            one_to_one.1,
         ];
         let frame_data: Vec<_> = uniform.into_iter().flat_map(f32::to_ne_bytes).collect();
         let geometry_size = data.len() as u64;

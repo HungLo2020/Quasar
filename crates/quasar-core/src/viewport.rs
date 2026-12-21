@@ -10,7 +10,9 @@ pub enum Filter {
     Linear,
     /// The GPU's nearest sampler (clamp to edge) at the texture coordinate
     /// interpolated from the quad's corners, as OpenGL and Vulkan 2D
-    /// renderers sample. Use it for pixel parity with such a renderer on
+    /// renderers sample: normalized coordinates per vertex and, when the
+    /// canvas maps one-to-one onto the target, clip positions computed as
+    /// `pixel * (2 / extent) - 1`. Use it for pixel parity with such a renderer on
     /// fractional positions and sizes and on minified quads; elsewhere it
     /// matches `Nearest`. Where a sampler is not involved (presenting a
     /// framebuffer) it acts as `Nearest`.

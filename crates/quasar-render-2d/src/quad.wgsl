@@ -4,7 +4,9 @@
 // bottom-left, bottom-right).
 struct Quad { origin_x: vec4<f32>, axis_y: vec2<f32>, effects: vec2<u32>, source: vec4<f32>, color: vec4<f32>, clip: vec4<f32>, corners: vec4<u32> }
 // size: canvas width and height, then canvas units per target pixel.
-// viewport: normalized target viewport. origin: viewport origin in pixels.
+// viewport: normalized target viewport. origin: viewport origin in pixels,
+// then the target extent in pixels when the canvas maps one-to-one onto it
+// (else zero).
 struct Frame { size: vec4<f32>, viewport: vec4<f32>, origin: vec4<f32> }
 @group(0) @binding(0) var<storage,read> quads: array<Quad>;
 @group(0) @binding(1) var<uniform> frame: Frame;
@@ -20,7 +22,8 @@ struct Output {
     @location(1) @interpolate(flat) clip: vec4<f32>, @location(2) @interpolate(flat) effects: vec2<u32>,
     @location(3) @interpolate(flat) origin_x: vec4<f32>, @location(4) @interpolate(flat) axis_y: vec2<f32>,
     @location(5) @interpolate(flat) source: vec4<f32>,
-    // Texel coordinate interpolated from the corners (Filter::NearestSampled).
+    // Normalized texture coordinate interpolated from the corners
+    // (Filter::NearestSampled).
     @location(6) uv: vec2<f32>,
 }
 @vertex fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Output {
@@ -29,9 +32,21 @@ struct Output {
     let q = quads[instance]; let p = corners[vertex];
     let logical = q.origin_x.xy + p.x * q.origin_x.zw + p.y * q.axis_y;
     let screen = frame.viewport.xy + logical / frame.size.xy * frame.viewport.zw;
+    var clip = vec2(screen.x * 2. - 1., 1. - screen.y * 2.);
     let corner = q.corners[u32(p.x) + 2u * u32(p.y)];
-    let uv = q.source.xy + p * q.source.zw;
-    return Output(vec4(screen.x * 2. - 1., 1. - screen.y * 2., 0., 1.), q.color * unpack4x8unorm(corner),
+    var uv = vec2(0.);
+    if (q.effects.x & (1u << 20u)) != 0u {
+        // As a standard sprite pipeline: normalized coordinates per vertex
+        // (region start plus corner times region size), and, when the canvas
+        // maps one-to-one onto the target, clip = pixel * (2 / extent) - 1.
+        let region = q.source / vec2<f32>(textureDimensions(image)).xyxy;
+        uv = region.xy + p * region.zw;
+        if frame.origin.z > 0. {
+            let pixel = frame.origin.xy + logical;
+            clip = vec2(pixel.x * (2. / frame.origin.z) - 1., -(pixel.y * (2. / frame.origin.w) - 1.));
+        }
+    }
+    return Output(vec4(clip, 0., 1.), q.color * unpack4x8unorm(corner),
         q.clip, q.effects, q.origin_x, q.axis_y, q.source, uv);
 }
 @fragment fn fragment(input: Output) -> @location(0) vec4<f32> {
@@ -48,7 +63,7 @@ struct Output {
     let size = vec2<i32>(textureDimensions(image));
     var texel: vec4<f32>;
     if (input.effects.x & (1u << 20u)) != 0u {
-        texel = textureSampleLevel(image, image_sampler, input.uv / vec2<f32>(size), 0.);
+        texel = textureSampleLevel(image, image_sampler, input.uv, 0.);
     } else if (input.effects.x & (1u << 19u)) != 0u {
         texel = textureSampleLevel(image, image_sampler, t / vec2<f32>(size), 0.);
     } else {
