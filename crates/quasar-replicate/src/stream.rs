@@ -35,6 +35,36 @@
 //!
 //! The TCP transport of the Quasar endpoints ([`TcpServerTransport`](crate::TcpServerTransport))
 //! is itself a [`StreamConnection`] with [`LengthPrefixed::u32_le`] framing.
+//!
+//! For a game's own connection loop, a [`StreamConnection`] also gives:
+//!
+//! * Send tracking: [`send`](StreamConnection::send) returns a sequence
+//!   number and [`written`](StreamConnection::written) the highest one whose
+//!   bytes the stream has fully taken (order a close after a goodbye
+//!   packet, or signal flow control).
+//! * Typed errors: [`try_next_packet`](StreamConnection::try_next_packet)
+//!   returns a [`StreamError`] (framing or transform, with the
+//!   `io::Error`) and leaves the connection open, so the game can answer
+//!   (a disconnect packet with a reason) before it closes.
+//!   [`next_packet`](StreamConnection::next_packet) still closes by itself.
+//! * Raw bytes: [`peek_raw`](StreamConnection::peek_raw) and
+//!   [`take_raw`](StreamConnection::take_raw) read undecoded bytes (sniff a
+//!   legacy ping or proxy header before choosing a framing), and
+//!   [`set_unframed`](StreamConnection::set_unframed) runs the connection
+//!   raw for good (a console).
+//! * Wire sizes: [`last_frame_received`](StreamConnection::last_frame_received)
+//!   and [`last_frame_sent`](StreamConnection::last_frame_sent).
+//! * External readiness: [`fill`](StreamConnection::fill) and
+//!   [`flush`](StreamConnection::flush) read and write until the stream
+//!   says `WouldBlock`, so they are safe under edge-triggered polling
+//!   (register [`stream_mut`](StreamConnection::stream_mut) with your own
+//!   poller). The exception is a full read buffer: `fill` then returns
+//!   `true` and must be called again once packets were taken, without
+//!   waiting for a new readiness event.
+//!
+//! [`packet_link_pair`] joins two in-process ends with the same interface
+//! but no bytes at all (a listen server and its local client), with
+//! optional simulated latency and jitter.
 
 use crate::endpoint::ConnectionId;
 use std::collections::{BTreeMap, VecDeque};
@@ -269,12 +299,58 @@ pub struct StreamStats {
     pub read_backlog: usize,
 }
 
+/// Which step rejected a received packet ([`StreamError`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamErrorKind {
+    /// The [`Framing`] (a bad or oversized length).
+    Framing,
+    /// The [`PacketTransform`] (a bad compressed packet, say).
+    Transform,
+}
+
+/// A received packet the connection could not decode
+/// ([`StreamConnection::try_next_packet`]).
+#[derive(Debug)]
+pub struct StreamError {
+    pub kind: StreamErrorKind,
+    /// The error the framing or transform returned, kind and inner error
+    /// kept.
+    pub error: io::Error,
+}
+
+impl std::fmt::Display for StreamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.kind {
+            StreamErrorKind::Framing => write!(f, "bad frame: {}", self.error),
+            StreamErrorKind::Transform => write!(f, "bad packet: {}", self.error),
+        }
+    }
+}
+
+impl std::error::Error for StreamError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 /// One framed connection over a byte stream.
 ///
 /// Usable alone (a client) or through [`StreamServer`].
 pub struct StreamConnection<S: ByteStream, St> {
     stream: S,
-    framing: Box<dyn Framing>,
+    /// `None`: unframed ([`set_unframed`](Self::set_unframed)).
+    framing: Option<Box<dyn Framing>>,
+    /// Sequence number of the last queued packet.
+    sent_seq: u64,
+    /// Highest sequence number fully written.
+    written_seq: u64,
+    /// Bytes ever queued and ever written.
+    queued_total: u64,
+    written_total: u64,
+    /// End offset (in `queued_total` terms) of each packet not yet written.
+    pending_ends: VecDeque<(u64, u64)>,
+    last_frame_received: usize,
+    last_frame_sent: usize,
     /// Received bytes not yet decoded, as they came off the stream.
     raw: Vec<u8>,
     /// The same bytes deciphered with the current inbound cipher.
@@ -301,7 +377,14 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
     fn with_boxed(stream: S, framing: Box<dyn Framing>, stage: St, now: Option<u64>) -> Self {
         Self {
             stream,
-            framing,
+            framing: Some(framing),
+            sent_seq: 0,
+            written_seq: 0,
+            queued_total: 0,
+            written_total: 0,
+            pending_ends: VecDeque::new(),
+            last_frame_received: 0,
+            last_frame_sent: 0,
             raw: Vec::new(),
             plain: Vec::new(),
             write: Vec::new(),
@@ -369,7 +452,97 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
 
     /// Replaces the framing from the next packet on.
     pub fn set_framing(&mut self, framing: impl Framing + 'static) {
-        self.framing = Box::new(framing);
+        self.framing = Some(Box::new(framing));
+    }
+
+    /// Drops the framing: from now on [`send`](Self::send) writes each
+    /// packet's bytes as they are (no packet transform; the outbound cipher
+    /// still applies), and [`next_packet`](Self::next_packet) returns every
+    /// byte received so far as one packet. [`set_framing`](Self::set_framing)
+    /// turns framing back on.
+    pub fn set_unframed(&mut self) {
+        self.framing = None;
+    }
+
+    /// Whether a framing is set.
+    pub fn is_framed(&self) -> bool {
+        self.framing.is_some()
+    }
+
+    /// Received bytes not yet decoded into packets, deciphered with the
+    /// current inbound cipher (look at the first bytes before choosing a
+    /// framing).
+    pub fn peek_raw(&self) -> &[u8] {
+        &self.plain
+    }
+
+    /// Takes up to `n` undecoded bytes ([`peek_raw`](Self::peek_raw)) off
+    /// the front of the read buffer.
+    pub fn take_raw(&mut self, n: usize) -> Vec<u8> {
+        let n = n.min(self.plain.len());
+        self.raw.drain(..n);
+        self.plain.drain(..n).collect()
+    }
+
+    /// Queues `bytes` without framing or packet transform (the outbound
+    /// cipher still applies), for example a reply to a sniffed legacy
+    /// request. Returns its sequence number like [`send`](Self::send).
+    pub fn send_raw(&mut self, bytes: &[u8]) -> io::Result<u64> {
+        if self.closed.is_some() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        let start = self.write.len();
+        self.write.extend_from_slice(bytes);
+        Ok(self.queued(start))
+    }
+
+    /// Enciphers what was just queued after `start`, and numbers it.
+    fn queued(&mut self, start: usize) -> u64 {
+        if let Some(cipher) = &mut self.cipher_out {
+            cipher.apply(&mut self.write[start..]);
+        }
+        let len = self.write.len() - start;
+        self.last_frame_sent = len;
+        self.queued_total += len as u64;
+        self.sent_seq += 1;
+        if len == 0 {
+            // Nothing to wait for.
+            if self.pending_ends.is_empty() {
+                self.written_seq = self.sent_seq;
+            } else {
+                self.pending_ends
+                    .push_back((self.sent_seq, self.queued_total));
+            }
+        } else {
+            self.pending_ends
+                .push_back((self.sent_seq, self.queued_total));
+        }
+        self.sent_seq
+    }
+
+    /// Sequence number of the last packet queued (0 before the first).
+    pub fn sent(&self) -> u64 {
+        self.sent_seq
+    }
+
+    /// The highest sequence number whose bytes the stream has fully taken
+    /// (every earlier packet is written too).
+    pub fn written(&self) -> u64 {
+        self.written_seq
+    }
+
+    /// Wire bytes of the last packet received: its whole frame, length
+    /// prefix included, as it came off the stream (compressed size).
+    pub fn last_frame_received(&self) -> usize {
+        self.last_frame_received
+    }
+
+    /// Wire bytes of the last packet queued, as [`last_frame_received`]
+    /// counts them.
+    ///
+    /// [`last_frame_received`]: Self::last_frame_received
+    pub fn last_frame_sent(&self) -> usize {
+        self.last_frame_sent
     }
 
     /// Traffic counters.
@@ -399,31 +572,44 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
     }
 
     /// Queues a packet: transform, frame, encipher. Written on the next
-    /// [`flush`](Self::flush) (or [`update`](Self::update)).
-    pub fn send(&mut self, packet: &[u8]) -> io::Result<()> {
+    /// [`flush`](Self::flush) (or [`update`](Self::update)). Returns the
+    /// packet's sequence number (1, 2, ...; see [`written`](Self::written)).
+    /// Unframed ([`set_unframed`](Self::set_unframed)), the bytes go as
+    /// they are.
+    pub fn send(&mut self, packet: &[u8]) -> io::Result<u64> {
         if self.closed.is_some() {
             return Err(io::ErrorKind::NotConnected.into());
         }
+        let Some(framing) = &mut self.framing else {
+            self.stats.packets_sent += 1;
+            return self.send_raw(packet);
+        };
         let packet = match &mut self.transform {
             Some(t) => t.encode(packet.to_vec())?,
             None => packet.to_vec(),
         };
         let start = self.write.len();
-        self.framing.encode(&packet, &mut self.write)?;
-        if let Some(cipher) = &mut self.cipher_out {
-            cipher.apply(&mut self.write[start..]);
-        }
+        framing.encode(&packet, &mut self.write)?;
         self.stats.packets_sent += 1;
-        Ok(())
+        Ok(self.queued(start))
     }
 
-    /// Writes what the stream takes without blocking.
-    pub fn flush(&mut self, now: u64) {
+    /// Writes what the stream takes, until it says `WouldBlock`. Returns
+    /// whether everything queued is written.
+    pub fn flush(&mut self, now: u64) -> bool {
         while !self.write.is_empty() && self.closed.is_none() {
             match self.stream.write(&self.write) {
                 Ok(0) => self.close("connection closed"),
                 Ok(n) => {
                     self.write.drain(..n);
+                    self.written_total += n as u64;
+                    while let Some(&(seq, end)) = self.pending_ends.front() {
+                        if end > self.written_total {
+                            break;
+                        }
+                        self.written_seq = seq;
+                        self.pending_ends.pop_front();
+                    }
                     self.count(now, 0, n);
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
@@ -432,13 +618,19 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
             }
         }
         let _ = self.stream.flush();
+        self.write.is_empty()
     }
 
-    /// Reads what the stream has without blocking, up to the read buffer
-    /// limit.
-    pub fn fill(&mut self, now: u64, max_read_buffer: usize) {
+    /// Reads what the stream has, until it says `WouldBlock` or the read
+    /// buffer holds `max_read_buffer` bytes. Returns `true` when it stopped
+    /// at that limit: call it again after taking packets, since the stream
+    /// may have more without signalling readiness again.
+    pub fn fill(&mut self, now: u64, max_read_buffer: usize) -> bool {
         let mut buf = [0u8; 16 * 1024];
-        while self.closed.is_none() && self.raw.len() < max_read_buffer {
+        while self.closed.is_none() {
+            if self.raw.len() >= max_read_buffer {
+                return true;
+            }
             match self.stream.read(&mut buf) {
                 Ok(0) => self.close("connection closed"),
                 Ok(n) => {
@@ -456,6 +648,7 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
                 Err(e) => self.close(closed_reason(&e)),
             }
         }
+        false
     }
 
     fn count(&mut self, now: u64, received: usize, sent: usize) {
@@ -471,36 +664,60 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
     }
 
     /// The next whole packet already received, with the stage it arrived
-    /// in, or `None`. A framing or transform error closes the connection.
+    /// in, or `None`. A framing or transform error closes the connection
+    /// (use [`try_next_packet`](Self::try_next_packet) to answer first).
     /// Bytes still buffered after a close are delivered first.
     pub fn next_packet(&mut self) -> Option<(St, Vec<u8>)> {
-        let frame = match self.framing.decode(&self.plain) {
-            Ok(Some(frame)) => frame,
-            Ok(None) => return None,
-            Err(e) => {
-                self.close(format!("bad frame: {e}"));
+        match self.try_next_packet() {
+            Ok(packet) => packet,
+            Err(error) => {
+                self.close(error.to_string());
                 self.raw.clear();
                 self.plain.clear();
-                return None;
+                None
+            }
+        }
+    }
+
+    /// Like [`next_packet`](Self::next_packet), but a framing or transform
+    /// error comes back typed and the connection stays open: the game may
+    /// send a reply, then [`close`](Self::close). After a framing error the
+    /// undecodable bytes stay buffered, so the same error comes back until
+    /// the game closes or takes them ([`take_raw`](Self::take_raw)); after
+    /// a transform error the bad packet is gone.
+    pub fn try_next_packet(&mut self) -> Result<Option<(St, Vec<u8>)>, StreamError> {
+        let Some(framing) = &mut self.framing else {
+            if self.plain.is_empty() {
+                return Ok(None);
+            }
+            let n = self.plain.len();
+            self.last_frame_received = n;
+            self.stats.packets_received += 1;
+            return Ok(Some((self.stage, self.take_raw(n))));
+        };
+        let frame = match framing.decode(&self.plain) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                return Err(StreamError {
+                    kind: StreamErrorKind::Framing,
+                    error,
+                });
             }
         };
         let packet = self.plain[frame.packet.clone()].to_vec();
         self.raw.drain(..frame.consumed);
         self.plain.drain(..frame.consumed);
+        self.last_frame_received = frame.consumed;
         let packet = match &mut self.transform {
-            Some(t) => match t.decode(packet) {
-                Ok(packet) => packet,
-                Err(e) => {
-                    self.close(format!("bad packet: {e}"));
-                    self.raw.clear();
-                    self.plain.clear();
-                    return None;
-                }
-            },
+            Some(t) => t.decode(packet).map_err(|error| StreamError {
+                kind: StreamErrorKind::Transform,
+                error,
+            })?,
             None => packet,
         };
         self.stats.packets_received += 1;
-        Some((self.stage, packet))
+        Ok(Some((self.stage, packet)))
     }
 
     /// Flushes, reads, and closes on idle timeout or a full write buffer.
@@ -656,9 +873,10 @@ impl<L: StreamListener, St: Copy> StreamServer<L, St> {
         }
     }
 
-    /// Queues a packet on a connection. An error (a packet the framing
+    /// Queues a packet on a connection and returns its sequence number
+    /// ([`StreamConnection::written`]). An error (a packet the framing
     /// can't carry) leaves the connection open.
-    pub fn send(&mut self, id: ConnectionId, packet: &[u8]) -> io::Result<()> {
+    pub fn send(&mut self, id: ConnectionId, packet: &[u8]) -> io::Result<u64> {
         match self.connection_mut(id) {
             Some(conn) => conn.send(packet),
             None => Err(io::ErrorKind::NotConnected.into()),
@@ -724,6 +942,39 @@ impl<L: StreamListener, St: Copy> StreamServer<L, St> {
             if let Some((stage, packet)) = accepted.conn.next_packet() {
                 self.cursor = Some(id);
                 return Some((id, stage, packet));
+            }
+        }
+        self.reap();
+        None
+    }
+
+    /// Like [`receive`](Self::receive), but a packet a connection can't
+    /// decode comes back as its [`StreamError`] with the connection left
+    /// open ([`StreamConnection::try_next_packet`]): answer, then
+    /// [`disconnect`](Self::disconnect) it.
+    pub fn receive_checked(&mut self) -> Option<(ConnectionId, St, Result<Vec<u8>, StreamError>)> {
+        let ids: Vec<ConnectionId> = self.connections.keys().copied().collect();
+        if ids.is_empty() {
+            return None;
+        }
+        let start = self
+            .cursor
+            .and_then(|c| ids.iter().position(|id| *id > c))
+            .unwrap_or(0);
+        for i in 0..ids.len() {
+            let id = ids[(start + i) % ids.len()];
+            let conn = &mut self.connections.get_mut(&id).expect("listed").conn;
+            let stage = conn.stage();
+            match conn.try_next_packet() {
+                Ok(Some((stage, packet))) => {
+                    self.cursor = Some(id);
+                    return Some((id, stage, Ok(packet)));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.cursor = Some(id);
+                    return Some((id, stage, Err(error)));
+                }
             }
         }
         self.reap();
@@ -884,5 +1135,193 @@ impl StreamListener for MemoryListener {
             self.next += 1;
             (stream, addr)
         }))
+    }
+}
+
+/// Simulated delivery of a [`packet_link_pair`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PacketLinkConfig {
+    /// Each packet arrives this many ms after it was sent (on the
+    /// receiver's clock, from [`PacketLink::update`]).
+    pub latency_ms: u64,
+    /// Plus a deterministic random extra of up to this many ms. Packets
+    /// still arrive in order.
+    pub jitter_ms: u64,
+    /// Seed of the jitter.
+    pub seed: u64,
+}
+
+#[derive(Default)]
+struct LinkDirection {
+    /// (due time, sequence number, packet).
+    packets: VecDeque<(u64, u64, Vec<u8>)>,
+    /// Highest sequence number the receiver took.
+    delivered: u64,
+}
+
+#[derive(Default)]
+struct LinkShared {
+    directions: [LinkDirection; 2],
+    closed: Option<String>,
+}
+
+/// One end of an in-process packet link ([`packet_link_pair`]): the same
+/// `send` / `next_packet` / stage / close interface as a
+/// [`StreamConnection`], carrying whole packets with no framing, packet
+/// transform or cipher.
+pub struct PacketLink<St> {
+    shared: Arc<Mutex<LinkShared>>,
+    /// The direction this end sends on.
+    side: usize,
+    stage: St,
+    config: PacketLinkConfig,
+    random: u64,
+    now: u64,
+    sent_seq: u64,
+    last_due: u64,
+    stats: StreamStats,
+}
+
+/// Two joined [`PacketLink`] ends, both starting in `stage` (a listen
+/// server and its in-process client).
+pub fn packet_link_pair<St: Copy>(
+    stage: St,
+    config: PacketLinkConfig,
+) -> (PacketLink<St>, PacketLink<St>) {
+    let shared = Arc::new(Mutex::new(LinkShared::default()));
+    let end = |side: usize| PacketLink {
+        shared: shared.clone(),
+        side,
+        stage,
+        config,
+        random: (config.seed ^ (side as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)) | 1,
+        now: 0,
+        sent_seq: 0,
+        last_due: 0,
+        stats: StreamStats::default(),
+    };
+    (end(0), end(1))
+}
+
+impl<St: Copy> PacketLink<St> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, LinkShared> {
+        self.shared.lock().expect("packet link")
+    }
+
+    /// Advances this end's clock (ms, any clock that only moves forward):
+    /// packets sent from now on are due relative to it, and received
+    /// packets are delivered once it reaches their due time.
+    pub fn update(&mut self, now: u64) {
+        self.now = self.now.max(now);
+    }
+
+    /// The current stage.
+    pub fn stage(&self) -> St {
+        self.stage
+    }
+
+    /// Moves to `stage`; packets taken from now on carry it.
+    pub fn set_stage(&mut self, stage: St) {
+        self.stage = stage;
+    }
+
+    /// Queues a packet for the other end and returns its sequence number.
+    pub fn send(&mut self, packet: &[u8]) -> io::Result<u64> {
+        let shared = self.shared.clone();
+        let mut shared = shared.lock().expect("packet link");
+        if shared.closed.is_some() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        let jitter = if self.config.jitter_ms == 0 {
+            0
+        } else {
+            // xorshift64
+            self.random ^= self.random << 13;
+            self.random ^= self.random >> 7;
+            self.random ^= self.random << 17;
+            self.random % (self.config.jitter_ms + 1)
+        };
+        let due = (self.now + self.config.latency_ms + jitter).max(self.last_due);
+        self.last_due = due;
+        self.sent_seq += 1;
+        let seq = self.sent_seq;
+        shared.directions[self.side]
+            .packets
+            .push_back((due, seq, packet.to_vec()));
+        drop(shared);
+        self.stats.packets_sent += 1;
+        self.stats.bytes_sent += packet.len() as u64;
+        Ok(seq)
+    }
+
+    /// Sequence number of the last packet sent (0 before the first).
+    pub fn sent(&self) -> u64 {
+        self.sent_seq
+    }
+
+    /// The highest sequence number the other end has taken.
+    pub fn written(&self) -> u64 {
+        self.lock().directions[self.side].delivered
+    }
+
+    /// The next packet that has arrived, with this end's stage. Packets
+    /// sent before a close are still delivered.
+    pub fn next_packet(&mut self) -> Option<(St, Vec<u8>)> {
+        let mut shared = self.lock();
+        let incoming = &mut shared.directions[1 - self.side];
+        let due = incoming.packets.front()?.0;
+        if due > self.now {
+            return None;
+        }
+        let (_, seq, packet) = incoming.packets.pop_front().expect("front");
+        incoming.delivered = seq;
+        drop(shared);
+        self.stats.packets_received += 1;
+        self.stats.bytes_received += packet.len() as u64;
+        Some((self.stage, packet))
+    }
+
+    /// Same as [`next_packet`](Self::next_packet) (a link never fails to
+    /// decode), for code shared with [`StreamConnection`].
+    pub fn try_next_packet(&mut self) -> Result<Option<(St, Vec<u8>)>, StreamError> {
+        Ok(self.next_packet())
+    }
+
+    /// Packets waiting for this end, arrived or not.
+    pub fn incoming(&self) -> usize {
+        self.lock().directions[1 - self.side].packets.len()
+    }
+
+    /// Payload counters (no wire overhead).
+    pub fn stats(&self) -> StreamStats {
+        self.stats
+    }
+
+    /// Closes both ends with a reason.
+    pub fn close(&mut self, reason: impl Into<String>) {
+        let mut shared = self.lock();
+        if shared.closed.is_none() {
+            shared.closed = Some(reason.into());
+        }
+    }
+
+    /// Why the link closed, once either end closed it.
+    pub fn closed(&self) -> Option<String> {
+        self.lock().closed.clone()
+    }
+
+    /// Whether the link is open.
+    pub fn is_open(&self) -> bool {
+        self.lock().closed.is_none()
+    }
+}
+
+impl<St> Drop for PacketLink<St> {
+    fn drop(&mut self) {
+        if let Ok(mut shared) = self.shared.lock()
+            && shared.closed.is_none()
+        {
+            shared.closed = Some("connection closed".into());
+        }
     }
 }

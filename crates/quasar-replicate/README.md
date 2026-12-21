@@ -30,7 +30,10 @@ Client/server networking for the Quasar engine layer.
 * Byte-stream connections (`stream`): the plumbing under a game's own
   wire protocol (game-defined framing, stages, stream ciphers and packet
   transforms, with no engine handshake or keepalive), for speaking an
-  existing protocol byte for byte.
+  existing protocol byte for byte. Sends are numbered with write
+  completion, decode errors come back typed without closing, raw bytes can
+  be read before framing, and `packet_link_pair` joins in-process ends
+  without bytes.
 
 Endpoints create no threads: call `update(now_ms)` each tick.
 

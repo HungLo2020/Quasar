@@ -116,6 +116,33 @@ a time in arrival order. The game supplies what defines its protocol:
 TCP transport of `Server`/`Client` is itself a `StreamConnection` with
 `u32` framing.
 
+A game that runs its own connection loop gets more control per connection:
+
+- `send` returns a sequence number, and `written()` is the highest one whose
+  bytes the stream has fully taken, so a game can close right after its
+  goodbye packet is out or signal flow control. `last_frame_sent` and
+  `last_frame_received` give each packet's wire size (prefix and
+  compression included).
+- `try_next_packet` returns a typed `StreamError` (`kind` is `Framing` or
+  `Transform`, `error` the `io::Error`) and leaves the connection open, so
+  the game can send a disconnect packet with a reason before it closes.
+  `next_packet` still closes by itself. `StreamServer::receive_checked` is
+  the server version.
+- `peek_raw` and `take_raw(n)` read undecoded bytes before any framing (to
+  sniff a legacy ping or proxy header), `send_raw` writes bytes unframed,
+  and `set_unframed` runs the connection raw for good (an admin console):
+  each read becomes one packet and sends go as they are.
+- `fill` and `flush` read and write until the stream says `WouldBlock`, so
+  they are safe with an edge-triggered poller registered on `stream_mut()`.
+  `fill` returns `true` when it stopped at the read-buffer limit instead:
+  call it again after taking packets.
+
+`packet_link_pair(stage, PacketLinkConfig)` joins two in-process ends with
+the same `send` / `next_packet` / stage / `written` / close interface but no
+bytes at all: whole packets, no framing, transform or cipher. That suits a
+listen server and its local client. `latency_ms` and `jitter_ms` delay
+delivery on the receiver's clock (`update(now)`), in order.
+
 ### Prediction and lag compensation
 
 `Prediction<M>` runs a game's `PredictionModel` (state, input, `step`) on

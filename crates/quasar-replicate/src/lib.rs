@@ -58,9 +58,10 @@ pub use replication::{
     Value, ViewStats,
 };
 pub use stream::{
-    ByteStream, Framing, LengthPrefix, LengthPrefixed, MemoryConnector, MemoryListener,
-    MemoryStream, PacketTransform, StreamCipher, StreamConfig, StreamConnection, StreamEvent,
-    StreamListener, StreamServer, StreamStats, memory_stream_pair,
+    ByteStream, Frame, Framing, LengthPrefix, LengthPrefixed, MemoryConnector, MemoryListener,
+    MemoryStream, PacketLink, PacketLinkConfig, PacketTransform, StreamCipher, StreamConfig,
+    StreamConnection, StreamError, StreamErrorKind, StreamEvent, StreamListener, StreamServer,
+    StreamStats, memory_stream_pair, packet_link_pair,
 };
 pub use tcp::{TcpClientTransport, TcpServerTransport};
 pub use wire::{Reader, Writer};

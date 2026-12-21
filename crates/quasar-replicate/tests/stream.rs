@@ -317,3 +317,187 @@ fn stream_server_over_tcp() {
     assert_eq!((stage, packet.len()), (State::Login, 70_000));
     assert!(matches!(server.addr(id), Some(a) if a.ip().is_loopback()));
 }
+
+/// Accepts at most `budget` bytes per write call, then blocks.
+struct Trickle {
+    budget: usize,
+    written: Vec<u8>,
+}
+impl io::Read for Trickle {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+}
+impl io::Write for Trickle {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.budget == 0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let n = data.len().min(self.budget);
+        self.budget -= n;
+        self.written.extend_from_slice(&data[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn sends_are_numbered_and_reported_once_fully_written() {
+    let stream = Trickle {
+        budget: 0,
+        written: Vec::new(),
+    };
+    let mut conn = StreamConnection::new(stream, framing(), State::Play);
+    conn.set_packet_transform(Some(Box::new(Threshold(64))));
+    assert_eq!(conn.send(&[1; 10]).unwrap(), 1);
+    // 1-byte VarInt prefix + 1-byte header + 10 bytes.
+    assert_eq!(conn.last_frame_sent(), 12);
+    assert_eq!(conn.send(&[7; 200]).unwrap(), 2);
+    // Compressed: 2 runs (255 max) -> header (2 bytes) + 2 pairs.
+    assert_eq!(conn.last_frame_sent(), 1 + 2 + 2);
+    assert_eq!(conn.send(&[2; 3]).unwrap(), 3);
+    assert_eq!((conn.sent(), conn.written()), (3, 0));
+    assert!(!conn.flush(0));
+    conn.stream_mut().budget = 13; // the first packet and one byte more
+    assert!(!conn.flush(1));
+    assert_eq!(conn.written(), 1);
+    conn.stream_mut().budget = 4;
+    conn.flush(2);
+    assert_eq!(conn.written(), 2);
+    conn.stream_mut().budget = 100;
+    assert!(conn.flush(3));
+    assert_eq!(conn.written(), 3);
+    assert_eq!(
+        conn.stats().bytes_sent as usize,
+        conn.stream().written.len()
+    );
+}
+
+#[test]
+fn errors_come_back_typed_and_raw_bytes_can_be_read_first() {
+    let (mut peer, ours) = memory_stream_pair();
+    use std::io::Write;
+    let mut conn = StreamConnection::new(ours, framing(), State::Handshake);
+    let config = StreamConfig {
+        idle_timeout_ms: None,
+        ..StreamConfig::default()
+    };
+    // A legacy request sniffed before any framing applies.
+    peer.write_all(&[0xfe, 0x01]).unwrap();
+    conn.update(0, &config);
+    assert_eq!(conn.peek_raw(), &[0xfe, 0x01]);
+    assert_eq!(conn.take_raw(1), vec![0xfe]);
+    assert_eq!(conn.take_raw(9), vec![0x01]);
+    assert!(conn.peek_raw().is_empty());
+    conn.send_raw(b"legacy reply").unwrap();
+    // A bad length: typed error, connection still open, error repeats
+    // until the game acts.
+    peer.write_all(&[0xff, 0xff, 0xff, 0x7f]).unwrap();
+    conn.update(1, &config);
+    let error = conn.try_next_packet().unwrap_err();
+    assert_eq!(error.kind, StreamErrorKind::Framing);
+    assert!(conn.is_open());
+    assert!(conn.try_next_packet().is_err());
+    // The game answers, then closes.
+    conn.send(b"disconnect: bad frame").unwrap();
+    conn.flush(2);
+    conn.close(error.to_string());
+    let mut got = vec![0u8; 64];
+    let n = io::Read::read(&mut peer, &mut got).unwrap();
+    assert!(got[..n].starts_with(b"legacy reply"));
+    assert!(got[..n].ends_with(b"disconnect: bad frame"));
+
+    // A bad compressed packet: the frame is consumed, the next one reads.
+    let (mut peer, ours) = memory_stream_pair();
+    let mut conn = StreamConnection::new(ours, framing(), State::Play);
+    conn.set_packet_transform(Some(Box::new(Threshold(64))));
+    let mut wire = Vec::new();
+    framing().encode(&[5, 2, 9], &mut wire).unwrap(); // claims 5 bytes, decodes 2
+    framing().encode(&[0, 42], &mut wire).unwrap();
+    peer.write_all(&wire).unwrap();
+    conn.update(0, &config);
+    let error = conn.try_next_packet().unwrap_err();
+    assert_eq!(error.kind, StreamErrorKind::Transform);
+    assert_eq!(error.error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(
+        conn.try_next_packet().unwrap(),
+        Some((State::Play, vec![42]))
+    );
+    assert_eq!(conn.last_frame_received(), 3);
+
+    // Unframed: whatever arrived is one packet, sends go as they are.
+    let (mut peer, ours) = memory_stream_pair();
+    let mut conn = StreamConnection::new(ours, framing(), State::Play);
+    conn.set_unframed();
+    assert!(!conn.is_framed());
+    peer.write_all(b"list\n").unwrap();
+    conn.update(0, &config);
+    assert_eq!(conn.next_packet(), Some((State::Play, b"list\n".to_vec())));
+    conn.send(b"ok\n").unwrap();
+    conn.flush(1);
+    let n = io::Read::read(&mut peer, &mut got).unwrap();
+    assert_eq!(&got[..n], b"ok\n");
+}
+
+#[test]
+fn a_stream_server_can_report_bad_packets_without_closing() {
+    let mut server = StreamServer::new(
+        MemoryListener::new(),
+        StreamConfig::default(),
+        framing,
+        State::Play,
+    );
+    let mut client = server.listener().connect();
+    server.update(0).unwrap();
+    let id = server.connections()[0];
+    use std::io::Write;
+    client.write_all(&[0xff, 0xff, 0xff, 0x7f]).unwrap();
+    server.update(1).unwrap();
+    let (got, stage, result) = server.receive_checked().unwrap();
+    assert_eq!((got, stage), (id, State::Play));
+    assert_eq!(result.unwrap_err().kind, StreamErrorKind::Framing);
+    assert!(server.connection(id).unwrap().is_open());
+    server.disconnect(id, "bad frame");
+    assert!(server.connections().is_empty());
+}
+
+#[test]
+fn packet_links_carry_packets_in_order_with_latency() {
+    let config = PacketLinkConfig {
+        latency_ms: 50,
+        jitter_ms: 20,
+        seed: 7,
+    };
+    let (mut server, mut client) = packet_link_pair(State::Login, config);
+    for i in 0..10u8 {
+        assert_eq!(client.send(&[i]).unwrap(), u64::from(i) + 1);
+    }
+    server.update(49);
+    assert_eq!(server.next_packet(), None);
+    assert_eq!(server.incoming(), 10);
+    server.update(100);
+    server.set_stage(State::Play);
+    let got: Vec<u8> = std::iter::from_fn(|| server.next_packet())
+        .map(|(stage, p)| {
+            assert_eq!(stage, State::Play);
+            p[0]
+        })
+        .collect();
+    assert_eq!(got, (0..10).collect::<Vec<u8>>());
+    assert_eq!(client.written(), 10);
+    server.send(b"bye").unwrap();
+    server.close("done");
+    assert!(client.send(b"late").is_err());
+    client.update(200);
+    // Sent before the close: still delivered.
+    assert_eq!(client.next_packet(), Some((State::Login, b"bye".to_vec())));
+    assert_eq!(client.closed().as_deref(), Some("done"));
+    // Without latency packets arrive at once.
+    let (mut a, mut b) = packet_link_pair((), PacketLinkConfig::default());
+    a.send(b"x").unwrap();
+    assert_eq!(b.next_packet(), Some(((), b"x".to_vec())));
+    drop(a);
+    assert!(!b.is_open());
+}
