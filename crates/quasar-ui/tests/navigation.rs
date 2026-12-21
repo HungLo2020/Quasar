@@ -312,3 +312,151 @@ fn a_game_navigator_picks_the_arrow_target() {
     key(&mut ui, |i| i.up = true);
     assert_eq!(ui.focused(), Some(ids[2]));
 }
+
+/// Adds the grid of [`grid`] to `ui` again, keyed `b0`..`b5`.
+fn rebuild(ui: &mut Ui) -> Vec<NodeId> {
+    let root = ui.add_root(
+        Widget::Panel {
+            layout: PanelLayout::Grid {
+                columns: 2,
+                gap: 10.0,
+            },
+            padding: Edges::ZERO,
+            clip: true,
+            scrollable: false,
+        },
+        LayoutItem::size(Length::fixed(210.0), Length::fixed(110.0)),
+        Layer::Normal,
+        false,
+    );
+    (0..6)
+        .map(|n| {
+            let id = ui
+                .add_child(
+                    root,
+                    button(n),
+                    LayoutItem::size(Length::fixed(100.0), Length::fixed(30.0)),
+                )
+                .unwrap();
+            ui.set_key(id, Some(format!("b{n}"))).unwrap();
+            id
+        })
+        .collect()
+}
+
+#[test]
+fn removing_the_focused_node_leaves_a_focus_anchor() {
+    // Directional: arrows move from the removed node's rectangle.
+    for (arrow, expected) in [(0, 2), (1, 5), (2, 1)] {
+        let (mut ui, ids) = grid();
+        ui.set_focus_navigation(FocusNavigation::Directional);
+        ui.focus(Some(ids[3]));
+        let was = rect(&ui, ids[3]);
+        ui.remove(ids[3]).unwrap();
+        update(&mut ui, UiInput::default());
+        assert_eq!(ui.focused(), None);
+        let anchor = ui.focus_anchor().unwrap();
+        assert_eq!((anchor.rect, anchor.order), (was, Some(3)));
+        assert!(ui.node(ids[3]).is_none());
+        key(&mut ui, |i| match arrow {
+            0 => i.left = true,
+            1 => i.down = true,
+            _ => i.up = true,
+        });
+        assert_eq!(ui.focused(), Some(ids[expected]), "arrow {arrow}");
+        assert!(ui.focus_anchor().is_none(), "cleared once focus lands");
+    }
+    // Tree order: next is the node now in its place, previous the one
+    // before it.
+    for (next, expected) in [(true, 4), (false, 2)] {
+        let (mut ui, ids) = grid();
+        ui.focus(Some(ids[3]));
+        ui.remove(ids[3]).unwrap();
+        update(&mut ui, UiInput::default());
+        key(&mut ui, |i| {
+            i.next = next;
+            i.previous = !next;
+        });
+        assert_eq!(ui.focused(), Some(ids[expected]));
+    }
+    // Pointer input clears the anchor; then arrows start as from nothing.
+    let (mut ui, ids) = grid();
+    ui.focus(Some(ids[3]));
+    ui.remove(ids[3]).unwrap();
+    update(
+        &mut ui,
+        UiInput {
+            pointer: Some(Vec2::new(390.0, 290.0)),
+            ..UiInput::default()
+        },
+    );
+    assert!(ui.focus_anchor().is_none());
+}
+
+#[test]
+fn a_rebuilt_node_with_the_same_key_takes_focus() {
+    let mut ui = Ui::new(Theme::retro());
+    let ids = rebuild(&mut ui);
+    update(&mut ui, UiInput::default());
+    ui.focus(Some(ids[4]));
+    // Rebuild in place: everything goes, then comes back with new ids.
+    ui.clear();
+    assert!(ui.roots().is_empty() && ui.focused().is_none());
+    assert_eq!(ui.focus_anchor().unwrap().key.as_deref(), Some("b4"));
+    let again = rebuild(&mut ui);
+    assert_ne!(again[4], ids[4]);
+    update(&mut ui, UiInput::default());
+    assert_eq!(ui.focused(), Some(again[4]), "restored with no input");
+    assert!(ui.focus_anchor().is_none());
+    assert_eq!(ui.node_with_key("b4"), Some(again[4]));
+    assert_eq!(ui.key(again[4]), Some("b4"));
+    // A rebuild without that key keeps the anchor for the arrows.
+    ui.clear();
+    let mut partial = rebuild(&mut ui);
+    ui.remove(partial.remove(4)).unwrap();
+    update(&mut ui, UiInput::default());
+    assert_eq!(ui.focused(), None);
+    assert!(ui.focus_anchor().is_some());
+    // A fresh Ui takes the old one's memory.
+    let memory = {
+        ui.focus(Some(partial[1]));
+        ui.focus_memory().unwrap()
+    };
+    let mut fresh = Ui::new(Theme::retro());
+    fresh.set_focus_anchor(Some(memory));
+    let built = rebuild(&mut fresh);
+    update(&mut fresh, UiInput::default());
+    assert_eq!(fresh.focused(), Some(built[1]));
+}
+
+#[test]
+fn a_game_navigator_sees_the_anchor_as_a_detached_node() {
+    let (mut ui, ids) = grid();
+    #[derive(Default)]
+    struct From(std::sync::Mutex<Vec<Option<(NodeId, Rect)>>>);
+    impl quasar_ui::FocusNavigator for From {
+        fn next(
+            &self,
+            from: Option<(NodeId, Rect)>,
+            candidates: &[(NodeId, Rect)],
+            direction: quasar_ui::FocusDirection,
+            viewport: Rect,
+        ) -> Option<NodeId> {
+            self.0.lock().unwrap().push(from);
+            quasar_ui::DirectionalNavigator.next(from, candidates, direction, viewport)
+        }
+    }
+    let from = std::sync::Arc::new(From::default());
+    ui.set_focus_navigator(Some(from.clone()));
+    ui.focus(Some(ids[0]));
+    let was = rect(&ui, ids[0]);
+    ui.remove(ids[0]).unwrap();
+    update(&mut ui, UiInput::default());
+    key(&mut ui, |i| i.right = true);
+    // The grid reflowed: node 2 now sits right of where node 0 was.
+    assert_eq!(ui.focused(), Some(ids[2]));
+    assert_eq!(
+        from.0.lock().unwrap().as_slice(),
+        &[Some((NodeId::DETACHED, was))]
+    );
+}

@@ -51,6 +51,34 @@ pub trait PropagationRules<L: ChunkLayout> {
         let _ = level;
         self.cost(volume, cursor, to, travel)
     }
+    /// Cost of moving into `to` from a cell at `level` that was queued with
+    /// `tag`: the [`Link::tag`] of the link that wrote the cell, 0 for a seed
+    /// or an ordinary spread step. Defaults to [`cost_from`](Self::cost_from);
+    /// override it to treat cells a link wrote differently when light leaves
+    /// them (a linked cell that should spread as if it were empty, for
+    /// example). Also asked by [`Dependency::ExactCost`] removal, with the tag
+    /// of the cell being cleared.
+    fn cost_tagged(
+        &self,
+        volume: &Volume<L>,
+        cursor: &mut Cursor,
+        to: IVec3,
+        travel: Face,
+        level: u8,
+        tag: u8,
+    ) -> Option<u8> {
+        let _ = tag;
+        self.cost_from(volume, cursor, to, travel, level)
+    }
+    /// The order every neighbour walk visits faces in (default
+    /// [`Face::ALL`]: -X, +X, -Y, +Y, -Z, +Z): spreading, removal, and the
+    /// neighbour passes of [`Propagator::update`] and
+    /// [`Propagator::pull_in`]. With links the result can depend on which
+    /// neighbour reaches a cell first, so a game matching another engine
+    /// sets that engine's order here. Asked once per call.
+    fn faces(&self) -> [Face; 6] {
+        Face::ALL
+    }
     /// Level a cell emits by itself (0 for none).
     fn emission(&self, volume: &Volume<L>, cursor: &mut Cursor, at: IVec3) -> u8;
     /// Extra links for cells that are not face neighbours: portals, linked
@@ -95,6 +123,10 @@ pub struct Link {
     /// A face the target does not spread (or clear) back through, as
     /// incremental engines skip the direction they came from.
     pub skip: Option<Face>,
+    /// A game value carried with the target's queue entry and passed to
+    /// [`PropagationRules::cost_tagged`] when light leaves the target (0,
+    /// the default, is what ordinary entries carry).
+    pub tag: u8,
 }
 
 /// Collects the links of one call to [`PropagationRules::links`].
@@ -122,6 +154,7 @@ impl LinkSink {
             cell,
             level,
             skip: None,
+            tag: 0,
         });
         self.links.last_mut().unwrap()
     }
@@ -157,8 +190,9 @@ pub struct PropagationStats {
     pub dirty: Vec<IVec3>,
 }
 
-/// A queued cell: its level and a face it does not spread through.
-type Entry = (IVec3, u8, Option<Face>);
+/// A queued cell: its level, a face it does not spread through and its
+/// link tag.
+type Entry = (IVec3, u8, Option<Face>, u8);
 
 /// Reusable propagation queues.
 #[derive(Debug, Default)]
@@ -166,7 +200,7 @@ pub struct Propagator {
     discipline: QueueDiscipline,
     buckets: Vec<VecDeque<Entry>>,
     fifo: VecDeque<Entry>,
-    removal: VecDeque<(IVec3, u8, Dependency, Option<Face>)>,
+    removal: VecDeque<(IVec3, u8, Dependency, Option<Face>, u8)>,
     sink: LinkSink,
     dirty: Vec<IVec3>,
     /// Chunk of the last interior write (skips duplicate dirty entries).
@@ -184,17 +218,18 @@ impl Propagator {
         self.discipline
     }
     fn push(&mut self, cell: IVec3, level: u8) {
-        self.push_skipping(cell, level, None);
+        self.push_entry((cell, level, None, 0));
     }
-    fn push_skipping(&mut self, cell: IVec3, level: u8, skip: Option<Face>) {
+    fn push_entry(&mut self, entry: Entry) {
+        let level = entry.1;
         match self.discipline {
-            QueueDiscipline::Fifo => self.fifo.push_back((cell, level, skip)),
+            QueueDiscipline::Fifo => self.fifo.push_back(entry),
             _ => {
                 let bucket = level as usize;
                 if self.buckets.len() <= bucket {
                     self.buckets.resize_with(bucket + 1, VecDeque::new);
                 }
-                self.buckets[bucket].push_back((cell, level, skip));
+                self.buckets[bucket].push_back(entry);
             }
         }
     }
@@ -250,11 +285,12 @@ impl Propagator {
         let mut cursor = Cursor::default();
         let mut rules_cursor = Cursor::default();
         let max = rules.max_level();
-        while let Some((cell, level, skip)) = self.pop() {
+        let faces = rules.faces();
+        while let Some((cell, level, skip, tag)) = self.pop() {
             if volume.get_with(&mut cursor, channel, cell) != level || level == 0 {
                 continue; // stale entry
             }
-            for face in Face::ALL {
+            for face in faces {
                 if skip == Some(face) {
                     continue;
                 }
@@ -262,7 +298,8 @@ impl Propagator {
                 if !volume.contains_with(&mut cursor, L::chunk_of(to)) {
                     continue;
                 }
-                let Some(cost) = rules.cost_from(volume, &mut rules_cursor, to, face, level) else {
+                let Some(cost) = rules.cost_tagged(volume, &mut rules_cursor, to, face, level, tag)
+                else {
                     continue;
                 };
                 let next = level.saturating_sub(cost);
@@ -298,7 +335,7 @@ impl Propagator {
                 LinkKind::Clear => false,
             };
             if write && self.write(volume, cursor, channel, link.cell, level, stats) && level > 0 {
-                self.push_skipping(link.cell, level, link.skip);
+                self.push_entry((link.cell, level, link.skip, link.tag));
             }
         }
         self.sink.links = links;
@@ -364,7 +401,7 @@ impl Propagator {
             let old = volume.get_with(&mut cursor, channel, cell);
             if old > 0 && self.write(volume, &mut cursor, channel, cell, 0, &mut stats) {
                 self.removal
-                    .push_back((cell, old, Dependency::NotAbove, None));
+                    .push_back((cell, old, Dependency::NotAbove, None, 0));
             }
             relight.push(cell);
         }
@@ -378,8 +415,9 @@ impl Propagator {
         );
         // Neighbours of edited cells re-spread too: an opened cell had no
         // light to remove, so its light comes from them.
+        let faces = rules.faces();
         for &cell in cells {
-            for face in Face::ALL {
+            for face in faces {
                 let to = cell + face.normal();
                 if volume.contains(L::chunk_of(to)) {
                     relight.push(to);
@@ -416,7 +454,7 @@ impl Propagator {
             }
             self.write(volume, &mut cursor, channel, cell, 0, &mut stats);
             if old > 0 {
-                self.removal.push_back((cell, old, dependency, None));
+                self.removal.push_back((cell, old, dependency, None, 0));
             }
             relight.push(cell);
         }
@@ -437,8 +475,9 @@ impl Propagator {
     ) -> PropagationStats {
         let mut stats = PropagationStats::default();
         let mut cursor = Cursor::default();
+        let faces = rules.faces();
         for &cell in cells {
-            for face in Face::ALL {
+            for face in faces {
                 let from = cell + face.normal();
                 if !volume.contains_with(&mut cursor, L::chunk_of(from)) {
                     continue;
@@ -467,8 +506,9 @@ impl Propagator {
     ) {
         let mut cursor = Cursor::default();
         let mut rules_cursor = Cursor::default();
-        while let Some((cell, old, dependency, skip)) = self.removal.pop_front() {
-            for face in Face::ALL {
+        let faces = rules.faces();
+        while let Some((cell, old, dependency, skip, tag)) = self.removal.pop_front() {
+            for face in faces {
                 if skip == Some(face) {
                     continue;
                 }
@@ -483,13 +523,14 @@ impl Propagator {
                 let dependent = match dependency {
                     Dependency::LevelBelow => level < old,
                     Dependency::NotAbove => level <= old,
-                    Dependency::ExactCost => rules
-                        .cost_from(volume, &mut rules_cursor, to, face, old)
-                        .is_some_and(|cost| level <= old.saturating_sub(cost)),
+                    Dependency::ExactCost => {
+                        let cost = rules.cost_tagged(volume, &mut rules_cursor, to, face, old, tag);
+                        cost.is_some_and(|cost| level <= old.saturating_sub(cost))
+                    }
                 };
                 if dependent {
                     self.write(volume, &mut cursor, channel, to, 0, stats);
-                    self.removal.push_back((to, level, cascade, None));
+                    self.removal.push_back((to, level, cascade, None, 0));
                     rules.links(volume, &mut rules_cursor, to, face, level, &mut self.sink);
                     for link in std::mem::take(&mut self.sink.links) {
                         if link.kind != LinkKind::Clear || !volume.contains(L::chunk_of(link.cell))
@@ -504,6 +545,7 @@ impl Propagator {
                                 link.level.max(current),
                                 cascade,
                                 link.skip,
+                                link.tag,
                             ));
                         }
                         relight.push(link.cell);
@@ -964,6 +1006,110 @@ mod tests {
         engine.update(&mut volume, light, &[lamp], &rules);
         for x in [-8, -5, 5, 8] {
             assert_eq!(volume.get(light, IVec3::new(x, 0, 0)), 0, "x = {x}");
+        }
+    }
+
+    /// `Portal` with a game face order and a tag on the portal's target:
+    /// light leaves a tagged cell without loss.
+    struct Ordered {
+        portal: Portal,
+        faces: [Face; 6],
+        tag: u8,
+        reached: std::cell::RefCell<Vec<IVec3>>,
+    }
+    impl PropagationRules<Cube16> for Ordered {
+        fn cost(
+            &self,
+            volume: &Volume<Cube16>,
+            cursor: &mut Cursor,
+            to: IVec3,
+            travel: Face,
+        ) -> Option<u8> {
+            self.portal.cost(volume, cursor, to, travel)
+        }
+        fn cost_tagged(
+            &self,
+            volume: &Volume<Cube16>,
+            cursor: &mut Cursor,
+            to: IVec3,
+            travel: Face,
+            level: u8,
+            tag: u8,
+        ) -> Option<u8> {
+            let cost = self.cost_from(volume, cursor, to, travel, level)?;
+            Some(if tag == 7 { 0 } else { cost })
+        }
+        fn emission(&self, volume: &Volume<Cube16>, cursor: &mut Cursor, at: IVec3) -> u8 {
+            self.portal.emission(volume, cursor, at)
+        }
+        fn faces(&self) -> [Face; 6] {
+            self.faces
+        }
+        fn links(
+            &self,
+            volume: &Volume<Cube16>,
+            cursor: &mut Cursor,
+            reached: IVec3,
+            travel: Face,
+            level: u8,
+            out: &mut LinkSink,
+        ) {
+            let _ = (volume, cursor, travel);
+            self.reached.borrow_mut().push(reached);
+            if reached == self.portal.from {
+                let link = out.raise(self.portal.to, level);
+                link.skip = Some(Face::NegX);
+                link.tag = self.tag;
+                out.clear(self.portal.to, level).tag = self.tag;
+            }
+        }
+    }
+
+    #[test]
+    fn games_choose_the_face_order_and_tag_link_targets() {
+        let mut reversed = Face::ALL;
+        reversed.reverse();
+        for (faces, tag) in [(Face::ALL, 0), (reversed, 7)] {
+            let (mut volume, block, light) = world();
+            for y in -16..32 {
+                for z in -16..32 {
+                    for x in -3..=3 {
+                        volume.set(block, IVec3::new(x, y, z), 1);
+                    }
+                }
+            }
+            let lamp = IVec3::new(-8, 0, 0);
+            volume.set(block, lamp, 2);
+            let rules = Ordered {
+                portal: Portal {
+                    light: Light { block, sky: false },
+                    from: IVec3::new(-5, 0, 0),
+                    to: IVec3::new(5, 0, 0),
+                },
+                faces,
+                tag,
+                reached: Default::default(),
+            };
+            let mut engine = Propagator::new(QueueDiscipline::Fifo);
+            engine.add(&mut volume, light, &[(lamp, 14)], &rules);
+            // The seed's neighbours are written in the game's order.
+            let first: Vec<IVec3> = rules.reached.borrow()[..6].to_vec();
+            let expected: Vec<IVec3> = faces.iter().map(|f| lamp + f.normal()).collect();
+            assert_eq!(first, expected);
+            // Light leaves the tagged target without loss.
+            assert_eq!(volume.get(light, IVec3::new(5, 0, 0)), 11);
+            let next = volume.get(light, IVec3::new(6, 0, 0));
+            assert_eq!(next, if tag == 7 { 11 } else { 10 });
+            assert_eq!(volume.get(light, IVec3::new(7, 0, 0)), next - 1);
+            // Removal walks the same order and clears what the tag lit.
+            rules.reached.borrow_mut().clear();
+            volume.set(block, lamp, 0);
+            engine.update(&mut volume, light, &[lamp], &rules);
+            for x in [-8, -5, 5, 6, 8] {
+                assert_eq!(volume.get(light, IVec3::new(x, 0, 0)), 0, "x = {x}");
+            }
+            let cleared: Vec<IVec3> = rules.reached.borrow()[..6].to_vec();
+            assert_eq!(cleared, expected);
         }
     }
 

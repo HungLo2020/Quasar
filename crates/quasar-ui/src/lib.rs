@@ -81,8 +81,8 @@ pub use pointer::{
 pub use sprite::{SliceMode, SlicePiece, SpriteSlice, SpriteStyle, ThemeSprites, nine_slice};
 pub use theme::{Color, TextStyle, Theme};
 pub use ui::{
-    DirectionalNavigator, FocusDirection, FocusNavigation, FocusNavigator, HoverPolicy, Ui,
-    UiError, UiNode, UiResult,
+    DirectionalNavigator, FocusAnchor, FocusDirection, FocusNavigation, FocusNavigator,
+    HoverPolicy, Ui, UiError, UiNode, UiResult,
 };
 #[allow(deprecated)]
 pub use widget::TextWrap;

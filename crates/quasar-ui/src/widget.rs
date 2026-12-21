@@ -3,6 +3,13 @@ use crate::math::{Edges, Rect, Vec2};
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct NodeId(pub(crate) u64);
 
+impl NodeId {
+    /// Stands for a node that no longer exists: the `from` a
+    /// [`FocusNavigator`](crate::FocusNavigator) gets while focus is
+    /// anchored where a removed node was ([`FocusAnchor`](crate::FocusAnchor)).
+    pub const DETACHED: Self = Self(u64::MAX);
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ActionId(pub u64);
 

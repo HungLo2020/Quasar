@@ -121,7 +121,13 @@ Batches, change lists and chunks have deterministic binary encodings in
   after each write it may `raise`, `set` or `clear` other cells through a
   `LinkSink`, and `skip` names a face the linked cell must not spread back
   through. Removal runs the same hook, so linked light clears with its
-  source.
+  source. A link may also carry a `tag`: the propagator keeps it with the
+  target's queue entry and passes it to `PropagationRules::cost_tagged`
+  when light leaves that cell (0 for ordinary cells), so a game can let
+  light leave a linked cell as if it were empty. `PropagationRules::faces`
+  sets the order every neighbour walk visits faces in (default `Face::ALL`);
+  with links the result can depend on which neighbour reaches a cell first,
+  so a game matching another engine sets that engine's order.
 - `Up` says which way is up: `Up::Fixed(face)` (`Up::Y` for most worlds) or
   `Up::Radial { center }` for a cube planet, where each cell's up is the axis
   it lies furthest along from the centre. `at(cell)` gives a face for grid
@@ -339,7 +345,13 @@ Ground beyond the loaded area draws as coarse heightfield tiles:
   the distance to the tile's centre, clamped to a minimum and maximum
   level. Tiles never overlap each other and leave no holes; they skip the
   loaded columns unless the policy's `exclude_loaded` is false (the game
-  then hides the overlap itself).
+  then hides the overlap itself). `FarPolicy::admit(tile)` (default: every
+  tile) limits far terrain to an area that isn't the ring square: it is
+  asked parent first, and `false` drops the tile and everything under it
+  without splitting it or changing its neighbours, so a tile partly inside
+  a circular view limit, a finite map or a streamed region is drawn whole
+  at its level. A shown tile that stops being admitted goes at once, like
+  one that left the ring.
 - `update_ready(camera, loaded, ready)` swaps tiles only when they have
   their data: a tile and the tiles that replace it (its split children, or
   the tile they merge into) swap together once every new one is ready, so

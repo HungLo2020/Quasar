@@ -159,6 +159,11 @@ physical pixels: `update` takes a viewport `Rect`, a DPI `scale` and safe-area
   `set_focus_navigator` plugs in a game's own `FocusNavigator` rule. `activate` activates the focused control; `cancel` emits
   `Cancelled` and clears text-field focus when applicable. The caller owns
   page and modal dismissal.
+- Rebuilds keep the keyboard position: `remove(id)` / `clear()` leave a
+  `FocusAnchor` where the focused node was. A rebuilt node with the same
+  `set_key` key takes focus at once; otherwise the next arrow or Tab moves
+  from the anchor. `focus_memory` / `set_focus_anchor` carry it into a fresh
+  `Ui`.
 - Focus feedback changes immediately. Keyboard/controller navigation suppresses
   stationary-pointer hover until the mouse moves again. Hover follows menu
   choices without stealing text editing focus; `set_hover_policy(HoverPolicy::Independent)`

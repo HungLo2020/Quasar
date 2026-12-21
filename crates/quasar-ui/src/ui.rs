@@ -208,8 +208,39 @@ impl FocusNavigator for DirectionalNavigator {
     }
 }
 
+/// Where keyboard focus was when its node went away ([`Ui::remove`],
+/// [`Ui::clear`]), or where a game says it was ([`Ui::set_focus_anchor`]).
+///
+/// While an anchor is set and nothing is focused:
+/// * the next arrow moves from `rect`: the built-in directional rule and a
+///   game's [`FocusNavigator`] get `from = Some((NodeId::DETACHED, rect))`;
+/// * Tab, Shift+Tab and tree-order arrows move from `order`: the node that
+///   took the removed node's place in [`Ui::focus_order`] (next) or the one
+///   before it (previous), wrapping; without `order` they start from the
+///   first (or last) node, as with nothing focused;
+/// * at the next layout, a visible, enabled, focusable node with the same
+///   `key` ([`Ui::set_key`]) takes focus with no input (keyed restore).
+///
+/// It clears once focus lands on a node (by key, keys, a click,
+/// [`Ui::focus`] or [`Ui::set_modal`]) or the pointer moves, presses or
+/// scrolls. Activation keys do nothing while anchored: a game that wants
+/// Enter to act on the removed widget checks [`Ui::focus_anchor`] itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FocusAnchor {
+    /// The focused node's last layout rectangle.
+    pub rect: Rect,
+    /// Its key ([`Ui::set_key`]), if it had one.
+    pub key: Option<String>,
+    /// Its index in [`Ui::focus_order`] when it went away.
+    pub order: Option<usize>,
+}
+
 pub struct Ui {
     pub(crate) nodes: BTreeMap<NodeId, UiNode>,
+    /// Game keys of nodes ([`Ui::set_key`]).
+    pub(crate) keys: BTreeMap<NodeId, String>,
+    /// Where focus was when its node went away ([`FocusAnchor`]).
+    pub(crate) focus_anchor: Option<FocusAnchor>,
     /// Accessibility names and descriptions ([`Ui::set_access_name`]).
     pub(crate) access: BTreeMap<NodeId, crate::access::AccessText>,
     pub(crate) roots: Vec<NodeId>,
@@ -264,6 +295,8 @@ impl Ui {
         Self {
             nodes: BTreeMap::new(),
             access: BTreeMap::new(),
+            keys: BTreeMap::new(),
+            focus_anchor: None,
             roots: Vec::new(),
             next_id: 1,
             focus: None,
@@ -397,6 +430,172 @@ impl Ui {
     }
     pub fn focused(&self) -> Option<NodeId> {
         self.focus
+    }
+
+    /// Where focus was when its node was removed, while nothing has taken
+    /// focus since (see [`FocusAnchor`]).
+    pub fn focus_anchor(&self) -> Option<&FocusAnchor> {
+        self.focus_anchor.as_ref()
+    }
+
+    /// Sets (or clears) the focus anchor and leaves no node focused: for a
+    /// game that builds a fresh `Ui` and carries the old one's
+    /// [`focus_memory`](Self::focus_memory) over. The next layout applies
+    /// keyed restore; the first focusable node is not focused by default.
+    pub fn set_focus_anchor(&mut self, anchor: Option<FocusAnchor>) {
+        self.focus_initialized = true;
+        if anchor.is_some() {
+            self.focus = None;
+        }
+        self.focus_anchor = anchor;
+    }
+
+    /// The anchor that removing the focused node now would leave: the
+    /// focused node's rectangle, key and order index, or the current anchor
+    /// when nothing is focused. Carry it into a rebuilt `Ui` with
+    /// [`set_focus_anchor`](Self::set_focus_anchor).
+    pub fn focus_memory(&self) -> Option<FocusAnchor> {
+        match self.focus {
+            Some(id) => Some(self.anchor_for(id)),
+            None => self.focus_anchor.clone(),
+        }
+    }
+
+    fn anchor_for(&self, id: NodeId) -> FocusAnchor {
+        FocusAnchor {
+            rect: self
+                .layout
+                .iter()
+                .find(|entry| entry.id == id)
+                .map_or(Rect::ZERO, |entry| entry.rect),
+            key: self.keys.get(&id).cloned(),
+            order: self.focus_order.iter().position(|o| *o == id),
+        }
+    }
+
+    /// Gives `id` a game key that survives a rebuild: when the focused node
+    /// is removed, a node built later with the same key takes focus (see
+    /// [`FocusAnchor`]). Keys should be unique; the first node in tree order
+    /// wins otherwise. `None` removes the key.
+    pub fn set_key(&mut self, id: NodeId, key: Option<String>) -> UiResult<()> {
+        if !self.nodes.contains_key(&id) {
+            return Err(UiError::UnknownNode);
+        }
+        match key {
+            Some(key) => self.keys.insert(id, key),
+            None => self.keys.remove(&id),
+        };
+        Ok(())
+    }
+
+    /// `id`'s key ([`set_key`](Self::set_key)).
+    pub fn key(&self, id: NodeId) -> Option<&str> {
+        self.keys.get(&id).map(String::as_str)
+    }
+
+    /// The node with `key` (the lowest id if several share it).
+    pub fn node_with_key(&self, key: &str) -> Option<NodeId> {
+        self.keys
+            .iter()
+            .find(|(_, k)| k.as_str() == key)
+            .map(|(id, _)| *id)
+    }
+
+    /// Removes `id` and everything under it. Removing the focused node (or
+    /// an ancestor) leaves a [`FocusAnchor`] where it was, so the keyboard
+    /// user's place survives a rebuild. Pointer captures, drags, open
+    /// selects, rebinds and the modal that pointed into the removed nodes
+    /// are dropped.
+    pub fn remove(&mut self, id: NodeId) -> UiResult<()> {
+        let node = self.nodes.get(&id).ok_or(UiError::UnknownNode)?;
+        match node.parent {
+            Some(parent) => {
+                if let Some(parent) = self.nodes.get_mut(&parent) {
+                    parent.children.retain(|c| *c != id);
+                }
+            }
+            None => self.roots.retain(|r| *r != id),
+        }
+        let mut gone = std::collections::BTreeSet::new();
+        let mut stack = vec![id];
+        while let Some(next) = stack.pop() {
+            if let Some(node) = self.nodes.get(&next) {
+                stack.extend(node.children.iter().copied());
+            }
+            gone.insert(next);
+        }
+        self.forget(&gone);
+        Ok(())
+    }
+
+    /// Removes every node (a rebuild in place). Settings (theme, strings,
+    /// navigation, hover policy, pixel grid) stay; the focused node leaves
+    /// a [`FocusAnchor`] like [`remove`](Self::remove).
+    pub fn clear(&mut self) {
+        let gone: std::collections::BTreeSet<NodeId> = self.nodes.keys().copied().collect();
+        self.roots.clear();
+        self.forget(&gone);
+    }
+
+    /// Drops every reference to the `gone` nodes.
+    fn forget(&mut self, gone: &std::collections::BTreeSet<NodeId>) {
+        if gone.is_empty() {
+            return;
+        }
+        let dead = |id: &NodeId| gone.contains(id);
+        if let Some(focus) = self.focus.filter(dead) {
+            self.focus_anchor = Some(self.anchor_for(focus));
+            self.focus = None;
+            self.focus_initialized = true;
+        }
+        for id in gone {
+            self.nodes.remove(id);
+            self.access.remove(id);
+            self.keys.remove(id);
+            self.content_sizes.remove(id);
+        }
+        self.layout.retain(|entry| !dead(&entry.id));
+        self.focus_order.retain(|id| !dead(id));
+        for slot in [
+            &mut self.modal,
+            &mut self.pointer_capture,
+            &mut self.slider_drag,
+            &mut self.text_drag,
+            &mut self.pointer_hover,
+            &mut self.tooltip_node,
+            &mut self.select_open,
+        ] {
+            if slot.is_some_and(|id| dead(&id)) {
+                *slot = None;
+            }
+        }
+        if self.capturing.as_ref().is_some_and(|(id, _)| dead(id)) {
+            self.capturing = None;
+        }
+        for capture in &mut self.button_capture {
+            if capture.is_some_and(|(id, _)| dead(&id)) {
+                *capture = None;
+            }
+        }
+        if self.active_tooltip.as_ref().is_some_and(|t| dead(&t.node)) {
+            self.active_tooltip = None;
+        }
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|d| dead(&d.source) || d.over.is_some_and(|o| dead(&o)))
+        {
+            self.drag = None;
+        }
+        if let Some(drag) = &mut self.drag {
+            drag.path.retain(|id| !dead(id));
+        }
+        if self.drag_candidate.is_some_and(|(id, _, _)| dead(&id)) {
+            self.drag_candidate = None;
+        }
+        if self.last_click.as_ref().is_some_and(|c| dead(&c.id)) {
+            self.last_click = None;
+        }
     }
     pub fn modal(&self) -> Option<NodeId> {
         self.modal
@@ -887,10 +1086,16 @@ impl Ui {
         self.focus_initialized = true;
         if let Some(id) = modal {
             self.focus = self.first_focusable_in(id);
+            if self.focus.is_some() {
+                self.focus_anchor = None;
+            }
         }
     }
+    /// Focuses `id` (if visible, enabled and focusable) or nothing. Clears
+    /// the [`FocusAnchor`] either way.
     pub fn focus(&mut self, id: Option<NodeId>) {
         self.focus_initialized = true;
+        self.focus_anchor = None;
         self.focus = id.filter(|id| {
             self.nodes
                 .get(id)
@@ -991,10 +1196,24 @@ impl Ui {
                 })
             })
             .collect();
+        // Keyed restore: a rebuilt node with the removed node's key.
+        if self.focus.is_none()
+            && let Some(key) = self.focus_anchor.as_ref().and_then(|a| a.key.as_deref())
+            && let Some(id) = self.focus_order.iter().copied().find(|id| {
+                self.keys.get(id).is_some_and(|k| k == key)
+                    && self
+                        .modal
+                        .is_none_or(|modal| self.is_descendant_or_self(*id, modal))
+            })
+        {
+            self.focus = Some(id);
+            self.focus_anchor = None;
+        }
         if let Some(modal) = self.modal {
             if self
                 .focus
                 .is_none_or(|focus| !self.is_descendant_or_self(focus, modal))
+                && self.focus_anchor.is_none()
             {
                 self.focus = self.first_focusable_in(modal);
             }
@@ -1131,6 +1350,7 @@ impl Ui {
         self.last_pointer = input.pointer;
         if pointer_moved || input.primary_pressed || input.scroll != Vec2::ZERO {
             self.pointer_active = true;
+            self.focus_anchor = None;
         }
         if input.next
             || input.previous
@@ -1508,6 +1728,9 @@ impl Ui {
 
     fn set_focus_internal(&mut self, id: Option<NodeId>, frame: &mut UiFrame) {
         self.focus_initialized = true;
+        if id.is_some() {
+            self.focus_anchor = None;
+        }
         if self.focus != id {
             self.focus = id;
             frame.focus = id;
@@ -1532,10 +1755,36 @@ impl Ui {
         let index = self
             .focus
             .and_then(|focus| order.iter().position(|id| *id == focus));
-        let next = match index {
-            Some(index) => ((index as i32 + direction).rem_euclid(order.len() as i32)) as usize,
-            None if direction < 0 => order.len() - 1,
-            None => 0,
+        // Anchored: the removed node's place in the full order, mapped
+        // into this (possibly modal-scoped) order.
+        let anchored = match (self.focus, &self.focus_anchor) {
+            (
+                None,
+                Some(FocusAnchor {
+                    order: Some(at), ..
+                }),
+            ) => Some(
+                order
+                    .iter()
+                    .position(|id| {
+                        self.focus_order
+                            .iter()
+                            .position(|o| o == id)
+                            .is_some_and(|p| p >= *at)
+                    })
+                    .unwrap_or(order.len()),
+            ),
+            _ => None,
+        };
+        let len = order.len() as i32;
+        let next = match (index, anchored) {
+            (Some(index), _) => ((index as i32 + direction).rem_euclid(len)) as usize,
+            // The node now in the removed one's place is "next"; the one
+            // before it is "previous".
+            (None, Some(at)) if direction > 0 => (at as i32).rem_euclid(len) as usize,
+            (None, Some(at)) => (at as i32 - 1).rem_euclid(len) as usize,
+            (None, None) if direction < 0 => order.len() - 1,
+            (None, None) => 0,
         };
         self.set_focus_internal(Some(order[next]), frame);
     }
@@ -1553,7 +1802,13 @@ impl Ui {
                 .find(|entry| entry.id == id)
                 .map(|entry| entry.rect)
         };
-        let from = self.focus.and_then(|id| rect_of(id).map(|rect| (id, rect)));
+        let from = match self.focus {
+            Some(id) => rect_of(id).map(|rect| (id, rect)),
+            None => self
+                .focus_anchor
+                .as_ref()
+                .map(|anchor| (NodeId::DETACHED, anchor.rect)),
+        };
         let candidates: Vec<(NodeId, Rect)> = self
             .focus_order
             .iter()

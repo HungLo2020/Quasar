@@ -14,8 +14,18 @@
 //!   [`save_value`](StoreWorker::save_value) take a closure that builds the
 //!   bytes on the worker thread (from a cheap snapshot the tick hands over),
 //!   so serialising and compressing stay off the tick.
-//! * Read-your-writes: a load of a cell with a write still waiting is
-//!   answered from that write, without touching the store. A write queued
+//! * Read-your-writes: a load of a cell with a write still waiting (or
+//!   being written) is answered from that write, without touching the
+//!   store. [`pending`](StoreWorker::pending) peeks at that write without
+//!   queuing a load.
+//! * Reads on the caller's threads: the store sits behind a read-write lock
+//!   that the worker holds for writing while it writes, deletes, syncs or
+//!   runs a [`with_store`](StoreWorker::with_store) job.
+//!   [`read_now`](StoreWorker::read_now) answers from a waiting write, else
+//!   reads the store on the calling thread under the read lock, so several
+//!   threads read in parallel and never see a write half done;
+//!   [`read_with`](StoreWorker::read_with) runs any read-only closure the
+//!   same way. A write queued
 //!   with [`save_value`](StoreWorker::save_value) is read back as its value
 //!   ([`Loaded::value`]) without encoding; whichever side needs the bytes
 //!   first builds them, once.
@@ -37,7 +47,7 @@ use crate::cell::Cell;
 use crate::store::{CellStore, StoreError};
 use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
 use std::thread::{self, JoinHandle};
 
 type Key = (String, Cell);
@@ -271,6 +281,8 @@ struct State<S> {
     jobs: VecDeque<Job<S>>,
     /// Writes taken by the worker and not yet finished.
     in_flight: usize,
+    /// The write the worker is applying now, readable until it is done.
+    flying: Option<(Key, Write)>,
     sync_requested: u64,
     synced: u64,
     errors: Vec<(String, Cell, StoreError)>,
@@ -280,6 +292,9 @@ struct State<S> {
 
 struct Shared<S> {
     state: Mutex<State<S>>,
+    /// The store: the worker writes under the write lock, callers read
+    /// under the read lock.
+    store: RwLock<S>,
     /// Signals the worker.
     work: Condvar,
     /// Signals waiters (flush).
@@ -288,13 +303,15 @@ struct Shared<S> {
 
 /// A [`CellStore`] run on a background thread (see the module docs).
 ///
-/// Dropping it flushes and joins the thread.
-pub struct StoreWorker<S: CellStore + Send + 'static> {
+/// Dropping it flushes and joins the thread. The store must be `Sync`
+/// because callers may read it from any thread ([`read_now`](Self::read_now));
+/// a store that isn't can keep its unshared parts behind a `Mutex`.
+pub struct StoreWorker<S: CellStore + Send + Sync + 'static> {
     shared: Arc<Shared<S>>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl<S: CellStore + Send + 'static> StoreWorker<S> {
+impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
     /// Moves `store` to a new thread named `quasar-store`.
     pub fn new(store: S) -> std::io::Result<Self> {
         Self::named(store, "quasar-store")
@@ -317,19 +334,21 @@ impl<S: CellStore + Send + 'static> StoreWorker<S> {
                 loads: VecDeque::new(),
                 jobs: VecDeque::new(),
                 in_flight: 0,
+                flying: None,
                 sync_requested: 0,
                 synced: 0,
                 errors: Vec::new(),
                 stats: WorkerStats::default(),
                 shutdown: false,
             }),
+            store: RwLock::new(store),
             work: Condvar::new(),
             done: Condvar::new(),
         });
         let worker = shared.clone();
         let thread = thread::Builder::new()
             .name(name.to_owned())
-            .spawn(move || run(store, &worker))?;
+            .spawn(move || run(&worker))?;
         Ok(Self {
             shared,
             thread: Some(thread),
@@ -424,20 +443,16 @@ impl<S: CellStore + Send + 'static> StoreWorker<S> {
         self.queue_write(level, cell, Write::Delete);
     }
 
-    /// Starts loading `cell`. A cell with a write still waiting is answered
-    /// at once from the newest such write.
+    /// Starts loading `cell`. A cell with a write still waiting (or being
+    /// written) is answered at once from the newest such write.
     pub fn load(&self, level: &str, cell: Cell) -> LoadHandle {
         let handle = LoadHandle::new(level, cell);
         let mut state = self.lock();
         let key = (level.to_owned(), cell);
-        if let Some((_, write)) = state.writes.get(&key).cloned() {
+        if let Some(write) = state.waiting(&key) {
             state.stats.loads_from_pending += 1;
             drop(state);
-            handle.resolve(Ok(match write {
-                Write::Bytes(bytes) => Some(Loaded(LoadedInner::Bytes(bytes))),
-                Write::Deferred(deferred) => Some(Loaded(LoadedInner::Pending(deferred))),
-                Write::Delete => None,
-            }));
+            handle.resolve(Ok(write.loaded()));
             return handle;
         }
         if state.options.loads_first {
@@ -448,6 +463,39 @@ impl<S: CellStore + Send + 'static> StoreWorker<S> {
         drop(state);
         self.shared.work.notify_one();
         handle
+    }
+
+    /// The newest write of `cell` still waiting or being written, without
+    /// queuing a load: `Some(Some(_))` is a waiting write, `Some(None)` a
+    /// waiting delete, `None` nothing waiting (the store has every write of
+    /// the cell queued so far).
+    pub fn pending(&self, level: &str, cell: Cell) -> Option<Option<Loaded>> {
+        let key = (level.to_owned(), cell);
+        self.lock().waiting(&key).map(|write| write.loaded())
+    }
+
+    /// Reads `cell` now, on the calling thread: from the newest waiting
+    /// write if there is one ([`pending`](Self::pending)), else from the
+    /// store under its read lock, so it never sees a write half done and
+    /// never waits behind queued work, only behind the one store operation
+    /// running. Several threads may read at once.
+    pub fn read_now(&self, level: &str, cell: Cell) -> LoadResult {
+        if let Some(waiting) = self.pending(level, cell) {
+            self.lock().stats.loads_from_pending += 1;
+            return Ok(waiting);
+        }
+        let store = self.shared.store.read().expect("store");
+        store
+            .read(level, cell)
+            .map(|bytes| bytes.map(|bytes| Loaded(LoadedInner::Bytes(Arc::new(bytes)))))
+    }
+
+    /// Runs `f` on the store on the calling thread under the read lock (see
+    /// [`read_now`](Self::read_now)). It sees every write the worker has
+    /// finished, not the waiting ones: check [`pending`](Self::pending)
+    /// first for a cell that may have one.
+    pub fn read_with<R>(&self, f: impl FnOnce(&S) -> R) -> R {
+        f(&self.shared.store.read().expect("store"))
     }
 
     /// Starts loading many cells (in the order given).
@@ -533,7 +581,30 @@ impl<S: CellStore + Send + 'static> StoreWorker<S> {
     }
 }
 
-impl<S: CellStore + Send + 'static> Drop for StoreWorker<S> {
+impl Write {
+    fn loaded(self) -> Option<Loaded> {
+        match self {
+            Write::Bytes(bytes) => Some(Loaded(LoadedInner::Bytes(bytes))),
+            Write::Deferred(deferred) => Some(Loaded(LoadedInner::Pending(deferred))),
+            Write::Delete => None,
+        }
+    }
+}
+
+impl<S> State<S> {
+    /// The newest write of `key` waiting or being applied.
+    fn waiting(&self, key: &Key) -> Option<Write> {
+        if let Some((_, write)) = self.writes.get(key) {
+            return Some(write.clone());
+        }
+        match &self.flying {
+            Some((flying, write)) if flying == key => Some(write.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl<S: CellStore + Send + Sync + 'static> Drop for StoreWorker<S> {
     fn drop(&mut self) {
         let _ = self.flush();
         self.lock().shutdown = true;
@@ -544,19 +615,22 @@ impl<S: CellStore + Send + 'static> Drop for StoreWorker<S> {
     }
 }
 
-fn read<S: CellStore>(store: &mut S, load: &LoadHandle) {
+fn read<S: CellStore>(store: &RwLock<S>, load: &LoadHandle) {
     let result = store
+        .read()
+        .expect("store")
         .read(load.level(), load.cell())
         .map(|bytes| bytes.map(|bytes| Loaded(LoadedInner::Bytes(Arc::new(bytes)))));
     load.resolve(result);
 }
 
-fn run<S: CellStore>(mut store: S, shared: &Shared<S>) {
+fn run<S: CellStore>(shared: &Shared<S>) {
+    let store = &shared.store;
     let mut state = shared.state.lock().expect("store worker");
     loop {
         if let Some(load) = state.loads.pop_front() {
             drop(state);
-            read(&mut store, &load);
+            read(store, &load);
             state = shared.state.lock().expect("store worker");
             state.stats.loads += 1;
             continue;
@@ -565,7 +639,7 @@ fn run<S: CellStore>(mut store: S, shared: &Shared<S>) {
             let (key, write) = match op {
                 Op::Load(load) => {
                     drop(state);
-                    read(&mut store, &load);
+                    read(store, &load);
                     state = shared.state.lock().expect("store worker");
                     state.stats.loads += 1;
                     continue;
@@ -586,14 +660,25 @@ fn run<S: CellStore>(mut store: S, shared: &Shared<S>) {
             };
             state.queued_writes -= 1;
             state.in_flight += 1;
+            state.flying = Some((key.clone(), write.clone()));
             drop(state);
-            let result = match &write {
-                Write::Bytes(bytes) => store.write(&key.0, key.1, bytes),
-                Write::Deferred(deferred) => store.write(&key.0, key.1, &deferred.bytes()),
-                Write::Delete => store.delete(&key.0, key.1).map(|_| ()),
+            // Encode before taking the lock, so readers don't wait on it.
+            let bytes = match &write {
+                Write::Deferred(deferred) => Some(deferred.bytes()),
+                _ => None,
+            };
+            let result = {
+                let mut store = store.write().expect("store");
+                match (&write, &bytes) {
+                    (Write::Bytes(bytes), _) | (_, Some(bytes)) => {
+                        store.write(&key.0, key.1, bytes)
+                    }
+                    _ => store.delete(&key.0, key.1).map(|_| ()),
+                }
             };
             state = shared.state.lock().expect("store worker");
             state.in_flight -= 1;
+            state.flying = None;
             state.stats.writes += 1;
             if let Err(error) = result {
                 state.errors.push((key.0, key.1, error));
@@ -602,14 +687,14 @@ fn run<S: CellStore>(mut store: S, shared: &Shared<S>) {
         }
         if let Some(job) = state.jobs.pop_front() {
             drop(state);
-            job(&mut store);
+            job(&mut store.write().expect("store"));
             state = shared.state.lock().expect("store worker");
             continue;
         }
         if state.synced < state.sync_requested {
             let target = state.sync_requested;
             drop(state);
-            let result = store.sync();
+            let result = store.write().expect("store").sync();
             state = shared.state.lock().expect("store worker");
             if let Err(error) = result {
                 state.errors.push((String::new(), Cell::default(), error));

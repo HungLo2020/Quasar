@@ -25,7 +25,7 @@ visibility, streaming and rendering live in `quasar-voxel-mesh`,
   AABB overlap and sweep, `f64` per-axis box clipping and box raycasts
   against per-cell collision boxes.
 * **Propagation** (a fixpoint `update`, or `remove`/`pull_in` steps for
-  exact incremental rules, game-defined links between distant cells) and **connectivity/splitting** with pluggable rules.
+  exact incremental rules, game-defined links between distant cells, tagged link targets and a game face order) and **connectivity/splitting** with pluggable rules.
 * **Up:** `Up` gives a fixed or per-position (planet) up direction to
   light, navigation and far terrain.
 

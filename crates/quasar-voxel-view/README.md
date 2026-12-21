@@ -10,7 +10,8 @@ stream, which LOD to show, and where geometry lives on the GPU.
 * `streaming`: ordered load/unload plans around viewers with budgets.
 * `far`: level-of-detail tiles that double in size per level, covering the
   ground beyond the loaded area without overlap or holes, with pluggable
-  detail policies, ready-gated swaps and a root ring with hysteresis.
+  detail policies, an admit hook that limits tiles to any area, ready-gated
+  swaps and a root ring with hysteresis.
 * `lod`: octree/clipmap node selection with hysteresis and seam flags,
   density sampling and majority downsampling for coarse levels.
 * `residency`: best-fit range allocation with deferred frees and pages.

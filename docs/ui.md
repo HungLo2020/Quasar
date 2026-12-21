@@ -165,6 +165,20 @@ geometry.
   back on). `activate` activates the focused control; `cancel` emits
   `Cancelled` and clears text-field focus when applicable. The caller owns
   page and modal dismissal.
+- Rebuilding keeps the keyboard user's place. `Ui::remove(id)` removes a
+  subtree and `Ui::clear()` every node (a rebuild in place). Removing the
+  focused node leaves a `FocusAnchor` (its last rectangle, its key and its
+  place in the focus order) and no focused node. At the next layout a
+  node with the same key (`Ui::set_key(id, Some(key))`) takes focus with
+  no input. Otherwise the next arrow moves from the anchor's rectangle (a
+  `FocusNavigator` gets `from = Some((NodeId::DETACHED, rect))`), and Tab /
+  Shift+Tab / tree-order arrows go to the node now in the removed node's
+  place in the focus order or the one before it. The anchor clears once
+  focus lands on a node or the pointer moves, presses or scrolls.
+  Activation does nothing while anchored; a game that wants Enter to act on
+  the removed widget reads `Ui::focus_anchor()` itself. A game that builds a
+  fresh `Ui` instead carries `old.focus_memory()` over with
+  `new.set_focus_anchor(..)`.
 - Selection feedback changes in the same update as navigation, without fading
   the previous focus border. Mouse movement selects hovered menu controls;
   keyboard/controller navigation suppresses hover until the mouse moves again

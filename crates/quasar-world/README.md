@@ -11,7 +11,8 @@ Quasar's shared world model.
 * `store`: cell codecs and stores (memory, directory) for save and load.
 * `region`: a packed store with many cells per container file.
 * `worker`: background IO for any store (coalesced or ordered writes,
-  encoding on the worker, typed read-your-writes, flush).
+  encoding on the worker, typed read-your-writes, peeking at waiting
+  writes, parallel reads on the caller's threads, flush).
 * `runtime` (feature `runtime`): `runtime::WorldStreams`
   and `runtime::StreamingSource` for quasar-runtime
   apps.

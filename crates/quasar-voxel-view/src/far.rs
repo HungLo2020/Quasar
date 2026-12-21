@@ -133,6 +133,23 @@ pub trait FarPolicy {
     fn exclude_loaded(&self) -> bool {
         true
     }
+    /// Whether the walk visits `tile` at all (default: every tile). `false`
+    /// drops the tile and everything under it: it is not split, not shown
+    /// and not counted as loaded, so the tiles around it don't change. Asked
+    /// parent first, and only for tiles whose parent was admitted, before
+    /// `loaded` or [`wanted_level`](Self::wanted_level). The same rule
+    /// applies in [`FarSelector::select_with`], [`FarSelector::update_with`]
+    /// and [`FarSelector::update_ready_with`]: a shown tile that is no
+    /// longer admitted goes at once, like a tile that left the ring. Use it
+    /// to limit far terrain to an area that isn't the ring square (a
+    /// circular view limit, the edge of a finite map, a streamed region);
+    /// a tile partly inside the area is drawn whole at its level, not split.
+    /// A policy that wants a sticky admitted set can keep it behind interior
+    /// mutability (a `RefCell`).
+    fn admit(&self, tile: FarTile) -> bool {
+        let _ = tile;
+        true
+    }
 }
 
 /// The default policy: split while the camera is closer than `split` tile
@@ -329,6 +346,9 @@ impl FarSelector {
         policy: &impl FarPolicy,
         out: &mut BTreeSet<FarTile>,
     ) {
+        if !policy.admit(tile) {
+            return;
+        }
         let mut any = false;
         if policy.exclude_loaded() {
             let (xs, zs) = tile.columns();
@@ -647,6 +667,87 @@ mod tests {
         };
         let tiles = sel.select_with([8.0, 8.0], loaded, &coarse);
         assert!(tiles.iter().all(|t| t.level >= 2));
+    }
+
+    /// Admits tiles that touch a square of `half` columns around column 0.
+    struct Square {
+        config: FarConfig,
+        half: i32,
+        asked: std::cell::RefCell<Vec<FarTile>>,
+    }
+
+    impl FarPolicy for Square {
+        fn wanted_level(&self, tile: FarTile, camera: [f64; 2]) -> u32 {
+            self.config.wanted_level(tile, camera)
+        }
+        fn admit(&self, tile: FarTile) -> bool {
+            self.asked.borrow_mut().push(tile);
+            self.inside(tile)
+        }
+    }
+
+    impl Square {
+        fn inside(&self, tile: FarTile) -> bool {
+            let (xs, zs) = tile.columns();
+            xs[0] < self.half && xs[1] > -self.half && zs[0] < self.half && zs[1] > -self.half
+        }
+    }
+
+    #[test]
+    fn admit_drops_tiles_whole_without_splitting_them() {
+        let config = FarConfig {
+            max_level: 3,
+            radius: 2,
+            ..FarConfig::default()
+        };
+        let sel = FarSelector::new(config);
+        let none = |_: i32, _: i32| false;
+        let square = Square {
+            config,
+            half: 13,
+            asked: Default::default(),
+        };
+        let all = sel.select([8.0, 8.0], none);
+        let tiles = sel.select_with([8.0, 8.0], none, &square);
+        // Exactly the admitted tiles of the plain selection: dropping one
+        // changes none of the others (a partly covered tile stays whole).
+        let kept: BTreeSet<FarTile> = all
+            .iter()
+            .copied()
+            .filter(|t| (t.level..=3).all(|l| square.inside(t.ancestor(l))))
+            .collect();
+        assert_eq!(tiles, kept);
+        assert!(tiles.len() < all.len());
+        assert!(tiles.iter().any(|t| {
+            let (xs, _) = t.columns();
+            t.level > 0 && xs[1] > 13
+        }));
+        // Parent first, and children only of admitted parents.
+        square.asked.borrow_mut().clear();
+        sel.select_with([8.0, 8.0], none, &square);
+        let asked = square.asked.borrow();
+        for (i, t) in asked.iter().enumerate() {
+            if t.level < 3 {
+                let parent = t.ancestor(t.level + 1);
+                let at = asked[..i].iter().position(|p| *p == parent);
+                assert!(at.is_some(), "{t:?} asked before its parent");
+                assert!(square.inside(parent));
+            }
+        }
+        drop(asked);
+        // Shown tiles that stop being admitted go at once, ready or not.
+        let mut sel = FarSelector::new(config);
+        sel.update_ready([8.0, 8.0], none, |_| true);
+        assert_eq!(sel.shown(), &all);
+        let changes = sel.update_ready_with([8.0, 8.0], none, &square, |_| false);
+        assert_eq!(changes.held, 0);
+        assert!(changes.fetch.is_empty());
+        assert_eq!(sel.shown(), &tiles);
+        assert_eq!(changes.changes.removed.len(), all.len() - tiles.len());
+        // update_with follows the same rule.
+        let mut sel = FarSelector::new(config);
+        sel.update_with([8.0, 8.0], none, &square);
+        assert_eq!(sel.shown(), &tiles);
     }
 
     #[test]

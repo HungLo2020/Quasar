@@ -359,3 +359,54 @@ fn ordered_store_worker_applies_every_write_in_submission_order() {
         Some(&vec![3])
     );
 }
+
+#[test]
+fn store_worker_peeks_waiting_writes_and_reads_on_caller_threads() {
+    let (store, log, gate) = logging_store();
+    let worker = std::sync::Arc::new(StoreWorker::new(store).unwrap());
+    let (a, b, c) = (Cell::column(0, 0), Cell::column(1, 0), Cell::column(2, 0));
+    // The worker is held inside this write: it is being written, still
+    // visible as pending.
+    worker.save("l", a, vec![1]);
+    while worker.stats().pending_writes != 1 || worker.pending("l", a).is_none() {
+        std::thread::yield_now();
+    }
+    worker.save("l", b, vec![2]);
+    worker.delete("l", c);
+    let bytes = |p: Option<Option<Loaded>>| p.map(|l| l.map(|l| l.bytes().to_vec()));
+    assert_eq!(bytes(worker.pending("l", a)), Some(Some(vec![1])));
+    assert_eq!(bytes(worker.pending("l", b)), Some(Some(vec![2])));
+    assert_eq!(bytes(worker.pending("l", c)), Some(None));
+    assert_eq!(bytes(worker.pending("l", Cell::column(9, 9))), None);
+    // Peeking and read_now of a waiting write never touch the store.
+    assert_eq!(
+        worker.read_now("l", b).unwrap().map(|l| l.bytes().to_vec()),
+        Some(vec![2])
+    );
+    assert!(worker.read_now("l", c).unwrap().is_none());
+    assert!(!log.lock().unwrap().iter().any(|l| l.starts_with("read")));
+    // A read of a cell nothing waits for runs on the caller's thread once
+    // the write in progress is done; it never sees it half done.
+    let reader = {
+        let worker = worker.clone();
+        std::thread::spawn(move || worker.read_now("l", Cell::column(9, 9)).unwrap())
+    };
+    open(&gate);
+    assert!(reader.join().unwrap().is_none());
+    worker.flush().unwrap();
+    assert_eq!(worker.pending("l", a).map(|_| ()), None);
+    // Many threads read the store at once.
+    let readers: Vec<_> = (0..4)
+        .map(|_| {
+            let worker = worker.clone();
+            std::thread::spawn(move || {
+                (0..100)
+                    .map(|_| worker.read_now("l", b).unwrap().unwrap().bytes().to_vec())
+                    .all(|bytes| bytes == [2])
+            })
+        })
+        .collect();
+    assert!(readers.into_iter().all(|r| r.join().unwrap()));
+    assert!(worker.read_with(|store| store.read("l", a).unwrap()) == Some(vec![1]));
+    assert!(worker.read_now("l", c).unwrap().is_none());
+}

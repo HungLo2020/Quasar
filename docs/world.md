@@ -111,6 +111,17 @@ submission order and keeps loads in line with the writes queued before
 them, for a packed format whose file layout depends on the exact write
 sequence. Read-your-writes still answers from the newest waiting write.
 
+Games can read the store from their own threads too. `pending(level,
+cell)` peeks at the newest write still waiting (or being written) without
+queuing a load: `Some(Some(loaded))` is a waiting write, `Some(None)` a
+waiting delete, `None` nothing waiting. The store sits behind a read-write
+lock that the worker holds for writing while it writes, deletes, syncs or
+runs a `with_store` job, so `read_now(level, cell)` (a waiting write, else
+`CellStore::read` on the calling thread) never sees a write half done and
+several prefetch threads read in parallel, each waiting at most for the
+one store operation running. `read_with(|store| ..)` runs any read-only
+closure the same way. Because of this, the store must be `Sync`.
+
 ## Runtime integration
 
 With feature `runtime`, `WorldPlugin` adds the `WorldStreams` resource and
