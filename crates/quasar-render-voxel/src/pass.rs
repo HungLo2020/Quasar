@@ -603,6 +603,11 @@ impl VoxelRenderer {
     }
 }
 
+// naga's stage enum, reached through vulkanic-gal's wgpu re-export (the
+// only graphics dependency).
+#[cfg(feature = "glsl")]
+use vulkanic_gal::naga as shader_ir;
+
 #[cfg(feature = "glsl")]
 fn glsl_modules(
     gpu: &Gpu,
@@ -623,8 +628,8 @@ fn glsl_modules(
         })
     };
     Ok((
-        module(vertex, naga::ShaderStage::Vertex),
-        module(fragment, naga::ShaderStage::Fragment),
+        module(vertex, shader_ir::ShaderStage::Vertex),
+        module(fragment, shader_ir::ShaderStage::Fragment),
     ))
 }
 

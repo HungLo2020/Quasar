@@ -914,7 +914,14 @@ impl BlockWorld {
         }
         let started = Instant::now();
         let queued = self.loading.len() as i32;
+        let height = self.height_chunks() as usize;
         for (n, column) in plan.load.iter().enumerate() {
+            // A full job queue (a slow machine, a fast flight) leaves the
+            // rest of the plan for a later tick: it isn't loading yet.
+            let jobs = self.pool.metrics();
+            if jobs.outstanding + height > jobs.max_outstanding {
+                break;
+            }
             let mut needed = 0;
             for y in 0..self.height_chunks() {
                 // Planner order is nearest (and ahead) first.
