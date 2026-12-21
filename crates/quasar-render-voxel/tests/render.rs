@@ -142,6 +142,7 @@ fn gpu_and_cpu_culling_render_identical_images_and_cull_offscreen_chunks() {
             materials(&gpu),
             VoxelRendererConfig {
                 cull,
+                face_groups: true,
                 ..Default::default()
             },
         )
@@ -686,8 +687,7 @@ fn visibility_filters_skip_occluded_chunks() {
         &[],
     );
     assert_eq!(pixel(&rgba, 32, 32), [0, 0, 0, 255], "filtered out");
-    // The cube's six face-direction records.
-    assert_eq!((stats.occlusion_culled, stats.records), (6, 0));
+    assert_eq!((stats.occlusion_culled, stats.records), (1, 0));
     renderer.set_visible_chunks(GRID, None);
     let (rgba, _) = render(
         &gpu,
@@ -1411,6 +1411,7 @@ fn face_groups_change_no_pixel_from_any_side_of_a_rotated_grid() {
             materials(&gpu),
             VoxelRendererConfig {
                 cull,
+                face_groups: true,
                 ..Default::default()
             },
         )

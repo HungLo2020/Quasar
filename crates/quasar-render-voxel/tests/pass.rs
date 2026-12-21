@@ -61,7 +61,15 @@ fn renderer(gpu: &Gpu) -> VoxelRenderer {
         MaterialFilter::Nearest,
     )
     .unwrap();
-    let mut renderer = VoxelRenderer::new(gpu, materials, VoxelRendererConfig::default()).unwrap();
+    let mut renderer = VoxelRenderer::new(
+        gpu,
+        materials,
+        VoxelRendererConfig {
+            face_groups: true,
+            ..VoxelRendererConfig::default()
+        },
+    )
+    .unwrap();
     renderer.set_grid(GRID, GridTransform::default(), 1.0);
     renderer
         .upload(gpu, key(), ChunkPlacement::new(IVec3::ZERO), &mesh)

@@ -291,8 +291,9 @@ the caller's encoder:
 5. `prepare_depth` renders voxel shadow casters into a `quasar-render-3d`
    `ShadowTarget` layer.
 
-**Face-direction groups.** `upload` keeps each opaque and cutout layer's quads
-grouped by the way they face (`-X, +X, -Y, +Y, -Z, +Z`, then the rest), each
+**Face-direction groups.** With `VoxelRendererConfig::face_groups` (default
+off), `upload` keeps each opaque and cutout layer's quads grouped by the way
+they face (`-X, +X, -Y, +Y, -Z, +Z`, then the rest), each
 group its own draw record (`DrawKey::facing`) with its own bounds. Per chunk a
 pass draws a `+X` group only while the camera is beyond the group's lowest `x`
 (`DrawRecord::faces_camera`), and so on; the rest are always drawn. In open
@@ -302,7 +303,11 @@ cull anyway, so it applies to layers that cull back faces (opaque; the
 built-in cutout layer is double-sided) and never changes a pixel.
 `VoxelPassOptions::face_groups` (and `VoxelGeometryPass::face_groups`)
 switches it off for a pass, and `VoxelStats::facing_culled` counts the groups
-the CPU skipped. Translucent layers stay one sorted range.
+the CPU skipped. Translucent layers stay one sorted range. The cost is draws:
+up to seven records per chunk layer instead of one, each its own indirect draw
+on the GPU-culled path, so turn it on where vertex work dominates (many quads
+per chunk), not for small chunks with few quads. `upload_encoded` always keeps
+the groups the game gives.
 
 ### Game vertex formats
 

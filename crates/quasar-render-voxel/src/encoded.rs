@@ -91,6 +91,21 @@ impl EncodedLayer {
         }
     }
 
+    /// Makes the layer one run facing any way (no face groups).
+    pub fn merge_groups(&mut self) {
+        let quads = self.quad_count();
+        let (min, max) = self.groups.iter().filter(|g| g.quads > 0).fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), g| (lo.min(g.min), hi.max(g.max)),
+        );
+        self.groups = vec![FaceGroup {
+            facing: None,
+            quads,
+            min,
+            max,
+        }];
+    }
+
     /// Quads in the layer (the sum of the group counts).
     pub fn quad_count(&self) -> u32 {
         self.groups.iter().map(|g| g.quads).sum()

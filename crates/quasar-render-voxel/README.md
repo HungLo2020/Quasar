@@ -22,7 +22,8 @@ VulkanicGAL device and frame:
   them, and can pass extra data to fragment programs.
   A game whose meshing workers already wrote the words uploads them as
   they are (`VoxelRenderer::upload_encoded`, `EncodedLayer`).
-* Opaque and cutout quads are uploaded in face-direction groups, and
+* Optionally (`VoxelRendererConfig::face_groups`) opaque and cutout quads
+  are uploaded in face-direction groups, and
   each pass skips, per chunk, the groups that cannot face its camera
   (`VoxelPassOptions::face_groups`).
 * Shader packs record their own geometry passes

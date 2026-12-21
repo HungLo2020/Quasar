@@ -20,7 +20,8 @@
 //!   them, and can pass extra data to fragment programs.
 //!   A game whose meshing workers already wrote the words uploads them as
 //!   they are (`VoxelRenderer::upload_encoded`, `EncodedLayer`).
-//! * Opaque and cutout quads are uploaded in face-direction groups, and
+//! * Optionally (`VoxelRendererConfig::face_groups`) opaque and cutout quads
+//!   are uploaded in face-direction groups, and
 //!   each pass skips, per chunk, the groups that cannot face its camera
 //!   (`VoxelPassOptions::face_groups`).
 //! * Translucent chunks draw back to front and re-sort their quads when the
@@ -89,6 +90,14 @@ pub struct VoxelRendererConfig {
     pub page_bytes: u64,
     pub max_lights: usize,
     pub cull: CullMode,
+    /// Upload opaque and cutout quads in face-direction groups (see
+    /// [`VoxelPassOptions::face_groups`]): up to seven draw records per
+    /// layer and stream instead of one, so passes can skip the groups that
+    /// cannot face the camera. Pays off when vertex work dominates (many
+    /// quads per chunk); costs more draws (the GPU-culled path issues one
+    /// indirect draw per record). Default `false`.
+    /// [`VoxelRenderer::upload_encoded`] always keeps the game's groups.
+    pub face_groups: bool,
 }
 
 impl Default for VoxelRendererConfig {
@@ -97,6 +106,7 @@ impl Default for VoxelRendererConfig {
             page_bytes: 32 << 20,
             max_lights: 64,
             cull: CullMode::Auto,
+            face_groups: false,
         }
     }
 }
@@ -1192,7 +1202,8 @@ impl VoxelRenderer {
         Ok(())
     }
 
-    /// Uploads (replacing) a chunk's geometry. Opaque and cutout quads are
+    /// Uploads (replacing) a chunk's geometry. With
+    /// [`VoxelRendererConfig::face_groups`] opaque and cutout quads are
     /// grouped by face direction ([`Quad::facing`]) so passes can skip the
     /// groups that cannot face the camera; translucent layers keep their
     /// sort data for re-sorting. With a [`VoxelVertexFormat`] the quads are
@@ -1230,11 +1241,15 @@ impl VoxelRenderer {
             let translucent = *layer == Layer::Translucent;
             if let Some(format) = self.custom.clone() {
                 if !buffers.quads.is_empty() {
-                    let encoded = format.encode_layer(*layer, &buffers.quads);
+                    let mut encoded = format.encode_layer(*layer, &buffers.quads);
+                    if !self.config.face_groups {
+                        encoded.merge_groups();
+                    }
                     self.insert_encoded(gpu, key, &encoded, data, bytes, stats)?;
                 }
             } else if !buffers.quads.is_empty() {
-                let buckets = encoded::face_buckets(&buffers.quads, !translucent);
+                let buckets =
+                    encoded::face_buckets(&buffers.quads, !translucent && self.config.face_groups);
                 // Packed quads (opaque and cutout quads that fit the compact
                 // format), group by group; the rest are model quads.
                 bytes.clear();
