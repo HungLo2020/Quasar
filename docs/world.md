@@ -42,7 +42,23 @@ the same values as the immediate mode. `set_write_log(true)` records every
 level write in the order it happened, intermediate ones included, for
 `drain_writes`; a game that turns level changes into actions (creating
 holders, scheduling generation) replays that log when its order matters.
-`set_mode` switches modes after finishing queued work.
+`set_mode` switches modes after finishing queued work. A game that reads
+only the write log calls `set_change_tracking(false)` to skip the net change
+set `drain_changes` keeps.
+
+Cells, their ticket levels and the deferred buckets live in one slot table
+under a fast hash, with each bucket an intrusive list through the slots, so
+moving a cell between buckets is O(1) and leaves nothing stale behind.
+`cargo run --release -p quasar-world --example graph_benchmark` moves one
+ticket 400 cells along a line (a player crossing chunk borders, max level
+44, write log on) and compares the logged writes and the time with a
+hand-written min-fixed-point graph (fast hash maps, an insertion-ordered set
+per level). The writes are identical; on the cloud build box the deferred
+graph takes about 0.6x the hand-written one's time at ticket level 22
+(view about 12: 97 ms vs 162 ms for 616,800 writes, about 0.25 ms per border
+crossing) and 0.4x at ticket level 2 (view about 32). Immediate mode is at
+0.9x and 0.6x. The full checks run it with `--check`, which fails above
+1.25x or on any differing write.
 
 `StatusLadder` maps levels to a game's own statuses, for example "simulated"
 up to level 31, "generated" up to 33 and "kept" up to 44.

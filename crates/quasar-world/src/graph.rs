@@ -25,6 +25,7 @@ use crate::cell::{Cell, Neighborhood};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 
 /// A kind of ticket. Kinds with a lifetime expire that many ticks after they
 /// were added (Minecraft's portal and post-teleport tickets).
@@ -106,24 +107,143 @@ pub enum UpdateMode {
     Deferred,
 }
 
+/// rustc's Fx hash: cells are small integers, so a cryptographic hash
+/// only costs time. Nothing iterates the maps in hash order.
+#[derive(Default, Clone, Copy)]
+struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.add(u64::from(b));
+        }
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.add(u64::from(v));
+    }
+    fn write_i32(&mut self, v: i32) {
+        self.add(u64::from(v as u32));
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.add(v);
+    }
+}
+
+impl FxHasher {
+    #[inline]
+    fn add(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+
+/// "No slot" in the bucket lists.
+const NIL: u32 = u32::MAX;
+/// A slot's `computed` while the cell is not waiting.
+const IDLE: u32 = u32::MAX;
+
+/// Everything the graph keeps about one cell, in one place: its level, its
+/// strongest ticket and, while it waits in deferred mode, its computed
+/// level and links in its bucket's list.
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    cell: Cell,
+    /// `top` for "no level".
+    level: u32,
+    /// Strongest ticket level here (`top` for none or too weak).
+    own: u32,
+    /// Pending computed level, or [`IDLE`].
+    computed: u32,
+    bucket: u32,
+    prev: u32,
+    next: u32,
+}
+
+/// Neighbor offsets in [`Neighborhood::neighbors`] order.
+fn offsets(neighborhood: Neighborhood) -> &'static [(i32, i32, i32)] {
+    const COLUMNS: [(i32, i32, i32); 8] = [
+        (-1, 0, -1),
+        (-1, 0, 0),
+        (-1, 0, 1),
+        (0, 0, -1),
+        (0, 0, 1),
+        (1, 0, -1),
+        (1, 0, 0),
+        (1, 0, 1),
+    ];
+    const PLANE: [(i32, i32, i32); 8] = [
+        (-1, -1, 0),
+        (-1, 0, 0),
+        (-1, 1, 0),
+        (0, -1, 0),
+        (0, 1, 0),
+        (1, -1, 0),
+        (1, 0, 0),
+        (1, 1, 0),
+    ];
+    const VOLUME: [(i32, i32, i32); 26] = {
+        let mut out = [(0, 0, 0); 26];
+        let mut i = 0;
+        let mut dx = -1;
+        while dx <= 1 {
+            let mut dy = -1;
+            while dy <= 1 {
+                let mut dz = -1;
+                while dz <= 1 {
+                    if dx != 0 || dy != 0 || dz != 0 {
+                        out[i] = (dx, dy, dz);
+                        i += 1;
+                    }
+                    dz += 1;
+                }
+                dy += 1;
+            }
+            dx += 1;
+        }
+        out
+    };
+    match neighborhood {
+        Neighborhood::Columns => &COLUMNS,
+        Neighborhood::Plane => &PLANE,
+        Neighborhood::Volume => &VOLUME,
+    }
+}
+
 /// Tickets plus the propagated level of every cell within reach.
+///
+/// Cells live in one slot table keyed by a fast hash, and deferred-mode
+/// buckets are intrusive lists through the slots, so queueing, moving and
+/// dequeuing a cell never allocates or leaves stale entries behind.
 #[derive(Debug, Clone)]
 pub struct DistanceGraph {
     neighborhood: Neighborhood,
+    offsets: &'static [(i32, i32, i32)],
     max_level: u32,
-    levels: HashMap<Cell, u32>,
+    /// `max_level + 1`: "no level".
+    top: u32,
+    index: FxMap<Cell, u32>,
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    /// Cells with a level.
+    len: usize,
     tickets: BTreeMap<TicketId, Ticket>,
     by_cell: BTreeMap<Cell, BTreeMap<TicketId, u32>>,
     next_id: u64,
     now: u64,
     /// Original level of every cell touched since the last drain.
-    changed: BTreeMap<Cell, Option<u32>>,
+    changed: FxMap<Cell, Option<u32>>,
+    track_changes: bool,
     mode: UpdateMode,
-    /// Deferred mode: buckets of waiting cells (with their queue stamp).
-    buckets: BTreeMap<u32, VecDeque<(Cell, u64)>>,
-    /// Deferred mode: each waiting cell's bucket, stamp and computed level.
-    waiting: HashMap<Cell, (u32, u64, u32)>,
-    stamp: u64,
+    /// Deferred mode: head and tail slot of each bucket, grown on demand.
+    heads: Vec<u32>,
+    tails: Vec<u32>,
+    /// No bucket below this one holds a cell.
+    lowest: usize,
+    waiting: usize,
     /// Every level write in order, when enabled.
     writes: Option<Vec<LevelChange>>,
 }
@@ -131,19 +251,27 @@ pub struct DistanceGraph {
 impl DistanceGraph {
     /// A graph in which levels above `max_level` are dropped.
     pub fn new(neighborhood: Neighborhood, max_level: u32) -> Self {
+        let top = max_level.saturating_add(1);
         Self {
             neighborhood,
+            offsets: offsets(neighborhood),
             max_level,
-            levels: HashMap::new(),
+            top,
+            index: FxMap::default(),
+            slots: Vec::new(),
+            free: Vec::new(),
+            len: 0,
             tickets: BTreeMap::new(),
             by_cell: BTreeMap::new(),
             next_id: 0,
             now: 0,
-            changed: BTreeMap::new(),
+            changed: FxMap::default(),
+            track_changes: true,
             mode: UpdateMode::Immediate,
-            buckets: BTreeMap::new(),
-            waiting: HashMap::new(),
-            stamp: 0,
+            heads: Vec::new(),
+            tails: Vec::new(),
+            lowest: usize::MAX,
+            waiting: 0,
             writes: None,
         }
     }
@@ -173,35 +301,40 @@ impl DistanceGraph {
     /// In immediate mode there is never work and this returns `budget`.
     pub fn run(&mut self, mut budget: usize) -> usize {
         while budget > 0 {
-            let Some(cell) = self.pop_waiting() else {
+            let Some(slot) = self.pop_waiting() else {
                 break;
             };
             budget -= 1;
-            let (_, _, computed) = self.waiting.remove(&cell).expect("waiting cell");
-            let level = self.raw_level(cell);
-            let top = self.top();
+            let Slot {
+                cell,
+                level,
+                computed,
+                ..
+            } = self.slots[slot as usize];
+            self.slots[slot as usize].computed = IDLE;
             if computed < level {
-                self.set(cell, Some(computed));
+                self.write(slot, computed);
                 self.check_neighbors(cell, computed, true);
             } else if computed > level {
-                self.set(cell, None);
-                if computed != top {
-                    self.enqueue(cell, computed, computed);
+                self.write(slot, self.top);
+                if computed != self.top {
+                    self.enqueue(slot, computed, computed);
                 }
                 self.check_neighbors(cell, level, false);
             }
+            self.release(slot);
         }
         budget
     }
 
     /// Whether deferred work is queued.
     pub fn has_work(&self) -> bool {
-        !self.waiting.is_empty()
+        self.waiting > 0
     }
 
     /// Number of cells waiting in deferred mode.
     pub fn pending(&self) -> usize {
-        self.waiting.len()
+        self.waiting
     }
 
     /// Starts or stops recording every level write in order
@@ -222,6 +355,17 @@ impl DistanceGraph {
         self.writes.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
+    /// Turns the net change set read by
+    /// [`drain_changes`](Self::drain_changes) on (the default) or off. A
+    /// game that reads only the write log turns it off and saves its
+    /// bookkeeping on every write; turning it off drops what was recorded.
+    pub fn set_change_tracking(&mut self, on: bool) {
+        self.track_changes = on;
+        if !on {
+            self.changed = FxMap::default();
+        }
+    }
+
     pub fn neighborhood(&self) -> Neighborhood {
         self.neighborhood
     }
@@ -237,21 +381,28 @@ impl DistanceGraph {
 
     /// The level of a cell, if it has one.
     pub fn level(&self, cell: Cell) -> Option<u32> {
-        self.levels.get(&cell).copied()
+        let level = self.raw_level(cell);
+        (level != self.top).then_some(level)
     }
 
     /// Number of cells that have a level.
     pub fn len(&self) -> usize {
-        self.levels.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.levels.is_empty()
+        self.len == 0
     }
 
     /// Every cell with a level, in cell order.
     pub fn cells(&self) -> Vec<(Cell, u32)> {
-        let mut cells: Vec<_> = self.levels.iter().map(|(c, l)| (*c, *l)).collect();
+        let mut cells: Vec<_> = self
+            .index
+            .values()
+            .map(|&i| &self.slots[i as usize])
+            .filter(|s| s.level != self.top)
+            .map(|s| (s.cell, s.level))
+            .collect();
         cells.sort_unstable();
         cells
     }
@@ -281,7 +432,14 @@ impl DistanceGraph {
                 expires_at,
             },
         );
+        self.place(id, cell, level);
+        id
+    }
+
+    /// Indexes a ticket at `cell` and propagates it.
+    fn place(&mut self, id: TicketId, cell: Cell, level: u32) {
         self.by_cell.entry(cell).or_default().insert(id, level);
+        self.refresh_own(cell);
         if self.mode == UpdateMode::Deferred {
             self.check_source(cell, true);
         } else if level <= self.max_level && self.level(cell).is_none_or(|current| level < current)
@@ -289,7 +447,6 @@ impl DistanceGraph {
             self.set(cell, Some(level));
             self.lower([(level, cell)]);
         }
-        id
     }
 
     /// Removes a ticket and re-propagates. Returns the removed ticket.
@@ -301,6 +458,7 @@ impl DistanceGraph {
         if at.is_empty() {
             self.by_cell.remove(&ticket.cell);
         }
+        self.refresh_own(ticket.cell);
         if self.mode == UpdateMode::Deferred {
             self.check_source(ticket.cell, false);
             return Some(ticket);
@@ -320,14 +478,7 @@ impl DistanceGraph {
         };
         let cell = self.neighborhood.flatten(cell);
         self.tickets.insert(id, Ticket { cell, level, ..old });
-        self.by_cell.entry(cell).or_default().insert(id, level);
-        if self.mode == UpdateMode::Deferred {
-            self.check_source(cell, true);
-        } else if level <= self.max_level && self.level(cell).is_none_or(|current| level < current)
-        {
-            self.set(cell, Some(level));
-            self.lower([(level, cell)]);
-        }
+        self.place(id, cell, level);
         true
     }
 
@@ -349,15 +500,19 @@ impl DistanceGraph {
 
     /// Returns and clears the cells whose level changed since the last call,
     /// in cell order. Cells that changed and changed back are left out.
+    /// Empty while change tracking is off
+    /// ([`set_change_tracking`](Self::set_change_tracking)).
     pub fn drain_changes(&mut self) -> Vec<LevelChange> {
         let changed = std::mem::take(&mut self.changed);
-        changed
+        let mut out: Vec<LevelChange> = changed
             .into_iter()
             .filter_map(|(cell, old)| {
                 let new = self.level(cell);
                 (old != new).then_some(LevelChange { cell, old, new })
             })
-            .collect()
+            .collect();
+        out.sort_unstable_by_key(|c| c.cell);
+        out
     }
 
     /// Recomputes every level from scratch. Used by tests to check the
@@ -370,6 +525,62 @@ impl DistanceGraph {
         scratch.cells()
     }
 
+    #[inline]
+    fn slot(&self, cell: Cell) -> Option<u32> {
+        self.index.get(&cell).copied()
+    }
+
+    fn slot_or_insert(&mut self, cell: Cell) -> u32 {
+        if let Some(&slot) = self.index.get(&cell) {
+            return slot;
+        }
+        let fresh = Slot {
+            cell,
+            level: self.top,
+            own: self.top,
+            computed: IDLE,
+            bucket: 0,
+            prev: NIL,
+            next: NIL,
+        };
+        let slot = match self.free.pop() {
+            Some(slot) => {
+                self.slots[slot as usize] = fresh;
+                slot
+            }
+            None => {
+                self.slots.push(fresh);
+                (self.slots.len() - 1) as u32
+            }
+        };
+        self.index.insert(cell, slot);
+        slot
+    }
+
+    /// Frees a slot that holds nothing: no level, no ticket, not waiting.
+    fn release(&mut self, slot: u32) {
+        let s = &self.slots[slot as usize];
+        if s.level == self.top && s.own == self.top && s.computed == IDLE {
+            self.index.remove(&s.cell);
+            self.free.push(slot);
+        }
+    }
+
+    fn refresh_own(&mut self, cell: Cell) {
+        let own = self.own_level(cell).unwrap_or(self.top);
+        match self.slot(cell) {
+            Some(slot) => {
+                self.slots[slot as usize].own = own;
+                self.release(slot);
+            }
+            None if own != self.top => {
+                let slot = self.slot_or_insert(cell);
+                self.slots[slot as usize].own = own;
+            }
+            None => {}
+        }
+    }
+
     fn own_level(&self, cell: Cell) -> Option<u32> {
         self.by_cell
             .get(&cell)
@@ -377,117 +588,197 @@ impl DistanceGraph {
             .filter(|l| *l <= self.max_level)
     }
 
-    fn set(&mut self, cell: Cell, level: Option<u32>) {
-        let old = match level {
-            Some(level) => self.levels.insert(cell, level),
-            None => self.levels.remove(&cell),
-        };
-        self.changed.entry(cell).or_insert(old);
+    /// Writes `level` (`top`: none) into a slot, recording the change.
+    #[inline]
+    fn write(&mut self, slot: u32, level: u32) {
+        let top = self.top;
+        let s = &mut self.slots[slot as usize];
+        let old = s.level;
+        s.level = level;
+        let cell = s.cell;
+        match (old == top, level == top) {
+            (true, false) => self.len += 1,
+            (false, true) => self.len -= 1,
+            _ => {}
+        }
+        let old = (old != top).then_some(old);
+        if self.track_changes {
+            self.changed.entry(cell).or_insert(old);
+        }
         if let Some(writes) = &mut self.writes {
             writes.push(LevelChange {
                 cell,
                 old,
-                new: level,
+                new: (level != top).then_some(level),
             });
         }
     }
 
-    /// The "no level" level of deferred mode.
-    fn top(&self) -> u32 {
-        self.max_level.saturating_add(1)
+    fn set(&mut self, cell: Cell, level: Option<u32>) {
+        let level = level.unwrap_or(self.top);
+        let slot = match self.slot(cell) {
+            Some(slot) => slot,
+            None if level == self.top => return,
+            None => self.slot_or_insert(cell),
+        };
+        self.write(slot, level);
+        self.release(slot);
     }
 
+    #[inline]
     fn raw_level(&self, cell: Cell) -> u32 {
-        self.level(cell).unwrap_or(self.top())
+        match self.index.get(&cell) {
+            Some(&slot) => self.slots[slot as usize].level,
+            None => self.top,
+        }
+    }
+
+    #[inline]
+    fn offset(cell: Cell, (dx, dy, dz): (i32, i32, i32)) -> Cell {
+        Cell::new(cell.x + dx, cell.y + dy, cell.z + dz)
     }
 
     /// Deferred mode: the minimum of the cell's own ticket level and each
     /// neighbor's level + 1.
-    fn computed(&self, cell: Cell) -> u32 {
-        let top = self.top();
-        let mut best = self.own_level(cell).unwrap_or(top);
-        for n in self.neighborhood.neighbors(cell) {
+    fn computed(&self, cell: Cell, own: u32) -> u32 {
+        let top = self.top;
+        let mut best = own;
+        for &o in self.offsets {
             if best == 0 {
                 break;
             }
-            best = best.min(self.raw_level(n).saturating_add(1));
+            best = best.min(self.raw_level(Self::offset(cell, o)).saturating_add(1));
         }
         best.min(top)
     }
 
-    fn pop_waiting(&mut self) -> Option<Cell> {
-        loop {
-            let mut entry = self.buckets.first_entry()?;
-            let bucket = *entry.key();
-            let popped = entry.get_mut().pop_front();
-            if entry.get().is_empty() {
-                entry.remove();
+    fn pop_waiting(&mut self) -> Option<u32> {
+        while self.lowest < self.heads.len() {
+            let head = self.heads[self.lowest];
+            if head != NIL {
+                self.unlink(head);
+                return Some(head);
             }
-            let Some((cell, stamp)) = popped else {
-                continue;
-            };
-            if self
-                .waiting
-                .get(&cell)
-                .is_some_and(|w| w.0 == bucket && w.1 == stamp)
-            {
-                return Some(cell);
-            }
+            self.lowest += 1;
         }
+        None
     }
 
-    /// Queues `cell` with `computed` in `bucket`. A cell already waiting in
-    /// that bucket keeps its place.
-    fn enqueue(&mut self, cell: Cell, bucket: u32, computed: u32) {
-        if let Some(waiting) = self.waiting.get_mut(&cell)
-            && waiting.0 == bucket
+    fn unlink(&mut self, slot: u32) {
+        let Slot {
+            prev, next, bucket, ..
+        } = self.slots[slot as usize];
+        match prev {
+            NIL => self.heads[bucket as usize] = next,
+            p => self.slots[p as usize].next = next,
+        }
+        match next {
+            NIL => self.tails[bucket as usize] = prev,
+            n => self.slots[n as usize].prev = prev,
+        }
+        self.waiting -= 1;
+    }
+
+    /// Queues a slot with `computed` in `bucket`. A cell already waiting in
+    /// that bucket keeps its place; one waiting in another moves to the end
+    /// of this one.
+    fn enqueue(&mut self, slot: u32, bucket: u32, computed: u32) {
+        let s = self.slots[slot as usize];
+        if s.computed != IDLE {
+            if s.bucket == bucket {
+                self.slots[slot as usize].computed = computed;
+                return;
+            }
+            self.unlink(slot);
+        }
+        if bucket as usize >= self.heads.len() {
+            self.heads.resize(bucket as usize + 1, NIL);
+            self.tails.resize(bucket as usize + 1, NIL);
+        }
+        let tail = self.tails[bucket as usize];
         {
-            waiting.2 = computed;
-            return;
+            let s = &mut self.slots[slot as usize];
+            s.computed = computed;
+            s.bucket = bucket;
+            s.prev = tail;
+            s.next = NIL;
         }
-        let stamp = self.stamp;
-        self.stamp += 1;
-        self.waiting.insert(cell, (bucket, stamp, computed));
-        self.buckets
-            .entry(bucket)
-            .or_default()
-            .push_back((cell, stamp));
+        match tail {
+            NIL => self.heads[bucket as usize] = slot,
+            t => self.slots[t as usize].next = slot,
+        }
+        self.tails[bucket as usize] = slot;
+        self.lowest = self.lowest.min(bucket as usize);
+        self.waiting += 1;
     }
 
-    /// Deferred mode: records `cell`'s new computed level (dequeues it when
+    /// Deferred mode: records a cell's new computed level (dequeues it when
     /// that equals its level).
-    fn recheck(&mut self, cell: Cell, computed: u32) {
-        let level = self.raw_level(cell);
+    #[inline]
+    fn recheck(&mut self, cell: Cell, slot: Option<u32>, computed: u32) {
+        let level = match slot {
+            Some(slot) => self.slots[slot as usize].level,
+            None => self.top,
+        };
         if computed == level {
-            self.waiting.remove(&cell);
+            if let Some(slot) = slot
+                && self.slots[slot as usize].computed != IDLE
+            {
+                self.unlink(slot);
+                self.slots[slot as usize].computed = IDLE;
+                self.release(slot);
+            }
         } else {
-            self.enqueue(cell, level.min(computed), computed);
+            let slot = match slot {
+                Some(slot) => slot,
+                None => self.slot_or_insert(cell),
+            };
+            self.enqueue(slot, level.min(computed), computed);
         }
     }
 
     fn check_source(&mut self, cell: Cell, lowered: bool) {
-        let computed = if lowered {
-            let pending = self.waiting.get(&cell).map(|w| w.2);
-            let own = self.own_level(cell).unwrap_or(self.top());
-            pending.unwrap_or(self.raw_level(cell)).min(own)
-        } else {
-            self.computed(cell)
+        let slot = self.slot(cell);
+        let (level, own, pending) = match slot {
+            Some(slot) => {
+                let s = self.slots[slot as usize];
+                (s.level, s.own, (s.computed != IDLE).then_some(s.computed))
+            }
+            None => (self.top, self.top, None),
         };
-        self.recheck(cell, computed);
+        let computed = if lowered {
+            pending.unwrap_or(level).min(own)
+        } else {
+            self.computed(cell, own)
+        };
+        self.recheck(cell, slot, computed);
     }
 
     fn check_neighbors(&mut self, cell: Cell, level: u32, lowered: bool) {
         if lowered && level.saturating_add(1) > self.max_level {
             return;
         }
-        for n in self.neighborhood.neighbors(cell) {
+        for &o in self.offsets {
+            let n = Self::offset(cell, o);
+            let slot = self.slot(n);
             let computed = if lowered {
-                let pending = self.waiting.get(&n).map(|w| w.2);
-                pending.unwrap_or(self.raw_level(n)).min(level + 1)
+                let current = match slot {
+                    Some(slot) => {
+                        let s = &self.slots[slot as usize];
+                        if s.computed != IDLE {
+                            s.computed
+                        } else {
+                            s.level
+                        }
+                    }
+                    None => self.top,
+                };
+                current.min(level + 1)
             } else {
-                self.computed(n)
+                let own = slot.map_or(self.top, |s| self.slots[s as usize].own);
+                self.computed(n, own)
             };
-            self.recheck(n, computed);
+            self.recheck(n, slot, computed);
         }
     }
 
@@ -495,15 +786,16 @@ impl DistanceGraph {
     fn lower(&mut self, seeds: impl IntoIterator<Item = (u32, Cell)>) {
         let mut queue: BinaryHeap<Reverse<(u32, Cell)>> = seeds.into_iter().map(Reverse).collect();
         while let Some(Reverse((level, cell))) = queue.pop() {
-            if self.level(cell) != Some(level) {
+            if self.raw_level(cell) != level {
                 continue;
             }
             let next = level + 1;
             if next > self.max_level {
                 continue;
             }
-            for n in self.neighborhood.neighbors(cell) {
-                if self.level(n).is_none_or(|l| next < l) {
+            for &o in self.offsets {
+                let n = Self::offset(cell, o);
+                if next < self.raw_level(n) {
                     self.set(n, Some(next));
                     queue.push(Reverse((next, n)));
                 }
@@ -523,7 +815,8 @@ impl DistanceGraph {
         let mut queue = VecDeque::from([(start, old)]);
         let mut border = Vec::new();
         while let Some((cell, old)) = queue.pop_front() {
-            for n in self.neighborhood.neighbors(cell) {
+            for &o in self.offsets {
+                let n = Self::offset(cell, o);
                 match self.level(n) {
                     Some(level) if level > old => {
                         self.set(n, None);

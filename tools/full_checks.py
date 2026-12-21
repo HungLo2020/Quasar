@@ -590,6 +590,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-editor --all-features
                     cargo test --locked -p quasar-memory --all-features
                     cargo run --locked --release -p quasar-memory --example memory_benchmark -- --quick
+                    cargo run --locked --release -p quasar-world --example graph_benchmark -- --check
                     xvfb-run -a cargo test --locked -p quasar-editor --all-features --test gui --test golden -- --include-ignored --test-threads=1
                     xvfb-run -a cargo run --locked -p quasar-editor --features gui -- gui --scene /tmp/quasar-editor-smoke.scene.json --frames 30
                     xvfb-run -a cargo test --locked -p quasar-render-graph --all-features -- --include-ignored --test-threads=1
