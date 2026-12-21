@@ -8,8 +8,9 @@ stream, which LOD to show, and where geometry lives on the GPU.
   policy hooks) with frustum and range tests, over a dense
   wrap-around grid of masks (about 0.5 ms for 11,000 visible chunks).
 * `streaming`: ordered load/unload plans around viewers with budgets.
-* `far`: heightfield tiles that double in size per level, covering the
-  ground beyond the loaded area without overlap or holes.
+* `far`: level-of-detail tiles that double in size per level, covering the
+  ground beyond the loaded area without overlap or holes, with pluggable
+  detail policies, ready-gated swaps and a root ring with hysteresis.
 * `lod`: octree/clipmap node selection with hysteresis and seam flags,
   density sampling and majority downsampling for coarse levels.
 * `residency`: best-fit range allocation with deferred frees and pages.

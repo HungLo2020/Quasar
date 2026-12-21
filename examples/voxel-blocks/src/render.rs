@@ -190,6 +190,7 @@ impl Graphics {
                 max_level: levels,
                 radius: 2,
                 split: 1.5,
+                ..FarConfig::default()
             };
             self.far = Some(FarTerrain::new(&mut self.voxels, FAR_GRID, config));
         }

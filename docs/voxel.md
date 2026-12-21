@@ -274,9 +274,24 @@ Ground beyond the loaded area draws as coarse heightfield tiles:
 
 - `quasar_voxel_view::FarSelector` covers the area around the camera with a
   quadtree of square tiles (level 0 is one chunk column, each level doubles).
-  A tile splits while the camera is within `split` tile sizes of it or while
-  part of it is loaded, so tiles never overlap the loaded columns or each
-  other and leave no holes.
+  A tile is a generic level-of-detail area: the selection doesn't care
+  whether it holds a heightfield or several vertical runs per column. A
+  tile splits while part of it is loaded or its `FarPolicy` wants finer
+  detail there (`wanted_level(tile, camera)`, smaller is finer). The default
+  policy is the config's `split` rule (camera within `split` tile sizes of
+  the tile's edge); `LogDistancePolicy` picks the level on a log scale of
+  the distance to the tile's centre, clamped to a minimum and maximum
+  level. Tiles never overlap each other and leave no holes; they skip the
+  loaded columns unless the policy's `exclude_loaded` is false (the game
+  then hides the overlap itself).
+- `update_ready(camera, loaded, ready)` swaps tiles only when they have
+  their data: a tile and the tiles that replace it (its split children, or
+  the tile they merge into) swap together once every new one is ready, so
+  streaming never flashes holes. It returns the swaps, the wanted tiles to
+  fetch (nearest first) and how many old tiles are held. With
+  `FarConfig::recenter` above 0 the ring of root tiles moves only when the
+  camera is that many root-tile sizes outside the ring's centre tile, so
+  roots don't change every time the camera crosses a tile edge.
 - `quasar_voxel_mesh::HeightfieldMesher` meshes a tile from a
   `ColumnSampler` (surface height, top and side materials per cell): top
   faces merged along rows, side faces toward lower neighbours, and skirts on
