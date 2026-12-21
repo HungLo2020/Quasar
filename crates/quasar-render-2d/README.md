@@ -109,10 +109,20 @@ Built for Minecraft-style GUIs drawn pixel-identically:
 - **Sampler parity.** `Filter::NearestSampled` samples with the GPU's nearest,
   clamp-to-edge sampler at the texture coordinate interpolated from the quad's
   corners, as OpenGL and Vulkan 2D renderers do: normalized coordinates per
-  vertex (`region.xy + corner * region.zw`) and, when the canvas maps
-  one-to-one onto the target, clip positions `pixel * (2 / extent) - 1`. Use it when screens must match
-  such a renderer on fractional positions and sizes and on minified quads; at
-  whole-pixel positions and integer scales it matches `Nearest`. The reference
+  vertex (the corner's texel edge over the texture size, `(x + w) / width`)
+  and, when the canvas maps one-to-one onto the target, clip positions
+  `pixel * (2 / extent) - 1`. Use it when screens must match such a renderer
+  on fractional positions and sizes and on minified quads; at whole-pixel
+  positions and integer scales it matches `Nearest`. At an exact texel edge the
+  texel picked also depends on the order the quad's vertices reach the GPU, so
+  `Canvas::set_quad_vertex_order` takes that renderer's order:
+  `QuadVertexOrder::CLOCKWISE` (default, `(TL, TR, BR), (TL, BR, BL)`),
+  `COUNTER_CLOCKWISE` (`(TL, BL, BR), (BR, TR, TL)`, corners listed TL, BL, BR,
+  TR with indices `0 1 2 2 3 0`) or any order with `QuadVertexOrder::new`
+  (both triangles keep the top-left to bottom-right diagonal). The ignored GPU
+  test `gpu_nearest_sampled_matches_a_standard_sprite_pipeline` draws
+  fractional and minified sprites through both and a hand-written sprite
+  pipeline in three orders: zero differing pixels on llvmpipe. The reference
   renderer takes `floor` of the coordinate there, which is close to but not
   bit-exact with a GPU.
 

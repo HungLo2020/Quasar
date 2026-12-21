@@ -6,8 +6,9 @@ struct Quad { origin_x: vec4<f32>, axis_y: vec2<f32>, effects: vec2<u32>, source
 // size: canvas width and height, then canvas units per target pixel.
 // viewport: normalized target viewport. origin: viewport origin in pixels,
 // then the target extent in pixels when the canvas maps one-to-one onto it
-// (else zero).
-struct Frame { size: vec4<f32>, viewport: vec4<f32>, origin: vec4<f32> }
+// (else zero). order.x: the quad's six corner numbers, two bits each, in
+// drawing order (0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right).
+struct Frame { size: vec4<f32>, viewport: vec4<f32>, origin: vec4<f32>, order: vec4<u32> }
 @group(0) @binding(0) var<storage,read> quads: array<Quad>;
 @group(0) @binding(1) var<uniform> frame: Frame;
 @group(1) @binding(0) var image: texture_2d<f32>;
@@ -27,20 +28,21 @@ struct Output {
     @location(6) uv: vec2<f32>,
 }
 @vertex fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Output {
-    // Two triangles split along the top-left to bottom-right diagonal.
-    let corners = array<vec2<f32>,6>(vec2(0.,0.),vec2(1.,0.),vec2(1.,1.),vec2(0.,0.),vec2(1.,1.),vec2(0.,1.));
-    let q = quads[instance]; let p = corners[vertex];
+    // Two triangles split along the top-left to bottom-right diagonal, in the
+    // canvas's QuadVertexOrder.
+    let number = (frame.order.x >> (2u * vertex)) & 3u;
+    let q = quads[instance]; let p = vec2(f32(number & 1u), f32(number >> 1u));
     let logical = q.origin_x.xy + p.x * q.origin_x.zw + p.y * q.axis_y;
     let screen = frame.viewport.xy + logical / frame.size.xy * frame.viewport.zw;
     var clip = vec2(screen.x * 2. - 1., 1. - screen.y * 2.);
-    let corner = q.corners[u32(p.x) + 2u * u32(p.y)];
+    let corner = q.corners[number];
     var uv = vec2(0.);
     if (q.effects.x & (1u << 20u)) != 0u {
         // As a standard sprite pipeline: normalized coordinates per vertex
-        // (region start plus corner times region size), and, when the canvas
-        // maps one-to-one onto the target, clip = pixel * (2 / extent) - 1.
-        let region = q.source / vec2<f32>(textureDimensions(image)).xyxy;
-        uv = region.xy + p * region.zw;
+        // (the corner's texel edge over the texture size, so u1 = (x + w) /
+        // width), and, when the canvas maps one-to-one onto the target,
+        // clip = pixel * (2 / extent) - 1.
+        uv = (q.source.xy + p * q.source.zw) / vec2<f32>(textureDimensions(image));
         if frame.origin.z > 0. {
             let pixel = frame.origin.xy + logical;
             clip = vec2(pixel.x * (2. / frame.origin.z) - 1., -(pixel.y * (2. / frame.origin.w) - 1.));

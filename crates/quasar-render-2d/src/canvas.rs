@@ -23,6 +23,58 @@ pub struct Quad {
     pub blend: BlendMode,
 }
 
+/// The order a quad's six vertices (two triangles) reach the GPU. Both
+/// triangles always share the top-left to bottom-right diagonal, so coverage
+/// and corner-colour gradients are the same in every order; what changes is
+/// the order the rasterizer interpolates in, which decides the last bits of an
+/// interpolated texture coordinate. A game reproducing another renderer's
+/// sprite output pixel for pixel ([`Filter::NearestSampled`](crate::Filter))
+/// sets the order that renderer uses.
+///
+/// Corners are numbered 0 top-left, 1 top-right, 2 bottom-left and
+/// 3 bottom-right (the order of [`Quad`] corner colours).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct QuadVertexOrder([u8; 6]);
+impl QuadVertexOrder {
+    /// `(top-left, top-right, bottom-right), (top-left, bottom-right,
+    /// bottom-left)`: clockwise on screen. The default.
+    pub const CLOCKWISE: Self = Self([0, 1, 3, 0, 3, 2]);
+    /// `(top-left, bottom-left, bottom-right), (bottom-right, top-right,
+    /// top-left)`: the corners listed top-left, bottom-left, bottom-right,
+    /// top-right and drawn with indices `0 1 2 2 3 0`, a common quad index
+    /// buffer.
+    pub const COUNTER_CLOCKWISE: Self = Self([0, 2, 3, 3, 1, 0]);
+    /// Any order of the two triangles and their vertices, as corner numbers.
+    /// `None` unless one triangle is top-left, top-right and bottom-right and
+    /// the other top-left, bottom-right and bottom-left, in any order.
+    pub fn new(corners: [u8; 6]) -> Option<Self> {
+        let triangle = |t: &[u8]| {
+            let mut t = [t[0], t[1], t[2]];
+            t.sort_unstable();
+            t
+        };
+        let (a, b) = (triangle(&corners[..3]), triangle(&corners[3..]));
+        let valid = matches!((a, b), ([0, 1, 3], [0, 2, 3]) | ([0, 2, 3], [0, 1, 3]));
+        valid.then_some(Self(corners))
+    }
+    /// The six corner numbers, in drawing order.
+    pub fn corners(self) -> [u8; 6] {
+        self.0
+    }
+    pub(crate) fn packed(self) -> u32 {
+        self.0
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| u32::from(c) << (2 * i))
+            .sum()
+    }
+}
+impl Default for QuadVertexOrder {
+    fn default() -> Self {
+        Self::CLOCKWISE
+    }
+}
+
 /// How a quad's colour `src` combines with the colour `dst` already in the
 /// target. Draw order is always kept, whatever the mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -200,6 +252,7 @@ pub struct Canvas {
     pub(crate) quads: Vec<Quad>,
     pub(crate) passes: Vec<CustomPass>,
     blend: BlendMode,
+    vertex_order: QuadVertexOrder,
     camera: Camera2D,
     transform: Transform2D,
     clip: Option<Rect>,
@@ -218,6 +271,7 @@ impl Canvas {
             quads: Vec::new(),
             passes: Vec::new(),
             blend: BlendMode::Alpha,
+            vertex_order: QuadVertexOrder::CLOCKWISE,
             camera: Camera2D::top_left(width, height),
             transform: Transform2D::IDENTITY,
             clip: None,
@@ -244,6 +298,14 @@ impl Canvas {
     }
     pub fn blend(&self) -> BlendMode {
         self.blend
+    }
+    /// Sets the order every quad of this canvas sends its vertices in (see
+    /// [`QuadVertexOrder`]). It stays set across frames.
+    pub fn set_quad_vertex_order(&mut self, order: QuadVertexOrder) {
+        self.vertex_order = order;
+    }
+    pub fn quad_vertex_order(&self) -> QuadVertexOrder {
+        self.vertex_order
     }
     /// Marks a point in the draw order where the caller records native
     /// work, tagged `key`: everything drawn before is under it, everything

@@ -44,7 +44,7 @@ pub struct RenderStats {
 /// Bytes of instance data per quad.
 const QUAD_BYTES: usize = 96;
 /// Bytes of the per-frame uniform.
-const FRAME_BYTES: u64 = 48;
+const FRAME_BYTES: u64 = 64;
 /// What a [`CustomPass`] recorder gets: the encoder the 2D quads are being
 /// recorded into, with every quad before the pass already recorded and
 /// none after it. Record native render passes into `encoder`; load (do not
@@ -838,7 +838,9 @@ impl RenderState2D {
             one_to_one.0,
             one_to_one.1,
         ];
-        let frame_data: Vec<_> = uniform.into_iter().flat_map(f32::to_ne_bytes).collect();
+        let mut frame_data: Vec<_> = uniform.into_iter().flat_map(f32::to_ne_bytes).collect();
+        let order = [canvas.quad_vertex_order().packed(), 0, 0, 0];
+        frame_data.extend(order.into_iter().flat_map(u32::to_ne_bytes));
         let geometry_size = data.len() as u64;
         let geometry_changed = quasar_frame::grow_buffer(
             gpu,

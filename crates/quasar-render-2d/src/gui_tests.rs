@@ -832,3 +832,248 @@ fn gpu_nearest_sampled_matches_the_sampler_rule() {
         .count();
     assert!(differing <= 8, "{differing} pixels differ");
 }
+
+/// One sprite for [`standard_pipeline`]: target pixels `(x, y, w, h)`,
+/// texels `(x, y, w, h)` of the texture.
+#[cfg(feature = "gpu")]
+type StandardSprite = ([f32; 4], [f32; 4]);
+
+/// A standard GL/Vulkan-style sprite pipeline, as games and ports write
+/// one: vertex buffer of pixel positions (`x + w`) and normalized texture
+/// coordinates (`(u + w) / width`) per corner, clip
+/// `pixel * (2 / extent) - 1`, a nearest sampler, two triangles per quad split top-left to
+/// bottom-right, vertices in `order` (corner indices: 0 top-left, 1
+/// top-right, 2 bottom-left, 3 bottom-right).
+#[cfg(feature = "gpu")]
+fn standard_pipeline(
+    gpu: &Gpu,
+    image: &Image,
+    sprites: &[StandardSprite],
+    extent: (u32, u32),
+    order: [usize; 6],
+) -> Vec<u8> {
+    use vulkanic_gal as g;
+    use vulkanic_gal::util::DeviceExt;
+    let (tw, th) = (image.width as f32, image.height as f32);
+    let mut vertices: Vec<f32> = Vec::new();
+    for &([x, y, w, h], [u, v, uw, vh]) in sprites {
+        let (x1, y1) = (x + w, y + h);
+        let (u0, v0, u1, v1) = (u / tw, v / th, (u + uw) / tw, (v + vh) / th);
+        let corners = [
+            [x, y, u0, v0],
+            [x1, y, u1, v0],
+            [x, y1, u0, v1],
+            [x1, y1, u1, v1],
+        ];
+        for i in order {
+            vertices.extend(corners[i]);
+        }
+    }
+    let texture = gpu.device.create_texture_with_data(
+        &gpu.queue,
+        &g::TextureDescriptor {
+            label: Some("standard sprite texture"),
+            size: g::Extent3d {
+                width: image.width,
+                height: image.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: g::TextureDimension::D2,
+            format: g::TextureFormat::Rgba8Unorm,
+            usage: g::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        Default::default(),
+        &image.rgba,
+    );
+    let view = texture.create_view(&Default::default());
+    let sampler = gpu.device.create_sampler(&g::SamplerDescriptor::default());
+    let buffer = gpu
+        .device
+        .create_buffer_init(&g::util::BufferInitDescriptor {
+            label: Some("standard sprite vertices"),
+            contents: &vertices
+                .iter()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect::<Vec<_>>(),
+            usage: g::BufferUsages::VERTEX,
+        });
+    let source = format!(
+        "struct Out {{ @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }}
+        @group(0) @binding(0) var t: texture_2d<f32>;
+        @group(0) @binding(1) var s: sampler;
+        @vertex fn v(@location(0) pixel: vec2<f32>, @location(1) uv: vec2<f32>) -> Out {{
+            let clip = vec2(pixel.x * (2. / {w:?}) - 1., -(pixel.y * (2. / {h:?}) - 1.));
+            return Out(vec4(clip, 0., 1.), uv);
+        }}
+        @fragment fn f(input: Out) -> @location(0) vec4<f32> {{
+            return textureSampleLevel(t, s, input.uv, 0.);
+        }}",
+        w = extent.0 as f32,
+        h = extent.1 as f32
+    );
+    let shader = gpu.device.create_shader_module(g::ShaderModuleDescriptor {
+        label: Some("standard sprite"),
+        source: g::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = gpu
+        .device
+        .create_render_pipeline(&g::RenderPipelineDescriptor {
+            label: Some("standard sprite"),
+            layout: None,
+            vertex: g::VertexState {
+                module: &shader,
+                entry_point: Some("v"),
+                compilation_options: Default::default(),
+                buffers: &[Some(g::VertexBufferLayout {
+                    array_stride: 16,
+                    step_mode: g::VertexStepMode::Vertex,
+                    attributes: &g::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+                })],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(g::DepthStencilState {
+                format: g::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(g::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(g::FragmentState {
+                module: &shader,
+                entry_point: Some("f"),
+                compilation_options: Default::default(),
+                targets: &[Some(g::TextureFormat::Rgba8Unorm.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+    let bind = gpu.device.create_bind_group(&g::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            g::BindGroupEntry {
+                binding: 0,
+                resource: g::BindingResource::TextureView(&view),
+            },
+            g::BindGroupEntry {
+                binding: 1,
+                resource: g::BindingResource::Sampler(&sampler),
+            },
+        ],
+    });
+    let count = vertices.len() as u32 / 4;
+    quasar_frame::render_offscreen(gpu, extent.0, extent.1, |gpu, target| {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&g::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(g::RenderPassColorAttachment {
+                    view: &target.color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: g::Operations {
+                        load: g::LoadOp::Clear(g::Color::BLACK),
+                        store: g::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: target.depth.as_ref().map(|depth| {
+                    g::RenderPassDepthStencilAttachment {
+                        view: depth,
+                        depth_ops: Some(g::Operations {
+                            load: g::LoadOp::Clear(1.0),
+                            store: g::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..count, 0..1);
+        }
+        Ok(vec![encoder.finish()])
+    })
+    .unwrap()
+    .rgba
+}
+
+/// The sprites where a nearest sampler's choice is decided by rounding:
+/// fractional positions and scales, minification and atlas sub-rects.
+#[cfg(feature = "gpu")]
+fn edge_sprites() -> Vec<StandardSprite> {
+    vec![
+        ([2.5, 2.5, 20.0, 20.0], [0.0, 0.0, 16.0, 16.0]),
+        ([3.3, 26.7, 23.4, 17.9], [0.0, 0.0, 16.0, 16.0]),
+        ([30.0, 30.0, 7.0, 7.0], [0.0, 0.0, 16.0, 16.0]),
+        ([40.0, 4.0, 11.0, 5.0], [0.0, 0.0, 16.0, 16.0]),
+        ([28.25, 44.75, 10.0, 10.0], [3.0, 5.0, 8.0, 8.0]),
+        ([44.0, 12.0, 15.0, 9.5], [1.0, 2.0, 13.0, 11.0]),
+        ([40.0, 40.0, 24.0, 24.0], [4.0, 4.0, 9.0, 9.0]),
+    ]
+}
+
+/// `Filter::NearestSampled` against [`standard_pipeline`] on the same
+/// device, in each quad vertex order: every pixel must match.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires Vulkan; run cargo test -p quasar-render-2d -- --include-ignored"]
+fn gpu_nearest_sampled_matches_a_standard_sprite_pipeline() {
+    let mut renderer = Renderer2D::headless().unwrap();
+    let mut textures = Textures::default();
+    let atlas = checker(&mut textures, 16, 16);
+    let image = textures.get(atlas).unwrap().clone();
+    let orders = [
+        QuadVertexOrder::CLOCKWISE,
+        QuadVertexOrder::COUNTER_CLOCKWISE,
+        QuadVertexOrder::new([0, 2, 3, 0, 3, 1]).unwrap(),
+    ];
+    for order in orders {
+        let mut canvas = Canvas::new(64, 64).unwrap();
+        canvas.clear = Color([0, 0, 0, 255]);
+        canvas.set_quad_vertex_order(order);
+        for ([x, y, w, h], [u, v, uw, vh]) in edge_sprites() {
+            let mut sprite = Sprite::new(atlas, Rect::new(x, y, w, h));
+            sprite.source = Some(Rect::new(u, v, uw, vh));
+            sprite.filter = Some(Filter::NearestSampled);
+            canvas.sprite(sprite);
+        }
+        let ours = renderer.render_to_image(&canvas, &textures).unwrap();
+        let corners = order.corners().map(usize::from);
+        let theirs = standard_pipeline(&renderer.gpu, &image, &edge_sprites(), (64, 64), corners);
+        let differing: Vec<(usize, usize)> = ours
+            .chunks(4)
+            .zip(theirs.chunks(4))
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, _)| (i % 64, i / 64))
+            .collect();
+        assert!(
+            differing.is_empty(),
+            "{order:?}: {} pixels differ on {}: {:?}",
+            differing.len(),
+            renderer.device_name(),
+            &differing[..differing.len().min(20)]
+        );
+    }
+}
+
+#[test]
+fn quad_vertex_orders_keep_the_top_left_to_bottom_right_diagonal() {
+    assert_eq!(QuadVertexOrder::default(), QuadVertexOrder::CLOCKWISE);
+    assert_eq!(
+        QuadVertexOrder::new([3, 1, 0, 2, 0, 3]).map(|o| o.corners()),
+        Some([3, 1, 0, 2, 0, 3])
+    );
+    // A top-right to bottom-left split, a repeated corner, a corner past 3.
+    assert_eq!(QuadVertexOrder::new([0, 1, 2, 1, 3, 2]), None);
+    assert_eq!(QuadVertexOrder::new([0, 0, 3, 0, 3, 2]), None);
+    assert_eq!(QuadVertexOrder::new([0, 1, 3, 0, 3, 4]), None);
+}
