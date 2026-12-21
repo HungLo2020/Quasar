@@ -116,6 +116,12 @@ Batches, change lists and chunks have deterministic binary encodings in
   itself: `remove` clears seed cells and their dependants by a `Dependency`
   rule (`LevelBelow`, `NotAbove` or `ExactCost`) and refills, and `pull_in`
   re-spreads the neighbours' light into given cells.
+  Light that jumps between cells that aren't grid neighbours (portals,
+  linked chunks, teleporting pipes) comes from `PropagationRules::links`:
+  after each write it may `raise`, `set` or `clear` other cells through a
+  `LinkSink`, and `skip` names a face the linked cell must not spread back
+  through. Removal runs the same hook, so linked light clears with its
+  source.
 - `Up` says which way is up: `Up::Fixed(face)` (`Up::Y` for most worlds) or
   `Up::Radial { center }` for a cube planet, where each cell's up is the axis
   it lies furthest along from the centre. `at(cell)` gives a face for grid

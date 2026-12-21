@@ -53,6 +53,78 @@ pub trait PropagationRules<L: ChunkLayout> {
     }
     /// Level a cell emits by itself (0 for none).
     fn emission(&self, volume: &Volume<L>, cursor: &mut Cursor, at: IVec3) -> u8;
+    /// Extra links for cells that are not face neighbours: portals, linked
+    /// grids, or light falling through chunks a sparse store leaves out.
+    /// Called for every cell a spread writes (`reached`, entered through
+    /// `travel`, now at `level`) and every cell a removal clears (`level` is
+    /// its old level); not for seed cells. Push what follows into `out`:
+    /// [`LinkSink::raise`] and [`LinkSink::set`] act while spreading,
+    /// [`LinkSink::clear`] while removing. The default links nothing.
+    fn links(
+        &self,
+        volume: &Volume<L>,
+        cursor: &mut Cursor,
+        reached: IVec3,
+        travel: Face,
+        level: u8,
+        out: &mut LinkSink,
+    ) {
+        let _ = (volume, cursor, reached, travel, level, out);
+    }
+}
+
+/// What a link does ([`PropagationRules::links`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkKind {
+    /// Raise the target to the level if it is higher (the normal spread
+    /// rule), then spread from it.
+    Raise,
+    /// Write the level unconditionally, then spread from the target.
+    Set,
+    /// Clear the target (whose level was the given one) as a removal seed,
+    /// judged by the removal's [`Dependency`].
+    Clear,
+}
+
+/// One queued link.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Link {
+    pub kind: LinkKind,
+    pub cell: IVec3,
+    pub level: u8,
+    /// A face the target does not spread (or clear) back through, as
+    /// incremental engines skip the direction they came from.
+    pub skip: Option<Face>,
+}
+
+/// Collects the links of one call to [`PropagationRules::links`].
+#[derive(Debug, Default)]
+pub struct LinkSink {
+    links: Vec<Link>,
+}
+
+impl LinkSink {
+    /// Raises `cell` to `level` if higher, then spreads from it.
+    pub fn raise(&mut self, cell: IVec3, level: u8) -> &mut Link {
+        self.push(LinkKind::Raise, cell, level)
+    }
+    /// Writes `level` into `cell` unconditionally, then spreads from it.
+    pub fn set(&mut self, cell: IVec3, level: u8) -> &mut Link {
+        self.push(LinkKind::Set, cell, level)
+    }
+    /// Clears `cell` (whose level was `old`) and what depended on it.
+    pub fn clear(&mut self, cell: IVec3, old: u8) -> &mut Link {
+        self.push(LinkKind::Clear, cell, old)
+    }
+    fn push(&mut self, kind: LinkKind, cell: IVec3, level: u8) -> &mut Link {
+        self.links.push(Link {
+            kind,
+            cell,
+            level,
+            skip: None,
+        });
+        self.links.last_mut().unwrap()
+    }
 }
 
 /// When a neighbour of a cell being cleared counts as lit by that cell, and so
@@ -85,13 +157,17 @@ pub struct PropagationStats {
     pub dirty: Vec<IVec3>,
 }
 
+/// A queued cell: its level and a face it does not spread through.
+type Entry = (IVec3, u8, Option<Face>);
+
 /// Reusable propagation queues.
 #[derive(Debug, Default)]
 pub struct Propagator {
     discipline: QueueDiscipline,
-    buckets: Vec<VecDeque<(IVec3, u8)>>,
-    fifo: VecDeque<(IVec3, u8)>,
-    removal: VecDeque<(IVec3, u8, Dependency)>,
+    buckets: Vec<VecDeque<Entry>>,
+    fifo: VecDeque<Entry>,
+    removal: VecDeque<(IVec3, u8, Dependency, Option<Face>)>,
+    sink: LinkSink,
     dirty: Vec<IVec3>,
     /// Chunk of the last interior write (skips duplicate dirty entries).
     last_interior: Option<IVec3>,
@@ -108,18 +184,21 @@ impl Propagator {
         self.discipline
     }
     fn push(&mut self, cell: IVec3, level: u8) {
+        self.push_skipping(cell, level, None);
+    }
+    fn push_skipping(&mut self, cell: IVec3, level: u8, skip: Option<Face>) {
         match self.discipline {
-            QueueDiscipline::Fifo => self.fifo.push_back((cell, level)),
+            QueueDiscipline::Fifo => self.fifo.push_back((cell, level, skip)),
             _ => {
                 let bucket = level as usize;
                 if self.buckets.len() <= bucket {
                     self.buckets.resize_with(bucket + 1, VecDeque::new);
                 }
-                self.buckets[bucket].push_back((cell, level));
+                self.buckets[bucket].push_back((cell, level, skip));
             }
         }
     }
-    fn pop(&mut self) -> Option<(IVec3, u8)> {
+    fn pop(&mut self) -> Option<Entry> {
         match self.discipline {
             QueueDiscipline::Fifo => self.fifo.pop_front(),
             QueueDiscipline::BucketFifo => {
@@ -170,11 +249,15 @@ impl Propagator {
     ) {
         let mut cursor = Cursor::default();
         let mut rules_cursor = Cursor::default();
-        while let Some((cell, level)) = self.pop() {
+        let max = rules.max_level();
+        while let Some((cell, level, skip)) = self.pop() {
             if volume.get_with(&mut cursor, channel, cell) != level || level == 0 {
                 continue; // stale entry
             }
             for face in Face::ALL {
+                if skip == Some(face) {
+                    continue;
+                }
                 let to = cell + face.normal();
                 if !volume.contains_with(&mut cursor, L::chunk_of(to)) {
                     continue;
@@ -188,9 +271,38 @@ impl Propagator {
                 }
                 if self.write(volume, &mut cursor, channel, to, next, stats) {
                     self.push(to, next);
+                    rules.links(volume, &mut rules_cursor, to, face, next, &mut self.sink);
+                    self.apply_spread_links(volume, &mut cursor, channel, max, stats);
                 }
             }
         }
+    }
+    /// Raises and sets queued by [`PropagationRules::links`] while spreading.
+    fn apply_spread_links<L: ChunkLayout>(
+        &mut self,
+        volume: &mut Volume<L>,
+        cursor: &mut Cursor,
+        channel: ChannelId<u8>,
+        max: u8,
+        stats: &mut PropagationStats,
+    ) {
+        if self.sink.links.is_empty() {
+            return;
+        }
+        let links = std::mem::take(&mut self.sink.links);
+        for link in &links {
+            let level = link.level.min(max);
+            let write = match link.kind {
+                LinkKind::Raise => level > volume.get_with(cursor, channel, link.cell),
+                LinkKind::Set => true,
+                LinkKind::Clear => false,
+            };
+            if write && self.write(volume, cursor, channel, link.cell, level, stats) && level > 0 {
+                self.push_skipping(link.cell, level, link.skip);
+            }
+        }
+        self.sink.links = links;
+        self.sink.links.clear();
     }
     fn finish(&mut self, mut stats: PropagationStats) -> PropagationStats {
         self.last_interior = None;
@@ -251,7 +363,8 @@ impl Propagator {
         for &cell in cells {
             let old = volume.get_with(&mut cursor, channel, cell);
             if old > 0 && self.write(volume, &mut cursor, channel, cell, 0, &mut stats) {
-                self.removal.push_back((cell, old, Dependency::NotAbove));
+                self.removal
+                    .push_back((cell, old, Dependency::NotAbove, None));
             }
             relight.push(cell);
         }
@@ -303,7 +416,7 @@ impl Propagator {
             }
             self.write(volume, &mut cursor, channel, cell, 0, &mut stats);
             if old > 0 {
-                self.removal.push_back((cell, old, dependency));
+                self.removal.push_back((cell, old, dependency, None));
             }
             relight.push(cell);
         }
@@ -354,8 +467,11 @@ impl Propagator {
     ) {
         let mut cursor = Cursor::default();
         let mut rules_cursor = Cursor::default();
-        while let Some((cell, old, dependency)) = self.removal.pop_front() {
+        while let Some((cell, old, dependency, skip)) = self.removal.pop_front() {
             for face in Face::ALL {
+                if skip == Some(face) {
+                    continue;
+                }
                 let to = cell + face.normal();
                 if !volume.contains(L::chunk_of(to)) {
                     continue;
@@ -373,7 +489,25 @@ impl Propagator {
                 };
                 if dependent {
                     self.write(volume, &mut cursor, channel, to, 0, stats);
-                    self.removal.push_back((to, level, cascade));
+                    self.removal.push_back((to, level, cascade, None));
+                    rules.links(volume, &mut rules_cursor, to, face, level, &mut self.sink);
+                    for link in std::mem::take(&mut self.sink.links) {
+                        if link.kind != LinkKind::Clear || !volume.contains(L::chunk_of(link.cell))
+                        {
+                            continue;
+                        }
+                        let current = volume.get_with(&mut cursor, channel, link.cell);
+                        if current > 0 {
+                            self.write(volume, &mut cursor, channel, link.cell, 0, stats);
+                            self.removal.push_back((
+                                link.cell,
+                                link.level.max(current),
+                                cascade,
+                                link.skip,
+                            ));
+                        }
+                        relight.push(link.cell);
+                    }
                 }
                 relight.push(to);
             }
@@ -753,6 +887,84 @@ mod tests {
         assert_eq!(volume.get(light, wall), 12);
         assert_eq!(volume.get(light, IVec3::new(4, 0, 0)), 10);
         assert!(stats.changed >= 11);
+    }
+
+    /// `Light` plus a portal: light reaching `from` also lights `to` at the
+    /// same level (and clears it on removal), not spreading back towards
+    /// `-X`.
+    struct Portal {
+        light: Light,
+        from: IVec3,
+        to: IVec3,
+    }
+    impl PropagationRules<Cube16> for Portal {
+        fn cost(
+            &self,
+            volume: &Volume<Cube16>,
+            cursor: &mut Cursor,
+            to: IVec3,
+            travel: Face,
+        ) -> Option<u8> {
+            self.light.cost(volume, cursor, to, travel)
+        }
+        fn emission(&self, volume: &Volume<Cube16>, cursor: &mut Cursor, at: IVec3) -> u8 {
+            self.light.emission(volume, cursor, at)
+        }
+        fn links(
+            &self,
+            _: &Volume<Cube16>,
+            _: &mut Cursor,
+            reached: IVec3,
+            _: Face,
+            level: u8,
+            out: &mut LinkSink,
+        ) {
+            if reached == self.from {
+                out.raise(self.to, level).skip = Some(Face::NegX);
+                out.clear(self.to, level);
+            }
+        }
+    }
+
+    #[test]
+    fn links_carry_light_through_portals_and_clear_it_again() {
+        let (mut volume, block, light) = world();
+        // Two sealed rooms: x in -12..=-4 and x in 4..=12 (walls at -3..=3).
+        for y in -16..32 {
+            for z in -16..32 {
+                for x in -3..=3 {
+                    volume.set(block, IVec3::new(x, y, z), 1);
+                }
+            }
+        }
+        let lamp = IVec3::new(-8, 0, 0);
+        volume.set(block, lamp, 2);
+        let rules = Portal {
+            light: Light { block, sky: false },
+            from: IVec3::new(-5, 0, 0),
+            to: IVec3::new(5, 0, 0),
+        };
+        let mut engine = Propagator::new(QueueDiscipline::BucketFifo);
+        engine.add(&mut volume, light, &[(lamp, 14)], &rules);
+        assert_eq!(volume.get(light, IVec3::new(-5, 0, 0)), 11);
+        assert_eq!(
+            volume.get(light, IVec3::new(5, 0, 0)),
+            11,
+            "through the portal"
+        );
+        assert_eq!(volume.get(light, IVec3::new(8, 0, 0)), 8);
+        // Not 10 straight back through -X: only 8, around through y = +-1.
+        assert_eq!(
+            volume.get(light, IVec3::new(4, 0, 0)),
+            8,
+            "skips back towards -X"
+        );
+        // Removing the lamp clears both sides.
+        volume.set(block, lamp, 0);
+        engine.update(&mut volume, light, &[lamp], &rules);
+        for x in [-8, -5, 5, 8] {
+            assert_eq!(volume.get(light, IVec3::new(x, 0, 0)), 0, "x = {x}");
+        }
     }
 
     #[test]
