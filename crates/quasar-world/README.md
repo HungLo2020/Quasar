@@ -9,8 +9,8 @@ Quasar's shared world model.
   in-flight and memory budgets, with level-to-status ladders.
 * `store`: cell codecs and stores (memory, directory) for save and load.
 * `region`: a packed store with many cells per container file.
-* `worker`: background IO for any store (coalesced writes,
-  read-your-writes, flush).
+* `worker`: background IO for any store (coalesced or ordered writes,
+  encoding on the worker, typed read-your-writes, flush).
 * `runtime` (feature `runtime`): `runtime::WorldStreams`
   and `runtime::StreamingSource` for quasar-runtime
   apps.

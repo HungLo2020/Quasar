@@ -80,6 +80,22 @@ still waiting is answered from that write, `prefetch` warms cells ahead of
 need, `flush` is a barrier for save points and shutdown, failed writes come
 back through `take_errors`, and `stats` counts the work.
 
+Encoding can move to the worker too. `save_with(level, cell, encode)` takes
+a closure that builds the bytes on the worker thread, so the tick only hands
+over a cheap snapshot. `save_value(level, cell, value, encode)` also keeps
+the value: a load of that cell while the write waits comes back through
+`LoadHandle::wait_loaded` / `try_take_loaded` as a `Loaded` whose
+`value::<T>()` is the snapshot, so the game skips decoding what it just
+encoded. Whichever side needs the bytes first (`Loaded::bytes`, the plain
+`wait`, or the write itself) builds them, once.
+
+`StoreWorker::with_options(store, name, WorkerOptions { coalesce,
+loads_first })` changes the ordering. The default coalesces writes and puts
+loads first. `WorkerOptions::ORDERED` (both off) applies every write in
+submission order and keeps loads in line with the writes queued before
+them, for a packed format whose file layout depends on the exact write
+sequence. Read-your-writes still answers from the newest waiting write.
+
 ## Runtime integration
 
 With feature `runtime`, `WorldPlugin` adds the `WorldStreams` resource and

@@ -213,3 +213,150 @@ fn levels_are_runtime_data() {
         Cell::column(-1, 2)
     );
 }
+
+/// A store that logs every call and can hold the worker inside a write.
+struct LoggingStore {
+    inner: MemoryStore,
+    log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl CellStore for LoggingStore {
+    fn read(&self, level: &str, cell: Cell) -> Result<Option<Vec<u8>>, StoreError> {
+        self.log.lock().unwrap().push(format!("read {level}"));
+        self.inner.read(level, cell)
+    }
+    fn write(&mut self, level: &str, cell: Cell, bytes: &[u8]) -> Result<(), StoreError> {
+        let (open, cv) = &*self.gate;
+        let mut open = open.lock().unwrap();
+        while !*open {
+            open = cv.wait(open).unwrap();
+        }
+        drop(open);
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("write {level} {:?}", bytes));
+        self.inner.write(level, cell, bytes)
+    }
+    fn delete(&mut self, level: &str, cell: Cell) -> Result<bool, StoreError> {
+        self.log.lock().unwrap().push(format!("delete {level}"));
+        self.inner.delete(level, cell)
+    }
+    fn cells(&self, level: &str) -> Result<Vec<Cell>, StoreError> {
+        self.inner.cells(level)
+    }
+}
+
+fn logging_store() -> (
+    LoggingStore,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+) {
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    (
+        LoggingStore {
+            inner: MemoryStore::new(),
+            log: log.clone(),
+            gate: gate.clone(),
+        },
+        log,
+        gate,
+    )
+}
+
+fn open(gate: &(std::sync::Mutex<bool>, std::sync::Condvar)) {
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+}
+
+#[test]
+fn store_worker_encodes_on_the_worker_and_reads_back_values() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (store, log, gate) = logging_store();
+    let worker = StoreWorker::new(store).unwrap();
+    let encodes = std::sync::Arc::new(AtomicUsize::new(0));
+    let tick = std::thread::current().id();
+    // Holds the worker inside its first write so the rest stays waiting.
+    worker.save("hold", Cell::default(), vec![0]);
+    let counter = encodes.clone();
+    worker.save_value(
+        "l",
+        Cell::column(1, 2),
+        vec![7u8, 8],
+        move |snapshot: &Vec<u8>| {
+            assert_ne!(std::thread::current().id(), tick, "encoded on the tick");
+            counter.fetch_add(1, Ordering::SeqCst);
+            snapshot.iter().map(|b| b * 2).collect()
+        },
+    );
+    // Read-your-writes hands back the snapshot, not encoded bytes.
+    let loaded = worker
+        .load("l", Cell::column(1, 2))
+        .wait_loaded()
+        .unwrap()
+        .unwrap();
+    assert!(loaded.is_pending());
+    assert_eq!(*loaded.value::<Vec<u8>>().unwrap(), vec![7, 8]);
+    assert!(loaded.value::<String>().is_none());
+    assert_eq!(encodes.load(Ordering::SeqCst), 0);
+    open(&gate);
+    worker.flush().unwrap();
+    // The worker built the bytes once; the held Loaded shares them.
+    assert_eq!(encodes.load(Ordering::SeqCst), 1);
+    assert_eq!(*loaded.bytes(), vec![14, 16]);
+    assert_eq!(encodes.load(Ordering::SeqCst), 1);
+    assert!(log.lock().unwrap().contains(&"write l [14, 16]".to_owned()));
+    // A plain deferred write reads back as bytes through `wait`.
+    worker.save_with("l", Cell::column(3, 3), || vec![42]);
+    assert_eq!(
+        worker
+            .load("l", Cell::column(3, 3))
+            .wait()
+            .unwrap()
+            .as_deref(),
+        Some(&vec![42])
+    );
+}
+
+#[test]
+fn ordered_store_worker_applies_every_write_in_submission_order() {
+    let (store, log, gate) = logging_store();
+    let worker = StoreWorker::with_options(store, "ordered", WorkerOptions::ORDERED).unwrap();
+    let a = Cell::column(0, 0);
+    let b = Cell::column(1, 0);
+    worker.save("a", a, vec![1]);
+    worker.save("b", b, vec![1]);
+    worker.save("a", a, vec![2]);
+    // Read-your-writes still sees the newest waiting write.
+    assert_eq!(
+        worker.load("a", a).wait().unwrap().as_deref(),
+        Some(&vec![2])
+    );
+    // A load of an unwritten cell waits behind the writes queued before it.
+    let other = worker.load("c", a);
+    worker.delete("b", b);
+    worker.save("a", a, vec![3]);
+    assert_eq!(worker.stats().pending_writes, 5);
+    open(&gate);
+    assert_eq!(other.wait().unwrap(), None);
+    worker.flush().unwrap();
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            "write a [1]",
+            "write b [1]",
+            "write a [2]",
+            "read c",
+            "delete b",
+            "write a [3]"
+        ]
+    );
+    let stats = worker.stats();
+    assert_eq!((stats.writes, stats.coalesced), (5, 0));
+    assert_eq!(
+        worker.load("a", a).wait().unwrap().as_deref(),
+        Some(&vec![3])
+    );
+}

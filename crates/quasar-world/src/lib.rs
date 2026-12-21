@@ -33,4 +33,4 @@ pub use store::{CellCodec, CellStore, DirStore, JsonCodec, MemoryStore, Persiste
 pub use stream::{
     Budget, Residency, StatusLadder, StreamConfig, StreamPlan, StreamStats, Streamer,
 };
-pub use worker::{LoadHandle, StoreWorker, WorkerStats};
+pub use worker::{LoadHandle, Loaded, StoreWorker, WorkerOptions, WorkerStats};

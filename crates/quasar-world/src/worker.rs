@@ -10,8 +10,18 @@
 //!   queued and coalesced: a newer write of a cell that is still waiting
 //!   replaces the waiting one, so a cell saved many times between writes is
 //!   written once.
+//! * Encoding on the worker: [`save_with`](StoreWorker::save_with) and
+//!   [`save_value`](StoreWorker::save_value) take a closure that builds the
+//!   bytes on the worker thread (from a cheap snapshot the tick hands over),
+//!   so serialising and compressing stay off the tick.
 //! * Read-your-writes: a load of a cell with a write still waiting is
-//!   answered from that write, without touching the store.
+//!   answered from that write, without touching the store. A write queued
+//!   with [`save_value`](StoreWorker::save_value) is read back as its value
+//!   ([`Loaded::value`]) without encoding; whichever side needs the bytes
+//!   first builds them, once.
+//! * [`WorkerOptions`] turn off coalescing and load priority for games that
+//!   must apply every write in submission order (a packed format whose file
+//!   layout depends on the exact write sequence).
 //! * [`flush`](StoreWorker::flush) is a barrier for save points and
 //!   shutdown: it returns once every write queued before it is in the store
 //!   and the store has synced.
@@ -25,19 +35,93 @@
 
 use crate::cell::Cell;
 use crate::store::{CellStore, StoreError};
+use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 
 type Key = (String, Cell);
 
+type Encode = Box<dyn FnOnce() -> Vec<u8> + Send>;
+
+/// A write whose bytes are built on demand, once.
+struct Deferred {
+    encode: Mutex<Option<Encode>>,
+    bytes: OnceLock<Arc<Vec<u8>>>,
+    value: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+impl Deferred {
+    fn bytes(&self) -> Arc<Vec<u8>> {
+        self.bytes
+            .get_or_init(|| {
+                let encode = self.encode.lock().expect("deferred write").take();
+                Arc::new(encode.map(|encode| encode()).unwrap_or_default())
+            })
+            .clone()
+    }
+}
+
 #[derive(Clone)]
 enum Write {
     Bytes(Arc<Vec<u8>>),
+    Deferred(Arc<Deferred>),
     Delete,
 }
 
-type LoadResult = Result<Option<Arc<Vec<u8>>>, StoreError>;
+/// A loaded cell ([`LoadHandle::wait_loaded`]): bytes from the store or a
+/// waiting [`save`](StoreWorker::save), or a waiting
+/// [`save_with`](StoreWorker::save_with) /
+/// [`save_value`](StoreWorker::save_value) write whose bytes may not be
+/// built yet.
+#[derive(Clone)]
+pub struct Loaded(LoadedInner);
+
+#[derive(Clone)]
+enum LoadedInner {
+    Bytes(Arc<Vec<u8>>),
+    Pending(Arc<Deferred>),
+}
+
+impl Loaded {
+    /// The cell's bytes. For a deferred write this builds them if neither
+    /// the worker nor an earlier call has (each write is encoded once).
+    pub fn bytes(&self) -> Arc<Vec<u8>> {
+        match &self.0 {
+            LoadedInner::Bytes(bytes) => bytes.clone(),
+            LoadedInner::Pending(deferred) => deferred.bytes(),
+        }
+    }
+
+    /// Whether this came from a write still waiting in the worker.
+    pub fn is_pending(&self) -> bool {
+        matches!(self.0, LoadedInner::Pending(_))
+    }
+
+    /// The value a [`save_value`](StoreWorker::save_value) write was queued
+    /// with, when this came from one and it is a `T`: the game skips
+    /// decoding what it just encoded.
+    pub fn value<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        match &self.0 {
+            LoadedInner::Pending(deferred) => deferred.value.clone()?.downcast().ok(),
+            LoadedInner::Bytes(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for Loaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            LoadedInner::Bytes(bytes) => write!(f, "Loaded::Bytes({} bytes)", bytes.len()),
+            LoadedInner::Pending(deferred) => match deferred.bytes.get() {
+                Some(bytes) => write!(f, "Loaded::Pending({} bytes)", bytes.len()),
+                None => f.write_str("Loaded::Pending(not encoded)"),
+            },
+        }
+    }
+}
+
+type LoadResult = Result<Option<Loaded>, StoreError>;
 
 struct Slot {
     result: Mutex<Option<LoadResult>>,
@@ -88,11 +172,25 @@ impl LoadHandle {
     /// has no such cell, or the store's error. Takes the result: later
     /// calls return `None`.
     pub fn try_take(&self) -> Option<Result<Option<Arc<Vec<u8>>>, StoreError>> {
-        self.slot.result.lock().expect("load slot").take()
+        self.try_take_loaded()
+            .map(|result| result.map(|loaded| loaded.map(|loaded| loaded.bytes())))
     }
 
     /// Waits for the result and takes it.
     pub fn wait(self) -> Result<Option<Arc<Vec<u8>>>, StoreError> {
+        self.wait_loaded()
+            .map(|loaded| loaded.map(|loaded| loaded.bytes()))
+    }
+
+    /// Like [`try_take`](Self::try_take), but a cell answered from a
+    /// deferred write comes back unencoded ([`Loaded::value`]).
+    pub fn try_take_loaded(&self) -> Option<Result<Option<Loaded>, StoreError>> {
+        self.slot.result.lock().expect("load slot").take()
+    }
+
+    /// Like [`wait`](Self::wait), but a cell answered from a deferred write
+    /// comes back unencoded ([`Loaded::value`]).
+    pub fn wait_loaded(self) -> Result<Option<Loaded>, StoreError> {
         let mut result = self.slot.result.lock().expect("load slot");
         loop {
             if let Some(result) = result.take() {
@@ -120,11 +218,55 @@ pub struct WorkerStats {
     pub pending_loads: usize,
 }
 
+/// How a [`StoreWorker`] orders its work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkerOptions {
+    /// A newer write of a cell still waiting replaces the waiting one
+    /// (default `true`). With `false` every write reaches the store, in
+    /// submission order; a load still reads the newest waiting write.
+    pub coalesce: bool,
+    /// Loads go before queued writes (default `true`). With `false` a load
+    /// waits behind the writes queued before it, so the store sees reads
+    /// and writes in submission order.
+    pub loads_first: bool,
+}
+
+impl Default for WorkerOptions {
+    fn default() -> Self {
+        Self {
+            coalesce: true,
+            loads_first: true,
+        }
+    }
+}
+
+impl WorkerOptions {
+    /// Every write in submission order, loads in line with them: the store
+    /// sees exactly the sequence a synchronous caller would have made
+    /// (minus loads answered from waiting writes).
+    pub const ORDERED: Self = Self {
+        coalesce: false,
+        loads_first: false,
+    };
+}
+
 type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
 
+enum Op {
+    /// A write; `Some` carries it (non-coalescing), `None` takes the newest
+    /// from the map (coalescing). The number matches the map entry it
+    /// belongs to.
+    Write(Key, Option<Write>, u64),
+    Load(LoadHandle),
+}
+
 struct State<S> {
-    writes: BTreeMap<Key, Write>,
-    order: VecDeque<Key>,
+    options: WorkerOptions,
+    /// The newest waiting write of each cell, with its sequence number.
+    writes: BTreeMap<Key, (u64, Write)>,
+    queue: VecDeque<Op>,
+    queued_writes: usize,
+    next_seq: u64,
     loads: VecDeque<LoadHandle>,
     jobs: VecDeque<Job<S>>,
     /// Writes taken by the worker and not yet finished.
@@ -160,10 +302,18 @@ impl<S: CellStore + Send + 'static> StoreWorker<S> {
 
     /// Like [`new`](Self::new) with a thread name.
     pub fn named(store: S, name: &str) -> std::io::Result<Self> {
+        Self::with_options(store, name, WorkerOptions::default())
+    }
+
+    /// Like [`named`](Self::named) with [`WorkerOptions`].
+    pub fn with_options(store: S, name: &str, options: WorkerOptions) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
+                options,
                 writes: BTreeMap::new(),
-                order: VecDeque::new(),
+                queue: VecDeque::new(),
+                queued_writes: 0,
+                next_seq: 0,
                 loads: VecDeque::new(),
                 jobs: VecDeque::new(),
                 in_flight: 0,
@@ -190,13 +340,30 @@ impl<S: CellStore + Send + 'static> StoreWorker<S> {
         self.shared.state.lock().expect("store worker")
     }
 
+    /// The options it was made with.
+    pub fn options(&self) -> WorkerOptions {
+        self.lock().options
+    }
+
     fn queue_write(&self, level: &str, cell: Cell, write: Write) {
         let mut state = self.lock();
         let key = (level.to_owned(), cell);
-        if state.writes.insert(key.clone(), write).is_some() {
-            state.stats.coalesced += 1;
+        let seq = state.next_seq;
+        state.next_seq += 1;
+        if state.options.coalesce {
+            if let Some(entry) = state.writes.get_mut(&key) {
+                // Keeps the first write's place in the queue.
+                entry.1 = write;
+                state.stats.coalesced += 1;
+            } else {
+                state.writes.insert(key.clone(), (seq, write));
+                state.queue.push_back(Op::Write(key, None, seq));
+                state.queued_writes += 1;
+            }
         } else {
-            state.order.push_back(key);
+            state.writes.insert(key.clone(), (seq, write.clone()));
+            state.queue.push_back(Op::Write(key, Some(write), seq));
+            state.queued_writes += 1;
         }
         drop(state);
         self.shared.work.notify_one();
@@ -208,27 +375,76 @@ impl<S: CellStore + Send + 'static> StoreWorker<S> {
         self.queue_write(level, cell, Write::Bytes(bytes.into()));
     }
 
+    /// Queues a write of `cell` whose bytes `encode` builds on the worker
+    /// thread when the write runs (or earlier, if a load needs them first).
+    /// Hand it a cheap snapshot so building, serialising and compressing
+    /// stay off the tick.
+    pub fn save_with(
+        &self,
+        level: &str,
+        cell: Cell,
+        encode: impl FnOnce() -> Vec<u8> + Send + 'static,
+    ) {
+        self.queue_write(
+            level,
+            cell,
+            Write::Deferred(Arc::new(Deferred {
+                encode: Mutex::new(Some(Box::new(encode))),
+                bytes: OnceLock::new(),
+                value: None,
+            })),
+        );
+    }
+
+    /// Like [`save_with`](Self::save_with), keeping `value` so a load of the
+    /// cell while the write waits is answered with it ([`Loaded::value`])
+    /// instead of bytes the game would decode again.
+    pub fn save_value<T: Any + Send + Sync>(
+        &self,
+        level: &str,
+        cell: Cell,
+        value: impl Into<Arc<T>>,
+        encode: impl FnOnce(&T) -> Vec<u8> + Send + 'static,
+    ) {
+        let value: Arc<T> = value.into();
+        let snapshot = value.clone();
+        self.queue_write(
+            level,
+            cell,
+            Write::Deferred(Arc::new(Deferred {
+                encode: Mutex::new(Some(Box::new(move || encode(&snapshot)))),
+                bytes: OnceLock::new(),
+                value: Some(value),
+            })),
+        );
+    }
+
     /// Queues a delete of `cell` (replacing a write still waiting).
     pub fn delete(&self, level: &str, cell: Cell) {
         self.queue_write(level, cell, Write::Delete);
     }
 
     /// Starts loading `cell`. A cell with a write still waiting is answered
-    /// at once from that write.
+    /// at once from the newest such write.
     pub fn load(&self, level: &str, cell: Cell) -> LoadHandle {
         let handle = LoadHandle::new(level, cell);
         let mut state = self.lock();
         let key = (level.to_owned(), cell);
-        if let Some(write) = state.writes.get(&key).cloned() {
+        if let Some((_, write)) = state.writes.get(&key).cloned() {
             state.stats.loads_from_pending += 1;
             drop(state);
             handle.resolve(Ok(match write {
-                Write::Bytes(bytes) => Some(bytes),
+                Write::Bytes(bytes) => Some(Loaded(LoadedInner::Bytes(bytes))),
+                Write::Deferred(deferred) => Some(Loaded(LoadedInner::Pending(deferred))),
                 Write::Delete => None,
             }));
             return handle;
         }
-        state.loads.push_back(handle.clone());
+        if state.options.loads_first {
+            state.loads.push_back(handle.clone());
+        } else {
+            state.queue.push_back(Op::Load(handle.clone()));
+        }
         drop(state);
         self.shared.work.notify_one();
         handle
@@ -297,15 +513,20 @@ impl<S: CellStore + Send + 'static> StoreWorker<S> {
     pub fn stats(&self) -> WorkerStats {
         let state = self.lock();
         let mut stats = state.stats;
-        stats.pending_writes = state.writes.len() + state.in_flight;
-        stats.pending_loads = state.loads.len();
+        stats.pending_writes = state.queued_writes + state.in_flight;
+        stats.pending_loads = state.loads.len()
+            + state
+                .queue
+                .iter()
+                .filter(|op| matches!(op, Op::Load(_)))
+                .count();
         stats
     }
 
     /// Whether nothing is waiting or running.
     pub fn is_idle(&self) -> bool {
         let state = self.lock();
-        state.writes.is_empty()
+        state.queue.is_empty()
             && state.loads.is_empty()
             && state.jobs.is_empty()
             && state.in_flight == 0
@@ -323,25 +544,52 @@ impl<S: CellStore + Send + 'static> Drop for StoreWorker<S> {
     }
 }
 
+fn read<S: CellStore>(store: &mut S, load: &LoadHandle) {
+    let result = store
+        .read(load.level(), load.cell())
+        .map(|bytes| bytes.map(|bytes| Loaded(LoadedInner::Bytes(Arc::new(bytes)))));
+    load.resolve(result);
+}
+
 fn run<S: CellStore>(mut store: S, shared: &Shared<S>) {
     let mut state = shared.state.lock().expect("store worker");
     loop {
         if let Some(load) = state.loads.pop_front() {
             drop(state);
-            let result = store
-                .read(load.level(), load.cell())
-                .map(|bytes| bytes.map(Arc::new));
-            load.resolve(result);
+            read(&mut store, &load);
             state = shared.state.lock().expect("store worker");
             state.stats.loads += 1;
             continue;
         }
-        if let Some(key) = state.order.pop_front() {
-            let write = state.writes.remove(&key).expect("queued write");
+        if let Some(op) = state.queue.pop_front() {
+            let (key, write) = match op {
+                Op::Load(load) => {
+                    drop(state);
+                    read(&mut store, &load);
+                    state = shared.state.lock().expect("store worker");
+                    state.stats.loads += 1;
+                    continue;
+                }
+                Op::Write(key, write, seq) => {
+                    let newest = state.writes.get(&key).is_some_and(|entry| entry.0 == seq);
+                    let write = match write {
+                        Some(write) => {
+                            if newest {
+                                state.writes.remove(&key);
+                            }
+                            write
+                        }
+                        None => state.writes.remove(&key).expect("queued write").1,
+                    };
+                    (key, write)
+                }
+            };
+            state.queued_writes -= 1;
             state.in_flight += 1;
             drop(state);
             let result = match &write {
                 Write::Bytes(bytes) => store.write(&key.0, key.1, bytes),
+                Write::Deferred(deferred) => store.write(&key.0, key.1, &deferred.bytes()),
                 Write::Delete => store.delete(&key.0, key.1).map(|_| ()),
             };
             state = shared.state.lock().expect("store worker");
