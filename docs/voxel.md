@@ -233,7 +233,9 @@ and diff them. `Recording::compare` reports the first differing byte.
   set and removed), so a traversal walks node to node like a hand-written
   section graph: no hashing or coordinate arithmetic per step, and each
   node's traversal state (mark, queue index, payload, mask) in one 16-byte
-  record. `TraversalPolicy::admit` is asked
+  record. Once a quarter of the nodes were added out of order (streaming),
+  the next traversal first puts them back in spatial order (4 x 4 x 4
+  bricks), so neighbours stay in nearby memory however chunks load. `TraversalPolicy::admit` is asked
   at most once per chunk per traversal. At radius 32 in a 384-block world a
   traversal visits about 11,000 chunks in about 0.5 ms. The policy also
   picks each chunk's exits (`exits(chunk, entered, travelled,
@@ -255,9 +257,9 @@ and diff them. `Recording::compare` reports the first differing byte.
   traversal touched. `cargo run --release -p quasar-voxel-view --example
   traversal_benchmark` runs a camera-relative policy over a 65 x 65 x 24
   section world and checks the visit list against a hand-written,
-  slot-linked traversal (run in alternating order): identical visits, about
-  1.2x its time, building the visit list included (0.80 ms vs 0.63 ms for
-  16,560 visits in the open, 0.30 ms vs 0.26 ms for 6,367 in caves);
+  slot-linked traversal (run in alternating order): identical visits, 1.1x
+  to 1.2x its time, building the visit list included (0.72 ms vs 0.60 ms for
+  16,560 visits in the open, 0.29 ms vs 0.27 ms for 6,367 in caves);
   `--check` (in the full checks) fails above 1.4x.
 - `StreamingPlanner` turns viewers and budgets into ordered generate, mesh
   and evict work.

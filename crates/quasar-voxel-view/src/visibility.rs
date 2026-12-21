@@ -440,6 +440,7 @@ impl VisibilityGraph {
     fn run(&mut self, seeds: &[(IVec3, u8)], policy: &impl TraversalPolicy) {
         self.queue.clear();
         let accumulate = policy.accumulate_entries();
+        self.nodes.relayout_if_needed();
         let (visited, rejected) = self.nodes.next_marks();
         self.marks = (visited, rejected);
         let Nodes {
@@ -569,12 +570,53 @@ struct Nodes {
     /// Traversal counter: marks `2 * epoch` (visited) and `2 * epoch + 1`
     /// (refused) belong to the current traversal.
     epoch: u32,
+    /// Nodes added or moved since the last [`Nodes::relayout`].
+    unsorted: usize,
 }
 
 impl Nodes {
     #[inline]
     fn node(&self, chunk: IVec3) -> Option<u32> {
         self.index.get(&chunk).copied()
+    }
+
+    /// Puts nodes back in spatial order (4 x 4 x 4 bricks) once enough
+    /// were added out of order, so a traversal's neighbours sit in nearby
+    /// memory however the chunks were loaded.
+    fn relayout_if_needed(&mut self) {
+        if self.unsorted <= self.chunk.len() / 4 + 64 {
+            return;
+        }
+        self.unsorted = 0;
+        let brick = |c: IVec3| {
+            (
+                c.y >> 2,
+                c.z >> 2,
+                c.x >> 2,
+                (c.y & 3) << 4 | (c.z & 3) << 2 | (c.x & 3),
+            )
+        };
+        let mut order: Vec<u32> = (0..self.chunk.len() as u32).collect();
+        order.sort_unstable_by_key(|&n| brick(self.chunk[n as usize]));
+        // `place[old]`: the node's new index.
+        let mut place = vec![0u32; order.len()];
+        for (new, &old) in order.iter().enumerate() {
+            place[old as usize] = new as u32;
+        }
+        let chunk: Vec<IVec3> = order.iter().map(|&n| self.chunk[n as usize]).collect();
+        let state: Vec<NodeState> = order.iter().map(|&n| self.state[n as usize]).collect();
+        let links: Vec<[u32; 6]> = order
+            .iter()
+            .map(|&n| {
+                self.links[n as usize].map(|m| if m == NO_NODE { m } else { place[m as usize] })
+            })
+            .collect();
+        for (new, c) in chunk.iter().enumerate() {
+            self.index.insert(*c, new as u32);
+        }
+        self.chunk = chunk;
+        self.state = state;
+        self.links = links;
     }
 
     /// Starts a traversal: returns its (visited, refused) marks.
@@ -610,6 +652,7 @@ impl Nodes {
             }
         }
         self.index.insert(c, n);
+        self.unsorted += 1;
         self.chunk.push(c);
         self.state.push(NodeState {
             mark: 0,
@@ -642,6 +685,7 @@ impl Nodes {
                 }
             }
             self.index.insert(self.chunk[last as usize], n);
+            self.unsorted += 1;
         }
         let n = n as usize;
         self.chunk.swap_remove(n);
