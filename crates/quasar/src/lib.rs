@@ -64,6 +64,8 @@ pub use quasar_jobs as jobs;
 pub use quasar_liquid as liquid;
 #[cfg(feature = "lsp")]
 pub use quasar_lsp as lsp;
+#[cfg(feature = "machines")]
+pub use quasar_machines as machines;
 #[cfg(feature = "math")]
 pub use quasar_math as math;
 #[cfg(feature = "memory")]
@@ -193,6 +195,12 @@ pub mod prelude {
     #[cfg(feature = "terrain")]
     pub use quasar_systems::foliage::{
         Foliage, FoliageQuality, FoliageView, LoosePlant, TerrainPlants,
+    };
+    #[cfg(feature = "machines")]
+    pub use quasar_systems::machines::{
+        BeltId, BeltKind, BeltTo, Connects, Doing, Factory, InFactory, Machine, MachineError,
+        MachineId, MachineKind, MachineRules, MachineState, MachineSystems, Machines,
+        MachinesPlugin, PipeTo,
     };
     #[cfg(feature = "multiplayer")]
     pub use quasar_systems::multiplayer::{

@@ -1820,6 +1820,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gearworks"
+version = "0.2.66"
+dependencies = [
+ "quasar",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3864,6 +3873,7 @@ dependencies = [
  "quasar-jobs",
  "quasar-liquid",
  "quasar-lsp",
+ "quasar-machines",
  "quasar-math",
  "quasar-memory",
  "quasar-nav",

@@ -39,6 +39,7 @@ impl<'de> Deserialize<'de> for Machines {
             rules: Compiled::new(&saved.rules, &saved.items),
             state: saved.state,
             happened: 0,
+            changes: 0,
         };
         if !machines.is_whole() {
             return Err(D::Error::custom("something in it leads nowhere"));

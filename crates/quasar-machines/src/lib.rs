@@ -119,6 +119,7 @@ pub struct Machines {
     rules: Compiled,
     state: State,
     happened: u64,
+    changes: u64,
 }
 
 impl Machines {
@@ -128,6 +129,7 @@ impl Machines {
             rules: Compiled::new(rules, &[]),
             state: State::default(),
             happened: 0,
+            changes: 0,
         })
     }
 
@@ -153,6 +155,12 @@ impl Machines {
     /// what it costs.
     pub fn happened(&self) -> u64 {
         self.happened
+    }
+
+    /// Grows when a machine, belt, wire or pipe comes or goes, so that who
+    /// draws them knows when to look.
+    pub fn changes(&self) -> u64 {
+        self.changes
     }
 
     pub fn iter(&self) -> impl Iterator<Item = MachineId> {
@@ -202,6 +210,7 @@ impl Machines {
             self.own_net(i);
         }
         self.soon(i);
+        self.changes += 1;
         Ok(MachineId(i, generation))
     }
 
@@ -216,6 +225,7 @@ impl Machines {
         for belt in m.ins.iter().chain(&m.outs).copied().collect::<Vec<_>>() {
             self.drop_belt(belt, &mut left);
         }
+        self.changes += 1;
         self.leave_nets(i);
         let m = self.state.machines.remove(i).expect("it is there");
         for (item, n) in m.takes.into_iter().chain(m.has) {
@@ -263,6 +273,7 @@ impl Machines {
         self.state.machines[from].outs.push(i);
         self.state.machines[to].ins.push(i);
         self.soon_belt(i);
+        self.changes += 1;
         Ok(BeltId(i, generation))
     }
 
@@ -279,6 +290,7 @@ impl Machines {
         let Some(belt) = self.state.belts.remove(i) else {
             return;
         };
+        self.changes += 1;
         self.state.machines[belt.from].outs.retain(|b| *b != i);
         self.state.machines[belt.to].ins.retain(|b| *b != i);
         for (_, item, n) in belt.things {
@@ -291,6 +303,16 @@ impl Machines {
         let id = |i: u32| MachineId(i, self.state.machines.generation(i));
         let belts = self.state.belts.iter();
         belts.map(move |(i, g, b)| (BeltId(i, g), id(b.from), id(b.to)))
+    }
+
+    /// The wires there are, each once.
+    pub fn wires(&self) -> impl Iterator<Item = (MachineId, MachineId)> {
+        let id = |i: u32| MachineId(i, self.state.machines.generation(i));
+        let all = self.state.machines.iter();
+        let wires = all.flat_map(|(i, _, m)| m.wires.iter().map(move |w| (i, *w)));
+        wires
+            .filter(|(a, b)| a < b)
+            .map(move |(a, b)| (id(a), id(b)))
     }
 
     /// What is on a belt, first what is furthest: the thing, how many, and

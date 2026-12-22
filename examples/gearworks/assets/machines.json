@@ -1,0 +1,19 @@
+{
+  "recipes": {
+    "dig iron": { "makes": { "ore": 1 }, "ticks": 60 },
+    "dig coal": { "makes": { "coal": 1 }, "ticks": 60 },
+    "smelt": { "takes": { "ore": 2 }, "makes": { "plate": 1 }, "ticks": 90 },
+    "gear": { "takes": { "plate": 2 }, "makes": { "gear": 1 }, "ticks": 60 },
+    "burn": { "takes": { "coal": 1 }, "ticks": 240 }
+  },
+  "machines": {
+    "iron drill": { "recipes": ["dig iron"], "power": 10 },
+    "coal drill": { "recipes": ["dig coal"] },
+    "furnace": { "recipes": ["smelt"], "power": 5 },
+    "assembler": { "recipes": ["gear"], "power": 15 },
+    "generator": { "recipes": ["burn"], "gives": 60 },
+    "chest": { "holds": 1000 },
+    "battery": { "battery": 20000 },
+    "pole": {}
+  }
+}

@@ -108,6 +108,7 @@ impl Machines {
                 }
             }
         }
+        self.changes += 1;
         self.state.machines[a].wires.push(b);
         self.state.machines[b].wires.push(a);
         Ok(())
@@ -119,6 +120,7 @@ impl Machines {
             return;
         };
         if self.state.machines[a].wires.contains(&b) {
+            self.changes += 1;
             self.state.machines[a].wires.retain(|w| *w != b);
             self.state.machines[b].wires.retain(|w| *w != a);
             self.split_net(self.state.machines[a].net, &[a, b]);
@@ -215,6 +217,7 @@ impl Machines {
             pool = into;
         }
         self.state.pools[pool].room += u64::from(room);
+        self.changes += 1;
         self.state.machines[a].pipes.push((item, b, room));
         self.state.machines[b].pipes.push((item, a, room));
         self.soon_pool(pool);

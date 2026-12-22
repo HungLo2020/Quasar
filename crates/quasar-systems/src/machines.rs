@@ -286,11 +286,13 @@ fn read(
 
 type New<'a> = (Entity, &'a Machine, &'a InLevel, Option<&'a InFactory>);
 
+type Unplaced = (Or<(Changed<Machine>, Without<InFactory>)>, Anywhere);
+
 /// Adds new machines, and tells the others what is wanted of them.
 fn place(
     role: Option<Res<Role>>,
     mut told: Local<HashMap<Entity, String>>,
-    machines: Query<New, (Or<(Changed<Machine>, Without<InFactory>)>, Anywhere)>,
+    machines: Query<New, Unplaced>,
     mut factories: Query<(&mut Factory, &InLevel), Anywhere>,
     mut commands: Commands,
 ) {

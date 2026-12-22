@@ -81,6 +81,9 @@ games own decision-making and movement. See [navigation](nav.md).
 `quasar-voxel` lend it theirs; it knows neither. See
 [big 2D worlds](tile-worlds.md#water-lava-and-honey).
 
+`quasar-machines` works factories without entities; the `Factory` component in
+`quasar-systems` holds one: [machines](machines.md).
+
 `quasar-terrain` holds smooth landscapes and what grows on them, and picks what to
 draw how finely. It draws nothing and knows no entities. See
 [outdoor worlds](outdoor-worlds.md).
