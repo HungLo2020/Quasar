@@ -1216,7 +1216,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-notes"
-version = "0.2.51"
+version = "0.2.52"
 dependencies = [
  "quasar-app",
  "quasar-desktop",
@@ -3815,7 +3815,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-desktop"
-version = "0.2.51"
+version = "0.2.52"
 dependencies = [
  "rfd",
  "zbus",
@@ -3897,7 +3897,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-icons"
-version = "0.2.51"
+version = "0.2.52"
 dependencies = [
  "resvg",
 ]
