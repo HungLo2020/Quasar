@@ -674,7 +674,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ),
             named(
                 "Check the umbrella crate's features one at a time",
-                "for f in core math input window app jobs sim config storage desktop-services icons pictures jpeg webp gif bmp document syntax syntax-grammars lsp terminal process assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text system-fonts text-view text-view,ui,render-2d ui game-ui audio mp3 flac aac sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
+                "for f in core math input window app jobs sim config storage desktop-services icons pictures jpeg webp gif bmp document syntax syntax-grammars lsp terminal process assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text system-fonts text-view text-view,ui,render-2d ui game-ui audio mp3 flac aac sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render render,spirv replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
             ),
             named(
                 "Run the engine fixture gates",

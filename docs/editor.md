@@ -212,7 +212,7 @@ Every change is an `EditCommand`, one JSON object:
 {"op":"set_instance","id":"crate","scene":"props/crate.scene.json"}
 ```
 
-Commands: `add_node`, `remove_node` (with its subtree), `reparent`,
+Commands: `add_node`, `remove_node` (with its subtree), `reparent`, `order`, `set_id`,
 `rename`, `set_component`, `remove_component`, `set_field`
 (`node:Component.field.path`), `set_instance` (prefab), `set_override`
 (prefab override `child:Component.field`), `set_metadata`.
@@ -275,8 +275,8 @@ toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
 
 | Panel | What it does |
 |---|---|
-| Scene | node tree with folding and a filter; `+ Node` adds a child of the selection; right-click for Duplicate, Delete, Hide, Lock, Focus |
-| Viewport | grid, node markers, parent links and labels (on a dark backing; nearest and selected labels win, crowded ones move down a line or hide); click to select (Shift/Ctrl toggles), drag gizmo handles, right-drag orbits, middle-drag (or Shift+right) pans, wheel zooms |
+| Scene | the nodes as a tree with a filter, and **Add** for new things (see [The scene tree](#the-scene-tree) below) |
+| Viewport | the scene as the game draws it, with a grid, gizmos and icons for what can't be seen (see [The viewport](#the-viewport) below) |
 | Inspector | the primary selection's name and components as a property grid (vectors, colours, numbers, text, assets, enums as dropdowns; rotations as Euler degrees). Leaving a field applies what was typed, Esc drops it;, every field of each component with defaults filled in for fields the scene file leaves out; **Add component** opens a menu of the components the node doesn't have yet; remove component |
 | Assets | the asset folder as tiles with thumbnails of pictures: double-click a folder to enter it, or a model, picture or scene to add it to the scene; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and Find uses (see Assets below) |
 | Console | the action log (follows new lines; long arguments shortened; panel moves and tab switches left out), and a line that runs typed actions (`camera.zoom factor=0.5` or JSON) |
@@ -284,10 +284,94 @@ toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
 | Profiler | window frame times, how many frames drew, and the latest actions with their times |
 | Memory | heap in use and at peak, allocation count, scene size, undo depth |
 
-Shortcuts: Ctrl+Z, Ctrl+Shift+Z (or Ctrl+Y), Ctrl+O (open a scene), Ctrl+S, Ctrl+D, Ctrl+A,
-Delete, Esc, W / E / R (gizmo mode), F (focus), F5 to F8 (play controls),
+Shortcuts: Ctrl+Z, Ctrl+Shift+Z (or Ctrl+Y), Ctrl+O (open a scene), Ctrl+S, Ctrl+A,
+Ctrl+C / X / V / D (copy, cut, paste, duplicate), Delete, F2 (rename), Shift+A (add), Esc, W / E / R (gizmo mode), F (focus), End (drop to the floor),
+Num 1 / 3 / 7 (views from the front, right and top), F5 to F8 (play controls),
 Ctrl+Shift+P or F1 (command palette). Your own bindings come first (see
 below).
+
+### The scene tree
+
+- **Add** (or Shift+A) lists things that work as they are: shapes, a camera,
+  lights, a sky, a floor and walls to stand on, a crate that falls, a
+  character, a trigger area, particles, sounds. Type to search, choose with
+  the arrow keys and Enter. The new thing stands on what is in the middle of
+  the view. **Add inside** (Ctrl+Shift+A, or right-click) puts it into the
+  selected node.
+- **Select** with a click; Shift takes all rows up to there, Ctrl adds and
+  removes one. A double-click looks at the node. The arrow folds.
+- **Drag** rows to rearrange them: onto a row goes into it, between two rows
+  goes there. Nodes stay where they are in the world.
+- **F2** changes a node's ID in place. Fields that still have the old one are
+  named in the status line; code that looks for it has to be changed by hand.
+- **Copy, cut and paste** work between scenes and projects: the clipboard holds
+  the nodes as the same JSON as in a scene file. Copies of `coin1` are called
+  `coin2`, `coin3` and so on.
+- Hidden and locked nodes have an icon at the end of their row; click it to
+  show or unlock them.
+
+The Add list is only a start. What it adds is a node with ordinary components
+and stays as it is, and you can change or remove any of them.
+
+| Action | What it does |
+|---|---|
+| `node.kinds` | the ready-made things, with their components |
+| `node.add {kind, at?, parent?, id?}` | adds one, standing on `at` in the world |
+| `node.reparent {ids?, parent, before?, keep_local?}` | moves nodes in the tree |
+| `node.rename {id, to}` | gives a node another ID; `mentions` in the answer are fields with the old one |
+| `node.copy {ids?}`, `node.paste {nodes?, parent?}` | copies nodes, as JSON |
+| `node.duplicate {ids?}` | puts copies right after the originals |
+
+### The viewport
+
+- **Select**: click a thing where you see it, or the icon of a light, a camera,
+  a sound or another thing without a shape. Shift or Ctrl adds and removes.
+  Drag from an empty spot to select everything whose middle is in the
+  rectangle. Clicks go through locked nodes, and to what is behind the gizmo.
+- **See what is selected**: a box around it, how far a light or a sound
+  reaches, where a spot light points and what a camera sees.
+- **Look around in 3D**: hold the right button and move the mouse; W, A, S and
+  D fly meanwhile, E and Q go up and down, Shift is faster and the wheel sets
+  the speed. The middle button (or Alt and the left one) goes around, with
+  Shift it slides, and the wheel zooms. In 2D both buttons slide.
+- **Get somewhere**: F frames the selection, whatever its size. View has views
+  from the front, back, left, right, top and bottom.
+- **Move, turn and size** with the gizmo; numbers beside the pointer say how
+  far. Snap in the toolbar rounds to steps, and holding Ctrl turns that around.
+- **Put things down**: End drops the selection onto what is below it. A model,
+  prefab or picture dragged from Assets stands on what is under the pointer.
+- **Aim a camera or a light**: fly to where it should be, then Edit > Move to
+  the view's camera. View > Look through selection does the opposite.
+
+| Action | What it does |
+|---|---|
+| `camera.look {yaw, pitch}` | turns the viewport camera on the spot, in radians |
+| `camera.fly {right?, up?, forward?}` | moves it along where it looks |
+| `camera.side {side}` | looks from the `front`, `back`, `left`, `right`, `top` or `bottom` |
+| `camera.focus {ids?}` | frames nodes |
+| `camera.to_node {id?}`, `node.to_camera {ids?}` | the view goes to a node, or nodes go to the view |
+| `node.drop {ids?}` | puts nodes down on the mesh, model or prefab below, or on the ground at height 0 |
+
+### The 2D view
+
+A scene whose camera is a 2D one (orthographic, looking along -Z) opens in the
+2D view, and the **2D** and **3D** buttons change it at any time. In it, sprites, texts and
+tile maps are what you see:
+
+- **Click** a picture to select it. What is in front comes first; click again
+  for what is under it. A tile map is only where it has tiles, and a camera is
+  the edge of its frame. Shift or Ctrl adds to the selection.
+- **Drag** to move it, or everything that is selected. Shift keeps to one
+  direction. With **Snap** on (or Ctrl held), an edge or the middle comes to
+  rest on the grid, so things of any size fit against each other.
+- **Handles** at the edges and corners of a sprite change its `size`; the
+  opposite edge stays. Shift keeps its proportions, Alt its middle.
+- **Drag from an empty place** draws a box that selects what it touches.
+- The frame of each camera shows what a 16:9 window shows of the scene. A
+  selected light or sound shows how far it reaches.
+
+For scripts: moving is `transform.translate`, and sizing is one `edit` of
+`Sprite.size` and `Transform.translation`.
 
 ### Arranging panels
 
@@ -371,7 +455,7 @@ project's editor binary can do the same with
 Every gesture is **one** editor action, the same one an agent would send:
 a click is `select`, a whole gizmo drag is one `transform.translate`,
 `transform.rotate` or `transform.scale` (the drag itself only previews), a
-whole camera drag is one `camera.orbit` or `camera.pan`, a splitter drag,
+whole camera drag is one `camera.orbit`, `camera.pan` or `camera.set`, a splitter drag,
 tab click, tab move or tab close is one `layout.set`, and an inspector edit is an `edit` with
 `set_field`. `Workbench::update` returns what it performed, and the
 `workbench` test replays those requests as a script and gets the same
@@ -482,7 +566,7 @@ agent alike:
 | `asset.rename {from, to}` | renames a file or folder on disk and rewrites every reference to it: other scene files are rewritten on disk, and the open scene changes as one undoable edit. It refuses a missing source, an existing target and a folder moved into itself |
 
 Dropping a tile is one of these actions: in the viewport it is
-`asset.instance` at the point under the cursor on the ground plane, on a
+`asset.instance` at the point under the cursor, standing on what is there, on a
 tree row it is `asset.instance` with that node as `parent`, and on an
 inspector field it is an `edit` that sets the path in whatever form the field
 takes: text (`Mesh.texture`), `{"$asset": path}`, or the option that holds a

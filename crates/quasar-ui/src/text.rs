@@ -339,6 +339,39 @@ mod gpu {
             self.gpu.sync(state, gal, textures, self.glyphs.atlas_mut())
         }
 
+        /// Gets lines ready for [`Self::draw_line`], each with its style and
+        /// size in pixels. For text that belongs to no widget, such as names
+        /// in a scene.
+        pub fn prepare_lines<'a>(
+            &mut self,
+            state: &mut RenderState2D,
+            gal: &Gpu,
+            textures: &mut Textures,
+            lines: impl IntoIterator<Item = (&'a str, TextStyle, f32)>,
+        ) -> GraphicsResult<()> {
+            for (text, style, size) in lines {
+                if let Some(layout) = self.layout(text, style, size) {
+                    let mut engine = self.engine.borrow_mut();
+                    self.glyphs.warm(&mut engine, &layout);
+                }
+            }
+            self.gpu.sync(state, gal, textures, self.glyphs.atlas_mut())
+        }
+
+        /// Draws a line that [`Self::prepare_lines`] got ready, with its top
+        /// left corner at `at`.
+        pub fn draw_line(
+            &mut self,
+            canvas: &mut Canvas,
+            (text, style, size): (&str, TextStyle, f32),
+            at: [f32; 2],
+            color: Color,
+        ) {
+            if self.ready() {
+                self.draw_run(canvas, text, style, size, at[0], at[1], None, color);
+            }
+        }
+
         /// Whether shaped glyphs can be drawn (an atlas page exists).
         pub(crate) fn ready(&self) -> bool {
             self.gpu.page_count() > 0
@@ -448,7 +481,7 @@ mod gpu {
                         &layout,
                         x,
                         y,
-                        if node.enabled {
+                        if node.enabled || paint.text.a == 0 {
                             paint.text
                         } else {
                             theme.disabled
@@ -927,6 +960,7 @@ mod gpu {
                 Widget::Progress { label, .. } => {
                     vec![(ui.resolve_text(label).to_owned(), TextStyle::Small, small)]
                 }
+                Widget::List { .. } if node.rows.is_some() => self.painted_texts(ui, node, entry),
                 Widget::List { items, .. } => {
                     let room = entry.rect.width - ui.theme().padding * scale * 2.0;
                     let shown = |item| {

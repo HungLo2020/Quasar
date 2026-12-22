@@ -1,0 +1,424 @@
+//! Passes with the game's own programs (`--include-ignored` on a Vulkan
+//! device).
+#![cfg(feature = "spirv")]
+use quasar_frame::{Gpu, GraphicsResult, RenderTarget, read_rgba, texture_2d, validation_scope};
+use quasar_render_graph::passes::*;
+use quasar_render_graph::*;
+use vulkanic_gal::*;
+
+fn words(bytes: &[u8]) -> Vec<u32> {
+    bytes
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+        .collect()
+}
+fn composite() -> PassShader {
+    PassShader::spirv(words(include_bytes!("programs/composite.frag.spv")))
+}
+fn quad() -> PassShader {
+    PassShader::spirv(words(include_bytes!("programs/quad.vert.spv")))
+}
+
+const RGBA8: TextureFormat = TextureFormat::Rgba8Unorm;
+const SIZE: (u32, u32) = (16, 8);
+
+fn texture(gpu: &Gpu, format: TextureFormat) -> Texture {
+    let usage =
+        TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC;
+    texture_2d(&gpu.device, "test", SIZE.0, SIZE.1, format, usage).unwrap()
+}
+
+fn view(texture: &Texture) -> TextureView {
+    texture.create_view(&Default::default())
+}
+
+fn color(r: f64, g: f64, b: f64, a: f64) -> Color {
+    Color { r, g, b, a }
+}
+
+/// Fills a texture with one colour, or one depth (`red`).
+fn fill(gpu: &Gpu, texture: &Texture, with: Color) {
+    let view = texture.create_view(&TextureViewDescriptor {
+        mip_level_count: Some(1),
+        ..Default::default()
+    });
+    let depth = texture.format().has_depth_aspect();
+    let mut encoder = gpu.encoder("fill");
+    let store = StoreOp::Store;
+    drop(encoder.begin_render_pass(&RenderPassDescriptor {
+        color_attachments: &[(!depth).then_some(RenderPassColorAttachment {
+            view: &view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations {
+                load: LoadOp::Clear(with),
+                store,
+            },
+        })],
+        depth_stencil_attachment: depth.then_some(RenderPassDepthStencilAttachment {
+            view: &view,
+            depth_ops: Some(Operations {
+                load: LoadOp::Clear(with.r as f32),
+                store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    }));
+    gpu.queue.submit([encoder.finish()]);
+}
+
+fn pixel(gpu: &Gpu, texture: &Texture, x: u32, y: u32) -> [u8; 4] {
+    let rgba = read_rgba(gpu, texture).unwrap();
+    let i = ((y * texture.width() + x) * 4) as usize;
+    rgba[i..i + 4].try_into().unwrap()
+}
+
+#[track_caller]
+fn near(got: [u8; 4], want: [u8; 4]) {
+    let close = got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2);
+    assert!(close, "{got:?} != {want:?}");
+}
+
+fn floats(values: &[f32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+const IDENTITY: [f32; 16] = [
+    1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+];
+
+/// One pass of a GLSL pack: every binding by number, listed once for all
+/// programs.
+fn pack() -> GamePassesDesc {
+    GamePassesDesc {
+        name: "pack".into(),
+        externals: vec![
+            PassExternal::new("scene", RGBA8),
+            PassExternal::new("depth", TextureFormat::Depth32Float),
+            PassExternal::new("frame", RGBA8),
+        ],
+        targets: vec![
+            PassTarget::new("colortex1", TextureFormat::Rgba16Float)
+                .ping_pong()
+                .mipmaps(),
+        ],
+        buffers: vec![
+            PassBuffer::new("transforms", 64),
+            PassBuffer::new("scalars", 32),
+        ],
+        passes: vec![
+            GamePass::new("composite", composite())
+                .vertex(quad(), 6, ClipY::Down)
+                .buffer(0, 0, "transforms")
+                .buffer(0, 1, "scalars")
+                .texture(1, 3, "scene", PassSampler::LINEAR)
+                .texture(1, 4, "colortex1", PassSampler::MIPMAPPED)
+                .texture(1, 5, "depth", PassSampler::LINEAR)
+                .texture(
+                    1,
+                    6,
+                    "depth",
+                    PassSampler::LINEAR.compare(CompareFunction::LessEqual),
+                )
+                .texture(1, 20, "scene", PassSampler::LINEAR)
+                .mips("colortex1")
+                .clear("frame", color(0.0, 0.0, 1.0, 1.0))
+                .output("frame"),
+        ],
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn spirv_programs_keep_their_bindings_and_uniforms() {
+    let gpu = Gpu::headless().unwrap();
+    let mut passes = GamePasses::new(&gpu, pack()).unwrap();
+    let (scene, depth, frame) = (
+        texture(&gpu, RGBA8),
+        texture(&gpu, TextureFormat::Depth32Float),
+        texture(&gpu, RGBA8),
+    );
+    fill(&gpu, &scene, color(0.25, 0.0, 0.0, 1.0));
+    fill(&gpu, &depth, color(0.5, 0.0, 0.0, 0.0));
+    // The game draws into a target of the passes: only the first level, the
+    // pass asks for the rest.
+    passes.resize(&gpu, SIZE).unwrap();
+    let front = passes.target("colortex1", Side::Front).unwrap().clone();
+    assert!(front.mip_level_count() > 1);
+    fill(&gpu, &front, color(0.0, 0.25, 0.0, 1.0));
+
+    passes
+        .set_buffer(&gpu, "transforms", &floats(&IDENTITY))
+        .unwrap();
+    // std140: the vec3 starts at byte 16.
+    let scalars = floats(&[1.5, 0., 0., 0., 9., 0.25, 9., 9.]);
+    passes.set_buffer(&gpu, "scalars", &scalars).unwrap();
+    let (scene, depth_view, frame_view) = (view(&scene), view(&depth), view(&frame));
+    let externals = [
+        ("scene", &scene),
+        ("depth", &depth_view),
+        ("frame", &frame_view),
+    ];
+    let draw = |passes: &mut GamePasses| {
+        let commands = passes.run(&gpu, SIZE, &externals).unwrap();
+        gpu.queue.submit([commands]);
+        (pixel(&gpu, &frame, 8, 1), pixel(&gpu, &frame, 8, 6))
+    };
+    let (first_rows, last_rows) = draw(&mut passes);
+    // 2 * 0.25 * 1.5; 0.25 of the smallest level + 0.25; 0.5 * 0.5; lit.
+    near(first_rows, [191, 128, 64, 255]);
+    // The quad covers the rows where Vulkan's clip space starts.
+    near(last_rows, [0, 0, 255, 255]);
+
+    // Bytes and the clear colour change between frames.
+    passes.set_buffer(&gpu, "scalars", &floats(&[1.0])).unwrap();
+    passes.step_mut("composite").unwrap().clears[0].color = Color::GREEN;
+    let (first_rows, last_rows) = draw(&mut passes);
+    near(first_rows, [128, 128, 64, 255]);
+    near(last_rows, [0, 255, 0, 255]);
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn mistakes_name_the_pass_and_the_binding() {
+    let gpu = Gpu::headless().unwrap();
+    let fails = |change: &dyn Fn(&mut GamePassesDesc), says: &str| {
+        let mut desc = pack();
+        change(&mut desc);
+        let e = GamePasses::new(&gpu, desc).err().expect(says).0;
+        assert!(e.contains(says), "{e:?} does not say {says:?}");
+    };
+    let pass = |d: &mut GamePassesDesc, f: &dyn Fn(&mut GamePass)| f(&mut d.passes[0]);
+    fails(
+        &|d| {
+            pass(d, &|p| {
+                p.bindings.remove(2);
+            })
+        },
+        "`colortex0` at (1, 3): the pass has nothing",
+    );
+    fails(
+        &|d| {
+            pass(d, &|p| {
+                p.bindings[2].source = BindingSource::Buffer("scalars".into())
+            })
+        },
+        "the pass a Buffer",
+    );
+    fails(&|d| d.buffers[1].size = 16, "32 bytes");
+    fails(&|d| d.externals[0].name = "x".into(), "`scene`");
+    fails(
+        &|d| pass(d, &|p| p.step.flips = vec!["scene".into()]),
+        "not a target",
+    );
+    fails(
+        &|d| pass(d, &|p| p.step.clears[0].name = "scene".into()),
+        "does not write",
+    );
+    fails(&|d| pass(d, &|p| p.fragment.entry = "fs".into()), "`main`");
+    fails(
+        &|d| pass(d, &|p| p.outputs[0].name = "scene".into()),
+        "reads the texture it writes",
+    );
+    fails(
+        &|d| pass(d, &|p| p.fragment.code = ShaderCode::SpirV(vec![1, 2])),
+        "SPIR-V",
+    );
+
+    let mut passes = GamePasses::new(&gpu, pack()).unwrap();
+    assert!(passes.set_buffer(&gpu, "scalars", &[0; 36]).is_err());
+    assert!(passes.set_buffer(&gpu, "nope", &[0; 4]).is_err());
+    let missing = passes.run(&gpu, SIZE, &[]).unwrap_err().0;
+    assert!(missing.contains("was not given"), "{missing}");
+    // A pass that is off needs nothing.
+    passes.step_mut("composite").unwrap().enabled = false;
+    passes.run(&gpu, SIZE, &[]).unwrap();
+}
+
+/// `fs` in WGSL with a texture and a sampler of its own.
+fn wgsl(body: &str) -> PassShader {
+    let source = format!(
+        "@group(0) @binding(0) var t: texture_2d<f32>;
+         @group(0) @binding(1) var s: sampler;
+         @fragment fn fs(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {{ {body} }}"
+    );
+    PassShader::wgsl(source, "fs")
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn the_game_flips_clears_and_blends() {
+    let gpu = Gpu::headless().unwrap();
+    let side = |side| BindingSource::Texture {
+        name: "t".into(),
+        side,
+        sampler: PassSampler::NEAREST,
+    };
+    let add = |name: &str, amount: f32| {
+        GamePass::new(name, wgsl(&format!("return vec4(vec3({amount}), 0.5);")))
+    };
+    let show = |name: &str, from| {
+        GamePass::new(name, wgsl("return textureSample(t, s, uv);"))
+            .bind(0, 0, side(from))
+            .sampler(0, 1, PassSampler::NEAREST)
+    };
+    let mut first = add("first", 0.25).blended("t", BLEND_ADD);
+    first.step.clears = vec![PassClear {
+        name: "t".into(),
+        color: color(0.5, 0.0, 0.0, 0.0),
+        first_write: true,
+    }];
+    let mut second = add("second", 0.25).blended("t", BLEND_ADD_ALPHA);
+    second.step.clears = first.step.clears.clone();
+    let desc = GamePassesDesc {
+        name: "sides".into(),
+        externals: vec![
+            PassExternal::new("front", RGBA8),
+            PassExternal::new("back", RGBA8),
+        ],
+        targets: vec![PassTarget::new("t", RGBA8).ping_pong()],
+        buffers: vec![],
+        passes: vec![
+            first,
+            second,
+            show("show_front", Side::Front).output("front"),
+            show("show_back", Side::Back).output("back"),
+        ],
+    };
+    let mut passes = GamePasses::new(&gpu, desc).unwrap();
+    let (front, back) = (texture(&gpu, RGBA8), texture(&gpu, RGBA8));
+    let views = [("front", &view(&front)), ("back", &view(&back))];
+    let draw = |passes: &mut GamePasses| {
+        gpu.queue.submit([passes.run(&gpu, SIZE, &views).unwrap()]);
+        (pixel(&gpu, &front, 3, 3), pixel(&gpu, &back, 3, 3))
+    };
+    // Cleared once to 0.5 red, + 0.25, + 0.25 * 0.5. Nothing flipped.
+    let both = [223, 96, 96, 255];
+    let (f, b) = draw(&mut passes);
+    near(f, [0; 4]);
+    near(b, both);
+    // The first pass flips: the second writes the other copy, which isn't
+    // its first write, so it keeps what the last frame left there (nothing).
+    passes.step_mut("first").unwrap().flips = vec!["t".into()];
+    let (f, b) = draw(&mut passes);
+    near(f, [191, 64, 64, 128]);
+    near(b, [32, 32, 32, 128]);
+    // The sides stay into the next frame: the first now writes the other one.
+    passes.step_mut("second").unwrap().enabled = false;
+    let (f, b) = draw(&mut passes);
+    near(f, [191, 64, 64, 128]);
+    near(b, [191, 64, 64, 128]);
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn mips_are_rebuilt_only_when_asked() {
+    let gpu = Gpu::headless().unwrap();
+    let desc = GamePassesDesc {
+        name: "mips".into(),
+        externals: vec![PassExternal::new("out", RGBA8)],
+        targets: vec![
+            PassTarget::new("t", TextureFormat::Rgba16Float)
+                .fixed(8, 8)
+                .mipmaps(),
+        ],
+        passes: vec![
+            GamePass::new(
+                "stripes",
+                wgsl("return vec4(select(0.0, 1.0, uv.x < 0.5));"),
+            )
+            .output("t"),
+            GamePass::new("read", wgsl("return textureSampleLevel(t, s, uv, 3.0);"))
+                .texture(0, 0, "t", PassSampler::NEAREST)
+                .sampler(0, 1, PassSampler::MIPMAPPED)
+                .output("out"),
+        ],
+        ..Default::default()
+    };
+    let mut passes = GamePasses::new(&gpu, desc).unwrap();
+    let out = texture(&gpu, RGBA8);
+    let draw = |passes: &mut GamePasses| {
+        let commands = passes.run(&gpu, SIZE, &[("out", &view(&out))]).unwrap();
+        gpu.queue.submit([commands]);
+        pixel(&gpu, &out, 3, 3)
+    };
+    near(draw(&mut passes), [0; 4]);
+    passes.step_mut("read").unwrap().mips = vec!["t".into()];
+    near(draw(&mut passes), [128; 4]);
+}
+
+/// The passes as one feature in the middle of the frame.
+struct Tint(GamePasses);
+impl RenderFeature for Tint {
+    fn name(&self) -> &str {
+        "tint"
+    }
+    fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {
+        let depth = ctx.target.depth.as_ref().expect("depth");
+        let views = [("frame", &ctx.target.color), ("depth", depth)];
+        let commands = self.0.run(ctx.gpu, ctx.target.size(), &views)?;
+        Ok(FeatureOutput::new(vec![commands]))
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn passes_run_between_other_features() {
+    let gpu = Gpu::headless().unwrap();
+    let passes = GamePasses::new(
+        &gpu,
+        GamePassesDesc {
+            name: "tint".into(),
+            externals: vec![
+                PassExternal::new("frame", RGBA8),
+                PassExternal::new("depth", TextureFormat::Depth32Float),
+            ],
+            passes: vec![
+                GamePass::new(
+                    "tint",
+                    wgsl("return vec4(textureLoad(t, vec2(0, 0), 0).r, 0.0, 0.0, 0.0);"),
+                )
+                .texture(0, 0, "depth", PassSampler::NEAREST)
+                .blended("frame", BLEND_ADD),
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let fill_frame = |to: Color| {
+        RawPass::new("fill", move |ctx: &FeatureContext<'_>| {
+            let mut encoder = ctx.gpu.encoder("fill");
+            drop(encoder.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &ctx.target.color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(to),
+                        store: StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            }));
+            Ok(vec![encoder.finish()])
+        })
+    };
+    let mut composer = Composer::new();
+    composer.add(0, fill_frame(color(0.25, 0.5, 0.0, 1.0)));
+    composer.add(10, Tint(passes));
+    let (frame, depth) = (
+        texture(&gpu, RGBA8),
+        texture(&gpu, TextureFormat::Depth32Float),
+    );
+    fill(&gpu, &depth, color(0.5, 0.0, 0.0, 0.0));
+    let mut target = RenderTarget::from_texture(&frame);
+    target.depth = Some(view(&depth));
+    let commands = validation_scope(&gpu, || {
+        composer.compose(&gpu, &target, &RenderSnapshot::new(0))
+    })
+    .unwrap()
+    .unwrap();
+    gpu.queue.submit(commands);
+    near(pixel(&gpu, &frame, 5, 5), [191, 128, 0, 255]);
+}

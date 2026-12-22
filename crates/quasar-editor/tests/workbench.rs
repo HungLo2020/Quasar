@@ -169,6 +169,26 @@ impl Person {
         self.frame(UiInput::default());
     }
 
+    /// Adds an empty node from the list of things to add, and names it.
+    fn add_node(&mut self, id: &str, inside: Option<&str>) {
+        match inside {
+            None => self.click("button:Add"),
+            Some(parent) => {
+                let row = self.bench.tree_row_point(parent).unwrap();
+                self.press(row, PointerButton::Secondary);
+                self.release(row, PointerButton::Secondary);
+                let item = self.bench.menu_item_point("Add inside...").unwrap();
+                self.click_at(item);
+            }
+        }
+        assert!(self.bench.add_open());
+        self.type_into("input:add", "empty");
+        assert!(!self.bench.add_open());
+        self.key("f2");
+        self.type_into("input:node_id", id);
+        assert_eq!(self.editor.state().primary(), Some(id));
+    }
+
     fn select_row(&mut self, id: &str) {
         let at = self.bench.tree_row_point(id).unwrap();
         self.click_at(at);
@@ -188,9 +208,8 @@ impl Person {
 fn clicks_and_scripts_agree() {
     let mut p = Person::new();
     // Two nodes, the second a child of the first.
-    p.type_into("input:new_node", "spinner");
-    assert_eq!(p.editor.state().primary(), Some("spinner"));
-    p.type_into("input:new_node", "coin");
+    p.add_node("spinner", None);
+    p.add_node("coin", Some("spinner"));
     assert_eq!(
         p.editor.scene().node("coin").unwrap().parent.as_deref(),
         Some("spinner")
@@ -282,7 +301,7 @@ fn clicks_and_scripts_agree() {
 #[test]
 fn inspector_edits_are_field_actions() {
     let mut p = Person::new();
-    p.type_into("input:new_node", "lamp");
+    p.add_node("lamp", None);
     p.type_into("field:lamp:Transform.translation", "4");
     assert_eq!(
         p.editor.scene().get("lamp:Transform.translation"),

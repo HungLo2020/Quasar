@@ -1,6 +1,8 @@
 //! Optional native-wgpu setup, presentation and readback helpers.
 //! Renderers and applications can use the same upstream types without these helpers.
 mod pipeline_cache;
+mod spirv;
+pub use spirv::split_combined_samplers;
 use std::{
     fmt,
     future::Future,

@@ -109,7 +109,20 @@ icons.add_svg("my-app", include_bytes!("my-app.svg"))?;
 renderer.prepare_icons(&mut state, gpu, &mut textures, &ui, &mut icons)?;
 ```
 
-They are drawn from the SVG for the window's scale, so they are sharp on every
+The rows of a list can have icons too, with an indent and an arrow to fold them,
+for trees, layers and files:
+
+```rust
+ui.set_list_rows(list, vec![
+    ListRow { open: Some(true), icon: Some(Icon::new("folder")), ..ListRow::default() },
+    ListRow { indent: 16.0, icon: Some(Icon::new("file")), ..ListRow::default() },
+])?;
+```
+
+`Ui::list_row_at` says which part of which row is under the pointer, and
+`Ui::set_list_drop` shows where something dragged would land.
+
+Icons are drawn from the SVG for the window's scale, so they are sharp on every
 screen. The [built-in names](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-icons/icons)
 cover the usual toolbar and menu commands. For a picture in its own colours, use
 `.tinted(Color::WHITE)`. The window's own icon can come from the same set:

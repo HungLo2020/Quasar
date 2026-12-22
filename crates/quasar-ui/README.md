@@ -39,7 +39,7 @@ cargo test -p quasar-ui --features input,config
 | `serde` | no | `serde` | `Theme` serialization. |
 | `text` | no | `quasar-text` | `ShapedTextMeasure`, `UiTextStyles`, shaped caret/hit and grapheme editing. |
 | `text-render2d` | no | `text` + `quasar-render-2d/text` | `TextRenderer` for widget text, selection, carets and IME preedit. |
-| `icons` | no | `quasar-icons`, `render2d` | Named icons on buttons, labels and menu items (`Ui::set_icon`, `UiRenderer::prepare_icons`). |
+| `icons` | no | `quasar-icons`, `render2d` | Named icons on buttons, labels, menu items and list rows (`Ui::set_icon`, `Ui::set_list_rows`, `UiRenderer::prepare_icons`). |
 | `pictures` | no | `quasar-pictures` | `Ui::load_pictures` fills `Image` nodes from files in the background (`Ui::set_picture`). |
 | `pictures-gpu` | no | `pictures`, `render2d` | `UiRenderer::prepare_pictures` uploads them and frees the old ones. |
 

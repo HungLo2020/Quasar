@@ -76,6 +76,8 @@ pub struct UiNode {
     pub text_size: Option<f32>,
     /// Drawn before the text ([`Ui::set_icon`]).
     pub icon: Option<crate::Icon>,
+    /// The looks of a list's rows ([`Ui::set_list_rows`]).
+    pub(crate) rows: Option<crate::list_rows::ListRows>,
     /// The file a [`Widget::Image`] shows ([`Ui::set_picture`]).
     pub picture: Option<crate::Picture>,
     pub(crate) picture_progress: crate::PictureProgress,
@@ -125,6 +127,7 @@ impl UiNode {
             hover_pass_through: false,
             text_size: None,
             icon: None,
+            rows: None,
             picture: None,
             picture_progress: Default::default(),
             needs: None,
@@ -2904,7 +2907,7 @@ impl Ui {
         }
     }
 
-    fn list_index_at(&self, id: NodeId, pointer: Vec2) -> Option<usize> {
+    pub(crate) fn list_index_at(&self, id: NodeId, pointer: Vec2) -> Option<usize> {
         let entry = self.layout.iter().find(|entry| entry.id == id)?;
         let node = self.nodes.get(&id)?;
         let Widget::List { items, scroll, .. } = &node.widget else {

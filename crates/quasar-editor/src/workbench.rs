@@ -15,7 +15,9 @@ use crate::action::{ActionRequest, EditorAction, SelectMode};
 use crate::choices;
 use crate::code_panel::KeyFocus;
 use crate::plugin::PanelItem;
-use crate::state::{CameraState, GizmoMode, GizmoSpace, PlayMode, PlayState, PlayView, ViewMode};
+use crate::state::{
+    CameraState, GizmoMode, GizmoSpace, PlayMode, PlayState, PlayView, ViewMode, ViewSide,
+};
 use crate::view::{self, GizmoDrag, GizmoHandle, ViewCamera, ViewPaint};
 use crate::xform::{self, Xform};
 use crate::{AssetBrowser, EditCommand, Editor, Placeable, PlayStates};
@@ -31,6 +33,11 @@ use quasar_ui::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+mod add;
+mod tree;
+mod viewport;
+pub use viewport::FlyKeys;
 
 pub const SCENE: &str = "Scene";
 pub const VIEWPORT: &str = "Viewport";
@@ -312,7 +319,14 @@ enum Command {
     Float,
     /// Puts every floating panel back in the main window.
     DockAll,
-    AddNode,
+    /// Opens the list of things to add, to the scene or into the selection.
+    Add {
+        inside: bool,
+    },
+    Rename,
+    Copy,
+    Cut,
+    Paste,
     /// Opens the list of components the selected node can add.
     AddComponent,
     /// Opens the menu of the running game's states.
@@ -343,6 +357,12 @@ impl Command {
         match text {
             "ui:quit" => Some(Self::Quit),
             "ui:reset_layout" => Some(Self::ResetLayout),
+            "ui:add" => Some(Self::Add { inside: false }),
+            "ui:add:inside" => Some(Self::Add { inside: true }),
+            "ui:rename" => Some(Self::Rename),
+            "ui:copy" => Some(Self::Copy),
+            "ui:cut" => Some(Self::Cut),
+            "ui:paste" => Some(Self::Paste),
             "ui:maximize" => Some(Self::Maximize),
             "ui:float" => Some(Self::Float),
             "ui:dock_all" => Some(Self::DockAll),
@@ -384,11 +404,23 @@ enum Drag {
         start: [f32; 2],
         button: PointerButton,
     },
+    /// Looking around and flying, from where the pointer was last.
+    Look {
+        last: [f32; 2],
+    },
+    /// Selecting with a rectangle.
+    Box {
+        start: [f32; 2],
+        to: [f32; 2],
+        additive: bool,
+    },
     Asset {
         index: usize,
         start: [f32; 2],
         active: bool,
     },
+    /// A row of the scene tree, and with it the selection.
+    Rows(tree::RowDrag),
     /// A plugin tool gesture: pointer positions so far.
     Tool {
         points: Vec<[f32; 2]>,
@@ -400,6 +432,19 @@ enum Drag {
         drag: crate::ui_view::UiDrag,
         click: Option<String>,
     },
+    /// Nodes in the 2D view, and what a click without a move selects.
+    Move {
+        drag: crate::flat::FlatMove,
+        click: Option<String>,
+    },
+    /// A sprite's edges.
+    Size(crate::flat::FlatDrag),
+    /// A box around what to select, and what a click without a move does.
+    Band {
+        start: [f32; 2],
+        additive: bool,
+        click: Option<String>,
+    },
 }
 
 #[derive(Default)]
@@ -409,7 +454,9 @@ struct Parts {
     viewport: Option<NodeId>,
     tree: Option<NodeId>,
     filter: Option<NodeId>,
-    new_node: Option<NodeId>,
+    rename_node: Option<NodeId>,
+    add_input: Option<NodeId>,
+    add_list: Option<NodeId>,
     name: Option<NodeId>,
     grids: Vec<PropertyGrid>,
     component_choice: Option<NodeId>,
@@ -445,9 +492,20 @@ pub struct Workbench {
     layout_source: Option<Value>,
     menubar: MenuBar,
     context: Option<ContextMenu>,
+    /// The floating window that the open menu or list is in, if it isn't
+    /// the main one.
+    popup_in: Option<u32>,
     tree: TreeState,
     tree_rows: Vec<TreeRow>,
     tree_scroll: usize,
+    /// The selection that the tree was last unfolded to show.
+    revealed: Vec<String>,
+    /// The mouse button is down, or came up in this frame.
+    pressed: bool,
+    /// The node whose new name is being typed.
+    renaming: Option<String>,
+    /// The list of things to add, while it is open.
+    adding: Option<add::Adding>,
     /// An action's arguments being filled in (a dialog).
     form: Option<crate::form::Form>,
     /// The action that was held back because it drops unsaved changes, and
@@ -470,9 +528,18 @@ pub struct Workbench {
     preview: Option<EditorAction>,
     camera_preview: Option<CameraState>,
     ui_preview: Option<crate::ui_view::UiMove>,
+    flat_view: std::cell::RefCell<crate::flat::FlatView>,
+    size_preview: Option<crate::flat::FlatSize>,
+    /// The flat thing under the pointer.
+    over: Option<String>,
+    /// The other corner of a box that is being dragged.
+    band: Option<[f32; 2]>,
     ui_view: std::cell::RefCell<crate::ui_view::UiView>,
     /// The viewport is still loading what it shows.
     loading: std::cell::Cell<bool>,
+    /// The game's renderer drew the scene in the viewport.
+    drawn: std::cell::Cell<bool>,
+    fly: viewport::Fly,
     hot: Option<GizmoHandle>,
     status: String,
     out: WorkbenchOutput,
@@ -588,9 +655,14 @@ impl Workbench {
             layout_source: None,
             menubar: MenuBar::default(),
             context: None,
+            popup_in: None,
             tree: TreeState::default(),
             tree_rows: Vec::new(),
             tree_scroll: 0,
+            revealed: Vec::new(),
+            pressed: false,
+            renaming: None,
+            adding: None,
             form: None,
             discard_asked: None,
             form_focus: 0,
@@ -609,8 +681,14 @@ impl Workbench {
             preview: None,
             camera_preview: None,
             ui_preview: None,
+            flat_view: Default::default(),
+            size_preview: None,
+            over: None,
+            band: None,
             ui_view: Default::default(),
             loading: Default::default(),
+            drawn: Default::default(),
+            fly: Default::default(),
             hot: None,
             status: "ready".into(),
             out: WorkbenchOutput::default(),
@@ -669,7 +747,11 @@ impl Workbench {
             return dock;
         }
         match &self.drag {
-            Some(Drag::Camera { .. } | Drag::Gizmo(_)) => return CursorHint::Grabbing,
+            Some(Drag::Camera { .. } | Drag::Look { .. } | Drag::Gizmo(_)) => {
+                return CursorHint::Grabbing;
+            }
+            Some(Drag::Move { .. }) => return CursorHint::Move,
+            Some(Drag::Size(drag)) => return edge_cursor(drag.edges()),
             Some(Drag::Asset { active: true, .. }) => return CursorHint::Grabbing,
             Some(Drag::Tool { .. }) => return CursorHint::Crosshair,
             Some(Drag::Ui { drag, .. }) => match drag.edges() {
@@ -677,7 +759,9 @@ impl Workbench {
                 [0, 0] => {}
                 edges => return edge_cursor(edges),
             },
-            Some(Drag::Asset { .. }) | None => {}
+            Some(Drag::Rows(drag)) if drag.active() => return CursorHint::Grabbing,
+            Some(Drag::Rows(_) | Drag::Asset { .. } | Drag::Box { .. } | Drag::Band { .. })
+            | None => {}
         }
         let Some(p) = self.last_pointer else {
             return CursorHint::Default;
@@ -685,7 +769,11 @@ impl Workbench {
         if self.viewport_rect().is_some_and(|r| r.contains(p)) {
             let edges = (editor.state().primary())
                 .filter(|_| editor.state().tool.is_none() && !plays_in_view(&editor.state().play))
-                .and_then(|id| self.ui_view.borrow().handle(id, [p.x, p.y]));
+                .and_then(|id| {
+                    let at = [p.x, p.y];
+                    let ui = self.ui_view.borrow().handle(id, at);
+                    ui.or_else(|| self.size_handle(editor, id, at))
+                });
             return if self.hot.is_some() {
                 CursorHint::Grab
             } else if let Some(edges) = edges {
@@ -879,11 +967,12 @@ impl Workbench {
         } else {
             input
         };
+        self.pressed = input.primary_down || input.primary_released;
         let field = self.ui.focused();
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
         self.leave_field(editor, field, input);
         self.code_pointer(editor, &frame.events);
-        self.continue_drag(editor, input);
+        self.continue_drag(editor, input, dt);
         if input.cancel && self.dock.cancel_drag() {
             self.generation += 1;
         }
@@ -1061,16 +1150,7 @@ impl Workbench {
             && view.rect.contains(point)
         {
             if self.placeable(&item) {
-                let mut at = view::ground_point(&view, p);
-                if view.mode == ViewMode::ThreeD
-                    && Placeable::of(&item.path) == Some(Placeable::Picture)
-                    && let Some(at) = &mut at
-                {
-                    // Stand the picture on the ground.
-                    let file = editor.assets_root().join(&item.path);
-                    let (w, h) = crate::assets::picture_size(&file).unwrap_or((1, 1));
-                    at[1] += editor.pictures().size(w, h)[1] as f32 / 2.0;
-                }
+                let at = self.landing(editor, &view, p, &item.path);
                 let action = EditorAction::AssetInstance {
                     path: item.path,
                     id: None,
@@ -1169,6 +1249,140 @@ impl Workbench {
         self.ui_preview.as_ref()
     }
 
+    /// What a drag that sizes a sprite makes of it so far.
+    pub fn size_preview(&self) -> Option<&crate::flat::FlatSize> {
+        self.size_preview.as_ref()
+    }
+
+    /// Where flat things were last drawn in the 2D view.
+    pub fn flat_view(&self) -> std::cell::Ref<'_, crate::flat::FlatView> {
+        self.flat_view.borrow()
+    }
+
+    /// Tells where flat things are (hosts that draw them).
+    pub fn set_flat_view(&self, view: crate::flat::FlatView) {
+        *self.flat_view.borrow_mut() = view;
+    }
+
+    /// The gizmo of the selection. In the 2D view something flat is moved by
+    /// itself, without arrows.
+    fn gizmo(
+        &self,
+        editor: &Editor,
+        view: &ViewCamera,
+        world: &BTreeMap<String, Xform>,
+    ) -> Option<view::Gizmo> {
+        let gizmo = view::Gizmo::for_editor(editor, view, world)?;
+        let flat = view.mode == ViewMode::TwoD
+            && gizmo.mode == GizmoMode::Move
+            && (gizmo.ids.last()).is_some_and(|id| self.flat_view.borrow().has(id));
+        (!flat).then_some(gizmo)
+    }
+
+    /// Whether the selected sprite has handles to size it.
+    fn sizes(&self, editor: &Editor) -> bool {
+        let state = editor.state();
+        state.play.mode == PlayMode::Stopped
+            && state.gizmo.mode == GizmoMode::Move
+            && state.camera.mode == ViewMode::TwoD
+            && state.tool.is_none()
+            && (state.primary()).is_some_and(|id| !state.locked.iter().any(|l| l == id))
+    }
+
+    fn size_handle(
+        &self,
+        editor: &Editor,
+        id: &str,
+        p: [f32; 2],
+    ) -> Option<crate::flat::FlatEdges> {
+        let view = self.view(editor).filter(|_| self.sizes(editor))?;
+        self.flat_view.borrow().handle(&view, id, p)
+    }
+
+    /// The shown nodes that have only a marker.
+    fn bare(&self, view: &ViewCamera, world: &BTreeMap<String, Xform>) -> BTreeMap<String, Xform> {
+        let mut bare = world.clone();
+        if view.mode == ViewMode::TwoD {
+            let flat = self.flat_view.borrow();
+            bare.retain(|id, _| !flat.has(id));
+        }
+        bare
+    }
+
+    /// A press at `p` in the 2D view: takes a sprite's handle, or what is
+    /// there, or starts a box.
+    fn press_flat(&mut self, editor: &mut Editor, view: &ViewCamera, p: [f32; 2], additive: bool) {
+        let world = self.world(editor);
+        let state = editor.state();
+        let primary = state.primary().map(str::to_owned);
+        if !additive
+            && let Some(id) = &primary
+            && let Some(edges) = self.size_handle(editor, id, p)
+        {
+            let flat = self.flat_view.borrow();
+            let drag = flat.begin_size(editor.scene(), id, edges, p);
+            drop(flat);
+            self.drag = drag.map(Drag::Size);
+            return;
+        }
+        let marker = self.pick(editor, view, &self.bare(view, &world), p);
+        let mut here: Vec<String> = marker.into_iter().collect();
+        here.extend(
+            (self.flat_view.borrow().at(view, &state.locked, p))
+                .into_iter()
+                .map(str::to_owned),
+        );
+        if additive {
+            match here.into_iter().next() {
+                Some(id) => self.perform_action(editor, view::click_action(Some(id), true)),
+                None => {
+                    self.drag = Some(Drag::Band {
+                        start: p,
+                        additive,
+                        click: None,
+                    })
+                }
+            }
+            return;
+        }
+        let selected = here.iter().position(|id| state.selection.contains(id));
+        let (taken, click) = if let Some(i) = selected {
+            // What is selected moves from anywhere on it, also behind other
+            // things. Another click goes to what is under it.
+            let next = here[(i + 1) % here.len()].clone();
+            let several = state.selection.len() > 1;
+            let click = if several { here[0].clone() } else { next };
+            (true, Some(click))
+        } else {
+            let top = here.first().cloned();
+            let loose = top.as_ref().is_some_and(|id| {
+                let flat = self.flat_view.borrow();
+                !flat.has(id) || flat.loose(id)
+            });
+            (loose, top)
+        };
+        if !taken {
+            self.drag = Some(Drag::Band {
+                start: p,
+                additive,
+                click,
+            });
+            return;
+        }
+        let click = match selected {
+            Some(_) => click,
+            None => {
+                self.perform_action(editor, view::click_action(click, false));
+                None
+            }
+        };
+        let state = editor.state();
+        let free = |id: &&String| world.contains_key(*id) && !state.locked.contains(id);
+        let ids = state.selection.iter().filter(free).cloned().collect();
+        let drag = self.flat_view.borrow().begin_move(&world, ids, p);
+        self.drag = drag.map(|drag| Drag::Move { drag, click });
+    }
+
     /// A press at `p` on the game's on-screen UI, if it is on it.
     fn press_ui(&mut self, editor: &mut Editor, p: [f32; 2], additive: bool) -> bool {
         let (picked, drag) = {
@@ -1217,6 +1431,14 @@ impl Workbench {
     /// Nodes as the viewport shows them, with a gizmo drag's preview.
     pub fn world(&self, editor: &Editor) -> std::sync::Arc<BTreeMap<String, Xform>> {
         let world = self.shown(editor);
+        if let Some(size) = &self.size_preview
+            && let Some(at) = world.get(&size.id)
+        {
+            let ids = Some(vec![size.id.clone()]);
+            let delta = xform::sub(size.middle, at.translation);
+            let to = EditorAction::Translate { ids, delta };
+            return std::sync::Arc::new(view::preview(editor.scene(), &world, &to));
+        }
         match &self.preview {
             Some(action) => std::sync::Arc::new(view::preview(editor.scene(), &world, action)),
             None => world,
@@ -1249,7 +1471,8 @@ impl Workbench {
     pub fn viewport_paint(&self, editor: &Editor) -> Option<(Rect, Vec<ViewPaint>)> {
         let view = self.view(editor)?;
         let world = self.world(editor);
-        let mut paint = view::paint(editor, &view, &world, self.hot);
+        let mut paint = view::ground_grid(editor, &view);
+        paint.extend(self.overlay_paint(editor, &view, &world));
         paint.extend(self.tool_paint(editor, &view));
         Some((view.rect, paint))
     }
@@ -1311,7 +1534,7 @@ impl Workbench {
 
     /// The rectangle of a named part, for hosts and tests: `menu:Edit`,
     /// `button:Play`, `tab:Console`, `panel:Scene`, `field:ADDRESS`,
-    /// `input:filter`, `input:new_node`, `input:name`, `input:console`,
+    /// `input:filter`, `input:add`, `input:node_id`, `input:name`, `input:console`,
     /// `tree`, `assets`, `viewport`, `splitter:N`, `close:PANEL` (a tab's
     /// close button, shown on the active or hovered tab).
     pub fn part(&self, name: &str) -> Option<Rect> {
@@ -1404,6 +1627,9 @@ impl Workbench {
     /// Single keys are ignored while a text field has focus. Returns what
     /// was performed.
     pub fn shortcut(&mut self, editor: &mut Editor, chord: &str) -> WorkbenchOutput {
+        if self.flying() {
+            return std::mem::take(&mut self.out);
+        }
         let typing = self
             .ui
             .focused()
@@ -1413,6 +1639,27 @@ impl Workbench {
         // Saving or playing includes the field being typed into.
         if matches!(chord.as_str(), "ctrl+s" | "f5" | "f7") {
             self.commit_field(editor, self.ui.focused());
+        }
+        if chord == "escape" && (self.context.take().is_some() | self.menubar.open.take().is_some())
+        {
+            self.generation += 1;
+            return std::mem::take(&mut self.out);
+        }
+        if self.renaming.is_some() {
+            // The field owns the keyboard.
+            if chord == "escape" {
+                self.end_rename(editor, None);
+            }
+            return std::mem::take(&mut self.out);
+        }
+        if self.adding.is_some() {
+            match chord.as_str() {
+                "escape" => self.close_add(),
+                "up" => self.step_add(editor, -1),
+                "down" => self.step_add(editor, 1),
+                _ => {}
+            }
+            return std::mem::take(&mut self.out);
         }
         if self.form.is_some() {
             // The dialog owns the keyboard: Escape cancels, the rest types.
@@ -1439,6 +1686,22 @@ impl Workbench {
         }
         if chord == "ctrl+m" {
             self.run(editor, Command::Maximize);
+            return std::mem::take(&mut self.out);
+        }
+        let own = match chord.as_str() {
+            "f2" => Some(Command::Rename),
+            "ctrl+c" => Some(Command::Copy),
+            "ctrl+x" => Some(Command::Cut),
+            "ctrl+v" => Some(Command::Paste),
+            "shift+a" | "ctrl+shift+a" => Some(Command::Add {
+                inside: chord == "ctrl+shift+a",
+            }),
+            _ => None,
+        };
+        if let Some(command) = own.filter(|_| !typing)
+            && !editor.state().shortcuts.contains_key(&chord)
+        {
+            self.run(editor, command);
             return std::mem::take(&mut self.out);
         }
         // Keys without Ctrl or Alt type text while a field has focus.
@@ -1475,6 +1738,13 @@ impl Workbench {
             "e" if !typing => Some(gizmo_mode(GizmoMode::Rotate)),
             "r" if !typing => Some(gizmo_mode(GizmoMode::Scale)),
             "f" if !typing => Some(EditorAction::CameraFocus { ids: None }),
+            "end" if !typing => Some(EditorAction::NodeDrop { ids: None }),
+            "num1" if !typing => Some(side(ViewSide::Front)),
+            "ctrl+num1" => Some(side(ViewSide::Back)),
+            "num3" if !typing => Some(side(ViewSide::Right)),
+            "ctrl+num3" => Some(side(ViewSide::Left)),
+            "num7" if !typing => Some(side(ViewSide::Top)),
+            "ctrl+num7" => Some(side(ViewSide::Bottom)),
             "f5" => Some(EditorAction::Play { process: false }),
             "f6" => Some(EditorAction::Pause {}),
             "f7" => Some(EditorAction::Step { ticks: 1 }),
@@ -1685,6 +1955,8 @@ impl Workbench {
         }
         if keys.is_empty()
             || self.palette.is_some()
+            || self.adding.is_some()
+            || self.renaming.is_some()
             || self.form.is_some()
             || self.ui_field_focused()
         {
@@ -1709,6 +1981,8 @@ impl Workbench {
     pub fn game_takes_input(&self, editor: &Editor) -> bool {
         editor.state().play.takes_input()
             && self.palette.is_none()
+            && self.adding.is_none()
+            && self.renaming.is_none()
             && self.form.is_none()
             && self.menubar.open.is_none()
             && self.context.is_none()
@@ -1847,6 +2121,12 @@ impl Workbench {
         self.built.hash(&mut h);
         self.status_text(editor).hash(&mut h);
         self.drag.is_some().hash(&mut h);
+        if let Some(camera) = self.camera_preview {
+            let place = [camera.yaw, camera.pitch, camera.distance].into_iter();
+            for v in place.chain(camera.target) {
+                v.to_bits().hash(&mut h);
+            }
+        }
         self.hot.is_some().hash(&mut h);
         self.code.paint_key(editor).hash(&mut h);
         // Animated tool drawing (such as animated tiles) changes with time.
@@ -1977,11 +2257,12 @@ impl Workbench {
         } else {
             input
         };
+        self.pressed = input.primary_down || input.primary_released;
         let field = self.ui.focused();
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
         self.leave_field(editor, field, input);
         self.code_pointer(editor, &frame.events);
-        self.continue_drag(editor, input);
+        self.continue_drag(editor, input, dt);
         if input.cancel && self.dock.cancel_drag() {
             self.generation += 1;
         }
@@ -2149,7 +2430,7 @@ impl Workbench {
         input.pointer.map(|p| [p.x, p.y])
     }
 
-    fn continue_drag(&mut self, editor: &mut Editor, input: &UiInput) {
+    fn continue_drag(&mut self, editor: &mut Editor, input: &UiInput, dt: f32) {
         let Some(drag) = self.drag.clone() else {
             return;
         };
@@ -2162,7 +2443,9 @@ impl Workbench {
                     self.drag = None;
                     return;
                 };
-                let action = g.action(&view, p, &editor.state().gizmo);
+                // Ctrl snaps, or doesn't when snapping is on.
+                let gizmo = snapping(editor, input.active_modifiers());
+                let action = g.action(&view, p, &gizmo);
                 if input.primary_down {
                     self.preview = action;
                 } else {
@@ -2173,6 +2456,11 @@ impl Workbench {
                     }
                 }
             }
+            Drag::Look { last } => self.continue_look(editor, input, p, last, dt),
+            Drag::Box {
+                start, additive, ..
+            } => self.continue_box(editor, input.primary_down, start, p, additive),
+            Drag::Rows(drag) => self.continue_rows(editor, input.primary_down, p, drag),
             Drag::Asset {
                 index,
                 start,
@@ -2241,6 +2529,84 @@ impl Workbench {
                     }
                 }
             }
+            Drag::Move { drag, click } => {
+                let Some(view) = self.view(editor) else {
+                    self.drag = None;
+                    return;
+                };
+                let held = input.active_modifiers();
+                let gizmo = snapping(editor, held);
+                let action = drag.at(&view, p, &gizmo, held.shift);
+                if input.primary_down {
+                    self.preview = action;
+                } else {
+                    self.drag = None;
+                    self.preview = None;
+                    if let Some(action) = action {
+                        self.perform_action(editor, action);
+                    } else if click.is_some() && !drag.moved(p) {
+                        self.perform_action(editor, view::click_action(click, false));
+                    }
+                }
+            }
+            Drag::Size(drag) => {
+                let Some(view) = self.view(editor) else {
+                    self.drag = None;
+                    return;
+                };
+                let held = input.active_modifiers();
+                let gizmo = snapping(editor, held);
+                let to = drag.at(&view, p, &gizmo, held.shift, held.alt);
+                if input.primary_down {
+                    self.size_preview = to;
+                } else {
+                    self.drag = None;
+                    self.size_preview = None;
+                    if let Some(to) = to {
+                        self.perform_action(editor, drag.action(editor.scene(), &to));
+                    }
+                }
+            }
+            Drag::Band {
+                start,
+                additive,
+                click,
+            } => {
+                let moved = crate::flat::moved(start, p);
+                if input.primary_down {
+                    self.band = moved.then_some(p);
+                    return;
+                }
+                self.drag = None;
+                self.band = None;
+                if !moved {
+                    if click.is_some() || !editor.state().selection.is_empty() {
+                        self.perform_action(editor, view::click_action(click, additive));
+                    }
+                    return;
+                }
+                let Some(view) = self.view(editor) else {
+                    return;
+                };
+                let world = self.shown(editor);
+                let locked = &editor.state().locked;
+                let mut ids = self.flat_view.borrow().inside(&view, locked, [start, p]);
+                let within = |v: f32, i: usize| start[i].min(p[i]) <= v && v <= start[i].max(p[i]);
+                for (id, at) in &self.bare(&view, &world) {
+                    let at = view.project(at.translation);
+                    if at.is_some_and(|at| within(at[0], 0) && within(at[1], 1))
+                        && !locked.contains(id)
+                    {
+                        ids.push(id.clone());
+                    }
+                }
+                let mode = if additive {
+                    SelectMode::Add
+                } else {
+                    SelectMode::Replace
+                };
+                self.perform_action(editor, EditorAction::Select { ids, mode });
+            }
             Drag::Camera { pan, start, button } => {
                 let height = self.viewport_rect().map_or(600.0, |r| r.height);
                 let action = view::camera_drag(
@@ -2276,13 +2642,34 @@ impl Workbench {
                 return None;
             }
             let world = self.shown(editor);
-            view::Gizmo::for_editor(editor, &view, &world)?.hit(&view, p)
+            self.gizmo(editor, &view, &world)?.hit(&view, p)
         })();
         self.hot = hot;
+        self.over = (|| {
+            let view = self.view(editor)?;
+            let p = self.pointer(input)?;
+            let state = editor.state();
+            if hot.is_some()
+                || view.mode != ViewMode::TwoD
+                || state.tool.is_some()
+                || self.context.is_some()
+                || plays_in_view(&state.play)
+                || !view.rect.contains(Vec2::new(p[0], p[1]))
+                || self.ui_view.borrow().pick(p, &state.locked).is_some()
+            {
+                return None;
+            }
+            let flat = self.flat_view.borrow();
+            let here = flat.at(&view, &state.locked, p);
+            here.first().map(|id| (*id).to_owned())
+        })();
     }
 
     fn handle(&mut self, editor: &mut Editor, event: &UiEvent, modifiers: quasar_ui::Modifiers) {
-        if let Some(menu) = self.menubar.handle(event) {
+        if let Some(context) = &self.context
+            && let Some(menu) = context.handle(event)
+        {
+            self.context = None;
             self.generation += 1;
             if let MenuEvent::Chosen(text) = menu
                 && let Some(command) = Command::from_text(&text)
@@ -2291,9 +2678,7 @@ impl Workbench {
             }
             return;
         }
-        if let Some(context) = &self.context
-            && let Some(menu) = context.handle(event)
-        {
+        if let Some(menu) = self.menubar.handle(event) {
             self.context = None;
             self.generation += 1;
             if let MenuEvent::Chosen(text) = menu
@@ -2332,20 +2717,30 @@ impl Workbench {
                 id,
                 value: UiValue::UInt(row),
             } if Some(*id) == p.tree => {
-                if let Some(r) = self.tree_rows.get(*row as usize) {
-                    let mode = if modifiers.control || modifiers.shift {
-                        SelectMode::Toggle
-                    } else {
-                        SelectMode::Replace
-                    };
-                    let ids = vec![r.id.clone()];
+                // The arrow keys; a press comes as `PointerPressed`.
+                let row = self.tree_rows.get(*row as usize).map(|r| r.id.clone());
+                if let Some(id) = row.filter(|_| !self.pressed) {
+                    let ids = vec![id];
+                    let mode = SelectMode::Replace;
                     self.perform_action(editor, EditorAction::Select { ids, mode });
                 }
             }
-            UiEvent::DoubleClicked { id, .. } if Some(*id) == p.tree => {
-                if let Some(primary) = editor.state().primary() {
-                    self.tree.toggle(primary);
-                    self.generation += 1;
+            UiEvent::PointerPressed {
+                id,
+                button,
+                position,
+                ..
+            } if Some(*id) == p.tree => {
+                let origin = self.node_rect(*id).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+                let at = Vec2::new(origin.x + position.x, origin.y + position.y);
+                self.press_tree(editor, *button, at, modifiers);
+            }
+            UiEvent::DoubleClicked { id, button, .. }
+                if Some(*id) == p.tree && *button == PointerButton::Primary =>
+            {
+                // Looks at it.
+                if !modifiers.shift && !modifiers.control && editor.state().primary().is_some() {
+                    self.perform_action(editor, EditorAction::CameraFocus { ids: None });
                 }
             }
             UiEvent::DoubleClicked { id, .. } if p.asset_tiles.iter().any(|(n, _)| n == id) => {
@@ -2369,9 +2764,24 @@ impl Workbench {
                 let text = text.clone();
                 self.perform_action(editor, EditorAction::FilterSet { text });
             }
-            UiEvent::Submitted { id, .. } if Some(*id) == p.new_node => {
-                self.run(editor, Command::AddNode);
+            UiEvent::TextChanged { id, text } if Some(*id) == p.filter => {
+                let text = text.clone();
+                self.perform_action(editor, EditorAction::FilterSet { text });
             }
+            UiEvent::Submitted { id, text } if Some(*id) == p.rename_node => {
+                let text = text.clone();
+                self.end_rename(editor, Some(&text));
+            }
+            UiEvent::TextChanged { id, text } if Some(*id) == p.add_input => {
+                self.ui.set_edited(*id, false);
+                let text = text.clone();
+                self.type_add(&text);
+            }
+            UiEvent::Submitted { id, .. } if Some(*id) == p.add_input => self.submit_add(editor),
+            UiEvent::Changed {
+                id,
+                value: UiValue::UInt(row),
+            } if Some(*id) == p.add_list => self.choose_add(editor, *row as usize),
             UiEvent::Submitted { id, text } if Some(*id) == p.name => {
                 if let Some(node) = editor.state().primary().map(str::to_owned) {
                     let command = EditCommand::Rename {
@@ -2459,7 +2869,11 @@ impl Workbench {
                     && delta.y != 0.0
                     && !plays_in_view(&editor.state().play) =>
             {
-                self.perform_action(editor, view::wheel_zoom(delta.y));
+                if self.flying() {
+                    self.change_fly_speed(delta.y);
+                } else {
+                    self.perform_action(editor, view::wheel_zoom(delta.y));
+                }
             }
             _ => {}
         }
@@ -2486,6 +2900,13 @@ impl Workbench {
             return;
         }
         match button {
+            PointerButton::Primary if modifiers.alt => {
+                self.drag = Some(Drag::Camera {
+                    pan: false,
+                    start: p,
+                    button,
+                });
+            }
             PointerButton::Primary if editor.state().tool.is_some() => {
                 self.drag = Some(Drag::Tool {
                     points: vec![p],
@@ -2495,7 +2916,7 @@ impl Workbench {
             }
             PointerButton::Primary => {
                 let world = self.world(editor);
-                if let Some(g) = view::Gizmo::for_editor(editor, &view, &world)
+                if let Some(g) = self.gizmo(editor, &view, &world)
                     && let Some(handle) = g.hit(&view, p)
                 {
                     self.drag = Some(Drag::Gizmo(g.begin(handle, p)));
@@ -2505,13 +2926,29 @@ impl Workbench {
                 if self.press_ui(editor, p, additive) {
                     return;
                 }
-                let picked = view::pick(&view, &world, &editor.state().locked, p);
-                if picked.is_some() || !editor.state().selection.is_empty() {
-                    self.perform_action(editor, view::click_action(picked, additive));
+                if view.mode == ViewMode::TwoD {
+                    self.press_flat(editor, &view, p, additive);
+                    return;
+                }
+                match self.pick(editor, &view, &world, p) {
+                    Some(id) => {
+                        self.perform_action(editor, view::click_action(Some(id), additive));
+                    }
+                    None => {
+                        self.drag = Some(Drag::Box {
+                            start: p,
+                            to: p,
+                            additive,
+                        });
+                    }
                 }
             }
+            PointerButton::Secondary if view.mode == ViewMode::ThreeD => {
+                self.fly.stop();
+                self.drag = Some(Drag::Look { last: p });
+            }
             PointerButton::Secondary | PointerButton::Middle => {
-                let pan = button == PointerButton::Middle || modifiers.shift;
+                let pan = modifiers.shift;
                 self.drag = Some(Drag::Camera {
                     pan,
                     start: p,
@@ -2609,33 +3046,17 @@ impl Workbench {
                 self.perform(editor, request);
             }
             Command::Quit => self.out.quit = true,
-            Command::AddNode => {
-                let id = self.text_of(self.parts.new_node).trim().to_owned();
-                if let Some(input) = self.parts.new_node {
-                    self.ui.set_edited(input, false);
-                }
-                let parent = editor.state().primary().map(str::to_owned);
-                let mut args = json!({"components": {}});
-                // A transform, so the node shows in the viewport: the
-                // schema's default, or identity when any component goes.
-                let transform = editor.schema().default_value(xform::TRANSFORM).or_else(|| {
-                    editor
-                        .schema()
-                        .components()
-                        .is_empty()
-                        .then(|| Xform::IDENTITY.write(None))
-                });
-                if let Some(t) = transform {
-                    args["components"][xform::TRANSFORM] = t;
-                }
-                if !id.is_empty() {
-                    args["id"] = json!(id);
-                }
-                if let Some(parent) = parent {
-                    args["parent"] = json!(parent);
-                }
-                self.perform(editor, ActionRequest::new("node.create", args));
+            Command::Add { inside } => self.open_add(editor, inside),
+            Command::Rename => self.begin_rename(editor),
+            Command::Copy => {
+                self.copy_nodes(editor);
             }
+            Command::Cut => {
+                if self.copy_nodes(editor) {
+                    self.perform_action(editor, EditorAction::NodeDelete { ids: None });
+                }
+            }
+            Command::Paste => self.paste_nodes(editor),
             Command::AddComponent => {
                 let Some(id) = editor.state().primary().map(str::to_owned) else {
                     return;
@@ -2835,6 +3256,7 @@ impl Workbench {
             .min(self.rect.x + self.rect.width - width)
             .max(self.rect.x);
         self.context = Some(ContextMenu::new(items, Vec2::new(x, y)));
+        self.popup_in = self.current_float;
         self.generation += 1;
     }
 
@@ -2856,61 +3278,6 @@ impl Workbench {
             y += self.theme.row_height;
         }
         None
-    }
-
-    /// Opens the scene tree's context menu at `at` for the selection.
-    pub fn open_context_menu(&mut self, at: Vec2) {
-        let items = vec![
-            MenuItem::new("Add child node", "node.create components={}"),
-            MenuItem::new(
-                "Duplicate",
-                act_text(EditorAction::NodeDuplicate { ids: None }),
-            )
-            .shortcut("Ctrl+D"),
-            MenuItem::new("Delete", act_text(EditorAction::NodeDelete { ids: None }))
-                .shortcut("Del"),
-            MenuItem::new(
-                "Hide",
-                act_text(EditorAction::NodeHide {
-                    ids: None,
-                    hidden: true,
-                }),
-            )
-            .separated(),
-            MenuItem::new(
-                "Show",
-                act_text(EditorAction::NodeHide {
-                    ids: None,
-                    hidden: false,
-                }),
-            ),
-            MenuItem::new(
-                "Lock",
-                act_text(EditorAction::NodeLock {
-                    ids: None,
-                    locked: true,
-                }),
-            ),
-            MenuItem::new(
-                "Unlock",
-                act_text(EditorAction::NodeLock {
-                    ids: None,
-                    locked: false,
-                }),
-            ),
-            MenuItem::new("Focus", act_text(EditorAction::CameraFocus { ids: None }))
-                .shortcut("F")
-                .separated(),
-            MenuItem::new(
-                "Move to top level",
-                act_text(EditorAction::NodeReparent {
-                    ids: None,
-                    parent: None,
-                }),
-            ),
-        ];
-        self.context = Some(ContextMenu::new(items, at));
-        self.generation += 1;
     }
 
     fn text_of(&self, id: Option<NodeId>) -> String {
@@ -2965,8 +3332,10 @@ impl Workbench {
             .parts
             .console_list
             .is_none_or(|id| self.ui.list_at_end(id));
+        let rename = self.rename_rect();
         let old_parts = std::mem::take(&mut self.parts);
-        let old = self.build(editor, measure);
+        let in_popup = old_parts.add_input.or(old_parts.rename_node).is_some();
+        let old = self.build(editor, measure, rename);
         self.built = Some(key);
         self.ui.layout(self.rect, self.scale, Edges::ZERO, measure);
         // The person's click, drag or half-typed text goes on in the new
@@ -2993,7 +3362,8 @@ impl Workbench {
             let _ = self.ui.set_list_scroll(id, usize::MAX);
         }
         let focused = self.ui.focused();
-        if let Some(input) = self.parts.palette_input {
+        let popup = self.parts.palette_input.or(self.parts.add_input);
+        if let Some(input) = popup.or(self.parts.rename_node) {
             if focused != Some(input) {
                 self.ui.focus(Some(input));
             }
@@ -3011,11 +3381,15 @@ impl Workbench {
             .or(self.parts.form_inputs.first())
         {
             self.ui.focus(Some(*input));
+        } else if in_popup {
+            // The arrow keys and F2 go on working on the tree.
+            self.ui.focus(self.parts.tree);
         }
     }
 
     /// Builds the panels into a new [`Ui`] and returns the old one.
-    fn build(&mut self, editor: &Editor, measure: &dyn TextMeasure) -> Ui {
+    /// `rename`: where the field for a node's new name goes.
+    fn build(&mut self, editor: &Editor, measure: &dyn TextMeasure, rename: Option<Rect>) -> Ui {
         let old = std::mem::replace(&mut self.ui, Ui::new(self.theme.clone()));
         if let Some(shared) = &self.code.clipboard {
             self.ui
@@ -3377,6 +3751,7 @@ impl Workbench {
                     tree: &mut self.tree,
                     tree_rows: &mut self.tree_rows,
                     tree_scroll: self.tree_scroll,
+                    revealed: &mut self.revealed,
                     component_index: &mut self.component_index,
                     asset_index: &mut self.asset_index,
                     asset_items: &mut self.asset_items,
@@ -3389,6 +3764,26 @@ impl Workbench {
             );
         }
         self.dock.finish(ui, root, origin);
+        if let (Some(id), Some(at)) = (&self.renaming, rename) {
+            // Typing replaces the old name.
+            let mut field = text_input(id, "a new name");
+            if let Widget::TextInput { anchor, .. } = &mut field {
+                *anchor = 0;
+            }
+            let input = ui.add_root(
+                field,
+                LayoutItem {
+                    width: Length::Fixed(at.width / self.scale),
+                    height: Length::Fixed(at.height / self.scale),
+                    offset: Vec2::new(at.x / self.scale, at.y / self.scale),
+                    ..LayoutItem::auto()
+                },
+                Layer::Overlay,
+                false,
+            );
+            parts.rename_node = Some(input);
+            parts.named.push(("input:node_id".into(), input));
+        }
         for (name, node) in self.dock.part_nodes() {
             if name.starts_with("splitter:") {
                 parts.named.push((name, node));
@@ -3420,9 +3815,6 @@ impl Workbench {
                 label(&self.status, TextStyle::Small),
                 LayoutItem::fill(),
             ));
-            if let Some(context) = &self.context {
-                let _ = context.build(ui, row);
-            }
             if let Some(text) = &self.palette {
                 self.palette_items = palette_matches(&editor.actions(), text);
                 let shown = self.palette_items.len().min(14);
@@ -3482,6 +3874,18 @@ impl Workbench {
                 build_form(ui, form, rect, row, &mut parts, &mut cmd);
             } else if let Some(recovery) = editor.scene_recovery() {
                 build_recovery(ui, editor, recovery, rect, row, &mut parts, &mut cmd);
+            }
+        }
+        if self.popup_in == self.current_float {
+            if let Some(context) = &self.context {
+                let _ = context.build(ui, row);
+            }
+            if let Some(adding) = &self.adding {
+                let (input, list) = add::build(ui, editor, adding, rect, row);
+                parts.add_input = Some(input);
+                parts.add_list = Some(list);
+                parts.named.push(("input:add".into(), input));
+                parts.named.push(("add".into(), list));
             }
         }
         self.parts = parts;
@@ -3727,6 +4131,10 @@ fn apply_camera(cam: &mut CameraState, action: &EditorAction) {
     }
 }
 
+fn side(side: ViewSide) -> EditorAction {
+    EditorAction::CameraSide { side }
+}
+
 fn gizmo_mode(mode: GizmoMode) -> EditorAction {
     EditorAction::GizmoSet {
         mode: Some(mode),
@@ -3736,6 +4144,13 @@ fn gizmo_mode(mode: GizmoMode) -> EditorAction {
 }
 
 /// The pointer over an edge or a corner of a UI part.
+/// The gizmo's settings, with snapping the other way round while Ctrl is held.
+fn snapping(editor: &Editor, held: quasar_ui::Modifiers) -> crate::GizmoState {
+    let mut gizmo = editor.state().gizmo;
+    gizmo.snap ^= held.control;
+    gizmo
+}
+
 fn edge_cursor(edges: crate::ui_view::UiEdges) -> CursorHint {
     match edges {
         [_, 0] => CursorHint::ResizeHorizontal,
@@ -3798,10 +4213,36 @@ fn menus(
             vec![
                 MenuItem::new("Undo", a(EditorAction::Undo {})).shortcut("Ctrl+Z"),
                 MenuItem::new("Redo", a(EditorAction::Redo {})).shortcut("Ctrl+Shift+Z"),
-                MenuItem::new("Duplicate", a(EditorAction::NodeDuplicate { ids: None }))
-                    .shortcut("Ctrl+D")
+                MenuItem::new("Add...", "ui:add")
+                    .shortcut("Shift+A")
+                    .icon("add")
                     .separated(),
-                MenuItem::new("Delete", a(EditorAction::NodeDelete { ids: None })).shortcut("Del"),
+                MenuItem::new("Add inside selection...", "ui:add:inside").shortcut("Ctrl+Shift+A"),
+                MenuItem::new("Cut", "ui:cut")
+                    .shortcut("Ctrl+X")
+                    .icon("cut")
+                    .separated(),
+                MenuItem::new("Copy", "ui:copy")
+                    .shortcut("Ctrl+C")
+                    .icon("copy"),
+                MenuItem::new("Paste", "ui:paste")
+                    .shortcut("Ctrl+V")
+                    .icon("paste"),
+                MenuItem::new("Duplicate", a(EditorAction::NodeDuplicate { ids: None }))
+                    .shortcut("Ctrl+D"),
+                MenuItem::new("Rename", "ui:rename")
+                    .shortcut("F2")
+                    .icon("edit"),
+                MenuItem::new("Delete", a(EditorAction::NodeDelete { ids: None }))
+                    .shortcut("Del")
+                    .icon("delete"),
+                MenuItem::new("Drop to floor", a(EditorAction::NodeDrop { ids: None }))
+                    .shortcut("End")
+                    .separated(),
+                MenuItem::new(
+                    "Move to the view's camera",
+                    a(EditorAction::NodeToCamera { ids: None }),
+                ),
                 MenuItem::new("Select all", a(EditorAction::SelectAll {}))
                     .shortcut("Ctrl+A")
                     .separated(),
@@ -3834,6 +4275,19 @@ fn menus(
                         a(EditorAction::CameraFocus { ids: None }),
                     )
                     .shortcut("F")
+                    .separated(),
+                    MenuItem::new("From the front", a(side(ViewSide::Front)))
+                        .shortcut("Num 1")
+                        .separated(),
+                    MenuItem::new("From the back", a(side(ViewSide::Back))).shortcut("Ctrl+Num 1"),
+                    MenuItem::new("From the right", a(side(ViewSide::Right))).shortcut("Num 3"),
+                    MenuItem::new("From the left", a(side(ViewSide::Left))).shortcut("Ctrl+Num 3"),
+                    MenuItem::new("From above", a(side(ViewSide::Top))).shortcut("Num 7"),
+                    MenuItem::new("From below", a(side(ViewSide::Bottom))).shortcut("Ctrl+Num 7"),
+                    MenuItem::new(
+                        "Look through selection",
+                        a(EditorAction::CameraToNode { id: None }),
+                    )
                     .separated(),
                     MenuItem::new("Command palette", "ui:palette")
                         .shortcut("Ctrl+Shift+P")
@@ -3926,6 +4380,7 @@ struct PanelState<'a> {
     tree: &'a mut TreeState,
     tree_rows: &'a mut Vec<TreeRow>,
     tree_scroll: usize,
+    revealed: &'a mut Vec<String>,
     component_index: &'a mut usize,
     asset_index: &'a mut usize,
     asset_items: &'a mut Vec<AssetItem>,
@@ -3978,29 +4433,14 @@ fn build_panel(
                 })
                 .collect();
             s.tree.filter = state.filter.clone();
-            for id in &state.selection {
-                s.tree.reveal(&items, id);
+            if *s.revealed != state.selection {
+                for id in &state.selection {
+                    s.tree.reveal(&items, id);
+                }
+                s.revealed.clone_from(&state.selection);
             }
             *s.tree_rows = s.tree.rows(&items);
-            let text: Vec<UiText> = s
-                .tree_rows
-                .iter()
-                .map(|r| {
-                    let arrow = match (r.has_children, r.expanded) {
-                        (true, true) => "▾ ",
-                        (true, false) => "▸ ",
-                        _ => "   ",
-                    };
-                    let mut t = format!("{}{arrow}{}", "    ".repeat(r.depth), r.label);
-                    if state.hidden.contains(&r.id) {
-                        t.push_str("  (hidden)");
-                    }
-                    if state.locked.contains(&r.id) {
-                        t.push_str("  (locked)");
-                    }
-                    UiText::literal(t)
-                })
-                .collect();
+            let (text, looks) = tree::looks(editor, s.tree_rows, ui.theme());
             let selected = state
                 .primary()
                 .and_then(|p| s.tree_rows.iter().position(|r| r.id == p))
@@ -4016,18 +4456,15 @@ fn build_panel(
                 },
                 LayoutItem::fill(),
             ));
-            // Add a node: under the selection, with the id typed (or a
-            // fresh one).
-            let tools = add(ui, content, hstack(4.0, Edges::ZERO), line);
-            let hint = match state.primary() {
-                Some(p) => format!("New child of {p}…"),
-                None => "New node…".to_owned(),
-            };
-            parts.new_node = Some(add(ui, tools, text_input("", &hint), LayoutItem::fill()));
-            let a = cmd(parts, Command::AddNode);
-            let b = add(ui, tools, button("+ Node", a), fixed(70.0, row));
+            if let Some(tree) = parts.tree {
+                let _ = ui.set_list_rows(tree, looks);
+                let _ = ui.set_pointer_events(tree, true);
+            }
+            let a = cmd(parts, Command::Add { inside: false });
+            let b = add(ui, content, button("Add", a), line);
+            let _ = ui.set_icon(b, Some(quasar_ui::Icon::new("add").sized(14.0)));
             accent_button(ui, b);
-            parts.named.push(("button:+ Node".into(), b));
+            parts.named.push(("button:Add".into(), b));
         }
         INSPECTOR => build_inspector(
             ui,
@@ -4409,11 +4846,7 @@ fn build_panel(
             }
         },
     }
-    for (name, node) in [
-        ("input:filter", parts.filter),
-        ("input:new_node", parts.new_node),
-        ("input:name", parts.name),
-    ] {
+    for (name, node) in [("input:filter", parts.filter), ("input:name", parts.name)] {
         if let Some(node) = node
             && !parts.named.iter().any(|(n, _)| n == name)
         {
@@ -5312,6 +5745,10 @@ mod tests {
                 let action = match command {
                     Command::Act(r) | Command::ShowAct(_, r) => r.action,
                     Command::Form(action) => action,
+                    Command::Add { .. } => "node.add".into(),
+                    Command::Rename => "node.rename".into(),
+                    Command::Copy | Command::Cut => "node.copy".into(),
+                    Command::Paste => "node.paste".into(),
                     Command::Tab(_)
                     | Command::TogglePanel(_)
                     | Command::Maximize

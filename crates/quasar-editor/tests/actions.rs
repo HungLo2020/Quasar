@@ -61,11 +61,29 @@ fn samples() -> Vec<EditorAction> {
             name: None,
             components: Default::default(),
         },
+        A::NodeAdd {
+            kind: "cube".into(),
+            id: None,
+            parent: None,
+            at: Some([1.0, 0.0, 0.0]),
+        },
+        A::NodeKinds {},
+        A::NodeRename {
+            id: "a".into(),
+            to: "b".into(),
+        },
+        A::NodeCopy { ids: ids() },
+        A::NodePaste {
+            nodes: None,
+            parent: None,
+        },
         A::NodeDelete { ids: ids() },
         A::NodeDuplicate { ids: ids() },
         A::NodeReparent {
             ids: ids(),
             parent: None,
+            before: None,
+            keep_local: false,
         },
         A::Translate {
             ids: ids(),
@@ -93,6 +111,23 @@ fn samples() -> Vec<EditorAction> {
             up: 0.0,
         },
         A::CameraZoom { factor: 1.0 },
+        A::CameraLook {
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        A::CameraFly {
+            right: 0.0,
+            up: 0.0,
+            forward: 1.0,
+        },
+        A::CameraSide {
+            side: quasar_editor::ViewSide::Top,
+        },
+        A::CameraToNode {
+            id: Some("a".into()),
+        },
+        A::NodeToCamera { ids: ids() },
+        A::NodeDrop { ids: ids() },
         A::ViewMode {
             mode: quasar_editor::ViewMode::TwoD,
         },
@@ -278,15 +313,15 @@ fn create_duplicate_and_undo_as_one_step() {
     .unwrap();
     act(&mut e, r#"{"action":"select","args":{"ids":["lamp"]}}"#).unwrap();
     let r = act(&mut e, r#"{"action":"node.duplicate"}"#).unwrap();
-    assert_eq!(r["ids"], json!(["lamp_copy"]));
+    assert_eq!(r["ids"], json!(["lamp2"]));
     assert_eq!(
-        e.scene().node("bulb_copy").unwrap().parent.as_deref(),
-        Some("lamp_copy")
+        e.scene().node("bulb2").unwrap().parent.as_deref(),
+        Some("lamp2")
     );
-    assert_eq!(e.scene().get("lamp_copy:Light.range"), Some(&json!(3.0)));
-    assert_eq!(e.state().selection, vec!["lamp_copy"]);
+    assert_eq!(e.scene().get("lamp2:Light.range"), Some(&json!(3.0)));
+    assert_eq!(e.state().selection, vec!["lamp2"]);
     act(&mut e, r#"{"action":"undo"}"#).unwrap();
-    assert!(e.scene().node("lamp_copy").is_none() && e.scene().node("bulb_copy").is_none());
+    assert!(e.scene().node("lamp2").is_none() && e.scene().node("bulb2").is_none());
     assert!(
         e.state().selection.is_empty(),
         "selection of removed nodes is dropped"

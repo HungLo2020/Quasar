@@ -609,6 +609,20 @@ mod tests {
         assert!(!big, "something paints over the whole window: {paint:?}");
     }
 
+    /// A choice that is not to be had is greyed, and written once.
+    #[test]
+    fn a_disabled_item_is_written_once() {
+        let mut bar = bar();
+        bar.open = Some(1);
+        let ui = build(&mut bar);
+        let paint = ui.paint_list(&crate::MonospaceMeasure);
+        let undo = paint.iter().filter(|c| match c {
+            crate::PaintCommand::Text { text, color, .. } => text == "Undo" && color.a > 0,
+            _ => false,
+        });
+        assert_eq!(undo.count(), 1);
+    }
+
     #[test]
     fn context_menu_reports_choices() {
         let menu = ContextMenu::new(

@@ -324,6 +324,9 @@ pub struct Model3D {
     pub images: Vec<ModelImage>,
     pub textures: Vec<ModelTexture>,
     pub warnings: Vec<String>,
+    /// Pictures that a lenient load did without, and why: they are plain
+    /// white.
+    pub missing_images: Vec<(String, String)>,
     pub dependencies: Vec<AssetPath>,
 }
 impl Model3D {

@@ -220,12 +220,11 @@ impl UiDrag {
         if !self.moved(point) || !self.moves() {
             return None;
         }
-        let moved = [0, 1].map(|i| point[i] - self.start[i]);
         let step = if snap { STEP } else { 1.0 };
         let round = |v: f32| (v / step).round() * step;
         let mut to = self.from.clone();
-        for i in 0..2 {
-            let by = moved[i] / self.scale;
+        for (i, at) in point.iter().enumerate() {
+            let by = (at - self.start[i]) / self.scale;
             if self.edges == [0, 0] {
                 if !self.fill[i] {
                     to.offset[i] = round(self.from.offset[i] + by);

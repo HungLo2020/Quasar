@@ -2,7 +2,7 @@
 
 Icons by name, drawn from SVG at the exact pixel size asked for.
 
-- `IconSet::builtin()` has 58 icons of Quasar's own for toolbars, menus and
+- `IconSet::builtin()` has 68 icons of Quasar's own for toolbars, menus and
   lists: `open`, `save`, `search`, `play`, `settings` and so on. `BUILTIN` lists
   the names; the files are in [`icons/`](icons).
 - `add_svg(name, bytes)` adds a program's own icon or replaces one.

@@ -84,6 +84,19 @@ pub enum ViewMode {
     ThreeD,
 }
 
+/// A side to look at the scene from in 3D: the front is at +Z, the right at
+/// +X.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewSide {
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
 /// The viewport camera: an orbit camera around `target` in 3D, a pan and
 /// zoom in 2D.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -149,6 +162,68 @@ impl CameraState {
     pub fn zoom(&mut self, factor: f32) {
         self.distance = (self.distance * factor).clamp(0.05, 1e6);
         self.height = (self.height * factor).clamp(0.05, 1e6);
+    }
+
+    /// Turns the 3D camera on the spot.
+    pub fn look(&mut self, yaw: f32, pitch: f32) {
+        let eye = self.eye();
+        self.orbit(yaw, pitch);
+        self.stand(eye);
+    }
+
+    /// Moves the 3D camera by world units along where it looks.
+    pub fn fly(&mut self, right: f32, up: f32, forward: f32) {
+        use crate::xform::{add, cross, mul, normalize, sub};
+        let ahead = normalize(sub(self.target, self.eye()));
+        let (sy, cy) = self.yaw.sin_cos();
+        let side = [cy, 0.0, -sy];
+        for (way, by) in [(side, right), (cross(side, ahead), up), (ahead, forward)] {
+            self.target = add(self.target, mul(way, by));
+        }
+    }
+
+    /// Looks at the target from `side`, in 3D.
+    pub fn from_side(&mut self, side: ViewSide) {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        self.mode = ViewMode::ThreeD;
+        (self.yaw, self.pitch) = match side {
+            ViewSide::Front => (0.0, 0.0),
+            ViewSide::Back => (PI, 0.0),
+            ViewSide::Right => (FRAC_PI_2, 0.0),
+            ViewSide::Left => (3.0 * FRAC_PI_2, 0.0),
+            ViewSide::Top => (0.0, 1.55),
+            ViewSide::Bottom => (0.0, -1.55),
+        };
+    }
+
+    /// Stands where `at` is and looks along its -Z, in 3D.
+    pub fn stand_in(&mut self, at: &crate::xform::Xform) {
+        let way = crate::xform::quat_rotate(at.rotation, [0.0, 0.0, -1.0]);
+        self.mode = ViewMode::ThreeD;
+        // Straight up or down, the yaw is that of its right side.
+        self.yaw = if way[0].hypot(way[2]) > 1e-3 {
+            (-way[0]).atan2(-way[2])
+        } else {
+            let side = crate::xform::quat_rotate(at.rotation, [1.0, 0.0, 0.0]);
+            (-side[2]).atan2(side[0])
+        };
+        self.pitch = 0.0;
+        self.orbit(0.0, (-way[1]).clamp(-1.0, 1.0).asin());
+        self.stand(at.translation);
+    }
+
+    /// How a thing is turned that looks (along its -Z) as the 3D camera does.
+    pub fn rotation(&self) -> [f32; 4] {
+        use crate::xform::{quat_axis_angle, quat_mul};
+        quat_mul(
+            quat_axis_angle([0.0, 1.0, 0.0], self.yaw),
+            quat_axis_angle([1.0, 0.0, 0.0], -self.pitch),
+        )
+    }
+
+    fn stand(&mut self, eye: [f32; 3]) {
+        use crate::xform::{add, sub};
+        self.target = add(self.target, sub(eye, self.eye()));
     }
 
     /// The 3D eye position.

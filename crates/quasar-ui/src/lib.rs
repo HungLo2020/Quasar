@@ -49,6 +49,7 @@ mod events;
 mod icon;
 mod interact;
 mod line;
+mod list_rows;
 mod locale;
 mod math;
 pub mod menu;
@@ -81,6 +82,7 @@ pub use line::{
     caret_blink_visible, filter_digits, next_word, next_word_by, previous_word, previous_word_by,
     word_at, word_at_by,
 };
+pub use list_rows::{ListRow, ListRowPart};
 pub use locale::{LocaleError, Localization, StringTable};
 pub use math::{Edges, Rect, Vec2};
 pub use paint::{PaintCommand, PaintSink};
