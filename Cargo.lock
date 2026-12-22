@@ -4106,6 +4106,7 @@ dependencies = [
  "quasar-diagnostics",
  "quasar-input",
  "raw-window-handle",
+ "serde",
  "winit",
  "x11rb",
 ]

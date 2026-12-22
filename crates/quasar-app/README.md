@@ -86,6 +86,9 @@ See [`docs/app-runner.md`](../../docs/app-runner.md) for the full contract and
 [`docs/app-migration-v0.2.11.md`](../../docs/history/app-migration-v0.2.11.md) for the
 API migration.
 
+`AppConfig::for_program(window)` suits a desktop program rather than a game: it
+sleeps until input, a `WakeHandle` or a `wake_after` timer needs a frame.
+
 ## Features
 
 - `desktop` (default): winit lifecycle, window, input forwarding and scheduling.
@@ -114,8 +117,8 @@ paths together, including jobs, async assets, pause/resume and resize.
 
 ## Limitations
 
-- One window per runner instance. Multiple windows are possible with lower-level
-  winit/`GameWindow` code but are not an `AppConfig` feature yet.
+- More windows (`AppContext::open_window`) share the first window's event loop
+  and frame pace.
 - The runner does not create a GAL, renderer, audio device, asset server or
   network client; applications own those resources.
 - No application-specific pause/menu policy, save system, hot reload or editor.

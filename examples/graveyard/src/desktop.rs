@@ -27,6 +27,7 @@ pub fn run(width: u32, height: u32) -> Result<()> {
             minimum_size: (640, 360),
             fullscreen: false,
             resizable: true,
+            ..Default::default()
         },
         desktop: DesktopConfig::for_application("graveyard"),
         timing: TimingConfig::Fixed(FixedStepConfig::for_rate(f64::from(TICK_RATE), 8)),

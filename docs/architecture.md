@@ -292,6 +292,18 @@ from the executable rather than the current working directory. Applications
 can provide a development root; otherwise the executable directory is used.
 Only requested writes create directories.
 
+Desktop programs that are installed rather than portable use
+`ProgramPaths::discover(name)` instead. It returns the platform's own folders:
+
+| Folder | Linux | macOS | Windows |
+|---|---|---|---|
+| `config` | `$XDG_CONFIG_HOME` or `~/.config` | `~/Library/Application Support` | `%APPDATA%` |
+| `data` | `$XDG_DATA_HOME` or `~/.local/share` | `~/Library/Application Support` | `%APPDATA%` |
+| `state` | `$XDG_STATE_HOME` or `~/.local/state` | `~/Library/Application Support` | `%LOCALAPPDATA%` |
+| `cache` | `$XDG_CACHE_HOME` or `~/.cache` | `~/Library/Caches` | `%LOCALAPPDATA%`, in `cache` |
+
+The program's name is appended to each (before `cache` on Windows).
+
 JSON writes use a temporary file in the destination directory and atomic
 replacement. Typed callers own schema versions and migration. Reads distinguish
 missing files from malformed data. Pong accepts schema version 1, initializes

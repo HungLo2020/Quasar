@@ -37,7 +37,7 @@ wiki page that explains how to use it.
 | [`quasar-math`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-math) | glam re-export with Quasar's coordinate conventions and projection helpers | - |
 | [`quasar-app`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-app) | Optional winit/headless lifecycle runner with explicit phases | [App runner](app-runner.md) |
 | [`quasar-config`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-config) | Typed TOML/JSON settings, env/CLI precedence, migrations, content tables | [Configuration](configuration.md) |
-| [`quasar-storage`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-storage) | Basalt v1 paths and atomic JSON persistence | - |
+| [`quasar-storage`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-storage) | Basalt v1 paths, standard per-user program folders and atomic JSON persistence | - |
 | [`quasar-assets`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-assets) | Virtual paths, mounts, typed loaders, dependency graphs, cache, hot reload, glTF | [Asset management](asset-management.md) |
 | [`quasar-diagnostics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-diagnostics) | Structured logs, spans, counters and optional CPU frame timing | [Diagnostics](diagnostics.md) |
 | [`quasar-jobs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-jobs) | Bounded worker pool with cancellation, dependencies, priorities and a deterministic mode | [Background jobs](jobs.md) |
