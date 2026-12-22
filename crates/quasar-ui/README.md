@@ -40,6 +40,8 @@ cargo test -p quasar-ui --features input,config
 | `text` | no | `quasar-text` | `ShapedTextMeasure`, `UiTextStyles`, shaped caret/hit and grapheme editing. |
 | `text-render2d` | no | `text` + `quasar-render-2d/text` | `TextRenderer` for widget text, selection, carets and IME preedit. |
 | `icons` | no | `quasar-icons`, `render2d` | Named icons on buttons, labels and menu items (`Ui::set_icon`, `UiRenderer::prepare_icons`). |
+| `pictures` | no | `quasar-pictures` | `Ui::load_pictures` fills `Image` nodes from files in the background (`Ui::set_picture`). |
+| `pictures-gpu` | no | `pictures`, `render2d` | `UiRenderer::prepare_pictures` uploads them and frees the old ones. |
 
 The core crate has no graphics, window or ECS dependency. Every optional
 adapter is additive and can be omitted.
@@ -114,8 +116,8 @@ game semantics.
 | `Select` | One-of-many choice; a click opens a drop-down of its options (mouse, arrows, Enter, Escape) | yes |
 | `Tabs` | One-of-many tab row | yes |
 | `TextInput` | Committed text, cursor/anchor, max length, password | yes |
-| `Progress` | Bounded read-only bar | no |
-| `Image` | Texture id + source rect + size | no |
+| `Progress` | Read-only bar; without a total it moves to and fro (`Ui::set_progress`) | no |
+| `Image` | Texture id + source rect + size, or a picture from a file (`Ui::set_picture`) | no |
 | `List` | Selectable rows that fill the list's height, scroll with the wheel and keep the keyboard selection in view (`Ui::list_scroll`, `scroll_list_to`, `list_at_end`) | yes |
 | `VirtualList` | Thousands of fixed-height rows; paints only the rows in view, as slots the game fills | yes |
 | `NumberInput` | A number to type or step with keys and buttons, kept within limits | yes |

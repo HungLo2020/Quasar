@@ -842,6 +842,9 @@ pub enum Widget {
         body: Option<NodeId>,
         action: Option<ActionId>,
     },
+    /// How much is done. `max` 0 means that nobody knows the total: part of
+    /// the bar then moves to and fro ([`crate::Ui::next_change`] says when a
+    /// program that sleeps should draw again).
     Progress {
         label: UiText,
         value: f32,
@@ -976,6 +979,14 @@ pub struct LayoutEntry {
     /// node has [`UiNode::paint_overflow`](crate::UiNode::paint_overflow).
     pub paint_clip: Rect,
     pub layer: Layer,
+}
+
+impl LayoutEntry {
+    /// Whether any of the node can be seen. Nodes scrolled out of their panel
+    /// are laid out but not painted.
+    pub fn in_view(&self) -> bool {
+        self.paint_clip.width > 0.0 && self.paint_clip.height > 0.0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

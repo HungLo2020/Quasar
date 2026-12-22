@@ -1,7 +1,7 @@
-use crate::{AssetError, AssetErrorKind, AssetPath};
+use crate::{AssetError, AssetErrorKind, AssetPath, LayeredSource};
 use std::{
     collections::BTreeMap,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -29,11 +29,49 @@ pub trait AssetSource: Send + Sync {
     fn exists(&self, path: &AssetPath) -> bool {
         self.read(path).is_ok()
     }
+    /// The files in `folder` (`None`: the whole source), with those of its
+    /// sub-folders if `recursive`. Paths are relative to the source, sorted
+    /// and without doubles. A folder that isn't there has no files. Sources
+    /// that can't tell return [`AssetErrorKind::Unsupported`], as this
+    /// default does.
+    fn list(
+        &self,
+        folder: Option<&AssetPath>,
+        recursive: bool,
+    ) -> Result<Vec<AssetPath>, AssetError> {
+        let _ = (folder, recursive);
+        Err(AssetError::new(
+            AssetErrorKind::Unsupported,
+            format!("source {} can't list its files", self.name()),
+        ))
+    }
+    /// The stack behind this source, if it is one. A source that wraps
+    /// another should pass this on, so that all copies of a path can be read
+    /// and a remount can tell what changed.
+    fn as_layers(&self) -> Option<&LayeredSource> {
+        None
+    }
     /// Optional filesystem root for the `hot-reload` watcher. Memory and
     /// archive sources return `None`.
     fn watch_root(&self) -> Option<&Path> {
         None
     }
+}
+
+/// Those of `paths` that are in `folder`, for sources with a sorted index.
+pub(crate) fn in_folder<'a>(
+    paths: impl Iterator<Item = &'a AssetPath>,
+    folder: Option<&AssetPath>,
+    recursive: bool,
+) -> Vec<AssetPath> {
+    let inside = |path: &&AssetPath| {
+        let rest = match folder {
+            Some(folder) => path.strip_prefix(folder),
+            None => Some(path.as_str()),
+        };
+        rest.is_some_and(|rest| !rest.is_empty() && (recursive || !rest.contains('/')))
+    };
+    paths.filter(inside).cloned().collect()
 }
 
 /// Filesystem source rooted at a canonical directory.
@@ -67,6 +105,52 @@ impl FileSource {
     pub fn with_max_file_bytes(mut self, bytes: usize) -> Self {
         self.max_file_bytes = bytes;
         self
+    }
+    /// Adds the files of one directory. `above` holds the real paths of it
+    /// and the directories it was reached through.
+    fn list_directory(
+        &self,
+        folder: Option<&AssetPath>,
+        above: &mut Vec<PathBuf>,
+        recursive: bool,
+        out: &mut Vec<AssetPath>,
+    ) -> io::Result<()> {
+        let directory = above.last().expect("the directory itself").clone();
+        for entry in fs::read_dir(&directory)? {
+            let entry = entry?;
+            // A name that is no asset path can't be read either.
+            let name = entry.file_name();
+            let path = name.to_str().and_then(|name| match folder {
+                Some(folder) => folder.join(name).ok(),
+                None => AssetPath::parse(name).ok(),
+            });
+            let Some(path) = path else {
+                continue;
+            };
+            let mut kind = entry.file_type()?;
+            let mut real = directory.join(&name);
+            if kind.is_symlink() {
+                // As when reading: links may not lead out of the root. Nor
+                // may they lead back to where we came from.
+                let Ok(target) = fs::canonicalize(&real) else {
+                    continue;
+                };
+                if !target.starts_with(&self.root) || above.contains(&target) {
+                    continue;
+                }
+                kind = fs::metadata(&target)?.file_type();
+                real = target;
+            }
+            if kind.is_file() {
+                out.push(path);
+            } else if kind.is_dir() && recursive {
+                above.push(real);
+                let result = self.list_directory(Some(&path), above, recursive, out);
+                above.pop();
+                result?;
+            }
+        }
+        Ok(())
     }
     pub fn root(&self) -> &Path {
         &self.root
@@ -156,6 +240,31 @@ impl AssetSource for FileSource {
         };
         joined.starts_with(&self.root) && joined.is_file()
     }
+    fn list(
+        &self,
+        folder: Option<&AssetPath>,
+        recursive: bool,
+    ) -> Result<Vec<AssetPath>, AssetError> {
+        let directory = match folder {
+            Some(folder) => fs::canonicalize(self.root.join(folder.to_path_buf())),
+            None => Ok(self.root.clone()),
+        };
+        let Ok(directory) = directory else {
+            return Ok(Vec::new());
+        };
+        if !directory.starts_with(&self.root) || !directory.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut paths = Vec::new();
+        self.list_directory(folder, &mut vec![directory], recursive, &mut paths)
+            .map_err(|error| {
+                let shown = folder.map_or("", AssetPath::as_str);
+                let message = format!("list \"{shown}\" in {}: {error}", self.name);
+                AssetError::new(AssetErrorKind::Io, message)
+            })?;
+        paths.sort();
+        Ok(paths)
+    }
     fn watch_root(&self) -> Option<&Path> {
         Some(&self.root)
     }
@@ -218,85 +327,14 @@ impl AssetSource for MemorySource {
     fn exists(&self, path: &AssetPath) -> bool {
         self.files.contains_key(path)
     }
+    fn list(
+        &self,
+        folder: Option<&AssetPath>,
+        recursive: bool,
+    ) -> Result<Vec<AssetPath>, AssetError> {
+        Ok(in_folder(self.files.keys(), folder, recursive))
+    }
 }
 
 /// Type-erased source used by mounts.
 pub(crate) type SharedSource = Arc<dyn AssetSource>;
-
-/// Resource packs: several sources stacked under one mount. Reads come from
-/// the highest layer that has the file, so a pack overrides individual
-/// files of the layers below it.
-pub struct LayeredSource {
-    name: String,
-    layers: Vec<(String, Arc<dyn AssetSource>)>,
-}
-
-impl LayeredSource {
-    /// An empty stack.
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            layers: Vec::new(),
-        }
-    }
-
-    /// Adds a layer above the others.
-    pub fn push(&mut self, name: impl Into<String>, source: Arc<dyn AssetSource>) -> &mut Self {
-        self.layers.push((name.into(), source));
-        self
-    }
-
-    /// Removes a layer by name. Returns whether it was there.
-    pub fn remove(&mut self, name: &str) -> bool {
-        let before = self.layers.len();
-        self.layers.retain(|(n, _)| n != name);
-        before != self.layers.len()
-    }
-
-    /// Layer names, lowest first.
-    pub fn layers(&self) -> impl Iterator<Item = &str> {
-        self.layers.iter().map(|(n, _)| n.as_str())
-    }
-
-    /// The layer a path is read from.
-    pub fn provider(&self, path: &AssetPath) -> Option<&str> {
-        self.layers
-            .iter()
-            .rev()
-            .find(|(_, s)| s.exists(path))
-            .map(|(n, _)| n.as_str())
-    }
-}
-
-impl AssetSource for LayeredSource {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn read(&self, path: &AssetPath) -> Result<Vec<u8>, AssetError> {
-        for (_, source) in self.layers.iter().rev() {
-            if source.exists(path) {
-                return source.read(path);
-            }
-        }
-        Err(AssetError::at(
-            AssetErrorKind::NotFound,
-            path,
-            "in no layer",
-        ))
-    }
-    fn read_limited(&self, path: &AssetPath, max_bytes: usize) -> Result<Vec<u8>, AssetError> {
-        for (_, source) in self.layers.iter().rev() {
-            if source.exists(path) {
-                return source.read_limited(path, max_bytes);
-            }
-        }
-        Err(AssetError::at(
-            AssetErrorKind::NotFound,
-            path,
-            "in no layer",
-        ))
-    }
-    fn exists(&self, path: &AssetPath) -> bool {
-        self.layers.iter().any(|(_, s)| s.exists(path))
-    }
-}

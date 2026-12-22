@@ -48,7 +48,9 @@ for any in-flight loader. A loader that blocks forever therefore blocks shutdown
 `AssetServer::revision` increments on invalidation, cache clear and unload.
 `Handle::revision` records the revision a value was loaded under.
 `AsyncRequest::submitted_revision` and `AsyncLoaded::revision`/`is_stale` let an
-application reject stale results. `AsyncAssetServer::reload::<L>(path, cascade)` invalidates
+application reject stale results. `AsyncAssetServer::run(job)` runs any
+function with the server on the worker, such as turning packs on and off with
+[`remount`](content-packs.md#changing-packs-while-the-game-runs) or listing files. `AsyncAssetServer::reload::<L>(path, cascade)` invalidates
 then loads the target; the resulting `AsyncLoaded::invalidated` lists every path
 whose cache entry was removed. Existing handles keep their old value and report
 their old revision.

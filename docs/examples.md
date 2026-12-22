@@ -33,6 +33,7 @@ screenshots; each README lists its options.
 | Example | Package | What it shows |
 |---|---|---|
 | [Desktop Notes](https://github.com/HungLo2020/Quasar/tree/main/examples/desktop-notes) | `desktop-notes` | A notes program with menus, icons, file pickers, the desktop's look and fonts, and a window that uses no CPU while idle ([guide](desktop-programs.md)) |
+| [Picture Shelf](https://github.com/HungLo2020/Quasar/tree/main/examples/picture-shelf) | `picture-shelf` | A thousand covers loaded while you scroll, and a long job with a progress bar and a cancel button ([guide](desktop-programs.md#pictures-from-files)) |
 
 ## Rendering, audio and harnesses
 

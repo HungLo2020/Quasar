@@ -518,13 +518,16 @@ impl crate::Ui {
             Widget::Progress { label, value, max } => {
                 a.role = AccessRole::ProgressIndicator;
                 a.name = t(label);
-                a.value = Some(format!("{value}"));
-                a.range = Some(AccessRange {
-                    value: *value,
-                    min: 0.0,
-                    max: *max,
-                    step: 0.0,
-                });
+                // Without a total there is only the label to tell.
+                if *max > 0.0 {
+                    a.value = Some(format!("{value}"));
+                    a.range = Some(AccessRange {
+                        value: *value,
+                        min: 0.0,
+                        max: *max,
+                        step: 0.0,
+                    });
+                }
             }
             Widget::Image { .. } => a.role = AccessRole::Image,
             Widget::List {

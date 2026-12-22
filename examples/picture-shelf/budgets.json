@@ -1,0 +1,15 @@
+{
+  "package": "picture-shelf",
+  "runs": [
+    {
+      "name": "scroll through 1000 covers",
+      "args": ["--headless", "--folder", "target/budget-shelf", "--do", "make 1000", "--scroll", "600"],
+      "budgets": {
+        "update_p99_ms": 25,
+        "settled_ms": 2000,
+        "pictures_mb": 32.1,
+        "rss_peak_mb": 120
+      }
+    }
+  ]
+}

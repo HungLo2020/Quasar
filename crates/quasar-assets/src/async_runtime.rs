@@ -135,6 +135,30 @@ impl AsyncInvalidation {
     }
 }
 
+/// The answer of an [`AsyncAssetServer::run`] job.
+pub struct AsyncTask<R> {
+    receiver: Receiver<R>,
+}
+impl<R> AsyncTask<R> {
+    /// The answer, once, or `None` while there is none yet. An error means
+    /// that the job never finished: it panicked, or the worker stopped.
+    pub fn try_take(&mut self) -> Option<Result<R, AssetError>> {
+        match self.receiver.try_recv() {
+            Ok(result) => Some(Ok(result)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(unfinished())),
+        }
+    }
+    /// Waits up to `timeout` for the answer; `None` means still pending.
+    pub fn wait(&mut self, timeout: Duration) -> Option<Result<R, AssetError>> {
+        match self.receiver.recv_timeout(timeout) {
+            Ok(result) => Some(Ok(result)),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Err(unfinished())),
+        }
+    }
+}
+
 /// Owns one background asset worker. The synchronous [`AssetServer`] is moved
 /// into the worker; build mounts/loaders before calling [`Self::new`].
 pub struct AsyncAssetServer {
@@ -276,27 +300,32 @@ impl AsyncAssetServer {
         self.enqueue(job, &path)?;
         Ok(AsyncInvalidation { id, path, receiver })
     }
+    /// Runs `job` with the server on the worker, after what was queued
+    /// before: turn packs on or off ([`AssetServer::remount`]), list files,
+    /// read every copy of one. Dropping the task doesn't stop the job.
+    pub fn run<R: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut AssetServer) -> R + Send + 'static,
+    ) -> Result<AsyncTask<R>, AssetError> {
+        let (sender, receiver) = sync_channel(1);
+        let job: Job = Box::new(move |server, _revision| {
+            let _ = sender.send(job(server));
+        });
+        self.send(job)
+            .map_err(|(kind, message)| AssetError::new(kind, message))?;
+        Ok(AsyncTask { receiver })
+    }
     fn enqueue(&self, job: Job, path: &AssetPath) -> Result<(), AssetError> {
-        let Some(jobs) = &self.jobs else {
-            return Err(AssetError::at(
-                AssetErrorKind::Cancelled,
-                path,
-                "asset worker stopped",
-            ));
-        };
-        match jobs.try_send(job) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(AssetError::at(
-                AssetErrorKind::QueueFull,
-                path,
-                "asset worker queue is full",
-            )),
-            Err(TrySendError::Disconnected(_)) => Err(AssetError::at(
-                AssetErrorKind::Cancelled,
-                path,
-                "asset worker stopped",
-            )),
-        }
+        self.send(job)
+            .map_err(|(kind, message)| AssetError::at(kind, path, message))
+    }
+    fn send(&self, job: Job) -> Result<(), (AssetErrorKind, &'static str)> {
+        let stopped = (AssetErrorKind::Cancelled, "asset worker stopped");
+        let jobs = self.jobs.as_ref().ok_or(stopped)?;
+        jobs.try_send(job).map_err(|error| match error {
+            TrySendError::Full(_) => (AssetErrorKind::QueueFull, "asset worker queue is full"),
+            TrySendError::Disconnected(_) => stopped,
+        })
     }
 }
 impl Drop for AsyncAssetServer {
@@ -328,6 +357,9 @@ fn run_load<L: AssetLoader>(
         handle,
         invalidated: Vec::new(),
     })
+}
+fn unfinished() -> AssetError {
+    AssetError::new(AssetErrorKind::Cancelled, "asset job did not finish")
 }
 fn cancelled_error(path: &AssetPath) -> AssetError {
     AssetError::at(AssetErrorKind::Cancelled, path, "asset request cancelled")

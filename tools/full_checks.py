@@ -139,7 +139,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                 """
                     cargo test --locked -p quasar-input --features gilrs,diagnostics
                     cargo test --locked -p quasar-assets --features serde,storage,diagnostics
-                    cargo test --locked -p quasar-assets --features async,hot-reload,serde,storage,diagnostics
+                    cargo test --locked -p quasar-assets --features async,hot-reload,serde,storage,diagnostics,zip
                     cargo test --locked -p quasar-diagnostics --features timing,serde
                     cargo test --locked -p quasar-app
                     cargo test --locked -p quasar-app --no-default-features
@@ -165,6 +165,11 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     dbus-run-session --config-file crates/quasar-desktop/tests/bus.conf -- env QUASAR_DBUS_TESTS=1 cargo test --locked -p quasar-desktop --test portal
                     cargo clippy --locked -p quasar-desktop --all-targets -- -D warnings
                     cargo test --locked -p quasar-icons
+                    cargo test --locked -p quasar-pictures
+                    cargo clippy --locked -p quasar-pictures --all-targets -- -D warnings
+                    cargo test --locked -p quasar-ui --features pictures --test pictures
+                    cargo test --locked -p picture-shelf --no-default-features
+                    cargo clippy --locked -p picture-shelf --all-targets --no-default-features -- -D warnings
                     cargo test --locked -p desktop-notes --no-default-features
                     cargo clippy --locked -p desktop-notes --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-icons --all-targets -- -D warnings
@@ -207,7 +212,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo check --locked -p quasar-audio --features diagnostics
                     cargo check --locked -p quasar-frame --features diagnostics
                     cargo clippy --locked -p quasar-input --all-targets --features gilrs,diagnostics -- -D warnings
-                    cargo clippy --locked -p quasar-assets --all-targets --features async,hot-reload,serde,storage,diagnostics -- -D warnings
+                    cargo clippy --locked -p quasar-assets --all-targets --features async,hot-reload,serde,storage,diagnostics,zip -- -D warnings
                     cargo clippy --locked -p quasar-diagnostics --all-targets --features timing,serde -- -D warnings
                     cargo clippy --locked -p quasar-app --all-targets -- -D warnings
                     cargo clippy --locked -p quasar-app --all-targets --no-default-features -- -D warnings
@@ -416,7 +421,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ),
             named(
                 "Test quasar-ui shared-GAL rendering",
-                "xvfb-run -a cargo test --locked -p quasar-ui --all-features --test render --test icons -- --ignored --test-threads=1",
+                "xvfb-run -a cargo test --locked -p quasar-ui --all-features --test render --test icons --test pictures -- --ignored --test-threads=1",
             ),
             named(
                 "Check native re-export and renderer conformance",
@@ -636,7 +641,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ),
             named(
                 "Check the umbrella crate's features one at a time",
-                "for f in core math input window app jobs sim config storage desktop-services icons assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text system-fonts ui game-ui audio sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
+                "for f in core math input window app jobs sim config storage desktop-services icons pictures assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text system-fonts ui game-ui audio sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
             ),
             named(
                 "Run the engine fixture gates",

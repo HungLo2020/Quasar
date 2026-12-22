@@ -29,7 +29,8 @@ data-parallel algorithms are a better fit.
 - `JobPriority` is ordered high-to-low; equal priorities use submission sequence.
 - `JobHandle<T>` receives one erased typed result, exposes status/cancellation and
   can be used as a `JobDependency`.
-- `JobContext` exposes the job id and a cooperative cancellation flag.
+- `JobContext` exposes the job id, a cooperative cancellation flag and
+  [progress reports](#progress).
 - `JobError` preserves task errors as `Error::source` and classifies queue,
   dependency, cancellation, panic and shutdown failures.
 - A manual pool uses the same scheduler but executes with `run_next`/`run_all`
@@ -43,12 +44,54 @@ complete successfully. Any failed/cancelled dependency marks the dependent as
 `DependencyFailed` and propagates to its dependents. Dependency tokens carry the
 owning pool identity, so a token from another pool is rejected.
 
+### Progress
+
+A job says what it is doing and how far it is. Whoever holds the handle reads
+that when it draws.
+
+```rust
+let job = pool.spawn(move |context| {
+    context.step("Looking for files");                       // no known total
+    let files = find()?;
+    context.step_of("Copying", files.len() as u64, ProgressUnit::Items);
+    for file in &files {
+        context.check_cancelled()?;
+        copy(file)?;
+        context.advance(1);
+    }
+    context.uncancellable(|| swap_in_the_new_version())
+})?;
+
+let wake = window_wake.clone();
+job.on_update(Duration::from_millis(100), move |_| wake.wake());
+
+// Each frame:
+if let Some(progress) = job.progress() {
+    ui.set_progress(bar, progress.fraction())?;              // None: moves to and fro
+    ui.set_text(label, UiText::literal(progress.message))?;
+}
+ui.set_enabled(cancel_button, job.can_cancel())?;
+```
+
+- Reporting writes to a few shared numbers, so it is cheap enough for every item
+  and may come from several threads. `describe` changes the message and keeps the
+  numbers. Count bytes with `ProgressUnit::Bytes`.
+- `on_update` is for a window that sleeps or a command-line program that prints.
+  It is told at once when a step begins and when the job ends, and in between at
+  most as often as you say. The function holds the job up, so it should be quick.
+- `uncancellable` marks work that must not stop halfway, such as swapping an old
+  installation for a new one. A cancel that arrives meanwhile waits for the next
+  check. A job that finishes without another check has completed, not been
+  cancelled.
+- A job that reports nothing has no progress (`None`) and works as before.
+
 ### Cancellation and shutdown
 
 Queued cancellation is immediate and observable through the handle. Running
 cancellation is cooperative: tasks poll `JobContext::is_cancelled` (or use
 `check_cancelled`). A running job whose flag was set before completion is
-reported as `Cancelled`, even if its closure returned success. Current tasks
+reported as `Cancelled`, even if its closure returned success, unless it went
+through an [uncancellable stretch](#progress). Current tasks
 cannot be forcibly pre-empted.
 
 `shutdown()` stops new submissions, lets queued/running work finish and joins

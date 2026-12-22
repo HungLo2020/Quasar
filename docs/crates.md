@@ -39,9 +39,10 @@ wiki page that explains how to use it.
 | [`quasar-config`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-config) | Typed TOML/JSON settings, env/CLI precedence, migrations, content tables | [Configuration](configuration.md) |
 | [`quasar-storage`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-storage) | Basalt v1 paths, standard per-user program folders and atomic JSON persistence | - |
 | [`quasar-desktop`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-desktop) | Dark/light, accent colour and fonts from the desktop, and its own file pickers | [Desktop programs](desktop-programs.md) |
-| [`quasar-assets`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-assets) | Virtual paths, mounts, typed loaders, dependency graphs, cache, hot reload, glTF | [Asset management](asset-management.md) |
+| [`quasar-pictures`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-pictures) | Many pictures from files, loaded and shrunk in the background within a memory limit | [Desktop programs](desktop-programs.md#pictures-from-files) |
+| [`quasar-assets`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-assets) | Virtual paths, mounts, stacked packs and mods, typed loaders, dependency graphs, cache, hot reload, glTF | [Asset management](asset-management.md) |
 | [`quasar-diagnostics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-diagnostics) | Structured logs, spans, counters and optional CPU frame timing | [Diagnostics](diagnostics.md) |
-| [`quasar-jobs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-jobs) | Bounded worker pool with cancellation, dependencies, priorities and a deterministic mode | [Background jobs](jobs.md) |
+| [`quasar-jobs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-jobs) | Bounded worker pool with progress, cancellation, dependencies, priorities and a deterministic mode | [Background jobs](jobs.md) |
 | [`quasar-memory`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-memory) | Generational pools, epoch arenas, scratch vectors, budgets, counting allocator | [Memory tools](memory.md) |
 | [`quasar-profile`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-profile) | Bounded CPU/GPU frame, upload and renderer profiling | [Graphics profiling](profiling.md) |
 | [`quasar-sim`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-sim) | Fixed-step coordination, journals, snapshots and replay verification | [Simulation](simulation.md) |

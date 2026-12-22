@@ -8,6 +8,7 @@
 //! - FIFO/priority ordering within a worker pool;
 //! - dependency graphs with failure/cancellation propagation;
 //! - cooperative cancellation and panic containment;
+//! - progress reports: a message, the amount done and the total;
 //! - scoped jobs ([`JobPool::scope`]) that borrow from the caller's stack and
 //!   return results in spawn order;
 //! - a deterministic, single-threaded manual mode for headless tests;
@@ -40,8 +41,12 @@
 //! manual pool in tests or create one pool per subsystem/world with its own
 //! limits.
 
+mod progress;
 mod scope;
+pub use progress::{JobProgress, JobUpdate, ProgressUnit};
 pub use scope::Scope;
+
+use progress::Control;
 
 use std::{
     any::Any,
@@ -53,7 +58,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering as AtomicOrdering},
+        atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering},
         mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel},
     },
     thread::{self, JoinHandle},
@@ -275,16 +280,11 @@ impl Default for JobPoolConfig {
 #[derive(Clone, Debug)]
 pub struct JobContext {
     id: JobId,
-    cancel: Arc<AtomicBool>,
+    control: Arc<Control>,
 }
 impl JobContext {
     pub fn id(&self) -> JobId {
         self.id
-    }
-    /// Cooperative cancellation flag. Blocking tasks should poll this or split
-    /// work into smaller jobs.
-    pub fn is_cancelled(&self) -> bool {
-        self.cancel.load(AtomicOrdering::Acquire)
     }
     pub fn check_cancelled(&self) -> Result<(), JobError> {
         if self.is_cancelled() {
@@ -302,8 +302,7 @@ pub struct JobHandle<T> {
     // Behind a lock so handles are `Sync` (shareable, storable in ECS
     // resources); only one waiter receives at a time anyway.
     receiver: Mutex<Receiver<ErasedOutcome>>,
-    cancel: Arc<AtomicBool>,
-    status: Arc<AtomicU8>,
+    control: Arc<Control>,
     taken: AtomicBool,
     _result: std::marker::PhantomData<fn() -> T>,
 }
@@ -312,10 +311,11 @@ impl<T> JobHandle<T> {
         self.id
     }
     pub fn status(&self) -> JobStatus {
-        JobStatus::from_u8(self.status.load(AtomicOrdering::Acquire))
+        self.control.status()
     }
+    /// Whether cancellation was requested.
     pub fn is_cancelled(&self) -> bool {
-        self.cancel.load(AtomicOrdering::Acquire)
+        self.control.cancel_requested()
     }
     /// Requests cancellation. Queued jobs are finished immediately; running
     /// jobs observe [`JobContext::is_cancelled`] cooperatively.
@@ -327,7 +327,7 @@ impl<T> JobHandle<T> {
         JobDependency {
             owner: Arc::clone(&self.inner),
             id: self.id,
-            status: Arc::clone(&self.status),
+            control: Arc::clone(&self.control),
         }
     }
 }
@@ -423,7 +423,7 @@ impl<T> fmt::Debug for JobHandle<T> {
 pub struct JobDependency {
     owner: Arc<Inner>,
     id: JobId,
-    status: Arc<AtomicU8>,
+    control: Arc<Control>,
 }
 impl fmt::Debug for JobDependency {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -439,7 +439,7 @@ impl JobDependency {
         self.id
     }
     pub fn status(&self) -> JobStatus {
-        JobStatus::from_u8(self.status.load(AtomicOrdering::Acquire))
+        self.control.status()
     }
 }
 impl<T> From<&JobHandle<T>> for JobDependency {
@@ -592,8 +592,6 @@ impl JobPool {
         F: FnOnce(&JobContext) -> Result<T, E> + Send + 'static,
     {
         let (sender, receiver) = sync_channel(1);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let status = Arc::new(AtomicU8::new(JobStatus::Queued.as_u8()));
         let wrapped: Task = Box::new(move |context| {
             task(context)
                 .map(|value| Box::new(value) as Box<dyn Any + Send>)
@@ -647,6 +645,7 @@ impl JobPool {
             .next_id
             .checked_add(1)
             .ok_or_else(|| JobError::internal("job id space exhausted"))?;
+        let control = Arc::new(Control::new(id));
         let sequence = state.next_sequence;
         state.next_sequence = state.next_sequence.wrapping_add(1);
         let job = Job {
@@ -655,8 +654,7 @@ impl JobPool {
             priority,
             sequence,
             status: JobStatus::Queued,
-            cancel: Arc::clone(&cancel),
-            status_cell: Arc::clone(&status),
+            control: Arc::clone(&control),
             task: Some(wrapped),
             completion: Some(sender),
         };
@@ -694,8 +692,7 @@ impl JobPool {
             inner: Arc::clone(&self.inner),
             id,
             receiver: Mutex::new(receiver),
-            cancel,
-            status,
+            control,
             taken: AtomicBool::new(false),
             _result: std::marker::PhantomData,
         })
@@ -703,8 +700,8 @@ impl JobPool {
     /// Executes one ready job on the caller thread. Returns `None` when no job
     /// is ready or the pool has no runnable work. Intended for manual pools.
     pub fn run_next(&self) -> Option<JobId> {
-        let (id, task, cancel) = self.inner.take_ready(false)?;
-        self.inner.execute(id, task, cancel);
+        let (id, task, control) = self.inner.take_ready(false)?;
+        self.inner.execute(id, task, control);
         Some(id)
     }
     /// Drains all currently-ready manual work, including jobs spawned by tasks.
@@ -781,6 +778,14 @@ impl Inner {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+    /// Unlocks the pool, then tells whoever watches the jobs that ended.
+    fn unlock(&self, mut state: MutexGuard<'_, State>) {
+        let ended = std::mem::take(&mut state.ended);
+        drop(state);
+        for control in ended {
+            control.tell(true);
+        }
+    }
     fn begin_shutdown(&self, cancel_queued: bool) {
         let mut state = self.lock();
         state.shutdown = true;
@@ -800,13 +805,13 @@ impl Inner {
                 );
             }
         }
-        drop(state);
+        self.unlock(state);
         self.wake.notify_all();
     }
     fn cancel(&self, id: JobId) {
         let mut state = self.lock();
         let queued = if let Some(job) = state.jobs.get(&id) {
-            job.cancel.store(true, AtomicOrdering::Release);
+            job.control.request_cancel();
             job.status == JobStatus::Queued
         } else {
             false
@@ -819,7 +824,7 @@ impl Inner {
                 JobStatus::Cancelled,
             );
         }
-        drop(state);
+        self.unlock(state);
         self.wake.notify_all();
     }
     fn cancel_all(&self) {
@@ -840,18 +845,18 @@ impl Inner {
         }
         for job in state.jobs.values() {
             if job.status == JobStatus::Running {
-                job.cancel.store(true, AtomicOrdering::Release);
+                job.control.request_cancel();
             }
         }
-        drop(state);
+        self.unlock(state);
         self.wake.notify_all();
     }
-    fn take_ready(&self, wait: bool) -> Option<(JobId, Task, Arc<AtomicBool>)> {
+    fn take_ready(&self, wait: bool) -> Option<(JobId, Task, Arc<Control>)> {
         let mut state = self.lock();
         loop {
             while let Some(ready) = state.ready.pop() {
                 let cancelled = state.jobs.get(&ready.id).is_some_and(|job| {
-                    job.status == JobStatus::Queued && job.cancel.load(AtomicOrdering::Acquire)
+                    job.status == JobStatus::Queued && job.control.cancel_requested()
                 });
                 if cancelled {
                     self.finish_job(
@@ -863,7 +868,7 @@ impl Inner {
                     continue;
                 }
                 let id = ready.id;
-                let (task, cancel) = {
+                let (task, control) = {
                     let Some(job) = state.jobs.get_mut(&id) else {
                         continue;
                     };
@@ -874,14 +879,18 @@ impl Inner {
                         continue;
                     };
                     job.status = JobStatus::Running;
-                    job.status_cell
+                    job.control
+                        .status
                         .store(JobStatus::Running.as_u8(), AtomicOrdering::Release);
-                    (task, Arc::clone(&job.cancel))
+                    (task, Arc::clone(&job.control))
                 };
                 state.running = state.running.saturating_add(1);
-                return Some((id, task, cancel));
+                self.unlock(state);
+                control.tell(true);
+                return Some((id, task, control));
             }
             if state.shutdown && state.jobs.is_empty() {
+                self.unlock(state);
                 return None;
             }
             if state.shutdown && state.running == 0 {
@@ -898,7 +907,13 @@ impl Inner {
                 continue;
             }
             if !wait {
+                self.unlock(state);
                 return None;
+            }
+            if !state.ended.is_empty() {
+                self.unlock(state);
+                state = self.lock();
+                continue;
             }
             state = self
                 .wake
@@ -906,15 +921,15 @@ impl Inner {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
-    fn execute(&self, id: JobId, task: Task, cancel: Arc<AtomicBool>) {
+    fn execute(&self, id: JobId, task: Task, control: Arc<Control>) {
         let context = JobContext {
             id,
-            cancel: Arc::clone(&cancel),
+            control: Arc::clone(&control),
         };
         let result = catch_unwind(AssertUnwindSafe(|| task(&context)));
         let (outcome, status) = match result {
             Ok(outcome) => {
-                if cancel.load(AtomicOrdering::Acquire) {
+                if control.ended_cancelled() {
                     (Err(JobError::cancelled()), JobStatus::Cancelled)
                 } else if outcome.is_ok() {
                     (outcome, JobStatus::Completed)
@@ -926,7 +941,7 @@ impl Inner {
         };
         let mut state = self.lock();
         self.finish_job(&mut state, id, outcome, status);
-        drop(state);
+        self.unlock(state);
         self.wake.notify_all();
     }
     fn finish_job(&self, state: &mut State, id: JobId, outcome: ErasedOutcome, status: JobStatus) {
@@ -939,8 +954,12 @@ impl Inner {
                 state.running = state.running.saturating_sub(1);
             }
             job.status = status;
-            job.status_cell
-                .store(status.as_u8(), AtomicOrdering::Release);
+            job.control
+                .status
+                .store(status.as_u8(), AtomicOrdering::SeqCst);
+            if job.control.is_watched() {
+                state.ended.push(Arc::clone(&job.control));
+            }
             match status {
                 JobStatus::Completed => state.completed = state.completed.saturating_add(1),
                 JobStatus::Failed => {
@@ -985,7 +1004,7 @@ impl Inner {
                     }
                     child.deps -= 1;
                     if child.deps == 0 {
-                        if child.cancel.load(AtomicOrdering::Acquire) {
+                        if child.control.cancel_requested() {
                             queue.push_back((
                                 dependent,
                                 Err(JobError::cancelled()),
@@ -1013,8 +1032,8 @@ impl Inner {
 
 fn worker_loop(inner: Arc<Inner>) {
     WORKER_POOL.with(|current| current.set(Some(inner.id)));
-    while let Some((id, task, cancel)) = inner.take_ready(true) {
-        inner.execute(id, task, cancel);
+    while let Some((id, task, control)) = inner.take_ready(true) {
+        inner.execute(id, task, control);
     }
     WORKER_POOL.with(|current| current.set(None));
 }
@@ -1040,6 +1059,8 @@ struct State {
     cancelled: u64,
     panicked: u64,
     peak_outstanding: usize,
+    /// Finished jobs whose watchers have not been told yet.
+    ended: Vec<Arc<Control>>,
 }
 impl State {
     fn metrics(&self, config: JobPoolConfig) -> JobMetrics {
@@ -1065,8 +1086,7 @@ struct Job {
     priority: JobPriority,
     sequence: u64,
     status: JobStatus,
-    cancel: Arc<AtomicBool>,
-    status_cell: Arc<AtomicU8>,
+    control: Arc<Control>,
     task: Option<Task>,
     completion: Option<SyncSender<ErasedOutcome>>,
 }

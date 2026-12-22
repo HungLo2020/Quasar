@@ -76,6 +76,9 @@ pub struct UiNode {
     pub text_size: Option<f32>,
     /// Drawn before the text ([`Ui::set_icon`]).
     pub icon: Option<crate::Icon>,
+    /// The file a [`Widget::Image`] shows ([`Ui::set_picture`]).
+    pub picture: Option<crate::Picture>,
+    pub(crate) picture_progress: crate::PictureProgress,
     /// The size its contents need, in logical units, instead of what the
     /// widget works out ([`Ui::set_content_size`]).
     pub needs: Option<Vec2>,
@@ -122,6 +125,8 @@ impl UiNode {
             hover_pass_through: false,
             text_size: None,
             icon: None,
+            picture: None,
+            picture_progress: Default::default(),
             needs: None,
             area: Default::default(),
         }
@@ -1035,11 +1040,28 @@ impl Ui {
                 max,
                 ..
             } => {
-                if !value.is_finite() || !max.is_finite() || *max <= 0.0 {
+                if !value.is_finite() || !max.is_finite() {
                     return Err(UiError::InvalidValue);
+                }
+                // Without a total any amount goes.
+                if *max <= 0.0 {
+                    *current = value.max(0.0);
+                    return Ok(*current);
                 }
                 *current = value.clamp(0.0, *max);
                 Ok(*current)
+            }
+            _ => Err(UiError::InvalidValue),
+        }
+    }
+    /// Fills a [`Widget::Progress`] to `fraction` of its length, or shows that
+    /// the total is unknown with `None`.
+    pub fn set_progress(&mut self, id: NodeId, fraction: Option<f32>) -> UiResult<()> {
+        match &mut self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?.widget {
+            Widget::Progress { value, max, .. } if fraction.is_none_or(f32::is_finite) => {
+                *value = fraction.unwrap_or(0.0).clamp(0.0, 1.0);
+                *max = if fraction.is_some() { 1.0 } else { 0.0 };
+                Ok(())
             }
             _ => Err(UiError::InvalidValue),
         }
@@ -1386,6 +1408,11 @@ impl Ui {
             (pass.entries, pass.content_sizes)
         };
         self.layout = entries;
+        for (id, content) in &content_sizes {
+            if let Some(node) = self.nodes.get_mut(id) {
+                node.content_size = *content;
+            }
+        }
         self.content_sizes = content_sizes;
         let areas: Vec<NodeId> = self
             .layout
@@ -2021,8 +2048,8 @@ impl Ui {
     }
 
     /// Seconds until this UI looks different with no more input: 0 while a
-    /// hover or press fades, the time to the next caret blink, tooltip or
-    /// repeat of a held button, or `None` when nothing is under way. A
+    /// hover or press fades, the time to the next caret blink, tooltip,
+    /// repeat of a held button or step of a progress bar without a total, or `None` when nothing is under way. A
     /// program that sleeps between events (`AppConfig::for_program`) wakes
     /// itself after that long.
     pub fn next_change(&self) -> Option<f32> {
@@ -2046,7 +2073,15 @@ impl Ui {
             .and_then(|id| self.nodes.get(&id)?.tooltip.as_ref())
             .map(|tooltip| (tooltip.delay - self.tooltip_time).max(0.0));
         let hold = self.number_hold.map(|hold| hold.wait);
-        [caret, tooltip, hold]
+        // A bar without a total moves about 30 times a second.
+        let bar = self
+            .layout
+            .iter()
+            .filter(|entry| entry.in_view())
+            .filter_map(|entry| self.nodes.get(&entry.id))
+            .any(|node| matches!(node.widget, Widget::Progress { max, .. } if max <= 0.0))
+            .then_some(1.0 / 30.0);
+        [caret, tooltip, hold, bar]
             .into_iter()
             .flatten()
             .min_by(f32::total_cmp)

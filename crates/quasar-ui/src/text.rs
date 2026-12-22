@@ -279,7 +279,7 @@ mod gpu {
             ui: &Ui,
         ) -> GraphicsResult<()> {
             let scale = ui.scale();
-            for entry in ui.layout_entries() {
+            for entry in ui.layout_entries().iter().filter(|e| e.in_view()) {
                 let Some(node) = ui.node(entry.id) else {
                     continue;
                 };
@@ -732,15 +732,8 @@ mod gpu {
                 }
                 Widget::Progress { label, value, max } => {
                     canvas.rect(rect, render_color(paint.track));
-                    let fraction = if *max > 0.0 {
-                        (*value / *max).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    canvas.rect(
-                        RenderRect::new(rect.x, rect.y, rect.width * fraction, rect.height),
-                        render_color(paint.fill),
-                    );
+                    let fill = ui.progress_fill(entry.rect, *value, *max);
+                    canvas.rect(to_rect(fill), render_color(paint.fill));
                     if let Some(layout) =
                         self.layout(ui.resolve_text(label), TextStyle::Small, small)
                     {

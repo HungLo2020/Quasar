@@ -137,8 +137,8 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
 | `NumberInput` | A number to type or step, kept within limits (see [Number boxes](#number-boxes)) → `Changed(Number)` | yes |
 | `TextArea` | Text of several lines with wrapping and scrolling (see [Text editing](#text-editing)) | yes |
 | `Section` | A heading that opens and closes the panel under it (see [Sections](#sections)) → `Changed(Bool)` | yes |
-| `Progress` | Read-only bounded bar | no |
-| `Image` | Texture id, optional source rect, size | no |
+| `Progress` | Read-only bar. `Ui::set_progress(id, Some(0.4))` fills it; `None` shows that the total is unknown, with a part that moves to and fro | no |
+| `Image` | Texture id, optional source rect, size; or a picture from a file with `Ui::set_picture` (see [Pictures from files](desktop-programs.md#pictures-from-files)) | no |
 | `List` | Selectable rows that fill the list's height, scroll with the wheel and keep the keyboard selection in view; `Ui::list_scroll`, `set_list_scroll`, `scroll_list_to`, `list_at_end` | yes |
 | `VirtualList` | Many thousands of rows of a fixed height; paints only the rows in view (`Ui::visible_rows`, `scroll_to_row`) as slots the game fills | yes |
 | `RichText` | Words, key caps and inline images in wrapped rows (see [Rich text](#rich-text)) | no |

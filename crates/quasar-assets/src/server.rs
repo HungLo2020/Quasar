@@ -1,6 +1,8 @@
 use crate::{
-    AssetError, AssetErrorKind, AssetLoader, AssetPath, AssetSource, ErasedLoader, LoadContext,
-    SharedSource,
+    AssetCopy, AssetError, AssetErrorKind, AssetLoader, AssetPath, AssetSource, ErasedLoader,
+    LayeredSource, LoadContext, SharedSource,
+    layers::{Found, copies},
+    loader::Watched,
 };
 #[cfg(feature = "diagnostics")]
 use quasar_diagnostics::{Diagnostics, Field, Level};
@@ -143,6 +145,8 @@ struct CacheEntry {
     schema_version: u32,
     revision: u64,
     dependencies: Vec<AssetPath>,
+    /// What the loader looked at besides the asset itself.
+    watched: Vec<Watched>,
     cost: usize,
     last_used: u64,
 }
@@ -154,6 +158,7 @@ pub struct InvalidationReport {
     pub revision: u64,
 }
 
+#[derive(Clone)]
 struct Mount {
     prefix: Option<AssetPath>,
     source: SharedSource,
@@ -239,17 +244,15 @@ impl AssetServer {
         self
     }
     /// Mounts a source at a prefix. An empty prefix is the root mount. Longer
-    /// prefixes win; duplicate prefixes are rejected.
+    /// prefixes win; duplicate prefixes are rejected. Mount a
+    /// [`LayeredSource`] to have several sources at one prefix, and use
+    /// [`remount`](Self::remount) to change it later.
     pub fn mount(
         &mut self,
         prefix: impl AsRef<str>,
         source: Arc<dyn AssetSource>,
     ) -> Result<(), AssetError> {
-        let prefix = if prefix.as_ref().is_empty() {
-            None
-        } else {
-            Some(AssetPath::parse(prefix)?)
-        };
+        let prefix = parse_prefix(prefix.as_ref())?;
         if self.mounts.iter().any(|mount| mount.prefix == prefix) {
             return Err(AssetError::new(
                 AssetErrorKind::DuplicateMount,
@@ -259,10 +262,77 @@ impl AssetServer {
                 ),
             ));
         }
+        self.insert_mount(prefix, source);
+        Ok(())
+    }
+    fn insert_mount(&mut self, prefix: Option<AssetPath>, source: SharedSource) {
+        self.mounts.retain(|mount| mount.prefix != prefix);
         self.mounts.push(Mount { prefix, source });
         self.mounts
             .sort_by_key(|mount| std::cmp::Reverse(mount.prefix.as_ref().map_or(0, |p| p.len())));
-        Ok(())
+    }
+    /// Puts `source` in the place of the one mounted at `prefix`, or mounts
+    /// it if there is none, and drops just those cached assets that now come
+    /// from somewhere else. The report lists them, together with changed
+    /// files they were made from: load these again. If nothing cached
+    /// changed, the list is empty and the revision stays.
+    ///
+    /// This is how packs are turned on, turned off and put in another order:
+    /// clone the mounted [`LayeredSource`], change the clone and remount it.
+    /// A file counts as the same while its source is the same `Arc`, so keep
+    /// the sources of the packs that stay. A pack whose files changed on disk
+    /// is reloaded by opening it again.
+    ///
+    /// An asset also counts as changed when one of its dependencies did, when
+    /// a file its loader looked for in vain now exists, and when any copy of
+    /// a file changed that it read with [`LoadContext::copies`].
+    pub fn remount(
+        &mut self,
+        prefix: impl AsRef<str>,
+        source: Arc<dyn AssetSource>,
+    ) -> Result<InvalidationReport, AssetError> {
+        let prefix = parse_prefix(prefix.as_ref())?;
+        // The old mounts stay alive until the end, so that a new source
+        // can't get the address of an old one.
+        let old = self.mounts.clone();
+        self.insert_mount(prefix, source);
+        let mut seen = HashMap::new();
+        let mut changed = |path: &AssetPath, all: bool| -> bool {
+            *seen
+                .entry((path.clone(), all))
+                .or_insert_with(|| origins(&old, path, all) != origins(&self.mounts, path, all))
+        };
+        let mut affected = Vec::new();
+        for (key, entry) in &self.cache {
+            let before = affected.len();
+            for dependency in &entry.dependencies {
+                if changed(dependency, false) {
+                    affected.push(dependency.clone());
+                }
+            }
+            for watched in &entry.watched {
+                if changed(&watched.path, watched.all) {
+                    affected.push(watched.path.clone());
+                }
+            }
+            if affected.len() > before || changed(&key.path, false) {
+                affected.push(key.path.clone());
+            }
+        }
+        if affected.is_empty() {
+            return Ok(InvalidationReport {
+                paths: affected,
+                revision: self.revision,
+            });
+        }
+        Ok(self.drop_cached(affected, true))
+    }
+    /// The stack mounted at `prefix`, if there is one: clone it, change it
+    /// and [`remount`](Self::remount) it.
+    pub fn layers(&self, prefix: impl AsRef<str>) -> Option<&LayeredSource> {
+        let prefix = parse_prefix(prefix.as_ref()).ok()?;
+        let mount = self.mounts.iter().find(|mount| mount.prefix == prefix)?;
+        mount.source.as_layers()
     }
     pub fn mount_file(
         &mut self,
@@ -307,23 +377,18 @@ impl AssetServer {
             )
         })
     }
-    /// Filesystem roots exposed by mounted sources, paired with their virtual
+    /// Filesystem roots exposed by mounted sources and their layers, paired with their virtual
     /// prefixes. Used to construct hot-reload watchers; memory/archive sources
     /// intentionally do not report a root.
     #[cfg(feature = "hot-reload")]
     pub fn watch_roots(&self) -> Vec<(String, PathBuf)> {
         self.mounts
             .iter()
-            .filter_map(|mount| {
-                mount.source.watch_root().map(|root| {
-                    (
-                        mount
-                            .prefix
-                            .as_ref()
-                            .map_or(String::new(), |prefix| prefix.to_string()),
-                        root.to_path_buf(),
-                    )
-                })
+            .flat_map(|mount| {
+                let prefix = mount.prefix.as_ref().map_or("", AssetPath::as_str);
+                let mut roots = Vec::new();
+                crate::layers::watch_roots(&*mount.source, &mut roots);
+                roots.into_iter().map(|root| (prefix.to_owned(), root))
             })
             .collect()
     }
@@ -334,31 +399,104 @@ impl AssetServer {
     ) -> Result<Vec<u8>, AssetError> {
         let path = AssetPath::parse(path)?;
         let (source, relative) = self.resolve(&path)?;
-        source.read_limited(&AssetPath::parse(relative)?, max_bytes)
+        source.read_limited(&relative, max_bytes)
     }
     pub fn read(&self, path: impl AsRef<str>) -> Result<Vec<u8>, AssetError> {
         let path = AssetPath::parse(path)?;
         let (source, relative) = self.resolve(&path)?;
-        let relative = AssetPath::parse(relative).map_err(|_| {
-            AssetError::at(
-                AssetErrorKind::NotFound,
-                &path,
-                "mount prefix is not a file",
-            )
-        })?;
         source.read(&relative)
+    }
+    /// Every layer's copy of a path, lowest layer first, for files that are
+    /// merged across packs instead of replaced: language tables, sound
+    /// lists. Copies hidden by a higher layer are left out. Empty if no layer
+    /// has the path. Without a stack at its mount there is at most one copy.
+    pub fn read_all(&self, path: impl AsRef<str>) -> Result<Vec<AssetCopy>, AssetError> {
+        self.copies_with(&AssetPath::parse(path)?, |source, path| source.read(path))
+    }
+    /// [`read_all`](Self::read_all) with a size limit for each copy.
+    pub fn read_all_limited(
+        &self,
+        path: impl AsRef<str>,
+        max_bytes: usize,
+    ) -> Result<Vec<AssetCopy>, AssetError> {
+        self.copies_with(&AssetPath::parse(path)?, |source, path| {
+            source.read_limited(path, max_bytes)
+        })
+    }
+    fn copies_with(
+        &self,
+        path: &AssetPath,
+        read: impl Fn(&SharedSource, &AssetPath) -> Result<Vec<u8>, AssetError>,
+    ) -> Result<Vec<AssetCopy>, AssetError> {
+        let (mount, relative) = covering(&self.mounts, path)
+            .ok_or_else(|| AssetError::at(AssetErrorKind::NotMounted, path, NOT_COVERED))?;
+        let mut found = Vec::new();
+        copies(&mount.source, None, &relative, false, &mut found);
+        let copy = |found: &Found<'_>| {
+            Ok(AssetCopy {
+                layer: found.layer.to_owned(),
+                bytes: read(found.source, &relative)?,
+            })
+        };
+        found.iter().rev().map(copy).collect()
+    }
+    /// The files under `folder` (`""`: everywhere), with those of its
+    /// sub-folders if `recursive`: what [`exists`](Self::exists) of all
+    /// mounts and layers, each path once and sorted. A folder that isn't
+    /// there has no files. Fails with [`AssetErrorKind::Unsupported`] if a
+    /// source under it can't list.
+    pub fn list(
+        &self,
+        folder: impl AsRef<str>,
+        recursive: bool,
+    ) -> Result<Vec<AssetPath>, AssetError> {
+        let folder = parse_prefix(folder.as_ref())?;
+        let mut paths = Vec::new();
+        for mount in &self.mounts {
+            // Where to look inside the mount: from the folder on if it is in
+            // the mount, everywhere if the mount is in the folder.
+            let inside = match (&folder, &mount.prefix) {
+                (Some(folder), Some(prefix)) => match folder.strip_prefix(prefix) {
+                    Some(inside) => inside,
+                    None if recursive && prefix.starts_with(folder) => "",
+                    None => continue,
+                },
+                (Some(folder), None) => folder.as_str(),
+                (None, Some(_)) if !recursive => continue,
+                (None, _) => "",
+            };
+            let inside = parse_prefix(inside)?;
+            for path in mount.source.list(inside.as_ref(), recursive)? {
+                let path = match &mount.prefix {
+                    Some(prefix) => prefix.join(&path)?,
+                    None => path,
+                };
+                // A longer prefix covers what it has and what it hasn't.
+                let covering = covering(&self.mounts, &path);
+                if covering.is_some_and(|(by, _)| by.prefix == mount.prefix) {
+                    paths.push(path);
+                }
+            }
+            let has_folder = match (&folder, &mount.prefix) {
+                (Some(folder), Some(prefix)) => folder.starts_with(prefix),
+                (_, None) => true,
+                (None, Some(_)) => false,
+            };
+            if has_folder {
+                // It covers the folder for all shorter prefixes.
+                break;
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
     }
     pub fn exists(&self, path: impl AsRef<str>) -> bool {
         let Ok(path) = AssetPath::parse(path) else {
             return false;
         };
-        self.resolve(&path)
-            .ok()
-            .and_then(|(source, relative)| {
-                let relative = AssetPath::parse(relative).ok()?;
-                Some(source.exists(&relative))
-            })
-            .unwrap_or(false)
+        covering(&self.mounts, &path)
+            .is_some_and(|(mount, relative)| mount.source.exists(&relative))
     }
     /// Loads or returns a cached typed asset. Loaders must be registered first.
     pub fn load<L: AssetLoader>(
@@ -474,19 +612,12 @@ impl AssetServer {
         }
         let (source, relative) = self.resolve(&path)?;
         let source_name = source.name().to_owned();
-        let relative = AssetPath::parse(relative).map_err(|_| {
-            AssetError::at(
-                AssetErrorKind::NotFound,
-                &path,
-                "mount prefix is not a file",
-            )
-        })?;
         let bytes = source.read_limited(&relative, loader.max_source_bytes())?;
-        let resolver = |path: &AssetPath, limit: usize| self.read_limited(path, limit);
         let context = LoadContext::new(&path, &bytes, &source_name, loader.schema_version())
-            .with_resolver(&resolver);
+            .with_server(self);
         let mut loaded = loader.load(&context)?;
         loaded.dependencies.extend(context.read_dependencies());
+        let watched = context.take_watched();
         loaded.dependencies.sort();
         loaded.dependencies.dedup();
         if loaded.schema_version != loader.schema_version() {
@@ -519,6 +650,7 @@ impl AssetServer {
                 schema_version: loaded.schema_version,
                 revision: self.revision,
                 dependencies: loaded.dependencies,
+                watched,
                 cost,
                 last_used: self.clock,
             },
@@ -587,7 +719,15 @@ impl AssetServer {
         cascade: bool,
     ) -> Result<InvalidationReport, AssetError> {
         let path = AssetPath::parse(path)?;
-        let mut affected = vec![path.clone()];
+        Ok(self.drop_cached(vec![path], cascade))
+    }
+    /// Drops the cached assets at `affected` and, with `cascade`, all that
+    /// depend on them.
+    fn drop_cached(&mut self, mut affected: Vec<AssetPath>, cascade: bool) -> InvalidationReport {
+        affected.sort();
+        affected.dedup();
+        #[cfg(feature = "diagnostics")]
+        let first = affected.first().cloned();
         if cascade {
             loop {
                 let dependents: Vec<AssetPath> = self
@@ -621,16 +761,16 @@ impl AssetServer {
                 "quasar.assets",
                 "invalidated",
                 [
-                    Field::new("path", path.as_str()),
+                    Field::new("path", first.as_deref().unwrap_or("")),
                     Field::new("affected", affected.len()),
                     Field::new("revision", revision),
                 ],
             );
         }
-        Ok(InvalidationReport {
+        InvalidationReport {
             paths: affected,
             revision,
-        })
+        }
     }
     /// Drops all cache entries. Existing handles remain valid because they own
     /// their values; the cache simply reloads later.
@@ -720,25 +860,10 @@ impl AssetServer {
         order.push(path.clone());
         Ok(())
     }
-    fn resolve(&self, path: &AssetPath) -> Result<(SharedSource, String), AssetError> {
-        for mount in &self.mounts {
-            let Some(relative) = mount
-                .prefix
-                .as_ref()
-                .map_or(Some(path.as_str()), |prefix| path.strip_prefix(prefix))
-            else {
-                continue;
-            };
-            if relative.is_empty() {
-                continue;
-            }
-            return Ok((Arc::clone(&mount.source), relative.to_owned()));
-        }
-        Err(AssetError::at(
-            AssetErrorKind::NotMounted,
-            path,
-            "no mount covers this path",
-        ))
+    fn resolve(&self, path: &AssetPath) -> Result<(SharedSource, AssetPath), AssetError> {
+        let (mount, relative) = covering(&self.mounts, path)
+            .ok_or_else(|| AssetError::at(AssetErrorKind::NotMounted, path, NOT_COVERED))?;
+        Ok((Arc::clone(&mount.source), relative))
     }
     fn trim_cache(&mut self) {
         loop {
@@ -769,4 +894,38 @@ impl AssetServer {
             self.cache.remove(&candidate);
         }
     }
+}
+
+const NOT_COVERED: &str = "no mount covers this path";
+
+/// A mount prefix or a folder: nothing means the root.
+fn parse_prefix(prefix: &str) -> Result<Option<AssetPath>, AssetError> {
+    if prefix.is_empty() {
+        return Ok(None);
+    }
+    AssetPath::parse(prefix).map(Some)
+}
+
+/// The mount a path is read from, and the path in it. `mounts` has the
+/// longest prefix first.
+fn covering<'a>(mounts: &'a [Mount], path: &AssetPath) -> Option<(&'a Mount, AssetPath)> {
+    mounts.iter().find_map(|mount| {
+        let relative = match &mount.prefix {
+            Some(prefix) => path.strip_prefix(prefix)?,
+            None => path.as_str(),
+        };
+        // Empty for the prefix itself, which is no file of this mount.
+        Some((mount, AssetPath::parse(relative).ok()?))
+    })
+}
+
+/// Which sources a path comes from: the one it is read from, or `all` that
+/// have it.
+fn origins(mounts: &[Mount], path: &AssetPath, all: bool) -> Vec<*const ()> {
+    let mut found = Vec::new();
+    if let Some((mount, relative)) = covering(mounts, path) {
+        copies(&mount.source, None, &relative, !all, &mut found);
+    }
+    let address = |found: &Found<'_>| Arc::as_ptr(found.source).cast();
+    found.iter().map(address).collect()
 }

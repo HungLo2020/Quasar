@@ -35,11 +35,17 @@ println!("{}", text.0);
   and NUL. All public read/load APIs either accept an `AssetPath` or parse one.
 - **Mounts.** `AssetServer::mount` maps a validated prefix to an
   `AssetSource`. The longest matching prefix wins. An empty prefix is the root.
-  Duplicate prefixes are rejected explicitly.
+  Duplicate prefixes are rejected explicitly. `remount` swaps the source at a
+  prefix and drops only the cached assets that now come from somewhere else.
 - **Sources.** `FileSource` canonicalizes its root and checks each file against
   it, preventing symlink escapes. `MemorySource` supports embedded/generated
-  content and deterministic tests. `AssetSource` is a small public trait for
-  archives or other backends.
+  content and deterministic tests. `ZipSource` (feature `zip`) reads a zip file
+  without unpacking it. `AssetSource` is a small public trait for other
+  backends.
+- **Packs and mods.** `LayeredSource` stacks sources at one prefix; the highest
+  layer that has a file wins. A `Layer` can hide files below it, `read_all`
+  reads every layer's copy, and `list` names the files under a folder. See
+  [resource packs](../../docs/content-packs.md#resource-packs-quasar_assetslayeredsource).
 - **Typed loaders.** `AssetLoader` has an associated `Asset` type. Loaders are
   registered explicitly; the server never guesses a decoder from an extension.
   `LoadContext` exposes bytes, path, source name, schema version and
@@ -59,7 +65,7 @@ println!("{}", text.0);
   `AssetErrorKind::Schema`. Format-specific version parsing stays in the loader.
 - **Errors.** `AssetError` categories are stable and machine-matchable:
   invalid path, not mounted, not found, I/O, schema, loader, budget, dependency,
-  busy, configuration, duplicate mount and wrong type.
+  busy, configuration, duplicate mount, wrong type and unsupported.
 
 ## Cargo and Basalt
 
@@ -118,6 +124,7 @@ queue is bounded and reports dropped events. See
 - `serde` makes `AssetPath` and `AssetId` serializable.
 - `storage` adds the optional Basalt path helper.
 - `diagnostics` attaches explicit load/cache/invalidation hooks.
+- `zip` adds `ZipSource`; `bundle` adds cooked bundles.
 - `async` adds the background worker; `hot-reload` adds `notify`-based watching.
 - The async worker is serial and synchronous internally. File watching reports
   paths but does not choose a typed loader or automatically mutate GPU resources.
