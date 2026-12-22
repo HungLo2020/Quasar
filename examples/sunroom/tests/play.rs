@@ -50,8 +50,12 @@ impl Game {
         let size = (320, 180);
         let app = &mut self.0;
         let rgba = quasar::render_graph::standard::screenshot(app, size).unwrap();
-        let seen = rgba[..320 * 90 * 4].chunks_exact(4);
-        let sum: f32 = seen.flat_map(|p| &p[..3]).map(|v| f32::from(*v)).sum();
+        let seen = rgba[..320 * 90 * 4].as_chunks::<4>().0;
+        let sum: f32 = seen
+            .iter()
+            .flat_map(|p| &p[..3])
+            .map(|v| f32::from(*v))
+            .sum();
         sum / (320.0 * 90.0 * 3.0 * 255.0)
     }
 }
