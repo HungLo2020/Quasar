@@ -129,8 +129,7 @@ impl LoadedTilesets {
             || !view.zoom.is_finite()
             || view.zoom <= 0.
             || view.zoom > 64.
-            || canvas.width() != view.width
-            || canvas.height() != view.height
+            || canvas.extent() != [view.width as f32, view.height as f32]
         {
             return Err(error("view", "invalid camera or canvas size"));
         }

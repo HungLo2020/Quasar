@@ -11,6 +11,8 @@
 //! `Filter::NearestSampled` uses the GPU's nearest sampler at the
 //! interpolated coordinate instead; here it takes `floor(position)` clamped
 //! to the texture, which is close to but not bit-exact with a GPU.
+//! `Filter::LinearSampled` is the same for bilinear filtering and draws
+//! like `Filter::Linear` here.
 use crate::texture::Texels;
 use crate::{BlendMode, Canvas, Color, CustomPass, Filter, Result, Textures};
 /// Ties within this many texels of a texel edge go to the next texel.
@@ -51,6 +53,12 @@ pub fn rasterize_with_passes(
     let mut masks = canvas
         .uses_pixel_masks()
         .then(|| vec![0u8; (canvas.width * canvas.height) as usize]);
+    // Canvas units per pixel (1 without a projection).
+    let extent = canvas.extent();
+    let unit = [
+        extent[0] / canvas.width as f32,
+        extent[1] / canvas.height as f32,
+    ];
     for (index, q) in canvas.quads.iter().enumerate() {
         while let Some(p) = passes.next_if(|p| p.at <= index) {
             pass(p, &mut pixels);
@@ -81,36 +89,32 @@ pub fn rasterize_with_passes(
             q.origin[1] + q.x[1] + q.y[1],
         ];
         let bounds = q.clip.bounds();
-        let min_x = xs
-            .into_iter()
-            .fold(f32::INFINITY, f32::min)
-            .max(bounds[0])
+        let min_x = (xs.into_iter().fold(f32::INFINITY, f32::min).max(bounds[0]) / unit[0])
             .floor()
             .max(0.0) as u32;
-        let max_x = xs
+        let max_x = (xs
             .into_iter()
             .fold(f32::NEG_INFINITY, f32::max)
             .min(bounds[2])
+            / unit[0])
             .ceil()
             .min(canvas.width as f32)
             .max(0.0) as u32;
-        let min_y = ys
-            .into_iter()
-            .fold(f32::INFINITY, f32::min)
-            .max(bounds[1])
+        let min_y = (ys.into_iter().fold(f32::INFINITY, f32::min).max(bounds[1]) / unit[1])
             .floor()
             .max(0.0) as u32;
-        let max_y = ys
+        let max_y = (ys
             .into_iter()
             .fold(f32::NEG_INFINITY, f32::max)
             .min(bounds[3])
+            / unit[1])
             .ceil()
             .min(canvas.height as f32)
             .max(0.0) as u32;
         for y in min_y..max_y {
             for x in min_x..max_x {
-                let px = x as f32 + 0.5;
-                let py = y as f32 + 0.5;
+                let px = (x as f32 + 0.5) * unit[0];
+                let py = (y as f32 + 0.5) * unit[1];
                 if px < bounds[0] || py < bounds[1] || px >= bounds[2] || py >= bounds[3] {
                     continue;
                 }
@@ -128,7 +132,7 @@ pub fn rasterize_with_passes(
                     None => q.filter.unwrap_or(filter),
                 };
                 let mut texel = match quad_filter {
-                    Filter::Linear => sample(image, tx, ty, Filter::Linear),
+                    Filter::Linear | Filter::LinearSampled => sample(image, tx, ty, Filter::Linear),
                     // The hardware rule: floor of the coordinate, clamped
                     // to the texture's edge only (close to, not bit-exact
                     // with, a GPU's interpolation).

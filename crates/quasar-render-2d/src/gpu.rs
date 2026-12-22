@@ -55,15 +55,17 @@ pub struct CustomPassContext<'a> {
     pub target: &'a RenderTarget,
     /// Where the canvas lands in `target`.
     pub viewport: Viewport,
-    /// The canvas size in logical units.
+    /// The canvas size in pixels.
     pub canvas: (u32, u32),
+    /// The canvas size in logical units ([`Canvas::extent`]).
+    pub extent: [f32; 2],
 }
 impl CustomPassContext<'_> {
     /// Logical canvas units to target pixels.
     pub fn canvas_to_target(&self) -> Transform2D {
         Transform2D::scale(
-            self.viewport.width as f32 / self.canvas.0 as f32,
-            self.viewport.height as f32 / self.canvas.1 as f32,
+            self.viewport.width as f32 / self.extent[0],
+            self.viewport.height as f32 / self.extent[1],
         )
         .then(Transform2D::translation(
             self.viewport.x as f32,
@@ -790,10 +792,10 @@ impl RenderState2D {
             };
             // `linear` picks the sampler; bit 19 samples at the solved
             // coordinate (linear), bit 20 at the interpolated one.
-            let linear = filter == Filter::Linear;
-            let interpolated = filter == Filter::NearestSampled;
+            let linear = matches!(filter, Filter::Linear | Filter::LinearSampled);
+            let interpolated = matches!(filter, Filter::NearestSampled | Filter::LinearSampled);
             let flags = u32::from(q.palette.is_some())
-                | (u32::from(linear) << 19)
+                | (u32::from(linear && !interpolated) << 19)
                 | (u32::from(interpolated) << 20)
                 | (u32::from(q.palette.is_none() && assets.is_coverage(q.texture)) << 21)
                 | (q.palette
@@ -913,29 +915,42 @@ impl RenderState2D {
         if data.is_empty() {
             data.resize(QUAD_BYTES, 0);
         }
-        // Filter::NearestSampled computes clip positions from pixels when the
-        // canvas maps one-to-one onto the target.
-        let one_to_one = if (canvas.width, canvas.height) == (viewport.width, viewport.height) {
+        // The sampled filters compute clip positions from pixels when the
+        // canvas maps one-to-one onto the target. A projected canvas that
+        // covers its target does so from units, for every quad.
+        let extent = canvas.extent();
+        let projected =
+            canvas.projection().is_some() && (viewport.width, viewport.height) == target.size();
+        let clip_extent = if projected {
+            (extent[0], extent[1])
+        } else if canvas.projection().is_none()
+            && (canvas.width, canvas.height) == (viewport.width, viewport.height)
+        {
             (target.width as f32, target.height as f32)
         } else {
             (0., 0.)
         };
         let uniform: [f32; 12] = [
-            canvas.width as f32,
-            canvas.height as f32,
-            canvas.width as f32 / viewport.width as f32,
-            canvas.height as f32 / viewport.height as f32,
+            extent[0],
+            extent[1],
+            extent[0] / viewport.width as f32,
+            extent[1] / viewport.height as f32,
             viewport.x as f32 / target.width as f32,
             viewport.y as f32 / target.height as f32,
             viewport.width as f32 / target.width as f32,
             viewport.height as f32 / target.height as f32,
             viewport.x as f32,
             viewport.y as f32,
-            one_to_one.0,
-            one_to_one.1,
+            clip_extent.0,
+            clip_extent.1,
         ];
         let mut frame_data: Vec<_> = uniform.into_iter().flat_map(f32::to_ne_bytes).collect();
-        let order = [canvas.quad_vertex_order().packed(), 0, 0, 0];
+        let order = [
+            canvas.quad_vertex_order().packed(),
+            u32::from(projected),
+            0,
+            0,
+        ];
         frame_data.extend(order.into_iter().flat_map(u32::to_ne_bytes));
         let geometry_size = data.len() as u64;
         let geometry_changed = quasar_frame::grow_buffer(
@@ -1079,6 +1094,7 @@ impl RenderState2D {
                     target,
                     viewport,
                     canvas: (canvas.width, canvas.height),
+                    extent,
                 })?;
             }
         }

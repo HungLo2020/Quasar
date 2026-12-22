@@ -139,6 +139,20 @@ Built for Minecraft-style GUIs drawn pixel-identically:
   pipeline in three orders: zero differing pixels on llvmpipe. The reference
   renderer takes `floor` of the coordinate there, which is close to but not
   bit-exact with a GPU.
+- **Scaled UIs.** `Canvas::set_projection(Some([1280.0 / 3.0, 240.0]))` lays a
+  canvas out in its own units, fractional extents included, instead of pixels.
+  Positions, clips, the camera and custom passes are in units;
+  `Canvas::extent` returns the size to lay out in and `CustomPassContext::extent`
+  passes it on. Set it before drawing. When the canvas covers its whole target,
+  vertices land at `position * (2 / extent) - 1`, as with an orthographic matrix
+  of that extent, so nothing is rounded by scaling positions to pixels first.
+- **Bilinear parity.** `Filter::LinearSampled` is the linear counterpart of
+  `NearestSampled`: the GPU's bilinear sampler at the interpolated coordinate.
+  `Linear` solves the coordinate from the pixel centre, which can differ by a
+  level on rotated images. The ignored GPU test
+  `gpu_projected_canvases_match_a_standard_sprite_pipeline` draws 2,400 quads,
+  upright and rotated, at a 341.33 unit extent with both sampled filters: zero
+  differing pixels on llvmpipe. The reference renderer draws it like `Linear`.
 
 Batching numbers for an inventory-sized screen (854x480, GUI scale 2: 180 slots
 with counts and durability bars, creative tabs, recipe book, a 30-line tooltip,

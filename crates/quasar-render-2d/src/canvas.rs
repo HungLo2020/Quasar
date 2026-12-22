@@ -249,6 +249,7 @@ pub struct SpriteTransform {
 pub struct Canvas {
     pub(crate) width: u32,
     pub(crate) height: u32,
+    projection: Option<[f32; 2]>,
     pub clear: Color,
     pub(crate) quads: Vec<Quad>,
     pub(crate) passes: Vec<CustomPass>,
@@ -268,6 +269,7 @@ impl Canvas {
         Ok(Self {
             width,
             height,
+            projection: None,
             clear: Color::BLACK,
             quads: Vec::new(),
             passes: Vec::new(),
@@ -285,6 +287,63 @@ impl Canvas {
     }
     pub fn height(&self) -> u32 {
         self.height
+    }
+    /// Draws in units of a possibly fractional extent instead of pixels: a
+    /// UI at scale 3 in a 1280 pixel wide window sets 426.67 (`1280.0 /
+    /// 3.0`) and lays itself out in those units. Positions, clips, the camera
+    /// and [`CustomPass`]es are then in units from `[0, 0]` to `extent`;
+    /// [`width`](Self::width) and [`height`](Self::height) stay the size in
+    /// pixels. `None` (the default) is one unit per pixel.
+    ///
+    /// Units reach the GPU unscaled. Where the canvas covers its whole
+    /// target, vertices are placed at `position * (2 / extent) - 1`, exactly
+    /// like a sprite pipeline with an orthographic matrix of that extent.
+    ///
+    /// Set it before drawing; it is an error once something is drawn, or
+    /// for an extent outside 0.001 to 1000000. The camera goes back to the
+    /// top left.
+    pub fn set_projection(&mut self, extent: Option<[f32; 2]>) -> Result<()> {
+        if extent.is_some_and(|e| e.iter().any(|v| !(1e-3..=1e6).contains(v))) {
+            return Err(invalid("projection extent must be 0.001..1000000"));
+        }
+        if !self.quads.is_empty() || !self.passes.is_empty() {
+            return Err(invalid("set the projection before drawing"));
+        }
+        self.projection = extent;
+        self.camera = Camera2D {
+            center: self.extent().map(|v| v / 2.0),
+            zoom: 1.0,
+            rotation: 0.0,
+        };
+        Ok(())
+    }
+    pub fn projection(&self) -> Option<[f32; 2]> {
+        self.projection
+    }
+    /// Width and height in canvas units: the projection's extent, or the
+    /// size in pixels without one.
+    pub fn extent(&self) -> [f32; 2] {
+        self.projection
+            .unwrap_or([self.width as f32, self.height as f32])
+    }
+    fn screen(&self) -> Rect {
+        let [width, height] = self.extent();
+        Rect::new(0.0, 0.0, width, height)
+    }
+    /// The object transform, then the camera.
+    fn local_to_canvas(&self) -> Transform2D {
+        let extent = self.extent();
+        let camera = self.camera;
+        // Half a fractional extent does not cancel exactly, so a projected
+        // canvas passes positions through an unmoved camera untouched.
+        if self.projection.is_some()
+            && camera.zoom == 1.0
+            && camera.rotation == 0.0
+            && camera.center == extent.map(|v| v / 2.0)
+        {
+            return self.transform;
+        }
+        self.transform.then(camera.transform(extent))
     }
     pub fn quads(&self) -> &[Quad] {
         &self.quads
@@ -312,7 +371,7 @@ impl Canvas {
     /// work, tagged `key`: everything drawn before is under it, everything
     /// after on top. The current clip and transform are captured.
     pub fn custom_pass(&mut self, key: u64) {
-        let screen = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
+        let screen = self.screen();
         let clip = self
             .clip
             .filter(|clip| clip.valid())
@@ -321,9 +380,7 @@ impl Canvas {
             key,
             at: self.quads.len(),
             clip,
-            transform: self
-                .transform
-                .then(self.camera.transform(self.width, self.height)),
+            transform: self.local_to_canvas(),
         });
     }
     /// A rectangle with a colour per corner `[top-left, top-right,
@@ -410,7 +467,7 @@ impl Canvas {
         if self.quads.len().saturating_add(source.quads.len()) > 65536 {
             return Err(invalid("a canvas supports at most 65536 quads"));
         }
-        let bounds = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
+        let bounds = self.screen();
         let bounds = clip.map_or(bounds, |c| c.intersection(bounds));
         let mut appended = Vec::with_capacity(source.quads.len());
         for q in &source.quads {
@@ -576,9 +633,7 @@ impl Canvas {
         );
     }
     pub fn sprite_transformed(&mut self, sprite: Sprite, pose: SpriteTransform) {
-        let t = self
-            .transform
-            .then(self.camera.transform(self.width, self.height));
+        let t = self.local_to_canvas();
         let d = sprite.destination;
         let corner = |mut u: f32, mut v: f32| {
             if pose.transpose {
@@ -595,7 +650,7 @@ impl Canvas {
         let p = corner(0.0, 0.0);
         let x = corner(1.0, 0.0);
         let y = corner(0.0, 1.0);
-        let screen = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
+        let screen = self.screen();
         let clip = self
             .clip
             .map(|clip| {

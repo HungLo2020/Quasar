@@ -838,35 +838,57 @@ fn gpu_nearest_sampled_matches_the_sampler_rule() {
 #[cfg(feature = "gpu")]
 type StandardSprite = ([f32; 4], [f32; 4]);
 
-/// A standard GL/Vulkan-style sprite pipeline, as games and ports write
-/// one: vertex buffer of pixel positions (`x + w`) and normalized texture
-/// coordinates (`(u + w) / width`) per corner, clip
-/// `pixel * (2 / extent) - 1`, a nearest sampler, two triangles per quad split top-left to
-/// bottom-right, vertices in `order` (corner indices: 0 top-left, 1
-/// top-right, 2 bottom-left, 3 bottom-right).
+/// Corner positions (top-left, top-right, bottom-left, bottom-right) and
+/// the texel rectangle of one quad for [`standard_quads`].
+#[cfg(feature = "gpu")]
+type StandardQuad = ([[f32; 2]; 4], [f32; 4]);
+
+/// [`standard_quads`] for upright sprites in target pixels, nearest.
 #[cfg(feature = "gpu")]
 fn standard_pipeline(
     gpu: &Gpu,
     image: &Image,
     sprites: &[StandardSprite],
-    extent: (u32, u32),
+    size: (u32, u32),
     order: [usize; 6],
+) -> Vec<u8> {
+    let quads: Vec<StandardQuad> = sprites
+        .iter()
+        .map(|&([x, y, w, h], texels)| {
+            let (x1, y1) = (x + w, y + h);
+            ([[x, y], [x1, y], [x, y1], [x1, y1]], texels)
+        })
+        .collect();
+    let extent = [size.0 as f32, size.1 as f32];
+    standard_quads(gpu, image, &quads, size, extent, order, false)
+}
+
+/// A standard GL/Vulkan-style sprite pipeline, as games and ports write
+/// one: vertex buffer of positions and normalized texture coordinates
+/// (`(u + w) / width`) per corner, clip `position * (2 / extent) - 1`, a
+/// nearest or linear sampler, two triangles per quad split top-left to
+/// bottom-right, vertices in `order` (corner indices: 0 top-left, 1
+/// top-right, 2 bottom-left, 3 bottom-right).
+#[cfg(feature = "gpu")]
+fn standard_quads(
+    gpu: &Gpu,
+    image: &Image,
+    quads: &[StandardQuad],
+    size: (u32, u32),
+    extent: [f32; 2],
+    order: [usize; 6],
+    linear: bool,
 ) -> Vec<u8> {
     use vulkanic_gal as g;
     use vulkanic_gal::util::DeviceExt;
     let (tw, th) = (image.width as f32, image.height as f32);
     let mut vertices: Vec<f32> = Vec::new();
-    for &([x, y, w, h], [u, v, uw, vh]) in sprites {
-        let (x1, y1) = (x + w, y + h);
+    for &(corners, [u, v, uw, vh]) in quads {
         let (u0, v0, u1, v1) = (u / tw, v / th, (u + uw) / tw, (v + vh) / th);
-        let corners = [
-            [x, y, u0, v0],
-            [x1, y, u1, v0],
-            [x, y1, u0, v1],
-            [x1, y1, u1, v1],
-        ];
+        let texels = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
         for i in order {
             vertices.extend(corners[i]);
+            vertices.extend(texels[i]);
         }
     }
     let texture = gpu.device.create_texture_with_data(
@@ -889,7 +911,16 @@ fn standard_pipeline(
         &image.rgba,
     );
     let view = texture.create_view(&Default::default());
-    let sampler = gpu.device.create_sampler(&g::SamplerDescriptor::default());
+    let filter = if linear {
+        g::FilterMode::Linear
+    } else {
+        g::FilterMode::Nearest
+    };
+    let sampler = gpu.device.create_sampler(&g::SamplerDescriptor {
+        mag_filter: filter,
+        min_filter: filter,
+        ..Default::default()
+    });
     let buffer = gpu
         .device
         .create_buffer_init(&g::util::BufferInitDescriptor {
@@ -911,8 +942,8 @@ fn standard_pipeline(
         @fragment fn f(input: Out) -> @location(0) vec4<f32> {{
             return textureSampleLevel(t, s, input.uv, 0.);
         }}",
-        w = extent.0 as f32,
-        h = extent.1 as f32
+        w = extent[0],
+        h = extent[1]
     );
     let shader = gpu.device.create_shader_module(g::ShaderModuleDescriptor {
         label: Some("standard sprite"),
@@ -966,7 +997,7 @@ fn standard_pipeline(
         ],
     });
     let count = vertices.len() as u32 / 4;
-    quasar_frame::render_offscreen(gpu, extent.0, extent.1, |gpu, target| {
+    quasar_frame::render_offscreen(gpu, size.0, size.1, |gpu, target| {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&g::RenderPassDescriptor {
@@ -1110,7 +1141,12 @@ fn coverage_images_draw_as_white_with_their_byte_as_alpha() {
     let (coverage, rgba, _) = glyph_mask(&mut textures);
     assert!(textures.is_coverage(coverage) && !textures.is_coverage(rgba));
     assert_eq!(textures.dimensions(coverage), Some((16, 16)));
-    for filter in [Filter::Nearest, Filter::Linear, Filter::NearestSampled] {
+    for filter in [
+        Filter::Nearest,
+        Filter::Linear,
+        Filter::NearestSampled,
+        Filter::LinearSampled,
+    ] {
         assert_eq!(
             reference::rasterize(&glyphs(coverage, filter), &textures).unwrap(),
             reference::rasterize(&glyphs(rgba, filter), &textures).unwrap(),
@@ -1202,7 +1238,12 @@ fn gpu_coverage_and_zero_alpha_match_their_rgba_and_cpu_forms() {
     let registered = state
         .register_coverage_texture(gpu, &mut textures, &view)
         .unwrap();
-    for filter in [Filter::Nearest, Filter::Linear, Filter::NearestSampled] {
+    for filter in [
+        Filter::Nearest,
+        Filter::Linear,
+        Filter::NearestSampled,
+        Filter::LinearSampled,
+    ] {
         let expected = renderer
             .render_to_image(&glyphs(rgba, filter), &textures)
             .unwrap();
@@ -1351,4 +1392,180 @@ fn gpu_canvases_record_into_the_callers_encoder() {
         times[0] / frames,
         times[1] / frames
     );
+}
+
+/// A canvas in fractional units: `size` pixels, `size / scale` units.
+fn projected(size: u32, scale: f32) -> Canvas {
+    let mut canvas = Canvas::new(size, size).unwrap();
+    canvas
+        .set_projection(Some([size as f32 / scale; 2]))
+        .unwrap();
+    canvas
+}
+
+/// Sprites, rectangles, a clip, an outline and a turned sprite.
+fn scaled_ui(canvas: &mut Canvas, atlas: TextureId, transform: Transform2D) {
+    canvas.set_transform(transform);
+    canvas.sprite(Sprite::new(atlas, Rect::new(2.0, 3.0, 16.0, 16.0)));
+    canvas.rect(Rect::new(20.0, 1.0, 7.0, 9.0), [200, 40, 10, 255]);
+    canvas.outline_rect(Rect::new(1.0, 20.0, 12.0, 6.0), 1.0, [0, 255, 0, 255]);
+    canvas.set_transform(
+        Transform2D::rotation(0.4)
+            .then(Transform2D::translation(24.0, 16.0))
+            .then(transform),
+    );
+    canvas.sprite(Sprite::new(atlas, Rect::new(0.0, 0.0, 9.0, 9.0)));
+}
+
+#[test]
+fn a_projection_draws_in_units_of_its_extent() {
+    let mut textures = Textures::default();
+    let atlas = checker(&mut textures, 16, 16);
+    let mut units = projected(128, 4.0);
+    assert_eq!(units.extent(), [32.0, 32.0]);
+    assert_eq!((units.width(), units.height()), (128, 128));
+    scaled_ui(&mut units, atlas, Transform2D::IDENTITY);
+    let mut pixels = Canvas::new(128, 128).unwrap();
+    assert_eq!(pixels.extent(), [128.0, 128.0]);
+    scaled_ui(&mut pixels, atlas, Transform2D::scale(4.0, 4.0));
+    let expected = reference::rasterize(&pixels, &textures).unwrap();
+    let image = reference::rasterize(&units, &textures).unwrap();
+    assert_close(&image, &expected, 0, "projected reference");
+
+    // Without a clip the whole extent is drawn on, down to the last pixel.
+    let mut canvas = projected(1024, 3.0);
+    let extent = canvas.extent();
+    canvas.rect(Rect::new(0.0, 0.0, 400.0, 400.0), [9, 8, 7, 255]);
+    canvas.custom_pass(1);
+    let screen = Rect::new(0.0, 0.0, extent[0], extent[1]);
+    assert_eq!(canvas.quads()[0].clip, screen);
+    assert_eq!(canvas.custom_passes()[0].clip, screen);
+    let image = reference::rasterize(&canvas, &textures).unwrap();
+    assert!(image.chunks(4).all(|p| p == [9, 8, 7, 255]));
+}
+
+#[test]
+fn a_projection_keeps_positions_exact_and_is_set_before_drawing() {
+    let mut canvas = projected(1024, 3.0);
+    let turn = Transform2D::rotation(-0.35).then(Transform2D::translation(211.7, 93.3));
+    canvas.set_transform(turn);
+    canvas.rect(Rect::new(0.0, 0.0, 1.0, 1.0), [255; 4]);
+    assert_eq!(canvas.quads()[0].origin, turn.translation);
+    assert!(canvas.set_projection(None).is_err());
+    let mut canvas = projected(1024, 3.0);
+    for bad in [0.0, -4.0, f32::NAN, f32::INFINITY, 1e9] {
+        assert!(canvas.set_projection(Some([bad, 100.0])).is_err(), "{bad}");
+    }
+    assert_eq!(canvas.projection(), Some([1024.0 / 3.0; 2]));
+    canvas.set_projection(None).unwrap();
+    assert_eq!(canvas.extent(), [1024.0; 2]);
+    assert_eq!(canvas.camera(), Camera2D::top_left(1024, 1024));
+}
+
+/// Letterboxed, a projected canvas and its custom passes land where the
+/// same canvas in pixels does.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires Vulkan; run cargo test -p quasar-render-2d -- --include-ignored"]
+fn gpu_projection_matches_the_reference_and_fits_any_target() {
+    let mut renderer = Renderer2D::headless().unwrap();
+    let mut textures = Textures::default();
+    let atlas = checker(&mut textures, 16, 16);
+    let clip = Rect::new(2.0, 2.0, 25.0, 20.0);
+    let mut units = projected(128, 4.0);
+    units.set_clip(Some(clip));
+    scaled_ui(&mut units, atlas, Transform2D::IDENTITY);
+    units.custom_pass(1);
+    let expected = reference::rasterize(&units, &textures).unwrap();
+    let image = renderer.render_to_image(&units, &textures).unwrap();
+    assert_close(&image, &expected, 1, "projected canvas");
+
+    let mut pixels = Canvas::new(128, 128).unwrap();
+    pixels.set_clip(Some(Rect::new(8.0, 8.0, 100.0, 80.0)));
+    scaled_ui(&mut pixels, atlas, Transform2D::scale(4.0, 4.0));
+    pixels.custom_pass(1);
+    let options = renderer.options();
+    let Renderer2D { gpu, state, .. } = &mut renderer;
+    let mut scissors = Vec::new();
+    let mut draw = |canvas: &Canvas| {
+        quasar_frame::render_offscreen(gpu, 200, 150, |gpu, target| {
+            let prepared = state.prepare_with(
+                gpu,
+                canvas,
+                &textures,
+                target,
+                options,
+                LoadOp::Clear,
+                &mut |pass| {
+                    scissors.push(pass.scissor());
+                    Ok(())
+                },
+            )?;
+            Ok(vec![prepared.commands])
+        })
+        .unwrap()
+        .rgba
+    };
+    let (a, b) = (draw(&units), draw(&pixels));
+    assert_close(&a, &b, 1, "letterboxed projection");
+    assert!(scissors[0].is_some());
+    assert_eq!(scissors[0], scissors[1]);
+}
+
+/// Rotated and upright quads on a canvas with a fractional projection
+/// extent, against [`standard_quads`] with the same extent: every pixel
+/// must match, for both sampled filters.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires Vulkan; run cargo test -p quasar-render-2d -- --include-ignored"]
+fn gpu_projected_canvases_match_a_standard_sprite_pipeline() {
+    const SIZE: u32 = 1024;
+    let mut renderer = Renderer2D::headless().unwrap();
+    let mut textures = Textures::default();
+    let atlas = checker(&mut textures, 16, 16);
+    let image = textures.get(atlas).unwrap().clone();
+    let order = QuadVertexOrder::COUNTER_CLOCKWISE;
+    for filter in [Filter::NearestSampled, Filter::LinearSampled] {
+        for degrees in [0.0f32, -20.0] {
+            let mut canvas = projected(SIZE, 3.0);
+            canvas.clear = Color::BLACK;
+            canvas.set_quad_vertex_order(order);
+            let mut quads = Vec::new();
+            for i in 0..2400u32 {
+                let at = [(i % 60) as f32 * 5.6 + 1.37, (i / 60) as f32 * 8.4 + 2.91];
+                let transform = Transform2D::scale(1.13, 1.13)
+                    .then(Transform2D::rotation(degrees.to_radians()))
+                    .then(Transform2D::translation(at[0], at[1]));
+                let texels = [(i % 12) as f32, (i / 60 % 12) as f32, 4.0, 4.0];
+                canvas.set_transform(transform);
+                let mut sprite = Sprite::new(atlas, Rect::new(0.0, 0.0, 4.0, 4.0));
+                sprite.source = Some(Rect::new(texels[0], texels[1], texels[2], texels[3]));
+                sprite.filter = Some(filter);
+                canvas.sprite(sprite);
+                let corners = [[0.0, 0.0], [4.0, 0.0], [0.0, 4.0], [4.0, 4.0]];
+                quads.push((corners.map(|p| transform.point(p)), texels));
+            }
+            let ours = renderer.render_to_image(&canvas, &textures).unwrap();
+            let theirs = standard_quads(
+                &renderer.gpu,
+                &image,
+                &quads,
+                (SIZE, SIZE),
+                canvas.extent(),
+                order.corners().map(usize::from),
+                filter == Filter::LinearSampled,
+            );
+            let differing = ours
+                .chunks(4)
+                .zip(theirs.chunks(4))
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(
+                differing,
+                0,
+                "{filter:?} at {degrees} degrees on {}",
+                renderer.device_name()
+            );
+        }
+    }
 }

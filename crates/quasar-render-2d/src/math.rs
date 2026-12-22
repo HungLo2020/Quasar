@@ -133,13 +133,10 @@ impl Camera2D {
             rotation: 0.0,
         }
     }
-    pub(crate) fn transform(self, width: u32, height: u32) -> Transform2D {
+    pub(crate) fn transform(self, extent: [f32; 2]) -> Transform2D {
         Transform2D::translation(-self.center[0], -self.center[1])
             .then(Transform2D::rotation(-self.rotation))
             .then(Transform2D::scale(self.zoom, self.zoom))
-            .then(Transform2D::translation(
-                width as f32 / 2.0,
-                height as f32 / 2.0,
-            ))
+            .then(Transform2D::translation(extent[0] / 2.0, extent[1] / 2.0))
     }
 }

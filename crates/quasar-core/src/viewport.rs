@@ -17,6 +17,12 @@ pub enum Filter {
     /// matches `Nearest`. Where a sampler is not involved (presenting a
     /// framebuffer) it acts as `Nearest`.
     NearestSampled,
+    /// The GPU's bilinear sampler (clamp to edge) at the same interpolated
+    /// coordinate and clip positions as [`NearestSampled`](Self::NearestSampled),
+    /// for pixel parity with a standard sprite pipeline that filters
+    /// linearly. `Linear` solves the coordinate from the pixel centre
+    /// instead, which moves some pixels of a rotated image by a level.
+    LinearSampled,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Scaling {
