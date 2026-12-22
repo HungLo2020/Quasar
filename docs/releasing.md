@@ -54,6 +54,7 @@ A release is one commit on `main`:
    to pass, then creates the `vX.Y.Z` tag on that commit and the GitHub
    release page, with the changelog section (`python3 tools/changelog.py notes
    X.Y.Z`) as its notes, marked latest (unless a newer release is out already).
+   Releases pushed close together may finish in any order.
 
 Nobody pushes a tag by hand, and a tag only ever points at a commit whose
 every workflow passed. If a check fails, fix it and push the fix with a

@@ -179,7 +179,9 @@ def check(root: Path, tags: list[str] | None = None) -> list[str]:
         problems.append(str(e))
 
     for tag in tags or []:
-        if tag[1:] not in seen:
+        # A release checked for longer than the next one is published after it,
+        # from a commit that does not know the newer version yet.
+        if tag[1:] not in seen and vkey(tag[1:]) <= vkey(workspace_version(root)):
             problems.append(f"tag {tag} has no changelog section")
     return problems
 
@@ -307,6 +309,7 @@ def self_test() -> None:
         p11.write_text(p11.read_text() + "\n## Unreleased\n\n- Late.\n")
         assert any("Unreleased" in p for p in check(root)), check(root)
         assert any("tag v0.2.9" in p for p in check(root, ["v0.2.9"]))
+        assert not any("tag v9.0.0" in p for p in check(root, ["v9.0.0"]))
     print("changelog self-test passed")
 
 
