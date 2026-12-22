@@ -4668,6 +4668,10 @@ const BUILT_IN_COMPONENTS: &[&str] = &[
     "UiToggle",
     "UiTextBox",
     "UiChoice",
+    "UiSlot",
+    "UiSlots",
+    "UiTip",
+    "Inventory",
 ];
 
 /// Inspector rows for a component value. Paths are field addresses

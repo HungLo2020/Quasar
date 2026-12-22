@@ -58,5 +58,9 @@ serde_json.workspace = true
 tempfile.workspace = true
 
 [[test]]
+name = "slots"
+required-features = ["ui"]
+
+[[test]]
 name = "ui"
 required-features = ["ui"]
