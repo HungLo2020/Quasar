@@ -1,4 +1,4 @@
-//! Creatures made of small behaviours that act in an exact order.
+//! Behaviours: small things that objects do, in an exact order.
 //!
 //! A behaviour is a component and a function that acts for one entity that
 //! has it. Every tick each entity has its turn: it does all of its

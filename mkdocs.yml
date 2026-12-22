@@ -53,8 +53,8 @@ nav:
       - Game components: components.md
       - Menus, scenes, levels and saves: whole-games.md
       - Playing together: multiplayer.md
-      - Blocks and creatures in files: content.md
-      - Creatures made of small behaviours: behaviours.md
+      - Content in files: content.md
+      - Behaviours: behaviours.md
       - Swap a part, keep the game exact: exact-games.md
       - Decision record: engine-layer.md
       - Reference fixtures: engine-fixtures.md

@@ -26,8 +26,8 @@ made on.
   scene files and from code. [Menus, scenes, levels and
   saves](whole-games.md) makes a whole game of it, and [Playing
   together](multiplayer.md) lets friends join.
-  [Blocks and creatures in files](content.md) and [small
-  behaviours](behaviours.md) fill it
+  [Content in files](content.md) and
+  [behaviours](behaviours.md) fill it
 - **See examples:** the [examples](examples.md) page lists every example
   game and demo and what it shows
 - **Pick crates:** the [crate directory](crates.md) says what each crate is for
@@ -40,8 +40,8 @@ made on.
 **Engine layer:** [game components](components.md),
 [menus, scenes, levels and saves](whole-games.md),
 [playing together](multiplayer.md),
-[blocks and creatures in files](content.md),
-[creatures made of small behaviours](behaviours.md),
+[content in files](content.md),
+[behaviours](behaviours.md),
 [swapping a part of a game that has to stay exact](exact-games.md),
 [decision record](engine-layer.md),
 [reference fixtures](engine-fixtures.md), [world model](world.md),

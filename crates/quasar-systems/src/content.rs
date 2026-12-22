@@ -1,5 +1,5 @@
-//! Everything a game has a lot of, in readable files: blocks, creatures,
-//! objects and whatever else it lists.
+//! Everything a game has a lot of, in readable files: kinds of
+//! objects, blocks and whatever else it lists.
 //!
 //! [`ContentPlugin`] reads folders called packs. The lowest is the game
 //! itself, and those above add to it and change it:
@@ -60,7 +60,7 @@
 //!
 //! With [`ContentPlugin::watched`] the files are read again when they
 //! change, and what is there changes with them: block worlds, and those
-//! fields of a creature that are different in its file. A mistake is
+//! fields of an object that are different in its file. A mistake is
 //! printed, kept in [`Content::problem`], and leaves everything as it was.
 //! [`reload`] does the same at once.
 use quasar_components::{AssetRoot, Kind};
