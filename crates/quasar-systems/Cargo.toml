@@ -24,6 +24,11 @@ sound = ["dep:quasar-audio", "dep:quasar-math"]
 sound-device = ["sound", "quasar-audio/native"]
 # `UiPanel`, `UiButton`...
 ui = ["dep:quasar-ui", "dep:quasar-text", "dep:quasar-input"]
+# `VoxelWorld`: blocks that load, light and mesh around the camera.
+voxel = ["dep:quasar-voxel", "dep:quasar-voxel-mesh", "dep:quasar-voxel-world", "dep:quasar-math"]
+# Asking a running game about its blocks (`voxel.inspect`), for the editor and
+# remote control.
+voxel-tools = ["voxel", "dep:quasar-scene", "dep:quasar-tools", "dep:serde_json"]
 # `TileMap`: loads maps, and makes their tiles solid with physics.
 tilemap = ["dep:quasar-tilemap", "dep:quasar-math", "dep:serde_json"]
 # `Agent`: finds its way between the colliders. Needs one of the physics parts.
@@ -52,7 +57,11 @@ quasar-nav = { workspace = true, optional = true }
 quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
 quasar-text = { workspace = true, optional = true }
 quasar-ui = { workspace = true, optional = true, features = ["input", "text"] }
+quasar-voxel = { workspace = true, optional = true }
+quasar-voxel-mesh = { workspace = true, optional = true }
+quasar-voxel-world = { workspace = true, optional = true, features = ["live"] }
 quasar-scene = { workspace = true, optional = true, features = ["ecs"] }
+quasar-tools = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
@@ -72,3 +81,11 @@ required-features = ["ui"]
 [[test]]
 name = "ui"
 required-features = ["ui"]
+
+[[test]]
+name = "voxel"
+required-features = ["voxel"]
+
+[[test]]
+name = "blocks"
+required-features = ["physics-3d", "voxel"]

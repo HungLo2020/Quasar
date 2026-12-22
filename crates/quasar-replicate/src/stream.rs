@@ -1366,18 +1366,31 @@ pub struct PacketLinkConfig {
     pub seed: u64,
 }
 
+struct LinkPacket {
+    /// When it arrives, on the clock given to [`PacketLink::update`].
+    due: u64,
+    /// The same in real time, for an end that follows it.
+    arrives: Instant,
+    seq: u64,
+    bytes: Vec<u8>,
+}
+
 #[derive(Default)]
 struct LinkDirection {
-    /// (due time, sequence number, packet).
-    packets: VecDeque<(u64, u64, Vec<u8>)>,
+    packets: VecDeque<LinkPacket>,
     /// Highest sequence number the receiver took.
     delivered: u64,
+    /// Taking a packet ends the sender's wait, as its driver passes on what
+    /// was taken.
+    report: bool,
 }
 
 #[derive(Default)]
 struct LinkShared {
     directions: [LinkDirection; 2],
     closed: Option<String>,
+    /// Each end's clock, by side.
+    now: [u64; 2],
     /// End the wait of each end, by side.
     tellers: Vec<Teller>,
 }
@@ -1403,8 +1416,13 @@ pub struct PacketLink<St> {
     config: PacketLinkConfig,
     random: u64,
     now: u64,
+    /// See [`use_real_time`](Self::use_real_time).
+    real_time: bool,
     sent_seq: u64,
     last_due: u64,
+    last_arrives: Option<Instant>,
+    /// What the other end had taken by the last wait.
+    reported: u64,
     stats: StreamStats,
     /// Packets behind the flush barrier ([`PacketLink::send_buffered`]):
     /// sequence number, the game's extra delay (else drawn jitter), packet.
@@ -1430,8 +1448,11 @@ pub fn packet_link_pair<St: Copy>(
         config,
         random: (config.seed ^ (side as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)) | 1,
         now: 0,
+        real_time: false,
         sent_seq: 0,
         last_due: 0,
+        last_arrives: None,
+        reported: 0,
         stats: StreamStats::default(),
         held: Vec::new(),
         waiter,
@@ -1446,9 +1467,42 @@ impl<St: Copy> PacketLink<St> {
 
     /// Advances this end's clock (ms, any clock that only moves forward):
     /// packets sent from now on are due relative to it, and received
-    /// packets are delivered once it reaches their due time.
+    /// packets are delivered once it reaches their due time. Both ends must
+    /// be given the same clock, unless one of them uses
+    /// [real time](Self::use_real_time).
     pub fn update(&mut self, now: u64) {
-        self.now = self.now.max(now);
+        if now > self.now && !self.real_time {
+            self.now = now;
+            let side = self.side;
+            self.lock().now[side] = now;
+        }
+    }
+
+    /// Lets this end follow real time from now on instead of the clock of
+    /// [`update`](Self::update): for an end with a thread of its own, which
+    /// has no clock in common with the other end. What it receives arrives
+    /// after real milliseconds, and what it sends arrives on the other
+    /// end's clock, whichever that is. A [`StreamDriver`](crate::StreamDriver)
+    /// does this by itself.
+    pub fn use_real_time(&mut self) {
+        self.real_time = true;
+        // It was counted on the clock before.
+        self.last_due = 0;
+    }
+
+    /// From now on, waits also end when the other end took a packet.
+    pub(crate) fn report_written(&mut self) {
+        let side = self.side;
+        self.lock().directions[side].report = true;
+    }
+
+    /// Whether `packet` has arrived at this end.
+    fn has_arrived(&self, packet: &LinkPacket) -> bool {
+        if self.real_time {
+            packet.arrives <= Instant::now()
+        } else {
+            packet.due <= self.now
+        }
     }
 
     /// The current stage.
@@ -1532,7 +1586,14 @@ impl<St: Copy> PacketLink<St> {
         }
         let shared = self.shared.clone();
         let mut shared = shared.lock().expect("packet link");
-        for (seq, extra, packet) in std::mem::take(&mut self.held) {
+        // The other end's clock is the one that counts; this end's is the
+        // same unless it has none.
+        let now = match self.real_time {
+            true => shared.now[1 - self.side],
+            false => self.now,
+        };
+        let real_now = Instant::now();
+        for (seq, extra, bytes) in std::mem::take(&mut self.held) {
             let jitter = if let Some(extra) = extra {
                 extra
             } else if self.config.jitter_ms == 0 {
@@ -1544,15 +1605,21 @@ impl<St: Copy> PacketLink<St> {
                 self.random ^= self.random << 17;
                 self.random % (self.config.jitter_ms + 1)
             };
-            let due = self
-                .now
-                .saturating_add(self.config.latency_ms)
-                .saturating_add(jitter)
-                .max(self.last_due);
+            let delay = self.config.latency_ms.saturating_add(jitter);
+            let due = now.saturating_add(delay).max(self.last_due);
             self.last_due = due;
-            shared.directions[self.side]
-                .packets
-                .push_back((due, seq, packet));
+            // Past the end of the clock is as good as a year.
+            let year = Duration::from_secs(365 * 24 * 3600);
+            let delay = Duration::from_millis(delay).min(year);
+            let arrives = real_now + delay;
+            let arrives = self.last_arrives.map_or(arrives, |last| arrives.max(last));
+            self.last_arrives = Some(arrives);
+            shared.directions[self.side].packets.push_back(LinkPacket {
+                due,
+                arrives,
+                seq,
+                bytes,
+            });
         }
         shared.tellers[1 - self.side].tell();
     }
@@ -1566,19 +1633,38 @@ impl<St: Copy> PacketLink<St> {
     /// closes, a [`waker`](Self::waker) is used or `timeout` passes
     /// (`None`: never). It doesn't move this end's clock: call
     /// [`update`](Self::update) and take every packet, then wait again. A
-    /// closed link doesn't sleep.
+    /// closed link sleeps only while packets are still on their way.
     pub fn wait(&mut self, timeout: Option<Duration>) -> io::Result<Woken> {
+        self.wait_for(true, timeout)
+    }
+
+    /// Without `receive`, only a close or the waker ends it early.
+    pub(crate) fn wait_for(
+        &mut self,
+        receive: bool,
+        timeout: Option<Duration>,
+    ) -> io::Result<Woken> {
         let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
         let started = Instant::now();
         loop {
             let arrives = {
                 let shared = self.lock();
-                let first = shared.directions[1 - self.side].packets.front();
-                let left = first.map(|(due, ..)| due.saturating_sub(self.now));
-                if shared.closed.is_some() {
+                let sending = &shared.directions[self.side];
+                if sending.report && sending.delivered != self.reported {
+                    let taken = sending.delivered;
+                    drop(shared);
+                    self.reported = taken;
                     return Ok(Woken::Ready);
                 }
-                left.map(Duration::from_millis)
+                let first = shared.directions[1 - self.side].packets.front();
+                if shared.closed.is_some() && (first.is_none() || !receive) {
+                    return Ok(Woken::Ready);
+                }
+                // Counted from the start of the wait.
+                first.filter(|_| receive).map(|first| match self.real_time {
+                    true => first.arrives.saturating_duration_since(started),
+                    false => Duration::from_millis(first.due.saturating_sub(self.now)),
+                })
             };
             let slept = started.elapsed();
             if arrives.is_some_and(|arrives| arrives <= slept) {
@@ -1617,12 +1703,15 @@ impl<St: Copy> PacketLink<St> {
     pub fn next_packet(&mut self) -> Option<(St, Vec<u8>)> {
         let mut shared = self.lock();
         let incoming = &mut shared.directions[1 - self.side];
-        let due = incoming.packets.front()?.0;
-        if due > self.now {
+        if !self.has_arrived(incoming.packets.front()?) {
             return None;
         }
-        let (_, seq, packet) = incoming.packets.pop_front().expect("front");
-        incoming.delivered = seq;
+        let packet = incoming.packets.pop_front().expect("front");
+        incoming.delivered = packet.seq;
+        if incoming.report {
+            shared.tellers[1 - self.side].tell();
+        }
+        let packet = packet.bytes;
         drop(shared);
         self.stats.packets_received += 1;
         self.stats.bytes_received += packet.len() as u64;

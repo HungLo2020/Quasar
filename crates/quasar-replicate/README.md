@@ -35,7 +35,7 @@ Client/server networking for the Quasar engine layer.
   be read before framing, and `packet_link_pair` joins in-process ends
   without bytes, with simulated latency settable on a live link and per-packet delays the game picks.
 
-`StreamDriver` runs a byte-stream connection on a thread of its own, which
+`StreamDriver` runs a byte-stream connection or a packet link on a thread of its own, which
 sleeps until there is something to read or send. `StreamConnection::wait` and
 its `waker` do the sleeping for a game's own loop. Nothing else creates
 threads: call `update(now_ms)` each tick.

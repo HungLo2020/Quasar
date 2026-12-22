@@ -20,6 +20,8 @@
 //!   plugin in `quasar-audio`.
 //! * [`ui`]: what is on the screen in front of the game (`UiPanel`, `UiLabel`,
 //!   `UiButton` and others), run by the UI plugin in `quasar-ui`.
+//! * [`voxel`]: worlds of blocks (`VoxelWorld`), run by the voxel plugin in
+//!   `quasar-systems`.
 //! * [`tilemap`]: maps made of tiles (`TileMap`), loaded and made solid by
 //!   `quasar-systems`.
 //! * [`look`]: fog, bloom and colors (`Look`), drawn by the standard render
@@ -50,16 +52,18 @@ pub mod sprites;
 pub mod tilemap;
 pub mod transform;
 pub mod ui;
+pub mod voxel;
 
 pub use assets::AssetRoot;
 pub use building::{Piece, PieceKind, PieceKinds, Socket, Surface};
 pub use items::{DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems};
-pub use look::{Fog, Look, LookQuality, ToneCurve};
+pub use look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
 pub use particles::{ParticleEffect, Particles};
 pub use render::{
-    Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
+    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Shape,
+    Sprite, Text,
 };
 pub use replication::{DataValue, Replicated, SynchedData, TrackedBy};
 pub use save::{Persistent, SavedEntity, load_entities, save_entities};
@@ -67,6 +71,7 @@ pub use sections::{SectionKey, SectionMember, Sectioned, Sections};
 pub use sprites::{AnimationEvent, SpriteClip, SpriteSheet};
 pub use tilemap::TileMap;
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
+pub use voxel::{VoxelViewer, VoxelWorld};
 
 use quasar_ecs::prelude::*;
 use quasar_reflect::TypeRegistry;
@@ -123,6 +128,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Inventory>()
             .register_component::<Look>()
             .with_default::<Look>()
+            .register_component::<ShaderPack>()
+            .with_default::<ShaderPack>()
             .register_resource::<LookQuality>()
             .with_default::<LookQuality>()
             .register_component::<Light>()

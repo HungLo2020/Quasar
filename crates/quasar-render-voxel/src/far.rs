@@ -136,7 +136,7 @@ impl FarTerrain {
         renderer: &mut VoxelRenderer,
         camera: [f64; 2],
         loaded: impl Fn(i32, i32) -> bool,
-        sampler: &impl ColumnSampler,
+        sampler: &(impl ColumnSampler + ?Sized),
     ) -> GraphicsResult<FarStats> {
         let mesher = self.mesher;
         self.update_with(gpu, renderer, camera, loaded, |x, z, step| {
@@ -158,7 +158,7 @@ impl FarTerrain {
         renderer: &mut VoxelRenderer,
         camera: [f64; 2],
         loaded: impl Fn(i32, i32) -> bool,
-        sampler: &impl LayerSampler,
+        sampler: &(impl LayerSampler + ?Sized),
     ) -> GraphicsResult<FarStats> {
         let mesher = self.layered;
         self.update_with(gpu, renderer, camera, loaded, |x, z, step| {

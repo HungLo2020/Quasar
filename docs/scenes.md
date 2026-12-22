@@ -101,8 +101,8 @@ belongs to the world backends.
   `quasar-tilemap`'s data; the scene holds the level's objects (player start,
   crystals, enemies, doors) and references the tilemap as an asset
   (`{"$asset": "levels/1.tmx"}`).
-* **Voxel world** (the voxel fixture, MattMC): terrain is never a scene. Blocks
-  live in voxel sections and are generated, streamed and saved by the voxel
-  world backend in the game's own chunk format. Scenes are still useful for
-  structures pasted into the world and for UI or menu layouts, and a game is
-  free to bypass the crate entirely.
+* **Voxel world** (the voxel fixture, MattMC): a scene has the
+  [`VoxelWorld`](block-worlds.md) component, which names the block file, the
+  terrain and the file with what was built. The blocks themselves are never
+  scene nodes. A game with its own chunk storage is free to bypass this and
+  use scenes for structures, UI and menu layouts only.

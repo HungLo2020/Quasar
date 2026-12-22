@@ -35,6 +35,7 @@
 //!
 //! Only [`StreamDriver`] creates a thread. For the rest, call
 //! `update(now_ms)` each tick.
+mod connection;
 mod driver;
 mod endpoint;
 pub mod lagcomp;
@@ -47,6 +48,7 @@ mod tcp;
 mod wait;
 mod wire;
 
+pub use connection::Connection;
 pub use driver::{DriverConfig, StreamDriver};
 pub use endpoint::{
     Client, ClientState, Compression, ConnectionId, Encryption, EndpointConfig, Event, Server,

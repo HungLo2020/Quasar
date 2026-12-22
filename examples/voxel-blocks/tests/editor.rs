@@ -13,7 +13,7 @@ use quasar_scene::Scene;
 use quasar_voxel_world::structure::Structure;
 use std::path::Path;
 use std::sync::Arc;
-use voxel_blocks::world::BlockWorld;
+use voxel_blocks::session::Session;
 
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -82,18 +82,16 @@ fn the_hut_is_made_by_editor_actions_and_stamps_into_the_world() {
     assert_eq!(hut.get([2, 1, 2]), None);
     assert_eq!(hut.get([-1, 5, -1]), Some("log"));
 
-    let mut world = BlockWorld::new(11, 2, 2);
-    world.sync_meshing = true;
-    world.settle();
+    let mut world = Session::small(11, 2, 2);
     let origin = IVec3::new(4, 40, 4);
     assert_eq!(world.stamp(&hut, origin).unwrap(), hut.len());
     world.settle();
-    let catalog = &world.content.catalog;
+    let catalog = &world.rules.content.catalog;
     for (cell, name) in hut.cells() {
         let at = origin + IVec3::from(cell);
         assert_eq!(
             catalog
-                .get(world.volume.get(world.ch.block, at))
+                .get(world.volume().get(world.rules.ch.block, at))
                 .unwrap()
                 .name,
             name,
@@ -108,8 +106,8 @@ fn the_hut_is_made_by_editor_actions_and_stamps_into_the_world() {
     // The lamp lights the inside.
     assert!(
         world
-            .volume
-            .get(world.ch.block_light, origin + IVec3::new(2, 2, 2))
+            .volume()
+            .get(world.rules.ch.block_light, origin + IVec3::new(2, 2, 2))
             > 10
     );
 

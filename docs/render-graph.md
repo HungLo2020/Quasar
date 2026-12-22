@@ -51,6 +51,8 @@ scene components of `quasar-components` with no game code:
 | `Animation` | plays a clip of the entity's model or sprite sheet |
 | `Sprite` | a PNG or a frame of a [sprite sheet](components.md#sprite-sheets) on a card of `size`, with `tint`, `layer` and flips |
 | `TileMap` | a [tile map](components.md#tile-maps), its layers among the sprites |
+| `VoxelWorld` | a [block world](block-worlds.md), with `VoxelOutline`s (feature `voxel`) |
+| `ShaderPack` | the finished picture through a [shader pack](#shader-packs-data-defined-pipelines) |
 | `Particles` | [smoke, sparks, magic](components.md#particles) |
 | `Look` | [fog, bloom and colours](components.md#fog-bloom-and-colors), for the scene or a part of it |
 | `Light` | `Directional`, `Point` or `Spot`, with `color`, `intensity`, `range` and `angle`; casts `shadows` |
@@ -92,8 +94,8 @@ The standard renderer draws every frame in the same named steps:
 | `Post` | the finished picture: exposure, bloom, a colour look |
 
 The [UI](components.md#on-screen-ui) comes after them. What draws in these steps are
-`StandardPart`s. Quasar's own are `tile maps` (order -10), `objects` (0:
-meshes, models and text), `sprites` (1), `particles` (10) and `looks` (100: fog, bloom
+`StandardPart`s. Quasar's own are `voxels` (order -20), `tile maps` (-10), `objects` (0:
+meshes, models and text), `sprites` (1), `particles` (10), `shader pack` and `looks` (100: fog, bloom
 and colours). A game or a plugin adds its own to the `StandardParts` resource:
 
 ```rust
@@ -132,6 +134,14 @@ StandardParts::of(app.world_mut()).add(10, "sky", |gpu| Ok(Box::new(Sky::new(gpu
 - Adding a part under a name that is taken replaces that part, also
   Quasar's. `set_enabled` turns one off, and `remove` takes it out. All of
   this can change while the game runs, and the editor's viewport follows.
+
+[`own_step.rs`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-graph/examples/own_step.rs)
+puts a shader of its own in the place of `looks` and turns the scene into a
+comic, in some 40 lines:
+
+```sh
+cargo run -p quasar-render-graph --features standard --example own_step -- comic.png
+```
 
 To draw after the whole frame instead, add features to the composer with
 `StandardRenderPlugin::with_features`.

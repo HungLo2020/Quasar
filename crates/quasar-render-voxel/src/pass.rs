@@ -463,7 +463,7 @@ impl VoxelRenderer {
         let programs = pass.programs();
         let ordered = pass.order.is_some() || pass.sequence.is_some();
         if !ordered && programs.iter().any(|p| p.layer == Layer::Translucent) {
-            stats.resorted_chunks = self.resort(gpu, origin);
+            stats.resorted_chunks = self.resort(gpu, origin, None);
         }
         let mut encoder = gpu.encoder(&pass.label);
         self.write_frame(gpu, &mut encoder, origin, vp, None, &pass.shading)?;

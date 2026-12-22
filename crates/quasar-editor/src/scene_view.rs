@@ -16,6 +16,7 @@ use crate::Editor;
 use crate::ui_view::{UiMove, UiPart, UiView};
 use crate::view::ViewCamera;
 use crate::xform::Xform;
+use quasar_components::render::PreviewEye;
 use quasar_components::ui::UiPlace;
 use quasar_components::{GlobalTransform, Transform};
 use quasar_ecs::prelude::*;
@@ -42,6 +43,8 @@ pub struct ViewportFrame<'a> {
     pub world: &'a BTreeMap<String, Xform>,
     /// What a drag of a part of the on-screen UI makes of it so far.
     pub ui: Option<&'a UiMove>,
+    /// It is for a picture: wait for everything that is still loading.
+    pub wait: bool,
 }
 
 /// Draws the scene into the viewport's target with real GPU renderers.
@@ -61,6 +64,12 @@ pub trait ViewportRenderer {
         None
     }
 
+    /// Whether something in view is still loading, so that the window has
+    /// to go on drawing.
+    fn is_loading(&self) -> bool {
+        false
+    }
+
     /// Where the game's on-screen UI went in the frame just rendered, in
     /// window coordinates, so its parts can be picked and moved.
     fn ui(&self) -> UiView {
@@ -77,6 +86,9 @@ pub trait ViewportRenderer {
 /// Makes a viewport renderer on the editor's GPU device.
 pub type RendererFactory =
     Arc<dyn Fn(&Gpu) -> GraphicsResult<Box<dyn ViewportRenderer>> + Send + Sync>;
+
+/// How often a picture is drawn while something in it is still loading.
+const LOADING_ROUNDS: usize = 200;
 
 const NEAR: f32 = 0.05;
 const FAR: f32 = 10_000.0;
@@ -152,6 +164,10 @@ pub struct GameViewport {
     ui: UiView,
     /// Why the scene could not be instantiated, if it could not.
     problem: Option<String>,
+    /// What is wrong with a block world.
+    #[cfg(feature = "voxel")]
+    world_problem: Option<String>,
+    loading: bool,
     rebuilds: u64,
 }
 
@@ -179,6 +195,9 @@ impl GameViewport {
             moved: None,
             ui: UiView::default(),
             problem: None,
+            #[cfg(feature = "voxel")]
+            world_problem: None,
+            loading: false,
             rebuilds: 0,
         }))
     }
@@ -344,6 +363,47 @@ impl GameViewport {
         }
     }
 
+    /// Runs the game's `Extract` for the editor's camera.
+    fn extract(
+        &mut self,
+        target: &RenderTarget,
+        frame: &ViewportFrame<'_>,
+    ) -> quasar_render_graph::OwnedSnapshot {
+        self.loading = false;
+        let Some(app) = &mut self.app else {
+            return Default::default();
+        };
+        let world = app.world_mut();
+        Self::write_globals(world, frame.world);
+        // The UI fits the viewport as it fits the game's window.
+        let (width, height) = target.size();
+        world.insert_resource(WindowSize {
+            width,
+            height,
+            scale_factor: 1.0,
+        });
+        // What loads around the camera, loads around the editor's.
+        world.insert_resource(PreviewEye {
+            position: frame.view.eye,
+            wait: frame.wait,
+        });
+        world.resource_mut::<Extracted>().0 = Default::default();
+        #[cfg(feature = "voxel")]
+        let lent = crate::tools::voxel::world::Lent::to(frame.editor, world, &self.entities);
+        let _ = world.try_run_schedule(Extract);
+        #[cfg(feature = "voxel")]
+        {
+            (self.loading, self.world_problem) = lent.back(world);
+        }
+        let mut snapshot = std::mem::take(&mut world.resource_mut::<Extracted>().0);
+        if frame.editor.state().hide_ui {
+            snapshot.remove::<UiDrawing>();
+        } else {
+            self.ui = Self::read_ui(world, frame.editor, frame.view.rect);
+        }
+        snapshot
+    }
+
     fn chosen(world: &World, e: Entity, shown: &BTreeMap<String, Xform>) -> Option<Affine3A> {
         let id = world.get::<SceneId>(e)?;
         shown.get(&id.0).map(affine)
@@ -381,39 +441,30 @@ impl ViewportRenderer for GameViewport {
         self.sync(frame.editor);
         self.move_ui(frame.ui);
         self.ui = UiView::default();
-        let hide_ui = frame.editor.state().hide_ui;
-        let mut snapshot = match &mut self.app {
-            Some(app) => {
-                let world = app.world_mut();
-                Self::write_globals(world, frame.world);
-                // The UI fits the viewport as it fits the game's window.
-                let (width, height) = target.size();
-                world.insert_resource(WindowSize {
-                    width,
-                    height,
-                    scale_factor: 1.0,
-                });
-                world.resource_mut::<Extracted>().0 = Default::default();
-                let _ = world.try_run_schedule(Extract);
-                let mut snapshot = std::mem::take(&mut world.resource_mut::<Extracted>().0);
-                if hide_ui {
-                    snapshot.remove::<UiDrawing>();
-                } else {
-                    self.ui = Self::read_ui(world, frame.editor, frame.view.rect);
-                }
-                snapshot
+        // For a picture, go on until all of it is there.
+        for _ in 0..LOADING_ROUNDS {
+            let mut snapshot = self.extract(target, frame);
+            snapshot.insert(frame.camera);
+            let commands = self.composer.compose(gpu, target, &snapshot.view())?;
+            self.loading |= self.composer.is_loading();
+            if !frame.wait || !self.loading {
+                return Ok(commands);
             }
-            None => Default::default(),
-        };
-        snapshot.insert(frame.camera);
-        let view = snapshot.view();
-        self.composer.compose(gpu, target, &view)
+            gpu.queue.submit(commands);
+        }
+        Ok(Vec::new())
+    }
+
+    fn is_loading(&self) -> bool {
+        self.loading
     }
 
     fn problem(&self) -> Option<&str> {
-        self.problem
-            .as_deref()
-            .or_else(|| self.composer.problems().last())
+        #[cfg(feature = "voxel")]
+        let problem = self.problem.as_deref().or(self.world_problem.as_deref());
+        #[cfg(not(feature = "voxel"))]
+        let problem = self.problem.as_deref();
+        problem.or_else(|| self.composer.problems().last())
     }
 
     fn ui(&self) -> UiView {

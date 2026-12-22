@@ -7,6 +7,8 @@ guarding the basics. Tracking issue: #69.
 
 ## Voxel fixture (MattMC-shaped): `examples/voxel-blocks`
 
+It is a normal Quasar game: a plugin and a scene with a
+[`VoxelWorld`](block-worlds.md), run by the engine's loop, loading and renderer.
 What it models from MattMC:
 
 * A 20 Hz server tick that runs in an `Ordered` schedule, with mobs as ECS

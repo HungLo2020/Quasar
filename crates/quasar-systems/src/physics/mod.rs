@@ -38,7 +38,11 @@
 //! systems, in steps of at most 1/60 s ([`PhysicsSettings::steps_per_second`])
 //! however slow the game ticks.
 
+#[cfg(all(feature = "physics-3d", feature = "voxel"))]
+mod blocks;
 mod models;
+#[cfg(any(feature = "physics-2d", not(feature = "voxel")))]
+mod no_blocks;
 #[cfg(feature = "physics-3d")]
 mod three;
 #[cfg(feature = "physics-2d")]

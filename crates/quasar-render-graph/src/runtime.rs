@@ -86,12 +86,22 @@ impl RenderDevice {
     }
 }
 
-/// Readback requests for the next frames.
+/// Requests for the next frames.
 #[derive(Resource, Debug, Default, Clone, Copy)]
 pub struct RenderRequests {
     /// Read the pixels of every frame back (offscreen outputs).
     pub readback: bool,
+    /// Measure how long the GPU takes for each frame, where it can
+    /// ([`FrameReport::gpu_frame_nanos`]). Not on a
+    /// submit thread.
+    pub gpu_times: bool,
 }
+
+/// Whether the game's window waits for the screen, which stops the picture
+/// from tearing (a resource). Without it, it does. A game's settings screen
+/// can offer it.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Vsync(pub bool);
 
 /// The most recent finished frame.
 #[derive(Resource, Debug, Default, Clone)]
@@ -127,6 +137,7 @@ struct Windowed {
     gpu: Gpu,
     composer: Composer,
     surface: quasar_frame::FrameSurface,
+    vsync: bool,
 }
 
 enum Mode {
@@ -188,6 +199,7 @@ impl Renderer {
                 gpu,
                 composer,
                 surface,
+                vsync: true,
             })),
             frame: 0,
         })
@@ -223,6 +235,7 @@ impl Renderer {
                     gpu,
                     mut composer,
                     mut surface,
+                    ..
                 } = *w;
                 surface.finish(&gpu)?;
                 composer.release(&gpu)?;
@@ -246,7 +259,10 @@ impl Renderer {
 /// The `Render` system: composes the extracted snapshot.
 pub fn render_frame(world: &mut World) {
     let mut snapshot = std::mem::take(&mut world.resource_mut::<Extracted>().0);
-    let readback = world.resource::<RenderRequests>().readback;
+    let RenderRequests {
+        readback,
+        gpu_times,
+    } = *world.resource::<RenderRequests>();
     let Some(mut renderer) = world.remove_non_send::<Renderer>() else {
         return;
     };
@@ -261,6 +277,7 @@ pub fn render_frame(world: &mut World) {
                 composer,
                 target,
             } = &mut **inline;
+            gpu.set_gpu_timestamps(gpu_times);
             let view = snapshot.view();
             let result = if readback {
                 composer
@@ -295,7 +312,16 @@ pub fn render_frame(world: &mut World) {
                 gpu,
                 composer,
                 surface,
+                vsync,
             } = &mut **w;
+            gpu.set_gpu_timestamps(gpu_times);
+            let wanted = world.get_resource::<Vsync>().is_none_or(|v| v.0);
+            if wanted != *vsync {
+                *vsync = wanted;
+                if let Err(e) = surface.set_vsync(gpu, wanted) {
+                    eprintln!("the screen can't change vsync: {e}");
+                }
+            }
             let view = snapshot.view();
             if let Some(size) = world.get_resource::<quasar_runtime::WindowSize>()
                 && size.width > 0

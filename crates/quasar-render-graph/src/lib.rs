@@ -253,6 +253,11 @@ pub trait RenderFeature: Any {
     fn problems(&self) -> &[String] {
         &[]
     }
+    /// Whether something it should draw is still on its way, so that the
+    /// next frame may show more. [`standard::screenshot`] waits for it.
+    fn is_loading(&self) -> bool {
+        false
+    }
     /// Called when the output size changes.
     fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) -> GraphicsResult<()> {
         let _ = (gpu, width, height);
@@ -375,6 +380,13 @@ impl Composer {
     /// The post-process, to change its parameters.
     pub fn post_mut(&mut self) -> Option<&mut (dyn pipeline::PostProcess + 'static)> {
         self.post.as_deref_mut()
+    }
+
+    /// Whether a feature still [loads](RenderFeature::is_loading)
+    /// something.
+    pub fn is_loading(&self) -> bool {
+        let mut on = self.slots.iter().filter(|s| s.enabled);
+        on.any(|s| s.feature.is_loading())
     }
 
     /// Feature names in run order.

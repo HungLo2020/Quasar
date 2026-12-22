@@ -54,7 +54,10 @@ fn app(threaded: bool) -> App {
     let mut app = App::new();
     app.add_plugins(RenderGraphPlugin)
         .add_systems(Extract, extract)
-        .insert_resource(RenderRequests { readback: true });
+        .insert_resource(RenderRequests {
+            readback: true,
+            ..Default::default()
+        });
     let gpu = Gpu::headless().unwrap();
     app.insert_resource(RenderDevice::from_gpu(&gpu));
     let composer = || {

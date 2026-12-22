@@ -7,10 +7,11 @@ use quasar_replicate::{
     Channel, Client, EndpointConfig, Event, ListenLink, MemoryTransport, Server,
 };
 use quasar_runtime::prelude::*;
+use quasar_systems::voxel::Voxels;
 use std::collections::VecDeque;
 use std::thread;
 use std::time::{Duration, Instant};
-use voxel_blocks::server::{Blocks, ServerSettings, server_app};
+use voxel_blocks::server::{ServerSettings, server_app};
 
 fn settings() -> ServerSettings {
     ServerSettings {
@@ -143,11 +144,11 @@ struct Requests {
 
 fn serve_requests(
     mut requests: ResMut<Requests>,
-    blocks: Res<Blocks>,
+    blocks: Query<&Voxels>,
     mut work: ResMut<BetweenTicksWork>,
 ) {
     if let Some((x, z)) = requests.queue.pop_front() {
-        let _ = blocks.0.has_column(x, z);
+        let _ = blocks.iter().any(|b| b.has_column(x, z));
         thread::sleep(Duration::from_millis(1));
         requests.served += 1;
         requests.queue.push_back((x, z));
@@ -164,9 +165,7 @@ fn overloaded_server(policy: FixedRate) -> App {
             queue: (0..64).map(|i| (i % 8, i / 8)).collect(),
             served: 0,
         })
-        .add_systems(FixedTick, |_: Res<Blocks>| {
-            thread::sleep(Duration::from_millis(70))
-        })
+        .add_systems(FixedTick, || thread::sleep(Duration::from_millis(70)))
         .add_systems(BetweenTicks, serve_requests);
     app
 }

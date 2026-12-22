@@ -178,6 +178,11 @@ if let Some(reason) = driver.closed() {
   pause never counts as an idle timeout.
 - `close(reason)` first writes what was flushed, for at most `close_timeout`;
   `close_and_join` also waits for that. Dropping the driver closes it.
+- It runs a `PacketLink` too, so a game can treat its own listen server like a
+  remote one. Both are a `Connection`: a packet function that is generic over
+  it (`fn handle<C: Connection>(connection: &mut C, ...)`) works for either,
+  while `run` and `spawn_with` still give the concrete type, for ciphers and
+  the like.
 - `written()`, `stats()` and `try_next_packet()` work as on the connection.
   `wait(timeout)` lets another thread of the game sleep until there is a
   packet.
@@ -186,7 +191,9 @@ A game with its own loop can sleep too. `StreamConnection::wait(&config,
 timeout)` returns when there is something to read, a blocked write fits again,
 the connection closed, a `waker()` was used from another thread, or the time is
 over. After each wait, call `update` and take every packet. `PacketLink` has
-the same `wait` and `waker`, with its simulated latency included. A game's own
+the same `wait` and `waker`, with its simulated latency included. The two ends
+of a link normally share the clock given to `update`; an end on its own thread
+calls `use_real_time` once instead, which a `StreamDriver` does for it. A game's own
 `ByteStream` gets all this by implementing `WaitStream`, with `Waiter::tcp` for
 the socket underneath or `Waiter::told` when there is none.
 

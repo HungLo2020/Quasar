@@ -611,12 +611,13 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             named(
                 "Test the engine layer crates",
                 """
-                    cargo test --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-components -p quasar -p engine-hello -p editor-hello -p editor-hello-editor
+                    cargo test --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-components -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor
                     cargo test --locked -p quasar-world --all-features
-                    cargo test --locked -p quasar-voxel-world -p quasar-brush -p quasar-bridge -p host-driven -p quasar-replicate -p quasar-script
+                    cargo test --locked -p quasar-voxel-world --all-features
+                    cargo test --locked -p quasar-brush -p quasar-bridge -p host-driven -p quasar-replicate -p quasar-script
                     cargo test --locked -p quasar-script --all-features
                     cargo test --locked -p quasar-systems --all-features
-                    for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap building,physics-2d building,physics-3d particles sprites sound sound-device ui; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
+                    for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap building,physics-2d building,physics-3d particles sprites sound sound-device ui voxel voxel-tools; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
                     cargo test --locked -p quasar-editor --all-features
                     cargo test --locked -p quasar-editor --features terminal --test code_panels -- --ignored
                     cargo test --locked -p quasar-memory --all-features
@@ -640,7 +641,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             named(
                 "Lint the engine layer crates",
                 """
-                    cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-brush -p quasar-bridge -p quasar-render-graph -p quasar-replicate -p quasar-script -p quasar-systems -p quasar-editor -p quasar-memory -p host-driven -p quasar -p engine-hello -p editor-hello -p editor-hello-editor --all-targets --all-features -- -D warnings
+                    cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-brush -p quasar-bridge -p quasar-render-graph -p quasar-replicate -p quasar-script -p quasar-systems -p quasar-editor -p quasar-memory -p host-driven -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor --all-targets --all-features -- -D warnings
                     cargo clippy --locked -p quasar-ecs -p quasar-runtime --all-targets --no-default-features -- -D warnings
                 """,
             ),
@@ -656,9 +657,11 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     xvfb-run -a cargo test --locked -p voxel-blocks --test render -- --include-ignored --test-threads=1
                     cargo test --locked -p nightwatch --no-default-features --test map --test slots
                     cargo test --locked -p voxel-blocks --test editor
+                    cargo test --locked -p voxel-blocks-editor --test world -- --include-ignored
+                    cargo run --locked -p quasar-render-graph --features standard --example own_step -- /tmp/own-step.png
                     cargo test --locked -p voxel-blocks --test editor_stress -- --ignored --nocapture
                     cargo test --locked -p nightwatch --no-default-features --test editor
-                    for f in voxel brush tilemap animation; do cargo clippy --locked -p quasar-editor --all-targets --features $f -- -D warnings || exit 1; done
+                    for f in voxel gui,voxel brush tilemap animation; do cargo clippy --locked -p quasar-editor --all-targets --features $f -- -D warnings || exit 1; done
                     xvfb-run -a cargo test --locked -p nightwatch --test props -- --include-ignored --nocapture --test-threads=1
                     cargo test --locked -p pong --bin pong scripted
                     cargo run --locked -p voxel-blocks -- --server --autoplay --ticks 200

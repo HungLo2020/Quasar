@@ -1,0 +1,8 @@
+# The project file the editor looks for (in this folder or above).
+name = "voxel-blocks"
+main_scene = "scenes/main.scene.json"
+assets = "assets"
+# Play as a separate process (Play menu, or the `play` action with
+# process=true): the editor fills in {scene} and {addr}.
+play_command = ["cargo", "run", "--release", "-p", "voxel-blocks", "--", "--scene", "{scene}", "--remote", "{addr}"]
+play_watch = ["src", "content"]

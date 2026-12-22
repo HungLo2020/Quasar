@@ -13,7 +13,16 @@ default = []
 tools = ["dep:quasar-tools", "dep:quasar-runtime", "dep:quasar-ecs", "dep:quasar-components", "quasar-scene/ecs"]
 # Domain tools (editor plugins for Quasar content kinds); see src/tools.
 tilemap = ["dep:quasar-tilemap"]
-voxel = ["dep:quasar-voxel-world"]
+voxel = [
+    "tools",
+    "dep:quasar-voxel-world",
+    "quasar-voxel-world/live",
+    "dep:quasar-voxel",
+    "dep:quasar-systems",
+    "quasar-systems/voxel-tools",
+    "dep:quasar-components",
+    "dep:quasar-math",
+]
 brush = ["dep:quasar-brush"]
 animation = ["dep:quasar-animation", "quasar-animation/serde"]
 domain-tools = ["tilemap", "voxel", "brush", "animation"]
@@ -86,6 +95,7 @@ quasar-render-3d = { workspace = true, optional = true, features = ["native"] }
 quasar-components = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-tilemap = { workspace = true, optional = true }
+quasar-voxel = { workspace = true, optional = true }
 quasar-voxel-world = { workspace = true, optional = true }
 quasar-brush = { workspace = true, optional = true }
 quasar-animation = { workspace = true, optional = true }
@@ -100,6 +110,9 @@ quasar-runtime.workspace = true
 quasar-components.workspace = true
 tempfile.workspace = true
 quasar-render-graph = { workspace = true, features = ["standard"] }
+quasar-math.workspace = true
+quasar-systems = { workspace = true, features = ["voxel-tools"] }
+quasar-voxel.workspace = true
 quasar-voxel-world.workspace = true
 quasar-tilemap.workspace = true
 quasar-animation = { workspace = true, features = ["serde"] }
@@ -111,6 +124,10 @@ required-features = ["tools"]
 [[test]]
 name = "gui"
 required-features = ["gui"]
+
+[[test]]
+name = "voxel_world"
+required-features = ["voxel"]
 
 [[test]]
 name = "code_panels"

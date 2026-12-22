@@ -26,7 +26,8 @@ use quasar_replicate::{
 use quasar_runtime::prelude::*;
 use std::sync::Arc;
 
-use crate::server::{Blocks, Mob, NextInput, ServerSettings, server_app};
+use crate::game::{self, NextInput, home};
+use crate::server::{Mob, ServerSettings, server_app};
 use crate::world::Input;
 
 /// The client name that drives the player; all others are bots.
@@ -317,7 +318,7 @@ fn tick_avatars(world: &mut World) {
             let (sin, cos) = (avatar.heading.sin(), avatar.heading.cos());
             let x = avatar.position[0] + f64::from(cos) * 0.2;
             let z = avatar.position[2] + f64::from(sin) * 0.2;
-            let terrain = &world.resource::<Blocks>().0.terrain;
+            let terrain = &home(world).1.terrain;
             let y = terrain.height(x.floor() as i32, z.floor() as i32) + 1;
             avatar.position = [x, f64::from(y), z];
         }
@@ -472,10 +473,9 @@ impl<T: Transport> NetServer<T> {
             }
             let world = self.app.world_mut();
             let position = {
-                let blocks = &world.resource::<Blocks>().0;
-                let p = blocks.player.position;
+                let (_, p) = game::player(world);
                 let (x, z) = (p.x.floor() as i32, p.z.floor() as i32);
-                IVec3::new(x, blocks.terrain.height(x, z) + 1, z)
+                IVec3::new(x, home(world).1.terrain.height(x, z) + 1, z)
             };
             let id = world.resource_mut::<NetworkIds>().allocate();
             let avatar = world
@@ -571,12 +571,11 @@ impl Status {
 }
 
 fn status(world: &World, tick: u32) -> Status {
-    let blocks = &world.resource::<Blocks>().0;
-    let p = blocks.player.position;
+    let (_, p) = game::player(world);
     Status {
         tick,
         player: [p.x, p.y, p.z],
-        world_hash: blocks.state_hash(),
+        world_hash: game::state_hash(world),
     }
 }
 

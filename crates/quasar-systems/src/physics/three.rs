@@ -3,7 +3,30 @@ use quasar_physics::dim3::{PhysicsWorld, Pose};
 use quasar_physics::rapier3d as rapier;
 use rapier::math::{AngVector, Rotation, Vector};
 
+#[cfg(feature = "voxel")]
+use super::blocks::{Blocks, Mover, Style};
+#[cfg(not(feature = "voxel"))]
+use super::no_blocks::{Blocks, Mover, Style};
+
 const DIM: usize = 3;
+
+/// How blocks feel: like a collider with nothing set.
+#[cfg(feature = "voxel")]
+fn style(groups: InteractionGroups, like: &Collider) -> Style {
+    Style {
+        friction: like.friction,
+        friction_rule: CoefficientCombineRule::Min,
+        bounce: like.bounce,
+        bounce_rule: CoefficientCombineRule::Max,
+        groups,
+        types: ActiveCollisionTypes::all() - ActiveCollisionTypes::FIXED_FIXED,
+    }
+}
+
+#[cfg(not(feature = "voxel"))]
+fn style(_: InteractionGroups, _: &Collider) -> Style {
+    Style
+}
 
 fn vector(v: Vec3) -> Vector {
     v
