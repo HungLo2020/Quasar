@@ -694,6 +694,22 @@ fn art_editor(dir: &std::path::Path) -> Editor {
 }
 
 #[test]
+fn a_material_dropped_on_something_is_what_it_is_made_of() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Person::with(art_editor(dir.path()));
+    let line = r#"node.create id=box components={"Transform":{},"Mesh":{}}"#;
+    let add = ActionRequest::parse_command(line).unwrap();
+    p.editor.perform(add).unwrap();
+    let (from, to) = (p.at("asset:oak.material.json"), p.at("viewport"));
+    p.drag(from, to, PointerButton::Primary);
+    assert_eq!(
+        p.editor.scene().get("box:Material.file"),
+        Some(&json!("oak.material.json"))
+    );
+    assert_eq!(p.editor.scene().nodes.len(), 1);
+}
+
+#[test]
 fn models_and_pictures_are_placed_by_dragging() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Person::with(art_editor(dir.path()));
@@ -744,7 +760,8 @@ fn models_and_pictures_are_placed_by_dragging() {
     assert_eq!(get(&p, "box:Material.file"), oak);
     p.wait();
     let from = p.at("asset:oak.material.json");
-    p.drag(from, view, PointerButton::Primary);
+    let beside = Vec2::new(view.x + 200.0, view.y + 60.0);
+    p.drag(from, beside, PointerButton::Primary);
     assert_eq!(get(&p, "oak:Material.file"), oak);
     assert_eq!(get(&p, "oak:Mesh.shape"), Some(json!("sphere")));
     assert_eq!(get(&p, "oak:Material.metal"), Some(json!(0.0)));

@@ -1112,13 +1112,17 @@ impl Workbench {
             && view.rect.contains(point)
         {
             if self.placeable(&item) {
-                let at = self.landing(editor, &view, p, &item.path);
-                let action = EditorAction::AssetInstance {
+                let world = self.world(editor);
+                let hidden = &editor.state().hidden;
+                let below = crate::marks::meets(editor, &world, view.ray(p), hidden)
+                    .filter(|_| view.mode == ViewMode::ThreeD);
+                let made = below.and_then(|(_, id)| made_of(editor, &id, &item.path));
+                let action = made.unwrap_or_else(|| EditorAction::AssetInstance {
+                    at: self.landing(editor, &view, p, &item.path),
                     path: item.path,
                     id: None,
                     parent: None,
-                    at,
-                };
+                });
                 self.perform_action(editor, action);
             }
             return;
@@ -1130,26 +1134,15 @@ impl Workbench {
                 let h = self.theme.row_height * self.scale;
                 let row = ((p[1] - tree.y) / h).floor().max(0.0) as usize + self.tree_scroll();
                 let parent = self.tree_rows.get(row).map(|r| r.id.clone());
-                // On something that is drawn, a material is what it is made of.
-                let mesh = parent.as_deref().filter(|id| {
-                    let has = |n: &quasar_scene::Node| n.components.contains_key("Mesh");
-                    editor.scene().node(id).is_some_and(has)
+                let made = parent
+                    .as_deref()
+                    .and_then(|id| made_of(editor, id, &item.path));
+                let action = made.unwrap_or(EditorAction::AssetInstance {
+                    path: item.path,
+                    id: None,
+                    parent,
+                    at: None,
                 });
-                let action = match mesh {
-                    Some(id) if Placeable::of(&item.path) == Some(Placeable::Material) => {
-                        EditorAction::Edit(EditCommand::SetComponent {
-                            id: id.to_owned(),
-                            component: "Material".into(),
-                            value: json!({"file": item.path}),
-                        })
-                    }
-                    _ => EditorAction::AssetInstance {
-                        path: item.path,
-                        id: None,
-                        parent,
-                        at: None,
-                    },
-                };
                 self.perform_action(editor, action);
             }
             return;
@@ -5428,6 +5421,20 @@ fn choice_edit(
     let (field, value) = choices::choose(editor.schema(), component, value, field, option, data)?;
     let dot = if field.is_empty() { "" } else { "." };
     Some((format!("{id}:{component}{dot}{field}"), value))
+}
+
+/// The edit that makes `id` of the material `file`: if that is a material,
+/// and the node is a mesh.
+fn made_of(editor: &Editor, id: &str, file: &str) -> Option<EditorAction> {
+    let node = editor.scene().node(id)?;
+    let fits = Placeable::of(file) == Some(Placeable::Material);
+    (fits && node.components.contains_key("Mesh")).then(|| {
+        EditorAction::Edit(EditCommand::SetComponent {
+            id: id.to_owned(),
+            component: "Material".into(),
+            value: json!({ "file": file }),
+        })
+    })
 }
 
 /// The edit that puts the asset `file` in the field at `address`, whose

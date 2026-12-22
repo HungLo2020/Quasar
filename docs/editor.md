@@ -307,7 +307,8 @@ below).
 - **Move, turn and size** with the gizmo; numbers beside the pointer say how
   far. Snap in the toolbar rounds to steps, and holding Ctrl turns that around.
 - **Put things down**: End drops the selection onto what is below it. A model,
-  prefab or picture dragged from Assets stands on what is under the pointer.
+  prefab or picture dragged from Assets stands on what is under the pointer. A
+  [material](realistic-lighting.md#materials-in-files) becomes what that is made of.
 - **Aim a camera or a light**: fly to where it should be, then Edit > Move to
   the view's camera. View > Look through selection does the opposite.
 
