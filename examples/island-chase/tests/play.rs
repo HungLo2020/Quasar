@@ -83,6 +83,16 @@ fn keys_walk_and_water_stops() {
     }
     let x = at(&app, player).x;
     assert!((x - 8.5).abs() < 0.3, "{x}");
+    let animation = app.world().get::<Animation>(player).unwrap();
+    assert_eq!(animation.clip, "walk");
+    // Every step leaves a little dust (and the fire burns).
+    let world = app.world_mut();
+    let mut effects = world.query::<&Particles>();
+    let dust = effects
+        .iter(world)
+        .filter(|p| p.file.contains("dust"))
+        .count();
+    assert!((1..=4).contains(&dust), "{dust}");
     for _ in 0..180 {
         step(&mut app);
     }

@@ -1119,7 +1119,7 @@ impl Workbench {
         let ok = Placeable::of(&item.path).is_some();
         if !ok {
             self.status = format!(
-                "{} can't be added to the scene (models, .png pictures and scenes can)",
+                "{} can't be added to the scene (models, pictures, sprite sheets, tile maps, effects and scenes can)",
                 item.path
             );
             self.generation += 1;
@@ -1793,7 +1793,7 @@ impl Workbench {
         self.code.paint_key(editor).hash(&mut h);
         // Animated tool drawing (such as animated tiles) changes with time.
         let now = crate::plugin::preview_ms();
-        // So do particles, which play in the scene that is being edited.
+        // So do particles and sprites, which play in the scene that is being edited.
         if moving(editor) {
             (now / 33).hash(&mut h);
         }
@@ -4617,8 +4617,19 @@ fn moving(editor: &Editor) -> bool {
     let hidden = &editor.state().hidden;
     (editor.scene().nodes.iter())
         .filter(|n| !hidden.contains(&n.id))
-        .filter_map(|n| n.components.get("Particles"))
-        .any(|p| p["playing"].as_bool() != Some(false))
+        .any(|n| {
+            let plays = |c: &str| {
+                let c = n.components.get(c);
+                c.is_some_and(|c| c["playing"].as_bool() != Some(false))
+            };
+            let sheet = |s: &Value| {
+                s["image"]
+                    .as_str()
+                    .is_some_and(|i| i.ends_with(crate::assets::SHEET))
+            };
+            plays("Particles")
+                || plays("Animation") && n.components.get("Sprite").is_some_and(sheet)
+        })
 }
 
 /// Components Quasar defines (their code is not in the game, so the code
@@ -4657,6 +4668,11 @@ const BUILT_IN_COMPONENTS: &[&str] = &[
     "UiToggle",
     "UiTextBox",
     "UiChoice",
+    "UiSlot",
+    "UiSlots",
+    "UiTip",
+    "Inventory",
+    "Piece",
 ];
 
 /// Inspector rows for a component value. Paths are field addresses
@@ -4817,12 +4833,15 @@ pub fn property_rows(
     out
 }
 
-/// The clips of a node's model, as what `Animation.clip` can be.
+/// The clips of a node's model or sprite sheet, as what `Animation.clip` can be.
 pub fn clip_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
     let address = format!("{node}:Animation.clip");
-    let model = (editor.scene().node(node))
-        .and_then(|n| n.components.get("Mesh"))
-        .and_then(|m| m["shape"]["model"].as_str());
+    let model = editor.scene().node(node).and_then(|n| {
+        let sheet = n.components.get("Sprite").and_then(|s| s["image"].as_str());
+        let model = n.components.get("Mesh");
+        let model = model.and_then(|m| m["shape"]["model"].as_str());
+        model.or(sheet.filter(|s| s.ends_with(crate::assets::SHEET)))
+    });
     let Some(row) = rows.iter_mut().find(|r| r.path == address) else {
         return;
     };

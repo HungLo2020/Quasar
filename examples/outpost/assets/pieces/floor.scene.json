@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "name": "floor",
+  "nodes": [
+    {
+      "id": "planks",
+      "components": {
+        "Transform": {"translation": [0, 0.1, 0], "scale": [4, 0.2, 4]},
+        "Mesh": {"color": [0.6, 0.45, 0.3, 1]},
+        "Collider": {}
+      }
+    }
+  ]
+}

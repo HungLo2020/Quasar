@@ -1,0 +1,47 @@
+{
+  "floor": {
+    "name": "Floor",
+    "scene": "pieces/floor.scene.json",
+    "size": [4, 0.2, 4],
+    "slope": 15,
+    "sockets": [
+      {"at": [0, 0.2, 2], "turn": 0, "kind": "edge", "takes": ["foot"], "spin": 180},
+      {"at": [2, 0.2, 0], "turn": 90, "kind": "edge", "takes": ["foot"], "spin": 180},
+      {"at": [0, 0.2, -2], "turn": 180, "kind": "edge", "takes": ["foot"], "spin": 180},
+      {"at": [-2, 0.2, 0], "turn": 270, "kind": "edge", "takes": ["foot"], "spin": 180},
+      {"at": [0, 0, 2], "turn": 0, "kind": "side", "takes": ["side"]},
+      {"at": [2, 0, 0], "turn": 90, "kind": "side", "takes": ["side"]},
+      {"at": [0, 0, -2], "turn": 180, "kind": "side", "takes": ["side"]},
+      {"at": [-2, 0, 0], "turn": 270, "kind": "side", "takes": ["side"]}
+    ]
+  },
+  "wall": {
+    "name": "Wall",
+    "scene": "pieces/wall.scene.json",
+    "size": [3.7, 3, 0.2],
+    "needs_socket": true,
+    "sockets": [
+      {"kind": "foot"},
+      {"at": [0, 3, 0], "turn": 0, "takes": ["side"]},
+      {"at": [0, 3, 0], "turn": 180, "takes": ["side"]}
+    ]
+  },
+  "doorway": {
+    "name": "Doorway",
+    "scene": "pieces/doorway.scene.json",
+    "size": [3.7, 3, 0.2],
+    "needs_socket": true,
+    "sockets": [
+      {"kind": "foot"},
+      {"at": [0, 3, 0], "turn": 0, "takes": ["side"]},
+      {"at": [0, 3, 0], "turn": 180, "takes": ["side"]}
+    ]
+  },
+  "chest": {
+    "name": "Chest",
+    "scene": "pieces/chest.scene.json",
+    "size": [1, 0.8, 0.7],
+    "slope": 10,
+    "support": true
+  }
+}

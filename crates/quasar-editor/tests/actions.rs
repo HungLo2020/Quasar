@@ -121,6 +121,13 @@ fn samples() -> Vec<EditorAction> {
         A::AssetClips {
             path: "a.glb".into(),
         },
+        A::AssetSheet {
+            path: "a.png".into(),
+            width: 16,
+            height: 16,
+            margin: 0,
+            spacing: 0,
+        },
         A::ViewUi { shown: false },
         A::AssetRename {
             from: "a.png".into(),

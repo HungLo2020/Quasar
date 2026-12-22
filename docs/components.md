@@ -27,8 +27,9 @@ app.add_plugins((
 | Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look` ([the standard renderer](render-graph.md#standard-renderer)) |
 | Physics | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
 | Finding a way | `Agent` |
+| Items and building | `Inventory`, `Piece` |
 | Sound | `Sound`, `SoundListener` |
-| On-screen UI | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice` |
+| On-screen UI | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiSlot`, `UiSlots`, `UiTip` |
 
 In a scene file, fields that are left out have their usual value:
 
@@ -89,6 +90,61 @@ fn run(mut foxes: Query<(&Velocity, &mut Animation)>) {
 the clip is. Without a name the first clip plays. The inspector shows the
 model's clips in a drop-down; `cargo editor` action `asset.clips {"path":
 "fox.glb"}` lists them.
+
+## Sprite sheets
+
+A sheet is a picture with many frames, and a small `.sprites.json` file that
+says how it is cut and which clips the frames make:
+
+```json
+{
+  "image": "sprites/hero.png",
+  "frame": [16, 24],
+  "clips": {
+    "idle": { "frames": [0, 1], "fps": 3 },
+    "run": { "frames": [4, 5, 6, 7], "events": { "1": "step", "3": "step" } }
+  }
+}
+```
+
+Name the file where a picture would go, and add an `Animation` to play a clip:
+
+```json
+"Sprite": { "image": "sprites/hero.sprites.json", "smooth": false },
+"Animation": { "clip": "idle" }
+```
+
+Frames are counted from 0 at the top left, row by row. `margin` and `spacing`
+are for sheets with pixels around or between them, `times` gives every frame its
+own number of seconds, and `areas` lists frames that differ in size.
+[`SpriteSheet`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-components/src/sprites.rs)
+explains every field. `smooth: false` keeps pixel art sharp. Without an
+`Animation`, `frame` says which frame to show.
+
+`play`, `play_once` and `AnimationState` work as they do for models; only
+fading is left out. A clip can also tell the game when it comes to a frame, so
+that the sound of a step is heard when the foot is down:
+
+```rust
+fn steps(mut events: MessageReader<AnimationEvent>) {
+    for event in events.read().filter(|e| e.event == "step") {
+        println!("{} put a foot down", event.entity);
+    }
+}
+```
+
+`events` are counted by the place in `frames`, from 0. Clips move on with the
+ticks, so events also come on a server that draws nothing. The standard
+renderer adds all of this. A server without it uses the feature `sprites` and
+`SpritePlugin`.
+
+Sprites from the same picture are drawn together, so thousands of them cost
+little. A PNG that is only a collection of pictures needs no sheet: `area` picks
+the part to show, in pixels.
+
+In the editor, `asset.sheet {"path": "sprites/hero.png", "width": 16, "height":
+24}` makes a sheet of a picture to start from. Dropped into a scene, a sheet
+plays while you edit, and a changed file shows within a second.
 
 ## Tile maps
 
@@ -364,3 +420,135 @@ scene file, and the code has only the rules.
 
 For debug tools and editors that build a UI in code each frame, use
 [`quasar-ui`](ui.md) itself.
+
+## Items and slots
+
+`Inventory` keeps stacks of items in slots: a backpack, a chest, a furnace. What
+an item is and does is up to the game, which calls it by a name.
+
+```json
+{ "id": "player", "name": "player", "components": {
+    "Inventory": { "size": 24, "stacks": [{ "item": "wood", "count": 12 }] } } },
+{ "id": "hotbar", "components": {
+    "UiPlace": { "anchor": "bottom" },
+    "UiSlots": { "inventory": "player", "count": 8, "columns": 8, "selected": 0 } } }
+```
+
+`UiSlots` shows the slots of the entity with that name, or of `entity` when code
+sets it (the chest just opened). They work by themselves, in a menu and outside:
+
+| | Mouse | Keyboard, in a menu | Gamepad, in a menu |
+|---|---|---|---|
+| Take a stack, or put it down | drag, or click twice | Enter | A |
+| Take half, or put down one | right button | Ctrl+Enter | X |
+| Send it to the other slots on the screen | Shift+click | Shift+Enter | Y |
+| Let go | click where it was | Escape | B |
+
+What someone picked up stays in its slot until it is put down, so closing a menu
+or leaving the game loses nothing. Something dragged out of the UI sends a
+`DropItems`; a game that lets things be thrown away takes them out and puts them
+in the world.
+
+A JSON file says what items look like and how many fit in a slot:
+
+```json
+{
+  "wood": { "name": "Wood", "tip": "From trees.", "image": "items/wood.png", "stack": 50 },
+  "coal": { "name": "Coal", "image": "items/coal.png", "tags": ["fuel"] }
+}
+```
+
+```rust
+app.insert_resource(ItemKinds::read(assets.join("items.json"))?);
+```
+
+[`ItemKind`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-components/src/items.rs)
+explains every field; `area` takes a part of a bigger picture. In code, an
+inventory never loses or copies anything. What does not fit comes back:
+
+```rust
+let left = inventory.add(ItemStack::new("wood", 20), &kinds); // None: all of it fit
+if inventory.remove("wood", 6) { /* paid */ }
+```
+
+* `ItemStack::data` holds anything else about an item, such as wear. Only items
+  with the same data stack.
+* `only` limits a slot: `{"0": ["fuel"]}` takes items with that name or tag, and
+  an empty list is a slot to take from only.
+* `MoveItems` is the message the slots send. A script or an AI can send it too. In
+  a multiplayer game the client sends the same to its server, which checks it and
+  calls `MoveItems::apply`.
+
+`UiSlot` is a single slot. Without an `inventory` it is a button with a picture
+and a number, for recipes and shops. `UiTip` beside any part of the UI shows more
+about it while the mouse is there, or the keyboard is on it, and always stays on
+the screen.
+
+## Building
+
+`BuildPlugin` (feature `building`, with physics) lets players put pieces
+together: floors, walls, doors, machines. A JSON file says what there is:
+
+```json
+{
+  "floor": {
+    "scene": "pieces/floor.scene.json", "size": [4, 0.2, 4],
+    "sockets": [
+      { "at": [0, 0.2, 2], "turn": 0, "kind": "edge", "takes": ["foot"], "spin": 180 },
+      { "at": [0, 0, 2], "turn": 0, "kind": "side", "takes": ["side"] }
+    ]
+  },
+  "wall": {
+    "scene": "pieces/wall.scene.json", "size": [3.7, 3, 0.2], "needs_socket": true,
+    "sockets": [{ "kind": "foot" }]
+  }
+}
+```
+
+A piece is a scene file with its looks and `Collider`s, and `size` is the room it
+needs. Two pieces join where a socket of the new one is of a `kind` that a socket
+of the standing one `takes`; they meet there face to face. Here a wall goes on the
+edge of a floor and floors lie side by side. Make `size` a little smaller than the
+piece where neighbours may overlap, as walls do in a corner.
+
+```rust
+app.insert_resource(PieceKinds::read(assets.join("pieces.json"))?);
+
+fn click(input: Res<Input>, mut build: ResMut<BuildMode>, mut actions: MessageWriter<BuildAction>) {
+    build.piece = Some("wall".into()); // None stops building
+    if input.0.pressed(Key::KeyR) {
+        build.turn += 90.0;
+    }
+    if input.0.mouse_pressed(MouseButton::Left) {
+        actions.write(BuildAction::Place);
+    }
+}
+```
+
+While `piece` is set, a see-through preview shows where it would go, green where
+it fits and red where it doesn't. `ghost` in `BuildMode` has the place and what is
+wrong with it.
+
+* **Where:** at what the camera looks at, the mouse (`Aim::Mouse`), or any place a
+  script or an AI says (`Aim::At`). It joins a piece near there, or else goes on
+  the surface. `grid` keeps places on multiples of a size.
+* **What is wrong:** something is in the way, the floor is too steep (`slope`), it
+  goes on another kind of surface (`on`: floor, wall or ceiling), nothing holds it
+  up (`support`), or it has to join something (`needs_socket`).
+* **The game's own rules:** a system between `BuildSystems::Aim` and
+  `BuildSystems::Act` calls `build.refuse("Not enough wood")`.
+* **What it costs:** `Built` and `Unbuilt` say when a piece came or went.
+* `BuildAction::Remove` takes a piece away, such as `BuildMode::target`, the one
+  the player looks at. `Undo` takes back the last step, and `BuildMode::undo` says
+  what that would be.
+
+A built piece is an entity with a `Piece`, and its scene is below it. Pieces can
+also be placed in a scene file that way, and others will join them.
+
+It works the same in a 2D game, on X and Y. To build blocks or tiles, set `grid`
+to their size and `grid_offset` to where their middles are, and leave `scene`
+empty: the preview is a box, and `Built` says where the game puts its block.
+
+[Outpost](https://github.com/HungLo2020/Quasar/tree/main/examples/outpost) is a
+small game with all of this: take wood, make walls, and build a hut with a chest
+in it.

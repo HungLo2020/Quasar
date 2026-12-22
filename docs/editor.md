@@ -372,7 +372,7 @@ A new project needs no rendering code: the scene's `Camera`, `Mesh`,
 `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look` and
 `Ui...` components (from `quasar-components`, see [Game components](components.md)) are drawn by Quasar's standard renderer, which the template adds with
 `StandardRenderPlugin` (see [render-graph.md](render-graph.md#standard-renderer)),
-in the game's window and in the editor's viewport alike. Particles play while
+in the game's window and in the editor's viewport alike. Particles and sprite sheets play while
 you edit, and a painted and saved tile map shows within a second.
 
 The viewport draws the scene with **the game's own renderer**, on the
@@ -444,8 +444,10 @@ agent alike:
 
 | Action | What it does |
 |---|---|
-| `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, a picture (`.png`) a `Sprite` one unit tall in its own proportions, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a scene a prefab instance |
+| `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, a picture (`.png`) a `Sprite` one unit tall in its own proportions, a sprite sheet (`.sprites.json`) a `Sprite` with an `Animation`, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a scene a prefab instance |
 | `asset.references {path}` | every component field, instance and override in the open scene and in the project's other scene files that names `path` (or a file inside the folder `path`), as an asset reference or as plain text (`Mesh.texture`) |
+| `asset.clips {path}` | the clips in a model or [sprite sheet](components.md#sprite-sheets), and how long each is |
+| `asset.sheet {path, width, height, margin?, spacing?}` | makes a sprite sheet of a picture: writes a `.sprites.json` beside it, with the size of a frame and one clip of all frames |
 | `asset.rename {from, to}` | renames a file or folder on disk and rewrites every reference to it: other scene files are rewritten on disk, and the open scene changes as one undoable edit. It refuses a missing source, an existing target and a folder moved into itself |
 
 Dropping a tile is one of these actions: in the viewport it is

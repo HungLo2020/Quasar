@@ -1,0 +1,42 @@
+# Outpost
+
+A small building game. Take wood from trees and stone from rocks, make floors,
+walls, doors and chests of them, and put up a hut. You start with enough for a
+small one.
+
+```sh
+cargo run -p outpost
+cargo run -p outpost -- --ticks 90 --screenshot /tmp/outpost.png
+```
+
+| | Keyboard and mouse | Gamepad |
+|---|---|---|
+| Walk, look, jump | WASD, mouse, Space | sticks, A |
+| What is in your hand | 1 to 8, wheel | bumpers |
+| Build, or take from a tree or rock | left button | right trigger |
+| Remove a piece, turn it, undo | right button, R, Z | left trigger, right and left on the pad |
+| Open a door or a chest | E | X |
+| Backpack, and making things | Tab, then Escape | Select, then Start |
+
+Drag things between the backpack, a chest and the bar, or Shift+click them. Drag
+something out of the menu to throw it away.
+
+What is a file and what is code:
+
+* [scenes/outpost.scene.json](scenes/outpost.scene.json): the land, the trees and
+  the whole UI (`UiSlots`, `UiSlot`, `UiTip`).
+* [assets/items.json](assets/items.json), [recipes.json](assets/recipes.json) and
+  [pieces.json](assets/pieces.json): the items, what they are made of, and how
+  pieces snap together. Each piece is a scene in
+  [assets/pieces](assets/pieces/wall.scene.json).
+* [src/lib.rs](src/lib.rs): walking, taking, making, and what a piece costs.
+* [assets/generate.py](assets/generate.py) draws the pictures of the items.
+
+```sh
+cargo test -p outpost                      # builds a hut and fills a chest
+cargo test -p outpost -- --include-ignored # also draws it (needs a GPU)
+```
+
+Guide: [Items and slots](../../docs/components.md#items-and-slots) and
+[Building](../../docs/components.md#building). All examples:
+[docs/examples.md](../../docs/examples.md).

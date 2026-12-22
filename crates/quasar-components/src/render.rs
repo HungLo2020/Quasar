@@ -10,6 +10,10 @@
 use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::GlobalTransform;
+use crate::sprites::SpriteClip;
+use quasar_math::Vec3;
+
 /// How a [`Camera`] projects the world.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
@@ -101,6 +105,32 @@ impl Camera {
             ..Self::default()
         }
     }
+
+    /// Where a pixel of the picture looks from, and which way: from the
+    /// camera's `place`, for a window of `size` pixels.
+    pub fn ray(&self, place: &GlobalTransform, pixel: [f32; 2], size: [f32; 2]) -> (Vec3, Vec3) {
+        let across = 2.0 * pixel[0] / size[0].max(1.0) - 1.0;
+        let up = 1.0 - 2.0 * pixel[1] / size[1].max(1.0);
+        let shape = size[0].max(1.0) / size[1].max(1.0);
+        let (from, way) = match self.projection {
+            Projection::Perspective { fov_y, .. } => {
+                let half = (fov_y.to_radians() / 2.0).tan();
+                (
+                    Vec3::ZERO,
+                    Vec3::new(across * half * shape, up * half, -1.0),
+                )
+            }
+            Projection::Orthographic { height, .. } => {
+                let half = height / 2.0;
+                (
+                    Vec3::new(across * half * shape, up * half, 0.0),
+                    Vec3::NEG_Z,
+                )
+            }
+        };
+        let way = place.0.transform_vector3(way).normalize_or(Vec3::NEG_Z);
+        (place.0.transform_point3(from), way)
+    }
 }
 
 /// A built-in shape, or a glTF model.
@@ -152,7 +182,8 @@ impl Default for Mesh {
     }
 }
 
-/// Plays an animation of the entity's model ([`Shape::Model`]).
+/// Plays an animation of the entity's model ([`Shape::Model`]), or of its
+/// [`Sprite`]'s sheet.
 ///
 /// Set [`Animation::clip`] to change to another clip; the old one fades into
 /// it. [`AnimationState`], added along with this, tells how far it is.
@@ -174,14 +205,15 @@ impl Default for Mesh {
 #[require(AnimationState)]
 #[serde(default)]
 pub struct Animation {
-    /// The clip's name in the model file; empty plays its first one.
+    /// The clip's name in the model or sheet file; empty plays its first one.
     pub clip: String,
     /// How fast it plays; 2 is twice as fast.
     pub speed: f32,
     /// Start over at the end, instead of holding the last pose.
     pub looping: bool,
     pub playing: bool,
-    /// Seconds the previous clip takes to fade into this one.
+    /// Seconds the previous clip takes to fade into this one. Sprites change
+    /// at once.
     pub fade: f32,
 }
 
@@ -261,6 +293,7 @@ impl AnimationState {
     /// Plays the clip again from its start.
     pub fn restart(&mut self) {
         self.time = 0.0;
+        self.started = false;
     }
 
     /// Moves on by `seconds`. `duration` finds a clip's length.
@@ -270,8 +303,51 @@ impl AnimationState {
         seconds: f32,
         duration: impl Fn(&str) -> Option<f32>,
     ) {
+        self.step(animation, seconds, animation.fade, duration);
+    }
+
+    /// Moves a sprite's animation on by `seconds`, and gives the events of
+    /// its clip it came past.
+    pub fn advance_sprite<'a>(
+        &mut self,
+        animation: &Animation,
+        seconds: f32,
+        clip: Option<&'a SpriteClip>,
+    ) -> Vec<&'a str> {
+        let new = self.clip != animation.clip || !self.started;
+        let before = if new { 0.0 } else { self.time };
+        self.step(animation, seconds, 0.0, |_| clip.map(SpriteClip::duration));
+        let Some(clip) = clip.filter(|c| animation.playing && !c.events.is_empty()) else {
+            return Vec::new();
+        };
+        let count = clip.frames.len() as i64;
+        let from = clip.place_at(before) as i64;
+        // Frames it went on by, also over whole rounds.
+        let mut moved = clip.place_at(self.time) as i64 - from;
+        if animation.looping && self.duration > 0.0 {
+            let after = before + seconds * animation.speed;
+            moved += ((after - self.time) / self.duration).round() as i64 * count;
+        }
+        let most = 4 * count;
+        let start = new.then_some(from);
+        let passed = (1..=moved.abs().min(most)).map(|i| from + i * moved.signum());
+        start
+            .into_iter()
+            .chain(passed)
+            .filter_map(|i| clip.events.get(&(i.rem_euclid(count) as u32)))
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn step(
+        &mut self,
+        animation: &Animation,
+        seconds: f32,
+        fade: f32,
+        duration: impl Fn(&str) -> Option<f32>,
+    ) {
         if self.clip != animation.clip || !self.started {
-            let fades = self.started && animation.fade > 0.0;
+            let fades = self.started && fade > 0.0;
             self.previous = fades.then(|| (std::mem::take(&mut self.clip), self.time));
             self.weight = if fades { 0.0 } else { 1.0 };
             self.clip.clone_from(&animation.clip);
@@ -291,7 +367,7 @@ impl AnimationState {
             };
         }
         if let Some((clip, time)) = &mut self.previous {
-            self.weight += seconds / animation.fade.max(1e-3);
+            self.weight += seconds / fade.max(1e-3);
             match duration(clip) {
                 Some(d) if self.weight < 1.0 && d > 0.0 => *time = (*time + step).rem_euclid(d),
                 _ => {
@@ -309,8 +385,18 @@ impl AnimationState {
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sprite {
-    /// An image in the asset folder, or empty for a plain rectangle.
+    /// A PNG in the asset folder, a sheet (`.sprites.json`, see
+    /// [`SpriteSheet`](crate::sprites::SpriteSheet)), or empty for a plain
+    /// rectangle.
     pub image: String,
+    /// Which frame of a sheet it shows, from 0. An [`Animation`] on the same
+    /// entity sets it.
+    pub frame: u32,
+    /// The part of a PNG it shows: left, top, width and height in pixels.
+    /// All zero is all of it.
+    pub area: [f32; 4],
+    /// Blend between pixels; turn it off for pixel art.
+    pub smooth: bool,
     pub size: [f32; 2],
     pub tint: [f32; 4],
     pub layer: i32,
@@ -323,6 +409,9 @@ impl Default for Sprite {
     fn default() -> Self {
         Self {
             image: String::new(),
+            frame: 0,
+            area: [0.0; 4],
+            smooth: true,
             size: [1.0, 1.0],
             tint: [1.0; 4],
             layer: 0,

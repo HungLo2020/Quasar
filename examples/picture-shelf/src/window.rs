@@ -120,18 +120,31 @@ pub fn screenshot(mut app: App, size: (u32, u32), scale: f32, file: &Path) -> Re
 }
 
 /// Scrolls from the first cover to the last at 60 frames a second and prints
-/// what that costs.
-pub fn scroll(mut app: App, size: (u32, u32), scale: f32, frames: u32) -> Result<(), Error> {
+/// what that costs. Without `draw` it leaves the drawing out and needs no GPU.
+pub fn scroll(
+    mut app: App,
+    size: (u32, u32),
+    scale: f32,
+    frames: u32,
+    draw: bool,
+) -> Result<(), Error> {
     const FRAME: Duration = Duration::from_micros(16_667);
     let (measure, text) = text()?;
-    let gpu = Gpu::headless()?;
-    let mut view = View::new(&gpu, text)?;
-    let target = OffscreenTarget::new(&gpu, size.0, size.1)?;
+    let mut picture = if draw {
+        let gpu = Gpu::headless()?;
+        let view = View::new(&gpu, text)?;
+        let target = OffscreenTarget::new(&gpu, size.0, size.1)?;
+        Some((gpu, view, target))
+    } else {
+        None
+    };
     let mut frame = |app: &mut App| -> Result<(Duration, Duration), Error> {
         let start = Instant::now();
         app.update(&UiInput::default(), viewport(size), scale, &measure, 0.016);
         let update = start.elapsed();
-        target.render(&gpu, |gpu, target| view.draw(gpu, target, app))?;
+        if let Some((gpu, view, target)) = &mut picture {
+            target.render(gpu, |gpu, target| view.draw(gpu, target, app))?;
+        }
         Ok((update, start.elapsed()))
     };
     while app.is_busy() {
@@ -163,6 +176,9 @@ pub fn scroll(mut app: App, size: (u32, u32), scale: f32, frames: u32) -> Result
     }
     let settled = stopped.elapsed();
     for (name, times) in [("update", &mut updates), ("frame", &mut wholes)] {
+        if name == "frame" && !draw {
+            continue;
+        }
         times.sort();
         let at = |share: usize| times.get(times.len() * share / 100);
         let ms = |time: Option<&Duration>| time.map_or(0.0, |time| time.as_secs_f64() * 1e3);
