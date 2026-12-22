@@ -1,3 +1,4 @@
+use crate::wake::Wakes;
 use crate::windows::{Request, Secondary, WindowKey, Windows};
 use crate::{
     AppContext, AppPhase, DesktopApplication, Flow, RenderPolicy, TimingConfig, TimingInfo,
@@ -26,6 +27,14 @@ pub enum FramePacing {
     /// and input.
     #[default]
     Wait,
+    /// Sleep until something happens: a native event, a
+    /// [`WakeHandle`](crate::WakeHandle), a time asked for with
+    /// [`AppContext::wake_after`], or a redraw. An untouched window then runs
+    /// no frames at all. For tools and other desktop programs; see
+    /// [`AppConfig::for_program`]. `max_frame_wait` does not apply, fixed
+    /// ticks (if any) still wake the loop, and
+    /// [`RenderPolicy::EveryFrame`] is rejected because it would never sleep.
+    Idle,
     /// Never wait: start the next frame as soon as this one ends
     /// (`ControlFlow::Poll`). For games that render as fast as they can
     /// (VSync off, their own frame limiter, benchmarks). A
@@ -90,6 +99,18 @@ impl AppConfig {
             desktop_errors: DesktopErrorPolicy::Log,
         }
     }
+
+    /// For a desktop program (a launcher, an editor) rather than a game: no
+    /// fixed ticks, [`FramePacing::Idle`], and drawing only when the program
+    /// calls [`AppContext::request_redraw`].
+    pub fn for_program(window: WindowConfig) -> Self {
+        Self {
+            timing: TimingConfig::Variable,
+            render: RenderPolicy::Manual,
+            pacing: FramePacing::Idle,
+            ..Self::for_window(window)
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -129,6 +150,9 @@ pub fn run<A: DesktopApplication>(application: A, config: AppConfig) -> Result<(
     {
         return Err("frame_interval must be nonzero".into());
     }
+    if config.pacing == FramePacing::Idle && config.render == RenderPolicy::EveryFrame {
+        return Err("FramePacing::Idle needs RenderPolicy::Manual or AfterTick".into());
+    }
     let clock = match config.timing {
         TimingConfig::Fixed(timing) => Clock::Fixed(FixedStep::with_config(timing).map_err(
             |error| -> Box<dyn Error> { format!("invalid application timing: {error}").into() },
@@ -140,6 +164,7 @@ pub fn run<A: DesktopApplication>(application: A, config: AppConfig) -> Result<(
         application,
         config,
         clock,
+        wakes: Wakes::new(event_loop.create_proxy()),
         window: None,
         windows: Windows::default(),
         frame_input: FrameInput::default(),
@@ -172,6 +197,7 @@ struct Runner<A> {
     application: A,
     config: AppConfig,
     clock: Clock,
+    wakes: Wakes,
     window: Option<GameWindow>,
     windows: Windows,
     frame_input: FrameInput,
@@ -256,6 +282,7 @@ impl<A: DesktopApplication> Runner<A> {
             phase,
             self.focus_changed,
             Some(&self.windows),
+            &self.wakes,
         );
         f(&mut self.application, &mut context)
     }
@@ -419,18 +446,27 @@ fn defer_tick(clock: &mut Clock) {
 
 /// Wait until the next tick/deadline, bounded by `max_frame_wait`, and padded to
 /// the configured minimum frame interval.
-/// With [`FramePacing::Poll`] only the frame interval pads.
-fn next_wait(clock: &Clock, last_elapsed: Duration, config: &AppConfig) -> Duration {
+/// With [`FramePacing::Poll`] only the frame interval pads. `asked` is the time
+/// until the frame the application asked for; `None` waits for an event.
+fn next_wait(
+    clock: &Clock,
+    last_elapsed: Duration,
+    asked: Option<Duration>,
+    config: &AppConfig,
+) -> Option<Duration> {
     let wait = match (config.pacing, clock) {
+        (FramePacing::Idle, Clock::Fixed(clock)) => clock.until_next_tick(),
+        (FramePacing::Idle, Clock::Variable) => asked?,
         (FramePacing::Poll, _) => Duration::ZERO,
         (FramePacing::Wait, Clock::Fixed(clock)) => {
             clock.until_next_tick().min(config.max_frame_wait)
         }
         (FramePacing::Wait, Clock::Variable) => config.max_frame_wait,
     };
-    config.frame_interval.map_or(wait, |interval| {
+    let wait = asked.map_or(wait, |asked| wait.min(asked));
+    Some(config.frame_interval.map_or(wait, |interval| {
         wait.max(interval.saturating_sub(last_elapsed))
-    })
+    }))
 }
 
 impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
@@ -569,6 +605,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
         }
 
         let now = Instant::now();
+        self.wakes.begin_frame(now);
         self.last_elapsed = self
             .last_frame
             .map_or(Duration::ZERO, |last| now.duration_since(last));
@@ -707,11 +744,16 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
         }
         self.focus_changed = None;
 
-        let wait = next_wait(&self.clock, self.last_elapsed, &self.config);
-        event_loop.set_control_flow(if wait.is_zero() {
-            ControlFlow::Poll
-        } else {
-            ControlFlow::WaitUntil(now + wait)
+        let wait = next_wait(
+            &self.clock,
+            self.last_elapsed,
+            self.wakes.until(now),
+            &self.config,
+        );
+        event_loop.set_control_flow(match wait {
+            None => ControlFlow::Wait,
+            Some(Duration::ZERO) => ControlFlow::Poll,
+            Some(wait) => ControlFlow::WaitUntil(now + wait),
         });
     }
 
@@ -792,6 +834,7 @@ fn make_context<'a>(
     phase: AppPhase,
     focus_changed: Option<bool>,
     windows: Option<&'a Windows>,
+    wakes: &'a Wakes,
 ) -> AppContext<'a> {
     let (size, scale_factor, focused) = window.map_or(((0, 0), 1.0, false), |window| {
         let size = window.inner_size();
@@ -815,6 +858,7 @@ fn make_context<'a>(
         focused,
         focus_changed,
         windows,
+        wakes,
     }
 }
 
@@ -946,18 +990,21 @@ mod tests {
             pacing: FramePacing::Poll,
             ..AppConfig::default()
         };
-        assert_eq!(next_wait(&clock, Duration::ZERO, &poll), Duration::ZERO);
         assert_eq!(
-            next_wait(&Clock::Variable, Duration::ZERO, &poll),
-            Duration::ZERO
+            next_wait(&clock, Duration::ZERO, None, &poll),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            next_wait(&Clock::Variable, Duration::ZERO, None, &poll),
+            Some(Duration::ZERO)
         );
         let limited = AppConfig {
             frame_interval: Some(Duration::from_millis(4)),
             ..poll
         };
         assert_eq!(
-            next_wait(&clock, Duration::from_millis(1), &limited),
-            Duration::from_millis(3)
+            next_wait(&clock, Duration::from_millis(1), None, &limited),
+            Some(Duration::from_millis(3))
         );
     }
 
@@ -976,27 +1023,57 @@ mod tests {
         // A fresh accumulator would wait one step (16.6 ms), but the minimum
         // frame interval pads it to 35 ms.
         assert_eq!(
-            next_wait(&clock, Duration::from_millis(5), &framed),
-            Duration::from_millis(35)
+            next_wait(&clock, Duration::from_millis(5), None, &framed),
+            Some(Duration::from_millis(35))
         );
         // Elapsed time already exceeds the interval: do not add a negative delay.
-        assert_eq!(next_wait(&clock, Duration::from_millis(45), &framed), step);
+        assert_eq!(
+            next_wait(&clock, Duration::from_millis(45), None, &framed),
+            Some(step)
+        );
         let capped = AppConfig {
             max_frame_wait: Duration::from_millis(16),
             ..AppConfig::default()
         };
         assert_eq!(
-            next_wait(&clock, Duration::ZERO, &capped),
-            Duration::from_millis(16)
+            next_wait(&clock, Duration::ZERO, None, &capped),
+            Some(Duration::from_millis(16))
         );
         let variable = AppConfig {
             max_frame_wait: Duration::from_millis(4),
             ..AppConfig::default()
         };
         assert_eq!(
-            next_wait(&Clock::Variable, Duration::ZERO, &variable),
-            Duration::from_millis(4)
+            next_wait(&Clock::Variable, Duration::ZERO, None, &variable),
+            Some(Duration::from_millis(4))
         );
+    }
+
+    #[test]
+    fn idle_pacing_sleeps_until_something_is_due() {
+        let idle = AppConfig::for_program(WindowConfig::default());
+        let none = Duration::ZERO;
+        assert_eq!(next_wait(&Clock::Variable, none, None, &idle), None);
+        let blink = Duration::from_millis(500);
+        assert_eq!(
+            next_wait(&Clock::Variable, none, Some(blink), &idle),
+            Some(blink)
+        );
+        // A game's timer also cuts an ordinary wait short.
+        let soon = Duration::from_millis(1);
+        assert_eq!(
+            next_wait(&Clock::Variable, none, Some(soon), &AppConfig::default()),
+            Some(soon)
+        );
+        let error = run(
+            Noop,
+            AppConfig {
+                render: RenderPolicy::EveryFrame,
+                ..idle
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Idle"));
     }
 
     #[test]

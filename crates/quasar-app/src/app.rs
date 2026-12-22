@@ -113,9 +113,24 @@ pub struct AppContext<'a> {
     /// The runner's secondary windows (see [`crate::windows`]).
     #[cfg(feature = "desktop")]
     pub windows: Option<&'a crate::Windows>,
+    pub(crate) wakes: &'a crate::wake::Wakes,
 }
 
 impl AppContext<'_> {
+    /// A handle that runs a frame soon, from any thread: give a clone to
+    /// background work so that its result shows while the application is idle
+    /// (`FramePacing::Idle`).
+    pub fn wake_handle(&self) -> crate::WakeHandle {
+        self.wakes.handle.clone()
+    }
+
+    /// Asks for a frame no later than `delay` from now (a blinking caret, a
+    /// message that disappears). The earliest request wins, and each request
+    /// is for one frame.
+    pub fn wake_after(&self, delay: Duration) {
+        self.wakes.after(std::time::Instant::now(), delay);
+    }
+
     #[cfg(feature = "desktop")]
     pub fn request_redraw(&self) {
         if let Some(window) = self.window {

@@ -139,7 +139,8 @@ optional `frame_interval` (minimum wall-clock spacing between application
 frames). Invalid timing, a zero wait or a zero frame interval is rejected before
 the event loop is created. `pacing` chooses how the loop waits between frames:
 `FramePacing::Wait` (default) sleeps until the next frame is due, `Poll` never
-sleeps but still honours `frame_interval`.
+sleeps but still honours `frame_interval`, and `Idle` sleeps until something
+happens (see [Desktop programs](#desktop-programs)).
 
 `desktop_errors` decides what a failed desktop hint update does (for example
 the X11 opaque region after a resize): `DesktopErrorPolicy::Log` (default)
@@ -156,6 +157,45 @@ ends. On the integrated engine layer, `run_windowed` also exposes raw device
 events (`DeviceEvents`: raw mouse motion for first-person look, buttons, wheel)
 and window and device events together in arrival order (`NativeEvents`), next
 to `WindowEvents`.
+
+## Desktop programs
+
+A launcher or an editor sits open for hours with nothing to do.
+`AppConfig::for_program(window)` sets the runner up for that: no fixed ticks,
+drawing only on request, and `FramePacing::Idle`. An untouched window then runs
+no frames and uses no CPU. A frame runs when
+
+- the window gets an event (input, resize, focus, a redraw);
+- another thread calls `wake` on a `WakeHandle`;
+- a time asked for with `context.wake_after(duration)` arrives.
+
+```rust
+fn setup(&mut self, context: &mut AppContext<'_>) -> Result<(), Self::Error> {
+    let (send, receive) = std::sync::mpsc::channel();
+    self.results = Some(receive);
+    let handle = context.wake_handle();
+    std::thread::spawn(move || {
+        let _ = send.send(search_the_disk());
+        handle.wake(); // runs `frame_update`
+    });
+    Ok(())
+}
+
+fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
+    if let Some(found) = self.results.as_ref().and_then(|r| r.try_recv().ok()) {
+        self.show(found);
+        context.request_redraw(); // draw only when something changed
+    }
+    Ok(Flow::Continue)
+}
+```
+
+Put the result in place before calling `wake`. Many calls close together share
+one frame. `wake_after` is for one frame; ask again in that frame for a
+repeating timer. After a long sleep `context.elapsed` is just as long, so limit
+it before stepping an animation. `wake_handle` and `wake_after` also work with
+the other pacings and do nothing in headless runs. `Idle` with
+`RenderPolicy::EveryFrame` is rejected, since each redraw would ask for the next.
 
 ## Focus, suspend and lifecycle
 
@@ -252,7 +292,7 @@ AppConfig {
     render: RenderPolicy::EveryFrame,
     max_frame_wait: Duration::from_millis(16),
     frame_interval: None,
-    pacing: FramePacing::Wait, // or Poll: never wait between frames
+    pacing: FramePacing::Wait, // or Poll: never wait; Idle: sleep until something happens
     desktop_errors: DesktopErrorPolicy::Log, // or Ignore, Fail
 }
 ```
@@ -278,6 +318,7 @@ the frame-to-tick ratio depends on presentation rate.
 cargo test -p quasar-app
 cargo test -p quasar-app --no-default-features
 xvfb-run -a env QUASAR_X11_TESTS=1 cargo test -p quasar-app --test windows_x11
+xvfb-run -a env QUASAR_X11_TESTS=1 cargo test -p quasar-app --test idle_x11
 xvfb-run -a env QUASAR_X11_TESTS=1 cargo test -p quasar-app --features accesskit --test windows_x11
 cargo clippy -p quasar-app --all-targets -- -D warnings
 cargo run -p quasar-app --example desktop
