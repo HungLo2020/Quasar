@@ -124,6 +124,11 @@ pub mod prelude {
     pub use quasar_components::render::{
         Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
     };
+    #[cfg(feature = "game-ui")]
+    pub use quasar_components::ui::{
+        UiAction, UiAlign, UiAnchor, UiBar, UiButton, UiChoice, UiLabel, UiLayout, UiPanel,
+        UiPicture, UiPlace, UiSettings, UiSlider, UiTextBox, UiToggle,
+    };
     #[cfg(feature = "components")]
     pub use quasar_components::{
         AssetRoot, ComponentsPlugin, GlobalTransform, Motion, Sectioned, SmoothMotion, Transform,
@@ -145,6 +150,8 @@ pub mod prelude {
     pub use quasar_tools::{
         ConsoleExt, CvarFlags, Cvars, RemoteControlPlugin, RemoteExt, ToolsPlugin,
     };
+    #[cfg(feature = "game-ui")]
+    pub use quasar_ui::ecs::{UiPlugin, UiScreen, UiSystems};
     #[cfg(feature = "world")]
     pub use quasar_world::{Cell, LevelDesc, LevelId, StreamingSource, WorldPlugin, WorldStreams};
 }

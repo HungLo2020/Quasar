@@ -826,6 +826,7 @@ impl WorkbenchView {
                 view: &view,
                 camera: crate::scene_view::camera_override(&view, target.size()),
                 world: &world,
+                ui: bench.ui_preview(),
             };
             // Without a game renderer the target only holds the solids,
             // drawn over the full grid, so the rest stays transparent.
@@ -836,6 +837,7 @@ impl WorkbenchView {
             let mut commands = vec![clear_target(gpu, target.target(), clear)];
             if let Some(renderer) = layer.renderer.as_mut() {
                 commands.extend(renderer.render(gpu, target.target(), &frame)?);
+                bench.set_ui_view(renderer.ui());
             }
             if !solids.is_empty() {
                 let pass = match layer.solids.as_mut() {
@@ -987,6 +989,21 @@ impl WorkbenchView {
                     Some((sprite, true)) => {
                         canvas.sprite(sprite);
                         draw_view_paint(canvas, &fade(view.grid(), 0.3));
+                        // The game's UI is in front of the grid.
+                        let area = quasar_ui::Rect::new(r.x, r.y, r.width, r.height);
+                        for part in bench.ui_view().parts.iter().filter(|p| p.visible) {
+                            let c = part.rect.intersection(part.clip).intersection(area);
+                            // Whole pixels, so that the copy lies on the frame.
+                            let (x, y) = ((c.x - r.x).ceil(), (c.y - r.y).ceil());
+                            let width = (c.x + c.width - r.x).floor() - x;
+                            let height = (c.y + c.height - r.y).floor() - y;
+                            if width > 0.0 && height > 0.0 {
+                                let mut part = sprite;
+                                part.destination = Rect::new(r.x + x, r.y + y, width, height);
+                                part.source = Some(Rect::new(x, y, width, height));
+                                canvas.sprite(part);
+                            }
+                        }
                     }
                     // Tools' solids only: they hide the grid behind them.
                     Some((sprite, false)) => {
@@ -1010,6 +1027,7 @@ impl WorkbenchView {
                 if let Some(g) = crate::view::Gizmo::for_editor(editor, &view, &world) {
                     overlay.extend(g.paint(&view, bench.hot()));
                 }
+                overlay.extend(bench.ui_view().paint(&editor.state().selection));
                 draw_view_paint(canvas, &overlay);
                 let mode = match editor.state().camera.mode {
                     crate::ViewMode::TwoD => "2D",

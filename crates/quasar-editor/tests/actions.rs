@@ -118,6 +118,10 @@ fn samples() -> Vec<EditorAction> {
         A::AssetReferences {
             path: "a.png".into(),
         },
+        A::AssetClips {
+            path: "a.glb".into(),
+        },
+        A::ViewUi { shown: false },
         A::AssetRename {
             from: "a.png".into(),
             to: "b.png".into(),

@@ -76,6 +76,7 @@ pub mod stats;
 #[cfg(feature = "terminal")]
 pub mod terminal;
 pub mod tools;
+pub mod ui_view;
 pub mod view;
 pub mod workbench;
 pub mod xform;

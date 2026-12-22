@@ -922,3 +922,83 @@ fn a_dialog_takes_the_clicks_behind_it() {
     assert_eq!(p.editor.state().camera, camera);
     assert!(p.bench.form().is_some());
 }
+
+#[test]
+fn an_animation_picks_from_the_clips_of_its_model() {
+    use quasar_editor::workbench::{clip_choices, property_request, property_rows};
+    use quasar_ui::property::PropertyValue;
+    let dir = tempfile::tempdir().unwrap();
+    let model = json!({
+        "asset": {"version": "2.0"},
+        "accessors": [{"max": [1.5]}, {"max": [0.75]}],
+        "animations": [
+            {"name": "Walk", "samplers": [{"input": 1}, {"input": 0}]},
+            {"samplers": [{"input": 1}]},
+            {"name": "Run", "samplers": [{"input": 1}]}
+        ]
+    })
+    .to_string();
+    std::fs::write(dir.path().join("fox.gltf"), &model).unwrap();
+    // The same in a binary file.
+    let mut glb = b"glTF\x02\0\0\0\0\0\0\0".to_vec();
+    glb.extend((model.len() as u32).to_le_bytes());
+    glb.extend(b"JSON");
+    glb.extend(model.as_bytes());
+    glb.extend(b"\x04\0\0\0BIN\0abcd");
+    std::fs::write(dir.path().join("fox.glb"), glb).unwrap();
+    let mut e = art_editor(dir.path());
+    let act = |e: &mut Editor, line: &str| {
+        let request = ActionRequest::parse_command(line).unwrap();
+        e.perform(request).unwrap()
+    };
+    let listed = act(&mut e, "asset.clips path=fox.gltf");
+    assert_eq!(listed["clips"][0], json!({"name": "Walk", "seconds": 1.5}));
+    assert_eq!(listed["clips"][2], json!({"name": "Run", "seconds": 0.75}));
+    assert_eq!(
+        act(&mut e, "asset.clips path=fox.glb")["clips"],
+        listed["clips"]
+    );
+    act(
+        &mut e,
+        r#"node.create id=n components={"Mesh":{"shape":{"model":"fox.glb"}},"Animation":{}}"#,
+    );
+    let row = |e: &Editor| {
+        let value = e.scene().get("n:Animation").unwrap();
+        let full = quasar_editor::choices::complete(e.schema(), "Animation", value);
+        let mut rows = property_rows(e.schema(), "n", "Animation", &full);
+        clip_choices(e, "n", &mut rows);
+        let row = rows.into_iter().find(|r| r.label == "clip").unwrap();
+        let PropertyValue::Choice { options, selected } = row.value else {
+            panic!("{:?}", row.value)
+        };
+        (row.path, options, selected)
+    };
+    let (path, options, selected) = row(&e);
+    assert_eq!(options, ["(the first one)", "Walk", "Run"]);
+    assert_eq!(selected, 0);
+    let pick = PropertyValue::Choice {
+        options: options.clone(),
+        selected: 2,
+    };
+    let request = property_request(&e, &path, &pick).unwrap();
+    e.perform(request).unwrap();
+    assert_eq!(e.scene().get("n:Animation.clip"), Some(&json!("Run")));
+    assert_eq!(row(&e).2, 2);
+    let first = PropertyValue::Choice {
+        options,
+        selected: 0,
+    };
+    let request = property_request(&e, &path, &first).unwrap();
+    e.perform(request).unwrap();
+    assert_eq!(e.scene().get("n:Animation.clip"), Some(&json!("")));
+    // A clip the model does not have stays as it is.
+    e.act(quasar_editor::EditorAction::Edit(
+        quasar_editor::EditCommand::SetField {
+            address: "n:Animation.clip".into(),
+            value: json!("Fly"),
+        },
+    ))
+    .unwrap();
+    let (_, options, selected) = row(&e);
+    assert_eq!(options[selected], "Fly");
+}

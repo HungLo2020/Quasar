@@ -151,6 +151,20 @@ struct ImageFile {
     checked: Instant,
 }
 
+/// An entity of the UI on the screen ([`UiScreen::parts`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiPart {
+    pub entity: Entity,
+    /// Where it is, in pixels.
+    pub rect: Rect,
+    /// What a panel that scrolls leaves of it.
+    pub clip: Rect,
+    /// Something shows, unlike a panel that only holds others.
+    pub visible: bool,
+    /// Its [`UiPlace`] says where it is, not the panel around it.
+    pub free: bool,
+}
+
 /// The UI as it is on the screen (a resource).
 #[derive(Resource)]
 pub struct UiScreen {
@@ -261,6 +275,32 @@ impl UiScreen {
             .filter(|e| e.clip.contains(point))
             .find(|e| e.rect.contains(point))?;
         self.entity(entry.id)
+    }
+
+    /// Everything shown, back to front, for editors.
+    pub fn parts(&self) -> impl Iterator<Item = UiPart> + '_ {
+        let entries: HashMap<NodeId, _> =
+            self.ui.layout_entries().iter().map(|e| (e.id, e)).collect();
+        self.specs
+            .iter()
+            .zip(&self.nodes)
+            .filter_map(move |(s, id)| {
+                let entry = entries.get(id)?;
+                let visible = match &s.kind {
+                    Kind::Panel(p) => p.color[3] > 0.0 || p.border > 0.0,
+                    _ => true,
+                };
+                let free = s.parent.is_none_or(
+                    |p| matches!(&self.specs[p].kind, Kind::Panel(p) if p.layout == UiLayout::Free),
+                );
+                Some(UiPart {
+                    entity: s.entity,
+                    rect: entry.rect,
+                    clip: entry.clip,
+                    visible,
+                    free,
+                })
+            })
     }
 
     /// Pixels to a point.

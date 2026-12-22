@@ -216,7 +216,7 @@ impl ShapedTextMeasure {
 mod gpu {
     use super::{ShapedTextMeasure, UiTextStyles};
     use crate::paint::format_slider_value;
-    use crate::{Color, LayoutEntry, Rect, TextStyle, Theme, Ui, UiNode, Widget};
+    use crate::{Color, LayoutEntry, Rect, TextStyle, Ui, UiNode, Widget};
     use quasar_render_2d::{
         Canvas, Color as RenderColor, Filter, Gpu, GpuTextAtlas, GraphicsResult,
         Rect as RenderRect, RenderState2D, Sprite, Textures,
@@ -278,7 +278,6 @@ mod gpu {
             textures: &mut Textures,
             ui: &Ui,
         ) -> GraphicsResult<()> {
-            let theme = ui.theme();
             let scale = ui.scale();
             for entry in ui.layout_entries() {
                 let Some(node) = ui.node(entry.id) else {
@@ -287,7 +286,7 @@ mod gpu {
                 if !node.visible {
                     continue;
                 }
-                for (text, style, size) in self.texts(ui, node, theme, scale) {
+                for (text, style, size) in self.texts(ui, node, scale) {
                     let format = self.measure.styles().format(style, size);
                     let mut engine = self.engine.borrow_mut();
                     if let Ok(layout) = engine.layout(&text, &format, None) {
@@ -819,13 +818,7 @@ mod gpu {
             }
         }
 
-        fn texts(
-            &self,
-            ui: &Ui,
-            node: &UiNode,
-            theme: &Theme,
-            scale: f32,
-        ) -> Vec<(String, TextStyle, f32)> {
+        fn texts(&self, ui: &Ui, node: &UiNode, scale: f32) -> Vec<(String, TextStyle, f32)> {
             let font = ui.text_size(node, TextStyle::Body) * scale;
             let small = ui.text_size(node, TextStyle::Small) * scale;
             match &node.widget {

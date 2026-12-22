@@ -31,6 +31,10 @@ pub struct EditorState {
     pub asset_folder: String,
     /// Nodes hidden in the viewport (editor only, not saved in the scene).
     pub hidden: Vec<String>,
+    /// The game's on-screen UI is left out of the viewport while editing
+    /// (`view.ui`).
+    #[serde(default)]
+    pub hide_ui: bool,
     /// Nodes that can't be picked in the viewport.
     pub locked: Vec<String>,
     /// The plugin document tools edit (`doc.open`), relative to the asset
