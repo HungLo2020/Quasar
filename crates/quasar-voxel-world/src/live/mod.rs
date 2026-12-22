@@ -40,11 +40,13 @@
 //! assert_eq!(voxels.light(at + IVec3::X).block, 13);
 //! ```
 mod blocks;
+mod changes;
 mod light;
 mod mesh;
 mod voxels;
 
 pub use blocks::{BlockSet, Tile, TileImage};
+pub use changes::VoxelChanges;
 pub use light::{Fall, VoxelLight};
 pub use mesh::{BlockMesher, MeshFeed, MeshInput, MeshReader, MeshUpdate, VoxelMesher};
 pub use quasar_voxel_view::Viewer;

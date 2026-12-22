@@ -20,6 +20,8 @@
 //!   plugin in `quasar-audio`.
 //! * [`ui`]: what is on the screen in front of the game (`UiPanel`, `UiLabel`,
 //!   `UiButton` and others), run by the UI plugin in `quasar-ui`.
+//! * [`voxel`]: worlds of blocks (`VoxelWorld`), run by the voxel plugin in
+//!   `quasar-systems`.
 //! * [`assets`]: where the game's asset files are.
 //!
 //! [`ComponentsPlugin`] registers the types and adds transform propagation
@@ -35,16 +37,19 @@ pub mod sections;
 pub mod sound;
 pub mod transform;
 pub mod ui;
+pub mod voxel;
 
 pub use assets::AssetRoot;
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use render::{
-    Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
+    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Shape,
+    Sprite, Text,
 };
 pub use replication::{DataValue, Replicated, SynchedData, TrackedBy};
 pub use save::{Persistent, SavedEntity, load_entities, save_entities};
 pub use sections::{SectionKey, SectionMember, Sectioned, Sections};
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
+pub use voxel::{VoxelViewer, VoxelWorld};
 
 use quasar_ecs::prelude::*;
 use quasar_reflect::TypeRegistry;

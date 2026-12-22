@@ -397,3 +397,9 @@ impl Default for Text {
         }
     }
 }
+
+/// Where a scene is looked at from while a tool shows it without running it
+/// (a resource). What loads around the camera then loads around this, in
+/// `Extract`.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct PreviewEye(pub [f32; 3]);

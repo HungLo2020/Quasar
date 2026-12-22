@@ -8,6 +8,7 @@
 //! - `physics-2d`, `physics-3d`: `physics::PhysicsPlugin`
 //! - `sound` (heard with `sound-device`): `sound::SoundPlugin`
 //! - `ui`: `ui::UiPlugin`, drawn by `quasar-render-graph`'s standard renderer
+//! - `voxel`: `voxel::VoxelPlugin`
 
 #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
 pub mod physics;
@@ -15,3 +16,5 @@ pub mod physics;
 pub mod sound;
 #[cfg(feature = "ui")]
 pub mod ui;
+#[cfg(feature = "voxel")]
+pub mod voxel;

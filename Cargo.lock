@@ -3987,6 +3987,8 @@ dependencies = [
  "quasar-runtime",
  "quasar-text",
  "quasar-ui",
+ "quasar-voxel",
+ "quasar-voxel-world",
  "serde",
  "serde_json",
  "tempfile",

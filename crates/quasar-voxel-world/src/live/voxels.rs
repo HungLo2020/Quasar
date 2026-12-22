@@ -758,6 +758,14 @@ impl Voxels {
         plan
     }
 
+    /// [`load`](Self::load) until everything around the viewers is there,
+    /// waiting for it.
+    pub fn load_all(&mut self) {
+        while !self.is_settled() {
+            self.load_step(true);
+        }
+    }
+
     fn load_step(&mut self, wait: bool) {
         if wait && !self.loading.is_empty() {
             self.finish_columns(true);

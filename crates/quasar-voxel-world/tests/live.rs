@@ -360,3 +360,42 @@ fn placing_and_bumping() {
     assert!(!blocked(&world, 0.0));
     assert!(world.is_blocked(Vec3::X * 900.0, Vec3::X * 900.0 + 1.0));
 }
+
+#[test]
+fn changes_go_into_a_file_and_back() {
+    let mut world = hills(false, config(true));
+    world.set_viewers(&[Viewer::new(Vec3::ZERO, 2)]);
+    world.settle();
+    assert!(world.changes().is_empty());
+    let a = IVec3::new(-20, 10, -3);
+    world.fill(a, a + IVec3::new(30, 4, 5), "glass").unwrap();
+    world.fill(a - 9, a - 6, "air").unwrap();
+    let slab = world.blocks().find("slab").unwrap();
+    let turn = Orientation(5);
+    world.place(IVec3::new(0, 40, 0), slab, turn).unwrap();
+    let text = world.changes().to_json();
+    assert!(text.lines().count() < 60, "{text}");
+
+    let changes = quasar_voxel_world::live::VoxelChanges::from_json(&text).unwrap();
+    assert_eq!(changes, world.changes());
+    let mut again = hills(false, config(true));
+    // Before anything is loaded, as when a game starts.
+    again.apply_changes(&changes).unwrap();
+    again.set_viewers(&[Viewer::new(Vec3::ZERO, 2)]);
+    again.settle();
+    for (cx, cz) in world.columns() {
+        for y in world.height() {
+            for i in 0..EDGE * EDGE {
+                let at = IVec3::new(cx * EDGE + i % EDGE, y, cz * EDGE + i / EDGE);
+                assert_eq!(world.block(at), again.block(at), "{at}");
+                assert_eq!(world.orientation(at), again.orientation(at), "{at}");
+            }
+        }
+    }
+    check_light(&again, "from a file");
+    assert_eq!(again.changes().to_json(), text);
+
+    let wrong = text.replace("glass", "cheese");
+    let wrong = quasar_voxel_world::live::VoxelChanges::from_json(&wrong).unwrap();
+    assert!(again.apply_changes(&wrong).unwrap_err().contains("cheese"));
+}

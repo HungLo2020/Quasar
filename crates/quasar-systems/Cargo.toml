@@ -24,6 +24,8 @@ sound = ["dep:quasar-audio", "dep:quasar-math"]
 sound-device = ["sound", "quasar-audio/native"]
 # `UiPanel`, `UiButton`...
 ui = ["dep:quasar-ui", "dep:quasar-text", "dep:quasar-input"]
+# `VoxelWorld`: blocks that load, light and mesh around the camera.
+voxel = ["dep:quasar-voxel", "dep:quasar-voxel-world", "dep:quasar-math"]
 
 [dependencies]
 quasar-components.workspace = true
@@ -37,6 +39,8 @@ quasar-math = { workspace = true, optional = true }
 quasar-physics = { workspace = true, optional = true, features = ["dynamics", "events"] }
 quasar-text = { workspace = true, optional = true }
 quasar-ui = { workspace = true, optional = true, features = ["input", "text"] }
+quasar-voxel = { workspace = true, optional = true }
+quasar-voxel-world = { workspace = true, optional = true, features = ["live"] }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -47,3 +51,7 @@ tempfile.workspace = true
 [[test]]
 name = "ui"
 required-features = ["ui"]
+
+[[test]]
+name = "voxel"
+required-features = ["voxel"]
