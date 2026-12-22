@@ -224,8 +224,8 @@ impl UiDrag {
         let step = if snap { STEP } else { 1.0 };
         let round = |v: f32| (v / step).round() * step;
         let mut to = self.from.clone();
-        for i in 0..2 {
-            let by = moved[i] / self.scale;
+        for (i, moved) in moved.into_iter().enumerate() {
+            let by = moved / self.scale;
             if self.edges == [0, 0] {
                 if !self.fill[i] {
                     to.offset[i] = round(self.from.offset[i] + by);
