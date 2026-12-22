@@ -80,6 +80,7 @@ wiki page that explains how to use it.
 | [`quasar-physics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-physics) | Optional Rapier integration: collision worlds, dynamics, filters, events | [Physics](physics.md) |
 | [`quasar-animation`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-animation) | Clips, tracks, blending, events and layered state machines | [Animation](animation.md) |
 | [`quasar-liquid`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-liquid) | Liquids that flow in any grid of cells, for tiles and voxels | [Big 2D worlds](tile-worlds.md#water-lava-and-honey) |
+| [`quasar-outdoors`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-outdoors) | Skies by the hour, weather that changes, and water with waves, for a renderer and for a game's rules | [Outdoor worlds](outdoor-worlds.md) |
 | [`quasar-particles`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-particles) | What particles look like and how they move, for both the processor and the graphics card | [Particles](components.md#particles) |
 | [`quasar-terrain`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-terrain) | Smooth landscapes: heights, kinds of ground, digging and painting, plants that grow by rules | [Outdoor worlds](outdoor-worlds.md) |
 | [`quasar-nav`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-nav) | A*/Dijkstra, grids, flow fields and navmesh paths | [Navigation](nav.md) |

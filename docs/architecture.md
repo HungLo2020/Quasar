@@ -66,8 +66,9 @@ library, not a pattern to follow.
 | `quasar-render-2d` | `Lighting2d`, `Light2d`, `BlocksLight` | Canvas, palettes, masks | |
 | `quasar-terrain` | `Terrain`, `Foliage`, `LoosePlant` | | |
 | `quasar-tilemap` | `TileMap`, `TileWorld`, `TileViewer` | | |
+| `quasar-outdoors` | `Sky`, `Weather`, `WeatherNow`, `Water` | | |
 | `quasar-particles` | `Particles` | | |
-| `quasar-liquid` | `InLiquid`, `Floats`; liquid tiles | Liquid in blocks | `Water`: waves and rivers |
+| `quasar-liquid` | `InLiquid`, `Floats`; liquid tiles | Liquid in blocks | |
 | `quasar-voxel`, `quasar-voxel-mesh`, `quasar-voxel-view`, `quasar-voxel-world`, `quasar-render-voxel` | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` | Smooth ground, cut edges | Some rules for light |
 | `quasar-ui` | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiTip`, `UiEffect`, `UiSlot`, `UiSlots`, `UiStacks` | Translated text, controls screen, docks, console | |
 | `quasar-replicate`, `quasar-net` | `Shared`, `Owner`, `Mine`, `Replica`, `PlayerId`, `EachPlayer`, `Elsewhere`, `SeenByOthers` | Byte streams, lockstep, exact prediction | |
@@ -76,7 +77,7 @@ library, not a pattern to follow.
 
 These components are the entity side itself and have no library under them: `Transform`,
 `GlobalTransform`, `WorldPosition`, `Synced`, `MovingOrigin`, `Motion`, `Level`, `InLevel`, `Kind`,
-`Turn`, `Dice`, `FollowCamera`, `ChaseCamera`, `Sky`, `DayTime`, `Weather` and `WeatherNow`.
+`Turn`, `Dice`, `FollowCamera`, `ChaseCamera` and `DayTime`.
 
 These crates are tools that code calls, with nothing to put on an entity: `quasar-app`, `quasar-config`,
 `quasar-core`, `quasar-desktop`, `quasar-diagnostics`, `quasar-document`, `quasar-frame`,
@@ -159,6 +160,10 @@ games own decision-making and movement. See [navigation](nav.md).
 `quasar-liquid` moves liquids through any grid of cells. `quasar-tilemap` and
 `quasar-voxel` lend it theirs; it knows neither. See
 [big 2D worlds](tile-worlds.md#water-lava-and-honey).
+
+`quasar-outdoors` says what a sky, the weather and water with waves look like at any
+moment, and how deep something is in. `quasar-render-3d` draws them; the components hold
+the same types. See [outdoor worlds](outdoor-worlds.md).
 
 `quasar-particles` says what particles look like and how they move. The
 standard renderer draws them as squares, and `ParticleSystem` of `quasar-render-3d`

@@ -3881,6 +3881,7 @@ dependencies = [
  "quasar-memory",
  "quasar-nav",
  "quasar-net",
+ "quasar-outdoors",
  "quasar-particles",
  "quasar-physics",
  "quasar-pictures",
@@ -3985,6 +3986,7 @@ dependencies = [
  "quasar-core",
  "quasar-ecs",
  "quasar-math",
+ "quasar-outdoors",
  "quasar-particles",
  "quasar-reflect",
  "quasar-runtime",
@@ -4217,6 +4219,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quasar-outdoors"
+version = "0.2.77"
+dependencies = [
+ "quasar-math",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "quasar-particles"
 version = "0.2.77"
 dependencies = [
@@ -4308,6 +4319,7 @@ dependencies = [
  "quasar-diagnostics",
  "quasar-frame",
  "quasar-math",
+ "quasar-outdoors",
  "quasar-particles",
  "quasar-profile",
  "quasar-render-2d",
@@ -4329,6 +4341,7 @@ dependencies = [
  "quasar-frame",
  "quasar-input",
  "quasar-math",
+ "quasar-outdoors",
  "quasar-pictures",
  "quasar-reflect",
  "quasar-render-2d",
@@ -4459,6 +4472,7 @@ dependencies = [
  "quasar-math",
  "quasar-nav",
  "quasar-net",
+ "quasar-outdoors",
  "quasar-particles",
  "quasar-physics",
  "quasar-pictures",

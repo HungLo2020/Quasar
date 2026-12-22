@@ -97,10 +97,7 @@ pub use shadows::{
 pub use skinning::{
     MAX_JOINTS, SkinInfluence, SkinnedCrowd, SkinnedMesh, SkinningPass, skin_vertices,
 };
-pub use sky::{
-    Falling, FallingKind, FallingRenderer, MAX_SKY_BODIES, RoofMap, SKY_WGSL, SkyRenderer,
-    SkyScene, SkySphere,
-};
+pub use sky::{Falling, FallingKind, FallingRenderer, RoofMap, SKY_WGSL, SkyRenderer, SkyScene};
 use std::collections::{BTreeMap, HashMap};
 use submission::Visibility;
 pub use submission::{MAX_INSTANCES, RenderWork, SubmissionConfig};
@@ -113,7 +110,7 @@ pub use terrain::{TerrainRenderer, TerrainScene, TerrainStats};
 pub use volumetric::{VolumetricFog, VolumetricFogSettings};
 use vulkanic_gal::util::DeviceExt;
 use vulkanic_gal::*;
-pub use water::{WaterArea, WaterPoint, WaterRenderer, WaterScene};
+pub use water::{WaterRenderer, WaterScene};
 #[derive(Clone, Copy, Debug)]
 pub struct Vertex {
     pub position: [f32; 3],

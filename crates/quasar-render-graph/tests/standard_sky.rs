@@ -93,10 +93,9 @@ fn weather_shows_and_roofs_keep_it_out() {
     let (mut app, sky) = scene(Terrain::default(), Vec3::new(0.0, 0.05, -1.0));
     let clear = shoot(&mut app, "clear");
     for kind in ["storm", "snow", "fog", "dust"] {
-        app.world_mut().entity_mut(sky).insert(Weather {
-            change: 0.0,
-            ..Weather::new(kind)
-        });
+        let mut weather = Weather::new(kind);
+        weather.change = 0.0;
+        app.world_mut().entity_mut(sky).insert(weather);
         for _ in 0..30 {
             app.frame(Duration::from_millis(50));
         }

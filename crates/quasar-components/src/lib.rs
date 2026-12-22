@@ -51,6 +51,31 @@
 //! [`ComponentsPlugin`] registers the types and adds transform propagation
 //! and section updates.
 
+/// Lets a component that holds a library's own type be used like it.
+macro_rules! is_like {
+    ($component:ty, $library:ty) => {
+        impl std::ops::Deref for $component {
+            type Target = $library;
+            fn deref(&self) -> &$library {
+                &self.0
+            }
+        }
+
+        impl std::ops::DerefMut for $component {
+            fn deref_mut(&mut self) -> &mut $library {
+                &mut self.0
+            }
+        }
+
+        impl From<$library> for $component {
+            fn from(it: $library) -> Self {
+                Self(it)
+            }
+        }
+    };
+}
+use is_like;
+
 pub mod animator;
 pub mod assets;
 pub mod behaviour;

@@ -85,7 +85,7 @@ frame = ["dep:quasar-frame"]
 # PNG encoding for frames (`quasar::frame::Image::write_png`).
 png = ["frame", "quasar-frame?/png"]
 render-2d = ["dep:quasar-render-2d", "quasar-text-view?/render-2d"]
-render-3d = ["dep:quasar-render-3d", "dep:quasar-particles"]
+render-3d = ["dep:quasar-render-3d", "dep:quasar-outdoors", "dep:quasar-particles"]
 # Sprite sheets and their animations. `render` includes it.
 sprites = ["systems", "quasar-systems/sprites"]
 # Tile maps and tile worlds.
@@ -98,7 +98,7 @@ lights-2d = ["render-2d", "quasar-render-2d/lights", "quasar-tilemap?/lights", "
 # Outdoor worlds: landscapes with plants, the sky with days and weather,
 # water.
 terrain = ["dep:quasar-terrain", "sky", "quasar-systems/terrain", "quasar-render-graph?/terrain"]
-sky = ["systems", "quasar-systems/sky", "quasar-render-graph?/sky"]
+sky = ["dep:quasar-outdoors", "systems", "quasar-systems/sky", "quasar-render-graph?/sky"]
 water = ["sky", "quasar-systems/water", "quasar-render-graph?/water"]
 voxel = ["dep:quasar-voxel"]
 voxel-mesh = ["dep:quasar-voxel-mesh"]
@@ -171,6 +171,7 @@ quasar-assets = { path = "../quasar-assets", optional = true }
 quasar-diagnostics = { path = "../quasar-diagnostics", optional = true }
 quasar-profile = { path = "../quasar-profile", optional = true }
 quasar-spatial = { path = "../quasar-spatial", optional = true }
+quasar-outdoors = { path = "../quasar-outdoors", optional = true }
 quasar-particles = { path = "../quasar-particles", optional = true }
 quasar-physics = { path = "../quasar-physics", default-features = false, optional = true }
 quasar-animation = { path = "../quasar-animation", optional = true }

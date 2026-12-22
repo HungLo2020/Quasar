@@ -58,6 +58,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `vulkanic-gal` | Minimal re-export of unmodified upstream wgpu | None |
 | `quasar-render-2d` | Ordered instanced quads, sprites/atlases, per-quad blend modes (presets or custom factors), nearest/linear/sampler-parity filtering, bitmap text, optional shaped glyph-atlas pages, camera/transforms, fractional UI units, clipping, GPU readback, persistent software-framebuffer presentation | VulkanicGAL, quasar-core, quasar-frame; optional quasar-text |
 | `quasar-tilemap` | Versioned/Tiled maps, indexed tile/object queries, tiles that pick their own edges, chunks of big worlds, liquids, PNG atlases, animation, culled draw lists and CLI | quasar-liquid; optional quasar-render-2d |
+| `quasar-outdoors` | Skies by the hour, weather that blends into other weather, and seas, lakes and rivers with waves: what they look like at any moment, and how deep something is in | quasar-math |
 | `quasar-particles` | What particles look like and how they move: effect files, letting them out along a moving place, single particles for a game's own bursts | quasar-core, quasar-math |
 | `quasar-liquid` | Water, lava and honey in any grid of cells, 2D or 3D: they fall, spread, level out and rest | quasar-core |
 | `quasar-terrain` | Smooth landscapes from a height picture or a function: kinds of ground, digging and painting, plants that grow by rules, and what to draw how finely | quasar-core, quasar-math |

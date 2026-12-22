@@ -26,6 +26,7 @@ diagnostics = ["dep:quasar-diagnostics"]
 [dependencies]
 quasar-frame.workspace = true
 quasar-math.workspace = true
+quasar-outdoors.workspace = true
 quasar-particles.workspace = true
 quasar-assets = { workspace = true, optional = true, features = ["model"] }
 vulkanic-gal = { workspace = true }

@@ -1,5 +1,5 @@
 //! The built-in part `water`: seas, lakes and rivers.
-use super::sky::{scene_of, sky_of};
+use super::sky::sky_of;
 use super::{SceneView, SeeThrough, StandardPart, StandardParts, Step, StepContext, WATER_ORDER};
 use crate::runtime::Extracted;
 use crate::{FeatureContext, RenderSnapshot};
@@ -9,11 +9,10 @@ use quasar_components::{
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, texture_2d};
 use quasar_math::{DVec3, Vec3};
-use quasar_render_3d::{Fog, SkyScene, WaterArea, WaterPoint, WaterRenderer, WaterScene};
+use quasar_render_3d::{Fog, SkyScene, WaterRenderer, WaterScene};
 use quasar_runtime::{App, Clock, Extract};
 use quasar_systems::sky::SkySystems;
 use quasar_systems::water::{WaterNow, WaterPlugin, WaterSurface};
-use std::sync::Arc;
 use vulkanic_gal::*;
 
 /// One [`Water`] to draw.
@@ -22,8 +21,6 @@ pub struct WaterItem {
     pub entity: Entity,
     pub water: Water,
     pub surface: WaterSurface,
-    /// The points of a river, for the renderer.
-    points: Arc<[WaterPoint]>,
 }
 
 /// The water of a frame (in the extracted snapshot).
@@ -34,13 +31,6 @@ pub struct WaterFrame {
     /// Seconds, as the waves count them.
     pub time: f64,
 }
-
-/// A river, what it was made from, and its points as they are drawn.
-type River = (
-    Entity,
-    Arc<[quasar_systems::water::RiverPoint]>,
-    Arc<[WaterPoint]>,
-);
 
 /// Draws the [`Water`] of a game.
 pub(super) fn install(app: &mut App, parts: &StandardParts) {
@@ -68,7 +58,6 @@ pub fn extract_water(
     )>,
     viewed: Option<Res<ViewedLevel>>,
     origins: Option<Res<Origins>>,
-    mut rivers: Local<Vec<River>>,
 ) {
     if waters.is_empty() {
         return;
@@ -86,35 +75,13 @@ pub fn extract_water(
             let new = || WaterSurface::new(water, place, wind, time);
             let mut surface = now.map_or_else(new, |now| now.surface.clone());
             surface.go_on(water, place, wind, time, origin);
-            let old = rivers
-                .iter()
-                .find(|(e, from, _)| *e == entity && *from == surface.river);
-            let points = match old {
-                Some((.., points)) => points.clone(),
-                None => {
-                    let points: Arc<[WaterPoint]> = surface
-                        .river
-                        .iter()
-                        .map(|p| WaterPoint {
-                            at: p.at,
-                            width: p.width,
-                            along: p.along,
-                        })
-                        .collect();
-                    rivers.retain(|(e, ..)| *e != entity);
-                    rivers.push((entity, surface.river.clone(), points.clone()));
-                    points
-                }
-            };
             WaterItem {
                 entity,
                 water: water.clone(),
                 surface,
-                points,
             }
         })
         .collect();
-    rivers.retain(|(e, ..)| waters.contains(*e));
     // Far below others first, as a sea is below a lake.
     all.sort_by(|a, b| {
         let y = |w: &WaterItem| w.surface.place.y;
@@ -137,21 +104,7 @@ pub(super) fn fog_at(snapshot: &RenderSnapshot<'_>, eye: Vec3, light: [f32; 3]) 
         .filter(|(depth, _)| *depth > 0.0)
         .max_by(|a, b| a.0.total_cmp(&b.0))?;
     let (depth, item) = deepest;
-    let water = &item.water;
-    // Darker further down.
-    let dim = 0.35 + 0.65 * (-depth / (water.clear.max(0.1) * 3.0)).exp();
-    let color = std::array::from_fn(|i| {
-        let own = water.deep[i] * 1.6 + water.color[i] * 0.03;
-        own * light[i] * dim
-    });
-    Some(Fog {
-        color,
-        start: 0.0,
-        end: water.clear.max(0.1) * 3.0,
-        height: None,
-        scattering: 0.0,
-        shafts: 0,
-    })
+    Some(Fog::under_water(&item.water, depth, light))
 }
 
 /// A target like the frame's own, whose picture can be copied.
@@ -249,7 +202,7 @@ impl StandardPart for WaterPart {
         let high = frame.quality == WaterQuality::High;
         let fog = ctx.fog();
         let sky = match sky_of(ctx.snapshot) {
-            Some(sky) => scene_of(sky, fog.as_ref(), ctx.realistic().is_some()),
+            Some(sky) => SkyScene::new(sky, fog.as_ref(), ctx.realistic().is_some()),
             None => {
                 let [r, g, b, _] = ctx.view.clear;
                 SkyScene {
@@ -271,29 +224,10 @@ impl StandardPart for WaterPart {
                 }
                 self.copied = true;
             }
-            let (water, surface) = (&item.water, &item.surface);
-            let area = if surface.river.is_empty() {
-                WaterArea::Flat {
-                    middle: surface.place,
-                    half: surface.half,
-                }
-            } else {
-                WaterArea::River {
-                    place: surface.place,
-                    points: &item.points,
-                }
-            };
             let scene = WaterScene {
-                area,
-                color: water.color,
-                deep: water.deep,
-                clear: water.clear,
-                foam: water.foam,
-                direction: surface.direction,
-                flow: surface.flow,
-                waves: surface.waves,
+                water: &item.water,
+                surface: &item.surface,
                 time: frame.time,
-                under: surface.depth(ctx.view.eye) > 0.0,
             };
             let commands = self.renderer.draw(
                 ctx.gpu,

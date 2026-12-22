@@ -68,6 +68,8 @@ pub use quasar_memory as memory;
 pub use quasar_nav as nav;
 #[cfg(feature = "net")]
 pub use quasar_net as net;
+#[cfg(any(feature = "render-3d", feature = "sky"))]
+pub use quasar_outdoors as outdoors;
 #[cfg(any(feature = "particles", feature = "render-3d"))]
 pub use quasar_particles as particles;
 #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
@@ -178,6 +180,8 @@ pub mod prelude {
     pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};
     #[cfg(feature = "math")]
     pub use quasar_math::{Quat, Vec2, Vec3};
+    #[cfg(any(feature = "render-3d", feature = "sky"))]
+    pub use quasar_outdoors as outdoors;
     #[cfg(any(feature = "particles", feature = "render-3d"))]
     pub use quasar_particles as particles;
     #[cfg(feature = "reflect")]

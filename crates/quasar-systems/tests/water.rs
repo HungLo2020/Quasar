@@ -48,11 +48,9 @@ fn a_crate_floats_level_and_a_stone_sinks() {
 
 #[test]
 fn things_ride_the_waves_and_rivers_carry_them() {
-    let mut sea = app(Water {
-        waves: 0.8,
-        wave_length: 30.0,
-        ..Water::sea()
-    });
+    let mut water = Water::sea();
+    (water.waves, water.wave_length) = (0.8, 30.0);
+    let mut sea = app(water);
     let cork = (
         Body::default(),
         Collider::cuboid(0.5, 0.5, 0.5),

@@ -32,7 +32,7 @@ standard = [
 # Landscapes, and what grows on them in the wind.
 terrain = ["sky", "quasar-systems?/terrain", "quasar-render-3d?/terrain"]
 # The sky, and weather.
-sky = ["quasar-systems?/sky"]
+sky = ["dep:quasar-outdoors", "quasar-systems?/sky"]
 # Water, which mirrors the sky.
 water = ["sky", "quasar-systems?/water"]
 tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap"]
@@ -76,6 +76,7 @@ quasar-systems = { workspace = true, optional = true, features = ["ui", "sprites
 quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
 quasar-ui = { workspace = true, optional = true }
 quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "text"] }
+quasar-outdoors = { workspace = true, optional = true }
 quasar-pictures = { workspace = true, optional = true }
 quasar-voxel = { workspace = true, optional = true }
 quasar-voxel-view = { workspace = true, optional = true }
