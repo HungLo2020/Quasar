@@ -77,6 +77,18 @@ fn samples() -> Vec<EditorAction> {
             nodes: None,
             parent: None,
         },
+        A::PrefabSave {
+            id: None,
+            path: Some("props/crate.scene.json".into()),
+            replace: true,
+        },
+        A::PrefabOpen {
+            id: Some("a".into()),
+            path: None,
+        },
+        A::PrefabClose {},
+        A::PrefabUnpack { ids: ids() },
+        A::PrefabApply { id: None },
         A::NodeDelete { ids: ids() },
         A::NodeDuplicate { ids: ids() },
         A::NodeReparent {

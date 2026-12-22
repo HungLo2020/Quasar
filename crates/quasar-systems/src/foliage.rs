@@ -499,7 +499,12 @@ impl FoliageView {
         self.missing = false;
         for (_, key) in wanted {
             let changed = stale.contains(&key);
-            if (self.tiles.contains_key(&key) && !changed) || self.jobs.contains_key(&key) {
+            let is_shown = self.tiles.contains_key(&key);
+            if self.jobs.contains_key(&key) {
+                self.missing |= !is_shown;
+                continue;
+            }
+            if is_shown && !changed {
                 continue;
             }
             let square = square_of(key.0 as usize, &kinds[key.0 as usize], (key.1, key.2));

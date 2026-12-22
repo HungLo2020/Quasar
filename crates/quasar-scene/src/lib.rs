@@ -724,6 +724,32 @@ impl Scene {
         Ok(())
     }
 
+    /// Writes the overrides an instance of this scene has into the scene
+    /// itself: what a node of it is after the instance is unpacked. Those
+    /// for a scene inside this one go to that instance.
+    pub fn apply_overrides(&mut self, overrides: &BTreeMap<String, Value>) {
+        for (key, value) in overrides {
+            let Some((target, field)) = key.split_once(':') else {
+                continue;
+            };
+            let (head, rest) = match target.split_once('/') {
+                Some((head, rest)) => (head, Some(rest)),
+                None => (target, None),
+            };
+            let Some(node) = self.nodes.iter_mut().find(|n| n.id == head) else {
+                continue;
+            };
+            match (rest, &mut node.instance) {
+                (None, _) => apply_override(&mut node.components, field, value.clone()),
+                (Some(rest), Some(inner)) => {
+                    let key = format!("{rest}:{field}");
+                    inner.overrides.insert(key, value.clone());
+                }
+                (Some(_), None) => {}
+            }
+        }
+    }
+
     /// Nodes with parents before children, otherwise in document order.
     fn ordered(&self) -> Vec<&Node> {
         let mut out: Vec<&Node> = Vec::with_capacity(self.nodes.len());

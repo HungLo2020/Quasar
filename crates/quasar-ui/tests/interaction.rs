@@ -473,3 +473,45 @@ fn ui_hover_case(pass: bool) {
     assert_eq!(ui.focused(), Some(field));
     assert!(!events.contains(&UiEvent::Pressed(ActionId(1))));
 }
+
+#[test]
+fn a_node_that_takes_the_pointer_covers_what_is_behind() {
+    let (mut ui, button, field) = overlapping();
+    let _ = ui.remove(field);
+    let at = center(&ui, button);
+    let click = |ui: &mut Ui| {
+        let down = UiInput {
+            pointer: Some(at),
+            primary_pressed: true,
+            primary_down: true,
+            ..UiInput::default()
+        };
+        let up = UiInput {
+            pointer: Some(at),
+            primary_released: true,
+            ..UiInput::default()
+        };
+        update(ui, down);
+        let events = update(ui, up).events;
+        events.contains(&UiEvent::Pressed(ActionId(1)))
+    };
+    let parent = ui.node(button).unwrap().parent.unwrap();
+    let plain = || Widget::Panel {
+        layout: PanelLayout::Absolute,
+        padding: Edges::ZERO,
+        clip: true,
+        scrollable: false,
+    };
+    // A picture on the button is a part of it, and a click on it is one on
+    // the button.
+    let part = ui.add_child(button, plain(), LayoutItem::fill()).unwrap();
+    ui.set_pointer_events(part, true).unwrap();
+    update(&mut ui, UiInput::default());
+    assert!(click(&mut ui));
+    // A panel over the button only covers it when it takes the pointer.
+    let cover = ui.add_child(parent, plain(), LayoutItem::fill()).unwrap();
+    update(&mut ui, UiInput::default());
+    assert!(click(&mut ui));
+    ui.set_pointer_events(cover, true).unwrap();
+    assert!(!click(&mut ui));
+}
