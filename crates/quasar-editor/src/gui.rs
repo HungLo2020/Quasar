@@ -993,7 +993,10 @@ impl WorkbenchView {
                     // The game's frame, with a fainter grid over it.
                     Some((sprite, true)) => {
                         canvas.sprite(sprite);
-                        draw_view_paint(canvas, &fade(view.grid(), 0.3));
+                        draw_view_paint(
+                            canvas,
+                            &fade(crate::view::ground_grid(editor, &view), 0.3),
+                        );
                         // The game's UI is in front of the grid.
                         let area = quasar_ui::Rect::new(r.x, r.y, r.width, r.height);
                         for part in bench.ui_view().parts.iter().filter(|p| p.visible) {
@@ -1012,10 +1015,10 @@ impl WorkbenchView {
                     }
                     // Tools' solids only: they hide the grid behind them.
                     Some((sprite, false)) => {
-                        draw_view_paint(canvas, &view.grid());
+                        draw_view_paint(canvas, &crate::view::ground_grid(editor, &view));
                         canvas.sprite(sprite);
                     }
-                    None => draw_view_paint(canvas, &view.grid()),
+                    None => draw_view_paint(canvas, &crate::view::ground_grid(editor, &view)),
                 }
                 let world = bench.world(editor);
                 if let Some(p) = painter.as_mut() {

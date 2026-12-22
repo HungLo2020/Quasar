@@ -71,8 +71,15 @@ fn what_is_built_in_the_editor_is_in_the_game() {
 
     // Play has it before it is saved, and the rules of the game run on it.
     act(&mut e, "play", json!({}));
-    act(&mut e, "step", json!({"ticks": 60}));
-    let lamp = act(&mut e, "voxel.inspect", json!({"cell": [20, y + 2, 20]}));
+    let mut lamp = Value::Null;
+    for _ in 0..1000 {
+        act(&mut e, "step", json!({"ticks": 1}));
+        lamp = act(&mut e, "voxel.inspect", json!({"cell": [20, y + 2, 20]}));
+        if lamp["chunk"]["state"] == "loaded" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert_eq!(lamp["block"], "lamp", "{lamp}");
     act(&mut e, "stop", json!({}));
 

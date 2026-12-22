@@ -80,7 +80,29 @@ impl VoxelPlugin {
 }
 
 /// What `voxel.copy` copied last.
-struct Copied(Structure);
+struct Copied {
+    structure: Structure,
+    /// How many blocks it is wide, high and long.
+    size: IVec3,
+}
+
+impl Copied {
+    fn new(structure: Structure) -> Self {
+        let size = structure.bounds().map_or(IVec3::ZERO, |(min, max)| {
+            IVec3::from(max) - IVec3::from(min) + 1
+        });
+        Self { structure, size }
+    }
+
+    /// Its size after some quarter turns.
+    fn turned_size(&self, turn: u32) -> IVec3 {
+        if turn % 2 == 1 {
+            IVec3::new(self.size.z, self.size.y, self.size.x)
+        } else {
+            self.size
+        }
+    }
+}
 
 /// What the tools work on.
 enum Target {
@@ -456,28 +478,26 @@ fn stamp_turn(editor: &Editor, args: &Value) -> Result<u32, String> {
         .ok_or_else(|| "'turn' is a number of quarter turns, 0 to 3".into())
 }
 
-/// The box that `structure` goes into, resting on the cell the pointer is
-/// at.
-fn stamp_box(
-    structure: &Structure,
-    blocks: &Blocks,
-    input: &ToolInput,
-    load: bool,
-) -> Option<(Cell, Cell)> {
-    let (min, max) = structure.bounds()?;
+/// The box of `size` that is stamped into, resting on the cell the pointer
+/// is at.
+fn stamp_box(size: IVec3, blocks: &Blocks, input: &ToolInput, load: bool) -> Option<(Cell, Cell)> {
+    if size == IVec3::ZERO {
+        return None;
+    }
     let last = input.rays.len().checked_sub(1)?;
     let (_, at) = blocks.aim(input.mode, input.rays[last], *input.ground.get(last)?, load)?;
-    let size = IVec3::from(max) - IVec3::from(min);
-    let from = IVec3::from(at) - IVec3::new(size.x / 2, 0, size.z / 2);
-    Some((from.to_array(), (from + size).to_array()))
+    let to = size - 1;
+    let from = IVec3::from(at) - IVec3::new(to.x / 2, 0, to.z / 2);
+    Some((from.to_array(), (from + to).to_array()))
 }
 
 fn stamp_gesture(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
     let turn = stamp_turn(editor, &Value::Null).unwrap_or(0);
-    let copied = &editor.extension::<Copied>()?.0.turned(turn);
-    let (from, _) = stamp_box(copied, &Blocks::of(editor), input, true)?;
+    let copied = editor.extension::<Copied>()?;
+    let size = copied.turned_size(turn);
+    let (from, _) = stamp_box(size, &Blocks::of(editor), input, true)?;
     // Its lowest corner goes there, wherever its origin is.
-    let (min, _) = copied.bounds()?;
+    let (min, _) = copied.structure.turned(turn).bounds()?;
     let at: Cell = std::array::from_fn(|i| from[i] - min[i]);
     Some(ActionRequest::new(STAMP, json!({"at": at, "turn": turn})))
 }
@@ -489,12 +509,10 @@ fn outline(view: &ViewCamera, at: &Xform, from: Cell, to: Cell, out: &mut Vec<Vi
     turned_box(view, at, min, max, out);
 }
 
+const RIM: [u8; 4] = [30, 26, 10, 160];
+
 /// The edges of a box that is placed by `at`.
 fn turned_box(view: &ViewCamera, at: &Xform, min: Vec3, max: Vec3, out: &mut Vec<ViewPaint>) {
-    if *at == Xform::IDENTITY {
-        wire_box(view, min.to_array(), max.to_array(), HOT, out);
-        return;
-    }
     let corner = |i: usize| {
         let pick = |axis: usize| if i >> axis & 1 == 0 { min } else { max };
         at.apply([pick(0).x, pick(1).y, pick(2).z])
@@ -505,12 +523,11 @@ fn turned_box(view: &ViewCamera, at: &Xform, min: Vec3, max: Vec3, out: &mut Vec
             if a != b
                 && let Some((a, b)) = view.project_segment(corner(a), corner(b))
             {
-                out.push(ViewPaint::Line {
-                    a,
-                    b,
-                    width: 1.0,
-                    color: HOT,
-                });
+                // A dark rim, to be seen on any ground.
+                for (width, color) in [(4.0, RIM), (2.0, HOT)] {
+                    let line = ViewPaint::Line { a, b, width, color };
+                    out.push(line);
+                }
             }
         }
     }
@@ -570,10 +587,8 @@ fn stamp_paint(editor: &Editor, view: &ViewCamera, input: Option<&ToolInput>) ->
     let mut out = Vec::new();
     if let (Some(input), Some(copied)) = (input, editor.extension::<Copied>()) {
         let blocks = Blocks::of(editor);
-        let turned = copied
-            .0
-            .turned(stamp_turn(editor, &Value::Null).unwrap_or(0));
-        if let Some((from, to)) = stamp_box(&turned, &blocks, input, false) {
+        let size = copied.turned_size(stamp_turn(editor, &Value::Null).unwrap_or(0));
+        if let Some((from, to)) = stamp_box(size, &blocks, input, false) {
             outline(view, &blocks.place(), from, to, &mut out);
         }
     }
@@ -600,7 +615,7 @@ fn tool_button(editor: &Editor, tool: &str, label: &str) -> PanelItem {
 fn about(editor: &Editor, offered: &[String], items: &mut Vec<PanelItem>) -> Vec<String> {
     match Target::of(editor, &Value::Null) {
         Ok(Target::World(node)) => {
-            items.push(PanelItem::heading(format!("Block world {node}")));
+            items.push(PanelItem::heading(format!("Blocks of {node}")));
             let shared = world::live(editor, &node);
             let problem = match &shared {
                 Err(e) => Some(e.clone()),
@@ -722,7 +737,10 @@ fn panel(editor: &Editor, offered: &[String]) -> Vec<PanelItem> {
     items.push(PanelItem::Row([1, 4, 8, 16, 32].map(up).into()));
     if let Some(copied) = editor.extension::<Copied>() {
         items.push(tool_button(editor, STAMP, "Stamp the copy"));
-        items.push(PanelItem::text(format!("{} blocks", copied.0.len())));
+        items.push(PanelItem::text(format!(
+            "{} blocks",
+            copied.structure.len()
+        )));
         let turn = stamp_turn(editor, &Value::Null).unwrap_or(0);
         let quarter = |t: u32| {
             let label = format!("{}°", t * 90);
@@ -799,7 +817,7 @@ fn copy(editor: &mut Editor, args: &Value) -> Result<Value, String> {
         write_structure(editor, &path, &copied, replace)?;
         result["path"] = json!(path);
     }
-    editor.set_extension(Copied(copied));
+    editor.set_extension(Copied::new(copied));
     editor.touch();
     Ok(result)
 }
@@ -827,7 +845,7 @@ fn stamp(editor: &mut Editor, args: &Value) -> Result<Value, String> {
         None => {
             let copied = editor.extension::<Copied>();
             let copied = copied.ok_or("nothing was copied (voxel.copy); or pass a 'path'")?;
-            copied.0.clone()
+            copied.structure.clone()
         }
     };
     let op = ops::stamp(&structure.turned(turn), at.into())?;

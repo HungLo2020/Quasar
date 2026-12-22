@@ -1243,7 +1243,8 @@ impl Workbench {
     }
 
     /// What plugin tools draw: each tool draws its active document, and
-    /// the active tool also previews the gesture in progress.
+    /// the active tool also previews the gesture in progress, or the one
+    /// that a click would make where the pointer is.
     pub fn tool_paint(&self, editor: &Editor, view: &ViewCamera) -> Vec<ViewPaint> {
         let gesture = match &self.drag {
             Some(Drag::Tool {
@@ -1251,7 +1252,11 @@ impl Workbench {
                 shift,
                 control,
             }) => self.tool_input(editor, points, *shift, *control),
-            _ => None,
+            Some(_) => None,
+            None => self
+                .last_pointer
+                .filter(|p| view.rect.contains(*p) && !plays_in_view(&editor.state().play))
+                .and_then(|p| self.tool_input(editor, &[[p.x, p.y]], false, false)),
         };
         let active = editor.state().tool.as_deref();
         let mut out = Vec::new();

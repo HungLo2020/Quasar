@@ -109,6 +109,20 @@ impl Project {
         found["block"].as_str().unwrap().to_owned()
     }
 
+    /// Lets the running game go on until the chunk of a cell is loaded,
+    /// which happens in the background.
+    fn wait_for(&mut self, cell: [i32; 3]) -> Value {
+        for _ in 0..1000 {
+            self.act("step", json!({"ticks": 1}));
+            let seen = self.act("voxel.inspect", json!({"cell": cell, "node": "land"}));
+            if seen["chunk"]["state"] == "loaded" {
+                return seen;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("{cell:?} is not loaded");
+    }
+
     fn file(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("worlds/land.world.json")).unwrap()
     }
@@ -467,8 +481,7 @@ fn a_running_game_has_unsaved_changes_and_can_be_asked() {
     let before = p.file();
 
     p.act("play", json!({}));
-    p.act("step", json!({"ticks": 3}));
-    let seen = p.act("voxel.inspect", json!({"cell": [2, 7, 3], "node": "land"}));
+    let seen = p.wait_for([2, 7, 3]);
     assert_eq!(
         (&seen["light"]["block"], &seen["chunk"]["state"]),
         (&json!(11), &json!("loaded"))
