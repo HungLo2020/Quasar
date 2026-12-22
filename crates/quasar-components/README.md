@@ -5,8 +5,6 @@ so tools, scenes, streaming and replication can work with any game.
 
 * `transform`: `Transform` and `GlobalTransform` with deterministic
   hierarchy propagation over `ChildOf`/`Children`.
-* `replication`: tracking ranges and intervals, synched data with dirty
-  tracking, and per-entity viewer sets, as data for `quasar-replicate`.
 * `save`: save and load of registered components for persistent
   entities, keyed by stable game IDs.
 * `render`: what entities look like (`Camera`, `Mesh`, `Sprite`,

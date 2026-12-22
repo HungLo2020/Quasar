@@ -11,8 +11,6 @@
 //! * [`motion`]: what ticks move is drawn smoothly between them.
 //! * [`multiplayer`]: what everyone in a game sees (`Shared`), and whose it
 //!   is (`EachPlayer`, `Owner`), acted on by `quasar-systems`.
-//! * [`replication`]: tracking ranges and intervals, synched data with dirty
-//!   tracking, and per-entity viewer sets, as data for `quasar-replicate`.
 //! * [`save`]: save and load of registered components for persistent
 //!   entities, keyed by stable game IDs.
 //! * [`render`]: what entities look like (`Camera`, `Mesh`, `Animation`, `Sprite`,
