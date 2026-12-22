@@ -58,6 +58,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-voxel-view` | Chunk connectivity and dense-grid visibility traversal (cave culling with policy-chosen exits, entry accumulation and seeds), far-terrain tile selection with ready-gated swaps, streaming planner, LOD selection and downsampling, GPU range/page allocation with deferred frees and wgpu-layout indirect draw lists (no wgpu types) | quasar-voxel, quasar-spatial |
 | `quasar-render-voxel` | wgpu voxel renderer: paged arenas, vertex pulling, GPU frustum culling into multi-draw indirect, connectivity filters, sorted translucency, texture-array/triplanar materials, game-defined vertex formats (uploadable pre-encoded from meshing workers), face-direction groups skipped when they cannot face the camera, shader-pack geometry passes (`prepare_pass`), render-3d lighting and shadow casting, outlines, and `HybridFrame` for ordering voxel and mesh passes on one scene | quasar-voxel-mesh, quasar-voxel-view, quasar-render-3d, quasar-frame |
 | `examples/tilequest` | Scrolling top-down quest, layered maps, collision, replays and headless/native verification | Selected crates |
+| `examples/outpost` | Small 3D building game: gather and craft with a backpack, chest and hotbar, and snap floors, walls and doors together | quasar (umbrella) |
 | `examples/island-chase` | Small 2D game whose world is a scene file: tile map, a warden that hunts you around walls, campfire and moods as components, with only the rules in code | quasar (umbrella) |
 | `examples/framebuffer` | CPU-rendered RGBA8 framebuffer presented through `quasar-render-2d`, with headless screenshots, window exercises and benchmarks | quasar-render-2d |
 | `examples/audio` | Music, overlapping/spatial effects, buses, voice groups, procedural audio, offline WAV output and audio benchmarks | quasar-audio |
@@ -163,7 +164,7 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-tools` | Typed cvars (flags, `+set`/env overrides), console commands and a JSON-lines remote-control API over a local socket ([docs/tools.md](docs/tools.md)) |
 | `quasar-reflect` | Opt-in type registry: read and write registered components and resources by name and field path (`Mob.position.1`) as JSON, for inspectors, saves, scenes and remote control (`reflect.*` queries) |
 | `quasar-scene` | Versioned scene documents: stable authoring IDs, hierarchy, components, asset references, prefabs with overrides, migrations, validation and deterministic JSON; `ecs` feature spawns and captures them ([docs/scenes.md](docs/scenes.md)) |
-| `quasar-components` | Shared engine components: transforms with hierarchy propagation, what entities look like, tile maps, particles, fog and colours, agents, physics, sound and on-screen UI as data ([guide](docs/components.md)), spatial sections with ordered range queries, replication data (tracking rules, synched data, viewers) and save/load of registered components |
+| `quasar-components` | Shared engine components: transforms with hierarchy propagation, what entities look like, tile maps, sprite sheets, particles, fog and colours, agents, items, building pieces, physics, sound and on-screen UI as data ([guide](docs/components.md)), spatial sections with ordered range queries, replication data (tracking rules, synched data, viewers) and save/load of registered components |
 | `quasar-render-graph` | Frame composer: features draw from an immutable snapshot, on the caller's thread or a submit thread; data-defined post pipelines (shader packs) ([docs/render-graph.md](docs/render-graph.md)) |
 | `quasar-replicate` | Client/server networking: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, ECS replication with interest and budgets, prediction, lag compensation, listen mode, byte-stream connections for a game's own protocol (polled, or on a thread of their own) and in-process packet links ([docs/networking.md](docs/networking.md)) |
 | `quasar-systems` | Makes the physics, pathfinding, tile map, particle, sound and on-screen UI components work in a game, on top of `quasar-physics`, `quasar-nav`, `quasar-tilemap`, `quasar-audio` and `quasar-ui`, which stay usable without entities ([docs/components.md](docs/components.md)) |
@@ -188,7 +189,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.53`, with workspace package versions set to `0.2.53`.
+release is `v0.2.54`, with workspace package versions set to `0.2.54`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain

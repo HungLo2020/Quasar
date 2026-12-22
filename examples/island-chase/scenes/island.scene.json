@@ -15,7 +15,8 @@
       "name": "player",
       "components": {
         "Transform": {"translation": [14.5, -16.5, 0]},
-        "Sprite": {"image": "sprites/wanderer.png", "layer": 2},
+        "Sprite": {"image": "sprites/wanderer.sprites.json", "smooth": false, "layer": 2},
+        "Animation": {"clip": "stand"},
         "Collider": {"shape": {"kind": "sphere", "radius": 0.35}},
         "Character": {"gravity": 0},
         "Player": {"speed": 6.0}
@@ -76,7 +77,8 @@
       "id": "warden",
       "components": {
         "Transform": {"translation": [47.5, -17.5, 0]},
-        "Sprite": {"image": "sprites/warden.png", "layer": 2},
+        "Sprite": {"image": "sprites/warden.sprites.json", "smooth": false, "layer": 2},
+        "Animation": {"clip": "stand"},
         "Collider": {"shape": {"kind": "sphere", "radius": 0.35}, "trigger": true},
         "Agent": {"speed": 4.5, "radius": 0.4, "stop_distance": 0.3},
         "Warden": {"sees": 24}

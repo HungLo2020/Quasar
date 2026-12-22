@@ -1,0 +1,6 @@
+{
+  "floor": {"makes": 2, "from": {"wood": 4, "stone": 2}},
+  "wall": {"makes": 2, "from": {"wood": 6}},
+  "doorway": {"makes": 1, "from": {"wood": 5}},
+  "chest": {"makes": 1, "from": {"wood": 8}}
+}

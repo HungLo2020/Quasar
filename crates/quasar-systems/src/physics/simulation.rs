@@ -1105,19 +1105,36 @@ impl Simulation {
         if !center.is_finite() || !radius.is_finite() || radius <= 0.0 {
             return Vec::new();
         }
+        let at = Pose::from_translation(vector(center));
+        self.within_shape(at, &SharedShape::ball(radius))
+            .chain(self.blocks.within(center, radius))
+            .collect()
+    }
+
+    pub fn within_box(&self, center: Vec3, half: Vec3, turn: Quat) -> Vec<Entity> {
+        let fine = center.is_finite() && half.is_finite() && turn.is_finite();
+        if !fine || half.min_element() <= 0.0 {
+            return Vec::new();
+        }
+        let at = pose(Place { at: center, turn });
+        self.within_shape(at, &cuboid(half * 2.0))
+            .chain(self.blocks.within_box(center, half, turn))
+            .collect()
+    }
+
+    /// The entities in a shape, other than block worlds.
+    fn within_shape(&self, at: Pose, shape: &SharedShape) -> impl Iterator<Item = Entity> + '_ {
         let raw = self.world.raw();
-        let ball = SharedShape::ball(radius);
-        let near = raw.intersect_shape(
-            Pose::from_translation(vector(center)),
-            ball.as_ref(),
-            QueryFilter {
-                flags: QueryFilterFlags::EXCLUDE_SENSORS,
-                ..Default::default()
-            },
-        )
-        .filter_map(|(handle, _)| Some(owner(raw, handle)?.1))
-        .filter(|e| !self.blocks.contains(*e));
-        near.chain(self.blocks.within(center, radius)).collect()
+        let filter = QueryFilter {
+            flags: QueryFilterFlags::EXCLUDE_SENSORS,
+            ..Default::default()
+        };
+        let found: Vec<_> = raw
+            .intersect_shape(at, shape.as_ref(), filter)
+            .map(|(handle, _)| handle)
+            .collect();
+        let entities = found.into_iter().filter_map(|h| Some(owner(raw, h)?.1));
+        entities.filter(|e| !self.blocks.contains(*e))
     }
 }
 

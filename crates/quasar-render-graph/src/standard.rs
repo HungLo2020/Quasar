@@ -32,6 +32,7 @@ use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4 as GMat4, Vec3};
 use quasar_render_3d::{Attenuation, LightCookie, Mat4};
 use quasar_runtime::{App, Extract, Frame, Plugin, WindowSize};
+use quasar_systems::sprites::{SHEET, SpriteSheets};
 use std::sync::Arc;
 
 mod looks;
@@ -40,6 +41,7 @@ mod objects;
 mod pack;
 mod particles;
 mod shadows;
+mod sprites;
 mod steps;
 mod tilemap;
 mod ui;
@@ -82,6 +84,11 @@ pub struct MeshItem {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpriteItem {
     pub sprite: Sprite,
+    /// The picture it shows, in the asset folder.
+    pub picture: String,
+    /// The part of it: left, top, width and height in pixels. All zero is
+    /// all of it.
+    pub area: [f32; 4],
     pub world: [[f32; 4]; 4],
 }
 
@@ -114,12 +121,19 @@ fn cols(g: &GlobalTransform) -> [[f32; 4]; 4] {
     GMat4::from(g.0).to_cols_array_2d()
 }
 
+/// Whether something has a size in every direction; without one there is
+/// nothing to see, and no way to light it.
+fn has_size(g: &GlobalTransform) -> bool {
+    let size = g.0.matrix3.determinant().abs();
+    size.is_finite() && size > f32::EPSILON * 1e-3
+}
+
 fn order(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> std::cmp::Ordering {
     a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
 }
 
 /// `Extract`: copies the built-in components into a [`StandardFrame`].
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn extract_standard(
     mut out: ResMut<Extracted>,
     drawn: Option<Res<DrawnTransforms>>,
@@ -133,6 +147,8 @@ pub fn extract_standard(
     sprites: Query<(Entity, &Sprite, &GlobalTransform)>,
     lights: Query<(Entity, &Light, &GlobalTransform)>,
     texts: Query<(Entity, &Text, &GlobalTransform)>,
+    root: Res<AssetRoot>,
+    mut sheets: ResMut<SpriteSheets>,
 ) {
     // Between the last two ticks, for smooth movement.
     let at = |e: Entity, g: &GlobalTransform| match &drawn {
@@ -155,6 +171,7 @@ pub fn extract_standard(
             }),
         meshes: meshes
             .iter()
+            .filter(|(_, _, g, _)| has_size(g))
             .map(|(e, m, g, animation)| MeshItem {
                 mesh: m.clone(),
                 world: cols(&at(e, g)),
@@ -170,9 +187,20 @@ pub fn extract_standard(
             .collect(),
         sprites: sprites
             .iter()
-            .map(|(e, s, g)| SpriteItem {
-                sprite: s.clone(),
-                world: cols(&at(e, g)),
+            .filter_map(|(e, s, g)| {
+                let (picture, area) = if s.image.ends_with(SHEET) {
+                    let sheet = sheets.get(&root.0, &s.image)?;
+                    let area = sheet.area(s.frame)?;
+                    (sheet.image.clone(), area.map(|p| p as f32))
+                } else {
+                    (s.image.clone(), s.area)
+                };
+                Some(SpriteItem {
+                    sprite: s.clone(),
+                    picture,
+                    area,
+                    world: cols(&at(e, g)),
+                })
             })
             .collect(),
         lights: lights
@@ -192,6 +220,7 @@ pub fn extract_standard(
             .collect(),
         texts: texts
             .iter()
+            .filter(|(_, _, g)| has_size(g))
             .map(|(e, t, g)| TextItem {
                 text: t.clone(),
                 world: cols(&at(e, g)),
@@ -328,7 +357,9 @@ impl Plugin for StandardRenderPlugin {
             .add_systems(
                 Extract,
                 (
-                    extract_standard.after(MotionSystems),
+                    extract_standard
+                        .after(MotionSystems)
+                        .after(quasar_systems::sprites::SpriteSystems),
                     extract_tile_maps
                         .after(MotionSystems)
                         .after(quasar_systems::tilemap::TileMapSystems),
@@ -339,6 +370,7 @@ impl Plugin for StandardRenderPlugin {
             );
         quasar_systems::tilemap::TileMapPlugin::ensure(app);
         quasar_systems::particles::ParticlePlugin::ensure(app);
+        quasar_systems::sprites::SpritePlugin::ensure(app);
         let root = app.world().resource::<AssetRoot>().0.clone();
         let models = Models::new(root.clone());
         app.insert_resource(models.clone())
@@ -365,6 +397,10 @@ impl Plugin for StandardRenderPlugin {
                         .after(quasar_systems::voxel::VoxelSystems::Mesh),
                 );
         }
+        let assets = root.clone();
+        parts.add(OBJECTS_ORDER + 1, "sprites", move |gpu| {
+            Ok(Box::new(sprites::Sprites::new(gpu, assets.clone())?))
+        });
         // Of what is equally far on one layer, sprites are in front of tiles
         // and particles in front of both.
         let assets = root.clone();

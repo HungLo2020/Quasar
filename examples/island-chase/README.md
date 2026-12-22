@@ -13,7 +13,8 @@ WASD or the arrow keys move.
 
 The world is one file, [scenes/island.scene.json](scenes/island.scene.json): the
 map and what is solid (`TileMap`, `Collider`), the warden that walks around walls
-and water (`Agent`), the campfire (`Particles`), the gloom of the swamp (`Look`),
+and water (`Agent`), the sheets their steps come
+from (`Animation`), the campfire (`Particles`), the gloom of the swamp (`Look`),
 the camera and the text on the screen. [src/lib.rs](src/lib.rs) has only the rules
 and three small components of the game's own. The map and pictures are
 [Tilequest](../tilequest/README.md)'s, which plays the same island with its own

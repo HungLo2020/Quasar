@@ -54,7 +54,8 @@ impl Plugin for IslandChase {
             ))
             .init_resource::<Quest>()
             .add_systems(Startup, remember_home)
-            .add_systems(FixedTick, (walk, hunt, find, win).chain());
+            .add_systems(FixedTick, (walk, hunt, find, win).chain())
+            .add_systems(PostTick, step_dust);
         app.set_clock(Clock::new(60.0, 8));
         app.world_mut()
             .resource_mut::<TypeRegistry>()
@@ -96,25 +97,56 @@ fn remember_home(walkers: Query<(Entity, &Transform), Walkers>, mut commands: Co
 /// An `Agent` on the player walks by itself: the tests play that way.
 fn walk(
     input: Res<Input>,
-    mut players: Query<(&mut Character, &mut Sprite, &Player), Without<Agent>>,
+    mut players: Query<(&mut Character, &mut Sprite, &mut Animation, &Player), Without<Agent>>,
 ) {
     let held = |keys: [Key; 2]| f32::from(keys.iter().any(|k| input.0.held(*k)));
     let x = held([Key::KeyD, Key::ArrowRight]) - held([Key::KeyA, Key::ArrowLeft]);
     let y = held([Key::KeyW, Key::ArrowUp]) - held([Key::KeyS, Key::ArrowDown]);
-    for (mut character, mut sprite, player) in &mut players {
+    for (mut character, mut sprite, mut animation, player) in &mut players {
         character.walk = Vec3::new(x, y, 0.0).normalize_or_zero() * player.speed;
         if x != 0.0 {
             sprite.flip_x = x < 0.0;
         }
+        animation.play(if x != 0.0 || y != 0.0 {
+            "walk"
+        } else {
+            "stand"
+        });
     }
 }
 
+/// The sheet says in which frame a foot comes down.
+fn step_dust(
+    mut events: MessageReader<AnimationEvent>,
+    places: Query<&Transform>,
+    mut commands: Commands,
+) {
+    for step in events.read().filter(|e| e.event == "step") {
+        if let Ok(place) = places.get(step.entity) {
+            let feet = place.translation - Vec3::Y * 0.4;
+            let dust = Particles::once("effects/dust.particles.json");
+            commands.spawn((dust, Transform::from_translation(feet)));
+        }
+    }
+}
+
+type Wardens<'a> = (
+    &'a mut Transform,
+    &'a mut Agent,
+    &'a AgentState,
+    &'a mut Animation,
+    &'a Warden,
+    &'a Home,
+);
+
 fn hunt(
     mut quest: ResMut<Quest>,
-    mut wardens: Query<(&mut Transform, &mut Agent, &Warden, &Home)>,
+    mut wardens: Query<Wardens>,
     mut players: Query<(&mut Transform, &Home), JustPlayers>,
 ) {
-    for (mut warden, mut agent, sight, den) in &mut wardens {
+    for (mut warden, mut agent, state, mut animation, sight, den) in &mut wardens {
+        let walks = state.velocity.length() > 0.1;
+        animation.play(if walks { "walk" } else { "stand" });
         for (mut player, camp) in &mut players {
             let distance = warden.translation.distance(player.translation);
             if distance < 0.8 {

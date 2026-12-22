@@ -2,7 +2,7 @@
 //! without the `voxel` feature.
 use super::RayHit;
 use quasar_ecs::prelude::*;
-use quasar_math::Vec3;
+use quasar_math::{Quat, Vec3};
 use std::collections::BTreeSet;
 
 #[allow(dead_code)]
@@ -42,6 +42,10 @@ impl Blocks {
     }
 
     pub fn within(&self, _: Vec3, _: f32) -> impl Iterator<Item = Entity> + '_ {
+        std::iter::empty()
+    }
+
+    pub fn within_box(&self, _: Vec3, _: Vec3, _: Quat) -> impl Iterator<Item = Entity> + '_ {
         std::iter::empty()
     }
 }

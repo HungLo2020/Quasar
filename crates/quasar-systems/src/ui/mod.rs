@@ -41,11 +41,16 @@
 //! ```
 mod draw;
 mod font;
+mod slots;
 mod tree;
 
 pub use draw::{UiDrawing, UiShape, UiShapeItem};
 pub use font::{DEFAULT_FONT, LINE_HEIGHT, UiFont, layout as layout_text};
+pub use quasar_components::items::{
+    DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems,
+};
 pub use quasar_components::ui::*;
+pub use slots::{HeldItems, SlotAt};
 
 use font::Measure;
 use quasar_components::AssetRoot;
@@ -92,7 +97,12 @@ impl Plugin for UiPlugin {
             .init_resource::<UiSettings>()
             .init_resource::<UiScreen>()
             .add_message::<UiAction>()
-            .add_systems(InputSchedule, respond.in_set(UiSystems));
+            .add_message::<MoveItems>()
+            .add_message::<DropItems>()
+            .add_systems(
+                InputSchedule,
+                (respond, slots::move_items).chain().in_set(UiSystems),
+            );
         let mut registry = app.world_mut().resource_mut::<TypeRegistry>();
         macro_rules! register {
             ($($c:ty),*) => {$(
@@ -101,7 +111,7 @@ impl Plugin for UiPlugin {
         }
         register!(
             UiPlace, UiPanel, UiLabel, UiButton, UiPicture, UiBar, UiSlider, UiToggle, UiTextBox,
-            UiChoice
+            UiChoice, UiTip, UiSlot, UiSlots
         );
         registry
             .register_resource::<UiSettings>()
@@ -119,6 +129,8 @@ type Parts = AnyOf<(
     &'static UiToggle,
     &'static UiTextBox,
     &'static UiChoice,
+    &'static UiSlot,
+    &'static UiSlots,
 )>;
 
 /// Everything [`UiScreen`] shows (a system parameter).
@@ -128,6 +140,27 @@ pub struct UiEntities<'w, 's> {
     places: Query<'w, 's, &'static UiPlace>,
     parents: Query<'w, 's, &'static ChildOf>,
     children: Query<'w, 's, &'static Children>,
+    tips: Query<'w, 's, &'static UiTip>,
+    inventories: Query<'w, 's, (Entity, Option<&'static Name>, &'static Inventory)>,
+    kinds: Option<Res<'w, ItemKinds>>,
+}
+
+impl UiEntities<'_, '_> {
+    fn inventory(&self, entity: Entity) -> Option<&Inventory> {
+        self.inventories.get(entity).ok().map(|(_, _, i)| i)
+    }
+
+    /// The entity with this name that has an inventory.
+    fn inventory_of(&self, name: &str) -> Option<Entity> {
+        let mut all = self.inventories.iter();
+        all.find(|(_, n, _)| n.is_some_and(|n| n.as_str() == name))
+            .map(|(e, ..)| e)
+    }
+
+    fn kinds(&self) -> &ItemKinds {
+        static NONE: ItemKinds = ItemKinds(BTreeMap::new());
+        self.kinds.as_deref().unwrap_or(&NONE)
+    }
 }
 
 /// Values the UI writes back.
@@ -181,6 +214,10 @@ pub struct UiScreen {
     scale: f32,
     press: Option<Press>,
     pointer_over: bool,
+    /// The mouse is free and on the screen.
+    pointer_over_any: bool,
+    held: Option<HeldItems>,
+    tip: slots::Tip,
     /// The keyboard was used last, not the mouse.
     keys: bool,
     want_focus: Option<Entity>,
@@ -205,6 +242,9 @@ impl Default for UiScreen {
             scale: 1.0,
             press: None,
             pointer_over: false,
+            pointer_over_any: false,
+            held: None,
+            tip: slots::Tip::default(),
             keys: false,
             want_focus: None,
             typing: false,
@@ -256,6 +296,8 @@ impl UiScreen {
 
     /// Gives the keyboard to a control: a text box to type in, or something
     /// in the open menu. It happens at the start of the next frame.
+    ///
+    /// Of a [`UiSlots`] it is the first slot.
     pub fn focus(&mut self, entity: Entity) {
         self.want_focus = Some(entity);
     }
@@ -326,6 +368,13 @@ impl UiScreen {
 
     fn node(&self, entity: Entity) -> Option<NodeId> {
         let index = self.specs.iter().position(|s| s.entity == entity)?;
+        self.nodes.get(index).copied()
+    }
+
+    /// What the keyboard can work of an entity.
+    fn control(&self, entity: Entity) -> Option<NodeId> {
+        let mut specs = self.specs.iter();
+        let index = specs.position(|s| s.entity == entity && s.kind.is_control())?;
         self.nodes.get(index).copied()
     }
 
@@ -463,6 +512,7 @@ impl UiScreen {
         } else if resized {
             self.ui.layout(viewport, scale, Edges::ZERO, measure);
         }
+        self.check_held(entities);
         // Outside menus the keyboard is the game's, except while typing.
         if self.ui.modal().is_none() && !self.types() && self.ui.open_select().is_none() {
             self.ui.focus(None);
@@ -486,7 +536,7 @@ impl UiScreen {
     /// Whether a click at `point` is for the UI: on a control, or on a panel
     /// that can be seen.
     fn solid_at(&self, point: Vec2) -> bool {
-        if self.ui.modal().is_some() || self.ui.open_select().is_some() {
+        if self.held.is_some() || self.ui.modal().is_some() || self.ui.open_select().is_some() {
             return true;
         }
         self.ui.layout_entries().iter().any(|e| {
@@ -522,6 +572,7 @@ impl UiScreen {
         let mark = self.keys || self.types();
         let mut painter =
             draw::Painter::new(&self.ui, measure, self.scale, settings.focus_color, mark);
+        painter.held = self.held;
         let entries: HashMap<NodeId, _> =
             self.ui.layout_entries().iter().map(|e| (e.id, e)).collect();
         for (spec, id) in self.specs.iter().zip(&self.nodes) {
@@ -535,19 +586,69 @@ impl UiScreen {
         {
             painter.choices(&self.specs[i], node, self.ui.pointer());
         }
+        // Beside the control the keyboard is on, or beside the mouse.
+        let focused = (self.ui.focused()).filter(|_| self.keys);
+        let place = match focused.and_then(|id| entries.get(&id)) {
+            Some(entry) => Some(entry.rect),
+            None => self.ui.pointer().map(|p| {
+                let away = 14.0 * self.scale;
+                Rect::new(p.x - away * 0.4, p.y + away, away * 1.4, 0.0)
+            }),
+        };
+        if let (Some(held), Some(place)) = (self.held, place) {
+            let from = self.specs.iter().zip(&self.nodes).find_map(|(s, id)| {
+                let Kind::Slot(shown) = &s.kind else {
+                    return None;
+                };
+                (shown.at == Some(held.from)).then_some((shown, entries.get(id)?.rect))
+            });
+            if let Some((shown, from)) = from {
+                let (w, h) = (from.width, from.height);
+                let (x, y) = match (focused, self.ui.pointer()) {
+                    (None, Some(p)) => (p.x - w / 2.0, p.y - h / 2.0),
+                    _ => (place.x + w * 0.3, place.y - h * 0.3),
+                };
+                painter.held(shown, Rect::new(x, y, w, h), held.count);
+            }
+        }
+        if let (Some(tip), Some(place)) =
+            (self.tip().and_then(|i| self.specs[i].tip.as_ref()), place)
+        {
+            painter.tip(tip, place);
+        }
         drawing.shapes = painter.shapes;
         drawing
     }
 
     /// Gives the UI a frame's input and takes out what it used. Returns what
     /// happened.
-    fn input(&mut self, input: &mut FrameInput, captured: bool, dt: f32) -> Vec<UiEvent> {
+    fn input(
+        &mut self,
+        input: &mut FrameInput,
+        captured: bool,
+        dt: f32,
+        entities: &UiEntities,
+    ) -> (Vec<UiEvent>, slots::Wishes) {
         let menu = self.ui.modal().is_some();
         let list = self.ui.open_select().is_some();
         let before = self.ui.focused();
         let typing = self.types();
         let mut events = quasar_ui::events_from_frame_input(input, &UiBindings::default());
         events.extend(gamepad_keys(input));
+        if self.focused_slot().is_some() {
+            let more = [
+                (GamepadButton::West, quasar_ui::Modifiers::CONTROL),
+                (GamepadButton::North, quasar_ui::Modifiers::SHIFT),
+            ];
+            let more = more
+                .into_iter()
+                .filter(|(b, _)| input.button_pressed(Button::Gamepad(*b)));
+            events.extend(more.map(|(_, modifiers)| UiInputEvent::Key {
+                key: UiKey::Activate,
+                modifiers,
+            }));
+        }
+        let holding = self.held.is_some();
         if captured {
             events.insert(0, UiInputEvent::PointerLeft);
         }
@@ -573,7 +674,7 @@ impl UiScreen {
                     self.keys = true;
                     return false;
                 }
-                menu || typing || list
+                menu || typing || list || holding && *key == UiKey::Cancel
             }
             UiInputEvent::Text(_) | UiInputEvent::Preedit { .. } => typing,
             _ => true,
@@ -591,9 +692,17 @@ impl UiScreen {
                 }
             }
         }
+        let held = input.modifiers();
+        let modifiers = quasar_ui::Modifiers {
+            shift: held.shift,
+            control: held.control,
+            alt: held.alt,
+            super_key: held.super_key,
+        };
+        let wishes = self.touch_slots(&mut events, modifiers, entities);
         let viewport = Rect::new(0.0, 0.0, self.size[0] as f32, self.size[1] as f32);
         let Some(measure) = &self.measure else {
-            return Vec::new();
+            return Default::default();
         };
         let frame = (self.ui).apply_events(&events, viewport, self.scale, Edges::ZERO, measure, dt);
         // A click elsewhere ends typing, and so does Enter outside a menu.
@@ -612,6 +721,7 @@ impl UiScreen {
             }
         }
 
+        self.pointer_over_any = !captured && self.ui.pointer().is_some();
         self.pointer_over = !captured && self.ui.pointer().is_some_and(|p| self.solid_at(p));
         let buttons = [
             MouseButton::Left,
@@ -640,6 +750,7 @@ impl UiScreen {
         ];
         let leave = !typing
             && !list
+            && !holding
             && (leaves.iter()).any(|b| {
                 input.button_held(*b) || input.button_pressed(*b) || input.button_released(*b)
             });
@@ -654,12 +765,13 @@ impl UiScreen {
                 input.consume_relative_motion();
                 input.consume_text();
             }
-            if typing || list {
+            if typing || list || holding && input.pressed(Key::Escape) {
                 input.consume_keyboard();
                 input.consume_text();
             }
         }
-        frame.events
+        self.update_tip(dt);
+        (frame.events, wishes)
     }
 }
 
@@ -705,11 +817,12 @@ fn respond(
     window: Option<Res<WindowState>>,
     mut requests: Option<ResMut<WindowRequests>>,
     mut actions: MessageWriter<UiAction>,
+    (mut moves, mut drops): (MessageWriter<MoveItems>, MessageWriter<DropItems>),
 ) {
     let screen = &mut *screen;
     let size = screen_size(size.as_deref(), &settings);
     screen.update(&set.p0(), &settings, &root.0, size);
-    if let Some(node) = screen.want_focus.take().and_then(|e| screen.node(e)) {
+    if let Some(node) = screen.want_focus.take().and_then(|e| screen.control(e)) {
         screen.ui.focus(Some(node));
         screen.keys = true;
     }
@@ -719,7 +832,9 @@ fn respond(
         screen.press = None;
     } else {
         let dt = time.delta.as_secs_f32();
-        let events = screen.input(&mut input.0, captured, dt);
+        let (events, wishes) = screen.input(&mut input.0, captured, dt, &set.p0());
+        moves.write_batch(wishes.moves);
+        drops.write_batch(wishes.drops);
         let (sliders, toggles, boxes, choices) = &mut set.p1();
         for event in events {
             let (entity, kind) = match event {

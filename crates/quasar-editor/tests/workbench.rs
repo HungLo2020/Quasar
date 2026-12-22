@@ -759,6 +759,41 @@ fn models_and_pictures_are_placed_by_dragging() {
         assert_eq!(get(&p, &format!("{node}:{field}")), Some(json!(file)));
     }
 
+    // A sheet made of a picture is a sprite that plays.
+    let sheet = p.editor.perform(ActionRequest::new(
+        "asset.sheet",
+        json!({"path": "sign.png", "width": 16, "height": 32}),
+    ));
+    assert_eq!(
+        sheet.unwrap(),
+        json!({"path": "sign.sprites.json", "frames": 4})
+    );
+    let again = json!({"path": "sign.png", "width": 16, "height": 32});
+    assert!(
+        p.editor
+            .perform(ActionRequest::new("asset.sheet", again))
+            .is_err()
+    );
+    let add = json!({"path": "sign.sprites.json", "id": "walker"});
+    p.editor
+        .perform(ActionRequest::new("asset.instance", add))
+        .unwrap();
+    assert_eq!(get(&p, "walker:Sprite.size"), Some(json!([0.5, 1.0])));
+    let clip = {
+        let value = p.editor.scene().get("walker:Animation").unwrap().clone();
+        let mut rows = quasar_editor::workbench::property_rows(
+            p.editor.schema(),
+            "walker",
+            "Animation",
+            &value,
+        );
+        quasar_editor::workbench::clip_choices(&p.editor, "walker", &mut rows);
+        rows.into_iter()
+            .find(|r| r.path.ends_with("#clip"))
+            .unwrap()
+    };
+    assert!(format!("{:?}", clip.value).contains("\"all\""), "{clip:?}");
+
     // The same from code, and a rename follows plain paths too.
     let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args)).unwrap();
     act(

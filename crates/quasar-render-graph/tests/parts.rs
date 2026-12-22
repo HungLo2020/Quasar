@@ -187,6 +187,7 @@ fn a_games_own_drawing_shares_the_depth_and_runs_every_step() {
         [
             "tile maps",
             "objects",
+            "sprites",
             "particles",
             "cubes",
             "shader pack",

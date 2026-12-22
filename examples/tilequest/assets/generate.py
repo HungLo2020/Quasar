@@ -68,12 +68,17 @@ def single(tile):
     left,top=tile%8*16,tile//8*16
     return bytearray(b''.join(pixels[((top+y)*W+left)*4:((top+y)*W+left+16)*4]for y in range(16)))
 (ROOT/'sprites').mkdir(exist_ok=True)
-for name,tile in [('wanderer',24),('beacon',16),('gate-shut',18),('gate-open',19)]:picture(ROOT/'sprites'/(name+'.png'),16,16,single(tile))
-warden=single(24)
+for name,tile in [('beacon',16),('gate-shut',18),('gate-open',19)]:picture(ROOT/'sprites'/(name+'.png'),16,16,single(tile))
+def strip(tiles):
+    # Frames side by side, for a sprite sheet.
+    frames=[single(t)for t in tiles]
+    return bytearray(b''.join(f[y*64:y*64+64]for y in range(16)for f in frames))
+wanderer=strip([24,25]);warden=bytearray(wanderer)
+picture(ROOT/'sprites/wanderer.png',32,16,wanderer)
 for at in range(0,len(warden),4):
     # The wanderer in red and gray.
     r,g,b,a=warden[at:at+4];light=(r+g+b)//3;warden[at:at+4]=bytes((min(255,light+70),light//2,light//2,a))
-picture(ROOT/'sprites/warden.png',16,16,warden)
+picture(ROOT/'sprites/warden.png',32,16,warden)
 def prop(name,value,kind=None):return {'name':name,'type':kind or ('bool' if isinstance(value,bool) else 'string'),'value':value}
 cols,rows=128,96
 ground=[];obstacles=[0]*(cols*rows);canopy=[0]*(cols*rows);clouds=[0]*(cols*rows)

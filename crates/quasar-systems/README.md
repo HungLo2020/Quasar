@@ -9,10 +9,12 @@ to a game's entities.
 |---|---|
 | `physics-2d`, `physics-3d` | `physics::PhysicsPlugin`: `Body`, `Collider`, `Character`, `Joint` |
 | `navigation` (with a physics feature) | `navigation::NavigationPlugin`: `Agent` |
+| `building` (with a physics feature) | `building::BuildPlugin`: previews, snaps, places and removes the pieces of a `PieceKinds` |
 | `tilemap` | `tilemap::TileMapPlugin`: `TileMap`, whose tiles are in a `TileGrid`. Physics makes its solid tiles solid; the standard renderer draws it. |
+| `sprites` | `sprites::SpritePlugin`: plays the clips of sprite sheets and sends their `AnimationEvent`s. The standard renderer adds it and draws them. |
 | `particles` | `particles::ParticlePlugin`: `Particles`. The standard renderer adds and draws it. |
 | `sound`, `sound-device` | `sound::SoundPlugin`: `Sound`, heard on the computer's speakers with `sound-device` |
-| `ui` | `ui::UiPlugin`: `UiPanel`, `UiButton` and the rest. The standard renderer of `quasar-render-graph` adds and draws it. |
+| `ui` | `ui::UiPlugin`: `UiPanel`, `UiButton` and the rest, and `UiSlots`, which move the items of an `Inventory`. The standard renderer of `quasar-render-graph` adds and draws it. |
 
 None is on by default.
 

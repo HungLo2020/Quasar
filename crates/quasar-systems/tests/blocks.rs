@@ -248,6 +248,17 @@ fn rays_hit_blocks_near_and_far() {
     let within = |x: f32, y: f32, r: f32| game.physics().within(Vec3::new(x, y, 30.5), r);
     assert_eq!(within(20.5, 3.0, 2.9), []);
     assert_eq!(within(20.5, 3.0, 3.1), [world]);
+    // The same for a box, which reaches further when it stands on an edge.
+    let half = Vec3::splat(1.0);
+    let boxed = |y: f32, turn: Quat| {
+        let center = Vec3::new(20.5, y, 30.5);
+        game.physics().within_box(center, half, turn)
+    };
+    let edge = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+    assert_eq!(boxed(1.1, Quat::IDENTITY), []);
+    assert_eq!(boxed(0.9, Quat::IDENTITY), [world]);
+    assert_eq!(boxed(1.3, edge), [world]);
+    assert_eq!(boxed(1.5, edge), []);
 }
 
 #[test]

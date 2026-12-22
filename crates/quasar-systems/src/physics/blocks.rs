@@ -6,7 +6,7 @@ use super::{Place, RayHit, close};
 use quasar_components::GlobalTransform;
 use quasar_components::voxel::VoxelWorld;
 use quasar_ecs::prelude::*;
-use quasar_math::{Affine3A, IVec3, UVec3, Vec3};
+use quasar_math::{Affine3A, IVec3, Mat3, Quat, UVec3, Vec3};
 use quasar_physics::dim3::{PhysicsWorld, Pose};
 use quasar_physics::rapier3d::geometry::{
     ColliderBuilder, ColliderHandle, InteractionGroups, SharedShape,
@@ -475,21 +475,50 @@ impl Terrain {
 
     /// Whether anything solid is within `radius` of `center`.
     fn is_near(&self, center: Vec3, radius: f32) -> bool {
-        // In the world's own directions, but not in cells: those may be
-        // stretched.
         let center = self.place.turn.inverse() * (center - self.place.at);
-        let touches = |from: Vec3, to: Vec3| {
-            let nearest = center.clamp(from * self.scale, to * self.scale);
-            nearest.distance_squared(center) <= radius * radius
+        self.any_solid(center, Vec3::splat(radius), |from, to| {
+            center.clamp(from, to).distance_squared(center) <= radius * radius
+        })
+    }
+
+    /// Whether anything solid reaches into a box.
+    fn is_in_box(&self, center: Vec3, half: Vec3, turn: Quat) -> bool {
+        let back = self.place.turn.inverse();
+        let center = back * (center - self.place.at);
+        let sides = Mat3::from_quat(back * turn);
+        let sides = [sides.x_axis, sides.y_axis, sides.z_axis];
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        // The directions along which there can be a gap between two boxes.
+        let mut gaps: Vec<Vec3> = axes.into_iter().chain(sides).collect();
+        gaps.extend(axes.iter().flat_map(|a| sides.map(|b| a.cross(b))));
+        gaps.retain(|g| g.length_squared() > 1e-6);
+        let reach = |along: Vec3| {
+            let part = |i: usize| (sides[i].dot(along) * half[i]).abs();
+            part(0) + part(1) + part(2)
         };
+        let gaps: Vec<_> = gaps.into_iter().map(|g| (g, reach(g))).collect();
+        let around = Vec3::from_array(axes.map(reach));
+        self.any_solid(center, around, |from, to| {
+            let (middle, size) = ((from + to) * 0.5 - center, (to - from) * 0.5);
+            let meet =
+                |(g, reach): &(Vec3, f32)| middle.dot(*g).abs() <= reach + size.abs().dot(g.abs());
+            gaps.iter().all(meet)
+        })
+    }
+
+    /// Whether `touches` says yes to the box of a solid block at most
+    /// `around` from `center`. All in the world's own directions, but not
+    /// in cells: those may be stretched.
+    fn any_solid(&self, center: Vec3, around: Vec3, touches: impl Fn(Vec3, Vec3) -> bool) -> bool {
+        let touches = |from: Vec3, to: Vec3| touches(from * self.scale, to * self.scale);
         let edge = Vec3::splat(EDGE as f32);
         self.solids.iter().any(|(chunk, solid)| {
             let corner = (*chunk * EDGE).as_vec3();
             if !touches(corner, corner + edge) {
                 return false;
             }
-            let lo = ((center - radius) / self.scale - corner).floor();
-            let hi = ((center + radius) / self.scale - corner).floor();
+            let lo = ((center - around) / self.scale - corner).floor();
+            let hi = ((center + around) / self.scale - corner).floor();
             let last = edge - 1.0;
             let (lo, hi) = (
                 lo.clamp(Vec3::ZERO, last).as_ivec3(),
@@ -639,6 +668,18 @@ impl Blocks {
         self.0
             .iter()
             .filter(move |(_, t)| t.is_near(center, radius))
+            .map(|(e, _)| *e)
+    }
+
+    pub fn within_box(
+        &self,
+        center: Vec3,
+        half: Vec3,
+        turn: Quat,
+    ) -> impl Iterator<Item = Entity> + '_ {
+        self.0
+            .iter()
+            .filter(move |(_, t)| t.is_in_box(center, half, turn))
             .map(|(e, _)| *e)
     }
 }

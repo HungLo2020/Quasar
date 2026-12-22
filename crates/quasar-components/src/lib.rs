@@ -36,6 +36,8 @@
 //! and section updates.
 
 pub mod assets;
+pub mod building;
+pub mod items;
 pub mod look;
 pub mod motion;
 pub mod navigation;
@@ -46,12 +48,15 @@ pub mod replication;
 pub mod save;
 pub mod sections;
 pub mod sound;
+pub mod sprites;
 pub mod tilemap;
 pub mod transform;
 pub mod ui;
 pub mod voxel;
 
 pub use assets::AssetRoot;
+pub use building::{Piece, PieceKind, PieceKinds, Socket, Surface};
+pub use items::{DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems};
 pub use look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
@@ -63,6 +68,7 @@ pub use render::{
 pub use replication::{DataValue, Replicated, SynchedData, TrackedBy};
 pub use save::{Persistent, SavedEntity, load_entities, save_entities};
 pub use sections::{SectionKey, SectionMember, Sectioned, Sections};
+pub use sprites::{AnimationEvent, SpriteClip, SpriteSheet};
 pub use tilemap::TileMap;
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
 pub use voxel::{VoxelViewer, VoxelWorld};
@@ -116,6 +122,10 @@ impl Plugin for ComponentsPlugin {
             .with_default::<TileMap>()
             .register_component::<Particles>()
             .with_default::<Particles>()
+            .register_component::<Piece>()
+            .with_default::<Piece>()
+            .register_component::<Inventory>()
+            .with_default::<Inventory>()
             .register_component::<Look>()
             .with_default::<Look>()
             .register_component::<ShaderPack>()
