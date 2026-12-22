@@ -4087,13 +4087,17 @@ dependencies = [
 name = "quasar-voxel-world"
 version = "0.2.49"
 dependencies = [
+ "quasar-ecs",
  "quasar-jobs",
  "quasar-math",
  "quasar-voxel",
+ "quasar-voxel-mesh",
+ "quasar-voxel-view",
  "quasar-world",
  "serde",
  "serde_json",
  "tempfile",
+ "toml",
 ]
 
 [[package]]
