@@ -251,13 +251,15 @@ impl Slots {
 
     /// The newest copy in a slot that is whole. One [in
     /// place](Self::in_place) that a stopped program had not quite finished
-    /// is finished first.
+    /// is finished first. There, files that were damaged since don't count
+    /// against it, because there is no other copy:
+    /// [`is_damaged`](Self::is_damaged) looks for them.
     pub fn newest(&self, slot: &str) -> io::Result<Option<Saved>> {
         let folder = self.folder(slot)?;
         if let Some(own) = &self.own {
             settle(&folder, own)?;
-            let info = whole(&folder, &folder.join(own).join(INFO));
-            return Ok(info.map(|info| Saved {
+            let info = crate::read_json::<SaveInfo>(&folder.join(own).join(INFO));
+            return Ok(info.ok().flatten().map(|info| Saved {
                 slot: slot.to_owned(),
                 copy: 0,
                 path: folder,
@@ -270,13 +272,13 @@ impl Slots {
     }
 
     /// Whether there is a newer copy than [`newest`](Self::newest) that is
-    /// damaged.
+    /// damaged, or whether anything of a save in place is.
     pub fn is_damaged(&self, slot: &str) -> io::Result<bool> {
         let folder = self.folder(slot)?;
         if let Some(own) = &self.own {
-            let own = folder.join(own);
-            let is_there = own.join(INFO).exists() || own.join(NEXT).exists();
-            return Ok(is_there && self.newest(slot).ok().flatten().is_none());
+            settle(&folder, own)?;
+            let info = folder.join(own).join(INFO);
+            return Ok(info.exists() && whole(&folder, &info).is_none());
         }
         let saved = |n: &&u32| folder.join(folder_of(**n)).join(INFO).exists();
         let numbers = numbers(&folder)?;
@@ -294,6 +296,18 @@ impl Slots {
             info,
             picture: PICTURE.to_owned(),
         })
+    }
+
+    /// Whether a save in `slot` can have a file with this name: it is one,
+    /// and [in place](Self::in_place) nothing else is there. For a file that
+    /// the save has already the answer is no.
+    pub fn check(&self, slot: &str, file: &str) -> io::Result<()> {
+        let folder = self.folder(slot)?;
+        check_name(file, self.own.as_deref())?;
+        match &self.own {
+            Some(_) => check_free(&folder.join(file)),
+            None => Ok(()),
+        }
     }
 
     /// Starts a new copy in `slot`. `base` is the folder of the copy that
@@ -358,6 +372,37 @@ impl Slots {
         sweep(&folder)?;
         remove_if_empty(&folder)
     }
+}
+
+/// Whether a file of a save can have this name. `own` is the folder that
+/// one in place has for itself.
+fn check_name(file: &str, own: Option<&str>) -> io::Result<()> {
+    let mut parts = Path::new(file).components();
+    if file.is_empty() || !parts.all(|c| matches!(c, Component::Normal(_))) {
+        return Err(wrong(format!("\"{file}\" can't be a file of a save")));
+    }
+    let is_taken = match own {
+        None => [INFO, UNFINISHED]
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(file)),
+        Some(own) => {
+            let first = file.split(['/', '\\']).next();
+            first.is_some_and(|f| f.eq_ignore_ascii_case(own))
+        }
+    };
+    match is_taken {
+        true => Err(wrong(format!("a save has a \"{file}\" of its own"))),
+        false => Ok(()),
+    }
+}
+
+fn check_free(file: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(file).is_err() {
+        return Ok(());
+    }
+    let kind = io::ErrorKind::AlreadyExists;
+    let e = format!("{}: something else has this name", file.display());
+    Err(io::Error::new(kind, e))
 }
 
 /// The info in `file`, if all files are in `folder` as it says.
@@ -595,21 +640,8 @@ impl NewCopy {
     }
 
     fn place(&self, file: &str) -> io::Result<PathBuf> {
-        let mut parts = Path::new(file).components();
-        if file.is_empty() || !parts.all(|c| matches!(c, Component::Normal(_))) {
-            return Err(wrong(format!("\"{file}\" can't be a file of a save")));
-        }
-        let is_taken = match &self.own {
-            None => [INFO, UNFINISHED]
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case(file)),
-            Some(own) => {
-                let first = file.split(['/', '\\']).next();
-                first.is_some_and(|f| f.eq_ignore_ascii_case(own)) && file != self.name_of(PICTURE)
-            }
-        };
-        if is_taken {
-            return Err(wrong(format!("a save has a \"{file}\" of its own")));
+        if self.own.is_none() || file != self.name_of(PICTURE) {
+            check_name(file, self.own.as_deref())?;
         }
         let path = self.path.join(file);
         fs::create_dir_all(path.parent().expect("it is in a folder"))?;
@@ -715,10 +747,8 @@ impl NewCopy {
         for file in files_in(&self.path)? {
             let name = file.to_string_lossy().replace('\\', "/");
             let to = self.folder.join(&file);
-            if !before.files.contains_key(&name) && fs::symlink_metadata(&to).is_ok() {
-                let kind = io::ErrorKind::AlreadyExists;
-                let e = format!("{}: something else has this name", to.display());
-                return Err(io::Error::new(kind, e));
+            if !before.files.contains_key(&name) {
+                check_free(&to)?;
             }
             fs::create_dir_all(to.parent().expect("it is in a folder"))?;
             let new = self.path.join(&file);

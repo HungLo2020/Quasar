@@ -51,6 +51,8 @@
 //! Every save is a new copy beside the last ones, so that nothing is lost
 //! when the game stops in the middle of it.
 //!
+//! To save single things apart from the whole game, see [`ThingSaves`].
+//!
 //! With [`SavesPlugin::with_format`] a game writes some or all of these files
 //! in a [format](SaveFormat) of its own.
 //!
@@ -66,12 +68,14 @@ mod format;
 mod grids;
 pub(crate) mod record;
 mod sleep;
+mod things;
 
 pub use format::{Checked, ReadableFiles, SaveFormat, SavePart};
 pub use quasar_components::Persistent;
 pub use quasar_storage::slots::{PICTURE, SaveInfo, Saved, Slots};
 pub use record::{Above, Components, Node, Record};
 pub use sleep::Sleepers;
+pub use things::{Commit, ThingNews, ThingPlace, ThingSaves};
 
 #[cfg(feature = "multiplayer")]
 use crate::multiplayer::Remembered;
@@ -1142,6 +1146,10 @@ fn save_blocks(
         let Some(name) = name_in_save(world, entity) else {
             continue;
         };
+        // The game saves it itself, or not at all.
+        if grids::is_apart(world, entity) {
+            continue;
+        }
         let mut voxels = world.get_mut::<Voxels>(entity).expect("just found");
         let edited = voxels.take_edited();
         let mut saves = world.resource_mut::<Saves>();
@@ -1390,7 +1398,9 @@ fn read(slots: &Slots, slot: &str, copy: Option<u32>, setup: &Setup) -> Result<F
         if copy.is_some_and(|c| c != saved.copy) {
             continue;
         }
-        let is_older = copy.is_none() && (newest != Some(saved.copy) || damaged);
+        // In place there is only one.
+        let in_place = saved.copy == 0;
+        let is_older = copy.is_none() && !in_place && (newest != Some(saved.copy) || damaged);
         match read_copy(saved, is_older, setup) {
             Ok(found) => return Ok(found),
             Err(Wrong::Newer(e)) => return Err(e),

@@ -192,6 +192,10 @@ name = "scenes"
 required-features = ["scene-tools", "voxel"]
 
 [[test]]
+name = "things"
+required-features = ["saves", "voxel"]
+
+[[test]]
 name = "saves"
 required-features = ["save-tools", "tilemap", "voxel"]
 

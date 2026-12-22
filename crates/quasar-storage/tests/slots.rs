@@ -233,6 +233,12 @@ fn a_save_in_place() {
 
     fs::write(saved.path.join("a/1"), "").unwrap();
     assert!(slots.is_damaged("north").unwrap());
+    // Still the only one there is.
+    assert!(slots.newest("north").unwrap().is_some());
+    assert!(slots.check("north", "new").is_ok());
+    for bad in ["level.dat", ".quasar/x", "../x"] {
+        assert!(slots.check("north", bad).is_err(), "{bad}");
+    }
     slots.delete("north").unwrap();
     expect(&slots, &[level]);
     slots.delete("south").unwrap();

@@ -1,5 +1,5 @@
 //! Entities as text and back.
-use super::Upgrades;
+use super::{ThingPlace, Upgrades};
 use crate::scenes::{Made, OfScene};
 use quasar_components::{
     EachPlayer, GlobalTransform, InLevel, Kind, Level, Origins, Persistent, Resting, Transform,
@@ -57,6 +57,9 @@ pub struct Record {
     /// own.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub grids: Vec<String>,
+    /// Where it is, if it has a file of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<ThingPlace>,
     /// What it is in its scene, if it came with one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<Node>,
@@ -198,6 +201,7 @@ fn write_with_children(world: &World, entity: Entity, is_short: bool) -> Record 
         cell: None,
         area: None,
         grids: Vec::new(),
+        place: None,
         from,
         name: world
             .get::<Name>(entity)
@@ -281,13 +285,19 @@ impl<'a> Placer<'a> {
 
     /// Makes the entity of a record, or changes the node that it is.
     pub fn place(&mut self, world: &mut World, record: Record) -> Entity {
+        let entity = self.place_unmarked(world, record);
+        world.entity_mut(entity).insert(Persistent);
+        entity
+    }
+
+    /// The same for something that isn't saved with the whole game.
+    pub fn place_unmarked(&mut self, world: &mut World, record: Record) -> Entity {
         let above = record.on.clone();
         #[cfg(feature = "content")]
         crate::content::ready(world);
         self.is_short = true;
         let entity = self.place_below(world, record, None, &mut Vec::new());
         self.is_short = false;
-        world.entity_mut(entity).insert(Persistent);
         if above.is_none() && world.get::<ChildOf>(entity).is_some() {
             world.entity_mut(entity).remove::<ChildOf>();
         }
