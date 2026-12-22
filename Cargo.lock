@@ -4019,6 +4019,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "quasar-lsp"
+version = "0.2.55"
+dependencies = [
+ "quasar-document",
+ "quasar-process",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "quasar-math"
 version = "0.2.55"
 dependencies = [
@@ -4073,6 +4084,14 @@ version = "0.2.55"
 dependencies = [
  "image",
  "quasar-jobs",
+ "tempfile",
+]
+
+[[package]]
+name = "quasar-process"
+version = "0.2.55"
+dependencies = [
+ "libc",
  "tempfile",
 ]
 

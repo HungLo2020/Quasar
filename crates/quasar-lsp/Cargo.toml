@@ -1,0 +1,17 @@
+[package]
+name = "quasar-lsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A client for language servers: completion, problems, hover, go to definition, rename, formatting and code actions, without a window."
+
+[dependencies]
+quasar-document.workspace = true
+quasar-process.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
