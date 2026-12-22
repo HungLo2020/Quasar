@@ -153,3 +153,92 @@ fn composite(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(color, 1.0);
 }
+
+// Edge smoothing after Lottes' FXAA: finds the edge between two pixels that
+// differ, follows it both ways to its ends, and mixes in as much of the other
+// side as the edge covers of this pixel.
+
+fn picture(at: vec2<i32>) -> vec3<f32> {
+    let last = vec2<i32>(textureDimensions(source)) - 1;
+    return textureLoad(source, clamp(at, vec2<i32>(0), last), 0).rgb;
+}
+
+// How bright it looks.
+fn seen(c: vec3<f32>) -> f32 {
+    let l = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    return select(l, sqrt(l), params.a.x > 0.5);
+}
+
+fn seen_at(at: vec2<i32>) -> f32 {
+    return seen(picture(at));
+}
+
+fn srgb_to_linear(x: vec3<f32>) -> vec3<f32> {
+    let high = pow((x + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(high, x / 12.92, x <= vec3<f32>(0.04045));
+}
+
+@fragment
+fn smooth_edges(in: VertexOutput) -> @location(0) vec4<f32> {
+    let at = vec2<i32>(in.position.xy);
+    let here = picture(at);
+    let m = seen(here);
+    let n = seen_at(at + vec2<i32>(0, -1));
+    let s = seen_at(at + vec2<i32>(0, 1));
+    let w = seen_at(at + vec2<i32>(-1, 0));
+    let e = seen_at(at + vec2<i32>(1, 0));
+    let most = max(m, max(max(n, s), max(w, e)));
+    let range = most - min(m, min(min(n, s), min(w, e)));
+    if (range < max(0.0312, most * 0.125)) {
+        return vec4<f32>(here, 1.0);
+    }
+    let nw = seen_at(at + vec2<i32>(-1, -1));
+    let ne = seen_at(at + vec2<i32>(1, -1));
+    let sw = seen_at(at + vec2<i32>(-1, 1));
+    let se = seen_at(at + vec2<i32>(1, 1));
+    let up_down = abs(nw + sw - 2.0 * w) + 2.0 * abs(n + s - 2.0 * m) + abs(ne + se - 2.0 * e);
+    let sideways = abs(nw + ne - 2.0 * n) + 2.0 * abs(w + e - 2.0 * m) + abs(sw + se - 2.0 * s);
+    let flat_edge = up_down >= sideways;
+    let along = select(vec2<i32>(0, 1), vec2<i32>(1, 0), flat_edge);
+    let before = select(w, n, flat_edge);
+    let after = select(e, s, flat_edge);
+    var across = vec2<i32>(1, 1) - along;
+    var other = after;
+    if (abs(before - m) >= abs(after - m)) {
+        across = -across;
+        other = before;
+    }
+    // Follow the edge: its two sides together stay as bright as here.
+    let middle = (m + other) * 0.5;
+    let enough = abs(other - m) * 0.25;
+    var ends = vec2<f32>(0.0);
+    var found = vec2<f32>(0.0);
+    for (var side = 0; side < 2; side++) {
+        let step = along * (side * 2 - 1);
+        for (var i = 1; i <= 24; i++) {
+            let p = at + step * i;
+            let off = (seen_at(p) + seen_at(p + across)) * 0.5 - middle;
+            ends[side] = f32(i);
+            if (abs(off) >= enough) {
+                found[side] = off;
+                break;
+            }
+        }
+    }
+    let near = select(1, 0, ends.x < ends.y);
+    // This side of the edge gives way only where it ends on the other's.
+    var part = 0.0;
+    if ((found[near] < 0.0) != (m < middle)) {
+        part = 0.5 - (ends[near] - 0.5) / max(ends.x + ends.y - 1.0, 1.0);
+    }
+    // Single pixels and thin lines.
+    let around = (2.0 * (n + s + w + e) + nw + ne + sw + se) / 12.0;
+    let lone = smoothstep(0.0, 1.0, clamp(abs(around - m) / range, 0.0, 1.0));
+    part = clamp(max(part, lone * lone * 0.5), 0.0, 0.5);
+    let there = picture(at + across);
+    if (params.a.x > 0.5) {
+        return vec4<f32>(mix(here, there, part), 1.0);
+    }
+    let light = mix(srgb_to_linear(here), srgb_to_linear(there), part);
+    return vec4<f32>(linear_to_srgb(light), 1.0);
+}

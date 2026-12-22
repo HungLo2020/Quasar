@@ -1,19 +1,25 @@
 //! Explicit, bounded shadow passes on the caller's device. No scene/object registry.
 use super::*;
-/// Nearest depth comparisons, optionally averaged in a fixed square PCF kernel.
+/// How the edges of shadows are softened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShadowFilter {
+    /// One comparison.
     #[default]
     Hard,
+    /// The average of 3 by 3 comparisons.
     Pcf3,
+    /// The average of 5 by 5 comparisons.
     Pcf5,
+    /// Without steps, for four lookups: weights that change evenly across
+    /// 4 by 4 texels.
+    Smooth,
 }
 impl ShadowFilter {
     fn radius(self) -> f32 {
         match self {
             Self::Hard => 0.,
             Self::Pcf3 => 1.,
-            Self::Pcf5 => 2.,
+            Self::Pcf5 | Self::Smooth => 2.,
         }
     }
 }
@@ -639,7 +645,7 @@ impl ShadowRenderState3D {
                     1. / self.config.resolution as f32,
                     v.settings.filter.radius(),
                     v.settings.strength,
-                    0.,
+                    f32::from(v.settings.filter == ShadowFilter::Smooth),
                 ]);
                 records.push(record);
             }

@@ -80,6 +80,24 @@ fn glossy(n:vec3<f32>,l:vec3<f32>,view:vec3<f32>,specular:vec4<f32>)->array<vec3
     let again=1.+specular.rgb*(1./max(share.x+share.y,0.1)-1.);
     return array<vec3<f32>,2>(f*spread*shade*nl*again,lost);
 }
+// The weights of four texels in a row for a place between the middle two (a
+// cubic B-spline), which has no steps or corners.
+fn spline(t:f32)->vec4<f32> {
+    let u=1.-t;let t2=t*t;let t3=t2*t;
+    return vec4<f32>(u*u*u,3.*t3-6.*t2+4.,3.*(t+t2-t3)+1.,t3)/6.;
+}
+fn smooth_shadow(coord:vec2<f32>,layer:i32,depth:f32)->f32 {
+    let size=vec2<f32>(textureDimensions(shadow_image));
+    let place=coord*size-0.5;let base=floor(place);
+    let x=spline(place.x-base.x);let y=spline(place.y-base.y);
+    let a=base/size;let b=(base+2.)/size;
+    // A gather gives the texels at (0,1), (1,1), (1,0), (0,0).
+    let k00=textureGatherCompare(shadow_image,shadow_sampler,a,layer,depth);
+    let k10=textureGatherCompare(shadow_image,shadow_sampler,vec2<f32>(b.x,a.y),layer,depth);
+    let k01=textureGatherCompare(shadow_image,shadow_sampler,vec2<f32>(a.x,b.y),layer,depth);
+    let k11=textureGatherCompare(shadow_image,shadow_sampler,b,layer,depth);
+    return dot(k00,x.xyyx*y.yyxx)+dot(k10,x.zwwz*y.yyxx)+dot(k01,x.xyyx*y.wwzz)+dot(k11,x.zwwz*y.wwzz);
+}
 fn shadow_visibility(light_index:i32,n:vec3<f32>,position:vec3<f32>,receives:bool)->f32 {
     if !receives {return 1.;}
     for(var j=0;j<i32(shadows.info.x);j++) {
@@ -91,6 +109,7 @@ fn shadow_visibility(light_index:i32,n:vec3<f32>,position:vec3<f32>,receives:boo
         // that covers the point and its filter kernel decides.
         let margin=vec2<f32>(map.sampling.x*map.sampling.y);
         if p.z<0. || p.z>1. || any(coord<margin) || any(coord>1.-margin) {continue;}
+        if map.sampling.w>0.5 {return mix(1.,smooth_shadow(coord,i32(map.settings.y),p.z-map.settings.z),map.sampling.z);}
         var sum=0.;var weight=0.;let radius=i32(map.sampling.y);
         for(var y=-radius;y<=radius;y++) {for(var x=-radius;x<=radius;x++) {
             let tap=coord+vec2<f32>(f32(x),f32(y))*map.sampling.x;

@@ -139,6 +139,21 @@ pub enum LookQuality {
     High,
 }
 
+/// Whether the edges of things are smoothed (a resource). A screen draws a
+/// slanted edge in steps of a pixel; this finds them in the finished picture
+/// and blends them away. The UI on top of it stays as it is.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeSmoothing {
+    /// In scenes with a [`Lighting3d`](crate::Lighting3d).
+    #[default]
+    Auto,
+    /// In every scene.
+    On,
+    /// Never, for pixel art and the slowest computers.
+    Off,
+}
+
 /// Draws the scene through a shader pack: a `pipeline.json` with its own
 /// shaders for the steps after the scene is drawn, such as sunlight, haze,
 /// glow or a drawn look. Changes to its files show at once.

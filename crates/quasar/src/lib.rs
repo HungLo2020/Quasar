@@ -149,7 +149,9 @@ pub mod prelude {
     #[cfg(feature = "render")]
     pub use quasar_components::light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
     #[cfg(feature = "render")]
-    pub use quasar_components::look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
+    pub use quasar_components::look::{
+        EdgeSmoothing, Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve,
+    };
     #[cfg(feature = "render")]
     pub use quasar_components::material::{
         BouncedLight, Lighting3d, Material, MaterialFile, ReflectionProbe, ReflectionRefresh,

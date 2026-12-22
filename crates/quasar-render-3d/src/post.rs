@@ -457,6 +457,9 @@ pub struct PostSettings {
     pub vignette: VignetteSettings,
     pub grade: ColorGrade,
     pub output: OutputEncoding,
+    /// Smooths the steps of pixels that slanted edges are drawn with, in the
+    /// finished picture. Costs one more pass and a texture of its size.
+    pub smooth_edges: bool,
 }
 
 impl PostSettings {
@@ -585,6 +588,8 @@ pub struct PostChain {
     pipelines: HashMap<PostPipelineKey, RenderPipeline>,
     levels: Vec<BloomLevel>,
     level_key: ((u32, u32), u32),
+    /// The finished picture before its edges are smoothed.
+    finished: Option<(Texture, TextureView)>,
     params: Option<Buffer>,
     slot: u64,
     groups: HashMap<(TextureView, TextureView), BindGroup>,
@@ -677,6 +682,7 @@ impl PostChain {
             pipelines: HashMap::new(),
             levels: Vec::new(),
             level_key: ((0, 0), 0),
+            finished: None,
             params: None,
             slot: 256,
             groups: HashMap::new(),
@@ -761,7 +767,27 @@ impl PostChain {
         Ok(())
     }
 
-    /// Records bloom and composite passes into `encoder`, reading `scene`
+    fn finished(&mut self, gpu: &Gpu, target: &RenderTarget) -> GraphicsResult<TextureView> {
+        let fits = |(t, _): &(Texture, _)| {
+            (t.width(), t.height(), t.format()) == (target.width, target.height, target.format)
+        };
+        if !self.finished.as_ref().is_some_and(fits) {
+            self.groups.clear();
+            let texture = texture_2d(
+                &gpu.device,
+                "finished picture",
+                target.width,
+                target.height,
+                target.format,
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            )?;
+            let view = texture.create_view(&Default::default());
+            self.finished = Some((texture, view));
+        }
+        Ok(self.finished.as_ref().expect("made above").1.clone())
+    }
+
+    /// Records bloom, composite and edge passes into `encoder`, reading `scene`
     /// (`size` pixels) and writing `target.color`.
     pub fn record(
         &mut self,
@@ -817,6 +843,12 @@ impl PostChain {
                 });
             }
         }
+        let finished = if settings.smooth_edges {
+            Some(self.finished(gpu, target)?)
+        } else {
+            self.finished = None;
+            None
+        };
         passes.push(PostPass {
             entry: "composite",
             source: scene.clone(),
@@ -825,12 +857,27 @@ impl PostChain {
             } else {
                 self.black.clone()
             },
-            target: target.color.clone(),
+            target: finished.as_ref().unwrap_or(&target.color).clone(),
             format: target.format,
             additive: false,
             clear: true,
             params: settings.params(texel(size), target.format, bloom),
         });
+        if let Some(source) = finished {
+            // How the picture's numbers become light.
+            let mut params = [0.0; 20];
+            params[0] = f32::from(target.format.is_srgb());
+            passes.push(PostPass {
+                entry: "smooth_edges",
+                source,
+                bloom: self.black.clone(),
+                target: target.color.clone(),
+                format: target.format,
+                additive: false,
+                clear: true,
+                params,
+            });
+        }
         let alignment = u64::from(gpu.device.limits().min_uniform_buffer_offset_alignment).max(1);
         self.slot = PARAM_BYTES.div_ceil(alignment) * alignment;
         let total = self.slot * passes.len() as u64;
@@ -943,6 +990,7 @@ impl PostChain {
     pub fn release(&mut self, _gpu: &Gpu) -> GraphicsResult<()> {
         self.levels.clear();
         self.groups.clear();
+        self.finished = None;
         self.params = None;
         self.level_key = ((0, 0), 0);
         Ok(())

@@ -124,7 +124,7 @@ fn local(light: usize, l: &LightItem, direction: Vec3, angle: f32, size: f32) ->
             bias: 0.00008,
             normal_bias: texel * 2.0,
             strength: 1.0,
-            filter: ShadowFilter::Pcf3,
+            filter: ShadowFilter::Smooth,
         },
     }
 }
@@ -192,7 +192,7 @@ fn cascades(light: usize, l: &LightItem, view: &SceneView, size: f32, out: &mut 
                 bias: (texel / range).min(0.1),
                 normal_bias: texel * 1.5,
                 strength: 1.0,
-                filter: ShadowFilter::Pcf3,
+                filter: ShadowFilter::Smooth,
             },
         });
     }
