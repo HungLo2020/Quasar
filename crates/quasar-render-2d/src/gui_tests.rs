@@ -1430,7 +1430,7 @@ fn a_projection_draws_in_units_of_its_extent() {
     scaled_ui(&mut pixels, atlas, Transform2D::scale(4.0, 4.0));
     let expected = reference::rasterize(&pixels, &textures).unwrap();
     let image = reference::rasterize(&units, &textures).unwrap();
-    assert_close(&image, &expected, 0, "projected reference");
+    assert!(image == expected, "projected reference");
 
     // Without a clip the whole extent is drawn on, down to the last pixel.
     let mut canvas = projected(1024, 3.0);
