@@ -832,3 +832,39 @@ fn pending_events_are_bounded() {
         Some(InputEvent::CursorMoved { x, .. }) if *x == (MAX_PENDING_EVENTS * 2 - 1) as f64
     ));
 }
+
+#[test]
+fn dropped_files_are_seen_until_taken() {
+    let mut input = InputState::default();
+    input.cursor_moved(5.0, 6.0);
+    input.hover_file("/a");
+    input.hover_file("/b");
+    assert_eq!(input.frame(1).hovered_files().len(), 2);
+    input.drop_file("/a");
+    input.drop_file("/b");
+    // A second drag before anyone looked is a drop of its own.
+    input.cursor_moved(7.0, 8.0);
+    input.hover_file("/c");
+    input.drop_file("/c");
+
+    let mut frame = input.frame(2);
+    assert!(frame.has_transient());
+    assert!(frame.hovered_files().is_empty());
+    let drops = frame.take_dropped_files();
+    assert_eq!(drops.len(), 2);
+    assert_eq!(drops[0].paths, ["/a", "/b"].map(std::path::PathBuf::from));
+    assert_eq!(drops[0].position, Some((5.0, 6.0)));
+    assert_eq!(drops[1].position, Some((7.0, 8.0)));
+    assert!(frame.take_dropped_files().is_empty());
+    // Untaken drops stay for the next frame; taken ones do not.
+    assert_eq!(input.frame(3).dropped_files().len(), 2);
+    frame.apply_consumption(&mut input);
+    assert!(input.frame(4).dropped_files().is_empty());
+
+    input.hover_file("/d");
+    input.files_left();
+    assert!(input.hovered_files().is_empty());
+    input.drop_file("/e");
+    input.consume_edges();
+    assert!(input.dropped_files().is_empty());
+}

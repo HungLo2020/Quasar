@@ -156,3 +156,22 @@ fn unknown_commands_say_so() {
         assert!(!app.act(command), "{command}");
     }
 }
+
+#[test]
+fn dropped_files_become_notes() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("list of things.md");
+    std::fs::write(&file, "Things\n").unwrap();
+    let mut app = app(&folder.path().join("notes"));
+    app.hover_files(2);
+    frame(&mut app, UiInput::default());
+    assert!(find(&app, "Let go to open 2 files as notes").is_some());
+    app.hover_files(0);
+    app.import(&[file.clone(), folder.path().join("missing.txt")]);
+    assert!(app.status.starts_with("missing.txt: "), "{}", app.status);
+    assert_eq!(app.notes.list.len(), 1);
+    assert_eq!(app.notes.list[0].title(), "Things");
+    assert!(app.act(&format!("import {}", file.display())));
+    assert_eq!(app.status, "Opened list of things.md");
+    assert_eq!(app.notes.list.len(), 2);
+}

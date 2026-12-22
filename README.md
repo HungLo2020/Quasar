@@ -31,7 +31,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-math` | Shared glam re-export (Vec/Quat/Mat4) with documented right-handed, Y-up, `[0,1]`-depth conventions plus look-at, projection, project/unproject/picking-ray, angle and model-forward (`yaw_rotation_for`, glTF +Z) helpers | None |
 | `quasar-config` | Typed TOML/JSON settings, env/CLI precedence, validation, migrations, common arguments and validated content tables with cross-table references and reload-safe registries | Optional quasar-storage |
 | `quasar-storage` | Basalt v1 paths, standard per-user program folders, atomic JSON persistence and safe saving of the user's files | None |
-| `quasar-desktop` | Dark/light, accent colour and fonts from the desktop, and its own file pickers | None |
+| `quasar-desktop` | Dark/light, accent colour and fonts from the desktop, its own file pickers, and one running copy | None |
 | `quasar-pictures` | Many pictures from files, loaded and shrunk in the background within a memory limit | quasar-jobs |
 | `quasar-document` | A text editor without a window: text, undo, cursors, commands, search, folding, wrapping and encodings | None |
 | `quasar-syntax` | Syntax colours for texts that are being edited, worked out in the background; about 200 languages as an option | quasar-document |

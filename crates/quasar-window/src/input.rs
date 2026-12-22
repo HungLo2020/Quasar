@@ -51,6 +51,12 @@ pub fn process_window_event(input: &mut InputState, event: &WindowEvent) {
             MouseScrollDelta::PixelDelta(p) => input.scroll((0.0, 0.0), (p.x, p.y)),
         },
         WindowEvent::Focused(focused) => input.focus_changed(*focused),
+        WindowEvent::HoveredFile(path) => input.hover_file(path),
+        WindowEvent::DroppedFile(path) => input.drop_file(path),
+        WindowEvent::HoveredFileCancelled => {
+            input.files_left();
+            input.cursor_left();
+        }
         _ => {}
     }
 }

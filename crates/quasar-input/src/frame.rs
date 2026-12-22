@@ -4,6 +4,7 @@
 //! `FrameInput` snapshot is captured once per runner frame. Variable-rate UI
 //! and rendering can inspect it even when no fixed tick is due, while fixed
 //! simulation ticks see the same edges exactly once.
+use crate::files::DraggedFiles;
 use crate::{
     ActionState, Button, DeviceActivity, GamepadAxis, InputDevice, InputEvent, InputRead,
     InputState, Key, Modifiers, MouseButton,
@@ -26,6 +27,7 @@ pub struct ConsumedInput {
     pub scroll: bool,
     /// Every keyboard event, including keys Quasar does not name.
     pub keyboard: bool,
+    pub dropped_files: bool,
 }
 
 impl ConsumedInput {
@@ -38,6 +40,7 @@ impl ConsumedInput {
         self.relative_motion = false;
         self.scroll = false;
         self.keyboard = false;
+        self.dropped_files = false;
     }
 }
 
@@ -61,7 +64,8 @@ pub struct FrameInput {
     text: String,
     preedit: String,
     preedit_cursor: usize,
-    consumed: ConsumedInput,
+    pub(crate) consumed: ConsumedInput,
+    pub(crate) files: DraggedFiles,
     last_device: Option<DeviceActivity>,
     device_changed: bool,
     events: Vec<InputEvent>,
@@ -137,6 +141,7 @@ impl FrameInput {
         self.repeated.clear();
         self.repeated.extend(state.repeated.iter().copied());
         self.modifiers = state.modifiers();
+        self.files.copy_from(state);
         self.consumed.clear();
         let activity = state.last_activity();
         self.device_changed = activity.map(|a| a.device) != self.last_device.map(|a| a.device);
@@ -420,6 +425,7 @@ impl FrameInput {
         self.cursor_physical = None;
         self.events.clear();
         self.repeated.clear();
+        self.files.clear();
     }
 
     /// Clears transient edges after the first fixed tick, retaining held values
@@ -437,17 +443,19 @@ impl FrameInput {
         self.text.clear();
         self.events.clear();
         self.repeated.clear();
+        self.files.clear_dropped();
         self.consumed.clear();
     }
 
     /// Whether this frame holds anything that lasts one frame: a press,
-    /// release, repeat, text, scrolling, mouse motion or event.
+    /// release, repeat, text, scrolling, mouse motion, dropped files or event.
     pub fn has_transient(&self) -> bool {
         !self.pressed.is_empty()
             || !self.released.is_empty()
             || !self.repeated.is_empty()
             || !self.events.is_empty()
             || !self.text.is_empty()
+            || self.files.has_dropped()
             || self.relative_motion != (0.0, 0.0)
             || self.scroll_lines != (0.0, 0.0)
             || self.scroll_pixels != (0.0, 0.0)
@@ -455,7 +463,8 @@ impl FrameInput {
     }
 
     /// Adds what lasted one frame in the earlier frame `earlier`: its
-    /// presses, releases, repeats, text, scrolling, motion and events, ahead
+    /// presses, releases, repeats, text, scrolling, motion, dropped files and
+    /// events, ahead
     /// of this frame's own. Held values stay this frame's.
     pub fn prepend_transient(&mut self, earlier: &Self) {
         self.pressed.extend(earlier.pressed.iter().copied());
@@ -475,6 +484,7 @@ impl FrameInput {
         self.scroll_pixels.0 += earlier.scroll_pixels.0;
         self.scroll_pixels.1 += earlier.scroll_pixels.1;
         self.text.insert_str(0, &earlier.text);
+        self.files.prepend_dropped(&earlier.files);
         self.events.splice(0..0, earlier.events.iter().cloned());
         let excess = self
             .events
@@ -509,6 +519,7 @@ impl FrameInput {
             self.preedit_cursor = other.preedit_cursor;
         }
         self.modifiers = self.modifiers | other.modifiers;
+        self.files.merge_hovered(&other.files);
     }
 
     /// Consumes here everything a consumer took from `other`, a copy of this
@@ -539,6 +550,9 @@ impl FrameInput {
         }
         if consumed.scroll {
             self.consume_scroll();
+        }
+        if consumed.dropped_files {
+            self.take_dropped_files();
         }
     }
 
@@ -580,6 +594,9 @@ impl FrameInput {
             state
                 .events
                 .retain(|event| !matches!(event, InputEvent::Scroll { .. }));
+        }
+        if self.consumed.dropped_files {
+            state.files.clear_dropped();
         }
         if self.consumed.relative_motion {
             state.relative_motion = (0.0, 0.0);

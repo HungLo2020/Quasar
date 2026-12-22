@@ -270,6 +270,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                 """
                     xvfb-run -a env QUASAR_X11_TESTS=1 cargo test --locked -p quasar-app --test windows_x11
                     xvfb-run -a env QUASAR_X11_TESTS=1 cargo test --locked -p quasar-app --test idle_x11
+                    xvfb-run -a env QUASAR_X11_TESTS=1 cargo test --locked -p quasar-app --test files_x11
                     xvfb-run -a env QUASAR_X11_TESTS=1 cargo test --locked -p quasar-app --features accesskit --test windows_x11
                     cargo clippy --locked -p quasar-app --all-targets --features accesskit -- -D warnings
                     cargo clippy --locked -p quasar-window --all-targets --features accesskit -- -D warnings

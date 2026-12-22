@@ -34,6 +34,12 @@ are not currently bindable axes.
 returns the release a `tap` or `click` still owes. Input scripts, remote
 control and the editor's `play.input` share it.
 
+## Dropped files
+
+`hovered_files` lists the files held over the window; `take_dropped_files` on a
+frame returns each drop with its files and position. Scripts use `hoverfile`,
+`dropfile` and `filesleave`.
+
 ## Ordered events, repeats, modifiers and layouts
 
 Alongside the per-frame state, `InputState::events()` (and

@@ -3902,6 +3902,7 @@ dependencies = [
  "quasar-core",
  "quasar-input",
  "quasar-window",
+ "x11rb",
 ]
 
 [[package]]
@@ -4015,6 +4016,7 @@ name = "quasar-desktop"
 version = "0.2.56"
 dependencies = [
  "rfd",
+ "rustix 1.1.5",
  "zbus",
 ]
 
@@ -4551,10 +4553,16 @@ dependencies = [
  "accesskit",
  "accesskit_winit",
  "arboard",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
  "quasar-diagnostics",
  "quasar-input",
  "raw-window-handle",
+ "rustix 1.1.5",
  "serde",
+ "wayland-client",
+ "wayland-protocols",
+ "windows-sys 0.52.0",
  "winit",
  "x11rb",
 ]

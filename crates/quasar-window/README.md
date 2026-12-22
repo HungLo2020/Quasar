@@ -36,6 +36,13 @@ procedure.
 `GameWindow::placement` and `WindowConfig::with_placement` reopen a window as it
 was left (feature `serde` saves it). `WindowConfig::icon` sets the window icon.
 
+## Dropped files and coming to the front
+
+Files dragged onto the window arrive in `GameWindow::input` with the place they
+were let go. `GameWindow::bring_forward` raises the window for another launch of
+the program. winit does neither on Wayland, so the default feature `wayland` does.
+Guide: [Desktop programs](../../docs/desktop-programs.md#files-dropped-on-the-window).
+
 ## Using it
 
 ```toml

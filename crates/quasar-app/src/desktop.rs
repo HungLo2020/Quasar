@@ -444,6 +444,10 @@ fn defer_tick(clock: &mut Clock) {
     }
 }
 
+/// Time between the frames of an idle application while files are dragged
+/// over one of its windows.
+const FILE_DRAG_FRAME: Duration = Duration::from_millis(16);
+
 /// Wait until the next tick/deadline, bounded by `max_frame_wait`, and padded to
 /// the configured minimum frame interval.
 /// With [`FramePacing::Poll`] only the frame interval pads. `asked` is the time
@@ -616,6 +620,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
 
         self.frame_input.capture(&window.input, self.frame);
         for secondary in self.windows.open.values_mut() {
+            secondary.window.follow_files();
             secondary.input.capture(&secondary.window.input, self.frame);
         }
         // UI/frame consumers may consume actions before fixed simulation.
@@ -743,6 +748,13 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
             self.window.as_ref().unwrap().native().request_redraw();
         }
         self.focus_changed = None;
+
+        // Dragged files move without events.
+        let files_over = self.window.as_ref().is_some_and(GameWindow::files_over)
+            || self.windows.iter().any(|(_, window)| window.files_over());
+        if files_over {
+            self.wakes.after(now, FILE_DRAG_FRAME);
+        }
 
         let wait = next_wait(
             &self.clock,

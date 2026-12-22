@@ -7,10 +7,13 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = ["x11"]
+default = ["x11", "wayland"]
 # Enables the X11-native property backend. `x11rb` is optional; the
 # target-specific dependencies are not compiled on Windows or macOS.
 x11 = ["dep:x11rb"]
+# Dropped files and bringing the window forward on Wayland, which winit
+# leaves out. Linux only.
+wayland = ["dep:rustix", "dep:wayland-client", "dep:wayland-protocols"]
 diagnostics = ["dep:quasar-diagnostics"]
 # Save and load a `WindowPlacement` (window size, maximized, fullscreen).
 serde = ["dep:serde"]
@@ -33,6 +36,20 @@ arboard = { version = "3.6", optional = true, default-features = false, features
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle.workspace = true
 x11rb = { version = "0.13.2", optional = true, features = ["xkb"] }
+rustix = { version = "1", optional = true, features = ["event"] }
+# The same libraries winit uses, on the connection winit opened.
+wayland-client = { version = "0.31", optional = true, features = ["system", "dlopen"] }
+wayland-protocols = { version = "0.32", optional = true, features = ["client", "staging"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle.workspace = true
+# The pointer's position while files are dragged.
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle.workspace = true
+objc2-app-kit = { version = "0.2.2", features = ["NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.2.2", features = ["NSGeometry"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # XTEST drives synthetic pointer motion in the native X11 tests.

@@ -15,6 +15,7 @@ mod bindings;
 mod command;
 mod device;
 mod event;
+mod files;
 mod frame;
 mod gamepad;
 mod key;
@@ -24,6 +25,7 @@ pub use device::{
     DeviceActivity, DeviceFamily, InputDevice, most_recent_activity, most_recent_device,
 };
 pub use event::{InputEvent, KeyLayout, KeyState, MAX_PENDING_EVENTS, Modifiers};
+pub use files::FileDrop;
 pub use frame::{ConsumedInput, FrameInput};
 #[cfg(feature = "gilrs")]
 pub use gamepad::GilrsGamepads;
@@ -119,6 +121,7 @@ pub struct InputState {
     platform_modifiers: Modifiers,
     /// Layout names learned from the native keymap and from typed keys.
     layout: KeyLayout,
+    files: files::DraggedFiles,
 }
 
 /// Processed stick/trigger magnitude that counts as deliberate gamepad use
@@ -597,6 +600,7 @@ impl InputState {
             state.released = false;
         }
         self.events.clear();
+        self.files.clear_dropped();
         self.clear_motion_and_text();
     }
 

@@ -1,7 +1,7 @@
 //! The program's window, and its picture without one.
 use crate::app::App;
 use quasar_app::{AppConfig, AppContext, Application, DesktopApplication, Flow};
-use quasar_desktop::{Appearance, AppearanceWatch};
+use quasar_desktop::{Appearance, AppearanceWatch, SingleInstance};
 use quasar_frame::{
     CompletionPolicy, FrameSurface, Gpu, GraphicsResult, OffscreenTarget, RenderTarget,
 };
@@ -235,6 +235,8 @@ pub struct Options {
     pub placement: PathBuf,
     pub settings: PathBuf,
     pub started: Instant,
+    /// Where later launches hand over their files.
+    pub instance: Option<SingleInstance>,
     /// Measure for this many seconds, print and quit.
     pub measure: Option<f32>,
 }
@@ -248,6 +250,7 @@ struct Window {
     shown: Vec<PaintCommand>,
     placement: PathBuf,
     settings: PathBuf,
+    instance: Option<SingleInstance>,
     frames: u32,
     pictures: u32,
     measuring: Option<Measure>,
@@ -264,6 +267,10 @@ impl Window {
         let wake = context.wake_handle();
         self.app.set_wake(move || wake.wake());
         self.app.window_name = window.portal_parent();
+        if let Some(instance) = &self.instance {
+            let wake = context.wake_handle();
+            instance.on_launch(move || wake.wake());
+        }
         let wake = context.wake_handle();
         let watch = AppearanceWatch::start(move || wake.wake());
         let look = watch.now();
@@ -322,6 +329,17 @@ impl Application for Window {
         if let Some(look) = self.watch.as_ref().and_then(|watch| watch.take_change()) {
             self.look(window, look);
         }
+        for launch in self.instance.iter().flat_map(SingleInstance::launches) {
+            let files: Vec<_> = launch.arguments.iter().map(|a| launch.path(a)).collect();
+            if !files.is_empty() {
+                self.app.import(&files);
+            }
+            window.bring_forward(launch.token.as_deref());
+        }
+        for drop in context.input.take_dropped_files() {
+            self.app.import(&drop.paths);
+        }
+        self.app.hover_files(context.input.hovered_files().len());
         for (key, command) in [
             (Key::KeyN, "new"),
             (Key::KeyO, "open"),
@@ -490,6 +508,7 @@ pub fn run(mut app: App, options: Options) -> Result<(), Error> {
         shown: Vec::new(),
         placement: options.placement,
         settings: options.settings,
+        instance: options.instance,
         frames: 0,
         pictures: 0,
         measuring: options.measure.map(|seconds| Measure {
