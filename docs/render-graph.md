@@ -238,6 +238,85 @@ and far terrain from its shadow map, lit by the normal G-buffer.
 `tests/render.rs` checks both packs against golden images, and far (LOD)
 terrain on its own.
 
+## Passes with your own programs
+
+A pipeline file needs shaders written for Quasar. `quasar_render_graph::passes`
+runs full-screen passes whose shaders already exist: GLSL or HLSL compiled to
+SPIR-V, packs in another game's format, the post passes of an older renderer.
+SPIR-V needs the `spirv` feature (of `quasar` or `quasar-render-graph`).
+
+```rust,ignore
+use quasar_render_graph::passes::*;
+
+let mut passes = GamePasses::new(gpu, GamePassesDesc {
+    name: "post".into(),
+    // Textures of the game, given to each run.
+    externals: vec![
+        PassExternal::new("scene", TextureFormat::Rgba16Float),
+        PassExternal::new("depth", TextureFormat::Depth32Float),
+        PassExternal::new("frame", frame_format),
+    ],
+    // Textures the passes own.
+    targets: vec![PassTarget::new("colortex1", TextureFormat::Rgba16Float).ping_pong().mipmaps()],
+    buffers: vec![PassBuffer::new("composite_scalars", 128)],
+    passes: vec![
+        GamePass::new("composite", PassShader::spirv(composite_fragment))
+            .vertex(PassShader::spirv(composite_vertex), 3, ClipY::Down)
+            .buffer(0, 0, "composite_scalars")
+            .texture(0, 1, "scene", PassSampler::LINEAR)
+            .texture(0, 2, "depth", PassSampler::NEAREST)
+            .texture(0, 3, "colortex1", PassSampler::LINEAR)
+            .output("colortex1")
+            .flip("colortex1"),
+        GamePass::new("final", PassShader::spirv(final_fragment))
+            .texture(0, 1, "colortex1", PassSampler::MIPMAPPED)
+            .mips("colortex1")
+            .output("frame"),
+    ],
+})?;
+
+// Each frame:
+passes.set_buffer(gpu, "composite_scalars", &std140_bytes)?;
+passes.step_mut("composite").unwrap().clears =
+    vec![PassClear { name: "colortex1".into(), color: fog, first_write: true }];
+let commands = passes.run(gpu, (width, height), &[
+    ("scene", &scene), ("depth", &depth), ("frame", &ctx.target.color),
+])?;
+```
+
+- **Bindings** go by `(group, binding)`: `texture`, `sampler`, `buffer`. A
+  pass may list more than its shader uses, so one list can serve a whole
+  pack. Only what a shader uses is bound and counts toward the device's
+  limits. GLSL's combined `sampler2D` works: Quasar splits it and gives the
+  shader the sampler named with the texture. Arrays of them don't.
+- **Depth and 32-bit float** textures are always sampled as nearest through
+  a `sampler2D`, because most devices can't filter them. A shadow sampler
+  (`PassSampler::LINEAR.compare(...)`) does filter.
+- **Buffers** hold raw bytes in the shader's own layout, as uniform or
+  storage blocks. All passes of a frame see the last bytes written before it
+  is submitted, so passes that need different values get a buffer each.
+- **The clip space** of a vertex program is `ClipY::Up` (WGSL, HLSL) or
+  `ClipY::Down` (GLSL for Vulkan, and OpenGL programs whose textures start at
+  the bottom row). Without a vertex program, one triangle covers everything,
+  with its texture coordinate at location 0.
+- **Blending** is for each output: `blended("frame", BLEND_ADD)`,
+  `BLEND_ADD_ALPHA`, `BlendState::ALPHA_BLENDING` or your own.
+- **Ping-pong targets** have a front, which passes read, and a back, which
+  they write. They swap only after a pass that says so (`flip`), and stay
+  that way into the next frame. `BindingSource::Texture` can read the
+  `Side::Back`, which after a flip holds the copy from before it.
+- **Steps**: `step_mut(pass)` changes from frame to frame whether a pass
+  runs, what it clears and to which colour, the mips rebuilt before it and
+  the flips after it. An output that isn't cleared keeps what it holds.
+- **Anywhere in the frame**: call `run` in a `RenderFeature` of your own,
+  between two others, or in a `PostProcess`. Passes read and write the
+  externals, so `ctx.target` can be both an input of one pass and the output
+  of another. `target(name, side)` gives a target's texture, to draw into it
+  before the passes (after `resize`).
+- `GamePasses::new` compiles everything and names the pass, the shader's
+  variable and its binding in each error. `with_cache` takes a pipeline cache
+  ([Render submission](render-submission.md)).
+
 ## Starfall
 
 Starfall renders through the composer: `starfall::render::WorldFeature`

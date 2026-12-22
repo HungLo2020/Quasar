@@ -42,13 +42,15 @@ voxel = [
 ]
 # With `standard`: each save of `quasar_systems::saves` gets a picture.
 saves = ["quasar-systems/saves", "quasar-frame/png"]
+# `passes` takes SPIR-V programs.
+spirv = ["vulkanic-gal/spirv"]
 # Composes into the window of `quasar_runtime::run_windowed`.
 window = ["runtime", "quasar-runtime/desktop"]
 
 [dependencies]
 quasar-frame.workspace = true
 quasar-math.workspace = true
-vulkanic-gal.workspace = true
+vulkanic-gal = { workspace = true, features = ["naga-ir"] }
 serde.workspace = true
 serde_json.workspace = true
 quasar-ecs = { workspace = true, optional = true }
