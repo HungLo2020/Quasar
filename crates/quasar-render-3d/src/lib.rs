@@ -38,7 +38,7 @@ pub use post::{
     sort_back_to_front,
 };
 pub use primitives::MeshData;
-pub use program::{PassTarget, ProgramSource};
+pub use program::{PassTarget, ProgramSource, SharedSource};
 pub use props::{
     MAX_PROP_LODS, PreparedProps, PropCull, PropInstance, PropKindId, PropMeshId, PropPassOptions,
     PropRenderer, PropSet, PropShading, PropStats, PropView,

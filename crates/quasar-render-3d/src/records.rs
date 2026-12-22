@@ -58,7 +58,7 @@ impl RecordProgram {
     /// write with `LessEqual`, no culling. The entry points are `vs_main`
     /// and `fs_main` for WGSL and `main` otherwise.
     pub fn new(source: ProgramSource, vertices: RecordVertices) -> Self {
-        let (vertex, fragment) = match source {
+        let (vertex, fragment) = match source.get() {
             ProgramSource::Wgsl(_) => ("vs_main", "fs_main"),
             _ => ("main", "main"),
         };

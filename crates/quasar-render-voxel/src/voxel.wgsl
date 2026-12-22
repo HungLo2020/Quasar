@@ -1,5 +1,7 @@
 // Quasar voxel pipelines: vertex pulling for packed quads, model vertices
 // and smooth vertices; lighting through the shared render-3d module.
+// Quads are indexed: `vertex` is four times the quad plus the corner (0 to
+// 3), and every quad's triangles are 0 1 2 and 0 2 3.
 // Prepended at build time: diagnostic directive, LIGHTING_WGSL, WGSL_FORMATS.
 
 struct Instance {
@@ -97,9 +99,10 @@ fn vs_packed(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
 
 // Also called by pass programs' vertex wrappers (entry points can't be).
 fn vertex_packed(vertex: u32, instance: u32) -> VertexOutput {
-    let quad = vertex / 6u;
+    let quad = vertex / 4u;
     let w0 = geometry[quad * 3u];
-    let corner = qv_quad_corner(w0, vertex % 6u);
+    // The top bit asks for the other diagonal: start one corner on.
+    let corner = (vertex + (w0 >> 31u)) % 4u;
     let v = qv_packed_quad_vertex(w0, geometry[quad * 3u + 1u], geometry[quad * 3u + 2u], corner);
     var out = place(instance, v.position, v.normal);
     out.uv = v.uv;
@@ -117,9 +120,7 @@ fn vs_model(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
 
 // Also called by pass programs' vertex wrappers (entry points can't be).
 fn vertex_model(vertex: u32, instance: u32) -> VertexOutput {
-    let order = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
-    let index = (vertex / 6u) * 4u + order[vertex % 6u];
-    let base = index * 5u;
+    let base = vertex * 5u;
     let v = qv_model_vertex(geometry[base], geometry[base + 1u], geometry[base + 2u], geometry[base + 3u], geometry[base + 4u]);
     var out = place(instance, v.position, v.normal);
     out.uv = v.uv;
@@ -140,8 +141,7 @@ fn vs_custom(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
 
 // Also called by pass programs' vertex wrappers (entry points can't be).
 fn vertex_custom(vertex: u32, instance: u32) -> VertexOutput {
-    let order = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
-    return custom_vertex(vertex / 6u, order[vertex % 6u], instance);
+    return custom_vertex(vertex / 4u, vertex % 4u, instance);
 }
 
 @vertex

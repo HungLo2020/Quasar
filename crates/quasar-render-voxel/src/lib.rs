@@ -6,14 +6,17 @@
 //! * Geometry lives in three paged, deferred-free arenas
 //!   (`quasar-voxel-view::PagedArena`): 12-byte packed quads, 20-byte model
 //!   vertices and 16-byte smooth vertices with their indices. Vertex shaders
-//!   pull from storage buffers; there are no vertex buffers.
+//!   pull from storage buffers; there are no vertex buffers. Quads are
+//!   indexed, so each corner is computed once.
 //! * Per-chunk instances reference a per-grid table of camera-relative
 //!   transforms (computed in `f64`), so worlds far from the origin render
 //!   without jitter and moving grids only update one matrix.
 //! * Opaque and cutout draws are culled on the GPU by a compute pass that
 //!   writes indirect arguments for `multi_draw_indirect` when the device
 //!   supports `INDIRECT_FIRST_INSTANCE`; otherwise (or with
-//!   [`CullMode::Cpu`]) the CPU culls and issues direct draws.
+//!   [`CullMode::Cpu`]) the CPU culls and issues direct draws. Draws the CPU
+//!   puts in order (translucent chunks, [`VoxelGeometryPass`]) also go out
+//!   as multi-draws, one per stretch of neighbours that share their state.
 //! * A game can replace the quad format with its own
 //!   ([`VoxelRenderer::with_vertex_format`], [`VoxelVertexFormat`]): it
 //!   encodes each quad into its own words and supplies the WGSL that decodes
@@ -31,6 +34,7 @@
 //!   render-3d shadow maps through [`VoxelRenderer::prepare_depth`].
 //! * [`FarTerrain`] fills the ground beyond the loaded area with heightfield
 //!   LOD tiles on their own grid.
+mod batch;
 mod encoded;
 pub mod far;
 pub mod hybrid;
@@ -42,9 +46,11 @@ pub use far::{FarStats, FarTerrain};
 pub use hybrid::{HybridCommands, HybridFrame, Stage};
 pub use materials::{MaterialDef, MaterialFilter, VoxelMaterials};
 pub use pass::{
-    DrawStep, LayerVariant, PassTarget, ProgramSource, VoxelGeometryPass, VoxelProgram,
+    DrawStep, LayerVariant, PassTarget, ProgramSource, SharedSource, VoxelGeometryPass,
+    VoxelProgram,
 };
 
+use batch::{ARGS_BYTES, Recorder, Runs, draw_args};
 use quasar_frame::{
     Gpu, GraphicsResult, RenderTarget, bind_entries, error, texture_2d, validation_scope as checked,
 };
@@ -53,7 +59,7 @@ use quasar_render_3d::{
     ColorSpace, Light, Lighting, LightingOptions, LitCamera3D, ShadingModel, ShadowBinding,
     ToonSettings,
 };
-use quasar_voxel::{Face as VoxelFace, GridId, GridTransform, Layer};
+use quasar_voxel::{Face as VoxelFace, FxHashMap, GridId, GridTransform, Layer};
 use quasar_voxel_mesh::{
     MeshBuffers, ModelVertex, PackedQuad, PackedSmoothVertex, PlaneSorter, Quad, SortKey,
 };
@@ -81,7 +87,7 @@ pub enum CullMode {
     /// GPU culling with multi-draw indirect when supported, else CPU.
     #[default]
     Auto,
-    /// Always CPU frustum culling and direct draws.
+    /// Always CPU frustum culling and direct draws, one call each.
     Cpu,
 }
 
@@ -395,8 +401,15 @@ pub struct VoxelStats {
     /// Records culled on the GPU (`multi_draw_indirect` path).
     pub gpu_culled_records: usize,
     pub triangles: usize,
+    /// Multi-draw calls, of the GPU-culled path and of
+    /// [`batched_draws`](Self::batched_draws).
     pub indirect_batches: usize,
+    /// Draws issued with a call of their own.
     pub direct_draws: usize,
+    /// Draws the CPU ordered that share multi-draw calls with their
+    /// neighbours. Those passes draw this many plus
+    /// [`direct_draws`](Self::direct_draws).
+    pub batched_draws: usize,
     pub resorted_chunks: usize,
     /// Records skipped by a [`VoxelRenderer::set_visible_chunks`] filter.
     pub occlusion_culled: usize,
@@ -449,7 +462,9 @@ struct ChunkData {
     placement: ChunkPlacement,
     instance: u32,
     allocations: Vec<(u8, PageAllocation)>,
-    keys: Vec<DrawKey>,
+    /// Copies of the chunk's records in the draw list, so that passes in
+    /// the game's order find them with one lookup.
+    records: Vec<DrawRecord>,
     translucent: Vec<Translucent>,
 }
 
@@ -473,10 +488,12 @@ enum PassKind {
 pub struct VoxelRenderer {
     config: VoxelRendererConfig,
     gpu_cull: bool,
+    /// Whether CPU-ordered draws go out as multi-draws.
+    indirect: bool,
     streams: [Stream; 4],
     custom: Option<VoxelVertexFormat>,
     draws: DrawList,
-    chunks: BTreeMap<ChunkKey, ChunkData>,
+    chunks: FxHashMap<ChunkKey, ChunkData>,
     grid_slots: Vec<Option<(GridId, GridTransform, f64)>>,
     grid_index: HashMap<GridId, u32>,
     instances: Vec<[u32; 8]>,
@@ -502,6 +519,12 @@ pub struct VoxelRenderer {
     cull_records: Option<Buffer>,
     cull_args: Option<Buffer>,
     cull_planes: Buffer,
+    /// Arguments of the batched draws of the pass being recorded.
+    run_args: Option<Buffer>,
+    /// `0 1 2 0 2 3` for this many quads.
+    quad_indices: Option<(Buffer, u32)>,
+    /// Quads of the largest draw uploaded so far.
+    most_quads: u32,
     overlay_buffer: Option<Buffer>,
     empty_shadow: TextureView,
     comparison: Sampler,
@@ -802,10 +825,10 @@ impl VoxelRenderer {
         });
         let features = gpu.device.features();
         let downlevel = gpu.adapter.get_downlevel_capabilities().flags;
-        let gpu_cull = config.cull == CullMode::Auto
+        let indirect = config.cull == CullMode::Auto
             && features.contains(Features::INDIRECT_FIRST_INSTANCE)
-            && downlevel.contains(DownlevelFlags::INDIRECT_EXECUTION)
-            && downlevel.contains(DownlevelFlags::COMPUTE_SHADERS);
+            && downlevel.contains(DownlevelFlags::INDIRECT_EXECUTION);
+        let gpu_cull = indirect && downlevel.contains(DownlevelFlags::COMPUTE_SHADERS);
         let stream = || Stream {
             arena: PagedArena::new(config.page_bytes),
             buffers: Vec::new(),
@@ -813,10 +836,11 @@ impl VoxelRenderer {
         Ok(Self {
             config,
             gpu_cull,
+            indirect,
             streams: [stream(), stream(), stream(), stream()],
             custom,
             draws: DrawList::new(),
-            chunks: BTreeMap::new(),
+            chunks: FxHashMap::default(),
             grid_slots: Vec::new(),
             grid_index: HashMap::new(),
             instances: Vec::new(),
@@ -851,6 +875,9 @@ impl VoxelRenderer {
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            run_args: None,
+            quad_indices: None,
+            most_quads: 0,
             overlay_buffer: None,
             empty_shadow,
             comparison,
@@ -903,12 +930,14 @@ impl VoxelRenderer {
     }
     /// Removes a grid and all its geometry.
     pub fn remove_grid(&mut self, grid: GridId) {
-        let keys: Vec<ChunkKey> = self
+        let mut keys: Vec<ChunkKey> = self
             .chunks
             .keys()
             .filter(|k| k.grid == grid)
             .copied()
             .collect();
+        // The order decides which instance slots are reused first.
+        keys.sort_unstable();
         for key in keys {
             self.remove(key);
         }
@@ -1058,7 +1087,7 @@ impl VoxelRenderer {
             placement,
             instance,
             allocations: Vec::new(),
-            keys: Vec::new(),
+            records: Vec::new(),
             translucent: Vec::new(),
         })
     }
@@ -1100,7 +1129,7 @@ impl VoxelRenderer {
                 stream,
                 facing,
             };
-            self.draws.insert(DrawRecord {
+            let record = DrawRecord {
                 key: k,
                 page: allocation.page,
                 first,
@@ -1109,8 +1138,10 @@ impl VoxelRenderer {
                 min: origin + min * scale,
                 max: origin + max * scale,
                 instance: data.instance,
-            });
-            data.keys.push(k);
+            };
+            self.draws.insert(record);
+            data.records.push(record);
+            self.most_quads = self.most_quads.max(count);
             first += count;
         }
     }
@@ -1129,7 +1160,7 @@ impl VoxelRenderer {
             .custom
             .as_ref()
             .map_or(1, |f| f.words_per_quad as usize);
-        if data.keys.iter().any(|k| {
+        if data.records.iter().any(|DrawRecord { key: k, .. }| {
             k.stream == STREAM_CUSTOM && k.layer == encoded.layer && k.variant == encoded.variant
         }) {
             return Err(error(format!(
@@ -1353,7 +1384,7 @@ impl VoxelRenderer {
                     stream: STREAM_SMOOTH,
                     facing: None,
                 };
-                self.draws.insert(DrawRecord {
+                let record = DrawRecord {
                     key: k,
                     page: allocation.page,
                     first: ((allocation.range.offset + vertex_bytes) / 4) as u32,
@@ -1362,8 +1393,9 @@ impl VoxelRenderer {
                     min,
                     max,
                     instance: data.instance,
-                });
-                data.keys.push(k);
+                };
+                self.draws.insert(record);
+                data.records.push(record);
                 data.allocations.push((STREAM_SMOOTH, allocation));
                 stats.smooth_triangles += buffers.indices.len() / 3;
                 stats.bytes += bytes.len();
@@ -1421,8 +1453,8 @@ impl VoxelRenderer {
         };
         self.translucent_keys.remove(&key);
         self.draw_version += 1;
-        for draw_key in &data.keys {
-            self.draws.remove(draw_key);
+        for record in &data.records {
+            self.draws.remove(&record.key);
         }
         for (stream, allocation) in data.allocations {
             self.streams[stream as usize]
@@ -2142,6 +2174,7 @@ impl VoxelRenderer {
                 let mut triangles = 0;
                 for r in &group {
                     let grid = self.instance_grid(r.instance);
+                    let args = draw_args(r);
                     let values: [u32; 12] = [
                         r.min.x.to_bits(),
                         r.min.y.to_bits(),
@@ -2151,8 +2184,8 @@ impl VoxelRenderer {
                         r.max.y.to_bits(),
                         r.max.z.to_bits(),
                         u32::from(layer_index),
-                        r.first * 6,
-                        r.count * 6,
+                        args.base_vertex as u32,
+                        args.index_count,
                         r.instance,
                         grid,
                     ];
@@ -2164,7 +2197,7 @@ impl VoxelRenderer {
                     layer_index,
                     stream,
                     page,
-                    u64::from(start) * 16,
+                    u64::from(start) * ARGS_BYTES,
                     cache.cull_count - start,
                     triangles,
                 ));
@@ -2230,7 +2263,7 @@ impl VoxelRenderer {
                     gpu,
                     &mut self.cull_args,
                     "voxel indirect args",
-                    u64::from(cull_count) * 16,
+                    u64::from(cull_count) * ARGS_BYTES,
                     BufferUsages::STORAGE | BufferUsages::INDIRECT,
                 )?;
                 if grew_records || grew_args {
@@ -2312,11 +2345,13 @@ impl VoxelRenderer {
                 self.pipeline(gpu, stream, kind_for(layer_index))?;
             }
         }
+        let runs = Runs::new(direct.iter().map(|(layer, r)| (*layer, r)));
+        self.upload_runs(gpu, &mut encoder, &runs)?;
         let mut groups: Vec<(u8, u32, BindGroup)> = Vec::new();
         let needed: Vec<(u8, u32)> = indirect
             .iter()
             .map(|(_, s, p, _, _, _)| (*s, *p))
-            .chain(direct.iter().map(|(_, r)| (r.key.stream, r.page)))
+            .chain(runs.runs.iter().map(|run| (run.stream, run.page)))
             .collect();
         for (stream, page) in needed {
             if !groups.iter().any(|(s, p, _)| *s == stream && *p == page) {
@@ -2403,41 +2438,30 @@ impl VoxelRenderer {
                     .unwrap()
                     .2
             };
+            let mut recorder = Recorder::new(&mut pass);
             for &(layer_index, _) in &layers {
                 let kind = kind_for(layer_index);
                 for (l, stream, page, offset, count, triangles) in indirect.iter() {
                     if *l != layer_index {
                         continue;
                     }
-                    pass.set_pipeline(&self.pipelines[&(*stream, kind)]);
-                    pass.set_bind_group(0, group_of(*stream, *page), &[]);
-                    pass.multi_draw_indirect(self.cull_args.as_ref().unwrap(), *offset, *count);
+                    recorder.state(
+                        &self.pipelines[&(*stream, kind)],
+                        group_of(*stream, *page),
+                        self.index_buffer(*stream, *page),
+                    );
+                    recorder.pass.multi_draw_indexed_indirect(
+                        self.cull_args.as_ref().unwrap(),
+                        *offset,
+                        *count,
+                    );
                     stats.indirect_batches += 1;
                     stats.triangles += triangles;
                 }
-                for (l, r) in &direct {
-                    if *l != layer_index {
-                        continue;
-                    }
-                    pass.set_pipeline(&self.pipelines[&(r.key.stream, kind)]);
-                    pass.set_bind_group(0, group_of(r.key.stream, r.page), &[]);
-                    if r.key.stream == STREAM_SMOOTH {
-                        let buffer = &self.streams[STREAM_SMOOTH as usize].buffers[r.page as usize];
-                        pass.set_index_buffer(buffer.slice(..), IndexFormat::Uint32);
-                        pass.draw_indexed(
-                            r.first..r.first + r.count,
-                            r.base_vertex,
-                            r.instance..r.instance + 1,
-                        );
-                        stats.triangles += r.count as usize / 3;
-                    } else {
-                        pass.draw(
-                            r.first * 6..(r.first + r.count) * 6,
-                            r.instance..r.instance + 1,
-                        );
-                        stats.triangles += r.count as usize * 2;
-                    }
-                    stats.direct_draws += 1;
+                for run in runs.runs.iter().filter(|run| run.program == layer_index) {
+                    let pipeline = &self.pipelines[&(run.stream, kind)];
+                    let group = group_of(run.stream, run.page);
+                    self.record_run(&mut recorder, pipeline, group, &runs, run, &mut stats);
                 }
             }
             if let Some((group0, overlay_group)) = &overlay {
@@ -2552,16 +2576,9 @@ impl VoxelRenderer {
             for &stream in self.streams_in_use() {
                 self.pipeline(gpu, stream, PassKind::Depth)?;
             }
-            let mut groups = Vec::new();
-            for r in &visible {
-                if !groups
-                    .iter()
-                    .any(|(s, p, _): &(u8, u32, BindGroup)| *s == r.key.stream && *p == r.page)
-                {
-                    let g = self.group(gpu, r.key.stream, r.page, None);
-                    groups.push((r.key.stream, r.page, g));
-                }
-            }
+            let runs = Runs::new(visible.iter().map(|r| ((), r)));
+            self.upload_runs(gpu, &mut encoder, &runs)?;
+            let groups = self.run_groups(gpu, &runs);
             {
                 let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                     label: Some("voxel depth"),
@@ -2580,31 +2597,10 @@ impl VoxelRenderer {
                     }),
                     ..Default::default()
                 });
-                for r in &visible {
-                    let group = &groups
-                        .iter()
-                        .find(|(s, p, _)| *s == r.key.stream && *p == r.page)
-                        .unwrap()
-                        .2;
-                    pass.set_pipeline(&self.pipelines[&(r.key.stream, PassKind::Depth)]);
-                    pass.set_bind_group(0, group, &[]);
-                    if r.key.stream == STREAM_SMOOTH {
-                        let buffer = &self.streams[STREAM_SMOOTH as usize].buffers[r.page as usize];
-                        pass.set_index_buffer(buffer.slice(..), IndexFormat::Uint32);
-                        pass.draw_indexed(
-                            r.first..r.first + r.count,
-                            r.base_vertex,
-                            r.instance..r.instance + 1,
-                        );
-                        stats.triangles += r.count as usize / 3;
-                    } else {
-                        pass.draw(
-                            r.first * 6..(r.first + r.count) * 6,
-                            r.instance..r.instance + 1,
-                        );
-                        stats.triangles += r.count as usize * 2;
-                    }
-                    stats.direct_draws += 1;
+                let mut recorder = Recorder::new(&mut pass);
+                for (run, group) in runs.runs.iter().zip(&groups) {
+                    let pipeline = &self.pipelines[&(run.stream, PassKind::Depth)];
+                    self.record_run(&mut recorder, pipeline, group, &runs, run, &mut stats);
                 }
             }
             Ok(PreparedVoxels {

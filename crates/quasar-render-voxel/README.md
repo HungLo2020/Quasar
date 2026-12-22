@@ -8,7 +8,8 @@ VulkanicGAL device and frame:
 * Geometry lives in three paged, deferred-free arenas
   (`quasar-voxel-view::PagedArena`): 12-byte packed quads, 20-byte model
   vertices and 16-byte smooth vertices with their indices. Vertex shaders
-  pull from storage buffers; there are no vertex buffers.
+  pull from storage buffers; there are no vertex buffers. Quads are indexed,
+  so each corner is computed once.
 * Per-chunk instances reference a per-grid table of camera-relative
   transforms (computed in `f64`), so worlds far from the origin render
   without jitter and moving grids only update one matrix.
@@ -33,7 +34,8 @@ VulkanicGAL device and frame:
   state, the pack's bind groups, its own camera and targets, and the game's
   draw order. Layers can be split further into variants with their own
   programs (`EncodedLayer::with_variant`, `LayerVariant`), drawn in any
-  sequence of chunk, layer and variant (`DrawStep`).
+  sequence of chunk, layer and variant (`DrawStep`). Neighbouring draws
+  that share a program and a page go out as one multi-draw, in that order.
 * Translucent chunks draw back to front and re-sort their quads when the
   camera crosses a quad plane.
 * Lighting and shadows use render-3d's shared `quasar_render_3d::LIGHTING_WGSL`

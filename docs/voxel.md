@@ -441,7 +441,20 @@ water displacement), and `@fragment fn fs_program`, which writes every
 target. With neither it draws like the built-in pass. Complete GLSL stages
 (`ProgramSource::Glsl`, feature `glsl`) and SPIR-V (`ProgramSource::SpirV`,
 feature `spirv`) go through naga with the same bindings (`set = 0` and
-`set = 1`). Pass draws are direct; GPU culling stays with `prepare`.
+`set = 1`). Their `gl_VertexIndex` is four times the quad's index in the
+geometry page plus the corner (0 to 3, triangles `0 1 2` and `0 2 3`), or the
+vertex's index in a smooth mesh.
+
+A pass culls on the CPU (GPU culling stays with `prepare`), but it does not
+cost one call per draw: neighbours in the final order that share a program and
+a geometry page go out together as one `multi_draw_indexed_indirect`. The
+order never changes, so long stretches of one variant are cheapest: 4,000
+steps in four stretches are four calls and take about 0.7 ms to prepare
+(`pass_benchmark`). `VoxelStats` counts the calls (`indirect_batches`,
+`direct_draws`) and the draws that shared one (`batched_draws`).
+`CullMode::Cpu`, and devices without `INDIRECT_FIRST_INSTANCE`, draw one by
+one. Call `ProgramSource::shared()` on programs that you use every frame, so
+that long sources are hashed once instead of in every pass.
 
 ### Far terrain
 
@@ -541,6 +554,8 @@ lit identically. `OverlayBox` draws selection outlines and ghost previews.
 - `cargo run --release -p quasar-voxel --example propagation_benchmark -- --check`
 - `cargo run --release -p quasar-voxel-mesh --example mesh_benchmark -- --check`
 - `cargo run --release -p quasar-render-voxel --example render_benchmark -- --check`
+  (needs a GPU)
+- `cargo run --release -p quasar-render-voxel --example pass_benchmark -- --check`
   (needs a GPU)
 
 The benchmarks print JSON. `--check` fails when a target from
