@@ -6,6 +6,25 @@ The optional integrated engine layer (runtime, ECS, world, render graph,
 replication, tools) sits above every crate in this guide and never below it.
 See [the engine layer decision record](engine-layer.md).
 
+## Does it belong here?
+
+Quasar is a general engine. Before anything is built, also for an issue that a
+game ran into, answer two questions, and write the answers in the issue or the
+commit:
+
+1. **Does it belong in a general engine?** Building blocks that many kinds of
+   games share do: bodies, light, sound, paths, saves. The rules of one kind of
+   game don't: recipes, inventories, build modes, levels in one game's format.
+   Those go into the game, or into an example. If a game needs only a hook or a
+   setting to do it itself, the engine gets that and no more.
+2. **What is the smallest clean and fast form?** One implementation, under a
+   name that says what it does and not which game asked for it. What only some
+   games use is a feature that is off until they turn it on. Nothing is added
+   because it may be useful one day.
+
+If the answer to the first is no, it isn't built here, however small it is.
+The same questions decide whether something that is already here stays.
+
 ## Two ways to use a feature, one implementation
 
 Quasar is modular and opinionated at the same time. The libraries (physics,
