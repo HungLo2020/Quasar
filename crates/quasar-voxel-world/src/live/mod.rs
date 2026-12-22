@@ -43,6 +43,7 @@ mod blocks;
 mod changes;
 mod light;
 mod mesh;
+mod versions;
 mod voxels;
 
 pub use blocks::{BlockSet, Tile, TileImage};

@@ -1,5 +1,6 @@
 use super::light::{FULL, LightTable};
 use super::mesh::{MeshFeed, MeshInput, MeshUpdate, VoxelMesher};
+use super::versions::Versions;
 use super::{BlockMesher, BlockSet, VoxelLight};
 use crate::light::LightKind;
 use crate::structure::Structure;
@@ -27,7 +28,7 @@ const MESH_BATCH: usize = 96;
 /// Finished geometry nobody took yet, in chunks, before meshing pauses.
 const MESH_BACKLOG: usize = 512;
 
-type Key = (i32, i32, i32);
+pub(super) type Key = (i32, i32, i32);
 type Column = (i32, i32);
 type Columns = HashSet<Column, BuildHasherDefault<FxHasher>>;
 
@@ -261,6 +262,7 @@ pub struct Voxels {
     built: u64,
     light_changes: u64,
     timings: VoxelTimings,
+    versions: Versions,
 }
 
 /// Whether any cell may hold a block `wanted` says yes to.
@@ -344,6 +346,7 @@ impl Voxels {
             built: 0,
             light_changes: 0,
             timings: VoxelTimings::default(),
+            versions: Versions::default(),
         }
     }
 
@@ -422,6 +425,27 @@ impl Voxels {
     pub fn is_loaded(&self, cell: IVec3) -> bool {
         !self.height().contains(&cell.y)
             || self.has_column(cell.x.div_euclid(EDGE), cell.z.div_euclid(EDGE))
+    }
+
+    /// Whether there may be blocks in a column of chunks that are not known
+    /// yet, because its terrain is not loaded. A world without a terrain
+    /// source knows everything there is.
+    pub fn is_missing(&self, x: i32, z: i32) -> bool {
+        self.volume.source().is_some() && !self.has_column(x, z)
+    }
+
+    /// A number that grows when blocks change, load or unload. See
+    /// [`changed_since`](Self::changed_since).
+    pub fn version(&self) -> u64 {
+        self.versions.now()
+    }
+
+    /// The chunks whose blocks changed, loaded or unloaded after the world
+    /// had this [`version`](Self::version), for anything that keeps
+    /// something made from them (a map, paths). Changed light does not
+    /// count. `None` if that is too long ago to tell: then look at all.
+    pub fn changed_since(&self, version: u64) -> Option<impl Iterator<Item = IVec3> + '_> {
+        self.versions.since(version)
     }
 
     /// How far along `chunk` is.
@@ -658,6 +682,16 @@ impl Voxels {
             .filter(|c| self.has_column(c.x.div_euclid(EDGE), c.z.div_euclid(EDGE)))
             .collect();
         cells.dedup();
+        let mut changed: Vec<Key> = result
+            .changes
+            .iter()
+            .map(|c| key(c.voxel.div_euclid(IVec3::splat(EDGE))))
+            .collect();
+        changed.sort_unstable();
+        changed.dedup();
+        for chunk in changed {
+            self.versions.note(chunk, self.volume.chunk_count());
+        }
         let started = Instant::now();
         let mut dirty = result.dirty.clone();
         for light in &self.lights {
@@ -797,6 +831,7 @@ impl Voxels {
             self.columns.remove(&at);
             for y in self.layers.clone() {
                 let c = (at.0, y, at.1);
+                self.versions.note(c, self.volume.chunk_count());
                 self.remesh.forget(c);
                 self.dirty.remove(&c);
                 self.meshed.remove(&c);
@@ -920,6 +955,9 @@ impl Voxels {
     /// between it and its neighbours.
     fn add_column(&mut self, cx: i32, cz: i32) {
         self.columns.insert((cx, cz));
+        for y in self.layers.clone() {
+            self.versions.note((cx, y, cz), self.volume.chunk_count());
+        }
         let mut kept: Option<Range<i32>> = None;
         for y in self.layers.clone() {
             // Kept from an earlier visit: its light may be out of date.
