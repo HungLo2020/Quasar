@@ -5,6 +5,10 @@
   top-level README in the same commit, and adds an entry under `## Unreleased`
   in the newest page of `docs/changelog/changelog/`. Rules for wiki pages:
   [docs/wiki.md](docs/wiki.md). Check with `python3 tools/run_wiki.py check`.
+- A feature is written once, in a library that works without the ECS, and its
+  component only calls it. Anything added to a library, also for one game's
+  issue, reaches the component in the same release, or the commit says why not:
+  [docs/architecture.md](docs/architecture.md#two-ways-to-use-a-feature-one-implementation).
 - Never cut a release (version bump, tag, the `update-and-push` skill) unless
   the project owner has said to.
 - Stress-test voxel work with the existing `examples/voxel-blocks`
