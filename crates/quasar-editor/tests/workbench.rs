@@ -1445,6 +1445,7 @@ fn particle_effects_are_made_in_the_window() {
     assert_eq!(parts(&p)[0].rate, 12.5);
 }
 
+#[cfg(feature = "tools")]
 #[test]
 fn materials_are_made_in_the_window() {
     use quasar_editor::tools::materials::{MaterialDoc, MaterialsPlugin};
@@ -1547,6 +1548,7 @@ fn materials_are_made_in_the_window() {
     assert_eq!((read.material.tiles, read.color[1]), ([3.0, 1.0], 0.5));
 }
 
+#[cfg(feature = "tools")]
 #[test]
 fn a_model_plays_its_animation_while_it_is_edited() {
     let dir = tempfile::tempdir().unwrap();

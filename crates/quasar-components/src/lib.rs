@@ -110,8 +110,8 @@ pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
 pub use particles::{ParticleEffect, Particles};
 pub use position::{MovingOrigin, OriginAppExt, OriginMoved, Origins, WorldPosition};
 pub use render::{
-    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Shape,
-    Sprite, Text,
+    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewAnimations, PreviewEye,
+    Projection, Shape, Sprite, Text,
 };
 pub use replication::{DataValue, Replicated, SynchedData, TrackedBy};
 pub use save::{Persistent, SavedEntity, load_entities, save_entities};

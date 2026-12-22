@@ -359,6 +359,33 @@ fn load(root: &Path, path: &str) -> Result<Arc<SceneModel>, String> {
     Ok(model)
 }
 
+/// Where `animation` is after it was watched for `seconds`, for a tool.
+pub(super) fn watched(
+    models: &Models,
+    mesh: &Mesh,
+    animation: &Animation,
+    mut seconds: f32,
+) -> AnimationState {
+    /// How long a clip that doesn't loop rests before it starts over.
+    const PAUSE: f32 = 0.7;
+    let model = match &mesh.shape {
+        Shape::Model(path) => models.get(path).ok(),
+        _ => None,
+    };
+    let length = |clip: &str| model.as_ref().and_then(|m| m.duration(clip));
+    let mut animation = animation.clone();
+    animation.playing = true;
+    if !animation.looping
+        && animation.speed != 0.0
+        && let Some(length) = length(&animation.clip)
+    {
+        seconds %= length / animation.speed.abs() + PAUSE;
+    }
+    let mut state = AnimationState::default();
+    state.advance(&animation, seconds, length);
+    state
+}
+
 /// `Frame`: moves every [`Animation`] on.
 pub(super) fn animate(
     models: Option<Res<Models>>,

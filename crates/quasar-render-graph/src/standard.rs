@@ -25,7 +25,8 @@ use crate::runtime::{Extracted, RenderGraphPlugin, RenderSetup};
 use crate::{CameraOverride, Composer};
 use quasar_components::multiplayer::{Elsewhere, SeenByOthers};
 use quasar_components::render::{
-    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Sprite, Text,
+    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewAnimations, PreviewEye,
+    Projection, Sprite, Text,
 };
 use quasar_components::{
     BouncedLight, DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material, MotionSystems,
@@ -192,6 +193,7 @@ pub fn extract_standard(
     root: Res<AssetRoot>,
     mut sheets: ResMut<SpriteSheets>,
     sky: Res<SkyNow>,
+    (models, preview): (Option<Res<Models>>, Option<Res<PreviewAnimations>>),
 ) {
     // Only what is where the camera is.
     let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
@@ -222,7 +224,10 @@ pub fn extract_standard(
                 mesh: m.clone(),
                 world: cols(&at(e, g)),
                 animation: animation.map(|(a, state)| {
-                    if state.duration > 0.0 {
+                    let watched = preview.as_ref().and_then(|p| p.0.get(&e));
+                    if let (Some(seconds), Some(models)) = (watched, &models) {
+                        models::watched(models, m, a, *seconds)
+                    } else if state.duration > 0.0 {
                         state.clone()
                     } else {
                         // Not started (an editor's scene): its first pose.
