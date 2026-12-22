@@ -40,7 +40,7 @@ and `src/window.rs` everything that needs one. Guides:
 
 ```sh
 cargo test -p picture-shelf --no-default-features   # without a window
-python3 tools/check_budgets.py --only picture-shelf # frame times and memory while scrolling
+python3 tools/check_budgets.py --only picture-shelf # time and memory while scrolling
 ```
 
 `budgets.json` holds the limits. `--scroll FRAMES` prints the numbers for your

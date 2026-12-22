@@ -15,6 +15,7 @@ picture-shelf [options]
   --scale N            scale of the picture (1)
   --scroll FRAMES      scroll through all covers in that many frames without a
                        window, and print how long a frame took and the memory
+                       (with --headless nothing is drawn and no GPU is needed)
   --help";
 
 struct Args {
@@ -81,7 +82,7 @@ fn start() -> Result<(), Error> {
         app.finish();
         println!("{}", app.status);
     }
-    if args.headless {
+    if args.headless && args.scroll.is_none() {
         return Ok(());
     }
     #[cfg(feature = "desktop")]
@@ -92,7 +93,7 @@ fn start() -> Result<(), Error> {
         } else if let Some(frames) = args.scroll {
             // From here on with workers, as in the window.
             let app = App::new(folder.join("covers"), 2)?;
-            window::scroll(app, args.size, args.scale, frames)
+            window::scroll(app, args.size, args.scale, frames, !args.headless)
         } else {
             window::run(app)
         };

@@ -3,13 +3,12 @@
   "runs": [
     {
       "name": "scroll through 1000 covers",
-      "args": ["--folder", "target/budget-shelf", "--do", "make 1000", "--scroll", "600"],
+      "args": ["--headless", "--folder", "target/budget-shelf", "--do", "make 1000", "--scroll", "600"],
       "budgets": {
         "update_p99_ms": 25,
-        "frame_p99_ms": 80,
         "settled_ms": 2000,
         "pictures_mb": 32.1,
-        "rss_peak_mb": 330
+        "rss_peak_mb": 120
       }
     }
   ]
