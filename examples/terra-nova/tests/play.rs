@@ -167,9 +167,9 @@ fn the_rover_crosses_the_hills() {
         }
     }
     assert!(fastest > 12.0 && far > 100.0, "{fastest} {far}");
-    game.play("release w; press space");
+    game.play("release w; press Space");
     game.ticks(240);
-    game.play("release space; press g");
+    game.play("release Space; press g");
     game.ticks(30);
     let (car, _) = all.single(game.0.world()).unwrap();
     let car = car.translation;
