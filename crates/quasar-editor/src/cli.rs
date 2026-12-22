@@ -229,6 +229,15 @@ fn load_scene(path: &Path) -> Result<Scene, String> {
     Scene::from_text(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Whether remote control can use `addr`, before anything is opened.
+#[cfg(any(feature = "gui", feature = "tools"))]
+fn can_listen(addr: &str) -> Result<(), String> {
+    let tried = std::net::TcpListener::bind(addr);
+    tried
+        .map(drop)
+        .map_err(|e| format!("--remote {addr}: {e}; choose another port"))
+}
+
 /// A scene file, or a new empty scene named after the file when it does
 /// not exist yet.
 pub fn load_or_new(path: &Path) -> Result<Scene, String> {
@@ -333,6 +342,8 @@ impl Context {
         crate::tools::install(&mut editor)?;
         crate::code::install(&mut editor)?;
         crate::reload::install(&mut editor)?;
+        crate::unsaved::install(&mut editor)?;
+        crate::prefs::install(&mut editor)?;
         #[cfg(feature = "terminal")]
         crate::terminal::install(&mut editor)?;
         if let Some(setup) = &self.setup {
@@ -621,6 +632,7 @@ impl Context {
                     return Err("serve needs --remote ADDR and/or --stdio".into());
                 }
                 if let Some(addr) = &args.remote {
+                    can_listen(addr)?;
                     eprintln!("{}: serving remote control on {addr}", self.program);
                 }
                 let code = crate::serve::serve(editor, args.remote.clone(), args.stdio);
@@ -639,13 +651,29 @@ impl Context {
             },
             #[cfg(feature = "gui")]
             "gui" | "screenshot" => {
+                let window = command == "gui";
+                if let Some(addr) = &args.remote {
+                    can_listen(addr)?;
+                }
+                let prefs = crate::prefs::Preferences::default_path().filter(|_| window);
                 // After a reload (`--restore`): the scene, unsaved edits
-                // included, and the rest of the session.
-                let session = args
-                    .restore
-                    .as_deref()
-                    .map(crate::reload::load_session)
-                    .transpose()?;
+                // included, and the rest of the session. Otherwise where the
+                // person left off, unless they ask for a scene.
+                let session = match (&args.restore, &self.project) {
+                    (Some(file), _) => {
+                        let session = crate::session::Session::load(file)?;
+                        // It is used once.
+                        let _ = std::fs::remove_file(file);
+                        Some(session)
+                    }
+                    (None, Some(p)) if window && args.scene.is_none() => prefs
+                        .as_deref()
+                        .and_then(|p| crate::prefs::Preferences::load(p).ok())
+                        .is_none_or(|p| p.reopens())
+                        .then(|| crate::session::last(&p.root))
+                        .flatten(),
+                    _ => None,
+                };
                 let path = session
                     .as_ref()
                     .and_then(|s| s.state.scene_path.clone())
@@ -653,16 +681,39 @@ impl Context {
                     .ok_or("--scene is required")?;
                 let unsaved = session.as_ref().and_then(|s| s.unsaved_scene.as_deref());
                 let scene = match unsaved {
-                    Some(text) => Scene::from_text(text).map_err(|e| e.to_string())?,
-                    None => load_or_new(&path)?,
+                    Some(text) => Scene::from_text(text).map_err(|e| e.to_string()),
+                    None => load_or_new(&path),
                 };
-                let mut editor = self.editor_with(&args, scene, Some(path))?;
+                let mut problems = Vec::new();
+                let editor = scene.and_then(|s| self.editor_with(&args, s, Some(path)));
+                let mut editor = match editor {
+                    Ok(editor) => editor,
+                    // The window opens all the same, to put it right: the
+                    // broken file stays as it is.
+                    Err(e) if window => {
+                        eprintln!("{}: {e}", self.program);
+                        problems.push(format!("The scene does not open. {e}"));
+                        self.editor_with(&args, Scene::new("untitled"), None)?
+                    }
+                    Err(e) => return Err(e),
+                };
+                if let Some(path) = &prefs {
+                    for problem in crate::prefs::open(&mut editor, path) {
+                        eprintln!("{}: preferences: {problem}", self.program);
+                        problems.push(format!("Your preferences: {problem}"));
+                    }
+                }
                 if let Some(session) = &session {
                     if unsaved.is_some() {
                         editor.session_mut().mark_unsaved();
                     }
-                    for problem in crate::reload::restore(&mut editor, session) {
+                    for problem in crate::session::restore(&mut editor, session) {
                         eprintln!("{}: reload: {problem}", self.program);
+                    }
+                }
+                if let (None, true, Some(project)) = (&session, window, &self.project) {
+                    for f in crate::session::unsaved_code(&project.root) {
+                        crate::session::restore_file(&mut editor, &f)?;
                     }
                 }
                 if let Some(id) = &args.select {
@@ -685,6 +736,8 @@ impl Context {
                         quit_after: args.frames,
                         listen: args.remote.clone(),
                         content: self.viewport(),
+                        play: session.is_some_and(|s| s.play),
+                        problems,
                     };
                     crate::gui::run(editor, options)?;
                 } else {

@@ -4,52 +4,54 @@
 //! the game's components after it is built again. `editor.reload` (Code >
 //! Rebuild and reopen editor, Ctrl+Shift+R, and the `code.component.new`
 //! family) saves the open code, builds the editor with Cargo in the
-//! background while the window keeps working, then writes the session (the
-//! scene, unsaved edits included, the selection, camera, layout and open
-//! code files) to `.quasar/reload-session.json` and starts the new build
-//! on it (`--restore`). A failed build leaves the window open and lists the
-//! errors under Code > Problems.
+//! background while the window keeps working, then writes the session
+//! ([`crate::session`], unsaved edits included) to
+//! `.quasar/reload-session.json` and starts the new build on it
+//! (`--restore`). A failed build leaves the window open and lists the errors
+//! under Code > Problems.
 //!
 //! The window also notices game code that is newer than the running
-//! editor (saved by any program) and says so on the status line.
+//! editor, saved by any program: Play then does the same first and starts
+//! the game when the new editor is open (`editor.reload play=true`). A build
+//! that comes out the same (only a comment changed, say) opens nothing new.
 use crate::Editor;
 use crate::newproject::{BuildEvent, EditorBuild};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
-/// Everything the editor reopens with after a reload.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Session {
-    /// Editor state: scene path, selection, camera, layout, panels.
-    pub state: crate::EditorState,
-    /// The scene's text when it had unsaved changes.
-    pub unsaved_scene: Option<String>,
-    /// Open code files, relative to the project, with their cursors.
-    pub code: Vec<OpenFile>,
-    /// The code file shown, relative to the project.
-    pub active: Option<String>,
-}
-
-/// An open code file and its cursor (1-based).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct OpenFile {
-    pub path: String,
-    pub line: usize,
-    pub col: usize,
-}
-
 /// The reload's progress, kept on the editor.
-#[derive(Default)]
 struct Reload {
     requested: bool,
+    /// Start the game once the new code is there.
+    play: bool,
     build: Option<EditorBuild>,
+    /// The hash of the running editor's file, when the build began.
+    running: Option<u64>,
+    /// When the build began.
+    began: SystemTime,
+    /// When the last build that worked began: older code is in this editor.
+    fresh: Option<SystemTime>,
     /// The new editor and its session, once the window has closed.
     pending: Option<(PathBuf, PathBuf)>,
     last_scan: Option<Instant>,
     stale: bool,
+}
+
+impl Default for Reload {
+    fn default() -> Self {
+        Self {
+            requested: false,
+            play: false,
+            build: None,
+            running: None,
+            began: SystemTime::UNIX_EPOCH,
+            fresh: None,
+            pending: None,
+            last_scan: None,
+            stale: false,
+        }
+    }
 }
 
 fn reload(editor: &mut Editor) -> &mut Reload {
@@ -72,14 +74,17 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         crate::ActionInfo {
             name: "editor.reload".into(),
             description: "Rebuilds the editor with the game's current code and reopens the window with the same scene, selection, camera, layout and open files".into(),
-            args: json!({"type": "object", "properties": {}}),
+            args: json!({"type": "object", "properties": {
+                "play": {"type": "boolean", "description": "start the game with the new code"},
+            }}),
             edits_scene: false,
         },
-        |editor, _| {
+        |editor, args| {
             if editor.project_root().is_none() {
                 return Err("the editor is not in a project".into());
             }
             request(editor);
+            reload(editor).play = args["play"] == true;
             Ok(json!({"requested": true}))
         },
     )
@@ -92,6 +97,10 @@ pub struct Polled {
     pub status: Option<String>,
     /// The new editor is built: close the window and call [`relaunch`].
     pub reopen: bool,
+    /// Start the game: its newest code is in this editor already.
+    pub play: bool,
+    /// The code does not build: the action that opens its first mistake.
+    pub mistake: Option<crate::ActionRequest>,
 }
 
 /// Drives a requested reload; call once per window frame (cheap when idle).
@@ -107,10 +116,18 @@ pub fn poll(editor: &mut Editor) -> Polled {
             out.status = Some(format!("reload: {e}"));
             return out;
         }
+        let running = std::env::current_exe().ok().and_then(|e| hash_file(&e));
         match start_build(&root) {
             Ok(b) => {
-                reload(editor).build = Some(b);
-                out.status = Some("rebuilding the editor with your code...".into());
+                let r = reload(editor);
+                r.build = Some(b);
+                r.running = running;
+                r.began = SystemTime::now();
+                out.status = Some(if r.play {
+                    "building your new code, then playing...".into()
+                } else {
+                    "rebuilding the editor with your code...".into()
+                });
             }
             Err(e) => out.status = Some(format!("reload: {e}")),
         }
@@ -120,15 +137,26 @@ pub fn poll(editor: &mut Editor) -> Polled {
         for event in build.poll() {
             match event {
                 BuildEvent::Line(line) => {
-                    let line = line.trim();
-                    if line.starts_with("Compiling") || line.starts_with("Building") {
-                        out.status = Some(format!("rebuilding the editor: {line}"));
+                    if line.contains("Blocking waiting") {
+                        out.status = Some("waiting for another build to end...".into());
                     }
+                }
+                BuildEvent::Progress { done, total } => {
+                    let then = if r.play { ", then playing" } else { "" };
+                    out.status = Some(format!("building your code{then}: {done} of {total}"));
                 }
                 BuildEvent::Built(exe) => {
                     r.build = None;
                     r.stale = false;
-                    match save_session(editor, &root) {
+                    r.fresh = Some(r.began);
+                    let play = std::mem::take(&mut r.play);
+                    if r.running.is_some() && r.running == hash_file(&exe) {
+                        crate::code::workspace(editor).set_problems(Vec::new(), "cargo");
+                        out.play = play;
+                        out.status = Some("the editor is up to date with your code".into());
+                        return out;
+                    }
+                    match save_session(editor, &root, play) {
                         Ok(session) => {
                             reload(editor).pending = Some((exe, session));
                             out.status = Some("reopening the editor...".into());
@@ -138,12 +166,30 @@ pub fn poll(editor: &mut Editor) -> Polled {
                     }
                     return out;
                 }
-                BuildEvent::Failed(e) => {
+                BuildEvent::Failed { message, problems } => {
                     r.build = None;
-                    // `cargo check` fills Code > Problems with the errors.
-                    let _ = editor.perform(crate::ActionRequest::new("build.check", json!({})));
+                    r.play = false;
+                    let ws = crate::code::workspace(editor);
+                    ws.set_problems(problems, "cargo");
+                    let count = ws.error_count().0;
+                    let Some(first) = ws.problems.first().cloned() else {
+                        out.status = Some(format!("the editor did not rebuild: {message}"));
+                        return out;
+                    };
+                    let path = ws.relative(&first.path);
+                    let at = first.diagnostic.start;
+                    let more = match count {
+                        0 | 1 => String::new(),
+                        n => format!(" ({n} mistakes in all)"),
+                    };
+                    let text = first.diagnostic.message.lines().next().unwrap_or("");
                     out.status = Some(format!(
-                        "the editor did not rebuild ({e}); see Code > Problems"
+                        "your code does not build{more}: {path}:{}: {text}",
+                        at.line + 1
+                    ));
+                    out.mistake = Some(crate::ActionRequest::new(
+                        "code.open",
+                        json!({"path": path, "line": at.line + 1, "col": at.col + 1}),
                     ));
                     return out;
                 }
@@ -154,11 +200,10 @@ pub fn poll(editor: &mut Editor) -> Polled {
     // About every two seconds: is the game's code newer than this editor?
     if r.last_scan.is_none_or(|t| t.elapsed().as_secs_f32() >= 2.0) {
         r.last_scan = Some(Instant::now());
-        let stale = code_newer_than_editor(&root);
+        let stale = code_newer_than_editor(&root, r.fresh);
         if stale && !r.stale {
-            out.status = Some(
-                "the game's code changed: Code > Rebuild and reopen editor (Ctrl+Shift+R) to use it here".into(),
-            );
+            out.status =
+                Some("the game's code changed: Play (F5) or Ctrl+Shift+R builds it".into());
         }
         r.stale = stale;
     }
@@ -170,6 +215,43 @@ pub fn building(editor: &Editor) -> bool {
     editor
         .extension::<Reload>()
         .is_some_and(|r| r.build.is_some())
+}
+
+/// Whether playing now would run code that is older than what the person
+/// sees: the game's files, saved or not, changed since this editor was
+/// built.
+pub fn outdated(editor: &mut Editor) -> bool {
+    let Some(root) = editor.project_root().map(Path::to_path_buf) else {
+        return false;
+    };
+    let fresh = reload(editor).fresh;
+    let code = |u: &crate::unsaved::Unsaved| {
+        u.kind == crate::unsaved::UnsavedKind::Code && is_code(&u.path)
+    };
+    editor.unsaved().iter().any(code) || code_newer_than_editor(&root, fresh)
+}
+
+fn is_code(name: &str) -> bool {
+    name.ends_with(".rs") || name.ends_with("Cargo.toml")
+}
+
+fn hash_file(path: &Path) -> Option<u64> {
+    std::fs::read(path)
+        .ok()
+        .map(|b| crate::docs::hash_bytes(&b))
+}
+
+/// Writes the session to `.quasar/reload-session.json` in the project.
+fn save_session(editor: &mut Editor, root: &Path, play: bool) -> Result<PathBuf, String> {
+    // Changed documents travel as recovery copies.
+    editor.act(crate::EditorAction::DocAutosave {})?;
+    let path = root.join(".quasar").join("reload-session.json");
+    let session = crate::session::Session {
+        play,
+        ..crate::session::of(editor)
+    };
+    session.save(&path)?;
+    Ok(path)
 }
 
 fn start_build(root: &Path) -> Result<EditorBuild, String> {
@@ -184,8 +266,9 @@ fn start_build(root: &Path) -> Result<EditorBuild, String> {
 }
 
 /// Whether a source file of the game (`*.rs`, `Cargo.toml` outside
-/// `target`) is newer than the running editor's executable.
-fn code_newer_than_editor(root: &Path) -> bool {
+/// `target`) is newer than the running editor's executable, and than the
+/// start of a build that gave the same editor (`fresh`).
+fn code_newer_than_editor(root: &Path, fresh: Option<SystemTime>) -> bool {
     let Some(built) = std::env::current_exe()
         .ok()
         .and_then(|e| e.metadata().ok())
@@ -193,7 +276,7 @@ fn code_newer_than_editor(root: &Path) -> bool {
     else {
         return false;
     };
-    newest_source(root).is_some_and(|t| t > built)
+    newest_source(root).is_some_and(|t| t > built.max(fresh.unwrap_or(built)))
 }
 
 fn newest_source(root: &Path) -> Option<SystemTime> {
@@ -214,7 +297,7 @@ fn newest_source(root: &Path) -> Option<SystemTime> {
                 if !name.starts_with('.') && name != "target" && name != "assets" {
                     stack.push(p);
                 }
-            } else if (name.ends_with(".rs") || name == "Cargo.toml")
+            } else if is_code(&name)
                 && let Ok(t) = e.metadata().and_then(|m| m.modified())
             {
                 newest = newest.max(Some(t));
@@ -222,84 +305,6 @@ fn newest_source(root: &Path) -> Option<SystemTime> {
         }
     }
     newest
-}
-
-/// The session of `editor` as data.
-pub fn session(editor: &mut Editor) -> Session {
-    let unsaved_scene = editor
-        .session()
-        .is_dirty()
-        .then(|| editor.scene().to_text());
-    let state = editor.state().clone();
-    let ws = crate::code::workspace(editor);
-    let code = ws
-        .files
-        .iter()
-        .map(|f| {
-            let p = f.cursor();
-            OpenFile {
-                path: ws.relative(&f.path),
-                line: p.line + 1,
-                col: p.col + 1,
-            }
-        })
-        .collect();
-    let active = ws.active.map(|i| ws.relative(&ws.files[i].path));
-    Session {
-        state,
-        unsaved_scene,
-        code,
-        active,
-    }
-}
-
-/// Writes the session to `.quasar/reload-session.json` in the project.
-pub fn save_session(editor: &mut Editor, root: &Path) -> Result<PathBuf, String> {
-    let dir = root.join(".quasar");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = dir.join("reload-session.json");
-    let text = serde_json::to_string_pretty(&session(editor)).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(path)
-}
-
-/// Reads a session file (and removes it: it is used once).
-pub fn load_session(path: &Path) -> Result<Session, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let _ = std::fs::remove_file(path);
-    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// Puts `session` back on a freshly opened `editor` (the scene is already
-/// loaded). Selection of nodes that no longer exist is dropped. Returns
-/// the problems found (files that could not be opened).
-pub fn restore(editor: &mut Editor, session: &Session) -> Vec<String> {
-    let mut problems = Vec::new();
-    let scene_path = editor.state().scene_path.clone();
-    *editor.state_mut() = session.state.clone();
-    editor.state_mut().scene_path = scene_path;
-    let ids: std::collections::BTreeSet<String> =
-        editor.scene().nodes.iter().map(|n| n.id.clone()).collect();
-    editor.state_mut().retain_nodes(|id| ids.contains(id));
-    // Play mode does not survive a reload.
-    let play = editor.state().play.stopped();
-    editor.state_mut().play = play;
-    let mut open = |path: &str, line: usize, col: usize| {
-        let request =
-            crate::ActionRequest::new("code.open", json!({"path": path, "line": line, "col": col}));
-        if let Err(e) = editor.perform(request) {
-            problems.push(format!("{path}: {e}"));
-        }
-    };
-    for f in &session.code {
-        open(&f.path, f.line.max(1), f.col.max(1));
-    }
-    if let Some(active) = &session.active
-        && let Some(f) = session.code.iter().find(|f| &f.path == active)
-    {
-        open(&f.path, f.line.max(1), f.col.max(1));
-    }
-    problems
 }
 
 /// The new editor and its session, after [`poll`] said `reopen`.
@@ -358,21 +363,5 @@ mod tests {
             relaunch_args(&args, Path::new("new.json")),
             ["gui", "--remote", "127.0.0.1:1", "--restore", "new.json"]
         );
-    }
-
-    #[test]
-    fn sessions_round_trip() {
-        let s = Session {
-            unsaved_scene: Some("{}".into()),
-            code: vec![OpenFile {
-                path: "game/src/lib.rs".into(),
-                line: 3,
-                col: 1,
-            }],
-            active: Some("game/src/lib.rs".into()),
-            ..Default::default()
-        };
-        let text = serde_json::to_string(&s).unwrap();
-        assert_eq!(serde_json::from_str::<Session>(&text).unwrap(), s);
     }
 }

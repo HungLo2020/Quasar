@@ -12,6 +12,7 @@
         "idle_frame_ms": 1.0,
         "idle_redraws": 0,
         "overlay_ms": 1.0,
+        "everything_ms": 1000,
         "tree_frame_p99_ms": 16.7,
         "play_enter_ms": 200
       }

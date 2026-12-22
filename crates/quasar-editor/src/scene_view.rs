@@ -422,12 +422,12 @@ impl GameViewport {
     /// stands for the prefab's node. Also whether it is that node itself.
     fn node_of<'w>(
         world: &'w World,
-        scene: &quasar_scene::Scene,
+        nodes: &std::collections::HashSet<&str>,
         e: Entity,
     ) -> Option<(&'w str, bool)> {
         let id = world.get::<SceneId>(e)?.0.as_str();
         let mut node = id;
-        while scene.node(node).is_none() {
+        while !nodes.contains(node) {
             node = node.rsplit_once('/')?.0;
         }
         Some((node, node.len() == id.len()))
@@ -437,6 +437,7 @@ impl GameViewport {
     fn read_flat(world: &mut World, editor: &Editor) -> FlatView {
         let scene = editor.live_scene().unwrap_or(editor.scene());
         let level = world.resource::<ViewedLevel>().instead;
+        let nodes = scene.nodes.iter().map(|n| n.id.as_str()).collect();
         let order: std::collections::HashMap<&str, usize> = (scene.nodes.iter().enumerate())
             .map(|(i, n)| (n.id.as_str(), i))
             .collect();
@@ -451,7 +452,7 @@ impl GameViewport {
             if own_level.is_some_and(|l| level.is_some_and(|v| *l != v)) {
                 continue;
             }
-            let Some((id, own)) = Self::node_of(world, scene, entity) else {
+            let Some((id, own)) = Self::node_of(world, &nodes, entity) else {
                 continue;
             };
             let (scale, rotation, translation) = at.0.to_scale_rotation_translation();
@@ -515,17 +516,23 @@ impl GameViewport {
         }
     }
 
-    /// Where the UI went, for a viewport at `rect`.
-    fn read_ui(world: &World, editor: &Editor, rect: quasar_ui::Rect) -> UiView {
+    /// Where the UI went, for a viewport at `rect` with `pixels` to a unit.
+    fn read_ui(world: &World, editor: &Editor, rect: quasar_ui::Rect, pixels: f32) -> UiView {
         let Some(screen) = world.get_resource::<UiScreen>() else {
             return UiView::default();
         };
         let scene = editor.live_scene().unwrap_or(editor.scene());
         let place = |r: quasar_ui::Rect| {
-            quasar_ui::Rect::new(r.x + rect.x, r.y + rect.y, r.width, r.height)
+            quasar_ui::Rect::new(
+                r.x / pixels + rect.x,
+                r.y / pixels + rect.y,
+                r.width / pixels,
+                r.height / pixels,
+            )
         };
+        let nodes = scene.nodes.iter().map(|n| n.id.as_str()).collect();
         let parts = screen.parts().filter_map(|part| {
-            let (node, _) = Self::node_of(world, scene, part.entity)?;
+            let (node, _) = Self::node_of(world, &nodes, part.entity)?;
             Some(UiPart {
                 id: node.to_owned(),
                 rect: place(part.rect),
@@ -536,7 +543,7 @@ impl GameViewport {
         });
         UiView {
             parts: parts.collect(),
-            scale: screen.scale(),
+            scale: screen.scale() / pixels,
         }
     }
 
@@ -554,10 +561,11 @@ impl GameViewport {
         Self::write_globals(world, frame.world);
         // The UI fits the viewport as it fits the game's window.
         let (width, height) = target.size();
+        let pixels = width as f32 / frame.view.rect.width.max(1.0);
         world.insert_resource(WindowSize {
             width,
             height,
-            scale_factor: 1.0,
+            scale_factor: f64::from(pixels),
         });
         // What loads around the camera, loads around the editor's.
         world.insert_resource(PreviewEye {
@@ -596,7 +604,7 @@ impl GameViewport {
         if frame.editor.state().hide_ui {
             snapshot.remove::<UiDrawing>();
         } else {
-            self.ui = Self::read_ui(world, frame.editor, frame.view.rect);
+            self.ui = Self::read_ui(world, frame.editor, frame.view.rect, pixels);
         }
         snapshot
     }

@@ -81,10 +81,10 @@ pub trait PlayHost: Send {
         let _ = commands;
         Err("this game takes no input from the editor".into())
     }
-    /// The viewport the game is shown in: its size in pixels, and whether
-    /// the person plays in it.
-    fn set_view(&mut self, size: (u32, u32), focused: bool) {
-        let _ = (size, focused);
+    /// The viewport the game is shown in: its size in pixels, the scale
+    /// of the interface around it, and whether the person plays in it.
+    fn set_view(&mut self, size: (u32, u32), scale: f64, focused: bool) {
+        let _ = (size, scale, focused);
     }
     /// The game asked for the mouse (hidden and locked, for mouse look).
     fn wants_mouse(&self) -> bool {
@@ -348,6 +348,13 @@ impl Editor {
             crate::recovery::remove(dir, self.state.scene_path.as_deref());
         }
         self.scene_autosaved = None;
+    }
+
+    /// Deletes the recovery copies of the scene and of every changed
+    /// document: the person chose to drop those changes.
+    pub fn drop_recovery_copies(&mut self) {
+        self.drop_scene_copy();
+        self.docs.drop_copies();
     }
 
     fn recover_scene(&mut self, discard: bool) -> Result<Value, String> {
@@ -760,6 +767,11 @@ impl Editor {
             && self.play.as_ref().is_some_and(|p| p.draws())
     }
 
+    /// Whether a person works in this editor's window.
+    pub fn is_windowed(&self) -> bool {
+        self.windowed
+    }
+
     /// Tells the editor it has a window (see [`PlayHost::set_windowed`]).
     pub fn set_windowed(&mut self, windowed: bool) {
         self.windowed = windowed;
@@ -838,7 +850,10 @@ impl Editor {
             Err(e) => Err(e),
         };
         let scene = self.session.scene();
-        self.state.retain_nodes(|id| scene.node(id).is_some());
+        self.state.retain_nodes(&xform::Finder::new(
+            scene,
+            self.state.selection.len() + self.state.hidden.len() + self.state.locked.len(),
+        ));
         // What is selected can be seen.
         if let Some(id) = self
             .state
@@ -892,8 +907,9 @@ impl Editor {
 
     fn ids(&self, ids: Option<Vec<String>>) -> Result<Vec<String>, String> {
         let ids = ids.unwrap_or_else(|| self.state.selection.clone());
+        let nodes = xform::Finder::new(self.scene(), ids.len());
         for id in &ids {
-            if self.scene().node(id).is_none() {
+            if nodes.get(id).is_none() {
                 return Err(format!("no node '{id}'"));
             }
         }
@@ -939,30 +955,8 @@ impl Editor {
             .replace('\\', "/")
     }
 
-    pub(crate) fn unused_id(&self, base: &str, taken: &[String]) -> String {
-        let clean: String = base
-            .chars()
-            .map(|c| {
-                if c == '/' || c == ':' || c.is_whitespace() {
-                    '_'
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let base = if clean.is_empty() {
-            "node".to_owned()
-        } else {
-            clean
-        };
-        let free = |s: &str| self.scene().node(s).is_none() && !taken.iter().any(|t| t == s);
-        if free(&base) {
-            return base;
-        }
-        (2..)
-            .map(|n| format!("{base}{n}"))
-            .find(|s| free(s))
-            .expect("an unused id")
+    pub(crate) fn unused_id(&self, base: &str) -> String {
+        unused_id(base, |id| self.scene().node(id).is_some())
     }
 
     pub(crate) fn edit(&mut self, commands: Vec<EditCommand>) -> Result<Value, String> {
@@ -987,12 +981,13 @@ impl Editor {
             return Err("nothing selected".into());
         }
         let roots = self.roots_of(&ids);
-        let mut commands = Vec::new();
+        let mut commands = Vec::with_capacity(roots.len());
+        let nodes = xform::Finder::new(self.scene(), roots.len());
         for id in roots {
-            let node = self.scene().node(&id).expect("checked");
+            let node = nodes.get(&id).expect("checked");
             let base = node.components.get(TRANSFORM).cloned();
             let mut x = base.as_ref().map(Xform::from_value).unwrap_or_default();
-            let parent = xform::parent_world(self.scene(), &id);
+            let parent = xform::parent_world(&nodes, node);
             f(self, &id, &mut x, &parent)?;
             let value = x.write(base.as_ref());
             commands.push(EditCommand::SetComponent {
@@ -1222,7 +1217,7 @@ impl Editor {
             } => {
                 let id = match id {
                     Some(id) => id,
-                    None => self.unused_id(name.as_deref().unwrap_or("node"), &[]),
+                    None => self.unused_id(name.as_deref().unwrap_or("node")),
                 };
                 let mut commands = vec![EditCommand::AddNode {
                     id: id.clone(),
@@ -1422,7 +1417,7 @@ impl Editor {
                     .to_owned();
                 let id = match id {
                     Some(id) => id,
-                    None => self.unused_id(&base, &[]),
+                    None => self.unused_id(&base),
                 };
                 let mut commands = vec![
                     EditCommand::AddNode {
@@ -2008,4 +2003,35 @@ pub fn keep_commands(from: &Scene, to: &Scene) -> Vec<EditCommand> {
         }
     }
     out
+}
+
+/// `base` as an ID, with a number when it is taken.
+fn unused_id(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    unused_id_from(base, 1, taken).0
+}
+
+/// The same with the number it got, trying from `from` on; 1 is `base` alone.
+fn unused_id_from(base: &str, from: usize, taken: impl Fn(&str) -> bool) -> (String, usize) {
+    let clean: String = base
+        .chars()
+        .map(|c| {
+            if c == '/' || c == ':' || c.is_whitespace() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let base = if clean.is_empty() {
+        "node".to_owned()
+    } else {
+        clean
+    };
+    if from < 2 && !taken(&base) {
+        return (base, 1);
+    }
+    (from.max(2)..)
+        .map(|n| (format!("{base}{n}"), n))
+        .find(|(id, _)| !taken(id))
+        .expect("an unused id")
 }

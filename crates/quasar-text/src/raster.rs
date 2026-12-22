@@ -375,7 +375,8 @@ fn write_glyph(page: &mut AtlasPage, glyph: &RasterGlyph, x: u32, y: u32) {
     }
 }
 
-/// One tinted atlas quad in physical pixels.
+/// One tinted atlas quad. `source` is in atlas pixels, `destination` in the
+/// layout's units (pixels, unless [`GlyphCache::set_density`] says otherwise).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextQuad {
     pub page: u32,
@@ -390,6 +391,7 @@ pub struct GlyphCache {
     rasterizer: GlyphRasterizer,
     atlas: GlyphAtlas,
     cache_hits: u64,
+    density: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -414,7 +416,35 @@ impl GlyphCache {
             rasterizer: GlyphRasterizer::new(),
             atlas: GlyphAtlas::new(config)?,
             cache_hits: 0,
+            density: 1.0,
         })
+    }
+
+    /// Pixels per layout unit, 1 to start with. For text laid out in units
+    /// that are drawn larger (an interface at 200%): glyphs are then drawn
+    /// that much finer, so they stay sharp, and their quads stay in layout
+    /// units. Changing it empties the atlas; a value that is not above 0 is
+    /// ignored.
+    pub fn set_density(&mut self, density: f32) {
+        if density.is_finite() && density > 0.0 && density != self.density {
+            self.density = density;
+            self.atlas.clear();
+        }
+    }
+
+    pub fn density(&self) -> f32 {
+        self.density
+    }
+
+    /// `glyph` in pixels.
+    fn in_pixels(&self, glyph: &Glyph) -> Glyph {
+        let mut glyph = glyph.clone();
+        if self.density != 1.0 {
+            glyph.font_size *= self.density;
+            glyph.x *= self.density;
+            glyph.baseline *= self.density;
+        }
+        glyph
     }
 
     pub fn atlas(&self) -> &GlyphAtlas {
@@ -434,7 +464,8 @@ impl GlyphCache {
     pub fn warm(&mut self, engine: &mut TextEngine, layout: &TextLayout) -> GlyphFrameStats {
         let mut stats = GlyphFrameStats::default();
         for glyph in layout.glyphs() {
-            if self.ensure(engine, glyph).is_some() {
+            let glyph = self.in_pixels(glyph);
+            if self.ensure(engine, &glyph).is_some() {
                 stats.glyphs += 1;
             }
         }
@@ -454,9 +485,12 @@ impl GlyphCache {
     ) -> TextFrame {
         let mut frame = TextFrame::default();
         for glyph in layout.glyphs() {
-            let entry = self.ensure(engine, glyph);
+            let glyph = self.in_pixels(glyph);
+            let entry = self.ensure(engine, &glyph);
             let at = [glyph.x, glyph.baseline];
-            frame.quads.extend(entry.map(|e| entry_quad(&e, at, color)));
+            frame
+                .quads
+                .extend(entry.map(|e| entry_quad(&e, at, self.density, color)));
         }
         frame.pages_dirty = self
             .atlas
@@ -485,11 +519,13 @@ impl GlyphCache {
         glyph: &Glyph,
         color: [u8; 4],
     ) -> Option<TextQuad> {
-        let (_, _, x, _) = GlyphKey::from_glyph(glyph);
-        let entry = self.ensure(engine, glyph)?;
+        let glyph = self.in_pixels(glyph);
+        let (_, _, x, _) = GlyphKey::from_glyph(&glyph);
+        let entry = self.ensure(engine, &glyph)?;
         Some(entry_quad(
             &entry,
             [x as f32, glyph.baseline.round()],
+            self.density,
             color,
         ))
     }
@@ -505,7 +541,14 @@ impl GlyphCache {
     }
 }
 
-fn entry_quad(entry: &AtlasEntry, [x, baseline]: [f32; 2], color: [u8; 4]) -> TextQuad {
+/// The quad of `entry` at `x`, `baseline` in pixels, in units of `density`
+/// pixels.
+fn entry_quad(
+    entry: &AtlasEntry,
+    [x, baseline]: [f32; 2],
+    density: f32,
+    color: [u8; 4],
+) -> TextQuad {
     let size = [entry.width as f32, entry.height as f32];
     TextQuad {
         page: entry.page,
@@ -515,7 +558,8 @@ fn entry_quad(entry: &AtlasEntry, [x, baseline]: [f32; 2], color: [u8; 4]) -> Te
             baseline - entry.top as f32,
             size[0],
             size[1],
-        ],
+        ]
+        .map(|v| v / density),
         color: if entry.color { [255; 4] } else { color },
     }
 }

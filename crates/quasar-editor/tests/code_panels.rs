@@ -198,6 +198,53 @@ fn the_file_list_opens_files() {
     assert_eq!(state["open"], json!([]));
 }
 
+/// The typed text, as the window sends it to a focused field.
+fn text(t: &str) -> UiInput {
+    UiInput {
+        text: t.to_owned(),
+        ..UiInput::default()
+    }
+}
+
+#[test]
+fn find_file_works_from_anywhere_and_keeps_the_keyboard() {
+    let dir = project();
+    let mut p = Person::new(dir.path());
+    // The viewport is in front and nothing has been clicked.
+    p.bench.shortcut(&mut p.editor, "ctrl+p");
+    p.frame(UiInput::default());
+    // A letter at a time: each one narrows the list, which rebuilds it.
+    for letter in ["l", "i", "b"] {
+        p.frame(text(letter));
+        p.frame(UiInput::default());
+    }
+    p.frame(UiInput {
+        activate: true,
+        ..UiInput::default()
+    });
+    let open = |p: &mut Person| {
+        let state = p
+            .editor
+            .perform(ActionRequest::new("code.state", json!({})))
+            .unwrap();
+        state["open"].to_string()
+    };
+    assert!(open(&mut p).contains("src/lib.rs"), "{}", open(&mut p));
+}
+
+#[test]
+fn a_click_in_find_file_gives_it_the_keyboard() {
+    let dir = project();
+    let mut p = Person::new(dir.path());
+    p.click(&format!("tab:{CODE}"));
+    let field = p.bench.ui().node_with_key("code:Filter").unwrap();
+    let r = p.node_rect(field);
+    p.click_at(Vec2::new(r.x + 20.0, r.y + r.height / 2.0));
+    p.frame(UiInput::default());
+    let field = p.bench.ui().node_with_key("code:Filter").unwrap();
+    assert_eq!(p.bench.ui().focused(), Some(field));
+}
+
 #[cfg(all(feature = "terminal", unix))]
 #[test]
 fn the_terminal_panel_runs_a_shell() {
@@ -278,4 +325,73 @@ fn rust_analyzer_answers_agents() {
         .collect();
     assert_eq!(errors.len(), 1, "{problems}");
     assert_eq!(errors[0]["line"], 10);
+}
+
+#[test]
+fn saving_a_scene_without_a_file_asks_for_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Person::new(dir.path());
+    p.editor.state_mut().scene_path = None;
+    p.frame(UiInput::default());
+    p.bench.shortcut(&mut p.editor, "ctrl+s");
+    p.frame(UiInput::default());
+    let form = p.bench.form().expect("the Save as dialog");
+    assert_eq!(form.action, "scene.save");
+}
+
+#[test]
+fn closing_asks_before_it_loses_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.rs");
+    std::fs::write(&file, "fn a() {}\n").unwrap();
+    let mut p = Person::new(dir.path());
+    p.click(&format!("tab:{CODE}"));
+    let write = |p: &mut Person, text: &str| {
+        let open = ActionRequest::new("code.open", json!({"path": "a.rs"}));
+        p.editor.perform(open).unwrap();
+        let args = json!({"path": "a.rs", "text": text, "save": false});
+        p.editor
+            .perform(ActionRequest::new("code.write", args))
+            .unwrap();
+        p.frame(UiInput::default());
+    };
+    let open = |p: &Person| p.editor.extension::<CodeWorkspace>().unwrap().files.len();
+    let read = || std::fs::read_to_string(&file).unwrap();
+    // Nothing to lose, nothing to ask.
+    assert!(p.bench.request_quit(&mut p.editor));
+
+    // The window stays open until it is answered; Escape is no.
+    write(&mut p, "fn b() {}\n");
+    assert!(!p.bench.request_quit(&mut p.editor));
+    p.frame(UiInput::default());
+    assert!(p.bench.asks_to_save());
+    p.bench.shortcut(&mut p.editor, "escape");
+    p.frame(UiInput::default());
+    assert!(!p.bench.asks_to_save());
+    assert_eq!((open(&p), read()), (1, "fn a() {}\n".into()));
+
+    // A file's own cross and Ctrl+W ask too. Enter saves.
+    let entries = p.bench.ui().layout_entries().iter();
+    let cross = entries.map(|e| e.id).find(|id| {
+        let node = p.bench.ui().node(*id);
+        matches!(&node.unwrap().widget, quasar_ui::Widget::Button { text, .. }
+            if p.bench.ui().resolve_text(text) == "×")
+    });
+    let r = p.node_rect(cross.expect("a cross on the tab"));
+    p.click_at(Vec2::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    p.frame(UiInput::default());
+    assert!(p.bench.asks_to_save());
+    p.frame(UiInput {
+        activate: true,
+        ..UiInput::default()
+    });
+    p.frame(UiInput::default());
+    assert_eq!((open(&p), read()), (0, "fn b() {}\n".into()));
+
+    write(&mut p, "fn c() {}\n");
+    let shot = p.bench.request_quit(&mut p.editor);
+    p.frame(UiInput::default());
+    assert!(!shot);
+    p.click("button:unsaved discard");
+    assert_eq!(read(), "fn b() {}\n");
 }

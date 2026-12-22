@@ -63,6 +63,7 @@ pub mod outlines;
 #[cfg(feature = "tools")]
 pub mod play;
 pub mod plugin;
+pub mod prefs;
 pub mod project;
 pub mod recovery;
 pub mod refs;
@@ -74,6 +75,7 @@ pub mod scene_view;
 pub mod schema;
 #[cfg(feature = "tools")]
 pub mod serve;
+pub mod session;
 pub mod shapes;
 pub mod shell;
 pub mod state;
@@ -82,6 +84,7 @@ pub mod stats;
 pub mod terminal;
 pub mod tools;
 pub mod ui_view;
+pub mod unsaved;
 pub mod view;
 pub mod workbench;
 pub mod xform;

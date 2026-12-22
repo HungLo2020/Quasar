@@ -268,6 +268,13 @@ mod gpu {
             &self.glyphs
         }
 
+        /// Target pixels per unit of the canvas, for a canvas with a
+        /// projection ([`quasar_text::GlyphCache::set_density`]): text then
+        /// stays sharp however much larger the interface is drawn.
+        pub fn set_density(&mut self, density: f32) {
+            self.glyphs.set_density(density);
+        }
+
         pub fn gpu(&self) -> &GpuTextAtlas {
             &self.gpu
         }
@@ -961,7 +968,9 @@ mod gpu {
                     vec![(ui.resolve_text(label).to_owned(), TextStyle::Small, small)]
                 }
                 Widget::List { .. } if node.rows.is_some() => self.painted_texts(ui, node, entry),
-                Widget::List { items, .. } => {
+                Widget::List { items, scroll, .. } => {
+                    let row = ui.theme().row_height * scale;
+                    let visible = crate::ui::list_visible_rows(entry.rect.height, row);
                     let room = entry.rect.width - ui.theme().padding * scale * 2.0;
                     let shown = |item| {
                         let text = ui.resolve_text(item);
@@ -969,6 +978,8 @@ mod gpu {
                     };
                     items
                         .iter()
+                        .skip(*scroll)
+                        .take(visible)
                         .map(|item| (shown(item), TextStyle::Body, font))
                         .collect()
                 }

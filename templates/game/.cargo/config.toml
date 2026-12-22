@@ -2,3 +2,10 @@
 # `cargo editor` opens the editor; `cargo editor show`, `cargo editor apply ...`
 # and the other subcommands run it without a window.
 editor = "run -p mygame-editor --"
+
+[build]
+# What Cargo makes on the way (compiled crates) is kept in one place for all
+# your Quasar projects, so only the first one builds Quasar: the next opens in
+# seconds. Finished programs still go to `target/`. Take this out to keep
+# everything in the project. To free the space, delete the folder (`~/.cargo/quasar/build`).
+build-dir = "{cargo-cache-home}/quasar/build"

@@ -28,6 +28,7 @@ simulation ticks and at most one render pass after the tick batch.
 |---|---|
 | `configure_window` | Immediately after every window creation/recreation, before `setup`/`resumed` |
 | `window_event` | After `GameWindow::process`, for every native window event |
+| `close_requested` | The person asked to close the window. Return `Ok(false)` to keep it open (to ask about unsaved work, say) and exit later with `Flow::Exit`; the default closes |
 | `device_event` | After `GameWindow::process_device`, for every raw device event |
 | `resumed` | After every window creation/recreation, after `setup` on the first one |
 

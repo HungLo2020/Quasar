@@ -561,7 +561,15 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
             return;
         }
         if update.close_requested {
-            event_loop.exit();
+            let timing = self.timing(0, None);
+            let close = self.with_context(timing, AppPhase::Frame, |app, context| {
+                app.close_requested(context)
+            });
+            match close {
+                Ok(true) => event_loop.exit(),
+                Ok(false) => {}
+                Err(error) => self.fail_application(event_loop, error),
+            }
         }
     }
 

@@ -65,7 +65,8 @@ impl EditorState {
     }
 
     /// Drops selected, hidden and locked IDs that no longer exist.
-    pub fn retain_nodes(&mut self, exists: impl Fn(&str) -> bool) {
+    pub(crate) fn retain_nodes(&mut self, nodes: &crate::xform::Finder<'_>) {
+        let exists = |id: &str| nodes.get(id).is_some();
         self.selection.retain(|id| exists(id));
         self.hidden.retain(|id| exists(id));
         self.locked.retain(|id| exists(id));

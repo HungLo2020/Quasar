@@ -67,18 +67,27 @@ impl TreeState {
 
     /// Expands every ancestor of `id` so its row is visible.
     pub fn reveal(&mut self, items: &[TreeItem], id: &str) {
+        self.reveal_all(items, [id]);
+    }
+
+    /// [`reveal`](Self::reveal) for many items at once, which is much
+    /// quicker than one after the other.
+    pub fn reveal_all<'a>(&mut self, items: &[TreeItem], ids: impl IntoIterator<Item = &'a str>) {
+        if self.collapsed.is_empty() {
+            return;
+        }
         let parents: BTreeMap<&str, Option<&str>> = items
             .iter()
             .map(|i| (i.id.as_str(), i.parent.as_deref()))
             .collect();
-        let mut p = parents.get(id).copied().flatten();
-        let mut guard = 0;
-        while let Some(pid) = p
-            && guard < 4096
-        {
-            self.collapsed.remove(pid);
-            p = parents.get(pid).copied().flatten();
-            guard += 1;
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for id in ids {
+            let mut p = parents.get(id).copied().flatten();
+            // The ancestors of a seen one are expanded already.
+            while let Some(pid) = p.filter(|p| seen.insert(p)) {
+                self.collapsed.remove(pid);
+                p = parents.get(pid).copied().flatten();
+            }
         }
     }
 

@@ -26,8 +26,10 @@ const GRID: Color = Color([36, 40, 50, 255]);
 const MARKER: Color = Color([120, 200, 255, 255]);
 const SELECTED: Color = Color([255, 200, 80, 255]);
 const LABEL: Color = Color([210, 220, 235, 255]);
-/// Pixel size of the code editor's and terminal's font.
+/// Size of the code editor's and terminal's font.
 const MONO_SIZE: f32 = crate::code::fonts::SIZE;
+/// How often the window writes the session.
+const SESSION_EVERY: Duration = Duration::from_secs(5);
 
 /// World positions (x, z) of nodes with a `Transform.translation`,
 /// including their parents' translations.
@@ -693,6 +695,8 @@ pub struct WorkbenchView {
     mono: Option<crate::mono::MonoFont>,
     /// Draws the code.
     code: quasar_text_view::TextViewPainter,
+    /// Pixels to a unit of the workbench ([`Self::set_zoom`]).
+    zoom: f32,
     /// It draws a picture, not a window: nothing may be missing in it.
     still: bool,
 }
@@ -751,13 +755,30 @@ impl WorkbenchView {
             mono: None,
             code: quasar_text_view::TextViewPainter::new(crate::code::fonts::shared())
                 .map_err(|e| quasar_frame::error(e.to_string()))?,
+            zoom: 1.0,
             still: false,
         })
     }
 
-    /// Sets the monospace font of the code editor and terminal.
-    pub fn set_mono(&mut self, mono: crate::mono::MonoFont) {
-        self.mono = Some(mono);
+    /// Draws everything `zoom` times as large as the workbench lays itself
+    /// out: it works in units, `zoom` pixels each. Text and the game's
+    /// picture keep the target's full detail. Gives the cell size of the
+    /// code editor and terminal ([`crate::code_panel::CodePanels::cell`]).
+    pub fn set_zoom(&mut self, zoom: f32) -> Result<(f32, f32), String> {
+        if let Some(mono) = self.mono.as_ref().filter(|_| self.zoom == zoom) {
+            return Ok(mono.cell());
+        }
+        let mono = crate::mono::MonoFont::new(MONO_SIZE, zoom)?;
+        let cell = mono.cell();
+        self.zoom = zoom;
+        self.code.set_density(zoom);
+        if let Some(text) = self.ui.text_mut() {
+            text.set_density(zoom);
+        }
+        if let Some(mut old) = self.mono.replace(mono) {
+            old.release(&mut self.textures);
+        }
+        Ok(cell)
     }
 
     /// Where the pointer is (for drawing a dragged asset's label).
@@ -907,7 +928,13 @@ impl WorkbenchView {
         let result = (|| -> GraphicsResult<Vec<CommandBuffer>> {
             let target = match layer.target.as_mut() {
                 Some(t) => {
-                    t.fit(gpu, &mut self.state, &mut self.textures, view.rect, 1.0)?;
+                    t.fit(
+                        gpu,
+                        &mut self.state,
+                        &mut self.textures,
+                        view.rect,
+                        self.zoom,
+                    )?;
                     t
                 }
                 None => layer
@@ -917,7 +944,7 @@ impl WorkbenchView {
                         &mut self.state,
                         &mut self.textures,
                         view.rect,
-                        1.0,
+                        self.zoom,
                     )?),
             };
             let frame = crate::scene_view::ViewportFrame {
@@ -1085,6 +1112,12 @@ impl WorkbenchView {
         let mut canvas = Canvas::new(target.width, target.height)
             .map_err(|e| quasar_frame::error(e.to_string()))?;
         canvas.clear = BACKGROUND;
+        let zoom = self.zoom;
+        canvas
+            .set_projection(
+                (zoom != 1.0).then(|| [target.width as f32 / zoom, target.height as f32 / zoom]),
+            )
+            .map_err(|e| quasar_frame::error(e.to_string()))?;
         let painter = &mut self.painter;
         let code = &mut self.code;
         let mut art = ViewArt {
@@ -1141,12 +1174,17 @@ impl WorkbenchView {
                         for part in bench.ui_view().parts.iter().filter(|p| p.visible) {
                             let c = part.rect.intersection(part.clip).intersection(area);
                             // Whole pixels, so that the copy lies on the frame.
-                            let (x, y) = ((c.x - r.x).ceil(), (c.y - r.y).ceil());
-                            let width = (c.x + c.width - r.x).floor() - x;
-                            let height = (c.y + c.height - r.y).floor() - y;
+                            let (x, y) = (((c.x - r.x) * zoom).ceil(), ((c.y - r.y) * zoom).ceil());
+                            let width = ((c.x + c.width - r.x) * zoom).floor() - x;
+                            let height = ((c.y + c.height - r.y) * zoom).floor() - y;
                             if width > 0.0 && height > 0.0 {
                                 let mut part = sprite;
-                                part.destination = Rect::new(r.x + x, r.y + y, width, height);
+                                part.destination = Rect::new(
+                                    r.x + x / zoom,
+                                    r.y + y / zoom,
+                                    width / zoom,
+                                    height / zoom,
+                                );
                                 part.source = Some(Rect::new(x, y, width, height));
                                 canvas.sprite(part);
                             }
@@ -1206,6 +1244,25 @@ impl WorkbenchView {
     }
 }
 
+/// The rectangle at `at` of `size` pixels, in units of `zoom` pixels.
+pub(crate) fn units(at: (f32, f32), size: (u32, u32), zoom: f32) -> quasar_ui::Rect {
+    quasar_ui::Rect::new(
+        at.0 / zoom,
+        at.1 / zoom,
+        size.0 as f32 / zoom,
+        size.1 as f32 / zoom,
+    )
+}
+
+/// This frame's input for a window drawn at `zoom`.
+pub(crate) fn window_input(input: &quasar_input::FrameInput, zoom: f32) -> quasar_ui::UiInput {
+    let mut input = from_frame_input(input, &UiBindings::default());
+    input.pointer = input
+        .pointer
+        .map(|p| quasar_ui::Vec2::new(p.x / zoom, p.y / zoom));
+    input
+}
+
 /// Renders the workbench for `editor` offscreen to a PNG.
 pub fn workbench_screenshot(
     editor: &Editor,
@@ -1217,16 +1274,17 @@ pub fn workbench_screenshot(
     let (measure, _) = editor_text()?;
     let rect = quasar_ui::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
     bench.prepare(editor, rect, 1.0, &measure);
-    render_workbench(&mut bench, editor, size, path, content)
+    render_workbench(&mut bench, editor, size, 1.0, path, content)
 }
 
 /// Renders a workbench as it stands (menus open, a drag under way) for
 /// `editor` offscreen to a PNG. Drive it with [`Workbench::update`] at
-/// `size` first.
+/// `size` first (divided by `zoom`, how much larger than usual to draw it).
 pub fn render_workbench(
     bench: &mut Workbench,
     editor: &Editor,
     size: (u32, u32),
+    zoom: f32,
     path: &std::path::Path,
     content: &ViewportContent,
 ) -> Result<(), String> {
@@ -1234,12 +1292,10 @@ pub fn render_workbench(
     let target =
         quasar_frame::OffscreenTarget::new(&gpu, size.0, size.1).map_err(|e| e.to_string())?;
     let (measure, text) = editor_text()?;
-    let mono = crate::mono::MonoFont::new(MONO_SIZE)?;
-    bench.code_mut().cell = mono.cell();
-    let rect = quasar_ui::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
-    bench.prepare(editor, rect, 1.0, &measure);
     let mut view = WorkbenchView::new(&gpu, Some(text)).map_err(|e| e.to_string())?;
-    view.set_mono(mono);
+    bench.code_mut().cell = view.set_zoom(zoom)?;
+    let rect = units((0.0, 0.0), size, zoom);
+    bench.prepare(editor, rect, 1.0, &measure);
     view.still = true;
     view.set_content(&gpu, content).map_err(|e| e.to_string())?;
     let report = target
@@ -1283,6 +1339,10 @@ pub struct WindowOptions {
     pub listen: Option<String>,
     /// Draws the game's content in the viewport.
     pub content: ViewportContent,
+    /// Start the game as soon as the window is open.
+    pub play: bool,
+    /// What went wrong on the way here, to tell the person.
+    pub problems: Vec<String>,
 }
 
 struct WorkbenchApp {
@@ -1303,8 +1363,17 @@ struct WorkbenchApp {
     frame_start: Option<std::time::Instant>,
     /// The workbench as the platform screen reader sees it.
     access: quasar_ui::access::AccessBridge,
-    /// The monospace font, until the view takes it.
-    mono: Option<crate::mono::MonoFont>,
+    /// Pixels to a unit of the workbench.
+    zoom: f32,
+    /// The project's name, and the window's title.
+    project: Option<String>,
+    title: String,
+    /// A file to make when the window shows the project.
+    ready: Option<std::ffi::OsString>,
+    /// Start the game when the window is up.
+    play: bool,
+    /// The session as last written, and when.
+    session: (Option<crate::session::Session>, std::time::Instant),
     /// Floating panel windows, by float id.
     floats: BTreeMap<u32, FloatWindow>,
     /// This frame's redraw is for floating windows only.
@@ -1413,15 +1482,14 @@ struct FloatWindow {
     title: String,
 }
 
-/// Where a window is on the screen and its size, as a rectangle.
-fn screen_rect(window: &quasar_window::GameWindow) -> Option<quasar_ui::Rect> {
+/// Where a window is on the screen and its size, in units of `zoom` pixels.
+fn screen_rect(window: &quasar_window::GameWindow, zoom: f32) -> Option<quasar_ui::Rect> {
     let at = window.native().inner_position().ok()?;
     let size = window.inner_size();
-    Some(quasar_ui::Rect::new(
-        at.x as f32,
-        at.y as f32,
-        size.width as f32,
-        size.height as f32,
+    Some(units(
+        (at.x as f32, at.y as f32),
+        (size.width, size.height),
+        zoom,
     ))
 }
 
@@ -1530,6 +1598,60 @@ fn chords(input: &quasar_input::FrameInput) -> Vec<String> {
 }
 
 impl WorkbenchApp {
+    /// Draws the interface as large as the person or else the screen, at
+    /// `scale`, asks for.
+    fn fit_zoom(&mut self, scale: f64) -> Result<(), GuiError> {
+        let zoom = crate::prefs::of(&self.handle.lock()).zoom(scale);
+        if zoom == self.zoom {
+            return Ok(());
+        }
+        self.zoom = zoom;
+        if let Some(view) = &mut self.view {
+            self.bench.code_mut().cell = view.set_zoom(zoom).map_err(GuiError)?;
+        }
+        for float in self.floats.values_mut() {
+            if let Some(view) = &mut float.view {
+                view.set_zoom(zoom).map_err(GuiError)?;
+            }
+            float.draw = 2;
+        }
+        self.gate = Default::default();
+        Ok(())
+    }
+
+    /// Writes where the person is now and then, for the next start (also
+    /// after a crash).
+    fn keep_session(&mut self, context: &AppContext<'_>, editor: &mut Editor) {
+        if self.session.1.elapsed() < SESSION_EVERY {
+            return;
+        }
+        if let Some(window) = context.window {
+            let window = window.native();
+            let maximized = window.is_maximized();
+            let size = window.inner_size();
+            let old = crate::session::window(editor).filter(|_| maximized);
+            // Maximized, it goes back to the place it had before.
+            let place = old.or_else(|| {
+                let at = window.outer_position().unwrap_or_default();
+                Some(crate::session::WindowPlace {
+                    x: at.x,
+                    y: at.y,
+                    width: size.width,
+                    height: size.height,
+                    maximized,
+                })
+            });
+            if let Some(place) = place.filter(|p| p.width > 0 && p.height > 0) {
+                crate::session::set_window(
+                    editor,
+                    crate::session::WindowPlace { maximized, ..place },
+                );
+            }
+        }
+        self.session.0 = crate::session::keep(editor, self.session.0.take());
+        self.session.1 = std::time::Instant::now();
+    }
+
     /// Gives the running game this frame's input when it is the one played,
     /// the viewport's size, and the mouse if it asked for it.
     fn feed_game(&mut self, context: &mut AppContext<'_>) {
@@ -1543,7 +1665,14 @@ impl WorkbenchApp {
             && let Some(view) = self.bench.viewport_rect()
             && let Some(host) = editor.play_host()
         {
-            host.set_view((view.width as u32, view.height as u32), takes);
+            let zoom = self.zoom;
+            let view = quasar_ui::Rect::new(
+                view.x * zoom,
+                view.y * zoom,
+                view.width * zoom,
+                view.height * zoom,
+            );
+            host.set_view((view.width as u32, view.height as u32), zoom.into(), takes);
             let sent = if takes {
                 host.input(&play_commands(context.input, view))
             } else if self.game_input {
@@ -1582,8 +1711,14 @@ impl WorkbenchApp {
                 }
                 continue;
             }
+            // Window sizes are in the screen's units, which the person may
+            // have made the interface larger or smaller than.
+            let own = self.zoom / context.scale_factor.max(0.1) as f32;
             let size = w.rect.map_or((480, 600), |r| {
-                (r[2].max(160.0) as u32, r[3].max(120.0) as u32)
+                (
+                    (r[2].max(160.0) * own) as u32,
+                    (r[3].max(120.0) * own) as u32,
+                )
             });
             let config = WindowConfig {
                 title: float_title(&w.title),
@@ -1628,10 +1763,10 @@ impl WorkbenchApp {
             else {
                 continue;
             };
-            let input = from_frame_input(frame_input, &UiBindings::default());
+            let input = window_input(frame_input, self.zoom);
             let size = window.inner_size();
-            let rect = quasar_ui::Rect::new(0.0, 0.0, size.width as f32, size.height as f32);
-            let screen = screen_rect(window);
+            let rect = units((0.0, 0.0), (size.width, size.height), self.zoom);
+            let screen = screen_rect(window, self.zoom);
             if let Some(r) = screen {
                 self.bench.set_float_rect(id, [r.x, r.y, r.width, r.height]);
             }
@@ -1662,7 +1797,9 @@ impl WorkbenchApp {
                 quit |= self.bench.shortcut(editor, &chord).quit;
             }
             window.set_cursor_shape(cursor_shape(self.bench.float_cursor(id)));
-            window.set_ime_area(self.bench.ime_area(editor, Some(id)));
+            let zoom = self.zoom;
+            let area = self.bench.ime_area(editor, Some(id));
+            window.set_ime_area(area.map(|a| a.map(|v| v * zoom)));
             let key = (format!("{input:?}"), self.bench.paint_key(editor));
             let f = self.floats.get_mut(&id).expect("listed above");
             if key != f.drawn {
@@ -1692,6 +1829,7 @@ impl WorkbenchApp {
             .find(|w| w.id == *id)
             .and_then(|w| w.rect)
         {
+            let rect = rect.map(|v| v * self.zoom);
             // Keep it on the screen it opens on.
             let (mut x, mut y) = (rect[0], rect[1]);
             if let Some(monitor) = window.native().current_monitor() {
@@ -1714,7 +1852,7 @@ impl WorkbenchApp {
                     .map_err(|e| e.to_string())?;
             let (_, text) = editor_text()?;
             let mut view = WorkbenchView::new(gpu, Some(text)).map_err(|e| e.to_string())?;
-            view.set_mono(crate::mono::MonoFont::new(MONO_SIZE)?);
+            view.set_zoom(self.zoom)?;
             Ok((surface, view))
         })();
         match made {
@@ -1765,9 +1903,7 @@ impl WorkbenchApp {
         if let Err(e) = view.set_content(&gpu, &self.content) {
             eprintln!("editor: game renderer: {e}");
         }
-        if let Some(mono) = self.mono.take() {
-            view.set_mono(mono);
-        }
+        self.bench.code_mut().cell = view.set_zoom(self.zoom).map_err(GuiError)?;
         self.view = Some(view);
         self.gpu = Some(gpu);
         self.surface = Some(surface);
@@ -1806,7 +1942,9 @@ impl Application for WorkbenchApp {
         if self.control.exit_requested().is_some() {
             return Ok(Flow::Exit);
         }
-        let mut input = from_frame_input(context.input, &UiBindings::default());
+        self.fit_zoom(context.scale_factor)?;
+        let zoom = self.zoom;
+        let mut input = window_input(context.input, zoom);
         // A screen reader's requests act like the matching keys and clicks.
         let reader = context.window.map(|w| w.screen_reader());
         if let Some(reader) = reader {
@@ -1839,7 +1977,7 @@ impl Application for WorkbenchApp {
         if let Some(view) = self.view.as_mut() {
             view.set_pointer(input.pointer.map(|p| [p.x, p.y]));
         }
-        let rect = quasar_ui::Rect::new(0.0, 0.0, context.size.0 as f32, context.size.1 as f32);
+        let rect = units((0.0, 0.0), context.size, zoom);
         let mut quit = false;
         {
             let handle = self.handle.clone();
@@ -1847,12 +1985,19 @@ impl Application for WorkbenchApp {
             // A requested reload builds in the background; once built, the
             // window closes and the new editor opens in its place.
             let reload = crate::reload::poll(&mut editor);
+            if let Some(mistake) = reload.mistake {
+                self.bench.show_code(&mut editor, mistake);
+            }
             if let Some(status) = reload.status {
                 self.bench.set_status(status);
             }
             quit |= reload.reopen;
+            if reload.play || std::mem::take(&mut self.play) && self.view.is_some() {
+                self.bench.play(&mut editor);
+            }
+            self.keep_session(context, &mut editor);
             self.bench
-                .set_screen_rect(context.window.and_then(screen_rect));
+                .set_screen_rect(context.window.and_then(|w| screen_rect(w, zoom)));
             let measure: &dyn TextMeasure = if self.view.is_some() {
                 &self.measure
             } else {
@@ -1868,6 +2013,16 @@ impl Application for WorkbenchApp {
                 context.timing.frame_elapsed.as_secs_f32(),
             );
             quit |= out.quit;
+            if let Some(page) = out.page
+                && let Err(e) = open_page(page)
+            {
+                self.bench.set_status(format!("{page}: {e}"));
+            }
+            if out.projects
+                && let Err(e) = open_projects()
+            {
+                self.bench.set_status(format!("projects: {e}"));
+            }
             // The code editor or terminal takes the keys when it has the
             // keyboard; the workbench's own shortcuts get the rest.
             let keys = crate::keys::from_frame_input(context.input);
@@ -1882,6 +2037,7 @@ impl Application for WorkbenchApp {
             // input, rebuilt panels, a new status line, a drag, or a
             // running game. An idle editor draws nothing.
             if let Some(reader) = reader {
+                self.access.set_scale(zoom);
                 if reader.is_active() {
                     let full = reader.take_full_tree_request();
                     self.bench.update_access_text(&editor);
@@ -1894,8 +2050,14 @@ impl Application for WorkbenchApp {
                 }
             }
             if let Some(window) = context.window {
+                let title = window_title(&editor, &self.project);
+                if title != self.title {
+                    window.native().set_title(&title);
+                    self.title = title;
+                }
                 window.set_cursor_shape(cursor_shape(self.bench.cursor(&editor)));
-                window.set_ime_area(self.bench.ime_area(&editor, None));
+                let area = self.bench.ime_area(&editor, None);
+                window.set_ime_area(area.map(|a| a.map(|v| v * zoom)));
             }
             quit |= self.update_floats(context, &mut editor);
             let draw = self.gate.should_draw(&self.bench, &editor, &input);
@@ -1931,6 +2093,10 @@ impl Application for WorkbenchApp {
                     view.commands(gpu, target, bench, &editor)
                 })
                 .map_err(|e| GuiError(e.to_string()))?;
+            if let Some(ready) = self.ready.take() {
+                // The launcher waits for this window.
+                let _ = std::fs::write(ready, "");
+            }
             if let Some(started) = started {
                 editor
                     .stats_mut()
@@ -1951,6 +2117,15 @@ impl Application for WorkbenchApp {
 }
 
 impl DesktopApplication for WorkbenchApp {
+    fn close_requested(&mut self, context: &mut AppContext<'_>) -> Result<bool, GuiError> {
+        let handle = self.handle.clone();
+        let close = self.bench.request_quit(&mut handle.lock());
+        if !close {
+            context.request_redraw();
+        }
+        Ok(close)
+    }
+
     fn resumed(&mut self, context: &mut AppContext<'_>) -> Result<(), GuiError> {
         self.init(context)
     }
@@ -1970,6 +2145,9 @@ impl DesktopApplication for WorkbenchApp {
             .set_bindings(bindings)
             .map_err(|e| GuiError(e.to_string()))?;
         let _ = window.capture_cursor(false);
+        if let Some(place) = crate::session::window(&self.handle.lock()) {
+            put_window(window.native(), place);
+        }
         Ok(())
     }
 
@@ -2065,6 +2243,69 @@ impl DesktopApplication for WorkbenchApp {
     }
 }
 
+/// Puts the window where it was, if a screen is still there.
+fn put_window(window: &quasar_window::winit::window::Window, place: crate::session::WindowPlace) {
+    use quasar_window::winit::dpi::{PhysicalPosition, PhysicalSize};
+    let _ = window.request_inner_size(PhysicalSize::new(place.width, place.height));
+    // Enough of its top edge to take hold of.
+    let (x, y) = (i64::from(place.x), i64::from(place.y));
+    let seen = window.available_monitors().any(|m| {
+        let (at, size) = (m.position(), m.size());
+        let (left, top) = (i64::from(at.x), i64::from(at.y));
+        x + i64::from(place.width) > left + 100
+            && x + 100 < left + i64::from(size.width)
+            && y >= top
+            && y + 40 < top + i64::from(size.height)
+    });
+    if seen {
+        window.set_outer_position(PhysicalPosition::new(place.x, place.y));
+    }
+    window.set_maximized(place.maximized);
+}
+
+/// The main window's title: the scene, with a star while something is not
+/// saved, and the project.
+fn window_title(editor: &Editor, project: &Option<String>) -> String {
+    let star = if editor.unsaved().is_empty() { "" } else { "*" };
+    let scene = crate::workbench::scene_name(editor);
+    match project {
+        Some(name) => format!("{star}{scene} - {name} - Quasar Editor"),
+        None => format!("{star}{scene} - Quasar Editor"),
+    }
+}
+
+/// Shows a web page in the person's browser.
+fn open_page(page: &str) -> Result<(), String> {
+    let (program, args): (&str, &[&str]) = if cfg!(windows) {
+        ("cmd", &["/c", "start", ""])
+    } else if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else {
+        ("xdg-open", &[])
+    };
+    detached(std::process::Command::new(program).args(args).arg(page))
+}
+
+/// Opens the launcher, to open or make another project beside this one.
+fn open_projects() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    detached(std::process::Command::new(exe).arg("launcher"))
+}
+
+/// Starts a program that lives on its own.
+fn detached(command: &mut std::process::Command) -> Result<(), String> {
+    use std::process::Stdio;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    // Someone has to take note of its end.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// A floating panel window's title.
 fn float_title(panels: &str) -> String {
     format!("{panels} - Quasar Editor")
@@ -2111,23 +2352,23 @@ pub(crate) fn system_clipboard() -> crate::code_panel::SharedClipboard {
 pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
     let handle = EditorHandle::new(editor);
     handle.lock().set_windowed(true);
-    let title = {
+    let (project, title) = {
         let e = handle.lock();
-        match &e.state().scene_path {
-            Some(p) => format!("Quasar Editor - {}", p.display()),
-            None => "Quasar Editor".into(),
-        }
+        let project = e.project_root().map(crate::launcher::project_name);
+        let title = window_title(&e, &project);
+        (project, title)
     };
     let control = crate::serve::control_app(handle.clone(), options.listen, false);
     let editor = handle.clone();
     let (measure, text) = editor_text()?;
-    let mono = crate::mono::MonoFont::new(MONO_SIZE)?;
     let mut bench = Workbench::default();
-    bench.code_mut().cell = mono.cell();
     bench.set_clipboard(system_clipboard());
+    if !options.problems.is_empty() {
+        bench.tell("Something needs your attention", options.problems);
+    }
     let config = AppConfig {
         window: WindowConfig {
-            title,
+            title: title.clone(),
             application_id: "quasar-editor".into(),
             size: (1600, 960),
             minimum_size: (960, 600),
@@ -2157,9 +2398,14 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
             view: None,
             quit_after: options.quit_after,
             gate: Default::default(),
+            play: options.play,
+            project,
+            title,
+            ready: std::env::var_os(crate::newproject::READY_FILE),
+            session: (None, std::time::Instant::now()),
             access: Default::default(),
             frame_start: None,
-            mono: Some(mono),
+            zoom: 1.0,
             floats: BTreeMap::new(),
             floats_only: false,
             game_input: false,
@@ -2171,6 +2417,7 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
     // A normal close: the scene's recovery copy is not needed (a reload
     // carries unsaved changes in its session file).
     editor.lock().drop_scene_copy();
+    crate::session::close(&mut editor.lock());
     let pending = crate::reload::take_pending(&mut editor.lock());
     if let Some((exe, session)) = pending {
         crate::reload::relaunch(&exe, &session)?;

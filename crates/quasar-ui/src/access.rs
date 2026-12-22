@@ -855,15 +855,26 @@ mod kit {
     #[derive(Clone, Debug, Default)]
     pub struct AccessBridge {
         last: Option<AccessTree>,
+        scale: Option<f64>,
     }
 
     impl AccessBridge {
+        /// Window pixels per unit the UI is laid out in, for one that is
+        /// drawn larger than it lays itself out (1 to start with).
+        pub fn set_scale(&mut self, scale: f32) {
+            let scale = Some(f64::from(scale)).filter(|s| *s != 1.0);
+            if scale != self.scale {
+                self.scale = scale;
+                self.last = None;
+            }
+        }
+
         /// The update to send for `ui` now: the whole tree when `full` (the
         /// reader just connected) or the first time, otherwise only what
         /// changed; `None` when nothing did.
         pub fn update(&mut self, ui: &crate::Ui, title: &str, full: bool) -> Option<TreeUpdate> {
             let tree = ui.access_tree();
-            let update = match (&self.last, full) {
+            let mut update = match (&self.last, full) {
                 (Some(old), false) => {
                     if *old == tree {
                         return None;
@@ -872,6 +883,11 @@ mod kit {
                 }
                 _ => tree.to_accesskit(title),
             };
+            if let Some(scale) = self.scale
+                && let Some((_, root)) = update.nodes.iter_mut().find(|(id, _)| *id == ROOT)
+            {
+                root.set_transform(accesskit::Affine::scale(scale));
+            }
             self.last = Some(tree);
             Some(update)
         }
