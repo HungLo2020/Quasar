@@ -29,6 +29,8 @@ pub struct Lamp {
     /// Its light's intensity when it is on.
     pub power: f32,
     pub off: bool,
+    /// Where its room begins and ends, along x.
+    pub room: [f32; 2],
 }
 
 /// Slides in front of the open side of the room.
@@ -45,8 +47,8 @@ pub struct Without {
     pub occlusion: bool,
     pub screen: bool,
     pub probes: bool,
-    /// The classic look, without any of it.
-    pub all: bool,
+    /// Smooth edges.
+    pub edges: bool,
 }
 
 impl Without {
@@ -59,7 +61,7 @@ impl Without {
                 "occlusion" => &mut out.occlusion,
                 "screen" => &mut out.screen,
                 "probes" => &mut out.probes,
-                "all" => &mut out.all,
+                "edges" => &mut out.edges,
                 _ => return Err(format!("no part of the light is called {name:?}")),
             }) = true;
         }
@@ -192,11 +194,11 @@ fn walk(input: Res<Input>, mut walkers: Query<(&Walker, &mut Character)>) {
     }
 }
 
-/// `Frame`: E switches the nearest lamp.
+/// `Frame`: E switches the lamp of the room one is in.
 fn switch(
     input: Res<Input>,
     walkers: Query<&GlobalTransform, With<Walker>>,
-    mut lamps: Query<(&mut Lamp, &mut Light, &GlobalTransform, &Children)>,
+    mut lamps: Query<(&mut Lamp, &mut Light, &Children)>,
     mut bulbs: Query<&mut Mesh>,
 ) {
     if !input.0.pressed(Key::KeyE) {
@@ -205,11 +207,10 @@ fn switch(
     let Some(me) = walkers.iter().next().map(GlobalTransform::translation) else {
         return;
     };
-    let near = lamps.iter_mut().min_by(|a, b| {
-        let far = |at: &GlobalTransform| at.translation().distance(me);
-        far(a.2).total_cmp(&far(b.2))
-    });
-    if let Some((mut lamp, mut light, _, children)) = near {
+    for (mut lamp, mut light, children) in &mut lamps {
+        if me.x < lamp.room[0] || me.x > lamp.room[1] {
+            continue;
+        }
         lamp.off = !lamp.off;
         let on = f32::from(!lamp.off);
         light.intensity = lamp.power * on;
@@ -257,25 +258,17 @@ fn compare(input: Res<Input>, mut without: ResMut<Without>) {
         (Key::Digit2, &mut now.occlusion),
         (Key::Digit3, &mut now.screen),
         (Key::Digit4, &mut now.probes),
-        (Key::Digit5, &mut now.all),
+        (Key::Digit5, &mut now.edges),
     ] {
         *part ^= input.0.pressed(key);
     }
     without.set_if_neq(now);
 }
 
-/// What a [`Lighting3d`] is when all of it is off: put away.
-#[derive(Component, Clone, Copy)]
-struct Away(Lighting3d);
-
 /// `Frame`: changes the components as [`Without`] says.
-#[allow(clippy::type_complexity)]
 fn apply(
     without: Res<Without>,
-    mut lights: Query<
-        (Entity, Option<&mut Lighting3d>, Option<&Away>),
-        Or<(With<Lighting3d>, With<Away>)>,
-    >,
+    mut lights: Query<&mut Lighting3d>,
     mut bounced: Query<&mut BouncedLight>,
     mut probes: Query<&mut ReflectionProbe>,
     mut commands: Commands,
@@ -284,23 +277,9 @@ fn apply(
         return;
     }
     let amount = |off: bool| f32::from(!off);
-    for (entity, lighting, away) in &mut lights {
-        let now = match (&lighting, away) {
-            (Some(lighting), _) => **lighting,
-            (None, Some(away)) => away.0,
-            (None, None) => continue,
-        };
-        let now = Lighting3d {
-            occlusion: amount(without.occlusion),
-            screen_reflections: amount(without.screen),
-            ..now
-        };
-        let mut entity = commands.entity(entity);
-        if without.all {
-            entity.insert(Away(now)).remove::<Lighting3d>();
-        } else {
-            entity.insert(now).remove::<Away>();
-        }
+    for mut light in &mut lights {
+        light.occlusion = amount(without.occlusion);
+        light.screen_reflections = amount(without.screen);
     }
     for mut light in &mut bounced {
         light.strength = amount(without.bounced);
@@ -308,18 +287,23 @@ fn apply(
     for mut probe in &mut probes {
         probe.strength = amount(without.probes);
     }
+    commands.insert_resource(if without.edges {
+        EdgeSmoothing::Off
+    } else {
+        EdgeSmoothing::Auto
+    });
 }
 
 /// `Frame`: says what is on.
 fn tell(without: Res<Without>, mut labels: Query<(&Name, &mut UiLabel)>) {
     let on = |off: bool| if off { "off" } else { "on" };
     let text = format!(
-        "1 bounced light {}   2 darker corners {}   3 reflections on the screen {}   4 reflections of the rooms {}   5 all of it {}",
+        "1 bounced light {}   2 darker corners {}   3 reflections on the screen {}   4 reflections of the rooms {}   5 smooth edges {}",
         on(without.bounced),
         on(without.occlusion),
         on(without.screen),
         on(without.probes),
-        on(without.all),
+        on(without.edges),
     );
     for (name, mut label) in &mut labels {
         if name.as_str() == "parts" && label.text != text {

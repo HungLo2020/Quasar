@@ -12,6 +12,13 @@ commands.spawn(Lighting3d::default());
 
 In the editor it is **Add > Realistic light**.
 
+To see all of it at work, walk through the sample
+[Sunroom](https://github.com/HungLo2020/Quasar/tree/main/examples/sunroom), where a key turns off each part:
+
+```sh
+cargo run --release -p sunroom
+```
+
 Now
 
 * metal looks like metal and plastic like plastic, and polished things mirror what is around them;

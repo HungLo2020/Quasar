@@ -280,7 +280,7 @@
       "id": "lamp",
       "components": {
         "Transform": {"translation": [-0.6, 2.45, -1.4]},
-        "Lamp": {"power": 6},
+        "Lamp": {"power": 6, "room": [-20, 5.15]},
         "Light": {"kind": "point", "color": [1, 0.78, 0.52], "intensity": 6, "range": 14}
       }
     },
@@ -304,7 +304,7 @@
       "id": "store_lamp",
       "components": {
         "Transform": {"translation": [7.2, 2.5, 0.5]},
-        "Lamp": {"power": 4},
+        "Lamp": {"power": 4, "room": [5.15, 20]},
         "Light": {"kind": "point", "color": [1, 0.78, 0.52], "intensity": 4, "range": 14}
       }
     },

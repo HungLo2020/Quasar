@@ -70,6 +70,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `examples/tilequest` | Scrolling top-down quest, layered maps, collision, replays and headless/native verification | Selected crates |
 | `examples/delve` | 2D digging game in a generated world of 8,400 by 2,400 tiles: caves, darkness, water and lava, ladders, and crawlers that find their way to you | quasar (umbrella) |
 | `examples/terra-nova` | A bare planet that turns green: land without an end, an alien sky with days and weather, a sea that rises, plants that grow, machines and rafts | quasar (umbrella) |
+| `examples/sunroom` | A small house to walk through that shows realistic materials and light: bounced light, reflections, lamps and a shutter, and keys that turn off each part | quasar (umbrella) |
 | `examples/gearworks` | 2D factory game seen from above: drills, furnaces, belts and power, and a benchmark with 50,000 machines | quasar (umbrella) |
 | `examples/outpost` | Small 3D building game: gather and craft with a backpack, chest and hotbar, and snap floors, walls and doors together | quasar (umbrella) |
 | `examples/cellar-key` | A tiny game that is whole: a menu, a loading bar, a pause, two scenes, a cellar that is a level of its own with a cat that walks in and out, saved games, and friends who join, in 400 lines | quasar (umbrella) |
