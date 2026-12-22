@@ -57,7 +57,7 @@ pub mod transform;
 pub mod ui;
 pub mod voxel;
 
-pub use assets::AssetRoot;
+pub use assets::{AssetRoot, Preloads};
 pub use building::{Piece, PieceKind, PieceKinds, Socket, Surface};
 pub use items::{DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems};
 pub use level::{InLevel, KeepsAwake, Level, LevelCommands, Levels, Resting, ViewedLevel};

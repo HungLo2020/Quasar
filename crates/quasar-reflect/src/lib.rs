@@ -88,6 +88,25 @@ type Remover = fn(&mut World, Option<Entity>) -> bool;
 type Defaulter = fn() -> Option<Value>;
 type Checker = fn(&Value) -> Result<(), String>;
 type Normalizer = fn(&Value) -> Result<Value, String>;
+type Preparer = fn(Value) -> Result<Insert, String>;
+type Insert = Box<dyn FnOnce(&mut EntityWorldMut) + Send + Sync>;
+
+/// A component read from its value and ready to go on an entity: see
+/// [`TypeRegistry::prepare`].
+pub struct Prepared(Insert);
+
+impl Prepared {
+    /// Puts the component on `entity`.
+    pub fn insert(self, entity: &mut EntityWorldMut) {
+        (self.0)(entity);
+    }
+}
+
+impl fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Prepared")
+    }
+}
 
 /// One registered type.
 #[derive(Clone)]
@@ -101,6 +120,7 @@ pub struct Registration {
     default: Defaulter,
     check: Checker,
     normalize: Normalizer,
+    prepare: Preparer,
 }
 
 impl Registration {
@@ -226,6 +246,12 @@ impl TypeRegistry {
                     .map_err(|e| e.to_string())
             },
             normalize: round_trip::<C>,
+            prepare: |value| {
+                let c: C = serde_json::from_value(value).map_err(|e| e.to_string())?;
+                Ok(Box::new(move |e| {
+                    e.insert(c);
+                }))
+            },
         })
     }
 
@@ -263,6 +289,7 @@ impl TypeRegistry {
                     .map_err(|e| e.to_string())
             },
             normalize: round_trip::<R>,
+            prepare: |_| Err("it is a resource".to_owned()),
         })
     }
 
@@ -284,6 +311,18 @@ impl TypeRegistry {
     /// The registration named `name`.
     pub fn get(&self, name: &str) -> Option<&Registration> {
         self.types.get(name)
+    }
+
+    /// Reads a component from its value without a world, so on any thread.
+    /// What is left to do is [`Prepared::insert`].
+    pub fn prepare(&self, name: &str, value: Value) -> Result<Prepared, ReflectError> {
+        let known = self.types.get(name);
+        let registration = known.ok_or_else(|| ReflectError::UnknownType(name.to_owned()))?;
+        if registration.kind != Kind::Component {
+            return Err(ReflectError::WrongKind(name.to_owned()));
+        }
+        let insert = (registration.prepare)(value).map_err(ReflectError::Invalid)?;
+        Ok(Prepared(insert))
     }
 
     /// The registration for Rust type `T`.

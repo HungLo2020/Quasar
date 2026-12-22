@@ -275,7 +275,7 @@ fn safe_join(root: &std::path::Path, path: &str) -> Option<std::path::PathBuf> {
 
 /// Schema migrations: each rewrites the raw JSON of a document from one
 /// schema version to the next.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Migrations {
     steps: BTreeMap<u32, fn(&mut Value)>,
     latest: u32,

@@ -27,7 +27,7 @@ use quasar_components::render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Sprite, Text,
 };
 use quasar_components::{
-    DrawnTransforms, GlobalTransform, InLevel, MotionSystems, SmoothMotion, ViewedLevel,
+    DrawnTransforms, GlobalTransform, InLevel, MotionSystems, Preloads, SmoothMotion, ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -385,7 +385,12 @@ impl Plugin for StandardRenderPlugin {
         let root = app.world().resource::<AssetRoot>().0.clone();
         let models = Models::new(root.clone());
         app.insert_resource(models.clone())
-            .add_systems(Frame, models::animate);
+            .add_systems(Frame, models::animate)
+            .init_resource::<Preloads>();
+        let mut ahead = app.world_mut().resource_mut::<Preloads>();
+        ahead.add(&["png"], crate::pipeline::read_png_ahead);
+        let library = models.clone();
+        ahead.add(&["glb", "gltf"], move |file| library.read(file));
         let parts = StandardParts::of(app.world_mut());
         let assets = root.clone();
         parts.add(OBJECTS_ORDER, "objects", move |gpu| {

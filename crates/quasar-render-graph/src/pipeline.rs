@@ -902,8 +902,30 @@ impl<F: Fn(&str) -> GraphicsResult<String>> PackFiles for ShaderFn<F> {
     }
 }
 
+/// A picture: its width, height and RGBA8 pixels.
+type Picture = (u32, u32, Vec<u8>);
+
+/// Pictures that a scene on its way will need.
+#[cfg(feature = "standard")]
+static AHEAD: quasar_components::assets::ReadAhead<Picture> =
+    quasar_components::assets::ReadAhead::new(256);
+
+/// Reads a PNG that [`read_png`] will be asked for.
+#[cfg(feature = "standard")]
+pub(crate) fn read_png_ahead(path: &Path) {
+    AHEAD.read(path, |p| decode_png(p).ok());
+}
+
 /// Reads a PNG as RGBA8.
-pub(crate) fn read_png(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
+pub(crate) fn read_png(path: &Path) -> Result<Picture, String> {
+    #[cfg(feature = "standard")]
+    if let Some(picture) = AHEAD.take(path) {
+        return Ok(picture);
+    }
+    decode_png(path)
+}
+
+fn decode_png(path: &Path) -> Result<Picture, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);

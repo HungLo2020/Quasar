@@ -38,8 +38,11 @@ use quasar_audio::{
     PlaybackConfig, SoundSource, SpatialConfig, SpatialGain, SpatialModel, SpatialModelKind,
     StreamSource, VoiceHandle, VoiceStatus, evaluate_spatial,
 };
+use quasar_components::assets::ReadAhead;
 use quasar_components::render::{Camera, Projection};
-use quasar_components::{AssetRoot, DrawnTransforms, GlobalTransform, InLevel, ViewedLevel};
+use quasar_components::{
+    AssetRoot, DrawnTransforms, GlobalTransform, InLevel, Preloads, ViewedLevel,
+};
 use quasar_ecs::prelude::*;
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::{App, Clock, Frame, FrameTime, Plugin, Shutdown, WindowState};
@@ -63,6 +66,7 @@ impl Plugin for SoundPlugin {
             .init_resource::<AssetRoot>()
             .init_resource::<SoundSettings>()
             .init_resource::<Sounds>()
+            .init_resource::<Preloads>()
             .add_systems(Frame, play.in_set(SoundSystems))
             .add_systems(Shutdown, |mut sounds: ResMut<Sounds>| {
                 *sounds = Sounds::default();
@@ -75,6 +79,10 @@ impl Plugin for SoundPlugin {
             .with_default::<SoundListener>()
             .register_resource::<SoundSettings>()
             .with_default::<SoundSettings>();
+        let mut ahead = app.world_mut().resource_mut::<Preloads>();
+        ahead.add(&["ogg", "wav"], |file| {
+            AHEAD.read(file, |f| load(f).ok());
+        });
     }
 }
 
@@ -164,6 +172,26 @@ struct Voice {
     looping: bool,
     rate: f32,
     tuning: Tuning,
+}
+
+/// Sounds that a scene on its way will need.
+static AHEAD: ReadAhead<(SoundKind, f32)> = ReadAhead::new(256);
+
+fn load(file: &Path) -> Loaded {
+    let ending = file.extension().and_then(|e| e.to_str());
+    let ogg = ending.is_some_and(|e| e.eq_ignore_ascii_case("ogg"));
+    if ogg && std::fs::metadata(file).is_ok_and(|m| m.len() > STREAMED) {
+        StreamSource::from_path(file).map(|s| {
+            let rate = s.sample_rate() as f32;
+            (SoundKind::Stream(s), rate)
+        })
+    } else {
+        Clip::load(file).map(|c| {
+            let rate = c.sample_rate() as f32;
+            (SoundKind::Clip(c), rate)
+        })
+    }
+    .map_err(|e| e.to_string())
 }
 
 /// A decoded file, or why there is none.
@@ -299,19 +327,10 @@ impl Sounds {
             entry.checked = Instant::now();
             return entry.loaded.clone();
         }
-        let ogg = path.to_ascii_lowercase().ends_with(".ogg");
-        let loaded = if ogg && meta.is_ok_and(|m| m.len() > STREAMED) {
-            StreamSource::from_path(&full).map(|s| {
-                let rate = s.sample_rate() as f32;
-                (SoundKind::Stream(s), rate)
-            })
-        } else {
-            Clip::load(&full).map(|c| {
-                let rate = c.sample_rate() as f32;
-                (SoundKind::Clip(c), rate)
-            })
-        }
-        .map_err(|e| e.to_string());
+        let loaded = match AHEAD.take(&full) {
+            Some(sound) => Ok(sound),
+            None => load(&full),
+        };
         self.files.insert(
             path.to_owned(),
             FileEntry {

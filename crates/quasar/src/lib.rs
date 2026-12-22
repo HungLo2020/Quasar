@@ -145,8 +145,8 @@ pub mod prelude {
     };
     #[cfg(feature = "components")]
     pub use quasar_components::{
-        AssetRoot, ComponentsPlugin, DrawnTransforms, GlobalTransform, Motion, Sectioned,
-        SmoothMotion, Transform,
+        AssetRoot, ComponentsPlugin, DrawnTransforms, GlobalTransform, InLevel, KeepsAwake, Level,
+        LevelCommands, Levels, Motion, Preloads, Sectioned, SmoothMotion, Transform, ViewedLevel,
     };
     #[cfg(feature = "input")]
     pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};
@@ -176,6 +176,10 @@ pub mod prelude {
         Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint,
         JointKind, Physics, PhysicsPlugin, PhysicsSettings, PhysicsSystems, Touch, Touching,
         Velocity,
+    };
+    #[cfg(feature = "scene")]
+    pub use quasar_systems::scenes::{
+        Keep, LoadingState, OfScene, SceneAppExt, SceneFailed, SceneReady, Scenes, ScenesPlugin,
     };
     #[cfg(feature = "sound")]
     pub use quasar_systems::sound::{

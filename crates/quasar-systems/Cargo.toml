@@ -41,6 +41,11 @@ building = ["physics", "dep:quasar-scene", "dep:serde_json"]
 # `Sprite`s from a sheet, and their `Animation`.
 sprites = ["dep:serde_json"]
 
+# `Scenes`: opens scene files, in the background.
+scenes = ["dep:quasar-scene", "dep:quasar-jobs", "dep:serde", "dep:serde_json"]
+# Changing scenes from the console and remote control.
+scene-tools = ["scenes", "dep:quasar-tools"]
+
 [dependencies]
 quasar-components.workspace = true
 quasar-ecs.workspace = true
@@ -93,3 +98,7 @@ required-features = ["physics-3d", "voxel"]
 [[test]]
 name = "levels"
 required-features = ["navigation", "physics-3d", "sound", "voxel"]
+
+[[test]]
+name = "scenes"
+required-features = ["scene-tools", "voxel"]

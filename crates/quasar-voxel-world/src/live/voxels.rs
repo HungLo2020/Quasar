@@ -519,6 +519,18 @@ impl Voxels {
         }
     }
 
+    /// How many of the columns of chunks around `cell`, up to `radius`
+    /// chunks away, are loaded, and how many there are: for a loading
+    /// screen.
+    pub fn loaded_around(&self, cell: IVec3, radius: u32) -> (u32, u32) {
+        let at = cell.div_euclid(IVec3::splat(EDGE));
+        let r = radius.min(256) as i32;
+        let columns =
+            (at.x - r..=at.x + r).flat_map(|x| (at.z - r..=at.z + r).map(move |z| (x, z)));
+        let loaded = columns.filter(|c| self.columns.contains(c)).count();
+        (loaded as u32, ((2 * r + 1) * (2 * r + 1)) as u32)
+    }
+
     /// The box things bump into in `cell`, within the cell (0 to 1).
     pub fn solid_box(&self, cell: IVec3) -> Option<[Vec3; 2]> {
         let block = self.block(cell);

@@ -255,6 +255,15 @@ struct Entry {
     at: Instant,
 }
 
+impl Entry {
+    fn new(model: Result<Arc<SceneModel>, String>) -> Self {
+        Self {
+            model,
+            at: Instant::now(),
+        }
+    }
+}
+
 /// The models of the asset folder, by path (a resource). Each file is read
 /// once, when it is first needed; one that failed is tried again a second
 /// later at the earliest.
@@ -289,14 +298,20 @@ impl Models {
             return entry.model.clone();
         }
         let model = load(&self.root, path);
-        entries.insert(
-            path.to_owned(),
-            Entry {
-                model: model.clone(),
-                at: Instant::now(),
-            },
-        );
+        entries.insert(path.to_owned(), Entry::new(model.clone()));
         model
+    }
+
+    /// Reads the file ahead, on any thread, without stopping others from
+    /// getting theirs.
+    pub fn read(&self, file: &Path) {
+        let path = file.strip_prefix(&self.root).ok().and_then(Path::to_str);
+        let Some(path) = path else { return };
+        let lock = || self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if lock().get(path).is_none_or(|e| e.model.is_err()) {
+            let model = load(&self.root, path);
+            lock().insert(path.to_owned(), Entry::new(model));
+        }
     }
 }
 

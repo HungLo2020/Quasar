@@ -130,6 +130,9 @@ impl Plugin for VoxelPlugin {
                 )
                     .chain(),
             );
+        #[cfg(feature = "scenes")]
+        app.add_systems(TickEnd, hold_scene.after(VoxelSystems::Load))
+            .add_systems(Extract, hold_scene.after(VoxelSystems::Load));
         app.world_mut()
             .resource_mut::<TypeRegistry>()
             .register_component::<VoxelWorld>()
@@ -582,6 +585,47 @@ fn load(
             }
         }
     }
+}
+
+/// A new scene is ready when there is ground around the player.
+#[cfg(feature = "scenes")]
+fn hold_scene(
+    scenes: Option<ResMut<crate::scenes::Scenes>>,
+    worlds: Query<(
+        &VoxelWorld,
+        &GlobalTransform,
+        &InLevel,
+        Option<&Voxels>,
+        Has<VoxelProblem>,
+    )>,
+    watchers: Watchers,
+) {
+    /// This many chunks around.
+    const NEAR: u32 = 2;
+    let Some(mut scenes) = scenes.filter(|s| s.is_settling()) else {
+        return;
+    };
+    let (mut done, mut of) = (0, 0);
+    for (world, at, level, voxels, problem) in &worlds {
+        match voxels {
+            None if problem => {}
+            None => of += 1,
+            Some(voxels) => {
+                for (eye, _, distance) in watching(&watchers, *level) {
+                    let sees = if distance == 0 {
+                        world.distance
+                    } else {
+                        distance
+                    };
+                    let cell = inverse(at).transform_point3(eye).floor().as_ivec3();
+                    let (loaded, all) = voxels.loaded_around(cell, NEAR.min(sees));
+                    done += loaded;
+                    of += all;
+                }
+            }
+        }
+    }
+    scenes.wait_for("blocks", done, of);
 }
 
 fn step(

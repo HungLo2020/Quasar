@@ -73,7 +73,7 @@ voxel-view = ["dep:quasar-voxel-view"]
 render-voxel = ["dep:quasar-render-voxel"]
 tools = ["dep:quasar-tools"]
 reflect = ["dep:quasar-reflect", "quasar-reflect/tools", "tools"]
-scene = ["dep:quasar-scene", "quasar-scene/ecs", "quasar-scene/tools", "reflect"]
+scene = ["dep:quasar-scene", "quasar-scene/ecs", "quasar-scene/tools", "reflect", "systems", "quasar-systems/scene-tools"]
 components = ["dep:quasar-components", "reflect"]
 # What makes the components work; its parts are `physics-2d`, `physics-3d`,
 # `navigation`, `building`, `sound`, `tilemap`, `sprites` and `game-ui`.
