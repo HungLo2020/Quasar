@@ -99,7 +99,7 @@ pub use ui::{
 #[allow(deprecated)]
 pub use widget::TextWrap;
 pub use widget::{
-    ActionId, Align, Anchor, Border, LabelWrap, Layer, LayoutEntry, LayoutItem, Length,
+    ActionId, Align, Anchor, Border, Gradient, LabelWrap, Layer, LayoutEntry, LayoutItem, Length,
     MonospaceMeasure, NodeId, NodeStyle, PanelLayout, RichSpan, StackDirection, TextMeasure,
     UiEvent, UiFrame, UiInput, UiText, UiValue, Widget, WidgetColors, WidgetState,
     rounded_border_spans, rounded_rect_spans, wrap_greedy,

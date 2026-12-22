@@ -106,6 +106,7 @@ impl Targets {
                 view: self.depth.create_view(&Default::default()),
                 format: DEPTH,
                 clear: Some(1.0),
+                clear_stencil: None,
             }),
         }
     }
@@ -476,4 +477,179 @@ void main() { result = color; }"
     gpu.queue.submit([commands]);
     let image = quasar_frame::read_rgba(&gpu, &targets.color).unwrap();
     assert_eq!(image[..4], [0, 255, 255, 255]);
+}
+
+/// A square at `x` in clip space, `half` wide each way.
+fn square(x: f32, half: f32, color: [f32; 4]) -> [f32; 12] {
+    let [r, g, b, a] = color;
+    [x, 0.0, half, half, r, g, b, a, 0.5, 0.0, 0.0, 0.0]
+}
+
+/// The colour of the middle row at `x` in clip space.
+fn at(gpu: &Gpu, color: &Texture, x: f32) -> [u8; 4] {
+    let image = quasar_frame::read_rgba(gpu, color).unwrap();
+    let column = ((x + 1.0) / 2.0 * SIZE as f32) as u32;
+    let i = ((SIZE / 2 * SIZE + column) * 4) as usize;
+    image[i..i + 4].try_into().unwrap()
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn draws_go_through_masks_in_the_stencil() {
+    const FORMAT: TextureFormat = TextureFormat::Depth24PlusStencil8;
+    const CLEAR: [u8; 4] = [0, 0, 0, 255];
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = RecordRenderer::new(&gpu);
+    let plain = RecordProgram {
+        depth_write: false,
+        ..RecordProgram::wgsl(BILLBOARDS, RecordVertices::Run(6))
+    };
+    let mask = RecordProgram {
+        color_writes: vec![ColorWrites::empty()],
+        ..plain.clone().marking_stencil()
+    };
+    let programs = vec![
+        mask,
+        plain.clone().where_stencil(CompareFunction::Equal),
+        plain.clone().where_stencil(CompareFunction::NotEqual),
+    ];
+    let [mask, inside, outside] = renderer.add_programs(&gpu, programs).unwrap()[..] else {
+        unreachable!()
+    };
+    // Two lenses, left and right, then what covers the whole screen.
+    let mut batch = renderer.batch(&gpu, 48).unwrap();
+    let records = [
+        square(-0.5, 0.25, [1.0; 4]),
+        square(0.5, 0.25, [1.0; 4]),
+        square(0.0, 1.0, RED),
+        square(0.0, 1.0, GREEN),
+    ];
+    let bytes: Vec<u8> = records
+        .as_flattened()
+        .iter()
+        .flat_map(|v| v.to_ne_bytes())
+        .collect();
+    batch.write(&gpu, &bytes).unwrap();
+    let draw = |program, record, stencil_reference| RecordDraw {
+        records: record..record + 1,
+        stencil_reference,
+        ..RecordDraw::new(program, &batch)
+    };
+    let color = texture(&gpu, COLOR);
+    let depth = texture(&gpu, FORMAT);
+    let pass = |clear: bool| RecordPass {
+        label: "scope".into(),
+        targets: vec![PassTarget {
+            view: color.create_view(&Default::default()),
+            format: COLOR,
+            clear: Some([0.0, 0.0, 0.0, 1.0]),
+        }],
+        depth: Some(PassDepth {
+            view: depth.create_view(&Default::default()),
+            format: FORMAT,
+            clear: Some(1.0),
+            clear_stencil: clear.then_some(0),
+        }),
+    };
+    let mut render = |pass: RecordPass, draws: &[RecordDraw]| {
+        let (commands, stats) = renderer.prepare(&gpu, &pass, draws).unwrap();
+        gpu.queue.submit([commands]);
+        let seen = [-0.5, 0.0, 0.5, 0.95].map(|x| at(&gpu, &color, x));
+        (seen, stats.pipelines_created)
+    };
+    let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+
+    // One mask, then inside and outside it.
+    let scope = [draw(mask, 0, 1), draw(inside, 2, 1), draw(outside, 3, 1)];
+    let (seen, made) = render(pass(true), &scope);
+    assert_eq!((seen, made), ([red, green, green, green], 3));
+    // Two masks told apart by their value, with the same pipelines.
+    let two = [
+        draw(mask, 0, 1),
+        draw(mask, 1, 7),
+        draw(inside, 2, 7),
+        draw(inside, 3, 1),
+    ];
+    let (seen, made) = render(pass(true), &two);
+    assert_eq!((seen, made), ([green, CLEAR, red, CLEAR], 0));
+    // The next pass keeps the stencil, until one clears it.
+    let (seen, _) = render(pass(false), &[draw(inside, 2, 1), draw(inside, 3, 7)]);
+    assert_eq!(seen, [red, CLEAR, green, CLEAR]);
+    let (seen, _) = render(pass(true), &[draw(inside, 2, 1), draw(inside, 3, 7)]);
+    assert_eq!(seen, [CLEAR; 4]);
+    // Programs without a stencil setting draw everywhere, and leave it alone.
+    render(pass(true), &[draw(mask, 0, 1)]);
+    let everywhere = renderer.add_program(&gpu, plain).unwrap();
+    let draws = [draw(everywhere, 3, 0), draw(inside, 2, 1)];
+    let (commands, _) = renderer.prepare(&gpu, &pass(false), &draws).unwrap();
+    gpu.queue.submit([commands]);
+    let seen = [-0.5, 0.0, 0.5].map(|x| at(&gpu, &color, x));
+    assert_eq!(seen, [red, green, green]);
+
+    // Without a stencil in the pass there is an error, not a crash.
+    let targets = Targets::new(&gpu);
+    let mut none = targets.pass();
+    let message = |result: quasar_frame::GraphicsResult<_>| match result {
+        Err(e) => quasar_frame::GraphicsError::to_string(&e),
+        Ok(_) => panic!("no error"),
+    };
+    let said = message(renderer.prepare(&gpu, &none, &scope));
+    assert!(
+        said.contains("stencil") && said.contains("Depth32Float"),
+        "{said}"
+    );
+    none.depth.as_mut().unwrap().clear_stencil = Some(0);
+    let said = message(renderer.prepare(&gpu, &none, &[draw(everywhere, 2, 0)]));
+    assert!(said.contains("Depth32Float"), "{said}");
+    none.depth = None;
+    assert!(message(renderer.prepare(&gpu, &none, &scope)).contains("stencil"));
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_stencil_without_depth_masks_too() {
+    const FORMAT: TextureFormat = TextureFormat::Stencil8;
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = RecordRenderer::new(&gpu);
+    let plain = RecordProgram::wgsl(BILLBOARDS, RecordVertices::Run(6));
+    let mask = renderer.add_program(&gpu, plain.clone().marking_stencil());
+    let outside = plain.where_stencil(CompareFunction::NotEqual);
+    let outside = renderer.add_program(&gpu, outside).unwrap();
+    let mut batch = renderer.batch(&gpu, 48).unwrap();
+    let records = [
+        square(0.0, 0.25, [1.0; 4]),
+        square(0.0, 1.0, [0.0, 0.0, 1.0, 1.0]),
+    ];
+    let bytes: Vec<u8> = records
+        .as_flattened()
+        .iter()
+        .flat_map(|v| v.to_ne_bytes())
+        .collect();
+    batch.write(&gpu, &bytes).unwrap();
+    let (color, stencil) = (texture(&gpu, COLOR), texture(&gpu, FORMAT));
+    let pass = RecordPass {
+        label: "cut-out".into(),
+        targets: vec![PassTarget {
+            view: color.create_view(&Default::default()),
+            format: COLOR,
+            clear: None,
+        }],
+        depth: Some(PassDepth {
+            view: stencil.create_view(&Default::default()),
+            format: FORMAT,
+            clear: None,
+            clear_stencil: Some(0),
+        }),
+    };
+    let draws = [(mask.unwrap(), 0), (outside, 1)].map(|(program, record)| RecordDraw {
+        records: record..record + 1,
+        stencil_reference: 3,
+        ..RecordDraw::new(program, &batch)
+    });
+    let (commands, _) = renderer.prepare(&gpu, &pass, &draws).unwrap();
+    gpu.queue.submit([commands]);
+    assert_eq!(at(&gpu, &color, 0.0), [255; 4]);
+    assert_eq!(at(&gpu, &color, 0.6), [0, 0, 255, 255]);
 }

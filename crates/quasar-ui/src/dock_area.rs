@@ -537,7 +537,7 @@ impl DockArea {
                 Some(NodeStyle {
                     background: fill,
                     border: None,
-                    radius: 0.0,
+                    ..NodeStyle::default()
                 }),
             );
             self.parts.push((node, Part::Tab(tab.panel.clone())));
@@ -598,6 +598,7 @@ impl DockArea {
                             background: hot.then_some(style.close_hover),
                             border: None,
                             radius: 3.0,
+                            ..NodeStyle::default()
                         }),
                     );
                     if let Ok(x) = ui.add_child(
@@ -677,6 +678,7 @@ impl DockArea {
                     background: hot.then_some(style.tab_hover),
                     border: None,
                     radius: 3.0,
+                    ..NodeStyle::default()
                 }),
             );
             if let Ok(label) = ui.add_child(
@@ -750,6 +752,7 @@ impl DockArea {
                         color: style.accent,
                     }),
                     radius: 3.0,
+                    ..NodeStyle::default()
                 }),
             );
         }
@@ -773,6 +776,7 @@ impl DockArea {
                     color: style.accent,
                 }),
                 radius: 3.0,
+                ..NodeStyle::default()
             }),
         );
         if let Ok(label) = ui.add_child(

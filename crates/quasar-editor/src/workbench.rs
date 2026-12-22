@@ -3447,6 +3447,7 @@ impl Workbench {
                             color: theme.accent,
                         }),
                         radius: 4.0,
+                        ..NodeStyle::default()
                     }),
                 );
                 let input = add(
@@ -3542,6 +3543,7 @@ fn build_form(
                 color: theme.accent,
             }),
             radius: 6.0,
+            ..NodeStyle::default()
         }),
     );
     let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
@@ -3670,6 +3672,7 @@ fn build_recovery(
                 color: theme.accent,
             }),
             radius: 6.0,
+            ..NodeStyle::default()
         }),
     );
     let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
@@ -4118,6 +4121,7 @@ fn build_panel(
                         }),
                         border: None,
                         radius: 4.0,
+                        ..NodeStyle::default()
                     }),
                 );
                 let name = item.path.rsplit('/').next().unwrap_or(&item.path);
@@ -4133,6 +4137,7 @@ fn build_panel(
                             image: id,
                             source: None,
                             size: Vec2::new(TILE.0 - 8.0, 64.0),
+                            tint: Color::WHITE,
                         },
                         fixed(TILE.0 - 8.0, 64.0),
                     );
@@ -4160,6 +4165,7 @@ fn build_panel(
                             background: Some(color),
                             border: None,
                             radius: 3.0,
+                            ..NodeStyle::default()
                         }),
                     );
                 }
@@ -4499,6 +4505,7 @@ fn plugin_items(
                             background: Some(accent),
                             border: None,
                             radius: 2.0,
+                            ..NodeStyle::default()
                         }),
                     );
                 }
@@ -4509,6 +4516,7 @@ fn plugin_items(
                         image: id,
                         source: Some(Rect::new(source[0], source[1], source[2], source[3])),
                         size: Vec2::new(size[0], size[1]),
+                        tint: Color::WHITE,
                     },
                     fixed(size[0], size[1]),
                 );

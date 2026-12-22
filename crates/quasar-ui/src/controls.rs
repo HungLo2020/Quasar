@@ -270,7 +270,7 @@ impl ControlsScreen {
                         width: 1.,
                         color: danger,
                     }),
-                    radius: 0.,
+                    ..NodeStyle::default()
                 }),
             )?;
         }

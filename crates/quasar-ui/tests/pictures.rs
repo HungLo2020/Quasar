@@ -33,6 +33,7 @@ fn column(pictures: &[Picture]) -> (Ui, NodeId, Vec<NodeId>) {
                 image: 0,
                 source: None,
                 size: Vec2::new(50.0, 40.0),
+                tint: Color::WHITE,
             };
             let id = ui.add_child(root, image, LayoutItem::default()).unwrap();
             ui.set_picture(id, Some(picture.clone())).unwrap();

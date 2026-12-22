@@ -8,6 +8,7 @@ mod model_assets;
 mod models;
 mod outline;
 mod particles;
+mod pipelines;
 mod post;
 mod primitives;
 mod program;
@@ -34,6 +35,7 @@ pub use model_assets::{MaterialConversion, ModelUploadOptions, UploadedModel, Up
 pub use models::{ModelBuffer, ModelDraws, ModelId, ModelRange, VertexLayout};
 pub use outline::{MAX_OUTLINE_STYLES, OutlineDraw, OutlineRenderer, OutlineStyle};
 pub use particles::{Particle, ParticleBurst, ParticleCamera, ParticleSettings, ParticleSystem};
+pub use pipelines::{BuildFailure, BuiltPipelines, Installed, PipelineBuild, PipelineRequest};
 pub use post::{
     BlendMode, BloomSettings, ColorGrade, OutputEncoding, PostChain, PostSettings, SCENE_FORMAT,
     SceneTarget, SurfaceTransparentDraw3D, Tonemap, TransparentDraw3D, VignetteSettings,
@@ -49,8 +51,8 @@ use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries, error, textu
 /// Shared math types and conventions (re-exported for convenience).
 pub use quasar_math;
 pub use records::{
-    PassDepth, PassFormats, PipelineRequest, RecordBatch, RecordDraw, RecordPass, RecordProgram,
-    RecordProgramId, RecordRenderer, RecordStats, RecordVertices,
+    PassDepth, PassFormats, RecordBatch, RecordDraw, RecordPass, RecordProgram, RecordProgramId,
+    RecordRenderer, RecordStats, RecordVertices,
 };
 pub use screen::{EdgeSettings, GodRaySource, GodRays, ScreenEffects};
 pub use shadows::{

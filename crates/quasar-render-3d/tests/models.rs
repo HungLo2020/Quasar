@@ -655,3 +655,131 @@ fn the_plant_in_the_guide_works() {
     assert_ne!(pixel(&image, 0.0, -0.45), NOTHING);
     assert_eq!(pixel(&image, 0.0, 0.4), NOTHING);
 }
+
+/// A program that shows `shade` in green, and takes some compiling.
+fn shaded(shade: usize) -> RecordProgram {
+    let steps: String = (0..60)
+        .map(|i| format!("c = fract(sin(c * {i}.5 + vec3({shade}.0)) * 43.7);\n"))
+        .collect();
+    let fragment = format!(
+        "@fragment fn fs_shade(in: Out) -> @location(0) vec4<f32> {{
+            var c = in.position.xyz;
+            {steps}
+            return vec4(c.x * 0.0, {shade}.0 / 255.0, 0.0, 1.0);
+        }}"
+    );
+    RecordProgram {
+        fragment_entry: Some("fs_shade".into()),
+        vertex_buffers: vec![layout()],
+        ..RecordProgram::wgsl(
+            format!("{FOLIAGE}{BY_LAYOUT}{fragment}"),
+            RecordVertices::Model,
+        )
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn drawing_goes_on_while_another_thread_compiles() {
+    use std::time::Instant;
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = RecordRenderer::new(&gpu);
+    let first = renderer.add_program(&gpu, by_layout()).unwrap();
+    let mut models = ModelBuffer::new(&gpu, 12).unwrap();
+    let (vertices, indices) = square();
+    let square = models.add(&gpu, &vertices, &indices).unwrap();
+    let ranges = [square.instances(0..1)];
+    let mut batch = renderer.batch(&gpu, 32).unwrap();
+    let red = record([0.0, 0.0], 1.0, RED);
+    batch.write(&gpu, &bytes(&red)).unwrap();
+    let screen = Screen::new(&gpu);
+    let draw = |program| RecordDraw::models(program, &batch, models.draws(&ranges));
+    let request = |program| PipelineRequest {
+        program,
+        formats: formats(),
+        layouts: Vec::new(),
+    };
+
+    let mut build = renderer.pipeline_build(&gpu).with_threads(1);
+    let ids: Vec<_> = (0..50).map(|i| build.add_program(shaded(i))).collect();
+    ids.iter().for_each(|&id| build.add_pipeline(request(id)));
+    build.add_pipeline(request(first));
+    let worker = std::thread::spawn(move || {
+        let started = Instant::now();
+        (build.run(), started.elapsed())
+    });
+    let (mut frames, mut created, mut longest) = (0, 0, std::time::Duration::ZERO);
+    while !worker.is_finished() {
+        let started = Instant::now();
+        let (image, stats) = screen.draw(&gpu, &mut renderer, &[draw(first)]);
+        assert_eq!(pixel(&image, 0.0, 0.0), RED);
+        longest = longest.max(started.elapsed());
+        frames += 1;
+        created += stats.pipelines_created;
+    }
+    let (built, took) = worker.join().unwrap();
+    println!("{frames} frames in {took:?}, the longest {longest:?}");
+    // Not one frame that waited for the whole build.
+    assert!(frames > 5 && longest < took / 2);
+    assert_eq!(created, 1);
+
+    // Unknown until installed.
+    let pass = |renderer: &mut RecordRenderer, program| {
+        renderer.warm_up(&gpu, program, &formats(), &[]).is_err()
+    };
+    assert!(pass(&mut renderer, ids[0]));
+    let installed = renderer.install(built);
+    // The first program's pipeline was made by a draw in the meantime.
+    assert_eq!((installed.programs, installed.pipelines), (50, 50));
+    assert!(installed.failures.is_empty());
+    for (i, &id) in ids.iter().enumerate() {
+        let (image, stats) = screen.draw(&gpu, &mut renderer, &[draw(id)]);
+        assert_eq!(stats.pipelines_created, 0);
+        assert_eq!(pixel(&image, 0.0, 0.0), [0, i as u8, 0, 255]);
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_build_keeps_what_worked() {
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = RecordRenderer::new(&gpu);
+    let kept = renderer.add_program(&gpu, by_layout()).unwrap();
+    let removed = renderer.add_program(&gpu, by_layout()).unwrap();
+    let request = |program| PipelineRequest {
+        program,
+        formats: formats(),
+        layouts: Vec::new(),
+    };
+    let mut build = renderer.pipeline_build(&gpu);
+    let good = build.add_program(shaded(1));
+    let unreadable = build.add_program(RecordProgram {
+        source: ProgramSource::Wgsl("not a shader".into()),
+        ..shaded(2)
+    });
+    let nameless = build.add_program(RecordProgram {
+        fragment_entry: Some("fs_missing".into()),
+        ..shaded(3)
+    });
+    for program in [kept, removed, unreadable, nameless, good, good] {
+        build.add_pipeline(request(program));
+    }
+    // Ids stay apart from those the renderer gives meanwhile.
+    let later = renderer.add_program(&gpu, by_layout()).unwrap();
+    assert!(![good, unreadable, nameless].contains(&later));
+    let built = build.run();
+    renderer.remove_program(removed);
+    assert_eq!(built.failures().len(), 2);
+    let installed = renderer.install(built);
+    assert_eq!((installed.programs, installed.pipelines), (2, 2));
+    let failed: Vec<_> = installed.failures.iter().map(|f| f.program).collect();
+    assert_eq!(failed, [unreadable, nameless]);
+    let formats = formats();
+    let mut warm = |program| renderer.warm_up(&gpu, program, &formats, &[]);
+    assert_eq!(warm(kept), Ok(false));
+    assert_eq!(warm(good), Ok(false));
+    assert_eq!(warm(later), Ok(true));
+    for gone in [removed, unreadable, nameless] {
+        assert!(warm(gone).is_err());
+    }
+}

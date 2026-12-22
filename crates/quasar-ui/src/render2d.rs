@@ -171,6 +171,9 @@ impl UiRenderer {
         for command in commands {
             match command {
                 PaintCommand::Rect { rect, color } => canvas.rect(to_rect(*rect), to_color(*color)),
+                PaintCommand::Gradient { rect, gradient } => {
+                    canvas.gradient_rect(to_rect(*rect), gradient.corners().map(to_color));
+                }
                 PaintCommand::Border { rect, width, color } => {
                     focus_border(canvas, to_rect(*rect), *color, *width)
                 }
@@ -413,6 +416,26 @@ mod tests {
     }
 
     #[test]
+    fn gradients_are_one_quad_with_a_colour_per_corner() {
+        let (mut ui, node) = one_widget(panel());
+        let (left, right) = (crate::Color::rgb(200, 0, 0), crate::Color::TRANSPARENT);
+        let gradient = crate::Gradient::horizontal(left, right);
+        ui.set_style(node, Some(NodeStyle::shaded(gradient)))
+            .unwrap();
+        settle(&mut ui);
+        let canvas = draw(&ui);
+        let shaded: Vec<_> = canvas.quads().iter().filter_map(|q| q.corners).collect();
+        let (left, right) = (super::to_color(left), super::to_color(right));
+        assert_eq!(shaded, [[left, right, left, right]]);
+        // The same quads from the paint list.
+        let mut again = Canvas::new(400, 300).unwrap();
+        let list = ui.paint_list(&super::BitmapTextMeasure);
+        UiRenderer::new().draw_commands(&mut again, &list, |_, _| {});
+        let corners = again.quads().iter().filter_map(|q| q.corners);
+        assert_eq!(corners.count(), 1);
+    }
+
+    #[test]
     fn labels_and_checkboxes_take_per_node_colours() {
         let (mut ui, label) = one_widget(Widget::label(
             UiText::literal("Legendary blade"),
@@ -464,7 +487,7 @@ mod tests {
             Some(NodeStyle {
                 background: Some(crate::Color::rgba(0, 0, 0, 160)),
                 border: None,
-                radius: 0.0,
+                ..NodeStyle::default()
             }),
         )
         .unwrap();

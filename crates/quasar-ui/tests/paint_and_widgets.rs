@@ -1,10 +1,11 @@
 //! Paint list (#58), nine-slice sprites (#62), pixel grid (#61), tooltips,
 //! drag and drop and virtual lists (#63), and clipboard editing (#55).
 use quasar_ui::{
-    ActionId, ButtonState, Clipboard, DragPayload, DropTarget, Edges, Layer, LayoutItem, Length,
-    MemoryClipboard, MonospaceMeasure, NodeId, PaintCommand, PanelLayout, PointerButton, Rect,
-    SliceMode, SpriteSlice, SpriteStyle, StackDirection, TextMeasure, TextStyle, Theme, Tooltip,
-    TooltipPlacement, Ui, UiEvent, UiFrame, UiInput, UiText, UiValue, Vec2, Widget, nine_slice,
+    ActionId, ButtonState, Clipboard, Color, DragPayload, DropTarget, Edges, Gradient, Layer,
+    LayoutItem, Length, MemoryClipboard, MonospaceMeasure, NodeId, NodeStyle, PaintCommand,
+    PanelLayout, PointerButton, Rect, SliceMode, SpriteSlice, SpriteStyle, StackDirection,
+    TextMeasure, TextStyle, Theme, Tooltip, TooltipPlacement, Ui, UiEvent, UiFrame, UiInput,
+    UiText, UiValue, Vec2, Widget, nine_slice,
 };
 use std::sync::{Arc, Mutex};
 
@@ -1171,5 +1172,175 @@ fn paint_overflow_clips_a_node_to_its_parent_only() {
         entry.clip,
         entry.rect.intersection(root_rect),
         "hit clip unchanged"
+    );
+}
+
+// ---- #268 gradients, #269 tints and textures of unknown size ----
+
+fn gradients(list: &[PaintCommand]) -> Vec<(Rect, Gradient)> {
+    list.iter()
+        .filter_map(|c| match c {
+            PaintCommand::Gradient { rect, gradient } => Some((*rect, *gradient)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_gradient_is_one_command_between_the_background_and_the_border() {
+    let (top, bottom) = (Color::rgba(0, 0, 0, 200), Color::TRANSPARENT);
+    let (back, edge) = (Color::rgb(1, 2, 3), Color::rgb(9, 8, 7));
+    let gradient = Gradient::vertical(top, bottom);
+    let mut ui = Ui::new(Theme::retro());
+    let id = ui.add_root(
+        button("Ok"),
+        LayoutItem::size(Length::fixed(100.0), Length::fixed(30.0)),
+        Layer::Normal,
+        false,
+    );
+    let style = NodeStyle::filled(back)
+        .with_gradient(gradient)
+        .with_border(1.0, edge);
+    ui.set_style(id, Some(style)).unwrap();
+    update_with(&mut ui, UiInput::default(), 2.0, &MonospaceMeasure);
+    let r = rect(&ui, id);
+    let list = ui.paint_list(&MonospaceMeasure);
+    assert_eq!(gradients(&list), [(r, gradient)]);
+    let place = |wanted: &dyn Fn(&PaintCommand) -> bool| list.iter().position(wanted).unwrap();
+    let color = |wanted: Color| {
+        place(&move |c| matches!(c, PaintCommand::Rect { color, .. } if *color == wanted))
+    };
+    let shade = place(&|c| matches!(c, PaintCommand::Gradient { .. }));
+    assert!(place(&|c| matches!(c, PaintCommand::PushClip(_))) < color(back));
+    assert!(color(back) < shade && shade < color(edge));
+    // It is a background: a button on it has no fill of its own at rest.
+    ui.set_style(id, Some(NodeStyle::shaded(gradient))).unwrap();
+    let list = ui.paint_list(&MonospaceMeasure);
+    let fill = ui.theme().button;
+    let filled = |c: &PaintCommand| matches!(c, PaintCommand::Rect { color, .. } if *color == fill);
+    assert!(!list.iter().any(filled));
+    // One that cannot be seen is not painted.
+    let nothing = Gradient::vertical(Color::TRANSPARENT, Color::rgba(5, 5, 5, 0));
+    ui.set_style(id, Some(NodeStyle::shaded(nothing))).unwrap();
+    assert!(gradients(&ui.paint_list(&MonospaceMeasure)).is_empty());
+}
+
+#[test]
+fn a_gradient_follows_rounded_corners() {
+    let gradient = Gradient {
+        top_left: Color::rgba(0, 100, 0, 255),
+        top_right: Color::rgba(200, 100, 0, 255),
+        bottom_left: Color::rgba(0, 100, 200, 55),
+        bottom_right: Color::rgba(200, 100, 200, 55),
+    };
+    let mut ui = Ui::new(Theme::retro());
+    let id = ui.add_root(
+        panel(false, 0.0),
+        LayoutItem::size(Length::fixed(100.0), Length::fixed(50.0)),
+        Layer::Normal,
+        false,
+    );
+    let style = |style: NodeStyle| Some(style.with_radius(10.0));
+    ui.set_style(id, style(NodeStyle::shaded(gradient)))
+        .unwrap();
+    update(&mut ui, UiInput::default());
+    let r = rect(&ui, id);
+    let parts = gradients(&ui.paint_list(&MonospaceMeasure));
+    let rects: Vec<_> = parts.iter().map(|(rect, _)| *rect).collect();
+    assert!(rects.len() > 1);
+    assert_eq!(rects, quasar_ui::rounded_rect_spans(r, 10.0));
+    // Each part has the colours the whole gradient has there.
+    for (part, colors) in parts {
+        let points = [
+            (part.x, part.y),
+            (part.right(), part.y),
+            (part.x, part.bottom()),
+            (part.right(), part.bottom()),
+        ];
+        for ((x, y), color) in points.into_iter().zip(colors.corners()) {
+            let (across, down) = ((x - r.x) / r.width, (y - r.y) / r.height);
+            let expected = [200.0 * across, 100.0, 200.0 * down, 255.0 - 200.0 * down];
+            let got = [color.r, color.g, color.b, color.a].map(f32::from);
+            for (got, expected) in got.into_iter().zip(expected) {
+                assert!((got - expected).abs() <= 2.0, "{color:?} at {x}, {y}");
+            }
+        }
+    }
+    let sides = Gradient::horizontal(Color::BLACK, Color::WHITE);
+    let middle = sides.part(r, Rect::new(r.x + 50.0, r.y, 50.0, 10.0));
+    assert_eq!(middle.top_left, middle.bottom_left);
+    assert!((126..=128).contains(&middle.top_left.r));
+    assert_eq!(middle.top_right, Color::WHITE);
+}
+
+#[test]
+fn images_have_a_tint_and_sprites_need_no_size() {
+    let blue = Color::rgb(40, 90, 250);
+    let whole = |list: &[PaintCommand]| -> Vec<(u64, Rect, Option<Rect>, Color)> {
+        list.iter()
+            .filter_map(|c| match c {
+                PaintCommand::Sprite {
+                    image,
+                    rect,
+                    source,
+                    tint,
+                } => Some((*image, *rect, *source, *tint)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut ui = Ui::new(Theme::retro());
+    let item = LayoutItem::size(Length::fixed(24.0), Length::fixed(24.0));
+    let icon = Widget::Image {
+        image: 5,
+        source: None,
+        size: Vec2::new(24.0, 24.0),
+        tint: blue,
+    };
+    let icon = ui.add_root(icon, item, Layer::Normal, false);
+    update(&mut ui, UiInput::default());
+    let r = rect(&ui, icon);
+    assert_eq!(
+        whole(&ui.paint_list(&MonospaceMeasure)),
+        [(5, r, None, blue)]
+    );
+    // A picture from a file has the tint too, once it is there.
+    ui.set_picture(icon, Some(quasar_ui::Picture::new("a.png")))
+        .unwrap();
+    let loading = whole(&ui.paint_list(&MonospaceMeasure));
+    assert_eq!(loading, [(5, r, None, blue)]);
+    let ready = quasar_ui::PictureProgress::Ready {
+        image: 77,
+        width: 24,
+        height: 24,
+    };
+    ui.set_picture_progress(icon, ready).unwrap();
+    assert_eq!(
+        whole(&ui.paint_list(&MonospaceMeasure)),
+        [(77, r, None, blue)]
+    );
+
+    // The same as a background, and as a theme's sprite.
+    let slice = SpriteSlice::whole(8).with_tint(blue);
+    assert!(nine_slice(r, &slice, 1.0).is_empty());
+    let mut theme = Theme::retro();
+    theme.sprites.button = SpriteStyle::uniform(SpriteSlice::whole(3));
+    theme.sprites.text_input = SpriteStyle::uniform(SpriteSlice::whole(4));
+    let mut ui = Ui::new(theme);
+    let root = ui.add_root(panel(false, 0.0), LayoutItem::fill(), Layer::Normal, false);
+    ui.set_sprites(root, Some(SpriteStyle::uniform(slice)))
+        .unwrap();
+    let ok = ui.add_child(root, button("Ok"), item).unwrap();
+    let name = ui.add_child(root, text_input("x", false), item).unwrap();
+    update(&mut ui, UiInput::default());
+    let list = ui.paint_list(&MonospaceMeasure);
+    assert!(nine_slices(&list).is_empty());
+    assert_eq!(
+        whole(&list),
+        [
+            (8, rect(&ui, root), None, blue),
+            (3, rect(&ui, ok), None, Color::WHITE),
+            (4, rect(&ui, name), None, Color::WHITE),
+        ]
     );
 }

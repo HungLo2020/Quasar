@@ -166,7 +166,10 @@ records with its own vertex program (weather, sky, clouds, trails), use
 [render-3d README](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-3d/README.md#record-batches-with-your-own-program).
 The same renderer draws whole
 [models with your own shader and vertex format](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-3d/README.md#models-with-your-own-shader-and-vertex-format),
-in one list with the records.
+in one list with the records. It can also
+[draw through a mask](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-3d/README.md#draw-through-a-mask)
+(scopes, portals, cut-outs) and
+[compile shaders while the game keeps drawing](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-3d/README.md#compile-while-the-game-keeps-drawing).
 
 ## Decals
 
