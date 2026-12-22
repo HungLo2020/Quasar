@@ -58,7 +58,7 @@ library, not a pattern to follow.
 
 | Library | Components that use it | Only in the library | Still in the component |
 |---|---|---|---|
-| `quasar-physics` | `Body`, `Velocity`, `Force`, `Collider`, `Touching`, `Joint`, `Character`, `CharacterState`, `Vehicle`, `VehicleState`, `Wheel`, `WheelState`, `Seat`, `Sitting` | Raw Rapier handles, snapshots | Solid blocks of a `VoxelWorld` |
+| `quasar-physics` | `Body`, `Velocity`, `Force`, `Collider`, `Touching`, `Joint`, `Character`, `CharacterState`, `Vehicle`, `VehicleState`, `Wheel`, `WheelState`, `Seat`, `Sitting` | Raw Rapier handles, snapshots, smooth ground of voxels | |
 | `quasar-nav` | `Agent`, `AgentState` | Navigation meshes, flow fields | Finding where an agent fits, jumps and ladders, keeping agents apart |
 | `quasar-animation` | `Animation`, `AnimationState` | State machines, blending by a value | |
 | `quasar-audio` | `Sound`, `SoundState`, `SoundListener` | Limiter, headphone sound, random variation | |

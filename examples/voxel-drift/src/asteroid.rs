@@ -3,9 +3,10 @@
 use crate::GeometryUpdate;
 use quasar_jobs::JobPool;
 use quasar_math::{IVec3, Vec3};
-use quasar_physics::dim3::RigidPose3;
-use quasar_physics::rapier3d::pipeline::PhysicsWorld as RapierWorld;
-use quasar_physics::voxel3::VoxelColliders;
+use quasar_physics::rapier3d::prelude::{
+    ColliderBuilder, ColliderHandle, PhysicsWorld as RapierWorld,
+};
+use quasar_physics::voxel3::smooth_trimesh;
 use quasar_voxel::{
     Brush, BrushOp, BrushShape, ChannelId, Chunk, ChunkLayout, Cube32, EditBatch, EditOptions,
     Grid, GridId, Schema, Snapshot, StorageKind, Volume, VoxelSource, quantize_density,
@@ -123,7 +124,8 @@ pub struct Asteroid {
     /// Resident LOD nodes and the seam mask they were meshed with.
     resident: BTreeMap<LodNode, u8>,
     dirty_nodes: BTreeSet<LodNode>,
-    pub colliders: VoxelColliders,
+    /// The ground of each chunk that has any.
+    colliders: BTreeMap<[i32; 3], ColliderHandle>,
     pub triangles: BTreeMap<LodNode, usize>,
     pub collider_chunks: usize,
 }
@@ -172,7 +174,7 @@ impl Asteroid {
             roots,
             resident: BTreeMap::new(),
             dirty_nodes: BTreeSet::new(),
-            colliders: VoxelColliders::new_static(1.0, RigidPose3::IDENTITY),
+            colliders: BTreeMap::new(),
             triangles: BTreeMap::new(),
             collider_chunks: 0,
         }
@@ -208,8 +210,13 @@ impl Asteroid {
             .collect();
         for (c, handle) in jobs {
             let mesh = handle.wait().expect("collision mesh");
-            self.colliders
-                .rebuild_smooth(world, c, &mesh, c * CELLS as i32, 1.0);
+            if let Some(old) = self.colliders.remove(&c.to_array()) {
+                world.remove_collider(old);
+            }
+            if let Some(shape) = smooth_trimesh(&mesh, c * CELLS as i32, 1.0, 1.0) {
+                let made = world.insert_collider(ColliderBuilder::new(shape), None);
+                self.colliders.insert(c.to_array(), made);
+            }
         }
         self.collider_chunks = self.colliders.len();
     }
