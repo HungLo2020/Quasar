@@ -5,7 +5,9 @@ use super::wire::{self, FromHost, FromPlayer, Input, Inputs, Moves, Thing};
 use super::{Kinds, Outbox};
 use crate::saves::record::Placer;
 use crate::scenes::Scenes;
-use quasar_components::multiplayer::{EachPlayer, Mine, Owner, PlayerId, Replica, Shared};
+use quasar_components::multiplayer::{
+    EachPlayer, Elsewhere, Mine, Owner, PlayerId, Replica, Shared,
+};
 use quasar_components::{Origins, Resting, Transform};
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
@@ -296,6 +298,7 @@ impl Joined {
                         if let Some((_, all)) = root {
                             all.extend(&ids);
                         }
+                        self.dull(world, first);
                     } else {
                         self.trees.insert(ids[0], ids);
                         self.settle_owner(world, first);
@@ -376,6 +379,13 @@ impl Joined {
     /// Whether an entity and what is below it is ours now.
     fn settle_owner(&mut self, world: &mut World, entity: Entity) {
         let owner = world.get::<Owner>(entity).map(|o| o.0);
+        if owner.is_none() || owner == self.me {
+            let mut stack = vec![entity];
+            while let Some(entity) = stack.pop() {
+                stack.extend(world.get::<Children>(entity).into_iter().flatten());
+                world.entity_mut(entity).remove::<Elsewhere>();
+            }
+        }
         if owner.is_some() && owner == self.me {
             world
                 .entity_mut(entity)
@@ -408,6 +418,7 @@ impl Joined {
         let mut stack = vec![entity];
         while let Some(entity) = stack.pop() {
             stack.extend(world.get::<Children>(entity).into_iter().flatten());
+            world.entity_mut(entity).insert(Elsewhere);
             for name in SENSES {
                 let _ = reflect_remove(world, entity, name);
             }

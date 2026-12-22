@@ -23,7 +23,7 @@
 //! drawn and kept until the feature is released.
 use crate::runtime::{Extracted, RenderGraphPlugin, RenderSetup};
 use crate::{CameraOverride, Composer};
-use quasar_components::multiplayer::Elsewhere;
+use quasar_components::multiplayer::{Elsewhere, SeenByOthers};
 use quasar_components::render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Sprite, Text,
 };
@@ -137,6 +137,9 @@ fn order(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> std::cmp::Ordering {
     a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
 }
 
+/// Not what only others see.
+type Shown = Or<(Without<SeenByOthers>, With<Elsewhere>)>;
+
 /// `Extract`: copies the built-in components into a [`StandardFrame`].
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn extract_standard(
@@ -144,16 +147,19 @@ pub fn extract_standard(
     drawn: Option<Res<DrawnTransforms>>,
     viewed: Option<Res<ViewedLevel>>,
     cameras: Query<(Entity, &Camera, &GlobalTransform, &InLevel), Without<Elsewhere>>,
-    meshes: Query<(
-        Entity,
-        &Mesh,
-        &GlobalTransform,
-        &InLevel,
-        Option<(&Animation, &AnimationState)>,
-    )>,
-    sprites: Query<(Entity, &Sprite, &GlobalTransform, &InLevel)>,
+    meshes: Query<
+        (
+            Entity,
+            &Mesh,
+            &GlobalTransform,
+            &InLevel,
+            Option<(&Animation, &AnimationState)>,
+        ),
+        Shown,
+    >,
+    sprites: Query<(Entity, &Sprite, &GlobalTransform, &InLevel), Shown>,
     lights: Query<(Entity, &Light, &GlobalTransform, &InLevel)>,
-    texts: Query<(Entity, &Text, &GlobalTransform, &InLevel)>,
+    texts: Query<(Entity, &Text, &GlobalTransform, &InLevel), Shown>,
     root: Res<AssetRoot>,
     mut sheets: ResMut<SpriteSheets>,
 ) {

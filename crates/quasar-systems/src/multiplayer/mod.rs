@@ -57,7 +57,9 @@
 //! always true for one who plays alone. At the others the entities are
 //! copies ([`Replica`]) that follow, a moment later and smoothly. One's own
 //! player is not: it moves at once, and is put right if the host saw it
-//! otherwise.
+//! otherwise. That happens in small steps, which may push it a little into
+//! the ground or a wall: the physics components and the character get out
+//! of there by themselves, and a game with collisions of its own has to.
 //!
 //! Who joined changes nothing by himself. He sends what his player does
 //! ([`add_player_input`](MultiplayerAppExt::add_player_input)), and asks for

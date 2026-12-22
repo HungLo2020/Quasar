@@ -102,6 +102,8 @@ pub(super) fn note(world: &mut World) {
     if role == Role::Client {
         return;
     }
+    // A server that shares its world in its own way keeps what it has.
+    let nobody = role == Role::Server && world.resource::<Multiplayer>().is_host();
     let mut own = world.query_filtered::<(Entity, &EachPlayer), Own>();
     let own: Vec<(Entity, EachPlayer)> = own.iter(world).map(|(e, p)| (e, *p)).collect();
     let is_open = |world: &World, scene: &str| {
@@ -110,10 +112,19 @@ pub(super) fn note(world: &mut World) {
     };
     let mut templates = std::mem::take(&mut world.resource_mut::<Templates>().0);
     templates.retain(|t| {
-        let open = matches!(&t.source, Source::Node { scene, .. } if is_open(world, scene));
-        world.get_entity(t.entity).is_ok() || role == Role::Server && open
+        let open = match &t.source {
+            Source::Node { scene, .. } => is_open(world, scene),
+            Source::Made(_) => true,
+        };
+        world.get_entity(t.entity).is_ok() || nobody && open
     });
     let known: Vec<Entity> = templates.iter().map(|t| t.entity).collect();
+    if nobody {
+        // Whoever played here before goes, as nobody does now.
+        for entity in &known {
+            let _ = world.try_despawn(*entity);
+        }
+    }
     let mut new = own;
     new.retain(|(e, _)| !known.contains(e));
     new.sort_by_key(|(e, _)| *e);
@@ -142,7 +153,7 @@ pub(super) fn note(world: &mut World) {
             source,
             key,
         });
-        if role == Role::Server {
+        if nobody {
             world.entity_mut(entity).despawn();
         } else {
             world.entity_mut(entity).insert(Owner(PlayerId::HOST));

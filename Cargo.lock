@@ -6105,6 +6105,7 @@ dependencies = [
  "quasar-jobs",
  "quasar-math",
  "quasar-memory",
+ "quasar-net",
  "quasar-profile",
  "quasar-reflect",
  "quasar-render-graph",

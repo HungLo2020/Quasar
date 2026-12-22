@@ -7,7 +7,9 @@ use crate::terrain::Terrain;
 use crate::world::Rules;
 use quasar_components::position::Origins;
 use quasar_components::voxel::VoxelWorld;
-use quasar_components::{InLevel, LevelCommands, Levels, Mesh, Persistent, Resting, Transform};
+use quasar_components::{
+    InLevel, LevelCommands, Levels, Mesh, Persistent, Resting, Shared, Transform,
+};
 use quasar_core::noise::hash_u64;
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
@@ -29,7 +31,7 @@ const SIZE: (f32, f32) = (0.3, 0.7);
 
 /// Walks about, up and down single blocks.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[require(Transform, Persistent, Traveller)]
+#[require(Transform, Persistent, Traveller, Shared)]
 pub struct Creature {
     /// Radians to the right of north.
     pub heading: f32,

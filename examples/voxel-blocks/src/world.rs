@@ -126,6 +126,57 @@ pub struct Input {
     pub toggle_fly: bool,
 }
 
+/// What a player does in a tick (a component). Every computer makes it out
+/// of the [`Input`] of its own player, and the host gets it.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Steering {
+    pub forward: f32,
+    pub strafe: f32,
+    pub jump: bool,
+    pub descend: bool,
+    pub place: bool,
+    pub remove: bool,
+    /// Day becomes night, and night day.
+    pub switch_night: bool,
+    /// Where they look and what they hold. It says how it is, not what
+    /// changed, so that nothing is off when a word gets lost. `None` is as
+    /// before.
+    pub stance: Option<Stance>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stance {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub selected: usize,
+    pub flying: bool,
+}
+
+impl Input {
+    /// What `player` does with this input, with so many `slots` in the
+    /// hotbar.
+    pub fn steer(self, player: &Player, slots: usize) -> Steering {
+        let chosen = self.slot.filter(|s| *s < slots);
+        let chosen = chosen.unwrap_or(player.selected) as i32 + self.cycle;
+        Steering {
+            forward: self.forward,
+            strafe: self.strafe,
+            jump: self.jump,
+            descend: self.descend,
+            place: self.place && !self.remove,
+            remove: self.remove,
+            switch_night: false,
+            stance: Some(Stance {
+                yaw: player.yaw + self.look[0],
+                pitch: (player.pitch + self.look[1]).clamp(-1.55, 1.55),
+                selected: chosen.rem_euclid(slots.max(1) as i32) as usize,
+                flying: player.flying != self.toggle_fly,
+            }),
+        }
+    }
+}
+
 /// Who plays: its feet are at the entity's place, and its eyes are the
 /// camera below it in the scene.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -302,37 +353,38 @@ impl Rules {
 }
 
 impl Site<'_> {
-    /// One tick of the player at `at`: looking, moving, digging, building.
-    pub fn play(&mut self, player: &mut Player, at: &mut Vec3, input: Input) {
-        let slots = self.rules.content.hotbar.len();
-        if let Some(slot) = input.slot.filter(|s| *s < slots) {
-            player.selected = slot;
+    /// One tick of the player at `at`: looking and moving.
+    pub fn play(&self, player: &mut Player, at: &mut Vec3, steering: &Steering) {
+        if let Some(stance) = steering.stance {
+            // Another player's computer may say anything.
+            let last = self.rules.content.hotbar.len().saturating_sub(1);
+            player.selected = stance.selected.min(last);
+            player.yaw = stance.yaw;
+            player.pitch = stance.pitch.clamp(-1.55, 1.55);
+            if player.flying != stance.flying {
+                player.flying = stance.flying;
+                player.velocity = Vec3::ZERO;
+            }
         }
-        if input.cycle != 0 {
-            let next = player.selected as i32 + input.cycle;
-            player.selected = next.rem_euclid(slots as i32) as usize;
-        }
-        if input.toggle_fly {
-            player.flying = !player.flying;
-            player.velocity = Vec3::ZERO;
-        }
-        self.walk(player, at, input);
+        self.walk(player, at, steering);
         player.target = self.look(player, *at);
-        if input.remove {
+    }
+
+    /// Digs and builds what the player looks at.
+    pub fn work(&mut self, player: &mut Player, at: Vec3, steering: &Steering) {
+        if steering.remove {
             self.dig(player);
-        } else if input.place {
-            self.build(player, *at);
+        } else if steering.place {
+            self.build(player, at);
         }
     }
 
-    fn walk(&self, p: &mut Player, at: &mut Vec3, input: Input) {
+    fn walk(&self, p: &mut Player, at: &mut Vec3, input: &Steering) {
         let (voxels, rules) = (&*self.voxels, self.rules);
         // Water slows falls, and jumping swims up.
         let waist = self.base + (*at + Vec3::Y * 0.4).floor().as_ivec3();
         let wet = (0..rules.top()).contains(&waist.y)
             && rules.content.fluid[usize::from(voxels.volume().get(rules.ch.block, waist))];
-        p.yaw += input.look[0];
-        p.pitch = (p.pitch + input.look[1]).clamp(-1.55, 1.55);
         let (sy, cy) = p.yaw.sin_cos();
         let forward = Vec3::new(sy, 0.0, -cy);
         let right = Vec3::new(cy, 0.0, sy);
@@ -353,6 +405,18 @@ impl Site<'_> {
                 } else {
                     p.velocity.y.max(-SWIM)
                 };
+            }
+        }
+        if rules.collides(voxels, self.base, bounds(*at)) {
+            // Someone else's computer put it a little into the ground.
+            for lift in [at.y.floor() + 0.5, at.y.floor() + 1.0] {
+                let out = Vec3::new(at.x, lift, at.z);
+                if (0.0..=0.51).contains(&(lift - at.y))
+                    && !rules.collides(voxels, self.base, bounds(out))
+                {
+                    *at = out;
+                    break;
+                }
             }
         }
         let mut on_ground = false;

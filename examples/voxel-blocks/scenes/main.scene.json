@@ -15,6 +15,7 @@
           "darkness": 0.2,
           "corner_shade": 0.27
         },
+        "Shared": {"everywhere": true},
         "Persistent": null
       }
     },
@@ -23,6 +24,9 @@
       "components": {
         "Transform": {"translation": [8.5, 32, 8.5]},
         "Player": {"yaw": 0.6, "pitch": -0.25},
+        "Steering": {},
+        "EachPlayer": {},
+        "Shared": {"except": ["Player"]},
         "Traveller": null,
         "MovingOrigin": {},
         "Persistent": null
@@ -38,6 +42,24 @@
           "clear_color": [0.7, 0.83, 0.96, 1],
           "ambient": [0.8, 0.8, 0.8]
         }
+      }
+    },
+    {
+      "id": "head",
+      "parent": "eyes",
+      "components": {
+        "Transform": {"translation": [0, 0, 0], "scale": [0.45, 0.45, 0.45]},
+        "Mesh": {"color": [0.9, 0.7, 0.55, 1]},
+        "SeenByOthers": null
+      }
+    },
+    {
+      "id": "body",
+      "parent": "player",
+      "components": {
+        "Transform": {"translation": [0, 0.7, 0], "scale": [0.55, 1.4, 0.3]},
+        "Mesh": {"color": [0.2, 0.45, 0.75, 1]},
+        "SeenByOthers": null
       }
     },
     {
@@ -73,6 +95,7 @@
       "components": {
         "Transform": {},
         "VoxelWorld": {"terrain": "deep", "seed": 45324, "bottom": 0, "height": 80, "distance": 7, "darkness": 0.3, "corner_shade": 0.27},
+        "Shared": {"everywhere": true},
         "Persistent": null
       }
     },

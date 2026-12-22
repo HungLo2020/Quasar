@@ -90,3 +90,15 @@ pub struct Replica;
 /// entities of others and everything below them.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Elsewhere;
+
+/// Only the other players see the picture of this entity: the body of who
+/// looks out of its eyes.
+///
+/// ```json
+/// {"id": "body", "parent": "player", "components": {"SeenByOthers": null, "Mesh": {}, "Transform": {}}}
+/// ```
+///
+/// It is for a [`Mesh`](crate::Mesh), [`Sprite`](crate::Sprite) or
+/// [`Text`](crate::Text). Who plays alone never sees it.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenByOthers;

@@ -73,7 +73,7 @@ pub use light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
 pub use liquid::{Floats, InLiquid};
 pub use look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
-pub use multiplayer::{EachPlayer, Elsewhere, Mine, Owner, PlayerId, Shared};
+pub use multiplayer::{EachPlayer, Elsewhere, Mine, Owner, PlayerId, SeenByOthers, Shared};
 pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
 pub use particles::{ParticleEffect, Particles};
 pub use position::{MovingOrigin, OriginAppExt, OriginMoved, Origins, WorldPosition};
@@ -145,6 +145,8 @@ impl Plugin for ComponentsPlugin {
             .register_component::<EachPlayer>()
             .with_default::<EachPlayer>()
             .register_component::<Owner>()
+            .register_component::<SeenByOthers>()
+            .with_default::<SeenByOthers>()
             .register_component::<Camera>()
             .with_default::<Camera>()
             .register_component::<Mesh>()

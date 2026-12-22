@@ -541,6 +541,7 @@ fn spatial((position, reach): ([f32; 3], f32)) -> SpatialConfig {
 
 /// Where the game is heard from, and whether it is flat: then how far
 /// something is in front of the camera doesn't matter.
+#[allow(clippy::type_complexity)]
 fn ears(
     listeners: &Query<
         (Entity, &GlobalTransform, &InLevel),

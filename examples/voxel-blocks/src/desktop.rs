@@ -1,6 +1,7 @@
 //! The game in a window. The engine's runner has the loop; here is what is
 //! special about this one: the captured mouse, full screen, and measuring.
 use quasar_app::AppConfig;
+use quasar_components::Mine;
 use quasar_diagnostics::{Diagnostics, Field, Level};
 use quasar_input::Key;
 use quasar_profile::{FrameProfiler, FrameSample, RendererStats};
@@ -18,6 +19,8 @@ use voxel_blocks::{BlocksError, Result};
 pub fn run(mut settings: Settings, diagnostics: Diagnostics) -> Result<()> {
     // Whoever asks for a world, or watches, is not shown the menu.
     settings.menu = settings.world.is_none()
+        && settings.host.is_none()
+        && settings.join.is_none()
         && settings.scene.is_none()
         && settings.remote.is_none()
         && !(settings.autoplay || settings.travel || settings.benchmark);
@@ -95,7 +98,11 @@ fn hold_the_mouse(
 #[derive(Resource)]
 struct Log(Diagnostics);
 
-fn finished(log: Res<Log>, worlds: Query<&Voxels>, players: Query<&voxel_blocks::world::Player>) {
+fn finished(
+    log: Res<Log>,
+    worlds: Query<&Voxels>,
+    players: Query<&voxel_blocks::world::Player, With<Mine>>,
+) {
     let (Some(voxels), Some(player)) = (worlds.iter().next(), players.iter().next()) else {
         return;
     };

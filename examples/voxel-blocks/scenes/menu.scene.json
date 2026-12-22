@@ -65,6 +65,38 @@
       }
     },
     {
+      "id": "friends",
+      "parent": "menu",
+      "components": {
+        "UiPanel": {"layout": "row", "align": "center", "padding": 8, "gap": 10}
+      }
+    },
+    {
+      "id": "address",
+      "name": "address",
+      "parent": "friends",
+      "components": {
+        "UiPlace": {"size": [350, 0]},
+        "UiTextBox": {"hint": "Address of a friend's game", "action": "join", "limit": 80}
+      }
+    },
+    {
+      "id": "join",
+      "parent": "friends",
+      "components": {
+        "UiButton": {"text": "Join", "action": "join"}
+      }
+    },
+    {
+      "id": "others",
+      "name": "others",
+      "parent": "friends",
+      "components": {
+        "UiPlace": {"size": [260, 0]},
+        "UiLabel": {"text": "", "size": 14}
+      }
+    },
+    {
       "id": "quit",
       "parent": "menu",
       "components": {
