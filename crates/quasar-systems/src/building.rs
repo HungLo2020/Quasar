@@ -170,6 +170,20 @@ pub struct BuildMode {
     pub ghost: Option<Ghost>,
     /// The piece the player points at, to remove for example.
     pub target: Option<Entity>,
+    /// What [`BuildAction::Undo`] would do.
+    pub undo: Option<Undo>,
+}
+
+/// The step to take back next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Undo {
+    /// Name of the piece.
+    pub kind: String,
+    /// It was removed and would be built anew. Or else it was built and
+    /// would go.
+    pub builds: bool,
+    /// The piece that would go.
+    pub entity: Option<Entity>,
 }
 
 impl Default for BuildMode {
@@ -186,6 +200,7 @@ impl Default for BuildMode {
             colors: [[0.3, 1.0, 0.45, 0.45], [1.0, 0.25, 0.2, 0.45]],
             ghost: None,
             target: None,
+            undo: None,
         }
     }
 }
@@ -766,6 +781,11 @@ fn act(world: &mut World) {
                 BuildAction::Undo => shop.undo(world),
             }
         }
+        world.resource_mut::<BuildMode>().undo = shop.history.last().map(|step| Undo {
+            kind: step.kind.clone(),
+            builds: !step.built,
+            entity: step.entity.filter(|_| step.built),
+        });
     });
 }
 

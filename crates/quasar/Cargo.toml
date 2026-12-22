@@ -46,6 +46,8 @@ nav = ["dep:quasar-nav"]
 navigation = ["nav", "systems", "quasar-systems/navigation"]
 text = ["dep:quasar-text"]
 ui = ["dep:quasar-ui"]
+# Pieces that preview, snap and are placed. Needs `physics-2d` or `physics-3d` too.
+building = ["systems", "scene", "quasar-systems/building"]
 # The on-screen UI components (`UiPanel`, `UiButton`...).
 game-ui = ["ui", "systems", "quasar-systems/ui"]
 audio = ["dep:quasar-audio"]
@@ -70,7 +72,7 @@ reflect = ["dep:quasar-reflect", "quasar-reflect/tools", "tools"]
 scene = ["dep:quasar-scene", "quasar-scene/ecs", "quasar-scene/tools", "reflect"]
 components = ["dep:quasar-components", "reflect"]
 # What makes the components work; its parts are `physics-2d`, `physics-3d`,
-# `navigation`, `sound`, `tilemap`, `sprites` and `game-ui`.
+# `navigation`, `building`, `sound`, `tilemap`, `sprites` and `game-ui`.
 systems = ["dep:quasar-systems", "components"]
 world = ["dep:quasar-world", "quasar-world/runtime", "components"]
 voxel-world = ["dep:quasar-voxel-world", "world", "voxel"]

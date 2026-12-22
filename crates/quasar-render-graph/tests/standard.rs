@@ -91,6 +91,20 @@ fn extract_copies_the_components_in_a_stable_order() {
     }
 }
 
+/// Scaled to nothing, something is not drawn and does no harm.
+#[test]
+fn what_has_no_size_is_left_out() {
+    let mut app = app();
+    for scale in [[0.0; 3], [1.0, 0.0, 1.0], [f32::NAN; 3]] {
+        let mut place = Transform::default();
+        place.scale = scale.into();
+        app.world_mut().spawn((place, Mesh::default()));
+    }
+    let snapshot = extract(&mut app);
+    let frame = snapshot.get::<StandardFrame>().unwrap();
+    assert_eq!(frame.meshes.len(), 1);
+}
+
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
 fn draws_meshes_sprites_and_text() {

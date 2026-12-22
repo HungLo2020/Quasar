@@ -3101,6 +3101,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "outpost"
+version = "0.2.52"
+dependencies = [
+ "quasar",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "owned_ttf_parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,50 @@
+{
+  "wood": {
+    "name": "Wood",
+    "tip": "From trees. For nearly everything.",
+    "image": "items.png",
+    "area": [0, 0, 16, 16],
+    "smooth": false,
+    "stack": 50
+  },
+  "stone": {
+    "name": "Stone",
+    "tip": "From rocks. Holds a floor up.",
+    "image": "items.png",
+    "area": [16, 0, 16, 16],
+    "smooth": false,
+    "stack": 50
+  },
+  "floor": {
+    "name": "Floor",
+    "tip": "Joins other floors, or lies on walls as a roof.",
+    "image": "items.png",
+    "area": [32, 0, 16, 16],
+    "smooth": false,
+    "stack": 20
+  },
+  "wall": {
+    "name": "Wall",
+    "tip": "Stands on the edge of a floor.",
+    "image": "items.png",
+    "area": [48, 0, 16, 16],
+    "smooth": false,
+    "stack": 20
+  },
+  "doorway": {
+    "name": "Doorway",
+    "tip": "A wall with a door in it.",
+    "image": "items.png",
+    "area": [64, 0, 16, 16],
+    "smooth": false,
+    "stack": 20
+  },
+  "chest": {
+    "name": "Chest",
+    "tip": "Room for twelve stacks.",
+    "image": "items.png",
+    "area": [80, 0, 16, 16],
+    "smooth": false,
+    "stack": 5
+  }
+}

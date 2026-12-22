@@ -118,6 +118,10 @@ pub use vulkanic_gal as gal;
 /// The runtime prelude (which includes the ECS prelude), plus the tools and
 /// test harness when enabled.
 pub mod prelude {
+    #[cfg(feature = "components")]
+    pub use quasar_components::items::{
+        DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems,
+    };
     #[cfg(feature = "render")]
     pub use quasar_components::look::{Fog, Look, LookQuality, ToneCurve};
     #[cfg(feature = "render")]
@@ -131,7 +135,7 @@ pub mod prelude {
     #[cfg(feature = "game-ui")]
     pub use quasar_components::ui::{
         UiAction, UiAlign, UiAnchor, UiBar, UiButton, UiChoice, UiLabel, UiLayout, UiPanel,
-        UiPicture, UiPlace, UiSettings, UiSlider, UiTextBox, UiToggle,
+        UiPicture, UiPlace, UiSettings, UiSlider, UiSlot, UiSlots, UiTextBox, UiTip, UiToggle,
     };
     #[cfg(feature = "components")]
     pub use quasar_components::{
@@ -145,6 +149,14 @@ pub mod prelude {
     #[cfg(feature = "render")]
     pub use quasar_render_graph::standard::StandardRenderPlugin;
     pub use quasar_runtime::prelude::*;
+    #[cfg(all(
+        feature = "building",
+        any(feature = "physics-2d", feature = "physics-3d")
+    ))]
+    pub use quasar_systems::building::{
+        Aim, BuildAction, BuildMode, BuildPlugin, BuildSystems, Built, Piece, PieceKind,
+        PieceKinds, Unbuilt,
+    };
     #[cfg(all(
         feature = "navigation",
         any(feature = "physics-2d", feature = "physics-3d")

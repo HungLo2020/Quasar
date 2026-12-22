@@ -17,6 +17,9 @@ so tools, scenes, streaming and replication can work with any game.
   (`Particles`) and `look` (`Look`: fog, bloom and colors).
 * `physics`: `Body`, `Collider`, `Character`, `Joint`..., moved by
   `quasar-systems`.
+* `items`: `Inventory`, stacks of items in slots, and `ItemKinds`.
+* `building`: `Piece` and `PieceKinds`, what players put together, built by
+  `quasar-systems`.
 * `navigation`: `Agent`, which finds its own way, steered by
   `quasar-systems`.
 * `sound`: `Sound`, played by `quasar-systems`.

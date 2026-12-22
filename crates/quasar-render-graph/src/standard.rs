@@ -113,6 +113,13 @@ fn cols(g: &GlobalTransform) -> [[f32; 4]; 4] {
     GMat4::from(g.0).to_cols_array_2d()
 }
 
+/// Whether something has a size in every direction; without one there is
+/// nothing to see, and no way to light it.
+fn has_size(g: &GlobalTransform) -> bool {
+    let size = g.0.matrix3.determinant().abs();
+    size.is_finite() && size > f32::EPSILON * 1e-3
+}
+
 fn order(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> std::cmp::Ordering {
     a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
 }
@@ -156,6 +163,7 @@ pub fn extract_standard(
             }),
         meshes: meshes
             .iter()
+            .filter(|(_, _, g, _)| has_size(g))
             .map(|(e, m, g, animation)| MeshItem {
                 mesh: m.clone(),
                 world: cols(&at(e, g)),
@@ -204,6 +212,7 @@ pub fn extract_standard(
             .collect(),
         texts: texts
             .iter()
+            .filter(|(_, _, g)| has_size(g))
             .map(|(e, t, g)| TextItem {
                 text: t.clone(),
                 world: cols(&at(e, g)),

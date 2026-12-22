@@ -310,6 +310,8 @@ fn remove_and_undo() {
     assert_eq!(game.build().target, Some(chest));
     game.send(BuildAction::Remove(chest));
     assert_eq!(game.log(), "+chest +chest -chest");
+    let undo = game.build().undo.clone().unwrap();
+    assert_eq!((undo.kind.as_str(), undo.builds), ("chest", true));
     assert_eq!(game.pieces().len(), 1);
     // Back, then the second away, then the first.
     game.send(BuildAction::Undo);

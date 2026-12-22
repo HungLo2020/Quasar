@@ -597,7 +597,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-voxel-world -p quasar-brush -p quasar-bridge -p host-driven -p quasar-replicate -p quasar-script
                     cargo test --locked -p quasar-script --all-features
                     cargo test --locked -p quasar-systems --all-features
-                    for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap particles sprites sound sound-device ui; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
+                    for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap building,physics-2d building,physics-3d particles sprites sound sound-device ui; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
                     cargo test --locked -p quasar-editor --all-features
                     cargo test --locked -p quasar-memory --all-features
                     cargo run --locked --release -p quasar-memory --example memory_benchmark -- --quick
@@ -606,6 +606,8 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     xvfb-run -a cargo run --locked -p quasar-editor --features gui -- gui --scene /tmp/quasar-editor-smoke.scene.json --frames 30
                     cargo test --locked -p island-chase -- --include-ignored --test-threads=1
                     cargo clippy --locked -p island-chase --all-targets -- -D warnings
+                    cargo test --locked -p outpost -- --include-ignored --test-threads=1
+                    cargo clippy --locked -p outpost --all-targets -- -D warnings
                     xvfb-run -a cargo test --locked -p quasar-render-graph --all-features -- --include-ignored --test-threads=1
                     cargo test --locked -p quasar-ecs --all-features
                     cargo test --locked -p quasar-scene
