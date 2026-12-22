@@ -130,6 +130,27 @@ pub fn nodes(scene: &Scene) -> impl Iterator<Item = &str> + Clone {
     scene.nodes.iter().filter(has).map(|n| n.id.as_str())
 }
 
+/// The block world that is meant when nobody names one: the only one, or the
+/// only one that is not in a level of its own.
+pub fn usual(scene: &Scene) -> Option<&str> {
+    let in_level = |id: &str| {
+        let mut next = scene.node(id);
+        while let Some(node) = next {
+            if node.components.contains_key("Level") {
+                return true;
+            }
+            next = node.parent.as_ref().and_then(|p| scene.node(p));
+        }
+        false
+    };
+    let all: Vec<&str> = nodes(scene).collect();
+    let main: Vec<&str> = all.iter().copied().filter(|id| !in_level(id)).collect();
+    match (&all[..], &main[..]) {
+        ([only], _) | (_, [only]) => Some(only),
+        _ => None,
+    }
+}
+
 /// Where a node is, for its cells.
 pub fn place(editor: &Editor, node: &str) -> Xform {
     let scene = editor.scene();

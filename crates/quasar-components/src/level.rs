@@ -187,6 +187,11 @@ impl Levels<'_, '_> {
         self.levels.get(level.0?).ok().map(|(_, l)| l)
     }
 
+    /// What code calls a level; nothing for the main one.
+    pub fn name(&self, level: InLevel) -> &str {
+        self.get(level).map_or("", |l| &l.name)
+    }
+
     /// All but the main one, in the order they run.
     pub fn iter(&self) -> impl Iterator<Item = (InLevel, &Level)> {
         let mut all: Vec<_> = self.levels.iter().collect();
@@ -404,6 +409,13 @@ fn rest(
             }
         }
     }
+}
+
+/// Puts levels to rest and wakes them now, instead of before the next tick:
+/// for a world that was just made and is looked at before it runs.
+pub fn rest_now(world: &mut World) {
+    let done = world.run_system_cached(rest);
+    debug_assert!(done.is_ok(), "{done:?}");
 }
 
 /// Finds the [`ViewedLevel`].

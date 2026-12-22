@@ -147,6 +147,19 @@ pub struct OnEnter<S: States>(pub S);
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OnExit<S: States>(pub S);
 
+/// Whether a schedule is an [`OnEnter`] or [`OnExit`] of any kind of state.
+/// The systems of those run in the order they were added in: what the engine
+/// does when a state starts comes before what the game does with it.
+pub fn is_transition<L: ScheduleLabel>(_: &L) -> bool {
+    #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+    struct Any;
+    impl States for Any {}
+    let kind = |name: &'static str| name.split('<').next();
+    let label = kind(std::any::type_name::<L>());
+    label == kind(std::any::type_name::<OnEnter<Any>>())
+        || label == kind(std::any::type_name::<OnExit<Any>>())
+}
+
 /// A run condition: whether the game is in `state`, on top or below. A game
 /// with a pause menu over it is still in its own state.
 ///

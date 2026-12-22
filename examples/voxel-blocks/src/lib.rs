@@ -8,8 +8,10 @@
 //! `scenes/main.scene.json` its world. What the engine can't know, the
 //! blocks, the terrain and the rules, is here.
 pub mod content;
+pub mod creatures;
 pub mod game;
 mod hud;
+pub mod menu;
 pub mod net;
 pub mod server;
 pub mod session;
@@ -20,10 +22,11 @@ pub mod world;
 
 use quasar_diagnostics::{Diagnostics, Level};
 use quasar_math::Vec3;
+use quasar_systems::saves::Saves;
 use quasar_voxel_world::live::VoxelTimings;
 use session::Session;
 use settings::Settings;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 pub struct BlocksError(String);
@@ -86,7 +89,22 @@ fn percentile(samples: &[f64], p: f64) -> f64 {
 }
 
 /// Plays `--ticks` ticks without a window and prints what came of it.
-fn run_ticks(settings: Settings, diagnostics: &Diagnostics) -> Result<()> {
+fn run_ticks(mut settings: Settings, diagnostics: &Diagnostics) -> Result<()> {
+    // Creatures sleep in a world that is saved, so crossing one does it all.
+    let crossing = settings.travel && settings.creatures.is_some() && settings.world.is_none();
+    if crossing {
+        let folder = format!("voxel-blocks-crossing-{}", std::process::id());
+        settings.saves = Some(std::env::temp_dir().join(folder));
+        settings.world = Some("crossing".into());
+    }
+    let ran = run_world(&settings, diagnostics);
+    if let Some(folder) = settings.saves.filter(|_| crossing) {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    ran
+}
+
+fn run_world(settings: &Settings, diagnostics: &Diagnostics) -> Result<()> {
     let mut game = game::VoxelBlocks::new(settings.clone())?;
     game.draws = settings.screenshot.is_some();
     let started = Instant::now();
@@ -97,6 +115,12 @@ fn run_ticks(settings: Settings, diagnostics: &Diagnostics) -> Result<()> {
     let settle_stages = session.timings();
     // Travel measures the real loop: loading and meshing in the background.
     session.set_wait(!settings.travel);
+    if settings.travel {
+        // And saving, as often as nobody would.
+        let mut saves = session.app.world_mut().resource_mut::<Saves>();
+        saves.background = Some(true);
+        saves.autosave = Some(Duration::from_secs(4));
+    }
     diagnostics.event_with(
         Level::Info,
         "voxel-blocks.app",
@@ -131,10 +155,30 @@ fn run_ticks(settings: Settings, diagnostics: &Diagnostics) -> Result<()> {
         p.z,
         session.state_hash()
     );
+    if settings.creatures.is_some() {
+        let (awake, asleep, born) = creatures::census(session.app.world_mut());
+        println!("voxel-blocks creatures awake={awake} asleep={asleep} born={born}");
+    }
+    if let Some(slot) = &settings.world {
+        let world = session.app.world_mut();
+        quasar_systems::saves::save_now(world).map_err(err)?;
+        // Every creature is in it, awake or asleep with its land.
+        let saved = world.resource::<Saves>().slots().newest(slot);
+        let saved = saved
+            .map_err(err)?
+            .ok_or_else(|| err("nothing was saved"))?;
+        let saved = creatures::count_saved(&saved.path).map_err(err)?;
+        let (.., born) = creatures::census(world);
+        println!("voxel-blocks world saved_creatures={saved}");
+        if saved as u64 != born {
+            return Err(err(format!("{born} creatures became {saved}")));
+        }
+    }
     let mean = samples.iter().sum::<f64>() / samples.len().max(1) as f64;
     let p99 = percentile(&samples, 0.99);
+    let max = percentile(&samples, 1.0);
     println!(
-        "voxel-blocks settle_ms={settle_ms:.1} meshes_built={} tick_mean_ms={mean:.3} tick_p99_ms={p99:.3}",
+        "voxel-blocks settle_ms={settle_ms:.1} meshes_built={} tick_mean_ms={mean:.3} tick_p99_ms={p99:.3} tick_max_ms={max:.3}",
         s.meshes_built
     );
     for (label, t) in [
@@ -158,7 +202,7 @@ fn run_ticks(settings: Settings, diagnostics: &Diagnostics) -> Result<()> {
     );
     let mut prepare_us = None;
     if let Some(path) = &settings.screenshot {
-        let us = save_screenshot(&mut session, &settings, path)?;
+        let us = save_screenshot(&mut session, settings, path)?;
         println!("screenshot={} prepare_us={us:.1}", path.display());
         prepare_us = Some(us);
     }

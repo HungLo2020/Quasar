@@ -227,6 +227,29 @@ fn scenes_beside_each_other() {
 }
 
 #[test]
+fn closing_all_takes_what_was_spawned_since_too() {
+    let mut app = app();
+    open_now(app.world_mut(), "one").unwrap();
+    let world = app.world_mut();
+    let bullet = world.spawn(Transform::IDENTITY).id();
+    let luggage = world.spawn((Transform::IDENTITY, Keep)).id();
+    // On its way, so it is called off.
+    scenes(&mut app).add("house");
+    scenes(&mut app).close_all();
+    app.run_ticks(2);
+    assert_eq!(scenes(&mut app).names().count(), 0);
+    assert!(!scenes(&mut app).is_loading());
+    assert!(app.world().get_entity(bullet).is_err());
+    assert!(app.world().get_entity(luggage).is_ok());
+    let left = app
+        .world_mut()
+        .query::<&Transform>()
+        .iter(app.world())
+        .count();
+    assert_eq!(left, 1);
+}
+
+#[test]
 fn one_that_fails_changes_nothing() {
     let mut app = app();
     let wrong = Scene::builder("wrong").node("a", |n| n.component("Transform", json!("up")));

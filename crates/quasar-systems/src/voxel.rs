@@ -154,6 +154,8 @@ struct LoadNow;
 /// viewers, waiting for it: behind a loading screen, or before the first
 /// tick of a server or a test.
 pub fn load_now(world: &mut World) {
+    // Not what nobody is near.
+    quasar_components::level::rest_now(world);
     quasar_components::propagate_transforms(world);
     let mut loading = world.resource_mut::<VoxelLoading>();
     let before = std::mem::replace(&mut *loading, VoxelLoading::Wait);
@@ -219,7 +221,7 @@ pub struct VoxelProblem(pub String);
 /// What was built in a [`VoxelWorld`] when the game was saved, as the texts
 /// of [`VoxelChanges`]. The world starts with it, instead of with the changes
 /// it was designed with.
-#[cfg_attr(not(feature = "saves"), expect(dead_code))]
+#[cfg_attr(not(feature = "saves"), allow(dead_code))]
 #[derive(Component)]
 pub(crate) struct RestoredBlocks(pub Vec<String>);
 

@@ -14,7 +14,7 @@
       "parent": "info",
       "components": {
         "UiLabel": {
-          "text": "WASD move   Space jump   F fly   left click dig   right click build   1-9 or wheel choose   N night   F11 full screen   Esc quit",
+          "text": "WASD move   Space jump   F fly   left click dig   right click build   1-9 or wheel choose   N night   F11 full screen   Esc pause",
           "size": 14,
           "color": [0.92, 0.95, 0.98, 1]
         }

@@ -11,7 +11,7 @@ use quasar_components::Transform;
 use quasar_ecs::prelude::*;
 use quasar_math::{IVec3, Quat, Vec3};
 use quasar_voxel::{
-    AIR, BlockChannels, ChannelId, EditBatch, Orientation, RayHit, StorageKind, TieBreak, codec,
+    AIR, BlockChannels, ChannelId, EditBatch, Orientation, RayHit, StorageKind, codec,
 };
 use quasar_voxel_mesh::{
     BevelExtractor, BevelInput, BevelOptions, CatalogFaces, CatalogLayers, CatalogModels,
@@ -138,6 +138,8 @@ pub struct Player {
     pub pitch: f32,
     pub flying: bool,
     pub on_ground: bool,
+    /// It has a place in the world. A new player is put on the ground.
+    pub landed: bool,
     /// The slot of the hotbar in use.
     pub selected: usize,
     /// Blocks placed and dug so far.
@@ -156,6 +158,7 @@ impl Default for Player {
             pitch: -0.25,
             flying: false,
             on_ground: false,
+            landed: false,
             selected: 0,
             placed: 0,
             removed: 0,
@@ -216,6 +219,8 @@ pub struct Site<'a> {
     pub voxels: &'a mut Voxels,
     pub rules: &'a Rules,
     pub water: &'a mut Water,
+    /// The cell that places are counted from.
+    pub base: IVec3,
 }
 
 fn key(c: IVec3) -> (i32, i32, i32) {
@@ -248,13 +253,15 @@ impl Rules {
         self.terrain.shape.top()
     }
 
-    fn collides(&self, voxels: &Voxels, (min, max): (Vec3, Vec3)) -> bool {
+    /// Whether a box touches something solid. It is counted from the cell
+    /// `base`.
+    pub fn collides(&self, voxels: &Voxels, base: IVec3, (min, max): (Vec3, Vec3)) -> bool {
         let lo = min.floor().as_ivec3();
         let hi = (max - Vec3::splat(1e-4)).floor().as_ivec3();
         for y in lo.y..=hi.y {
             for z in lo.z..=hi.z {
                 for x in lo.x..=hi.x {
-                    let cell = IVec3::new(x, y, z);
+                    let cell = base + IVec3::new(x, y, z);
                     // Unloaded columns are solid so the player never falls out.
                     if !voxels.is_loaded(cell) {
                         return true;
@@ -321,7 +328,7 @@ impl Site<'_> {
     fn walk(&self, p: &mut Player, at: &mut Vec3, input: Input) {
         let (voxels, rules) = (&*self.voxels, self.rules);
         // Water slows falls, and jumping swims up.
-        let waist = (*at + Vec3::Y * 0.4).floor().as_ivec3();
+        let waist = self.base + (*at + Vec3::Y * 0.4).floor().as_ivec3();
         let wet = (0..rules.top()).contains(&waist.y)
             && rules.content.fluid[usize::from(voxels.volume().get(rules.ch.block, waist))];
         p.yaw += input.look[0];
@@ -352,11 +359,11 @@ impl Site<'_> {
         for axis in [1usize, 0, 2] {
             let mut next = *at;
             next[axis] += p.velocity[axis] * DT;
-            if rules.collides(voxels, bounds(next)) {
+            if rules.collides(voxels, self.base, bounds(next)) {
                 // Step up onto half blocks while walking.
                 if axis != 1 && p.on_ground && !p.flying {
                     let stepped = next + Vec3::Y * 0.51;
-                    if !rules.collides(voxels, bounds(stepped)) {
+                    if !rules.collides(voxels, self.base, bounds(stepped)) {
                         *at = stepped;
                         continue;
                     }
@@ -374,14 +381,11 @@ impl Site<'_> {
 
     fn look(&self, player: &Player, at: Vec3) -> Option<RayHit> {
         let fluid = &self.rules.content.fluid;
-        self.voxels.volume().raycast(
-            self.rules.ch.block,
-            at + Vec3::Y * EYE,
-            player.forward(),
-            REACH,
-            TieBreak::default(),
-            |_, b| b != AIR && !fluid[usize::from(b)],
-        )
+        let eye = at + Vec3::Y * EYE;
+        self.voxels
+            .raycast_from(self.base, eye, player.forward(), REACH, |b| {
+                b != AIR && !fluid[usize::from(b)]
+            })
     }
 
     fn build(&mut self, player: &mut Player, at: Vec3) {
@@ -396,7 +400,7 @@ impl Site<'_> {
         let id = content.hotbar[player.selected];
         let (min, max) = bounds(at);
         let h = content.collision[id as usize];
-        let c = cell.as_vec3();
+        let c = (cell - self.base).as_vec3();
         let in_the_way =
             h > 0.0 && min.cmplt(c + Vec3::new(1.0, h, 1.0)).all() && max.cmpgt(c).all();
         if in_the_way {
@@ -473,7 +477,7 @@ impl Site<'_> {
         if self.water.garden || self.rules.ch.showcase.is_none() {
             return;
         }
-        let p = at.floor().as_ivec3();
+        let p = self.base + at.floor().as_ivec3();
         let (cx, cz) = (p.x.div_euclid(EDGE), p.z.div_euclid(EDGE));
         let loaded = |x: i32, z: i32| self.voxels.has_column(cx + x, cz + z);
         if (-2..=2).all(|z| (-2..=2).all(|x| loaded(x, z))) {

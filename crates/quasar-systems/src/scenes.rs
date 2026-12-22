@@ -238,6 +238,7 @@ enum Kind {
     Open,
     Add,
     Close,
+    CloseAll,
 }
 
 enum Stage {
@@ -297,6 +298,20 @@ impl Scenes {
     ///
     /// What was asked for before and isn't there yet is forgotten.
     pub fn open(&mut self, scene: &str) -> &mut Request {
+        self.call_off();
+        self.ask(scene, Kind::Open)
+    }
+
+    /// Takes away all that [`open`](Self::open) does, and brings nothing:
+    /// back to the menu. Unlike [`close`](Self::close) this includes what
+    /// was spawned while the game ran.
+    pub fn close_all(&mut self) {
+        self.call_off();
+        self.ask("", Kind::CloseAll);
+    }
+
+    /// Forgets what isn't there yet.
+    fn call_off(&mut self) {
         // One that is there already is only waiting to say so.
         let settling = |r: &Request| matches!(r.stage, Stage::Settling(_));
         let queue = std::mem::take(&mut self.queue);
@@ -307,7 +322,6 @@ impl Scenes {
                 request.cancel();
             }
         }
-        self.ask(scene, Kind::Open)
     }
 
     /// Adds a scene to what is there.
@@ -316,14 +330,15 @@ impl Scenes {
     }
 
     /// Takes away the entities that came with a scene and those below them,
-    /// but for those with [`Keep`].
+    /// but for those with [`Keep`]. What was spawned since stays, unless it
+    /// is below one of them: see [`close_all`](Self::close_all).
     pub fn close(&mut self, name: &str) {
         self.ask(name, Kind::Close);
     }
 
     fn ask(&mut self, scene: &str, kind: Kind) -> &mut Request {
         let scene = scene.strip_suffix(ENDING).unwrap_or(scene);
-        if self.queue.is_empty() || kind == Kind::Open {
+        if self.queue.is_empty() || matches!(kind, Kind::Open | Kind::CloseAll) {
             self.failed = false;
         }
         self.queue.push_back(Request {
@@ -587,6 +602,9 @@ pub(crate) fn step(world: &mut World) {
             let name = first.name.clone();
             clear(world, Some(&name), false);
             world.resource_mut::<Scenes>().open.remove(&name);
+        } else if first.kind == Kind::CloseAll {
+            clear(world, None, false);
+            world.resource_mut::<Scenes>().open.clear();
         } else if let Stage::Settling(nodes) = &first.stage {
             if !world.resource::<Scenes>().waits.is_empty() {
                 break;
@@ -673,7 +691,7 @@ fn fail(world: &mut World, name: String, problem: String) {
 
 /// Reads on in the background, without waiting.
 fn advance(request: &mut Request, reader: &Reader, preloads: &Preloads, pool: &JobPool) {
-    if request.kind == Kind::Close {
+    if matches!(request.kind, Kind::Close | Kind::CloseAll) {
         return;
     }
     request.stage = match std::mem::replace(&mut request.stage, Stage::Asked) {

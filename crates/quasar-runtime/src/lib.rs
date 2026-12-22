@@ -45,8 +45,8 @@
 //! time in exactly the order they were added, which parity simulations need.
 //! Exclusive systems (`fn(&mut World)`) take the whole world in any mode.
 //!
-//! `Startup`, `Shutdown`, `TickEnd` and `PreFrame` are ordered; `Render` is
-//! single-threaded.
+//! `Startup`, `Shutdown`, `TickEnd`, `PreFrame`, `OnEnter` and `OnExit` are
+//! ordered; `Render` is single-threaded.
 //!
 //! # Deterministic mode
 //!

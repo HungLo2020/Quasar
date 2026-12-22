@@ -455,8 +455,9 @@ impl Saves {
         name.clone_into(&mut self.name);
     }
 
-    /// The game is over, and nothing is saved any more: back in the menu. A
-    /// save that was asked for is still made.
+    /// The game is over, and nothing is saved any more: back in the menu.
+    /// To save it one last time, call [`save`](Self::save), wait until
+    /// [`is_saving`](Self::is_saving) says no, and leave then.
     pub fn leave(&mut self) {
         self.slot = None;
         self.name.clear();

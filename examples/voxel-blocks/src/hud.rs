@@ -2,23 +2,15 @@
 //! (`scenes/hud.scene.json`).
 use crate::showcase;
 use crate::world::{Player, Rules};
-use quasar_components::Transform;
 use quasar_components::ui::{UiAlign, UiLabel, UiLayout, UiPanel, UiPlace};
+use quasar_components::{InLevel, Origins, Transform};
 use quasar_ecs::prelude::*;
 use quasar_render_graph::standard::VoxelDrawing;
-use quasar_scene::{NoAssets, Scene};
 use quasar_systems::voxel::Voxels;
-
-const HUD: &str = include_str!("../scenes/hud.scene.json");
 
 /// One slot of the hotbar.
 #[derive(Component)]
 pub(crate) struct Slot(usize);
-
-pub(crate) fn show(world: &mut World) {
-    let scene = Scene::from_text(HUD).expect("the hud's scene");
-    quasar_scene::ecs::instantiate(world, &scene, &NoAssets).expect("the hud's scene");
-}
 
 /// What the player looks at.
 fn describe(player: &Player, voxels: &Voxels, rules: &Rules) -> String {
@@ -47,23 +39,28 @@ fn describe(player: &Player, voxels: &Voxels, rules: &Rules) -> String {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update(
     drawing: Res<VoxelDrawing>,
-    worlds: Query<(&Voxels, &Rules)>,
-    players: Query<(&Player, &Transform)>,
+    worlds: Query<(&Voxels, &Rules, &InLevel)>,
+    players: Query<(&Player, &Transform, &InLevel)>,
+    origins: Res<Origins>,
     mut labels: Query<(&Name, &mut UiLabel)>,
     mut slots: Query<(&Slot, &mut UiPanel)>,
     hotbars: Query<(Entity, &Name), With<UiPanel>>,
     mut commands: Commands,
 ) {
-    let (Some((voxels, rules)), Some((player, at))) = (worlds.iter().next(), players.iter().next())
-    else {
+    let Some((player, at, level)) = players.iter().next() else {
+        return;
+    };
+    let Some((voxels, rules, _)) = worlds.iter().find(|(.., l)| *l == level) else {
         return;
     };
     for (name, mut label) in &mut labels {
         let text = match name.as_str() {
             "numbers" => {
-                let (p, s, drawn) = (at.translation, voxels.stats(), drawing.stats());
+                let p = origins.to_world(*level, at.translation);
+                let (s, drawn) = (voxels.stats(), drawing.stats());
                 format!(
                     "At {:.1}, {:.1}, {:.1}   columns {}   chunks {}   meshed {}   waiting {}   quads {}   visible {}   draws {}   prepared in {:.0} us",
                     p.x,

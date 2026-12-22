@@ -103,7 +103,7 @@ impl TileGrid {
 }
 
 /// The tiles that were changed when the game was saved.
-#[cfg_attr(not(feature = "saves"), expect(dead_code))]
+#[cfg_attr(not(feature = "saves"), allow(dead_code))]
 #[derive(Component)]
 pub struct RestoredTiles(pub(crate) GridChanges);
 

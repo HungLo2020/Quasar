@@ -1,0 +1,75 @@
+{
+  "format": 1,
+  "name": "menu",
+  "nodes": [
+    {
+      "id": "menu",
+      "components": {
+        "UiPlace": {"anchor": "center", "size": [760, 620]},
+        "UiPanel": {"align": "stretch", "padding": 24, "gap": 12, "menu": true}
+      }
+    },
+    {
+      "id": "title",
+      "parent": "menu",
+      "components": {
+        "UiLabel": {"text": "Voxel Blocks", "size": 40, "align": "center"}
+      }
+    },
+    {
+      "id": "worlds",
+      "name": "worlds",
+      "parent": "menu",
+      "components": {
+        "UiPlace": {"fill": [true, true]},
+        "UiPanel": {"align": "stretch", "padding": 4, "gap": 8, "scroll": true, "color": [0, 0, 0, 0.3]}
+      }
+    },
+    {
+      "id": "new",
+      "parent": "menu",
+      "components": {
+        "UiPanel": {"layout": "row", "align": "center", "padding": 8, "gap": 10}
+      }
+    },
+    {
+      "id": "name",
+      "name": "name",
+      "parent": "new",
+      "components": {
+        "UiPlace": {"size": [190, 0]},
+        "UiTextBox": {"hint": "New world", "limit": 40}
+      }
+    },
+    {
+      "id": "seed",
+      "name": "seed",
+      "parent": "new",
+      "components": {
+        "UiPlace": {"size": [150, 0]},
+        "UiTextBox": {"hint": "Seed", "limit": 40}
+      }
+    },
+    {
+      "id": "mountains",
+      "parent": "new",
+      "components": {
+        "UiToggle": {"text": "Mountains"}
+      }
+    },
+    {
+      "id": "create",
+      "parent": "new",
+      "components": {
+        "UiButton": {"text": "Create", "action": "create"}
+      }
+    },
+    {
+      "id": "quit",
+      "parent": "menu",
+      "components": {
+        "UiButton": {"text": "Quit", "action": "quit"}
+      }
+    }
+  ]
+}

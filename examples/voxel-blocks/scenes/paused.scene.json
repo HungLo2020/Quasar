@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "name": "paused",
+  "nodes": [
+    {
+      "id": "menu",
+      "components": {
+        "UiPlace": {"anchor": "center", "size": [300, 0], "order": 10},
+        "UiPanel": {"align": "stretch", "padding": 24, "menu": true}
+      }
+    },
+    {
+      "id": "title",
+      "parent": "menu",
+      "components": {
+        "UiLabel": {"text": "Paused", "size": 32, "align": "center"}
+      }
+    },
+    {
+      "id": "continue",
+      "parent": "menu",
+      "components": {
+        "UiButton": {"text": "Continue", "action": "continue"}
+      }
+    },
+    {
+      "id": "save",
+      "parent": "menu",
+      "components": {
+        "UiButton": {"text": "Save", "action": "save"}
+      }
+    },
+    {
+      "id": "leave",
+      "parent": "menu",
+      "components": {
+        "UiButton": {"text": "Save and leave", "action": "leave"}
+      }
+    }
+  ]
+}

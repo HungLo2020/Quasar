@@ -11,10 +11,19 @@ use quasar_systems::voxel::Voxels;
 use quasar_window::WindowConfig;
 use std::path::PathBuf;
 use voxel_blocks::game::{self, VoxelBlocks};
+use voxel_blocks::menu::Screen;
 use voxel_blocks::settings::Settings;
 use voxel_blocks::{BlocksError, Result};
 
-pub fn run(settings: Settings, diagnostics: Diagnostics) -> Result<()> {
+pub fn run(mut settings: Settings, diagnostics: Diagnostics) -> Result<()> {
+    // Whoever asks for a world, or watches, is not shown the menu.
+    settings.menu = settings.world.is_none()
+        && settings.scene.is_none()
+        && settings.remote.is_none()
+        && !(settings.autoplay || settings.travel || settings.benchmark);
+    if !settings.benchmark {
+        settings.creatures.get_or_insert(3);
+    }
     let config = AppConfig::for_window(WindowConfig {
         title: "Voxel Blocks - Quasar".into(),
         application_id: "voxel-blocks".into(),
@@ -23,12 +32,9 @@ pub fn run(settings: Settings, diagnostics: Diagnostics) -> Result<()> {
         ..WindowConfig::default()
     });
     let mut app = VoxelBlocks::new(settings.clone())?.app()?;
-    app.add_systems(Startup, |mut window: ResMut<WindowRequests>| {
-        window.capture_cursor(true);
-    })
-    .add_systems(Frame, window_keys)
-    .insert_resource(Log(diagnostics))
-    .add_systems(Shutdown, finished);
+    app.add_systems(Frame, (window_keys, hold_the_mouse))
+        .insert_resource(Log(diagnostics))
+        .add_systems(Shutdown, finished);
     if let Some(address) = &settings.remote {
         app.add_plugins((
             quasar_tools::RemoteControlPlugin {
@@ -69,20 +75,20 @@ pub fn run(settings: Settings, diagnostics: Diagnostics) -> Result<()> {
     }
 }
 
-fn window_keys(
-    input: Res<Input>,
-    state: Res<WindowState>,
-    mut window: ResMut<WindowRequests>,
-    mut exit: ResMut<AppExit>,
-) {
-    if input.0.pressed(Key::Escape) {
-        exit.request(0);
-    }
+fn window_keys(input: Res<Input>, mut window: ResMut<WindowRequests>) {
     if input.0.pressed(Key::F11) {
         window.toggle_fullscreen();
     }
-    if state.focus_changed == Some(true) {
-        window.capture_cursor(true);
+}
+
+/// The mouse looks around while the game is played, and is free in menus.
+fn hold_the_mouse(
+    screen: Res<State<Screen>>,
+    state: Res<WindowState>,
+    mut window: ResMut<WindowRequests>,
+) {
+    if screen.is_changed() || state.focus_changed == Some(true) {
+        window.capture_cursor(*screen.get() == Screen::Playing);
     }
 }
 

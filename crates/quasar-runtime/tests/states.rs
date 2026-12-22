@@ -164,3 +164,22 @@ fn tools_see_and_change_states_by_name() {
     frame(&mut app);
     assert_eq!(kind.now(app.world()), ["Playing", "Paused"]);
 }
+
+#[test]
+fn what_starts_with_a_state_does_so_in_the_order_it_was_added() {
+    let mut app = App::new();
+    app.init_resource::<Log>().init_state(Screen::Menu);
+    let names = ["a", "b", "c", "d", "e", "f"];
+    for name in names {
+        // They don't touch the same things, so nothing else orders them.
+        app.add_systems(OnEnter(Screen::Menu), move |mut commands: Commands| {
+            commands.queue(move |world: &mut World| {
+                world.resource_mut::<Log>().0.push(name.into());
+            });
+        });
+    }
+    let mode = app.schedule_mode(OnEnter(Screen::Menu));
+    assert_eq!(mode, Some(ScheduleMode::Ordered));
+    assert_eq!(app.schedule_mode(FixedTick), Some(ScheduleMode::Parallel));
+    assert_eq!(frame(&mut app), names);
+}

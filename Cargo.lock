@@ -5607,6 +5607,7 @@ dependencies = [
  "quasar-runtime",
  "quasar-scene",
  "quasar-sim",
+ "quasar-storage",
  "quasar-systems",
  "quasar-test",
  "quasar-tools",

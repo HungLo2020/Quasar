@@ -28,7 +28,6 @@ const MOST_FRAMES: usize = 1024;
 pub struct Session {
     pub app: App,
     pub rules: Rules,
-    home: Home,
     /// Reads the geometry as a renderer would, so that it is made.
     reader: MeshReader,
     fresh: Vec<(IVec3, Arc<MeshBuffers>)>,
@@ -45,8 +44,8 @@ impl Deref for Session {
 
 impl DerefMut for Session {
     fn deref_mut(&mut self) -> &mut Voxels {
-        let world = self.app.world_mut();
-        let voxels = world.get_mut::<Voxels>(self.home.world);
+        let home = self.home();
+        let voxels = self.app.world_mut().get_mut::<Voxels>(home.world);
         voxels.expect("a running world").into_inner()
     }
 }
@@ -86,20 +85,24 @@ impl Session {
         app.insert_resource(VoxelLoading::Wait);
         game::load(&mut app);
         let world = app.world();
-        let Some(home) = world.get_resource::<Home>().copied() else {
+        if !world.contains_resource::<Home>() {
             return Err(err("the block world did not start"));
-        };
+        }
         let (voxels, rules) = game::home(world);
         let mut session = Self {
             reader: voxels.feed().subscribe(),
             rules: rules.clone(),
             app,
-            home,
             fresh: Vec::new(),
             graph: VisibilityGraph::new(),
         };
         session.settle_with(&mut each);
         Ok(session)
+    }
+
+    /// Which world the player is in.
+    fn home(&self) -> Home {
+        *self.app.world().resource::<Home>()
     }
 
     /// Makes ticks wait for the terrain, or not.
@@ -159,7 +162,7 @@ impl Session {
 
     /// Changes the player and its place.
     pub fn move_player(&mut self, change: impl FnOnce(&mut Player, &mut Vec3)) {
-        let entity = self.home.player;
+        let entity = self.home().player;
         let mut entity = self.app.world_mut().entity_mut(entity);
         let mut parts = entity.get_components_mut::<(&mut Player, &mut Transform)>();
         let (player, at) = parts.as_mut().expect("a player");
@@ -178,13 +181,15 @@ impl Session {
 
     /// Changes blocks as the game's rules have it: water wakes up.
     pub fn apply(&mut self, batch: &EditBatch) {
-        let mut entity = self.app.world_mut().entity_mut(self.home.world);
+        let home = self.home();
+        let mut entity = self.app.world_mut().entity_mut(home.world);
         let mut parts = entity.get_components_mut::<(&mut Voxels, &mut Water)>();
         let (voxels, water) = parts.as_mut().expect("a running world");
         Site {
             voxels,
             rules: &self.rules,
             water,
+            base: IVec3::ZERO,
         }
         .apply(batch);
     }

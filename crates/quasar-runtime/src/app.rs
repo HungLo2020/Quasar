@@ -401,7 +401,11 @@ impl App {
         label: impl ScheduleLabel,
         systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
     ) -> &mut Self {
+        let is_transition = quasar_ecs::states::is_transition(&label);
         let label = label.intern();
+        if is_transition {
+            self.modes.entry(label).or_insert(ScheduleMode::Ordered);
+        }
         self.init_schedule(label);
         let ordered = self.modes[&label] == ScheduleMode::Ordered;
         let mut schedules = self.world.resource_mut::<Schedules>();

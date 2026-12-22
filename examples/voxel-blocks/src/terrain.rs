@@ -25,6 +25,8 @@ pub struct Shape {
     pub mountains: f32,
     /// Ore seams only form at or below this height.
     pub ore_top: i32,
+    /// One wide cavern in solid rock instead of land under the sky.
+    pub cavern: bool,
 }
 
 impl Shape {
@@ -37,6 +39,7 @@ impl Shape {
             relief: 1.0,
             mountains: 0.0,
             ore_top: 18,
+            cavern: false,
         }
     }
 
@@ -51,6 +54,19 @@ impl Shape {
             relief: 2.0,
             mountains: 95.0,
             ore_top: 56,
+            cavern: false,
+        }
+    }
+
+    /// The Deep, the other world of the game: a cavern without end, lit by
+    /// the lamps that grow on its ceiling.
+    pub const fn deep() -> Self {
+        Self {
+            base: 12,
+            sea: 0,
+            ore_top: 80,
+            cavern: true,
+            ..Self::classic()
         }
     }
 
@@ -119,6 +135,25 @@ impl Terrain {
             height += t * t * (3.0 - 2.0 * t) * shape.mountains * (0.75 + 0.25 * ridge);
         }
         (height as i32).min(shape.top() - 10)
+    }
+    /// Where the rock over the cavern begins, given the height of the
+    /// ground.
+    fn ceiling(&self, x: i32, z: i32, ground: i32) -> i32 {
+        let (x, z) = (x as f32, z as f32);
+        let room = 7.0
+            + noise(self.seed ^ 0xce1, x, z, 37.0) * 18.0
+            + noise(self.seed ^ 0xce2, x, z, 5.0) * 3.0;
+        (ground + room as i32).min(self.shape.top() - 4)
+    }
+    /// The block at a cell of the cavern.
+    fn cavern_cell(&self, p: IVec3, ground: i32) -> u16 {
+        let b = &self.blocks;
+        let ceiling = self.ceiling(p.x, p.z, ground);
+        if p.y > ground && p.y < ceiling {
+            let lamp = p.y + 1 == ceiling && hash2(self.seed ^ 0x1a3, p.x, p.z).is_multiple_of(151);
+            return if lamp { b.lamp } else { AIR };
+        }
+        if self.ore(p) { b.ore } else { b.stone }
     }
     fn cave(&self, p: IVec3, surface: i32) -> bool {
         if p.y < 3 || p.y > surface - 4 {
@@ -200,6 +235,9 @@ impl Terrain {
     pub fn block_at(&self, p: IVec3) -> u16 {
         let b = &self.blocks;
         let h = self.height(p.x, p.z);
+        if self.shape.cavern {
+            return self.cavern_cell(p, h);
+        }
         if p.y <= h {
             if self.cave(p, h) {
                 return AIR;
@@ -280,6 +318,17 @@ impl VoxelSource<Cube16> for Terrain {
                 })
                 .collect();
             chunk.write_all(schema, showcase.biome, &biomes);
+        }
+        if self.shape.cavern {
+            let cells: Vec<u16> = (0..Cube16::VOLUME)
+                .map(|i| {
+                    let local = Cube16::local(i).as_ivec3();
+                    let ground = heights[local.z as usize + 2][local.x as usize + 2];
+                    self.cavern_cell(origin + local, ground)
+                })
+                .collect();
+            chunk.write_all(schema, self.block, &cells);
+            return;
         }
         // Fast path: chunks entirely above the highest possible tree (and
         // the sea) are air.

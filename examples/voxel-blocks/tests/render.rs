@@ -6,11 +6,12 @@
 //! CPU direct-draw fallback must draw the same image, which must match the
 //! golden. Far terrain fills the ground beyond the loaded area.
 use quasar_components::ShaderPack;
+use quasar_ecs::prelude::With;
 use quasar_frame::{Gpu, Image};
 use quasar_math::{IVec3, Vec3};
 use quasar_render_graph::pipeline::DataPipeline;
 use quasar_render_graph::standard::{VoxelDrawStats, VoxelDrawing};
-use quasar_systems::voxel::VoxelWorld;
+use quasar_systems::voxel::{VoxelWorld, Voxels};
 use quasar_test::image::{GoldenImage, RgbaImage, Tolerance};
 use quasar_voxel::EditBatch;
 use std::path::PathBuf;
@@ -66,7 +67,7 @@ fn radius(radius: i32) -> Settings {
 
 fn blocks(game: &mut Session, change: impl Fn(&mut VoxelWorld)) {
     let world = game.app.world_mut();
-    let mut worlds = world.query::<&mut VoxelWorld>();
+    let mut worlds = world.query_filtered::<&mut VoxelWorld, With<Voxels>>();
     change(&mut worlds.single_mut(world).unwrap());
 }
 

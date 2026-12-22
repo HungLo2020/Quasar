@@ -14,14 +14,18 @@
           "distance": 7,
           "darkness": 0.2,
           "corner_shade": 0.27
-        }
+        },
+        "Persistent": null
       }
     },
     {
       "id": "player",
       "components": {
         "Transform": {"translation": [8.5, 32, 8.5]},
-        "Player": {"yaw": 0.6, "pitch": -0.25}
+        "Player": {"yaw": 0.6, "pitch": -0.25},
+        "Traveller": null,
+        "MovingOrigin": {},
+        "Persistent": null
       }
     },
     {
@@ -47,6 +51,45 @@
       "id": "sky",
       "components": {
         "Look": {"fog": {"color": [0.7, 0.83, 0.96], "start": 79.2, "end": 136.8}}
+      }
+    },
+    {
+      "id": "gate",
+      "components": {
+        "Transform": {"translation": [-4.5, 30, 12.5], "scale": [1.6, 2.6, 1.6]},
+        "Gate": {"to": "deep"},
+        "Mesh": {"color": [0.55, 0.3, 0.95, 0.6], "emissive": [0.35, 0.12, 0.8]}
+      }
+    },
+    {
+      "id": "deep",
+      "components": {
+        "Level": {"name": "deep", "order": 1, "rests": true}
+      }
+    },
+    {
+      "id": "deep-world",
+      "parent": "deep",
+      "components": {
+        "Transform": {},
+        "VoxelWorld": {"terrain": "deep", "seed": 45324, "bottom": 0, "height": 80, "distance": 7, "darkness": 0.3, "corner_shade": 0.27},
+        "Persistent": null
+      }
+    },
+    {
+      "id": "deep-gate",
+      "parent": "deep",
+      "components": {
+        "Transform": {"translation": [4.5, 20, 4.5], "scale": [1.6, 2.6, 1.6]},
+        "Gate": {"to": ""},
+        "Mesh": {"color": [0.55, 0.3, 0.95, 0.6], "emissive": [0.35, 0.12, 0.8]}
+      }
+    },
+    {
+      "id": "deep-sky",
+      "parent": "deep",
+      "components": {
+        "Look": {"fog": {"color": [0.05, 0.03, 0.07], "start": 40, "end": 120}}
       }
     }
   ]

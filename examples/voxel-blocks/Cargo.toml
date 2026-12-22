@@ -17,6 +17,7 @@ desktop = [
   "quasar-runtime/desktop",
   "quasar-render-graph/window",
   "quasar-scene/tools",
+  "quasar-systems/save-tools",
   "quasar-systems/voxel-tools",
   "quasar-window/diagnostics",
 ]
@@ -37,9 +38,10 @@ quasar-memory = { workspace = true, features = ["counting-alloc"] }
 quasar-math.workspace = true
 quasar-profile = { workspace = true, optional = true, features = ["json", "frame"] }
 quasar-reflect.workspace = true
-quasar-render-graph = { workspace = true, features = ["standard", "voxel"] }
+quasar-render-graph = { workspace = true, features = ["saves", "standard", "voxel"] }
 quasar-scene = { workspace = true, features = ["ecs"] }
-quasar-systems = { workspace = true, features = ["voxel"] }
+quasar-storage.workspace = true
+quasar-systems = { workspace = true, features = ["saves", "voxel"] }
 quasar-tools = { workspace = true, optional = true }
 quasar-voxel = { workspace = true, features = ["jobs"] }
 quasar-voxel-mesh = { workspace = true, features = ["jobs"] }

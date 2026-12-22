@@ -14,6 +14,15 @@ pub struct Settings {
     pub scene: Option<PathBuf>,
     /// Where scripts and the editor may watch and control the game.
     pub remote: Option<String>,
+    /// Begin with the main menu.
+    pub menu: bool,
+    /// Where saved worlds are, instead of the game's own folder.
+    pub saves: Option<PathBuf>,
+    /// The saved world to play, by the name of its folder. It is made if it
+    /// isn't there, and saved at the end.
+    pub world: Option<String>,
+    /// Creatures for every piece of land (64 by 64 blocks).
+    pub creatures: Option<u32>,
     pub seed: u64,
     pub width: u32,
     pub height: u32,
@@ -72,6 +81,10 @@ impl Default for Settings {
             ticks: 600,
             scene: None,
             remote: None,
+            menu: false,
+            saves: None,
+            world: None,
+            creatures: None,
             seed: 0xb10c,
             width: 1280,
             height: 720,
@@ -116,6 +129,15 @@ impl Settings {
         } else {
             crate::terrain::Shape::classic()
         }
+    }
+
+    /// Where worlds are saved: `--saves`, or the game's own folder for it.
+    pub fn saves_folder(&self) -> PathBuf {
+        self.saves.clone().unwrap_or_else(|| {
+            let home = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            let paths = quasar_storage::GamePaths::discover(Some(home));
+            paths.map_or_else(|_| home.join("save"), |p| p.save)
+        })
     }
 
     pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, BlocksError> {
@@ -165,6 +187,11 @@ impl Settings {
                 "--scene" => {
                     settings.scene = Some(PathBuf::from(value(&mut arguments, "--scene")?))
                 }
+                "--saves" => {
+                    settings.saves = Some(PathBuf::from(value(&mut arguments, "--saves")?))
+                }
+                "--world" => settings.world = Some(value(&mut arguments, "--world")?),
+                "--creatures" => settings.creatures = Some(number(&mut arguments, "--creatures")?),
                 "--remote" => settings.remote = Some(value(&mut arguments, "--remote")?),
                 "--seed" => settings.seed = number(&mut arguments, "--seed")?,
                 "--width" => settings.width = number(&mut arguments, "--width")?,
@@ -234,6 +261,11 @@ OPTIONS:
     --pack DIR                 Layer a data pack over the base blocks (repeatable)
     --ticks N                  Headless tick budget (default 600)
     --scene FILE               Play another scene file (default: scenes/main.scene.json)
+    --world NAME               Play a saved world without the menu; it is made if it isn't
+                               there, and saved at the end (also headless)
+    --saves DIR                Where worlds are saved (default: the game's save folder)
+    --creatures N              Creatures for every 64 x 64 blocks (default 3 in the window,
+                               0 headless)
     --remote ADDR              Let a script, an AI agent or the editor watch and control the
                                game in the window, for example --remote 127.0.0.1:7777
     --seed N                   World seed

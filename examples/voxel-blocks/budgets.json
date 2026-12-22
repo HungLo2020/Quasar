@@ -47,6 +47,20 @@
       }
     },
     {
+      "name": "tall world radius 16, flying over creatures that are saved every 4 s",
+      "args": [
+        "--headless", "--ticks", "1200", "--radius", "16", "--tall", "--travel", "--creatures", "16"
+      ],
+      "budgets": {
+        "tick_mean_ms": 4.0,
+        "tick_p99_ms": 14.0,
+        "tick_max_ms": 40.0,
+        "heap_peak_mb": 140,
+        "rss_peak_mb": 320,
+        "wall_s": 45.0
+      }
+    },
+    {
       "name": "tall world radius 32, cave culling",
       "args": ["--headless", "--ticks", "1", "--radius", "32", "--tall"],
       "budgets": {

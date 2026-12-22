@@ -7,8 +7,9 @@ through it: [Block worlds](../../docs/block-worlds.md#putting-a-large-game-toget
 
 It has MattMC-style defaults: 16³ chunks in 80-block columns, per-block models
 with AO, block and sky light, and cutout and translucent layers. Block textures
-are procedural and the game is original. What the player builds stays in
-memory; what is built in the editor is saved in `assets/worlds`.
+are procedural and the game is original. It starts with a menu, and each world
+is saved: what was built, the creatures, and the player in either of the two
+dimensions. What is built in the editor is saved in `assets/worlds`.
 
 ```sh
 cargo run --release -p voxel-blocks
@@ -19,6 +20,40 @@ cargo run --release -p voxel-blocks -- --headless --tall --travel --radius 32 --
 cargo run --release -p voxel-blocks -- --showcase --night
 cargo run --release -p voxel-blocks -- --headless --showcase --night --ticks 400 --screenshot /tmp/garden.png
 ```
+
+## Menu, worlds and the Deep
+
+- **The menu** makes a world from a name, a seed (words work too) and with or
+  without mountains, and lists the saved ones with a picture, the date and the
+  time played. Copy one, delete one, or go on where you were.
+- **`Escape` pauses.** Nothing moves until you go on. "Save and leave" goes back
+  to the menu. A world is also saved every five minutes and when the window
+  closes; the last few saves are kept.
+- **Creatures** wander about. Each is saved with the ground it stands on and
+  sleeps while that is unloaded, so a large world costs no more than what is
+  near.
+- **The purple gate** behind the starting point leads to the Deep, a cavern under
+  a ceiling of rock, with glowing ore, blocks and creatures of its own. It stands
+  still while nobody is there. Creatures walk through the gate as well.
+
+The screens are scene files (`scenes/menu.scene.json`, `loading`, `paused`,
+`leaving` and `hud`), and `src/menu.rs` says what their buttons do. A game is
+always in one of the states `Menu`, `Loading`, `Playing`, `Paused` or `Leaving`;
+the systems that play it run in `Playing` and check nothing else.
+`src/creatures.rs` has the creatures and the gates. The Deep is a `Level` in
+`scenes/main.scene.json`.
+
+Whoever names a world, a scene or something to watch (`--world`, `--scene`,
+`--autoplay`, `--travel`, `--benchmark`, `--remote`) gets there without the menu.
+`--world NAME` plays a saved world, or makes it, also with `--headless`:
+
+```sh
+cargo run --release -p voxel-blocks -- --headless --world test --saves /tmp/worlds --creatures 4 --ticks 600
+```
+
+A save is a folder of readable JSON files. `--saves DIR` puts them elsewhere than
+in the game's save folder, and `--creatures N` sets how many live on every 64 x 64
+blocks.
 
 ## Build in its world
 
@@ -45,7 +80,7 @@ or the editor watch and control the game in the window.
 | Left mouse | Break the outlined block |
 | Right mouse | Place the selected block |
 | `1`-`9`, wheel | Select a hotbar block |
-| `F11` / `Escape` | Fullscreen / quit |
+| `F11` / `Escape` | Fullscreen / pause menu |
 
 Blocks: stone, dirt, grass, planks, a half slab (custom model with shaped
 faces), glass (translucent, sorted), leaves (cutout), a lamp (light level
@@ -107,7 +142,7 @@ recompute, the flow, draining and the vertex format, and the
   the GPU and leaves out chunks behind terrain ("cave culling").
 - `src/game.rs` is the game's plugin, with its systems. `src/world.rs` has its
   rules: blocks made in code, the player, water and what a tick does.
-  `src/terrain.rs` makes the ground, and `src/showcase.rs` gives the world
+  `src/terrain.rs` makes the ground of both levels, and `src/showcase.rs` gives the world
   channels, light and geometry of its own through `VoxelSetup`.
 
 Newly loaded columns fill their all-air chunks with sky light uniformly and
@@ -172,8 +207,11 @@ bevelled stone and valley mist. `--help` lists every option.
 ## Stress testing and budgets
 
 Voxel Blocks is Quasar's voxel stress test. [`budgets.json`](budgets.json)
-sets time and memory budgets for headless runs (settle time, tick mean and
-p99, heap and RSS peaks, worker-count independence, and cave culling in a
-radius-32 tall world), checked by
+sets time and memory budgets for headless runs (settle time, tick mean, p99 and
+longest, heap and RSS peaks, worker-count independence, and cave culling in a
+radius-32 tall world). One of them flies over about a thousand creatures, which
+fall asleep and wake up as the land goes by, while the world is saved every four
+seconds: no tick may take longer than 40 ms, and in the end every creature has
+to be in the save exactly once. They are checked by
 `python3 tools/check_budgets.py --only voxel-blocks` and by
 `tools/full_checks.py` before every release.

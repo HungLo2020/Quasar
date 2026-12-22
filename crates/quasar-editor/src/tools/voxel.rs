@@ -948,7 +948,7 @@ impl EditorPlugin for VoxelPlugin {
         editor.register_action(
             ActionInfo::new(
                 "voxel.open",
-                "Makes the block world of a scene node (its VoxelWorld) the active document, so that the voxel tools edit it. What gets built goes into the file its 'changes' names; it gets one if it has none.",
+                "Makes the block world of a scene node (its VoxelWorld) the active document, so that the voxel tools edit it. What gets built goes into the file its 'changes' names; it gets one if it has none. Without a node it is the only block world, or the one of the main level.",
                 json!({"type": "object", "properties": {"node": {"type": "string"}}, "additionalProperties": false}),
                 false,
             ),
@@ -957,9 +957,13 @@ impl EditorPlugin for VoxelPlugin {
                     (Some(node), _) => node.to_owned(),
                     (None, Ok(Target::World(node))) => node,
                     // A structure is open.
-                    _ => match &world::nodes(editor.scene()).collect::<Vec<_>>()[..] {
-                        [only] => (*only).to_owned(),
-                        _ => return Err("name the 'node' of a block world".into()),
+                    _ => match world::usual(editor.scene()) {
+                        Some(node) => node.to_owned(),
+                        None => {
+                            let all: Vec<&str> = world::nodes(editor.scene()).collect();
+                            let all = all.join(", ");
+                            return Err(format!("name the 'node' of a block world: {all}"));
+                        }
                     },
                 };
                 let path = world::open(editor, &node)?;

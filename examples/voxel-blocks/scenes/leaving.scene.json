@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "name": "leaving",
+  "nodes": [
+    {
+      "id": "box",
+      "components": {
+        "UiPlace": {"anchor": "center", "order": 20},
+        "UiPanel": {"padding": 24}
+      }
+    },
+    {
+      "id": "words",
+      "parent": "box",
+      "components": {
+        "UiLabel": {"text": "Saving...", "size": 24}
+      }
+    }
+  ]
+}
