@@ -1,0 +1,1217 @@
+// The simulation shared by `two` and `three`. Each of those modules defines
+// `rapier` and the conversions between the components' numbers and its own,
+// then includes this file, so both work alike from one source.
+
+use super::models::{Hull, Hulls};
+use super::{Pair, PhysicsSettings, Place, RayHit, close, global};
+use crate::{StepConfig, WorldConfig};
+use quasar_components::physics::{
+    Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint, JointKind,
+    Velocity,
+};
+use quasar_components::render::{Mesh, Shape, Sprite};
+use quasar_components::{GlobalTransform, Transform};
+use quasar_ecs::prelude::*;
+use quasar_math::{Quat, Vec3};
+use rapier::control::{
+    CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
+};
+use rapier::dynamics::{
+    CoefficientCombineRule, GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, LockedAxes, RigidBody,
+    RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, RopeJointBuilder, SpringJointBuilder,
+};
+use rapier::geometry::{
+    ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
+    InteractionTestMode, SharedShape,
+};
+use rapier::pipeline::{QueryFilter, QueryFilterFlags, QueryPipeline};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// The entity a body or collider belongs to.
+fn entity(user_data: u128) -> Option<Entity> {
+    Entity::try_from_bits(u64::try_from(user_data).ok()?)
+}
+
+struct BodyEntry {
+    handle: RigidBodyHandle,
+    /// Where it was put, or ended up, in the last tick.
+    place: Place,
+    /// The velocity last read from it.
+    velocity: Velocity,
+    kind: BodyKind,
+    character: bool,
+    asleep: bool,
+    forced: bool,
+}
+
+/// Everything a collider's shape follows from.
+#[derive(Clone, PartialEq)]
+struct Source {
+    collider: Collider,
+    /// What it is drawn with, for [`ColliderShape::Auto`].
+    drawn: Option<Drawn>,
+    /// The entity of the body it belongs to.
+    body: Option<Entity>,
+    /// Whether a model may be hollow.
+    exact: bool,
+}
+
+#[derive(Clone, PartialEq)]
+enum Drawn {
+    Mesh(Shape),
+    Sprite([f32; 2]),
+}
+
+struct ColliderEntry {
+    handle: ColliderHandle,
+    source: Source,
+    scale: Vec3,
+    /// Where it is, from its body (or in the world).
+    place: Place,
+}
+
+struct JointEntry {
+    handle: ImpulseJointHandle,
+    joint: Joint,
+    child: RigidBodyHandle,
+    parent: RigidBodyHandle,
+}
+
+/// The Rapier world and which entity each of its parts belongs to.
+#[derive(Default)]
+pub(super) struct Simulation {
+    pub world: PhysicsWorld,
+    bodies: BTreeMap<Entity, BodyEntry>,
+    colliders: BTreeMap<Entity, ColliderEntry>,
+    joints: BTreeMap<Entity, JointEntry>,
+    /// Colliders without a body that something is tied to. They get a
+    /// static one, so that the two can be kept from colliding.
+    posts: BTreeSet<Entity>,
+    /// Holds joints to the world.
+    anchor: Option<RigidBodyHandle>,
+    /// No bodies at all, for [`Self::step_walk`].
+    nothing: RigidBodySet,
+    layers: Vec<String>,
+    hulls: Hulls,
+    /// Entities whose collider could not be made, with why.
+    failed: BTreeMap<Entity, String>,
+}
+
+impl Simulation {
+    /// Runs one tick of `dt` seconds and returns which colliders touch.
+    pub fn tick(
+        &mut self,
+        world: &mut World,
+        settings: &PhysicsSettings,
+        dt: f32,
+        root: &Path,
+        gone: &[Entity],
+        problems: &mut Vec<String>,
+    ) -> Vec<Pair> {
+        self.follow(world, root, gone);
+        problems.extend(self.failed.values().cloned());
+        let rate = if settings.steps_per_second.is_finite() {
+            settings.steps_per_second.clamp(1.0, 10_000.0)
+        } else {
+            60.0
+        };
+        let steps = (dt * rate - 1e-3).ceil().max((dt / crate::MAX_FIXED_DT).ceil()) as u32;
+        let steps = steps.max(1);
+        let h = dt / steps as f32;
+        let gravity = if settings.gravity.is_finite() {
+            settings.gravity
+        } else {
+            problems.push("the gravity is not a number".into());
+            Vec3::ZERO
+        };
+        let config = WorldConfig::<DIM> {
+            gravity: vector(gravity).to_array(),
+            step: StepConfig {
+                fixed_dt: h,
+                ..Default::default()
+            },
+        };
+        if self.world.config() != config {
+            // Both were checked above.
+            let _ = self.world.set_gravity(config.gravity);
+            let _ = self.world.set_step_config(config.step);
+        }
+        let lifts = self.drive(world, dt);
+        let walkers: Vec<Entity> = self
+            .bodies
+            .iter()
+            .filter(|(_, b)| b.character)
+            .map(|(e, _)| *e)
+            .collect();
+        let mut walks: Vec<Walk> = walkers
+            .iter()
+            .filter_map(|e| self.walk(world, *e))
+            .collect();
+        let mut touched = Vec::new();
+        for step in 1..=steps {
+            for (handle, from, to) in &lifts {
+                let t = step as f32 / steps as f32;
+                let next = Place {
+                    at: from.at.lerp(to.at, t),
+                    turn: from.turn.slerp(to.turn, t),
+                };
+                if let Some(body) = self.world.bodies.get_mut(*handle) {
+                    body.set_next_kinematic_position(pose(next));
+                }
+            }
+            for walk in &mut walks {
+                self.step_walk(walk, gravity, h, &mut touched);
+            }
+            self.world.step_fixed();
+        }
+        self.world.drain_events();
+        self.write(world);
+        for walk in walks {
+            if let Some(mut state) = world.get_mut::<CharacterState>(walk.entity) {
+                state.set_if_neq(CharacterState {
+                    on_ground: walk.on_ground,
+                    velocity: vec3(walk.moved) / dt,
+                    rise: walk.rise,
+                });
+            }
+            if walk.jumped
+                && let Some(mut character) = world.get_mut::<Character>(walk.entity)
+            {
+                character.jump = 0.0;
+            }
+        }
+        self.touching(touched)
+    }
+
+    // ── Following the components ────────────────────────────────────────
+
+    /// Brings the world up to date with what the game changed since the
+    /// last tick.
+    fn follow(&mut self, world: &mut World, root: &Path, gone: &[Entity]) {
+        let mut colliders = BTreeSet::new();
+        let mut joints = BTreeSet::new();
+        for e in gone {
+            let alive = world.get_entity(*e).ok();
+            let has_body = alive.is_some_and(|e| e.contains::<Body>() || e.contains::<Character>());
+            if !has_body {
+                self.posts.remove(e);
+            }
+            if !has_body && let Some(entry) = self.bodies.remove(e) {
+                self.world.remove_body(entry.handle);
+                // Its colliders that are left stand on their own now.
+                self.colliders.retain(|c, entry| {
+                    let own = entry.source.body == Some(*e);
+                    if own {
+                        colliders.insert(*c);
+                    }
+                    !own
+                });
+            }
+            if !alive.is_some_and(|e| e.contains::<Collider>()) {
+                self.failed.remove(e);
+                if let Some(entry) = self.colliders.remove(e) {
+                    self.world.remove_collider(entry.handle);
+                    if let Some(body) = entry.source.body {
+                        self.weigh(world, body);
+                    }
+                }
+            }
+            if !alive.is_some_and(|e| e.contains::<Joint>())
+                && let Some(entry) = self.joints.remove(e)
+            {
+                self.world.remove_impulse_joint(entry.handle);
+            }
+            if alive.is_some() {
+                below(world, *e, &mut colliders, &mut joints);
+            }
+        }
+
+        let changed: Vec<(Entity, bool)> = world
+            .query_filtered::<(Entity, Has<Character>), (
+                Or<(With<Body>, With<Character>)>,
+                Or<(
+                    Changed<Body>,
+                    Added<Character>,
+                    Changed<GlobalTransform>,
+                )>,
+            )>()
+            .iter(world)
+            .collect();
+        // A post that got a body is an ordinary body from now on.
+        self.posts
+            .retain(|e| world.get::<Body>(*e).is_none() && world.get::<Character>(*e).is_none());
+        let posts: Vec<_> = self.posts.iter().map(|e| (*e, false)).collect();
+        for (e, character) in changed.into_iter().chain(posts) {
+            if self.place_body(world, e, character) {
+                below(world, e, &mut colliders, &mut joints);
+            }
+        }
+        let moved = world
+            .query_filtered::<Entity, Changed<ChildOf>>()
+            .iter(world)
+            .collect::<Vec<_>>();
+        for e in moved {
+            below(world, e, &mut colliders, &mut joints);
+        }
+        colliders.extend(
+            world
+                .query_filtered::<Entity, (
+                    With<Collider>,
+                    Or<(
+                        Changed<Collider>,
+                        Changed<GlobalTransform>,
+                        Changed<Mesh>,
+                        Changed<Sprite>,
+                    )>,
+                )>()
+                .iter(world),
+        );
+        // Files that were missing may have arrived.
+        colliders.extend(self.failed.keys());
+        let mut weigh = BTreeSet::new();
+        for e in colliders {
+            weigh.extend(self.place_collider(world, e, root));
+        }
+        for body in weigh {
+            self.weigh(world, body);
+        }
+        joints.extend(
+            world
+                .query_filtered::<Entity, Changed<Joint>>()
+                .iter(world),
+        );
+        let lost = self
+            .joints
+            .iter()
+            .filter(|(_, j)| !self.world.impulse_joints.contains(j.handle))
+            .map(|(e, _)| *e);
+        joints.extend(lost);
+        for e in joints {
+            if let Some(post) = self.above(world, e)
+                && !self.bodies.contains_key(&post)
+                && world.get::<Joint>(e).is_some()
+            {
+                self.posts.insert(post);
+                self.place_body(world, post, false);
+                let mut own = BTreeSet::new();
+                below(world, post, &mut own, &mut BTreeSet::new());
+                for e in own {
+                    self.place_collider(world, e, root);
+                }
+            }
+            self.place_joint(world, e);
+        }
+    }
+
+    /// Makes or updates an entity's body. Returns whether it is new.
+    fn place_body(&mut self, world: &World, e: Entity, character: bool) -> bool {
+        let Some(global) = world.get::<GlobalTransform>(e) else {
+            return false;
+        };
+        let (_, turn, at) = global.0.to_scale_rotation_translation();
+        let now = Place { at, turn };
+        if !at.is_finite() || !turn.is_finite() {
+            return false;
+        }
+        let body = world.get::<Body>(e).copied().unwrap_or(Body {
+            kind: BodyKind::Static,
+            ..Body::default()
+        });
+        let kind = if character {
+            BodyKind::Kinematic
+        } else {
+            body.kind
+        };
+        let rapier_kind = match kind {
+            BodyKind::Dynamic => RigidBodyType::Dynamic,
+            BodyKind::Kinematic => RigidBodyType::KinematicPositionBased,
+            BodyKind::Static => RigidBodyType::Fixed,
+        };
+        let mut new = false;
+        let entry = self.bodies.entry(e).or_insert_with(|| {
+            new = true;
+            let handle = self.world.insert_body(
+                RigidBodyBuilder::new(rapier_kind)
+                    .pose(pose(now))
+                    .user_data(u128::from(e.to_bits())),
+            );
+            BodyEntry {
+                handle,
+                place: now,
+                velocity: Velocity::default(),
+                kind,
+                character,
+                asleep: false,
+                forced: false,
+            }
+        });
+        let Some(target) = self.world.raw_mut().bodies.get_mut(entry.handle) else {
+            return new;
+        };
+        if entry.kind != kind {
+            entry.kind = kind;
+            entry.velocity = Velocity::default();
+            target.set_body_type(rapier_kind, true);
+        }
+        entry.character = character;
+        apply(target, &body);
+        // Lifts are moved by `drive`, so that they push what is in the way.
+        let jumped = !entry.place.near(&now) && (kind != BodyKind::Kinematic || character);
+        if jumped {
+            target.set_position(pose(now), true);
+            entry.place = now;
+        } else if kind == BodyKind::Dynamic {
+            // Rounding, or only its place in 2D's drawing order.
+            entry.place.at.z = if DIM == 2 { now.at.z } else { entry.place.at.z };
+        }
+        new
+    }
+
+    /// Makes or updates an entity's collider. Returns the bodies whose
+    /// weight changed.
+    fn place_collider(&mut self, world: &World, e: Entity, root: &Path) -> Vec<Entity> {
+        let (Some(collider), Some(global)) =
+            (world.get::<Collider>(e), world.get::<GlobalTransform>(e))
+        else {
+            return Vec::new();
+        };
+        let body = std::iter::successors(Some(e), |e| world.get::<ChildOf>(*e).map(ChildOf::parent))
+            .find(|e| self.bodies.contains_key(e));
+        let (scale, turn, at) = global.0.to_scale_rotation_translation();
+        if !at.is_finite() || !turn.is_finite() || !scale.is_finite() {
+            self.failed
+                .insert(e, format!("{}: its transform is not a number", name(world, e)));
+            return Vec::new();
+        }
+        let scale = scale.abs();
+        let mut now = Place { at, turn };
+        if let Some(body) = body {
+            let base = world
+                .get::<GlobalTransform>(body)
+                .map_or(Quat::IDENTITY, |g| g.0.to_scale_rotation_translation().1);
+            let from = world
+                .get::<GlobalTransform>(body)
+                .map_or(Vec3::ZERO, |g| g.translation());
+            now = Place {
+                at: base.inverse() * (at - from),
+                turn: base.inverse() * turn,
+            };
+        }
+        let source = Source {
+            drawn: match collider.shape {
+                ColliderShape::Auto => world
+                    .get::<Mesh>(e)
+                    .map(|m| Drawn::Mesh(m.shape.clone()))
+                    .or_else(|| world.get::<Sprite>(e).map(|s| Drawn::Sprite(s.size))),
+                _ => None,
+            },
+            exact: !collider.trigger
+                && body.is_none_or(|b| self.bodies[&b].kind == BodyKind::Static),
+            collider: collider.clone(),
+            body,
+        };
+        let same = self.colliders.get_mut(&e).filter(|entry| {
+            entry.source == source && close(entry.scale, scale) && !self.failed.contains_key(&e)
+        });
+        if let Some(entry) = same {
+            if !entry.place.near(&now) {
+                entry.place = now;
+                let offset = offset_of(collider, &source, scale);
+                if let Some(c) = self.world.raw_mut().colliders.get_mut(entry.handle) {
+                    let at = pose(now) * offset;
+                    if body.is_some() {
+                        c.set_position_wrt_parent(at);
+                    } else {
+                        c.set_position(at);
+                    }
+                }
+            }
+            return Vec::new();
+        }
+        let mut weigh: Vec<Entity> = body.into_iter().collect();
+        if let Some(old) = self.colliders.remove(&e) {
+            self.world.remove_collider(old.handle);
+            weigh.extend(old.source.body.filter(|b| self.bodies.contains_key(b)));
+        }
+        let shape = match shape(&source, scale, &mut self.hulls, root) {
+            Ok(shape) => shape,
+            Err(why) => {
+                self.failed
+                    .insert(e, format!("{}: no collider: {why}", name(world, e)));
+                return weigh;
+            }
+        };
+        self.failed.remove(&e);
+        let groups = self.groups(collider);
+        let built = ColliderBuilder::new(shape)
+            .position(pose(now) * offset_of(collider, &source, scale))
+            .sensor(collider.trigger)
+            .friction(collider.friction.max(0.0))
+            .friction_combine_rule(CoefficientCombineRule::Min)
+            .restitution(collider.bounce.max(0.0))
+            .restitution_combine_rule(CoefficientCombineRule::Max)
+            .collision_groups(groups)
+            .active_collision_types(
+                ActiveCollisionTypes::all() - ActiveCollisionTypes::FIXED_FIXED,
+            )
+            .user_data(u128::from(e.to_bits()));
+        let parent = body.map(|b| self.bodies[&b].handle);
+        let handle = self.world.raw_mut().insert_collider(built, parent);
+        self.colliders.insert(
+            e,
+            ColliderEntry {
+                handle,
+                source,
+                scale,
+                place: now,
+            },
+        );
+        weigh
+    }
+
+    /// Shares a body's mass out over its colliders by size.
+    fn weigh(&mut self, world: &World, e: Entity) {
+        let Some(entry) = self.bodies.get(&e) else {
+            return;
+        };
+        let mass = world.get::<Body>(e).map_or(0.0, |b| b.mass.max(0.0));
+        let raw = self.world.raw_mut();
+        let Some(body) = raw.bodies.get(entry.handle) else {
+            return;
+        };
+        let parts: Vec<(ColliderHandle, f32)> = body
+            .colliders()
+            .iter()
+            .filter_map(|h| Some((*h, raw.colliders.get(*h)?)))
+            .map(|(h, c)| (h, if c.is_sensor() { 0.0 } else { c.volume() }))
+            .collect();
+        let total: f32 = parts.iter().map(|(_, v)| v).sum();
+        let mut weight = 0.0;
+        for (handle, volume) in parts {
+            let Some(collider) = raw.colliders.get_mut(handle) else {
+                continue;
+            };
+            let density = entity(collider.user_data)
+                .and_then(|e| self.colliders.get(&e))
+                .map_or(1.0, |c| c.source.collider.density.max(0.0));
+            if collider.is_sensor() {
+                collider.set_density(0.0);
+            } else if mass > 0.0 && total > 0.0 {
+                collider.set_mass(mass * volume / total);
+            } else {
+                collider.set_density(density);
+                weight += density * volume;
+            }
+        }
+        // Nothing with weight at all would neither fall nor be pushed.
+        let extra = if mass > 0.0 && total <= 0.0 {
+            mass
+        } else if mass <= 0.0 && weight <= 0.0 {
+            1.0
+        } else {
+            0.0
+        };
+        if let Some(body) = raw.bodies.get_mut(entry.handle) {
+            body.set_additional_mass(extra, true);
+        }
+    }
+
+    /// The groups a collider is in and meets: a bit for each layer name.
+    fn groups(&mut self, collider: &Collider) -> InteractionGroups {
+        if self.layers.is_empty() {
+            self.layers.push(String::new());
+        }
+        let mut bit = |name: &String| {
+            let at = self.layers.iter().position(|l| l == name).unwrap_or_else(|| {
+                self.layers.push(name.clone());
+                if self.layers.len() == 33 {
+                    eprintln!("physics: more than 31 layers; the later ones act as one");
+                }
+                self.layers.len() - 1
+            });
+            Group::from_bits_truncate(1 << at.min(31))
+        };
+        let own = bit(&collider.layer);
+        let ignored = collider
+            .ignores
+            .iter()
+            .fold(Group::empty(), |all, l| all | bit(l));
+        InteractionGroups::new(own, !ignored, InteractionTestMode::And)
+    }
+
+    /// What a joint on `e` ties it to.
+    fn above(&self, world: &World, e: Entity) -> Option<Entity> {
+        std::iter::successors(world.get::<ChildOf>(e).map(ChildOf::parent), |e| {
+            world.get::<ChildOf>(*e).map(ChildOf::parent)
+        })
+        .find(|e| self.bodies.contains_key(e) || self.colliders.contains_key(e))
+    }
+
+    /// Makes or updates an entity's joint.
+    fn place_joint(&mut self, world: &World, e: Entity) {
+        let old = self.joints.remove(&e);
+        let Some(joint) = world.get::<Joint>(e).copied() else {
+            if let Some(old) = old {
+                self.world.remove_impulse_joint(old.handle);
+            }
+            return;
+        };
+        let above = self.above(world, e).and_then(|e| self.bodies.get(&e));
+        let Some(child) = self.bodies.get(&e) else {
+            if let Some(old) = old {
+                self.world.remove_impulse_joint(old.handle);
+            }
+            return;
+        };
+        let parent = match above {
+            Some(parent) => parent.handle,
+            None => match self.anchor {
+                Some(anchor) => anchor,
+                None => {
+                    let anchor = self.world.raw_mut().insert_body(RigidBodyBuilder::fixed());
+                    self.anchor = Some(anchor);
+                    anchor
+                }
+            },
+        };
+        let raw = self.world.raw_mut();
+        if let Some(old) = old {
+            let fits = old.child == child.handle
+                && old.parent == parent
+                && same_ties(&old.joint, &joint)
+                && raw.impulse_joints.contains(old.handle);
+            if fits {
+                if let Some(live) = raw.impulse_joints.get_mut(old.handle, true) {
+                    adjust(&mut live.data, &joint);
+                }
+                self.joints.insert(e, JointEntry { joint, ..old });
+                return;
+            }
+            raw.remove_impulse_joint(old.handle);
+        }
+        let (Some(a), Some(b)) = (raw.bodies.get(parent), raw.bodies.get(child.handle)) else {
+            return;
+        };
+        let scale = global(world, e).to_scale_rotation_translation().0;
+        let anchor = vector(Vec3::from_array(joint.anchor) * scale);
+        // The child in the parent's space, as they are now.
+        let relative = a.position().inverse() * *b.position();
+        let mut made: GenericJoint = match joint.joint {
+            JointKind::Rope { length } => RopeJointBuilder::new(length.max(0.0)).build().into(),
+            JointKind::Spring {
+                length,
+                stiffness,
+                damping,
+            } => SpringJointBuilder::new(length.max(0.0), stiffness.max(0.0), damping.max(0.0))
+                .build()
+                .into(),
+            JointKind::Fixed => GenericJoint::new(JointAxesMask::LOCKED_FIXED_AXES),
+            JointKind::Hinge { .. } => GenericJoint::new(JointAxesMask::LOCKED_REVOLUTE_AXES),
+            JointKind::Slider { .. } => GenericJoint::new(JointAxesMask::LOCKED_PRISMATIC_AXES),
+            JointKind::Ball => GenericJoint::new(BALL),
+        };
+        match joint.joint {
+            JointKind::Rope { .. } | JointKind::Spring { .. } => {
+                let at = vector(Vec3::from_array(joint.parent_anchor));
+                let at = match (above, parent) {
+                    (Some(_), _) => at,
+                    // From the spot it is at.
+                    (None, _) => relative.translation + at,
+                };
+                made.set_local_anchor1(at);
+                made.set_local_anchor2(anchor);
+            }
+            kind => {
+                let turn = match kind {
+                    JointKind::Hinge { axis, .. } if DIM == 3 => along(axis),
+                    JointKind::Slider { axis, .. } => along(axis),
+                    _ => along([1.0, 0.0, 0.0]),
+                };
+                let frame = Pose::from_parts(anchor, turn);
+                made.set_local_frame1(relative * frame);
+                made.set_local_frame2(frame);
+            }
+        }
+        adjust(&mut made, &joint);
+        let handle = raw.insert_impulse_joint(parent, child.handle, made);
+        self.joints.insert(
+            e,
+            JointEntry {
+                handle,
+                joint,
+                child: child.handle,
+                parent,
+            },
+        );
+    }
+
+    // ── Moving ──────────────────────────────────────────────────────────
+
+    /// Hands the bodies their velocities and forces, and returns the
+    /// kinematic ones that move this tick, with where from and where to.
+    fn drive(&mut self, world: &mut World, dt: f32) -> Vec<(RigidBodyHandle, Place, Place)> {
+        let mut lifts = Vec::new();
+        let raw = self.world.raw_mut();
+        for (e, entry) in &mut self.bodies {
+            if entry.character || entry.kind == BodyKind::Static {
+                continue;
+            }
+            let Some(body) = raw.bodies.get_mut(entry.handle) else {
+                continue;
+            };
+            let velocity = world.get::<Velocity>(*e).copied().unwrap_or_default();
+            if entry.kind == BodyKind::Dynamic {
+                if velocity != entry.velocity
+                    && velocity.linear.is_finite()
+                    && velocity.angular.is_finite()
+                {
+                    // Rapier only keeps collisions off locked axes.
+                    let free = |locked: [bool; 3]| {
+                        Vec3::from_array(locked.map(|l| if l { 0.0 } else { 1.0 }))
+                    };
+                    let body_of = world.get::<Body>(*e).copied().unwrap_or_default();
+                    let linear = velocity.linear * free(body_of.lock_move);
+                    let angular = velocity.angular * free(body_of.lock_turn);
+                    body.set_linvel(vector(linear), true);
+                    body.set_angvel(turning(angular), true);
+                    entry.velocity = velocity;
+                }
+                let force = world.get::<Force>(*e).copied().unwrap_or_default();
+                let pushed = force != Force::default()
+                    && force.push.is_finite()
+                    && force.turn.is_finite();
+                if entry.forced {
+                    body.reset_forces(false);
+                    body.reset_torques(false);
+                }
+                if pushed {
+                    body.add_force(vector(force.push), true);
+                    body.add_torque(torque(force.turn), true);
+                }
+                entry.forced = pushed;
+                continue;
+            }
+            let (_, turn, at) = world
+                .get::<GlobalTransform>(*e)
+                .map(|g| g.0.to_scale_rotation_translation())
+                .unwrap_or_default();
+            let mut to = Place { at, turn };
+            if velocity != Velocity::default()
+                && velocity.linear.is_finite()
+                && velocity.angular.is_finite()
+            {
+                to.at += vec3(vector(velocity.linear)) * dt;
+                let radians = vec3_turn(turning(velocity.angular)) * dt;
+                to.turn = (Quat::from_scaled_axis(radians) * to.turn).normalize();
+                put(world, *e, &to);
+            }
+            if to != entry.place {
+                lifts.push((entry.handle, entry.place, to));
+                entry.place = to;
+            }
+        }
+        lifts
+    }
+
+    fn walk(&self, world: &World, e: Entity) -> Option<Walk> {
+        let character = *world.get::<Character>(e)?;
+        let state = world.get::<CharacterState>(e).copied().unwrap_or_default();
+        let entry = self.colliders.get(&e)?;
+        Some(Walk {
+            entity: e,
+            body: self.bodies.get(&e)?.handle,
+            collider: entry.handle,
+            on_ground: state.on_ground,
+            rise: state.rise,
+            moved: Vector::ZERO,
+            jumped: character.jump > 0.0,
+            jump: character.jump,
+            character,
+        })
+    }
+
+    /// Moves a character for one step of `h` seconds.
+    fn step_walk(&mut self, walk: &mut Walk, gravity: Vec3, h: f32, touched: &mut Vec<Pair>) {
+        let raw = self.world.raw_mut();
+        let (Some(body), Some(collider)) =
+            (raw.bodies.get(walk.body), raw.colliders.get(walk.collider))
+        else {
+            return;
+        };
+        let character = walk.character;
+        let pull = vector(gravity) * character.gravity;
+        let up = (-pull).try_normalize().unwrap_or(Vector::Y);
+        let falls = pull != Vector::ZERO;
+        let mut wish = if character.walk.is_finite() {
+            vector(character.walk)
+        } else {
+            Vector::ZERO
+        };
+        if falls {
+            wish -= up * wish.dot(up);
+            walk.rise -= pull.length() * h;
+        } else {
+            walk.rise = 0.0;
+        }
+        if walk.jump > 0.0 {
+            walk.rise = walk.jump;
+            walk.jump = 0.0;
+            walk.on_ground = false;
+        }
+        let rising = walk.rise > 0.0;
+        let start = *body.position();
+        let shape = collider.shared_shape().clone();
+        let offset = collider
+            .position_wrt_parent()
+            .copied()
+            .unwrap_or(Pose::IDENTITY);
+        let size = shape.compute_local_aabb().extents().min_element();
+        let filter = QueryFilter {
+            flags: QueryFilterFlags::EXCLUDE_SENSORS,
+            groups: Some(collider.collision_groups()),
+            exclude_rigid_body: Some(walk.body),
+            ..Default::default()
+        };
+        // Rapier would carry the character along with what moves under it, a
+        // step late; it is carried below instead, so Rapier sees no bodies.
+        let queries = QueryPipeline {
+            bodies: &self.nothing,
+            ..raw.query_pipeline_with_filter(filter)
+        };
+        let step = character.step_height.max(0.0);
+        let slope = character.max_slope.clamp(0.0, 90.0).to_radians();
+        let controller = KinematicCharacterController {
+            up,
+            offset: CharacterLength::Absolute((size * 0.02).clamp(1e-4, 0.02)),
+            autostep: (step > 0.0 && falls).then_some(CharacterAutostep {
+                max_height: CharacterLength::Absolute(step),
+                min_width: CharacterLength::Absolute(size * 0.25),
+                include_dynamic_bodies: false,
+            }),
+            max_slope_climb_angle: slope,
+            min_slope_slide_angle: slope,
+            snap_to_ground: (falls && walk.on_ground && !rising)
+                .then_some(CharacterLength::Absolute(step.max(size * 0.1))),
+            ..Default::default()
+        };
+        // The ground it stands on may move along.
+        let mut carried = Vector::ZERO;
+        if walk.on_ground {
+            let below = queries.cast_shape(
+                &(start * offset),
+                -up,
+                shape.as_ref(),
+                rapier::parry::query::ShapeCastOptions {
+                    max_time_of_impact: size * 0.1,
+                    stop_at_penetration: true,
+                    ..Default::default()
+                },
+            );
+            if let Some((ground, _)) = below {
+                touched.extend(pair(raw, walk.collider, ground));
+                let ground = raw
+                    .colliders
+                    .get(ground)
+                    .and_then(|c| raw.bodies.get(c.parent()?));
+                if let Some(ground) = ground.filter(|g| g.is_kinematic()) {
+                    let moved = *ground.next_position() * ground.position().inverse();
+                    carried = moved * start.translation - start.translation;
+                }
+            }
+        }
+        let mut hits: Vec<CharacterCollision> = Vec::new();
+        // Without a wish, Rapier only moves it out of what it is stuck in.
+        let freed = controller.move_shape(
+            h,
+            &queries,
+            shape.as_ref(),
+            &(start * offset),
+            Vector::ZERO,
+            |hit| hits.push(hit),
+        );
+        let free = Pose::from_translation(freed.translation) * start;
+        // On the ground it is kept down by snapping, not by falling into it.
+        let wanted = if walk.on_ground {
+            wish * h
+        } else {
+            wish * h + up * (walk.rise * h)
+        };
+        let moved = controller.move_shape(
+            h,
+            &queries,
+            shape.as_ref(),
+            &(Pose::from_translation(carried) * free * offset),
+            wanted,
+            |hit| hits.push(hit),
+        );
+        let own = moved.translation + freed.translation;
+        walk.moved += own;
+        walk.on_ground = falls && moved.grounded && !rising;
+        if walk.on_ground {
+            walk.rise = 0.0;
+        } else if rising && moved.translation.dot(up) < walk.rise * h * 0.5 {
+            // Bumped its head.
+            walk.rise = 0.0;
+        }
+        for hit in &hits {
+            if let Some(pair) = pair(raw, walk.collider, hit.handle) {
+                touched.push(pair);
+            }
+        }
+        if character.mass > 0.0 {
+            let mut queries = raw.broad_phase.as_query_pipeline_mut(
+                raw.narrow_phase.query_dispatcher(),
+                &mut raw.bodies,
+                &mut raw.colliders,
+                filter,
+            );
+            controller.solve_character_collision_impulses(
+                h,
+                &mut queries,
+                shape.as_ref(),
+                character.mass,
+                &hits,
+            );
+        }
+        if let Some(body) = raw.bodies.get_mut(walk.body) {
+            body.set_next_kinematic_position(
+                Pose::from_translation(carried + own) * start,
+            );
+        }
+    }
+
+    /// Writes where the bodies ended up back to their entities, parents
+    /// first.
+    fn write(&mut self, world: &mut World) {
+        let mut nested = Vec::new();
+        for (e, entry) in &mut self.bodies {
+            let Some(body) = self.world.bodies.get(entry.handle) else {
+                continue;
+            };
+            if entry.kind != BodyKind::Dynamic && !entry.character {
+                continue;
+            }
+            let asleep = body.is_sleeping();
+            if asleep && entry.asleep {
+                continue;
+            }
+            entry.asleep = asleep;
+            if !entry.character {
+                let velocity = Velocity {
+                    linear: vec3(body.linvel()),
+                    angular: turning_degrees(body.angvel()),
+                };
+                if let Some(mut v) = world.get_mut::<Velocity>(*e) {
+                    v.set_if_neq(velocity);
+                }
+                entry.velocity = velocity;
+            }
+            let mut now = place(body.position(), entry.place.at.z);
+            if entry.character {
+                // It never turns by itself; keep the game's rotation exactly.
+                now.turn = entry.place.turn;
+            }
+            if now == entry.place {
+                continue;
+            }
+            entry.place = now;
+            if world.get::<ChildOf>(*e).is_some() {
+                let depth = std::iter::successors(Some(*e), |e| {
+                    world.get::<ChildOf>(*e).map(ChildOf::parent)
+                })
+                .count();
+                nested.push((depth, *e, now));
+            } else {
+                put(world, *e, &now);
+            }
+        }
+        nested.sort_by_key(|(depth, e, _)| (*depth, *e));
+        for (_, e, now) in nested {
+            put(world, e, &now);
+        }
+    }
+
+    // ── Answers ─────────────────────────────────────────────────────────
+
+    fn touching(&self, mut pairs: Vec<Pair>) -> Vec<Pair> {
+        let raw = self.world.raw();
+        pairs.extend(
+            raw.narrow_phase
+                .contact_pairs()
+                .filter(|p| p.has_any_active_contact())
+                .filter_map(|p| pair(raw, p.collider1, p.collider2)),
+        );
+        pairs.extend(
+            raw.narrow_phase
+                .intersection_pairs()
+                .filter(|(_, _, touching)| *touching)
+                .filter_map(|(a, b, _)| pair(raw, a, b)),
+        );
+        pairs
+    }
+
+    pub fn cast_ray(
+        &self,
+        from: Vec3,
+        direction: Vec3,
+        distance: f32,
+        wanted: &dyn Fn(Entity) -> bool,
+    ) -> Option<RayHit> {
+        let raw = self.world.raw();
+        let wanted = |handle: ColliderHandle, _: &rapier::geometry::Collider| {
+            owner(raw, handle).is_some_and(|(_, e)| wanted(e))
+        };
+        let hit = self.world.raycast_filtered(
+            vector(from).to_array(),
+            vector(direction).to_array(),
+            distance,
+            true,
+            QueryFilter {
+                flags: QueryFilterFlags::EXCLUDE_SENSORS,
+                predicate: Some(&wanted),
+                ..Default::default()
+            },
+        )?;
+        let (collider, entity) = owner(raw, hit.collider)?;
+        let mut point = vec3(Vector::from_array(hit.point));
+        if DIM == 2 {
+            point.z = from.z;
+        }
+        Some(RayHit {
+            entity,
+            collider,
+            distance: hit.distance,
+            point,
+            normal: vec3(Vector::from_array(hit.normal)),
+        })
+    }
+
+    pub fn within(&self, center: Vec3, radius: f32) -> Vec<Entity> {
+        if !center.is_finite() || !radius.is_finite() || radius <= 0.0 {
+            return Vec::new();
+        }
+        let raw = self.world.raw();
+        let ball = SharedShape::ball(radius);
+        raw.intersect_shape(
+            Pose::from_translation(vector(center)),
+            ball.as_ref(),
+            QueryFilter {
+                flags: QueryFilterFlags::EXCLUDE_SENSORS,
+                ..Default::default()
+            },
+        )
+        .filter_map(|(handle, _)| Some(owner(raw, handle)?.1))
+        .collect()
+    }
+}
+
+/// A character on its way through a tick.
+struct Walk {
+    entity: Entity,
+    body: RigidBodyHandle,
+    collider: ColliderHandle,
+    character: Character,
+    on_ground: bool,
+    rise: f32,
+    moved: Vector,
+    jump: f32,
+    jumped: bool,
+}
+
+fn vec3_turn(radians: AngVector) -> Vec3 {
+    turning_degrees(radians) * (std::f32::consts::PI / 180.0)
+}
+
+/// The entities of a collider and of what it belongs to.
+fn owner(raw: &rapier::pipeline::PhysicsWorld, handle: ColliderHandle) -> Option<(Entity, Entity)> {
+    let collider = raw.colliders.get(handle)?;
+    let own = entity(collider.user_data)?;
+    let body = collider
+        .parent()
+        .and_then(|b| entity(raw.bodies.get(b)?.user_data));
+    Some((own, body.unwrap_or(own)))
+}
+
+fn pair(
+    raw: &rapier::pipeline::PhysicsWorld,
+    a: ColliderHandle,
+    b: ColliderHandle,
+) -> Option<Pair> {
+    let trigger = raw.colliders.get(a)?.is_sensor() || raw.colliders.get(b)?.is_sensor();
+    Some(Pair::new(owner(raw, a)?, owner(raw, b)?, trigger))
+}
+
+/// Sets a body's own settings.
+fn apply(target: &mut RigidBody, body: &Body) {
+    if target.gravity_scale() != body.gravity {
+        target.set_gravity_scale(body.gravity, true);
+    }
+    target.set_linear_damping(body.drag.max(0.0));
+    target.set_angular_damping(body.turn_drag.max(0.0));
+    let axes = locked(body);
+    if target.locked_axes() != axes {
+        target.set_locked_axes(axes, true);
+    }
+    target.enable_ccd(body.fast);
+}
+
+/// Moves an entity to a place in the world, keeping its scale.
+fn put(world: &mut World, e: Entity, to: &Place) {
+    let mut at = to.at;
+    let mut turn = to.turn;
+    if let Some(parent) = world.get::<ChildOf>(e).map(ChildOf::parent) {
+        let base = global(world, parent);
+        at = base.inverse().transform_point3(at);
+        turn = (base.to_scale_rotation_translation().1.inverse() * turn).normalize();
+    }
+    if let Some(mut t) = world.get_mut::<Transform>(e)
+        && at.is_finite()
+        && turn.is_finite()
+        && (t.translation != at || t.rotation != turn)
+    {
+        t.translation = at;
+        t.rotation = turn;
+    }
+}
+
+/// Every collider and joint of `e` and below it.
+fn below(
+    world: &World,
+    e: Entity,
+    colliders: &mut BTreeSet<Entity>,
+    joints: &mut BTreeSet<Entity>,
+) {
+    let mut stack = vec![e];
+    while let Some(e) = stack.pop() {
+        if world.get::<Collider>(e).is_some() {
+            colliders.insert(e);
+        }
+        if world.get::<Joint>(e).is_some() {
+            joints.insert(e);
+        }
+        if let Some(children) = world.get::<Children>(e) {
+            stack.extend(children.iter());
+        }
+    }
+}
+
+fn name(world: &World, e: Entity) -> String {
+    match world.get::<Name>(e) {
+        Some(name) => name.to_string(),
+        None => format!("entity {e}"),
+    }
+}
+
+/// Where a shape's centre is from its entity.
+fn offset_of(collider: &Collider, source: &Source, scale: Vec3) -> Pose {
+    let mut at = Vec3::from_array(collider.offset) * scale;
+    // The top of a plane is its surface.
+    if source.drawn == Some(Drawn::Mesh(Shape::Plane)) {
+        at.y -= SHEET / 2.0;
+    }
+    Pose::from_translation(vector(at))
+}
+
+/// How thick a flat shape's collider is.
+const SHEET: f32 = 0.1;
+
+fn shape(
+    source: &Source,
+    scale: Vec3,
+    hulls: &mut Hulls,
+    root: &Path,
+) -> Result<SharedShape, String> {
+    let wide = if DIM == 2 {
+        scale.x
+    } else {
+        scale.x.max(scale.z)
+    };
+    let round = |radius: f32, height: f32| (radius * wide, height * scale.y);
+    let sizes = |values: &[f32]| {
+        if values.iter().all(|v| v.is_finite() && *v > 1e-5) {
+            Ok(())
+        } else {
+            Err("its size must be more than 0".to_owned())
+        }
+    };
+    let cuboid = |size: Vec3| {
+        sizes(&size.to_array()[..DIM])?;
+        Ok(cuboid(size))
+    };
+    let sphere = |radius: f32| {
+        let radius = radius * if DIM == 2 { wide.max(scale.y) } else { scale.max_element() };
+        sizes(&[radius])?;
+        Ok(SharedShape::ball(radius))
+    };
+    let cylinder = |radius: f32, height: f32| {
+        let (radius, height) = round(radius, height);
+        sizes(&[radius, height])?;
+        Ok(cylinder(radius, height))
+    };
+    match &source.collider.shape {
+        ColliderShape::Box { size } => cuboid(Vec3::from_array(*size) * scale),
+        ColliderShape::Sphere { radius } => sphere(*radius),
+        ColliderShape::Cylinder { radius, height } => cylinder(*radius, *height),
+        ColliderShape::Capsule { radius, height } => {
+            let (radius, height) = round(*radius, *height);
+            sizes(&[radius, height])?;
+            let half = height / 2.0 - radius;
+            Ok(if half > 1e-5 {
+                SharedShape::capsule_y(half, radius)
+            } else {
+                SharedShape::ball(radius)
+            })
+        }
+        ColliderShape::Auto => match &source.drawn {
+            None => Err("its shape is `auto`, and it has no Mesh or Sprite to take it from".into()),
+            Some(Drawn::Sprite(size)) => {
+                cuboid(Vec3::new(size[0] * scale.x, size[1] * scale.y, SHEET))
+            }
+            Some(Drawn::Mesh(Shape::Cube)) => cuboid(scale),
+            Some(Drawn::Mesh(Shape::Sphere)) => sphere(0.5),
+            Some(Drawn::Mesh(Shape::Cylinder)) => cylinder(0.5, 1.0),
+            Some(Drawn::Mesh(Shape::Plane)) => cuboid(Vec3::new(scale.x, SHEET, scale.z)),
+            Some(Drawn::Mesh(Shape::Quad)) => cuboid(Vec3::new(scale.x, scale.y, SHEET)),
+            Some(Drawn::Mesh(Shape::Model(path))) => {
+                let hull = hulls.get(root, path).map_err(|e| format!("{path}: {e}"))?;
+                model(&hull, scale, source.exact).map_err(|e| format!("{path}: {e}"))
+            }
+        },
+    }
+}
+
+/// Whether two joints are tied alike, so that one can become the other
+/// without losing its angle.
+fn same_ties(a: &Joint, b: &Joint) -> bool {
+    let kind = match (a.joint, b.joint) {
+        (JointKind::Hinge { axis: a, .. }, JointKind::Hinge { axis: b, .. })
+        | (JointKind::Slider { axis: a, .. }, JointKind::Slider { axis: b, .. }) => a == b,
+        (a, b) => a == b,
+    };
+    kind && a.anchor == b.anchor && a.parent_anchor == b.parent_anchor
+}
+
+/// Sets what can change while a joint holds: limits and motor.
+fn adjust(joint: &mut GenericJoint, from: &Joint) {
+    joint.set_contacts_enabled(from.collide);
+    let (axis, limits, speed) = match from.joint {
+        JointKind::Hinge { limits, .. } => (
+            JointAxis::AngX,
+            limits.map(f32::to_radians),
+            from.motor_speed.to_radians(),
+        ),
+        JointKind::Slider { limits, .. } => (JointAxis::LinX, limits, from.motor_speed),
+        _ => return,
+    };
+    let bit = JointAxesMask::from(axis);
+    joint.limit_axes.remove(bit);
+    joint.motor_axes.remove(bit);
+    if limits[0] < limits[1] {
+        joint.set_limits(axis, limits);
+    }
+    if from.motor_force > 0.0 {
+        joint.set_motor_velocity(axis, speed, 100.0);
+        joint.set_motor_max_force(axis, from.motor_force);
+    }
+}

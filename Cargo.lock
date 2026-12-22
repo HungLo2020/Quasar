@@ -3793,13 +3793,19 @@ version = "0.2.42"
 dependencies = [
  "proptest",
  "quasar-assets",
+ "quasar-components",
  "quasar-core",
+ "quasar-ecs",
  "quasar-math",
+ "quasar-reflect",
+ "quasar-runtime",
  "quasar-spatial",
  "quasar-voxel",
  "quasar-voxel-mesh",
  "rapier2d",
  "rapier3d",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

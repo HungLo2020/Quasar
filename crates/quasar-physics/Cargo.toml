@@ -13,6 +13,19 @@ dim3 = ["dep:rapier3d"]
 dynamics = []
 events = []
 model-assets = ["dim3", "dep:quasar-assets", "quasar-assets/model"]
+# Body, Collider, Character and Joint components for games on Quasar's runtime
+# (add `dim3` for 3D).
+components = [
+  "dynamics",
+  "dep:quasar-assets",
+  "quasar-assets/gltf",
+  "dep:quasar-components",
+  "dep:quasar-ecs",
+  "dep:quasar-math",
+  "dep:quasar-reflect",
+  "dep:quasar-runtime",
+  "dep:serde",
+]
 spatial = ["dep:quasar-spatial"]
 voxel = ["dim3", "dep:quasar-voxel", "dep:quasar-voxel-mesh", "dep:quasar-math"]
 enhanced-determinism = [
@@ -22,6 +35,11 @@ enhanced-determinism = [
 
 [dependencies]
 quasar-assets = { workspace = true, optional = true }
+quasar-components = { workspace = true, optional = true }
+quasar-ecs = { workspace = true, optional = true }
+quasar-reflect = { workspace = true, optional = true }
+quasar-runtime = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 quasar-spatial = { workspace = true, optional = true }
 quasar-voxel = { workspace = true, optional = true }
 quasar-voxel-mesh = { workspace = true, optional = true }
@@ -31,6 +49,7 @@ rapier3d = { version = "0.36.1", optional = true }
 
 [dev-dependencies]
 proptest = "1"
+serde_json.workspace = true
 quasar-core.workspace = true
 
 [[example]]

@@ -41,16 +41,7 @@ mod shadows;
 
 pub use models::{Models, SceneModel};
 
-/// Where images, models and other assets are read from (a resource;
-/// `assets` in the working directory when missing).
-#[derive(Resource, Clone, Debug, PartialEq, Eq)]
-pub struct AssetRoot(pub PathBuf);
-
-impl Default for AssetRoot {
-    fn default() -> Self {
-        Self(PathBuf::from("assets"))
-    }
-}
+pub use quasar_components::AssetRoot;
 
 /// The chosen game camera.
 #[derive(Clone, Copy, Debug, PartialEq)]

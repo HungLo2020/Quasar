@@ -22,6 +22,9 @@
 //! - `events` (default): collect Rapier collision/contact-force events during
 //!   stepping through `std::sync::mpsc` channels.
 //! - `model-assets`: optional decoded-model bounds and explicit cylinder fitting (3D).
+//! - `components`: the `ecs` module: `Body`, `Collider`, `Character` and
+//!   `Joint` components for games on Quasar's runtime, in 2D (`dim2`) and
+//!   3D (`dim3`).
 //! - `spatial`: opt-in conversions and collider index construction using
 //!   `quasar-spatial`. No dependency exists in the other direction.
 //! - `enhanced-determinism`: forwards Rapier's feature of the same name.
@@ -41,6 +44,8 @@ mod character3;
 pub mod dim2;
 #[cfg(feature = "dim3")]
 pub mod dim3;
+#[cfg(feature = "components")]
+pub mod ecs;
 #[cfg(feature = "dim3")]
 mod shapes3;
 #[cfg(feature = "voxel")]

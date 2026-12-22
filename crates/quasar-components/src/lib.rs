@@ -13,17 +13,24 @@
 //! * [`render`]: what entities look like (`Camera`, `Mesh`, `Animation`, `Sprite`,
 //!   `Light`, `Text`), drawn by the standard render plugin in
 //!   `quasar-render-graph`.
+//! * [`physics`]: how entities move and collide (`Body`, `Collider`,
+//!   `Character`, `Joint`), acted on by the physics plugin in
+//!   `quasar-physics`.
+//! * [`assets`]: where the game's asset files are.
 //!
 //! [`ComponentsPlugin`] registers the types and adds transform propagation
 //! and section updates.
 
+pub mod assets;
 pub mod motion;
+pub mod physics;
 pub mod render;
 pub mod replication;
 pub mod save;
 pub mod sections;
 pub mod transform;
 
+pub use assets::AssetRoot;
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,

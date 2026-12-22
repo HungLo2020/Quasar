@@ -1,0 +1,457 @@
+//! Physics for games on Quasar's runtime: [`PhysicsPlugin`] moves the
+//! entities that have a [`Body`], [`Character`] or [`Joint`], and keeps
+//! them out of each other's [`Collider`]s.
+//!
+//! The components are plain data from `quasar-components`, the same in 2D
+//! and 3D and in scenes, the editor and code. This module acts on them with
+//! Rapier.
+//!
+//! ```
+//! use quasar_components::{ComponentsPlugin, Transform};
+//! use quasar_physics::ecs::{Body, Collider, Physics, PhysicsPlugin};
+//! use quasar_runtime::prelude::*;
+//! use std::time::Duration;
+//!
+//! let mut app = App::new();
+//! app.add_plugins((ComponentsPlugin::default(), PhysicsPlugin::two_d()));
+//! app.world_mut().spawn((Collider::rectangle(20.0, 1.0), Transform::IDENTITY));
+//! let crate_ = app
+//!     .world_mut()
+//!     .spawn((Body::default(), Collider::rectangle(1.0, 1.0), Transform::from_xyz(0.0, 4.0, 0.0)))
+//!     .id();
+//! app.startup();
+//! for _ in 0..60 {
+//!     app.frame(Duration::from_millis(50));
+//! }
+//! // It fell and lies on the ground, whose top is at 0.5.
+//! let y = app.world().get::<Transform>(crate_).unwrap().translation.y;
+//! assert!((y - 1.0).abs() < 0.02, "{y}");
+//! // Physics answers questions about the world.
+//! let hit = app.world().resource::<Physics>()
+//!     .cast_ray([0.0, 10.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 50.0)
+//!     .unwrap();
+//! assert_eq!(hit.entity, crate_);
+//! ```
+//!
+//! Physics runs in `PostTick` ([`PhysicsSystems`]), after the tick's game
+//! systems, in steps of at most 1/60 s ([`PhysicsSettings::steps_per_second`])
+//! however slow the game ticks.
+
+mod models;
+#[cfg(feature = "dim3")]
+mod three;
+#[cfg(feature = "dim2")]
+mod two;
+
+pub use quasar_components::physics::*;
+
+use quasar_components::{AssetRoot, propagate_transforms};
+use quasar_ecs::prelude::*;
+use quasar_math::{Quat, Vec3};
+use quasar_reflect::TypeRegistry;
+use quasar_runtime::{App, Clock, Plugin, PostTick};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[cfg(not(any(feature = "dim2", feature = "dim3")))]
+compile_error!("the `components` feature needs `dim2` or `dim3`");
+
+/// Whether a game's physics is flat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dimensions {
+    /// X and Y, turning around Z. Z is only the drawing order.
+    #[cfg(feature = "dim2")]
+    Two,
+    #[cfg(feature = "dim3")]
+    Three,
+}
+
+/// How physics runs (a resource, changeable while the game plays).
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhysicsSettings {
+    /// World units a second, every second. Zero for games seen from above.
+    pub gravity: Vec3,
+    /// The least steps a second. More are steadier and cost more.
+    pub steps_per_second: f32,
+}
+
+impl Default for PhysicsSettings {
+    fn default() -> Self {
+        Self {
+            gravity: Vec3::new(0.0, -9.81, 0.0),
+            steps_per_second: 60.0,
+        }
+    }
+}
+
+/// Adds physics to a game that has `ComponentsPlugin`: the [`Physics`] and
+/// [`PhysicsSettings`] resources, [`Touch`] messages, and the components
+/// for scenes and the editor.
+pub struct PhysicsPlugin {
+    pub dimensions: Dimensions,
+    pub settings: PhysicsSettings,
+}
+
+impl PhysicsPlugin {
+    /// 2D physics.
+    #[cfg(feature = "dim2")]
+    pub fn two_d() -> Self {
+        Self {
+            dimensions: Dimensions::Two,
+            settings: PhysicsSettings::default(),
+        }
+    }
+
+    /// 3D physics.
+    #[cfg(feature = "dim3")]
+    pub fn three_d() -> Self {
+        Self {
+            dimensions: Dimensions::Three,
+            settings: PhysicsSettings::default(),
+        }
+    }
+
+    /// Sets the gravity.
+    pub fn with_gravity(mut self, gravity: impl Into<Vec3>) -> Self {
+        self.settings.gravity = gravity.into();
+        self
+    }
+}
+
+/// The systems that move things, in `PostTick`. Run a system `.after` it to
+/// see where everything ended up in the same tick.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PhysicsSystems;
+
+impl Plugin for PhysicsPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<TypeRegistry>()
+            .init_resource::<AssetRoot>()
+            .init_resource::<Gone>()
+            .insert_resource(self.settings)
+            .insert_resource(Physics::new(self.dimensions))
+            .add_message::<Touch>()
+            .add_systems(
+                PostTick,
+                run.in_set(PhysicsSystems).before(propagate_transforms),
+            );
+        let world = app.world_mut();
+        world.add_observer(|t: On<Remove<Body>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
+        world
+            .add_observer(|t: On<Remove<Character>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
+        world.add_observer(|t: On<Remove<Collider>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
+        world.add_observer(|t: On<Remove<Joint>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
+        world.add_observer(|t: On<Remove<ChildOf>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
+        world
+            .resource_mut::<TypeRegistry>()
+            .register_component::<Body>()
+            .with_default::<Body>()
+            .register_component::<Velocity>()
+            .with_default::<Velocity>()
+            .register_component::<Force>()
+            .with_default::<Force>()
+            .register_component::<Collider>()
+            .with_default::<Collider>()
+            .register_component::<Character>()
+            .with_default::<Character>()
+            .register_component::<Joint>()
+            .with_default::<Joint>()
+            .register_resource::<PhysicsSettings>()
+            .with_default::<PhysicsSettings>();
+    }
+}
+
+/// Entities that lost something physics keeps track of since the last tick.
+#[derive(Resource, Default)]
+struct Gone(Vec<Entity>);
+
+/// Two entities started or stopped touching (a message). [`Touching`] lists
+/// what touches an entity now.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Touch {
+    /// The two that touch: the entities with the [`Body`] or [`Character`],
+    /// or the collider's own when it has neither. They may be gone when
+    /// touching stopped because one was despawned.
+    pub entities: [Entity; 2],
+    /// The entities with the [`Collider`]s, in the same order.
+    pub colliders: [Entity; 2],
+    /// Whether it started (or else stopped).
+    pub started: bool,
+    /// Whether one of the colliders is a trigger.
+    pub trigger: bool,
+}
+
+impl Touch {
+    /// The other entity, if `entity` is one of the two.
+    pub fn other(&self, entity: Entity) -> Option<Entity> {
+        match self.entities {
+            [a, b] if a == entity => Some(b),
+            [a, b] if b == entity => Some(a),
+            _ => None,
+        }
+    }
+}
+
+/// What a ray hit first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit {
+    /// The entity with the [`Body`] or [`Character`], or the collider's own.
+    pub entity: Entity,
+    /// The entity with the [`Collider`].
+    pub collider: Entity,
+    pub distance: f32,
+    pub point: Vec3,
+    /// Which way the surface faces.
+    pub normal: Vec3,
+}
+
+/// Two touching colliders, smallest entity first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Pair {
+    colliders: [Entity; 2],
+    entities: [Entity; 2],
+    trigger: bool,
+}
+
+impl Pair {
+    fn new(a: (Entity, Entity), b: (Entity, Entity), trigger: bool) -> Self {
+        let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+        Self {
+            colliders: [a.0, b.0],
+            entities: [a.1, b.1],
+            trigger,
+        }
+    }
+
+    fn touch(self, started: bool) -> Touch {
+        Touch {
+            entities: self.entities,
+            colliders: self.colliders,
+            started,
+            trigger: self.trigger,
+        }
+    }
+}
+
+enum Simulation {
+    #[cfg(feature = "dim2")]
+    Two(Box<two::Simulation>),
+    #[cfg(feature = "dim3")]
+    Three(Box<three::Simulation>),
+}
+
+/// The physics world (a resource): ask it what is where.
+///
+/// It knows things as they were after the last tick. Triggers are left out
+/// of every answer.
+#[derive(Resource)]
+pub struct Physics {
+    simulation: Simulation,
+    touching: Vec<Pair>,
+    problems: Vec<String>,
+}
+
+macro_rules! each {
+    ($simulation:expr, $s:ident => $body:expr) => {
+        match $simulation {
+            #[cfg(feature = "dim2")]
+            Simulation::Two($s) => $body,
+            #[cfg(feature = "dim3")]
+            Simulation::Three($s) => $body,
+        }
+    };
+}
+
+impl Physics {
+    fn new(dimensions: Dimensions) -> Self {
+        Self {
+            simulation: match dimensions {
+                #[cfg(feature = "dim2")]
+                Dimensions::Two => Simulation::Two(Box::default()),
+                #[cfg(feature = "dim3")]
+                Dimensions::Three => Simulation::Three(Box::default()),
+            },
+            touching: Vec::new(),
+            problems: Vec::new(),
+        }
+    }
+
+    /// The first thing a ray from `from` hits within `distance`.
+    pub fn cast_ray(&self, from: Vec3, direction: Vec3, distance: f32) -> Option<RayHit> {
+        self.cast_ray_where(from, direction, distance, |_| true)
+    }
+
+    /// Like [`cast_ray`](Self::cast_ray), passing through every entity
+    /// `wanted` is false for (the one that looks or shoots, for example).
+    pub fn cast_ray_where(
+        &self,
+        from: Vec3,
+        direction: Vec3,
+        distance: f32,
+        wanted: impl Fn(Entity) -> bool,
+    ) -> Option<RayHit> {
+        each!(&self.simulation, s => s.cast_ray(from, direction, distance, &wanted))
+    }
+
+    /// The entities within `radius` of `center`, in a stable order.
+    pub fn within(&self, center: Vec3, radius: f32) -> Vec<Entity> {
+        let mut found = each!(&self.simulation, s => s.within(center, radius));
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    /// Rapier's 2D world, for what the components don't cover.
+    #[cfg(feature = "dim2")]
+    pub fn dim2(&self) -> Option<&crate::dim2::PhysicsWorld> {
+        match &self.simulation {
+            Simulation::Two(s) => Some(&s.world),
+            #[cfg(feature = "dim3")]
+            _ => None,
+        }
+    }
+
+    /// Rapier's 2D world. Bodies that belong to entities follow their
+    /// components; add your own freely.
+    #[cfg(feature = "dim2")]
+    pub fn dim2_mut(&mut self) -> Option<&mut crate::dim2::PhysicsWorld> {
+        match &mut self.simulation {
+            Simulation::Two(s) => Some(&mut s.world),
+            #[cfg(feature = "dim3")]
+            _ => None,
+        }
+    }
+
+    /// Rapier's 3D world, for what the components don't cover.
+    #[cfg(feature = "dim3")]
+    pub fn dim3(&self) -> Option<&crate::dim3::PhysicsWorld> {
+        match &self.simulation {
+            Simulation::Three(s) => Some(&s.world),
+            #[cfg(feature = "dim2")]
+            _ => None,
+        }
+    }
+
+    /// Rapier's 3D world. Bodies that belong to entities follow their
+    /// components; add your own freely.
+    #[cfg(feature = "dim3")]
+    pub fn dim3_mut(&mut self) -> Option<&mut crate::dim3::PhysicsWorld> {
+        match &mut self.simulation {
+            Simulation::Three(s) => Some(&mut s.world),
+            #[cfg(feature = "dim2")]
+            _ => None,
+        }
+    }
+
+    /// What could not be done, such as a collider whose model is missing.
+    /// Each is also printed once.
+    pub fn problems(&self) -> &[String] {
+        &self.problems
+    }
+}
+
+/// Where something is in the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    at: Vec3,
+    turn: Quat,
+}
+
+impl Place {
+    fn near(&self, other: &Self) -> bool {
+        let room = 1e-4 * self.at.abs().max_element().max(1.0);
+        self.at.abs_diff_eq(other.at, room) && self.turn.dot(other.turn).abs() > 1.0 - 1e-6
+    }
+}
+
+/// The world transform right now, from the entity's parents' own.
+fn global(world: &World, entity: Entity) -> quasar_math::Affine3A {
+    let own = world
+        .get::<quasar_components::Transform>(entity)
+        .copied()
+        .unwrap_or_default()
+        .affine();
+    match world.get::<ChildOf>(entity) {
+        Some(parent) => global(world, parent.parent()) * own,
+        None => own,
+    }
+}
+
+fn close(a: Vec3, b: Vec3) -> bool {
+    a.abs_diff_eq(b, 1e-4 * a.abs().max_element().max(1e-3))
+}
+
+/// Runs one tick.
+fn run(world: &mut World) {
+    let dt = world.resource::<Clock>().step_duration().as_secs_f32();
+    let settings = *world.resource::<PhysicsSettings>();
+    let root: PathBuf = world.resource::<AssetRoot>().0.clone();
+    propagate_transforms(world);
+    let gone = std::mem::take(&mut world.resource_mut::<Gone>().0);
+    world.resource_scope(|world, mut physics: Mut<Physics>| {
+        let physics = &mut *physics;
+        let mut problems = Vec::new();
+        let mut now = each!(&mut physics.simulation, s => {
+            s.tick(world, &settings, dt, &root, &gone, &mut problems)
+        });
+        for problem in &problems {
+            if !physics.problems.contains(problem) {
+                eprintln!("physics: {problem}");
+            }
+        }
+        physics.problems = problems;
+        now.sort_unstable();
+        now.dedup_by_key(|p| p.colliders);
+        if now != physics.touching {
+            tell(world, &physics.touching, &now);
+            physics.touching = now;
+        }
+    });
+}
+
+/// Updates [`Touching`] and sends [`Touch`] messages. Both lists are sorted.
+fn tell(world: &mut World, before: &[Pair], now: &[Pair]) {
+    let find = |list: &[Pair], pair: &Pair| list.binary_search(pair).is_ok();
+    let stopped = before.iter().filter(|p| !find(now, p));
+    let started = now.iter().filter(|p| !find(before, p));
+    let touches: Vec<Touch> = stopped
+        .map(|p| p.touch(false))
+        .chain(started.map(|p| p.touch(true)))
+        .collect();
+    let mut changed: Vec<Entity> = touches
+        .iter()
+        .flat_map(|t| t.entities.into_iter().chain(t.colliders))
+        .collect();
+    changed.sort_unstable();
+    changed.dedup();
+    let mut lists: Vec<Vec<Entity>> = vec![Vec::new(); changed.len()];
+    for pair in now {
+        for (i, other) in [(0, 1), (1, 0)] {
+            let mut on = [Some(pair.colliders[i]), Some(pair.entities[i])];
+            if on[0] == on[1] {
+                on[1] = None;
+            }
+            for entity in on.into_iter().flatten() {
+                if let Ok(at) = changed.binary_search(&entity) {
+                    lists[at].push(pair.entities[other]);
+                }
+            }
+        }
+    }
+    for (entity, mut list) in changed.into_iter().zip(lists) {
+        list.sort_unstable();
+        list.dedup();
+        if let Ok(mut entity) = world.get_entity_mut(entity) {
+            match entity.get_mut::<Touching>() {
+                Some(mut touching) => {
+                    touching.set_if_neq(Touching(list));
+                }
+                None => {
+                    entity.insert(Touching(list));
+                }
+            }
+        }
+    }
+    world.write_message_batch(touches);
+}
