@@ -81,13 +81,16 @@ says so. The player goes along with a `Keep` component:
 ```rust
 fn arrive(mut ready: MessageReader<SceneReady>, places: Query<&Transform, Without<Player>>,
           mut players: Query<&mut Transform, With<Player>>) {
-    for scene in ready.read() {
+    for scene in ready.read().filter(|s| !s.loaded) {
         if let Some(at) = scene.node("entrance").and_then(|e| places.get(e).ok()) {
             for mut player in &mut players { player.translation = at.translation; }
         }
     }
 }
 ```
+
+`loaded` tells that a saved game was loaded. The player is where it was saved
+then, and should stay there.
 
 Menus are scenes too, and a loading screen needs one line of code:
 

@@ -202,5 +202,24 @@ fn a_saved_game_goes_on_where_it_was() {
     let world = app.world_mut();
     let keys = world.query::<&Player>().single(world).unwrap().keys;
     assert_eq!(keys, 1);
+
+    // On to the garden, and saved in the middle of it.
+    walk(&mut app, -3.5, 0.0);
+    walk(&mut app, -3.5, -4.0);
+    walk(&mut app, -3.5, 0.0);
+    walk(&mut app, 0.0, 0.0);
+    walk(&mut app, 0.0, 4.2);
+    wait_for(&mut app, Screen::Playing);
+    walk(&mut app, -1.0, 3.0);
+    let there = find::<Player>(&mut app).1;
+    assert!(there.x > -1.5 && there.z > 2.5, "{there}");
+    tap(&mut app, "Escape");
+    click(&mut app, "save");
+    step(&mut app, 2);
+    let mut app = game(&saves);
+    click(&mut app, "load");
+    wait_for(&mut app, Screen::Playing);
+    let here = find::<Player>(&mut app).1;
+    assert!(here.distance(there) < 0.2, "{here}, not {there}");
     std::fs::remove_dir_all(saves).unwrap();
 }

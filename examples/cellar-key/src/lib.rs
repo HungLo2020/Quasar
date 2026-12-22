@@ -214,13 +214,13 @@ fn leave_scene(
 }
 
 /// The player has a `Keep`, so it goes on to the next scene. There it stands
-/// at the node `entrance`.
+/// at the node `entrance`. In a game that was loaded it is where it was saved.
 fn arrive(
     mut ready: MessageReader<SceneReady>,
     entrances: Query<&Transform, Without<Player>>,
     mut players: Query<&mut Transform, With<Player>>,
 ) {
-    for scene in ready.read() {
+    for scene in ready.read().filter(|s| !s.loaded) {
         let entrance = scene.node("entrance").and_then(|e| entrances.get(e).ok());
         if let Some(entrance) = entrance {
             for mut player in &mut players {

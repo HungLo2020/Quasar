@@ -338,7 +338,7 @@ impl Physics {
         }
     }
 
-    /// The physics of one [`Level`](quasar_components::Level): what is in
+    /// The physics of one [`Level`]: what is in
     /// others is not there. None for a level that is gone, or that had no
     /// tick yet.
     pub fn level(&self, level: InLevel) -> Option<&Physics> {

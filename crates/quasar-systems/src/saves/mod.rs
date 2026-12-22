@@ -1031,11 +1031,15 @@ fn keep_files(world: &World, start: &str, same: &mut BTreeSet<String>) {
     same.extend(files.filter(|f| f.starts_with(start)).cloned());
 }
 
+/// A chunk of a tile world and where it is.
+#[cfg(feature = "tilemap")]
+type PlacedChunk = ((i32, i32), crate::tilemap::TileChunk);
+
 /// Notes the tiles that were changed.
 #[cfg(feature = "tilemap")]
 fn save_tiles(world: &mut World, files: &mut Vec<NewFile>, same: &mut BTreeSet<String>) {
     use crate::tilemap::world::{RestoredChunks, write_chunks};
-    use crate::tilemap::{RestoredTiles, TileChunk, TileGrid, TileWorldState};
+    use crate::tilemap::{RestoredTiles, TileGrid, TileWorldState};
     /// Chunks along the sides of a part of a big world that has a file.
     const PART: i32 = 8;
     let mut waiting = world.query_filtered::<Entity, (
@@ -1071,8 +1075,7 @@ fn save_tiles(world: &mut World, files: &mut Vec<NewFile>, same: &mut BTreeSet<S
         if let Ok((mut grid, mut state)) = both.get_mut(world, entity) {
             // Changed are only the notes on what changed.
             let grid = grid.bypass_change_detection();
-            let mut parts: BTreeMap<(i32, i32), (u64, Vec<((i32, i32), TileChunk)>)> =
-                BTreeMap::new();
+            let mut parts: BTreeMap<(i32, i32), (u64, Vec<PlacedChunk>)> = BTreeMap::new();
             for (at, (chunk, number)) in state.changed(grid).into_iter().flatten() {
                 let part = parts.entry((at.0.div_euclid(PART), at.1.div_euclid(PART)));
                 let (newest, chunks) = part.or_default();

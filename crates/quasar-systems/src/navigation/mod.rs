@@ -215,7 +215,7 @@ struct Mover {
 }
 
 impl Navigation {
-    /// What is known of one [`Level`](quasar_components::Level). None for
+    /// What is known of one [`Level`]. None for
     /// one that is gone, or where no agent was yet.
     pub fn level(&self, level: InLevel) -> Option<&Navigation> {
         match level {

@@ -151,6 +151,9 @@ pub(crate) struct Made(#[cfg_attr(not(feature = "saves"), expect(dead_code))] pu
 #[derive(Message, Clone, Debug, PartialEq)]
 pub struct SceneReady {
     pub name: String,
+    /// It is back because a saved game was loaded: who is in it stays where
+    /// the save has them.
+    pub loaded: bool,
     nodes: Arc<BTreeMap<String, Entity>>,
 }
 
@@ -609,8 +612,12 @@ pub(crate) fn step(world: &mut World) {
             if !world.resource::<Scenes>().waits.is_empty() {
                 break;
             }
-            let (name, nodes) = (first.name.clone(), nodes.clone());
-            world.write_message(SceneReady { name, nodes });
+            let ready = SceneReady {
+                name: first.name.clone(),
+                loaded: first.afresh,
+                nodes: nodes.clone(),
+            };
+            world.write_message(ready);
         } else {
             // Those that appear together.
             let count = 1 + queue.iter().take_while(|r| r.together).count();
@@ -934,6 +941,7 @@ pub fn open_now(world: &mut World, scene: &str) -> Result<BTreeMap<String, Entit
     scenes.note(request);
     world.write_message(SceneReady {
         name: scene.to_owned(),
+        loaded: false,
         nodes: Arc::new(nodes.clone()),
     });
     Ok(nodes)

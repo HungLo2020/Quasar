@@ -791,7 +791,7 @@ fn loading_while_the_game_goes_on() {
         assert!(start.elapsed() < Duration::from_secs(60));
         app.frame(Duration::from_millis(50));
         let messages = app.world().resource::<Messages<SceneReady>>();
-        ready += seen.read(messages).count();
+        ready += seen.read(messages).filter(|s| s.loaded).count();
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(ready > 0);

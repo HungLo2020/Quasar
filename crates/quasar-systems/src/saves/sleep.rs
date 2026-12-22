@@ -6,7 +6,7 @@ use quasar_components::render::Camera;
 use quasar_components::voxel::{VoxelViewer, VoxelWorld};
 use quasar_components::{
     GlobalTransform, InLevel, KeepsAwake, Level, Persistent, Resting, TileMap, TileViewer,
-    TileWorld, propagate_transforms,
+    propagate_transforms,
 };
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
@@ -109,7 +109,7 @@ enum File {
 /// What is [`Persistent`] goes to sleep when the ground below it unloads,
 /// and wakes up when that comes back, in this run or after the game was saved
 /// and loaded: it is one record less or more in the save, never two. That is
-/// so in every level with a `VoxelWorld` or a [`TileWorld`]. For other levels,
+/// so in every level with a `VoxelWorld` or a `TileWorld`. For other levels,
 /// [`beyond`] says how far from all viewers things sleep.
 ///
 /// What has a [`KeepsAwake`], a [`VoxelViewer`], a [`TileViewer`] or a
@@ -412,6 +412,7 @@ impl Ground {
         #[cfg(feature = "tilemap")]
         let tiles = {
             use crate::tilemap::TileWorldState;
+            use quasar_components::TileWorld;
             let mut tiles: HashMap<InLevel, Vec<(Entity, bool)>> = HashMap::new();
             // Regions are read this long before their ground is there.
             let mut reach: HashMap<InLevel, f32> = HashMap::new();
