@@ -16,7 +16,7 @@
   [docs/architecture.md](docs/architecture.md#two-ways-to-use-a-feature-one-implementation).
 - Stress-test voxel work with the existing `examples/voxel-blocks`
   (`budgets.json`, `tools/check_budgets.py`); don't add another block game.
-- Every push to `main` runs the Full checks workflow (the whole
-  `tools/full_checks.py` matrix on GitHub Actions). A release commit
+- Every commit on `main` passes the Full checks workflow (the whole
+  `tools/full_checks.py` matrix on GitHub Actions), on its branch or on `main`. A release commit
   (`Release Quasar X.Y.Z`) is tagged and published by that workflow, never by
   hand: [docs/releasing.md](docs/releasing.md).
