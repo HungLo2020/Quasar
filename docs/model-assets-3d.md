@@ -67,7 +67,11 @@ PNG/JPEG decoding receives dimension/allocation limits; codec allocation limits
 are best-effort, while dimensions and decoded RGBA output budgets are checked
 explicitly. These are payload/work bounds, not a promise about allocator RSS.
 
-This initial loader supports static triangle geometry and UV0. Sparse accessors,
+`GltfLoader::lenient()` is the loader for models as artists export them, and the
+one the engine layer's `Mesh` uses: it imports skins and clips, and leaves out
+what is not supported with a line in `Model3D::warnings`.
+
+The default loader supports static triangle geometry and UV0. Sparse accessors,
 vertex colors, morph targets, skinning, other primitive modes and unsupported
 required extensions are rejected explicitly. Higher texture coordinate sets and
 normal-texture transforms are not supported. Authored tangent streams are not

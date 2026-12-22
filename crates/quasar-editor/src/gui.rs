@@ -1029,11 +1029,6 @@ impl WorkbenchView {
                 }
                 overlay.extend(bench.ui_view().paint(&editor.state().selection));
                 draw_view_paint(canvas, &overlay);
-                let mode = match editor.state().camera.mode {
-                    crate::ViewMode::TwoD => "2D",
-                    crate::ViewMode::ThreeD => "3D PERSPECTIVE",
-                };
-                canvas.text([r.x + 8.0, r.y + 8.0], mode, 1.0, rgba(crate::view::LABEL));
                 if let Some(problem) = &problem {
                     paint_problem(canvas, r, problem);
                 }

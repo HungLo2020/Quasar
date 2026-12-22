@@ -120,3 +120,12 @@ fn serve_answers_remote_control_on_stdio_until_quit() {
             .contains("\"lamp\"")
     );
 }
+
+#[test]
+fn help_is_not_an_error() {
+    for args in [&["--help"][..], &["help"], &["show", "-h"]] {
+        let out = bin().args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("usage:"));
+    }
+}
