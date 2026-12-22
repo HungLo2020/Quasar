@@ -97,7 +97,7 @@ The standard renderer draws every frame in the same named steps:
 | `Post` | the finished picture: exposure, bloom, a colour look |
 
 The [UI](components.md#on-screen-ui) comes after them. What draws in these steps are
-`StandardPart`s. Quasar's own are `sky` (order -40), `terrain` (-30), `foliage` (-25), `voxels` (-20), `tile maps` (-10), `objects` (0:
+`StandardPart`s. Quasar's own are `ambient occlusion` (order -50, in scenes with `Lighting3d`), `sky` (-40), `terrain` (-30), `foliage` (-25), `voxels` (-20), `tile maps` (-10), `objects` (0:
 meshes, models and text), `sprites` (1), `particles` (10), `weather` (20), `water` (30), `lights 2d` (50), `shader pack`
 and `looks` (100: fog, bloom and colours). A game or a plugin adds its own to the `StandardParts` resource:
 

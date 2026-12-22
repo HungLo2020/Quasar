@@ -32,13 +32,15 @@ fn jumps(a: [f32; 3], b: [f32; 3]) -> bool {
 
 impl Around {
     /// The light from all around in this frame, and the work that makes it.
-    /// `ambient` is how it looks on a screen.
+    /// `ambient` is how it looks on a screen; `shade` asks solid things for
+    /// what ambient occlusion needs.
     pub fn update(
         &mut self,
         gpu: &Gpu,
         lighting: Option<&Lighting3d>,
         sky: Option<SceneSky>,
         ambient: [f32; 3],
+        shade: bool,
         frame: u64,
     ) -> GraphicsResult<(Option<IndirectLight>, Option<CommandBuffer>)> {
         let Some(lighting) = lighting else {
@@ -85,7 +87,7 @@ impl Around {
             reflections: least(lighting.reflections),
             bounced: None,
             rooms: Vec::new(),
-            ambient_alpha: false,
+            ambient_alpha: shade,
         };
         Ok((Some(light), work))
     }

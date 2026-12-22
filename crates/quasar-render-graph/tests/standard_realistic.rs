@@ -331,3 +331,59 @@ fn a_material_file_and_its_pictures() {
     let lamp = lamp.map(|(x, y)| bright(realistic, x, y)).max();
     assert!(lamp > Some(500), "{lamp:?}");
 }
+
+/// Corners and the places under things get less light from around, and what a
+/// lamp lights does not get darker.
+#[test]
+#[ignore = "needs a GPU"]
+fn corners_are_darker() {
+    let scene = |occlusion: f32, sun: bool| {
+        let camera = Transform::from_xyz(0.0, 3.0, 5.0).looking_at(Vec3::ZERO);
+        let mut app = app_at(camera, if sun { 0.0 } else { 0.5 });
+        let w = app.world_mut();
+        w.spawn(Lighting3d {
+            occlusion,
+            ..Default::default()
+        });
+        let mut slab = |size: Vec3, at: Vec3| {
+            let color = [0.8, 0.8, 0.8, 1.0];
+            w.spawn((
+                Mesh {
+                    color,
+                    ..Default::default()
+                },
+                Transform::from_translation(at).with_scale(size),
+            ));
+        };
+        slab(Vec3::new(12.0, 0.2, 12.0), Vec3::new(0.0, -0.1, 0.0));
+        slab(Vec3::new(1.5, 1.5, 1.5), Vec3::new(0.0, 0.75, 0.0));
+        w.spawn((
+            Light {
+                intensity: if sun { 0.8 } else { 0.0 },
+                shadows: false,
+                ..Default::default()
+            },
+            Transform::from_xyz(3.0, 6.0, 5.0).looking_at(Vec3::ZERO),
+        ));
+        app
+    };
+    let mut name = 0;
+    let mut shot = |occlusion, sun| {
+        name += 1;
+        picture(&mut scene(occlusion, sun), &format!("corner-{name}"))
+    };
+    let (open, shaded) = (shot(0.0, false), shot(1.0, false));
+    // On the floor, close before the box and far from it.
+    let (close, far) = ((80, 69), (20, 100));
+    let green = |p: &[u8], (x, y): (u32, u32)| pixel(p, x, y)[1];
+    assert!((green(&open, far) - green(&shaded, far)).abs() <= 3);
+    assert!(green(&shaded, close) < green(&open, close) - 12);
+    // Not a dirty picture: the floor away from things stays even.
+    let row: Vec<i32> = (10..40).map(|x| green(&shaded, (x, 100))).collect();
+    assert!(row.iter().max().unwrap() - row.iter().min().unwrap() <= 4);
+    // With no light from around nothing changes.
+    let (open, shaded) = (shot(0.0, true), shot(1.0, true));
+    let off = |a: &u8, b: &u8| a.abs_diff(*b);
+    let most = open.iter().zip(&shaded).map(|(a, b)| off(a, b)).max();
+    assert!(most <= Some(2), "{most:?}");
+}

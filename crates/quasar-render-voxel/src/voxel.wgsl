@@ -240,23 +240,24 @@ fn shade(in: VertexOutput, front: bool) -> vec4<f32> {
     let record = materials[in.material0];
     if ((record.flags & 1u) != 0u && albedo.a < record.cutoff) { discard; }
     let ao = mix(1.0 - frame.shading.x, 1.0, in.ao);
-    var brightness = 1.0;
+    var level_light = 1.0;
     if (frame.shading.y > 0.5) {
         let level = max(in.light.x, in.light.y * frame.shading.z);
         var light = level * level;
         // Colours that stay undecoded are lit as the eye sees it.
         if (undecoded && !decodes_colors()) { light = encode_srgb(vec3<f32>(light)).x; }
-        brightness = mix(frame.fog_range.z, 1.0, light);
+        level_light = mix(frame.fog_range.z, 1.0, light);
     }
-    let base = albedo.rgb * ao * brightness;
+    let base = albedo.rgb * ao * level_light;
     var result = lit_color(base, n, n, in.position, frame.shading.w, frame.specular, true);
     var glow = emission(in.material0, in.uv, in.local, n, in.smooth_surface == 1u);
     if (undecoded) { glow = chosen_color(glow); }
     result += glow;
+    ambient_share *= brightness(result - glow) / max(brightness(result), 1e-5);
     result = apply_fog(result, in.position);
     if (output_srgb()) { result = encode_srgb(result); }
     var alpha = albedo.a;
-    if (LAYER < 1.5) { alpha = 1.0; }
+    if (LAYER < 1.5) { alpha = solid_alpha(); }
     return vec4<f32>(result, alpha);
 }
 

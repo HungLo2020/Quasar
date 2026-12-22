@@ -26,6 +26,8 @@ all work with it. Colors stay what you chose: a color in the scene file is the c
 |---|---|---|
 | `sky_light` | how strong the soft light from all around is | 1 |
 | `reflections` | how strongly things mirror what is around them | 1 |
+| `occlusion` | how dark corners, creases and the places under things get, from 0 to 1. Only light from all around gets less, not that of lamps and the sun. Off when the `LookQuality` is `Low` | 1 |
+| `occlusion_reach` | how far away things still darken each other this way, in units | 1 |
 | `tone` | how bright light is fit to the screen: `natural` keeps colors as they are, `film` has more contrast, `soft` is flatter, `none` cuts off. A `Look` with a `tone` of its own wins | `natural` |
 
 ## Materials

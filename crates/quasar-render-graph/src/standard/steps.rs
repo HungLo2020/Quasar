@@ -8,6 +8,7 @@
 //!
 //! Parts are registered in [`StandardParts`], which is also how a game
 //! replaces one of Quasar's parts or turns it off.
+use super::occlusion;
 use super::surroundings::Around;
 use super::{StandardFrame, light_of, lighting_of, shadows};
 use crate::{FeatureContext, FeatureOutput, FeatureStats, RenderFeature, RenderSnapshot};
@@ -16,8 +17,8 @@ use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::{Mat4 as GMat4, Vec3};
 use quasar_render_3d::{
-    ColorSpace, IndirectLight, Light, Lighting, LitCamera3D, Mat4, ShadowBinding, ShadowCaster,
-    SkyScene, chosen_light,
+    AmbientOcclusion, ColorSpace, IndirectLight, Light, Lighting, LitCamera3D, Mat4, ShadowBinding,
+    ShadowCaster, SkyScene, chosen_light,
 };
 use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -586,7 +587,11 @@ impl RenderFeature for StandardFeature {
             parts.iter().filter(|_| wanted).find_map(|p| p.sky(ctx))
         };
         let lit = lighting_of(ctx.snapshot);
-        let (around, work) = self.around.update(gpu, lit, sky, view.ambient, ctx.frame)?;
+        let shade = parts.iter().any(|p| p.name() == occlusion::NAME)
+            && occlusion::settings(ctx.snapshot).is_some()
+            && AmbientOcclusion::fits(&scene);
+        let around = &mut self.around;
+        let (around, work) = around.update(gpu, lit, sky, view.ambient, shade, ctx.frame)?;
         indirect = around;
         commands.extend(work);
 

@@ -133,6 +133,8 @@ Shaderc compilation. [Migration](history/native-wgpu-migration.md) describes nat
 - `Lighting::decode_colors` takes the ambient light, the lights, the fog, and the colors in landscapes, plants, water and
   sky as they look on a screen, and shades in linear light. Finish such a picture with `OutputEncoding::Srgb`.
   `chosen_light` converts a color of yours.
+- `AmbientOcclusion` darkens corners after the solid things are drawn, from their depth. With
+  `IndirectLight::ambient_alpha` they leave the share of ambient light in the alpha, so direct light stays as it is.
 - `Tonemap::Neutral` leaves what a screen can show as it is and only fits in what is brighter.
 - `FULL_LIGHTING_WGSL` has all of it for your own shaders. `LIGHTING_WGSL` has the same functions without the
   bindings 24 to 27, with even ambient light.

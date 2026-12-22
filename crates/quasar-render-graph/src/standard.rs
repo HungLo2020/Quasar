@@ -46,6 +46,7 @@ mod looks;
 mod material;
 mod models;
 mod objects;
+mod occlusion;
 mod pack;
 mod particles;
 mod shadows;
@@ -522,6 +523,9 @@ impl Plugin for StandardRenderPlugin {
         let assets = root.clone();
         parts.add(SKY_ORDER, "sky", move |gpu| {
             Ok(Box::new(sky::SkyPart::new(gpu, assets.clone())?))
+        });
+        parts.add(SKY_ORDER - 10, occlusion::NAME, |_| {
+            Ok(Box::new(occlusion::Occlusion::default()))
         });
         parts.add(WATER_ORDER, "water", |gpu| {
             Ok(Box::new(water::WaterPart::new(gpu)?))

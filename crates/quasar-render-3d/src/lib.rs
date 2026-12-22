@@ -12,6 +12,7 @@ mod math;
 #[cfg(feature = "model-assets")]
 mod model_assets;
 mod models;
+mod occlusion;
 mod outline;
 mod particles;
 mod picture_array;
@@ -59,6 +60,7 @@ pub use model_assets::{
     finish_image,
 };
 pub use models::{ModelBuffer, ModelDraws, ModelId, ModelRange, VertexLayout};
+pub use occlusion::{AmbientOcclusion, OcclusionSettings};
 pub use outline::{MAX_OUTLINE_STYLES, OutlineDraw, OutlineRenderer, OutlineStyle};
 pub use particles::{Particle, ParticleBurst, ParticleCamera, ParticleSettings, ParticleSystem};
 pub use picture_array::{Pixels, picture_array};

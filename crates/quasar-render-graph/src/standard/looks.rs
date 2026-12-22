@@ -41,7 +41,7 @@ pub fn extract_looks(
     let up = origins.map_or(0.0, |o| o.of(viewed.level()).y);
     let shown = looks.iter().filter(|(.., level)| viewed.shows(Some(level)));
     let mut all: Vec<_> = shown.map(|(e, look, at, _)| (e, look, at)).collect();
-    if all.is_empty() {
+    if all.is_empty() && quality.is_none() {
         return;
     }
     // Areas cover the look for everywhere; among equals the first counts.

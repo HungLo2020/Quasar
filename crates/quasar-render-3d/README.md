@@ -80,7 +80,7 @@ lit world/weapon passes, native GPU passes and a 2D HUD on one device/frame.
 
 `ShadingModel::Realistic` shades metal and roughness as they are in the real world, per pixel with a `FinishMap`.
 `SurroundingsRenderer` turns a sky, or a cube picture of a room, into soft light and reflections for
-`Lighting::indirect`. See [realistic materials](../../docs/lighting-3d.md#realistic-materials).
+`Lighting::indirect`, and `AmbientOcclusion` darkens corners and creases. See [realistic materials](../../docs/lighting-3d.md#realistic-materials).
 
 ## Optional shadows and normal maps
 

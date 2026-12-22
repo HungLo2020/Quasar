@@ -146,6 +146,12 @@ pub struct Lighting3d {
     pub sky_light: f32,
     /// How strongly smooth things mirror what is around them.
     pub reflections: f32,
+    /// How dark corners, creases and the places under things get, where light
+    /// from around doesn't reach; 0 to 1. Light that comes straight from a
+    /// lamp or the sun stays. Off at [`LookQuality::Low`](crate::LookQuality).
+    pub occlusion: f32,
+    /// How far away things still darken each other this way, in units.
+    pub occlusion_reach: f32,
     /// How bright colors are fit to the screen. A [`Look`](crate::Look) with
     /// a curve of its own wins.
     pub tone: ToneCurve,
@@ -156,6 +162,8 @@ impl Default for Lighting3d {
         Self {
             sky_light: 1.0,
             reflections: 1.0,
+            occlusion: 1.0,
+            occlusion_reach: 1.0,
             tone: ToneCurve::Natural,
         }
     }
