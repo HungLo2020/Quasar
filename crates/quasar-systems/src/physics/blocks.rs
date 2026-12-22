@@ -16,7 +16,7 @@ use quasar_voxel::{CellHit, Face, TieBreak, traverse};
 use quasar_voxel_world::live::{EDGE, MeshFeed, Voxels};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::voxel::{VoxelProblem, VoxelTerrains};
+use crate::voxel::{CellSpace, VoxelProblem, VoxelTerrains};
 
 /// Ticks that a chunk's colliders stay when nothing is near it any more.
 const LINGER: u32 = 120;
@@ -152,7 +152,9 @@ struct Terrain {
     /// Tells it from another world that took its place.
     feed: MeshFeed,
     version: u64,
+    /// Where the cell `base` is, from which others are counted.
     place: Place,
+    base: IVec3,
     scale: Vec3,
     solids: HashMap<IVec3, Solid>,
     /// By their coordinates, so that every run is the same.
@@ -174,7 +176,7 @@ impl Terrain {
         Pose::from_parts(self.place.at, self.place.turn)
     }
 
-    /// From the world to cells.
+    /// From the world to cells, counted from the base.
     fn inside(&self) -> Affine3A {
         Affine3A::from_scale_rotation_translation(self.scale, self.place.turn, self.place.at)
             .inverse()
@@ -299,7 +301,7 @@ impl Terrain {
     }
 
     fn corner(&self, chunk: [i32; 3]) -> Pose {
-        let at = (IVec3::from(chunk) * EDGE).as_vec3() * self.scale;
+        let at = (IVec3::from(chunk) * EDGE - self.base).as_vec3() * self.scale;
         self.pose() * Pose::from_translation(at)
     }
 
@@ -334,14 +336,14 @@ impl Terrain {
             if !lo.is_finite() || !hi.is_finite() {
                 continue;
             }
-            let center = inside.transform_point3(mover.center).floor().as_ivec3();
+            let center = self.base + inside.transform_point3(mover.center).floor().as_ivec3();
             let (middle, _) = split(center);
             if layers.contains(&middle.y) && voxels.is_missing(middle.x, middle.z) {
                 held.insert(mover.entity);
                 continue;
             }
             let chunk = |v: Vec3| {
-                let c = split(v.floor().as_ivec3()).0;
+                let c = split(self.base + v.floor().as_ivec3()).0;
                 c.clamp(middle - FARTHEST, middle + FARTHEST)
             };
             let (lo, hi) = (chunk(lo - AHEAD), chunk(hi + AHEAD));
@@ -428,7 +430,7 @@ impl Terrain {
             distance * pace,
             TieBreak::default(),
             |visit| {
-                let Some([min, max]) = self.solid(visit.voxel) else {
+                let Some([min, max]) = self.solid(self.base + visit.voxel) else {
                     return CellHit::Miss;
                 };
                 let corner = visit.voxel.as_vec3();
@@ -513,7 +515,7 @@ impl Terrain {
         let touches = |from: Vec3, to: Vec3| touches(from * self.scale, to * self.scale);
         let edge = Vec3::splat(EDGE as f32);
         self.solids.iter().any(|(chunk, solid)| {
-            let corner = (*chunk * EDGE).as_vec3();
+            let corner = (*chunk * EDGE - self.base).as_vec3();
             if !touches(corner, corner + edge) {
                 return false;
             }
@@ -596,15 +598,16 @@ impl Blocks {
             if *in_level != level {
                 continue;
             }
-            let (scale, turn, at) = at.0.to_scale_rotation_translation();
+            let space = CellSpace::of(at);
+            let (scale, turn, at) = space.place.to_scale_rotation_translation();
             let scale = scale.abs();
             let fits = scale.is_finite() && scale.min_element() > 1e-6;
             if settings.is_none_or(|w| w.solid) && fits && at.is_finite() && turn.is_finite() {
-                here.insert(entity, (voxels, Place { at, turn }, scale));
+                here.insert(entity, (voxels, Place { at, turn }, space.base, scale));
             }
         }
         self.0.retain(|entity, terrain| {
-            let stays = here.get(entity).is_some_and(|(v, _, scale)| {
+            let stays = here.get(entity).is_some_and(|(v, _, _, scale)| {
                 v.feed().is_same(&terrain.feed) && close(*scale, terrain.scale)
             });
             if !stays {
@@ -612,17 +615,18 @@ impl Blocks {
             }
             stays
         });
-        for (entity, (voxels, place, scale)) in here {
+        for (entity, (voxels, place, base, scale)) in here {
             let terrain = self.0.entry(entity).or_insert_with(|| Terrain {
                 feed: voxels.feed().clone(),
                 version: 0,
                 place,
+                base,
                 scale,
                 solids: HashMap::new(),
                 chunks: BTreeMap::new(),
             });
-            if !terrain.place.near(&place) {
-                terrain.place = place;
+            if terrain.base != base || !terrain.place.near(&place) {
+                (terrain.place, terrain.base) = (place, base);
                 for (at, chunk) in &terrain.chunks {
                     for handle in [chunk.cubes, chunk.parts].into_iter().flatten() {
                         if let Some(collider) = sim.raw_mut().colliders.get_mut(handle) {
@@ -641,6 +645,13 @@ impl Blocks {
     /// so rays ask [`cast_ray`](Self::cast_ray) instead.
     pub fn contains(&self, entity: Entity) -> bool {
         self.0.contains_key(&entity)
+    }
+
+    /// All numbers of the world got smaller by `by`.
+    pub fn shift(&mut self, by: Vec3) {
+        for terrain in self.0.values_mut() {
+            terrain.place.at -= by;
+        }
     }
 
     pub fn cast_ray(

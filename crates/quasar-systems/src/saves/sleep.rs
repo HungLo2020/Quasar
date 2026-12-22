@@ -1,21 +1,22 @@
 //! Things that sleep with their part of the world.
 use super::record::{self, Placer, Record};
 use crate::scenes::Scenes;
+use quasar_components::position::{Origins, catch_up};
 use quasar_components::render::Camera;
 use quasar_components::voxel::{VoxelViewer, VoxelWorld};
 use quasar_components::{
-    GlobalTransform, InLevel, KeepsAwake, Level, Persistent, Resting, TileMap,
+    GlobalTransform, InLevel, KeepsAwake, Level, Persistent, Resting, TileMap, propagate_transforms,
 };
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_jobs::JobHandle;
-use quasar_math::Vec3;
+use quasar_math::DVec3;
 use quasar_runtime::EngineJobs;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 /// A cell is a square of the world's plan with sides this long.
-pub(super) const CELL: f32 = 16.0;
+pub(super) const CELL: f64 = 16.0;
 /// Cells along the sides of a region, which has a file of its own.
 const REGION: i32 = 16;
 /// How far beyond [`Sleepers::beyond`] something goes to sleep, so that it
@@ -66,11 +67,11 @@ impl Region {
     }
 
     /// How far a point is from it.
-    fn distance(&self, p: Vec3) -> f32 {
-        let side = CELL * REGION as f32;
-        let out = |p: f32, at: i32| {
-            let low = at as f32 * side;
-            (low - p).max(p - low - side).max(0.0)
+    fn distance(&self, p: DVec3) -> f32 {
+        let side = CELL * f64::from(REGION);
+        let out = |p: f64, at: i32| {
+            let low = f64::from(at) * side;
+            (low - p).max(p - low - side).max(0.0) as f32
         };
         out(p.x, self.at[0]).hypot(out(p.z, self.at[1]))
     }
@@ -360,7 +361,8 @@ pub(super) struct Ground {
     #[cfg(feature = "voxel")]
     voxels: HashMap<InLevel, Vec<(Entity, bool)>>,
     /// Who looks at the level, and how far (0 when a block world knows).
-    viewers: HashMap<InLevel, Vec<(Vec3, f32)>>,
+    viewers: HashMap<InLevel, Vec<(DVec3, f32)>>,
+    origins: Origins,
     beyond: Option<f32>,
     names: HashMap<InLevel, LevelName>,
 }
@@ -368,7 +370,8 @@ pub(super) struct Ground {
 impl Ground {
     pub fn of(world: &mut World) -> Self {
         let beyond = world.resource::<Sleepers>().beyond;
-        let mut viewers: HashMap<InLevel, Vec<(Vec3, f32)>> = HashMap::new();
+        let origins = world.get_resource::<Origins>().cloned().unwrap_or_default();
+        let mut viewers: HashMap<InLevel, Vec<(DVec3, f32)>> = HashMap::new();
         let mut all = world.query::<(
             &GlobalTransform,
             &InLevel,
@@ -377,9 +380,9 @@ impl Ground {
         )>();
         for (at, level, viewer, camera) in all.iter(world) {
             if viewer.is_some() || camera.is_some_and(|c| c.active) {
-                let sees = viewer.map_or(0.0, |v| v.distance as f32 * CELL);
+                let sees = viewer.map_or(0.0, |v| v.distance as f32 * CELL as f32);
                 let list = viewers.entry(*level).or_default();
-                list.push((at.translation(), sees));
+                list.push((origins.to_world(*level, at.translation()), sees));
             }
         }
         #[cfg(feature = "voxel")]
@@ -390,7 +393,7 @@ impl Ground {
             for (entity, level, ground, runs) in all.iter(world) {
                 voxels.entry(*level).or_default().push((entity, runs));
                 for viewer in viewers.get_mut(level).into_iter().flatten() {
-                    viewer.1 = viewer.1.max(ground.distance as f32 * CELL);
+                    viewer.1 = viewer.1.max(ground.distance as f32 * CELL as f32);
                 }
             }
             voxels
@@ -402,9 +405,16 @@ impl Ground {
             #[cfg(feature = "voxel")]
             voxels,
             viewers,
+            origins,
             beyond,
             names: names.chain([(InLevel::MAIN, None)]).collect(),
         }
+    }
+
+    /// The cell something is in.
+    pub fn cell_of(&self, level: InLevel, at: &GlobalTransform) -> Cell {
+        let at = self.origins.to_world(level, at.translation());
+        [at.x, at.z].map(|v| (v / CELL).floor() as i32)
     }
 
     pub fn name(&self, level: InLevel) -> &LevelName {
@@ -423,8 +433,7 @@ impl Ground {
 
     /// Whether what is in `cell` is awake. `asleep` says that it isn't now.
     fn is_awake(&self, world: &World, level: InLevel, cell: Cell, asleep: bool) -> bool {
-        let middle = |c: i32| (c as f32 + 0.5) * CELL;
-        let at = Vec3::new(middle(cell[0]), 0.0, middle(cell[1]));
+        let at = middle_of(cell);
         #[cfg(feature = "voxel")]
         if let Some(voxels) = self.voxels.get(&level) {
             if voxels.iter().any(|(_, runs)| !runs) {
@@ -435,6 +444,7 @@ impl Ground {
                 let voxels = world.get::<crate::voxel::Voxels>(*entity);
                 let place = world.get::<GlobalTransform>(*entity);
                 voxels.zip(place).is_some_and(|(voxels, place)| {
+                    let at = self.origins.to_local(level, at);
                     let cell = crate::voxel::cell_at(place, at);
                     voxels.loaded_around(cell, 0).0 == 1
                 })
@@ -448,17 +458,17 @@ impl Ground {
         let viewers = self.viewers.get(&level).into_iter().flatten();
         viewers
             .into_iter()
-            .any(|(eye, _)| (eye.x - at.x).hypot(eye.z - at.z) <= reach)
+            .any(|(eye, _)| flat_distance(*eye, at) <= reach)
     }
 
     /// Whether a cell is among the first that a viewer sees.
     fn is_close(&self, level: InLevel, cell: Cell) -> bool {
-        let reach = self.beyond.unwrap_or(f32::MAX).min(3.0 * CELL);
-        let middle = |c: i32| (c as f32 + 0.5) * CELL;
+        let reach = self.beyond.unwrap_or(f32::MAX).min(3.0 * CELL as f32);
+        let at = middle_of(cell);
         let viewers = self.viewers.get(&level).into_iter().flatten();
         viewers
             .into_iter()
-            .any(|(eye, _)| (eye.x - middle(cell[0])).hypot(eye.z - middle(cell[1])) <= reach)
+            .any(|(eye, _)| flat_distance(*eye, at) <= reach)
     }
 
     /// Whether things in a region may wake up soon.
@@ -467,13 +477,17 @@ impl Ground {
         let viewers = self.viewers.get(&level).into_iter().flatten();
         viewers
             .into_iter()
-            .any(|(eye, sees)| region.distance(*eye) <= sees.max(more) + 4.0 * CELL)
+            .any(|(eye, sees)| region.distance(*eye) <= sees.max(more) + 4.0 * CELL as f32)
     }
 }
 
-pub(super) fn cell_of(at: &GlobalTransform) -> Cell {
-    let at = at.translation();
-    [at.x, at.z].map(|v| (v / CELL).floor() as i32)
+fn middle_of(cell: Cell) -> DVec3 {
+    let [x, z] = cell.map(|c| (f64::from(c) + 0.5) * CELL);
+    DVec3::new(x, 0.0, z)
+}
+
+fn flat_distance(a: DVec3, b: DVec3) -> f32 {
+    (a.x - b.x).hypot(a.z - b.z) as f32
 }
 
 /// Everything that is saved on its own: what is [`Persistent`] and not below
@@ -611,15 +625,18 @@ pub(super) fn sleep_and_wake(world: &mut World) {
         match serde_json::from_str::<Record>(&sleeper.line) {
             Ok(mut record) => {
                 record.upgrade(&upgrades);
-                let on = record.on.clone();
+                let (on, origin) = (record.on.clone(), record.origin);
                 let entity = placer.place(world, record);
                 if let Some(on) = on {
                     placer.hang(world, entity, &on);
                 }
+                catch_up(world, entity, origin);
             }
             Err(e) => eprintln!("saves: {e}: {}", sleeper.line),
         }
     }
+    // Everyone may ask where they are.
+    propagate_transforms(world);
 }
 
 fn fall_asleep(world: &mut World, ground: &Ground) {
@@ -628,7 +645,7 @@ fn fall_asleep(world: &mut World, ground: &Ground) {
     let places: Vec<(Entity, InLevel, Cell)> = all
         .iter(world)
         .filter(|(_, _, level)| ground.is_big(**level))
-        .map(|(e, at, level)| (e, *level, cell_of(at)))
+        .map(|(e, at, level)| (e, *level, ground.cell_of(*level, at)))
         .collect();
     let mut tired = Vec::new();
     for (entity, level, cell) in places {

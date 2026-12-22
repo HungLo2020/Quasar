@@ -359,8 +359,8 @@ fn smooth_surfaces_light_by_normal_and_overlays_draw_lines() {
     let options = VoxelPassOptions {
         overlays: vec![OverlayBox {
             grid: GRID,
-            min: Vec3::splat(-2.0),
-            max: Vec3::splat(18.0),
+            min: DVec3::splat(-2.0),
+            max: DVec3::splat(18.0),
             color: [1.0, 1.0, 0.0, 1.0],
         }],
         ..Default::default()
@@ -1629,4 +1629,60 @@ fn pre_encoded_uploads_from_worker_threads_draw_like_quad_uploads() {
             .set_translucent_order(&gpu, key, &reversed[1..])
             .is_err()
     );
+}
+
+/// The same scene a very long way out looks the same.
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_billion_voxels_out_looks_like_the_middle() {
+    let gpu = Gpu::headless().unwrap();
+    let mut b = blocks();
+    for x in 2..14 {
+        for z in 2..14 {
+            b.volume.set(b.block, IVec3::new(x, (x * z) % 5, z), 1);
+            b.volume.set(b.block, IVec3::new(x, 7, z), 2);
+        }
+    }
+    let mesh = greedy_mesh(&b, IVec3::ZERO);
+    let shot = |chunk: IVec3| {
+        let mut renderer =
+            VoxelRenderer::new(&gpu, materials(&gpu), VoxelRendererConfig::default()).unwrap();
+        let corner = chunk * 16;
+        // The world is counted from near the camera.
+        let place = GridTransform::new(-corner.as_dvec3(), DQuat::IDENTITY);
+        renderer.set_grid(GRID, place, 1.0);
+        let key = ChunkKey::new(GRID, chunk);
+        renderer
+            .upload(&gpu, key, ChunkPlacement::new(corner), &mesh)
+            .unwrap();
+        let cam = camera(DVec3::new(20.3, 14.1, 25.7), DVec3::splat(6.0));
+        let options = VoxelPassOptions {
+            overlays: vec![OverlayBox {
+                grid: GRID,
+                min: corner.as_dvec3() + DVec3::splat(1.9),
+                max: corner.as_dvec3() + DVec3::splat(9.1),
+                color: [1.0, 1.0, 0.0, 1.0],
+            }],
+            ..Default::default()
+        };
+        let (rgba, stats) = render(&gpu, &mut renderer, &cam, &unlit(), &options, &[]);
+        assert!(stats.triangles > 0);
+        let [low, high] = renderer.translucent_chunks().next().unwrap().1;
+        assert!(low.cmpge(corner.as_dvec3()).all() && high.cmple(corner.as_dvec3() + 16.0).all());
+        assert!(renderer.remove(key));
+        rgba
+    };
+    let middle = shot(IVec3::ZERO);
+    for far in [
+        IVec3::new(62_500_000, 3, -62_500_000),
+        IVec3::new(-134_217_728, 0, 134_217_727),
+        IVec3::new(512, 0, -513),
+    ] {
+        let there = shot(far);
+        let pixels = there.chunks(4).zip(middle.chunks(4));
+        let near = |(a, b): (&u8, &u8)| a.abs_diff(*b) < 3;
+        let other = pixels.filter(|(a, b)| !a.iter().zip(*b).all(near)).count();
+        // Rounding may move an edge that runs right through a pixel's middle.
+        assert!(other < 12, "{far}: {other} pixels are different");
+    }
 }

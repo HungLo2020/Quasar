@@ -5,17 +5,17 @@ use crate::runtime::Extracted;
 use quasar_components::{DrawnTransforms, GlobalTransform, InLevel, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
-use quasar_math::{DMat4, IVec3, Mat4, Vec3};
+use quasar_math::{Affine3A, DMat4, DVec3, IVec3, Mat4};
 use quasar_render_voxel::{
     ChunkKey, ChunkPlacement, CullMode, FarStats, FarTerrain, MaterialDef, MaterialFilter,
     OverlayBox, VoxelCamera, VoxelMaterials, VoxelPassOptions, VoxelRenderer, VoxelRendererConfig,
     VoxelShading, VoxelStats, colored_light_format,
 };
 use quasar_systems::voxel::{
-    BlockSet, FarGround, MeshFeed, VoxelOutline, VoxelProblem, VoxelWorld, Voxels,
+    BlockSet, CellSpace, FarGround, MeshFeed, VoxelOutline, VoxelProblem, VoxelWorld, Voxels,
 };
 use quasar_voxel::{GridId, GridTransform};
-use quasar_voxel_view::{ChunkFrustum, FarConfig, FrustumPolicy, VisibilityGraph};
+use quasar_voxel_view::{ChunkFrustum, FarConfig, TraversalPolicy, VisibilityGraph};
 use quasar_voxel_world::live::{EDGE, MeshReader, MeshUpdate, Tile, TileImage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -223,12 +223,26 @@ const MAX_FAR: u32 = 8;
 fn outline(o: &VoxelOutline) -> OverlayBox {
     let (from, to) = (IVec3::from(o.from), IVec3::from(o.to));
     // A little larger, or it would be in the blocks' faces.
-    let out = Vec3::splat(0.002);
+    let out = DVec3::splat(0.002);
     OverlayBox {
         grid: GRID,
-        min: from.min(to).as_vec3() - out,
-        max: (from.max(to) + 1).as_vec3() + out,
+        min: from.min(to).as_dvec3() - out,
+        max: (from.max(to) + 1).as_dvec3() + out,
         color: o.color,
+    }
+}
+
+/// Visits the chunks in view.
+struct InView {
+    /// In cells counted from the corner of chunk `base`.
+    frustum: ChunkFrustum,
+    base: IVec3,
+}
+
+impl TraversalPolicy for InView {
+    #[inline]
+    fn admit(&self, chunk: IVec3) -> bool {
+        self.frustum.contains(chunk - self.base)
     }
 }
 
@@ -290,7 +304,8 @@ impl VoxelWorlds {
         for (i, drawn) in self.worlds.iter().enumerate() {
             for (key, [min, max]) in drawn.voxels.translucent_chunks() {
                 if key.grid == FAR || drawn.shows(key.chunk) {
-                    let middle = drawn.world.transform_point3((min + max) / 2.0);
+                    let world = drawn.world.as_dmat4();
+                    let middle = world.transform_point3((min + max) / 2.0).as_vec3();
                     let distance = ctx.view.distance(middle);
                     self.see_through.push((i, key, distance));
                 }
@@ -485,15 +500,16 @@ impl Drawn {
         self.voxels.set_grid(GRID, place, f64::from(scale.x));
 
         // What walls hide is not drawn.
-        let eye = world.inverse().transform_point3(ctx.view.eye);
-        let start = (eye / EDGE as f32).floor().as_ivec3();
+        let cells = CellSpace::of(&GlobalTransform(Affine3A::from_mat4(world)));
+        let eye = cells.inside.transform_point3(ctx.view.eye);
+        let base = cells.base / EDGE;
+        let start = base + (eye / EDGE as f32).floor().as_ivec3();
         self.visible = None;
         if !self.drawing.show_hidden && eye.is_finite() && self.graph.get(start).is_some() {
-            let to_clip = ctx.view.view_projection * world;
-            let frustum = ChunkFrustum::new(to_clip, EDGE as usize, eye, f32::INFINITY);
-            let policy = FrustumPolicy {
-                frustum: &frustum,
-                connectivity: true,
+            let to_clip = ctx.view.view_projection * Mat4::from(cells.place);
+            let policy = InView {
+                frustum: ChunkFrustum::new(to_clip, EDGE as usize, eye, f32::INFINITY),
+                base,
             };
             let visible = self.graph.traverse(start, &policy);
             self.voxels.set_visible_chunks(GRID, Some(&visible));
@@ -541,13 +557,14 @@ impl Drawn {
         let (scale, rotation, position) = self.world.to_scale_rotation_translation();
         let place = GridTransform::new(position.as_dvec3(), rotation.as_dquat());
         self.voxels.set_grid(FAR, place, f64::from(scale.x));
-        let eye = self.world.inverse().transform_point3(ctx.view.eye);
+        let cells = CellSpace::of(&GlobalTransform(Affine3A::from_mat4(self.world)));
+        let eye = cells.exact(ctx.view.eye);
         if !eye.is_finite() {
             return Ok(());
         }
         // Tiles move with the camera's chunk, so that they stay the same
         // while it is in one.
-        let chunk = (eye / EDGE as f32).floor().as_ivec3();
+        let chunk = (eye / f64::from(EDGE)).floor().as_ivec3();
         let seen = Some(((chunk.x, chunk.z), self.changes));
         if far.seen == seen && far.stats.pending == 0 {
             self.stats.far = FarStats {

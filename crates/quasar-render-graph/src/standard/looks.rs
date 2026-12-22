@@ -8,7 +8,9 @@
 use super::{SceneView, StandardPart, Step, StepContext};
 use crate::runtime::Extracted;
 use crate::{FeatureContext, RenderSnapshot};
-use quasar_components::{GlobalTransform, InLevel, Look, LookQuality, ToneCurve, ViewedLevel};
+use quasar_components::{
+    GlobalTransform, InLevel, Look, LookQuality, Origins, ToneCurve, ViewedLevel,
+};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::{Affine3A, Vec3};
@@ -31,9 +33,12 @@ pub fn extract_looks(
     mut out: ResMut<Extracted>,
     quality: Option<Res<LookQuality>>,
     viewed: Option<Res<ViewedLevel>>,
+    origins: Option<Res<Origins>>,
     looks: Query<(Entity, &Look, &GlobalTransform, &InLevel)>,
 ) {
     let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
+    // Ground fog lies at a height in the world.
+    let up = origins.map_or(0.0, |o| o.of(viewed.level()).y);
     let shown = looks.iter().filter(|(.., level)| viewed.shows(Some(level)));
     let mut all: Vec<_> = shown.map(|(e, look, at, _)| (e, look, at)).collect();
     if all.is_empty() {
@@ -43,7 +48,14 @@ pub fn extract_looks(
     let everywhere = |look: &Look| look.area == [0.0; 3];
     all.sort_by_key(|(e, look, _)| (!everywhere(look), look.priority, std::cmp::Reverse(*e)));
     out.insert(LookFrame {
-        looks: all.into_iter().map(|(_, look, g)| (*look, g.0)).collect(),
+        looks: all
+            .into_iter()
+            .map(|(_, look, g)| {
+                let mut look = *look;
+                look.fog.ground_height = (f64::from(look.fog.ground_height) - up) as f32;
+                (look, g.0)
+            })
+            .collect(),
         quality: quality.map_or_else(LookQuality::default, |q| *q),
     });
 }

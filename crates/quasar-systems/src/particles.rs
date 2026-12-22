@@ -8,10 +8,10 @@
 pub use quasar_components::particles::{ParticleEffect, Particles};
 
 use crate::files::Files;
-use quasar_components::{AssetRoot, DrawnTransforms, GlobalTransform, MotionSystems};
+use quasar_components::{AssetRoot, DrawnTransforms, GlobalTransform, MotionSystems, OriginAppExt};
 use quasar_core::Rng;
 use quasar_ecs::prelude::*;
-use quasar_math::{Affine3A, Quat, Vec3};
+use quasar_math::{Affine3A, Quat, Vec3, Vec3A};
 use quasar_runtime::{App, Clock, Extract, FrameTime, Plugin, PostTick};
 use std::path::Path;
 use std::sync::Arc;
@@ -253,6 +253,20 @@ impl ParticleState {
         &self.parts
     }
 
+    /// All numbers got smaller by `by`; nothing moved.
+    fn shift(&mut self, by: Vec3) {
+        if let Some(before) = &mut self.before {
+            before.translation -= Vec3A::from(by);
+        }
+        for part in &mut self.parts {
+            if part.effect.follow {
+                part.space.translation -= Vec3A::from(by);
+            } else {
+                part.live.iter_mut().for_each(|p| p.at -= by);
+            }
+        }
+    }
+
     /// Whether every effect ended and every particle is gone.
     pub fn over(&self) -> bool {
         self.parts.iter().all(Part::over)
@@ -326,6 +340,7 @@ impl Plugin for ParticlePlugin {
         app.init_resource::<AssetRoot>()
             .init_resource::<ParticleFiles>()
             .init_resource::<Shown>()
+            .follow_origin(ParticleState::shift)
             .add_systems(PostTick, end_effects)
             .add_systems(
                 Extract,

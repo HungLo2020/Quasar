@@ -1,7 +1,7 @@
 //! Transforms and hierarchy propagation.
 
 use quasar_ecs::prelude::*;
-use quasar_math::{Affine3A, Quat, Vec3};
+use quasar_math::{Affine3A, DMat3, DVec3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Local translation, rotation and scale relative to the parent (or the
@@ -77,6 +77,17 @@ impl GlobalTransform {
         self.0.translation.into()
     }
 
+    /// Where a point in world space is in local space, exactly also when
+    /// this is very far from the point.
+    pub fn to_local(&self, point: Vec3) -> DVec3 {
+        let turn = DMat3::from_cols(
+            self.0.matrix3.x_axis.as_dvec3(),
+            self.0.matrix3.y_axis.as_dvec3(),
+            self.0.matrix3.z_axis.as_dvec3(),
+        );
+        turn.inverse() * (point.as_dvec3() - self.translation().as_dvec3())
+    }
+
     /// Which way it looks: where a camera's picture is, along -Z.
     pub fn forward(&self) -> Vec3 {
         self.0
@@ -93,7 +104,14 @@ impl GlobalTransform {
 /// Recomputes every [`GlobalTransform`] from the roots down, children in
 /// their `Children` order, so results never depend on archetype layout.
 /// Entities whose parent has no transform are treated as roots.
+/// First, every [`WorldPosition`](crate::WorldPosition) and its `Transform`
+/// catch up with each other.
 pub fn propagate_transforms(world: &mut World) {
+    crate::position::sync(world);
+    propagate(world);
+}
+
+pub(crate) fn propagate(world: &mut World) {
     let mut roots = world.query_filtered::<(Entity, &Transform), Without<ChildOf>>();
     let mut orphans = world.query::<(Entity, &Transform, &ChildOf)>();
     let mut stack: Vec<(Entity, Affine3A)> = roots

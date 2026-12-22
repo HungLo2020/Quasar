@@ -6,12 +6,12 @@ use crate::light::LightKind;
 use crate::sculpt::{Brush, Mode};
 use crate::structure::Structure;
 use quasar_jobs::{JobPool, JobPoolConfig};
-use quasar_math::{IVec3, Vec3};
+use quasar_math::{DVec3, IVec3, Vec3};
 use quasar_voxel::{
-    AIR, BlockChannels, Change, ChannelId, Chunk, ChunkLayout, Cube16, Cursor, EditBatch, EditOp,
-    EditOptions, EditResult, Face, FxHashMap, FxHasher, GenerationQueue, Orientation, PlaceError,
-    PropagationRules, Propagator, QueueDiscipline, RayHit, Schema, Snapshot, Storage, StorageKind,
-    TieBreak, Volume, VoxelSource,
+    AIR, BlockChannels, CellHit, Change, ChannelId, Chunk, ChunkLayout, Cube16, Cursor, EditBatch,
+    EditOp, EditOptions, EditResult, Face, FxHashMap, FxHasher, GenerationQueue, Orientation,
+    PlaceError, PropagationRules, Propagator, QueueDiscipline, RayHit, Schema, Snapshot, Storage,
+    StorageKind, TieBreak, Volume, VoxelSource, traverse,
 };
 use quasar_voxel_mesh::{ColumnSampler, LayerSampler, MeshBuffers, RemeshQueue};
 use quasar_voxel_view::{StreamBudget, StreamPlan, StreamingPlanner, Viewer, chunk_connectivity};
@@ -594,6 +594,37 @@ impl Voxels {
             .raycast(block, from, direction, reach, order, |_, b| {
                 b != AIR && wanted(b)
             })
+    }
+
+    /// Like [`raycast`](Self::raycast), with `from` counted from the cell
+    /// `base`: for places so far from the first cell that 32-bit numbers are
+    /// too coarse there. The point of the hit is counted from there too.
+    pub fn raycast_from(
+        &self,
+        base: IVec3,
+        from: Vec3,
+        direction: Vec3,
+        reach: f32,
+        wanted: impl Fn(u16) -> bool,
+    ) -> Option<RayHit> {
+        if base == IVec3::ZERO {
+            return self.raycast(from, direction, reach, wanted);
+        }
+        let order = TieBreak::default();
+        let hit = traverse(from, direction, reach, order, |visit| {
+            let block = self.block(base + visit.voxel);
+            if block == AIR || !wanted(block) {
+                return CellHit::Miss;
+            }
+            CellHit::Hit {
+                t: visit.t_enter,
+                face: visit.entry_face,
+            }
+        })?;
+        Some(RayHit {
+            voxel: base + hit.voxel,
+            ..hit
+        })
     }
 
     pub fn stats(&self) -> VoxelStats {
@@ -1414,19 +1445,20 @@ impl Voxels {
 
     /// One step of making geometry for what changed, the nearest to `eye`
     /// first. Finished geometry goes to the [`feed`](Self::feed).
-    pub fn mesh(&mut self, eye: Vec3) {
-        self.mesh_step(eye, self.config.wait, true);
+    pub fn mesh(&mut self, eye: impl Into<DVec3>) {
+        self.mesh_step(eye.into(), self.config.wait, true);
     }
 
     /// [`mesh`](Self::mesh) until everything loaded has its geometry,
     /// waiting for it, or until there is so much of it that the readers
     /// have to take some first.
-    pub fn mesh_all(&mut self, eye: Vec3) {
+    pub fn mesh_all(&mut self, eye: impl Into<DVec3>) {
+        let eye = eye.into();
         while self.mesh_step(eye, true, true) > 0 && self.feed.backlog() < MESH_BACKLOG {}
     }
 
     /// Returns how many chunks are left.
-    fn mesh_step(&mut self, eye: Vec3, wait: bool, limit: bool) -> usize {
+    fn mesh_step(&mut self, eye: DVec3, wait: bool, limit: bool) -> usize {
         let (drawn, fresh) = self.feed.attend();
         if !drawn {
             if self.drawn {
@@ -1459,7 +1491,7 @@ impl Voxels {
                         .or_insert_with(|| self.draws_column(c.0, c.2))
             })
             .map(|&c| {
-                let middle = (IVec3::from(c).as_vec3() + 0.5) * EDGE as f32;
+                let middle = (IVec3::from(c).as_dvec3() + 0.5) * f64::from(EDGE);
                 ((middle - eye).length_squared() as i64, c)
             })
             .collect();
@@ -1586,7 +1618,7 @@ impl Voxels {
     /// One round of [`settle`](Self::settle). Returns whether it was the
     /// last one.
     pub fn settle_step(&mut self) -> bool {
-        let eye = self.viewers.first().map_or(Vec3::ZERO, |v| v.position);
+        let eye = self.viewers.first().map_or(DVec3::ZERO, |v| v.position);
         self.load_step(true);
         self.mesh_step(eye, true, false) == 0 && self.is_settled()
     }

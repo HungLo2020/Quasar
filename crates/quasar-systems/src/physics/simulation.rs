@@ -25,7 +25,7 @@ use rapier::geometry::{
     InteractionTestMode, SharedShape,
 };
 use rapier::pipeline::{QueryFilter, QueryFilterFlags, QueryPipeline};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 /// The entity a body or collider belongs to.
@@ -109,9 +109,15 @@ pub(super) struct Simulation {
     failed: BTreeMap<Entity, String>,
     /// Voxel worlds.
     blocks: Blocks,
-    /// Bodies that wait for the ground around them to load.
+    /// Bodies that wait for the ground around them to load, or for the
+    /// origin to come nearer.
     held: BTreeSet<Entity>,
+    /// Whether the level's origin ever moved.
+    is_moved: bool,
 }
+
+/// How far from a moving origin things still move.
+const ROOM: f32 = 65_536.0;
 
 impl Simulation {
     pub fn new(level: InLevel) -> Self {
@@ -119,6 +125,55 @@ impl Simulation {
             level,
             ..Self::default()
         }
+    }
+
+    /// All numbers of the world got smaller by `by`: nothing moved. `place`
+    /// says where an entity is now, which is more exact than taking away.
+    pub fn shift(&mut self, by: Vec3, place: impl Fn(Entity) -> Option<Vec3>) {
+        self.is_moved = true;
+        let raw = self.world.raw_mut();
+        let moved = |e: &Entity, at: &mut Vec3| {
+            let now = place(*e).unwrap_or(*at - by);
+            now - std::mem::replace(at, now)
+        };
+        for (e, entry) in &mut self.bodies {
+            let on = moved(e, &mut entry.place.at);
+            if let Some(body) = raw.bodies.get_mut(entry.handle) {
+                let mut at = *body.position();
+                at.translation += vector(on);
+                body.set_position(at, false);
+            }
+        }
+        for (e, entry) in &mut self.colliders {
+            if entry.source.body.is_some() {
+                continue;
+            }
+            let on = moved(e, &mut entry.place.at);
+            if let Some(collider) = raw.colliders.get_mut(entry.handle) {
+                let mut at = *collider.position();
+                at.translation += vector(on);
+                collider.set_position(at);
+            }
+        }
+        // The ground of block worlds, and what holds joints to the world.
+        let own: HashSet<ColliderHandle> = self.colliders.values().map(|c| c.handle).collect();
+        for (handle, collider) in raw.colliders.iter_mut() {
+            if collider.parent().is_none() && !own.contains(&handle) {
+                let mut at = *collider.position();
+                at.translation -= vector(by);
+                collider.set_position(at);
+            }
+        }
+        self.blocks.shift(by);
+        if let Some(anchor) = self.anchor.and_then(|a| raw.bodies.get_mut(a)) {
+            let mut at = *anchor.position();
+            at.translation -= vector(by);
+            anchor.set_position(at, false);
+        }
+        // For who looks for something before the next tick.
+        raw.bodies
+            .propagate_modified_body_positions_to_colliders(&mut raw.colliders);
+        raw.detect_collisions(&(), &());
     }
 
     /// Whether an entity is in this level.
@@ -361,9 +416,31 @@ impl Simulation {
 
     /// Gives what moves the parts of voxel worlds that it can reach.
     fn follow_blocks(&mut self, world: &mut World, gravity: Vec3, dt: f32) {
-        if !self.blocks.is_needed(world) {
-            return;
+        let mut held = if self.blocks.is_needed(world) {
+            self.blocks_near(world, gravity, dt)
+        } else {
+            BTreeSet::new()
+        };
+        if self.is_moved {
+            // Nothing out there can touch anything exactly, so it waits
+            // until the origin comes nearer.
+            let far = self.bodies.iter();
+            let far = far.filter(|(_, b)| b.place.at.abs().max_element() > ROOM);
+            held.extend(far.map(|(e, _)| *e));
         }
+        for e in self.held.symmetric_difference(&held) {
+            let Some(entry) = self.bodies.get(e).filter(|b| b.kind == BodyKind::Dynamic) else {
+                continue;
+            };
+            if let Some(body) = self.world.raw_mut().bodies.get_mut(entry.handle) {
+                body.set_enabled(!held.contains(e));
+            }
+        }
+        self.held = held;
+    }
+
+    /// Returns those whose blocks are not there yet.
+    fn blocks_near(&mut self, world: &mut World, gravity: Vec3, dt: f32) -> BTreeSet<Entity> {
         let raw = self.world.raw();
         let mut movers = Vec::new();
         for (e, entry) in &self.bodies {
@@ -398,16 +475,9 @@ impl Simulation {
         }
         let feel = Collider::default();
         let style = style(self.groups(&feel), &feel);
-        let held = self.blocks.follow(world, self.level, &mut self.world, &style, &movers);
-        for e in self.held.symmetric_difference(&held) {
-            let Some(entry) = self.bodies.get(e).filter(|b| b.kind == BodyKind::Dynamic) else {
-                continue;
-            };
-            if let Some(body) = self.world.raw_mut().bodies.get_mut(entry.handle) {
-                body.set_enabled(!held.contains(e));
-            }
-        }
-        self.held = held;
+        let level = self.level;
+        self.blocks
+            .follow(world, level, &mut self.world, &style, &movers)
     }
 
     /// Makes or updates an entity's body. Returns whether it is new.

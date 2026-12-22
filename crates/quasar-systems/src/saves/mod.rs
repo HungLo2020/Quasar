@@ -67,7 +67,8 @@ pub use record::Components;
 pub use sleep::Sleepers;
 
 use crate::scenes::{self, Opened, Scenes};
-use quasar_components::{GlobalTransform, InLevel};
+use quasar_components::position::{OriginSystems, catch_up, set_origin};
+use quasar_components::{GlobalTransform, InLevel, propagate_transforms};
 use quasar_ecs::prelude::*;
 use quasar_jobs::JobHandle;
 use quasar_reflect::{TypeRegistry, reflect_resource, reflect_set_resource, short_name};
@@ -75,7 +76,7 @@ use quasar_runtime::{
     AfterTick, App, Clock, EngineJobs, InputSchedule, JobsPlugin, Plugin, PostTick, Shutdown,
     TickDeadline, TimeSource, WindowState,
 };
-use record::{Placer, Record};
+use record::{Above, Placer, Record, level_called};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -208,7 +209,10 @@ impl Plugin for SavesPlugin {
         app.add_systems(InputSchedule, step.in_set(SaveSystems))
             .add_systems(
                 AfterTick,
-                (sleep::sleep_and_wake, step).chain().in_set(SaveSystems),
+                (sleep::sleep_and_wake, step)
+                    .chain()
+                    .in_set(SaveSystems)
+                    .after(OriginSystems),
             )
             .add_systems(PostTick, count_time)
             .add_systems(Shutdown, finish);
@@ -746,7 +750,7 @@ fn start_saving(world: &mut World, auto: bool) {
         let place = world.get::<GlobalTransform>(entity);
         match place.filter(|_| ground.is_big(level) && !sleepless.contains(&entity)) {
             Some(at) => {
-                let cell = sleep::cell_of(at);
+                let cell = ground.cell_of(level, at);
                 record.cell = Some(cell);
                 let region = Region::of(ground.name(level), cell);
                 awake.entry(region).or_default().push(record);
@@ -1225,15 +1229,36 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
     }
     let mut placer = Placer::new(world, &mut problems);
     let mut hanging = Vec::new();
-    for record in data.entities {
-        let on = record.on.clone();
-        let entity = placer.place(world, record);
-        hanging.extend(on.map(|on| (entity, on)));
+    // Every level counts from where it did before things are put in it, so
+    // that all their numbers are good as they are.
+    let (levels, others): (Vec<_>, Vec<_>) = data
+        .entities
+        .into_iter()
+        .partition(|r| r.components.contains_key("Level"));
+    let mut counted = BTreeSet::new();
+    if let Some(r) = levels.iter().chain(&others).find(|r| r.on.is_none()) {
+        set_origin(world, InLevel::MAIN, r.origin);
     }
-    for (entity, on) in hanging {
-        placer.hang(world, entity, &on);
+    for record in levels.into_iter().chain(others) {
+        if let Some(Above::Level(name)) = &record.on
+            && !counted.contains(name)
+            && let Some(level) = level_called(world, name)
+        {
+            counted.insert(name.clone());
+            set_origin(world, InLevel::new(level), record.origin);
+        }
+        let (on, origin) = (record.on.clone(), record.origin);
+        let entity = placer.place(world, record);
+        hanging.push((entity, on, origin));
+    }
+    for (entity, on, origin) in hanging {
+        if let Some(on) = on {
+            placer.hang(world, entity, &on);
+        }
+        catch_up(world, entity, origin);
     }
     placer.finish(world);
+    propagate_transforms(world);
     // Until `sleep_and_wake` had a look.
     if let Some(mut scenes) = world.get_resource_mut::<Scenes>()
         && scenes.is_settling()

@@ -1,8 +1,9 @@
 //! Entities as text and back.
 use super::Upgrades;
 use crate::scenes::{Made, OfScene};
-use quasar_components::{GlobalTransform, InLevel, Level, Persistent, Transform};
+use quasar_components::{GlobalTransform, InLevel, Level, Origins, Persistent, Transform};
 use quasar_ecs::prelude::*;
+use quasar_math::DVec3;
 use quasar_reflect::{TypeRegistry, reflect_entity};
 use quasar_scene::ecs::SceneId;
 use serde::{Deserialize, Serialize};
@@ -53,12 +54,19 @@ pub struct Record {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on: Option<Above>,
+    /// Where its level's numbers were counted from.
+    #[serde(skip_serializing_if = "is_origin")]
+    pub origin: DVec3,
     pub components: Components,
     /// What its scene gave it and it doesn't have any more.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub without: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Record>,
+}
+
+fn is_origin(place: &DVec3) -> bool {
+    *place == DVec3::ZERO
 }
 
 fn is_zero(version: &u32) -> bool {
@@ -77,10 +85,24 @@ fn node_of(world: &World, entity: Entity) -> Option<Node> {
 pub fn write(world: &World, entity: Entity) -> Record {
     let mut record = write_with_children(world, entity);
     record.components.remove("Persistent");
-    let Some(parent) = world.get::<ChildOf>(entity).map(ChildOf::parent) else {
+    let level = world.get::<InLevel>(entity).copied().unwrap_or_default();
+    let origins = world.get_resource::<Origins>();
+    record.origin = origins.map_or(DVec3::ZERO, |o| o.of(level));
+    let parent = world.get::<ChildOf>(entity).map(ChildOf::parent);
+    let is_part = parent
+        .is_some_and(|p| world.get::<Level>(p).is_none() && world.get::<Transform>(p).is_some());
+    if record.origin != DVec3::ZERO
+        && !is_part
+        && !record.components.contains_key("WorldPosition")
+        && let Some(at) = world.get::<Transform>(entity)
+    {
+        let place = record.origin + at.translation.as_dvec3();
+        let place = serde_json::to_value(place).expect("plain numbers");
+        record.components.insert("WorldPosition".into(), place);
+    }
+    let Some(parent) = parent else {
         return record;
     };
-    let level = world.get::<InLevel>(entity).copied().unwrap_or_default();
     if let Some(level) = world.get::<Level>(parent) {
         record.on = Some(Above::Level(level.name.clone()));
     } else if let Some(node) = node_of(world, parent) {
@@ -98,8 +120,13 @@ pub fn write(world: &World, entity: Entity) -> Record {
                 rotation,
                 scale,
             };
+            let place = record.origin + at.translation.as_dvec3();
             let at = serde_json::to_value(at).expect("plain numbers");
             record.components.insert("Transform".into(), at);
+            if record.origin != DVec3::ZERO {
+                let place = serde_json::to_value(place).expect("plain numbers");
+                record.components.insert("WorldPosition".into(), place);
+            }
         }
     }
     record
@@ -129,6 +156,7 @@ fn write_with_children(world: &World, entity: Entity) -> Record {
             .map(|n| n.as_str().to_owned())
             .unwrap_or_default(),
         on: None,
+        origin: DVec3::ZERO,
         without,
         components,
         children: children
@@ -151,6 +179,13 @@ impl Record {
             child.upgrade_from(version, upgrades);
         }
     }
+}
+
+/// The level with that name.
+pub fn level_called(world: &mut World, name: &str) -> Option<Entity> {
+    let mut levels = world.query::<(Entity, &Level)>();
+    let mut levels = levels.iter(world);
+    levels.find(|(_, l)| l.name == name).map(|(e, _)| e)
 }
 
 /// Puts records into a world.
@@ -258,11 +293,7 @@ impl<'a> Placer<'a> {
                 let it = nodes.find(|(_, s, n)| *s.0 == *node.scene && n.0 == node.node);
                 it.map(|(e, ..)| e)
             }),
-            Above::Level(name) => {
-                let mut levels = world.query::<(Entity, &Level)>();
-                let mut levels = levels.iter(world);
-                levels.find(|(_, l)| l.name == *name).map(|(e, _)| e)
-            }
+            Above::Level(name) => level_called(world, name),
         };
         match parent {
             Some(parent) if parent != entity => {

@@ -51,7 +51,9 @@ mod two;
 pub use quasar_components::physics::*;
 
 use quasar_components::level::running_levels;
-use quasar_components::{AssetRoot, InLevel, Level, Resting, propagate_transforms};
+use quasar_components::{
+    AssetRoot, GlobalTransform, InLevel, Level, OriginMoved, Resting, propagate_transforms,
+};
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_math::{Quat, Vec3};
@@ -132,6 +134,17 @@ impl PhysicsPlugin {
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PhysicsSystems;
 
+macro_rules! each {
+    ($simulation:expr, $s:ident => $body:expr) => {
+        match $simulation {
+            #[cfg(feature = "physics-2d")]
+            Simulation::Two($s) => $body,
+            #[cfg(feature = "physics-3d")]
+            Simulation::Three($s) => $body,
+        }
+    };
+}
+
 impl Plugin for PhysicsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TypeRegistry>()
@@ -154,6 +167,16 @@ impl Plugin for PhysicsPlugin {
             );
         }
         let world = app.world_mut();
+        world.add_observer(
+            |moved: On<OriginMoved>,
+             mut physics: ResMut<Physics>,
+             places: Query<&GlobalTransform, Allow<Resting>>| {
+                if let Some(physics) = physics.level_mut(moved.level) {
+                    let place = |e| places.get(e).ok().map(GlobalTransform::translation);
+                    each!(&mut physics.simulation, s => s.shift(moved.by, place));
+                }
+            },
+        );
         world.add_observer(|t: On<Remove<Body>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
         world
             .add_observer(|t: On<Remove<Character>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
@@ -274,17 +297,6 @@ pub struct Physics {
     gone: Vec<Entity>,
     /// Those of the other levels, in the main one's.
     others: BTreeMap<InLevel, Physics>,
-}
-
-macro_rules! each {
-    ($simulation:expr, $s:ident => $body:expr) => {
-        match $simulation {
-            #[cfg(feature = "physics-2d")]
-            Simulation::Two($s) => $body,
-            #[cfg(feature = "physics-3d")]
-            Simulation::Three($s) => $body,
-        }
-    };
 }
 
 impl Physics {

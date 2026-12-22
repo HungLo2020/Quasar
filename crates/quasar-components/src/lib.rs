@@ -46,6 +46,7 @@ pub mod motion;
 pub mod navigation;
 pub mod particles;
 pub mod physics;
+pub mod position;
 pub mod render;
 pub mod replication;
 pub mod save;
@@ -65,6 +66,7 @@ pub use look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
 pub use particles::{ParticleEffect, Particles};
+pub use position::{MovingOrigin, OriginAppExt, OriginMoved, Origins, WorldPosition};
 pub use render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Shape,
     Sprite, Text,
@@ -79,7 +81,7 @@ pub use voxel::{VoxelViewer, VoxelWorld};
 
 use quasar_ecs::prelude::*;
 use quasar_reflect::TypeRegistry;
-use quasar_runtime::{App, Extract, Plugin, PostTick, PreFrame, PreTick, TickEnd};
+use quasar_runtime::{AfterTick, App, Extract, Plugin, PostTick, PreFrame, PreTick, TickEnd};
 
 /// Registers the shared components with the type registry, propagates
 /// transforms at the end of every tick and frame, draws movement smoothly
@@ -108,10 +110,18 @@ impl Plugin for ComponentsPlugin {
             .add_systems(PreFrame, motion::frame_transforms)
             .add_systems(Extract, motion::extract_transforms.in_set(MotionSystems));
         level::add(app);
+        app.init_resource::<Origins>()
+            .add_systems(AfterTick, position::follow.in_set(position::OriginSystems))
+            .follow_origin(Agent::shift)
+            .follow_origin(AgentState::shift);
         let mut registry = app.world_mut().resource_mut::<TypeRegistry>();
         registry
             .register_component::<Transform>()
             .with_default::<Transform>()
+            .register_component::<WorldPosition>()
+            .with_default::<WorldPosition>()
+            .register_component::<MovingOrigin>()
+            .with_default::<MovingOrigin>()
             .register_component::<Replicated>()
             .register_component::<SynchedData>()
             .register_component::<Persistent>()

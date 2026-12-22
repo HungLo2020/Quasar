@@ -5,7 +5,7 @@ use super::{SeeThrough, StandardPart, Step, StepContext, order};
 use quasar_components::{DrawnTransforms, GlobalTransform, InLevel, TileMap, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
-use quasar_math::{Mat4 as GMat4, Vec3, Vec4};
+use quasar_math::{DMat4, DVec3, Mat4 as GMat4, Vec4};
 use quasar_render_3d::{
     Mat4, Material, Mesh as GpuMesh, MeshFacePolicy, SurfaceRenderState3D, Vertex,
 };
@@ -185,14 +185,18 @@ impl TileMaps {
             }
             // The camera's place on the map, which layers that are further
             // away follow.
-            let camera = world.inverse().transform_point3(ctx.view.eye);
+            // In 64-bit numbers: a map can be very large.
+            let exact = world.as_dmat4();
+            let camera = exact.inverse().transform_point3(ctx.view.eye.as_dvec3());
             for (index, layer) in item.grid.layers().iter().enumerate() {
                 if !layer.visible || layer.opacity <= 0.0 {
                     continue;
                 }
-                let moved = Vec3::new(
-                    layer.offset[0] * unit + camera.x * (1.0 - layer.parallax[0]),
-                    -layer.offset[1] * unit + camera.y * (1.0 - layer.parallax[1]),
+                let moved = DVec3::new(
+                    f64::from(layer.offset[0] * unit)
+                        + camera.x * (1.0 - f64::from(layer.parallax[0])),
+                    f64::from(-layer.offset[1] * unit)
+                        + camera.y * (1.0 - f64::from(layer.parallax[1])),
                     0.0,
                 );
                 if !moved.is_finite() {
@@ -207,12 +211,12 @@ impl TileMaps {
                         }
                 });
                 for (at, chunk) in item.grid.chunks(index) {
-                    let corner = Vec3::new(
-                        (at.0 * CHUNK_SIZE) as f32 * wide,
-                        -((at.1 * CHUNK_SIZE) as f32) * high,
+                    let corner = DVec3::new(
+                        f64::from(at.0 * CHUNK_SIZE) * f64::from(wide),
+                        f64::from(-at.1 * CHUNK_SIZE) * f64::from(high),
                         0.0,
                     );
-                    let model = world * GMat4::from_translation(corner + moved);
+                    let model = (exact * DMat4::from_translation(corner + moved)).as_mat4();
                     let size = CHUNK_SIZE as f32;
                     let (w, h) = (size * wide, -size * high);
                     if !in_view(ctx.view.view_projection * model, [0.0, 0.0], [w, h]) {

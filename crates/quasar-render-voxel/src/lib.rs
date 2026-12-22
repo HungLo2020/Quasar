@@ -297,8 +297,8 @@ impl Default for VoxelShading {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OverlayBox {
     pub grid: GridId,
-    pub min: Vec3,
-    pub max: Vec3,
+    pub min: DVec3,
+    pub max: DVec3,
     /// Linear RGBA.
     pub color: [f32; 4],
 }
@@ -470,6 +470,8 @@ struct Translucent {
 
 struct ChunkData {
     placement: ChunkPlacement,
+    /// The placement's origin, counted from the middle of its region.
+    corner: Vec3,
     instance: u32,
     allocations: Vec<(u8, PageAllocation)>,
     /// Copies of the chunk's records in the draw list, so that passes in
@@ -494,6 +496,42 @@ enum PassKind {
     Depth,
 }
 
+/// Voxels along a region's edge. Geometry is stored in numbers counted from
+/// its region's middle, so that `f32` stays exact any distance from a grid's
+/// first voxel. A power of two, so that repeating textures go on across the
+/// border, and so large that most worlds have one region.
+const REGION: i32 = 1 << 14;
+
+/// The region a voxel is in.
+fn region_of(voxel: IVec3) -> IVec3 {
+    let index = |v: i32| (i64::from(v) + i64::from(REGION / 2)).div_euclid(i64::from(REGION));
+    IVec3::from_array(voxel.to_array().map(|v| index(v) as i32))
+}
+
+/// The voxel a region's numbers count from.
+fn region_base(region: IVec3) -> DVec3 {
+    region.as_dvec3() * f64::from(REGION)
+}
+
+/// One region of a placed grid.
+#[derive(Clone, Copy)]
+struct GridSlot {
+    grid: GridId,
+    region: IVec3,
+    transform: GridTransform,
+    cell: f64,
+    chunks: u32,
+}
+
+impl GridSlot {
+    /// From the region's numbers to the world, relative to `camera`.
+    fn camera_relative(&self, camera: DVec3) -> Mat4 {
+        let GridTransform { position, rotation } = self.transform;
+        let base = rotation * (region_base(self.region) * self.cell);
+        GridTransform::new(position + base, rotation).camera_relative(self.cell, camera)
+    }
+}
+
 /// See the crate docs.
 pub struct VoxelRenderer {
     config: VoxelRendererConfig,
@@ -504,8 +542,9 @@ pub struct VoxelRenderer {
     custom: Option<VoxelVertexFormat>,
     draws: DrawList,
     chunks: FxHashMap<ChunkKey, ChunkData>,
-    grid_slots: Vec<Option<(GridId, GridTransform, f64)>>,
-    grid_index: HashMap<GridId, u32>,
+    grid_slots: Vec<Option<GridSlot>>,
+    /// The slot of each region of each grid. Every grid has region 0.
+    grid_index: HashMap<(GridId, [i32; 3]), u32>,
     instances: Vec<[u32; 8]>,
     free_instances: Vec<u32>,
     instances_dirty: bool,
@@ -921,23 +960,50 @@ impl VoxelRenderer {
     }
     /// Places (or moves) a grid.
     pub fn set_grid(&mut self, grid: GridId, transform: GridTransform, cell_size: f64) {
-        match self.grid_index.get(&grid) {
-            Some(&slot) => self.grid_slots[slot as usize] = Some((grid, transform, cell_size)),
-            None => {
-                let slot = match self.grid_slots.iter().position(Option::is_none) {
-                    Some(free) => {
-                        self.grid_slots[free] = Some((grid, transform, cell_size));
-                        free
-                    }
-                    None => {
-                        self.grid_slots.push(Some((grid, transform, cell_size)));
-                        self.grid_slots.len() - 1
-                    }
-                };
-                self.grid_index.insert(grid, slot as u32);
+        for slot in self.grid_slots.iter_mut().flatten() {
+            if slot.grid == grid {
+                (slot.transform, slot.cell) = (transform, cell_size);
             }
         }
+        if !self.grid_index.contains_key(&(grid, [0; 3])) {
+            self.add_slot(GridSlot {
+                grid,
+                region: IVec3::ZERO,
+                transform,
+                cell: cell_size,
+                chunks: 0,
+            });
+        }
     }
+
+    fn add_slot(&mut self, slot: GridSlot) -> u32 {
+        let name = (slot.grid, slot.region.to_array());
+        let at = match self.grid_slots.iter().position(Option::is_none) {
+            Some(free) => free,
+            None => {
+                self.grid_slots.push(None);
+                self.grid_slots.len() - 1
+            }
+        };
+        self.grid_slots[at] = Some(slot);
+        self.grid_index.insert(name, at as u32);
+        at as u32
+    }
+
+    /// The slot for geometry of `grid` in `region`, if the grid is placed.
+    fn slot_for(&mut self, grid: GridId, region: IVec3) -> Option<u32> {
+        if let Some(&slot) = self.grid_index.get(&(grid, region.to_array())) {
+            return Some(slot);
+        }
+        let first = *self.grid_index.get(&(grid, [0; 3]))?;
+        let first = self.grid_slots[first as usize]?;
+        Some(self.add_slot(GridSlot {
+            region,
+            chunks: 0,
+            ..first
+        }))
+    }
+
     /// Removes a grid and all its geometry.
     pub fn remove_grid(&mut self, grid: GridId) {
         let mut keys: Vec<ChunkKey> = self
@@ -951,8 +1017,9 @@ impl VoxelRenderer {
         for key in keys {
             self.remove(key);
         }
-        if let Some(slot) = self.grid_index.remove(&grid) {
-            self.grid_slots[slot as usize] = None;
+        self.grid_index.retain(|(g, _), _| *g != grid);
+        for slot in &mut self.grid_slots {
+            slot.take_if(|s| s.grid == grid);
         }
     }
     pub fn chunk_count(&self) -> usize {
@@ -963,14 +1030,17 @@ impl VoxelRenderer {
     }
     /// The chunks with translucent geometry and the box around it, in its
     /// grid's voxel space, in a stable order.
-    pub fn translucent_chunks(&self) -> impl Iterator<Item = (ChunkKey, [Vec3; 2])> {
+    pub fn translucent_chunks(&self) -> impl Iterator<Item = (ChunkKey, [DVec3; 2])> {
         self.translucent_keys.iter().filter_map(|key| {
-            let records = &self.chunks.get(key)?.records;
-            let boxes = records
+            let data = self.chunks.get(key)?;
+            let base = region_base(region_of(data.placement.origin));
+            let boxes = data
+                .records
                 .iter()
                 .filter(|r| r.key.layer == Layer::Translucent)
                 .map(|r| [r.min, r.max]);
-            Some((*key, boxes.reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])?))
+            let around = boxes.reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])?;
+            Some((*key, around.map(|corner| base + corner.as_dvec3())))
         })
     }
     /// Restricts colour passes for `grid` to `chunks` (for example the
@@ -1077,15 +1147,19 @@ impl VoxelRenderer {
         key: ChunkKey,
         placement: ChunkPlacement,
     ) -> GraphicsResult<ChunkData> {
-        let Some(&grid_slot) = self.grid_index.get(&key.grid) else {
-            return Err(error(
-                "voxel upload for an unknown grid; call set_grid first",
-            ));
-        };
         if !(placement.scale > 0.0 && placement.scale.is_finite()) {
             return Err(error("chunk placement scale must be positive"));
         }
         self.remove(key);
+        let region = region_of(placement.origin);
+        let Some(grid_slot) = self.slot_for(key.grid, region) else {
+            return Err(error(
+                "voxel upload for an unknown grid; call set_grid first",
+            ));
+        };
+        if let Some(slot) = &mut self.grid_slots[grid_slot as usize] {
+            slot.chunks += 1;
+        }
         let instance = match self.free_instances.pop() {
             Some(slot) => slot,
             None => {
@@ -1093,7 +1167,8 @@ impl VoxelRenderer {
                 (self.instances.len() - 1) as u32
             }
         };
-        let origin = placement.origin.as_vec3();
+        let corner = (placement.origin.as_dvec3() - region_base(region)).as_vec3();
+        let origin = corner;
         self.instances[instance as usize] = [
             origin.x.to_bits(),
             origin.y.to_bits(),
@@ -1107,6 +1182,7 @@ impl VoxelRenderer {
         self.instances_dirty = true;
         Ok(ChunkData {
             placement,
+            corner,
             instance,
             allocations: Vec::new(),
             records: Vec::new(),
@@ -1135,7 +1211,7 @@ impl VoxelRenderer {
         groups: impl IntoIterator<Item = (Option<VoxelFace>, u32, Vec3, Vec3)>,
         data: &mut ChunkData,
     ) {
-        let origin = data.placement.origin.as_vec3();
+        let origin = data.corner;
         let scale = data.placement.scale;
         let mut first = (allocation.range.offset / self.element_bytes(stream)) as u32;
         for (facing, count, min, max) in groups {
@@ -1395,7 +1471,7 @@ impl VoxelRenderer {
                 let vertex_bytes = bytes.len() as u64;
                 bytes.extend(buffers.indices.iter().flat_map(|i| i.to_ne_bytes()));
                 let allocation = self.allocate(gpu, STREAM_SMOOTH, bytes)?;
-                let to_grid = |p: Vec3| data.placement.origin.as_vec3() + p * data.placement.scale;
+                let to_grid = |p: Vec3| data.corner + p * data.placement.scale;
                 let (min, max) = Self::bounds(buffers.vertices.iter().map(|v| to_grid(v.position)));
                 let k = DrawKey {
                     grid: key.grid,
@@ -1484,6 +1560,16 @@ impl VoxelRenderer {
                 .free_after(allocation, self.frame);
         }
         self.free_instances.push(data.instance);
+        let at = self.instance_grid(data.instance) as usize;
+        if let Some(slot) = &mut self.grid_slots[at] {
+            slot.chunks -= 1;
+            // An outline may be the only thing left in a region; it finds
+            // its numbers in region 0 then.
+            if slot.chunks == 0 && slot.region != IVec3::ZERO {
+                self.grid_index.remove(&(slot.grid, slot.region.to_array()));
+                self.grid_slots[at] = None;
+            }
+        }
         true
     }
 
@@ -1776,9 +1862,7 @@ impl VoxelRenderer {
             .grid_slots
             .iter()
             .flat_map(|slot| match slot {
-                Some((_, transform, cell)) => {
-                    transform.camera_relative(*cell, origin).to_cols_array()
-                }
+                Some(slot) => slot.camera_relative(origin).to_cols_array(),
                 None => Mat4::IDENTITY.to_cols_array(),
             })
             .collect();
@@ -2006,7 +2090,7 @@ impl VoxelRenderer {
 
     fn grid_matrix(&self, slot: u32, origin: DVec3) -> Mat4 {
         match self.grid_slots.get(slot as usize).and_then(Option::as_ref) {
-            Some((_, t, cell)) => t.camera_relative(*cell, origin),
+            Some(slot) => slot.camera_relative(origin),
             None => Mat4::IDENTITY,
         }
     }
@@ -2043,10 +2127,13 @@ impl VoxelRenderer {
             if !self.translucent_keys.contains(&key) {
                 continue;
             }
-            let Some(&slot) = self.grid_index.get(&key.grid) else {
+            let Some(&slot) = self.grid_index.get(&(key.grid, [0; 3])) else {
                 continue;
             };
-            let Some((_, transform, cell)) = self.grid_slots[slot as usize] else {
+            let Some(GridSlot {
+                transform, cell, ..
+            }) = self.grid_slots[slot as usize]
+            else {
                 continue;
             };
             let data = self.chunks.get_mut(&key).unwrap();
@@ -2548,9 +2635,19 @@ impl VoxelRenderer {
         }
         let mut bytes = Vec::new();
         for b in overlays {
-            let grid = self.grid_index.get(&b.grid).copied().unwrap_or(0);
+            // Counted from the region its blocks are in, like they are.
+            let region = region_of(((b.min + b.max) * 0.5).floor().as_ivec3());
+            let slot = self.grid_index.get(&(b.grid, region.to_array()));
+            let (grid, base) = match slot {
+                Some(&slot) => (slot, region_base(region)),
+                None => (
+                    *self.grid_index.get(&(b.grid, [0; 3])).unwrap_or(&0),
+                    DVec3::ZERO,
+                ),
+            };
+            let (min, max) = ((b.min - base).as_vec3(), (b.max - base).as_vec3());
             bytes.extend(f32_bytes([
-                b.min.x, b.min.y, b.min.z, 0.0, b.max.x, b.max.y, b.max.z, 0.0,
+                min.x, min.y, min.z, 0.0, max.x, max.y, max.z, 0.0,
             ]));
             bytes.extend(f32_bytes(b.color));
             bytes.extend([grid, 0, 0, 0].iter().flat_map(|v| v.to_ne_bytes()));

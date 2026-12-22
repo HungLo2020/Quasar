@@ -10,7 +10,7 @@
 use crate::cell::{Cell, LevelDesc, LevelId, Levels};
 use crate::graph::{TicketId, TicketKind};
 use crate::stream::{StreamConfig, StreamPlan, Streamer};
-use quasar_components::GlobalTransform;
+use quasar_components::{GlobalTransform, InLevel, Origins};
 use quasar_ecs::prelude::*;
 use quasar_runtime::{App, Plugin, TickEnd};
 use std::collections::BTreeMap;
@@ -142,14 +142,24 @@ impl WorldStreams {
 
 /// Collects sources and updates every level. Runs in `TickEnd`.
 pub fn update_streaming(
-    sources: Query<(Entity, &StreamingSource, Option<&GlobalTransform>)>,
+    sources: Query<(
+        Entity,
+        &StreamingSource,
+        Option<&GlobalTransform>,
+        Option<&InLevel>,
+    )>,
+    origins: Option<Res<Origins>>,
     mut streams: ResMut<WorldStreams>,
 ) {
     let mut list: Vec<(Entity, StreamingSource, [f64; 3])> = sources
         .iter()
-        .map(|(e, s, t)| {
+        .map(|(e, s, t, level)| {
             let p = t.map(|t| t.translation()).unwrap_or_default();
-            (e, *s, [p.x as f64, p.y as f64, p.z as f64])
+            let level = level.copied().unwrap_or_default();
+            let p = origins
+                .as_ref()
+                .map_or(p.as_dvec3(), |o| o.to_world(level, p));
+            (e, *s, p.to_array())
         })
         .collect();
     list.sort_unstable_by_key(|(e, _, _)| *e);

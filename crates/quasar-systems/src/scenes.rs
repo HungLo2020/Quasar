@@ -44,6 +44,7 @@
 //! next state when everything is there.
 
 use quasar_components::level::move_to_level;
+use quasar_components::position::{Origins, WorldPosition, catch_up, set_origin};
 use quasar_components::sound::Sound;
 use quasar_components::ui::{
     UiBar, UiButton, UiChoice, UiLabel, UiPanel, UiPicture, UiSlider, UiSlots, UiTextBox, UiToggle,
@@ -55,6 +56,7 @@ use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_ecs::states::{NextState, OnEnter, State, States};
 use quasar_jobs::{JobHandle, JobPool};
+use quasar_math::DVec3;
 use quasar_reflect::{Prepared, TypeRegistry};
 use quasar_runtime::{
     App, EngineJobs, FrozenTick, InputSchedule, JobsPlugin, Plugin, TickDeadline, TickEnd,
@@ -729,7 +731,12 @@ fn bring_in(world: &mut World, request: &Request, read: Read) -> BTreeMap<String
         }
         root = Some(place.id());
     }
+    // A scene file says where things are in the world.
+    let origins = world.get_resource::<Origins>();
+    let origin = origins.map_or(DVec3::ZERO, |o| o.of(InLevel::MAIN));
+    let far = root.is_none() && origin != DVec3::ZERO;
     let mut nodes = BTreeMap::new();
+    let mut open = Vec::new();
     let mut stayed = HashSet::new();
     for node in read.nodes {
         let below = node.parent.as_ref().is_some_and(|p| stayed.contains(p));
@@ -754,7 +761,21 @@ fn bring_in(world: &mut World, request: &Request, read: Read) -> BTreeMap<String
         for component in node.components {
             component.insert(&mut entity);
         }
-        nodes.insert(node.path, entity.id());
+        let id = entity.id();
+        if far {
+            if parent.is_none()
+                && !entity.contains::<WorldPosition>()
+                && let Some(at) = entity.get::<Transform>()
+            {
+                let at = at.translation.as_dvec3();
+                entity.insert(WorldPosition(at));
+            }
+            open.push(id);
+        }
+        nodes.insert(node.path, id);
+    }
+    for entity in open {
+        catch_up(world, entity, DVec3::ZERO);
     }
     nodes
 }
@@ -830,8 +851,11 @@ pub(crate) fn clear(world: &mut World, only: Option<&str>, afresh: bool) {
         match world.get::<GlobalTransform>(entity) {
             Some(at) if world.get::<Transform>(entity).is_some() => {
                 let (scale, rotation, translation) = at.0.to_scale_rotation_translation();
+                let level = world.get::<InLevel>(entity).copied().unwrap_or_default();
+                let origins = world.get_resource_or_init::<Origins>();
+                let place = origins.to_world(level, translation);
                 let at = Transform {
-                    translation,
+                    translation: origins.to_local(InLevel::MAIN, place),
                     rotation,
                     scale,
                 };
@@ -849,6 +873,10 @@ pub(crate) fn clear(world: &mut World, only: Option<&str>, afresh: bool) {
         if let Ok(entity) = world.get_entity_mut(entity) {
             entity.despawn();
         }
+    }
+    if only.is_none() {
+        // What comes next starts where its file says.
+        set_origin(world, InLevel::MAIN, DVec3::ZERO);
     }
 }
 

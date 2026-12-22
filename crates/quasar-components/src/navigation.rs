@@ -92,6 +92,13 @@ impl Agent {
         self.target = AgentTarget::Entity { name: name.into() };
     }
 
+    /// The numbers of its level got smaller by `by`.
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        if let AgentTarget::Place { at } = &mut self.target {
+            *at = (Vec3::from_array(*at) - by).to_array();
+        }
+    }
+
     /// Makes it stand still.
     pub fn stop(&mut self) {
         self.target = AgentTarget::None;
@@ -123,4 +130,11 @@ pub struct AgentState {
     pub path: Vec<Vec3>,
     /// How fast it wants to go, in world units a second.
     pub velocity: Vec3,
+}
+
+impl AgentState {
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        self.goal -= by;
+        self.path.iter_mut().for_each(|p| *p -= by);
+    }
 }

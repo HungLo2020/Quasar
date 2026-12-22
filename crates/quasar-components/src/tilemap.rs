@@ -48,14 +48,17 @@ impl TileMap {
     /// The tile that `point` in the world is in, for the map at `place`
     /// whose tiles are `shape` as high as wide (1 for square ones).
     pub fn tile_at(&self, place: &GlobalTransform, shape: f32, point: Vec3) -> (i32, i32) {
-        let p = place.0.inverse().transform_point3(point) / self.tile_size;
-        (p.x.floor() as i32, (-p.y / shape).floor() as i32)
+        let p = place.to_local(point) / f64::from(self.tile_size);
+        (p.x.floor() as i32, (-p.y / f64::from(shape)).floor() as i32)
     }
 
     /// Where the middle of a tile is in the world. See
     /// [`tile_at`](Self::tile_at).
     pub fn middle_of(&self, place: &GlobalTransform, shape: f32, x: i32, y: i32) -> Vec3 {
-        let p = Vec3::new(x as f32 + 0.5, -(y as f32 + 0.5) * shape, 0.0);
-        place.0.transform_point3(p * self.tile_size)
+        let size = f64::from(self.tile_size);
+        let (x, y) = (f64::from(x) + 0.5, -(f64::from(y) + 0.5) * f64::from(shape));
+        let turn = place.0.matrix3;
+        let along = turn.x_axis.as_dvec3() * (x * size) + turn.y_axis.as_dvec3() * (y * size);
+        (along + place.translation().as_dvec3()).as_vec3()
     }
 }

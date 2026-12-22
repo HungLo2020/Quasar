@@ -16,10 +16,11 @@
 //! follows something reads it from there; a renderer's `Extract` systems
 //! run after [`MotionSystems`] and do the same. [`Motion::jump`] makes a
 //! teleport instant, and [`SmoothMotion`] turns all of it off.
+use crate::level::InLevel;
 use crate::transform::{GlobalTransform, Transform, propagate_transforms};
 use quasar_ecs::change_detection::{DetectChanges, Ref, Tick};
 use quasar_ecs::prelude::*;
-use quasar_math::Affine3A;
+use quasar_math::{Affine3A, Vec3};
 use quasar_runtime::{Clock, ClockMode, FrameTime};
 use std::collections::HashMap;
 
@@ -62,6 +63,13 @@ impl Motion {
     /// ```
     pub fn jump(&mut self) {
         self.before = None;
+    }
+
+    /// All numbers got smaller by `by`; the entity didn't move.
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        if let Some(before) = &mut self.before {
+            before.translation -= by;
+        }
     }
 }
 
@@ -137,6 +145,32 @@ pub(crate) fn after_tick(
             motion.before = Some(*transform);
         }
     }
+}
+
+/// The numbers of a level got smaller by `by`.
+pub(crate) fn shift_drawn(world: &mut World, level: InLevel, by: Vec3) {
+    let Some(mut drawn) = world.remove_resource::<DrawnTransforms>() else {
+        return;
+    };
+    for (entity, step) in &mut drawn.moved {
+        if world.get::<InLevel>(*entity) == Some(&level)
+            && matches!(
+                world.get::<crate::position::Synced>(*entity),
+                Some(crate::position::Synced::Agree(..))
+            )
+            && let Some(now) = world.get::<Transform>(*entity)
+        {
+            // It has to be this very number to be drawn on its way.
+            let way = step.to.translation - step.from.translation;
+            step.to.translation = now.translation;
+            step.from.translation = now.translation - way;
+        }
+    }
+    let is_there = |e: &Entity| world.get::<InLevel>(*e) == Some(&level);
+    for (_, place) in drawn.drawn.iter_mut().filter(|(e, _)| is_there(e)) {
+        place.translation -= quasar_math::Vec3A::from(by);
+    }
+    world.insert_resource(drawn);
 }
 
 /// How far between the last two ticks to draw. A clock that isn't running

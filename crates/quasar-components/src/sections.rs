@@ -208,13 +208,27 @@ impl Sections {
     }
 }
 
-/// Places every [`Sectioned`] entity by its transform translation, in entity
+/// Places every [`Sectioned`] entity by its transform translation, or its
+/// [`WorldPosition`](crate::WorldPosition), in entity
 /// order (deterministic), after each tick.
 pub fn update_sections(world: &mut World) {
-    let mut q = world.query_filtered::<(Entity, &crate::Transform), With<Sectioned>>();
+    let mut q = world.query_filtered::<(
+        Entity,
+        &crate::Transform,
+        &InLevel,
+        Option<&crate::WorldPosition>,
+    ), With<Sectioned>>();
+    let origins = world.get_resource::<crate::Origins>().cloned();
+    let origins = origins.unwrap_or_default();
     let mut rows: Vec<(Entity, DVec3)> = q
         .iter(world)
-        .map(|(e, t)| (e, t.translation.as_dvec3()))
+        .map(|(e, t, level, place)| {
+            let place = place.map(|p| p.0);
+            (
+                e,
+                place.unwrap_or_else(|| origins.to_world(*level, t.translation)),
+            )
+        })
         .collect();
     rows.sort_by_key(|(e, _)| e.to_bits());
     for (entity, position) in rows {

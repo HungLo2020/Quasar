@@ -51,7 +51,7 @@ use crate::physics::{
 };
 use map::{Fit, Ground, Map, Route, flatten, raise};
 use quasar_components::level::running_levels;
-use quasar_components::{InLevel, Level, Transform, propagate_transforms};
+use quasar_components::{InLevel, Level, OriginMoved, Transform, propagate_transforms};
 use quasar_ecs::prelude::*;
 use quasar_jobs::{JobError, JobHandle};
 use quasar_math::{Vec2, Vec3};
@@ -114,6 +114,17 @@ impl Plugin for NavigationPlugin {
                     .after(PhysicsSystems)
                     .before(propagate_transforms),
             );
+        app.world_mut().add_observer(
+            |moved: On<OriginMoved>, mut navigation: ResMut<Navigation>| {
+                let navigation = match moved.level {
+                    InLevel::MAIN => Some(&mut *navigation),
+                    level => navigation.others.get_mut(&level),
+                };
+                if let Some(navigation) = navigation {
+                    navigation.shift(moved.by);
+                }
+            },
+        );
         app.world_mut()
             .resource_mut::<TypeRegistry>()
             .register_component::<Agent>()
@@ -225,6 +236,21 @@ impl Navigation {
         };
         let route = map.route(from.into(), to.into(), settings.search_limit as usize)?;
         Some((route.points, route.reached))
+    }
+
+    /// All numbers got smaller by `by`. What is known of the ground is
+    /// looked at again; until then everyone goes on along their way.
+    fn shift(&mut self, by: Vec3) {
+        (self.watch, self.ground) = (None, None);
+        self.maps.clear();
+        self.version += 1;
+        for walker in self.walkers.values_mut() {
+            walker.search = None;
+            walker.goal -= by;
+            if let Some(route) = &mut walker.route {
+                route.points.iter_mut().for_each(|p| *p -= by);
+            }
+        }
     }
 
     /// What is wrong with the setup, if anything. Each is also printed once.

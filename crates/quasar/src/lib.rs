@@ -146,7 +146,8 @@ pub mod prelude {
     #[cfg(feature = "components")]
     pub use quasar_components::{
         AssetRoot, ComponentsPlugin, DrawnTransforms, GlobalTransform, InLevel, KeepsAwake, Level,
-        LevelCommands, Levels, Motion, Preloads, Sectioned, SmoothMotion, Transform, ViewedLevel,
+        LevelCommands, Levels, Motion, MovingOrigin, OriginAppExt, OriginMoved, Origins, Preloads,
+        Sectioned, SmoothMotion, Transform, ViewedLevel, WorldPosition,
     };
     #[cfg(feature = "input")]
     pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};

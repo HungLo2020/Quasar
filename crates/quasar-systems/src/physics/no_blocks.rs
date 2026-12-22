@@ -35,6 +35,8 @@ impl Blocks {
         BTreeSet::new()
     }
 
+    pub fn shift(&mut self, _: Vec3) {}
+
     pub fn contains(&self, _: Entity) -> bool {
         false
     }

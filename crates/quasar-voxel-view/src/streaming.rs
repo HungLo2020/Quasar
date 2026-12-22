@@ -1,11 +1,12 @@
 //! What to load, keep and unload around viewers.
-use quasar_math::{IVec3, Vec3};
+use quasar_math::{DVec3, IVec3, Vec3};
 use std::collections::BTreeSet;
 
 /// One viewer of a grid: position in grid voxel space plus ranges in chunks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewer {
-    pub position: Vec3,
+    /// Where it is, in cells.
+    pub position: DVec3,
     /// Optional view direction; chunks ahead load first.
     pub forward: Option<Vec3>,
     /// Horizontal load radius in chunks.
@@ -17,9 +18,9 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    pub fn new(position: Vec3, radius: i32) -> Self {
+    pub fn new(position: impl Into<DVec3>, radius: i32) -> Self {
         Self {
-            position,
+            position: position.into(),
             forward: None,
             radius,
             vertical: None,
@@ -68,7 +69,7 @@ impl StreamingPlanner {
     }
     /// `edge` is the chunk edge in voxels; `loaded` reports residency.
     pub fn plan(&self, edge: usize, viewers: &[Viewer], loaded: &[IVec3]) -> StreamPlan {
-        let edge = edge as f32;
+        let edge = edge as f64;
         let loaded_set: BTreeSet<(i32, i32, i32)> =
             loaded.iter().map(|c| (c.x, c.y, c.z)).collect();
         let mut wanted: Vec<(i64, (i32, i32, i32))> = Vec::new();
@@ -82,9 +83,9 @@ impl StreamingPlanner {
                 for z in centre.z - viewer.radius..=centre.z + viewer.radius {
                     for x in centre.x - viewer.radius..=centre.x + viewer.radius {
                         let chunk = IVec3::new(x, y, z);
-                        let mid = (chunk.as_vec3() + 0.5) * edge;
-                        let offset = mid - viewer.position;
-                        let horizontal = Vec3::new(offset.x, 0.0, offset.z).length() / edge;
+                        let mid = (chunk.as_dvec3() + 0.5) * edge;
+                        let offset = (mid - viewer.position).as_vec3();
+                        let horizontal = Vec3::new(offset.x, 0.0, offset.z).length() / edge as f32;
                         if horizontal > viewer.radius as f32 + 0.5 {
                             continue;
                         }

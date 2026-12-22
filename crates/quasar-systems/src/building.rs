@@ -42,9 +42,9 @@ use crate::physics::{Dimensions, Physics};
 use quasar_components::level::move_to_level;
 use quasar_components::physics::{Body, Character};
 use quasar_components::render::{Camera, Mesh, Shape, Sprite};
-use quasar_components::{AssetRoot, GlobalTransform, InLevel, Transform};
+use quasar_components::{AssetRoot, GlobalTransform, InLevel, Origins, Transform};
 use quasar_ecs::prelude::*;
-use quasar_math::{Quat, Vec3};
+use quasar_math::{DVec3, Quat, Vec3};
 use quasar_runtime::{App, FixedTick, Input, Plugin, WindowSize};
 use quasar_scene::ecs::SceneId;
 use quasar_scene::{AssetResolver, DirAssets, FlatNode};
@@ -607,7 +607,18 @@ fn on_surface(
     kind: &PieceKind,
     spot: Spot,
 ) -> (Vec3, Quat, Option<BuildProblem>) {
-    let (grid, offset) = (build.grid, build.grid_offset);
+    let grid = build.grid;
+    // The grid stays where it is in the world when the origin moves.
+    let origin = site.world.get_resource::<Origins>();
+    let origin = origin.map_or(DVec3::ZERO, |o| o.of(site.level));
+    let offset = Vec3::from_array(std::array::from_fn(|axis| {
+        let (step, offset) = (f64::from(grid[axis]), f64::from(build.grid_offset[axis]));
+        if origin[axis] == 0.0 || step <= 0.0 {
+            build.grid_offset[axis]
+        } else {
+            (offset - origin[axis]).rem_euclid(step) as f32
+        }
+    }));
     let turn = site.turned(build.turn);
     if site.flat {
         let snap = |axis: usize| round_to(spot.point[axis], grid[axis], offset[axis]);

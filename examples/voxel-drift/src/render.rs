@@ -6,7 +6,7 @@ use crate::GeometryUpdate;
 use crate::content::{TILE, mat, texture_layers};
 use crate::world::{DriftWorld, Effect, Target};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
-use quasar_math::Vec3;
+use quasar_math::{DVec3, Vec3};
 use quasar_profile::RendererStats;
 use quasar_render_2d::{Canvas, Color, DisplayOptions, LoadOp, Rect, RenderState2D, Textures};
 use quasar_render_3d::{
@@ -315,11 +315,11 @@ impl Graphics {
             _ => None,
         };
         if let Some((grid, cell)) = outlined {
-            let min = cell.as_vec3() - Vec3::splat(0.01);
+            let min = cell.as_dvec3() - DVec3::splat(0.01);
             overlays.push(OverlayBox {
                 grid,
                 min,
-                max: min + Vec3::splat(1.02),
+                max: min + DVec3::splat(1.02),
                 color: [0.3, 0.9, 1.0, 1.0],
             });
         }

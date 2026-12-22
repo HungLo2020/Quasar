@@ -39,6 +39,7 @@
 //! level with [`Level::rests`] stands still while nobody is in it.
 
 use crate::motion::Motion;
+use crate::position::{Origins, Synced, WorldPosition};
 use crate::render::Camera;
 use crate::transform::{GlobalTransform, Transform};
 use crate::voxel::VoxelViewer;
@@ -216,7 +217,9 @@ pub fn running_levels(world: &mut World) -> Vec<InLevel> {
 /// Puts entities into levels.
 pub trait LevelCommands {
     /// Moves the entity, with everything below it, to `at` in another level
-    /// (or the same). It leaves the parent it had.
+    /// (or the same). It leaves the parent it had. `at` is in that level's
+    /// own numbers, which only matters for one with a
+    /// [`MovingOrigin`](crate::MovingOrigin).
     fn move_to_level(&mut self, to: InLevel, at: Transform) -> &mut Self;
 
     /// Puts a new entity into the level that `other` is in: a bullet where
@@ -256,6 +259,13 @@ pub fn move_to_level(world: &mut World, entity: Entity, to: InLevel, at: Transfo
         None => moved.remove::<ChildOf>(),
     };
     moved.insert(at);
+    if moved.contains::<WorldPosition>() {
+        let origin = moved.world().get_resource::<Origins>();
+        let place = origin.map_or(at.translation.as_dvec3(), |o| {
+            o.to_world(to, at.translation)
+        });
+        moved.insert((WorldPosition(place), Synced::New));
+    }
     if let Some(mut motion) = moved.get_mut::<Motion>() {
         motion.jump();
     }
@@ -333,7 +343,10 @@ fn on_level(t: On<Insert<Level>>, mut sorting: Sorting) {
     sorting.sort(t.entity, InLevel::new(t.entity));
 }
 
-fn on_no_level(t: On<Remove<Level>>, mut sorting: Sorting) {
+fn on_no_level(t: On<Remove<Level>>, mut sorting: Sorting, origins: Option<ResMut<Origins>>) {
+    if let Some(mut origins) = origins {
+        origins.forget(InLevel::new(t.entity));
+    }
     let parent = sorting.above.get(t.entity).ok().and_then(|(p, _)| p);
     let level = parent.map(|p| find_level(&sorting.above, p.parent()));
     sorting.commands.entity(t.entity).try_remove::<Rests>();
