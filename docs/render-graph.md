@@ -18,7 +18,7 @@ working; the composer only orders what they already do.
 | `OwnedSnapshot` | A snapshot with only owned values; it can be sent to the submit thread. `view()` gives a `RenderSnapshot`. |
 | `RenderFeature` | `name`, `prepare(&FeatureContext) -> FeatureOutput` (command buffers plus draw and upload counts), `resize`, `release`. |
 | `RawPass` | A feature from a closure, for one-off wgpu passes. |
-| `Composer` | Features in `(order, insertion)` order. `compose` returns the command buffers in that order; `last_report` names each feature with its buffer count, CPU time and stats. Features can be enabled, disabled and reordered by name, and found by type with `feature::<T>()`. |
+| `Composer` | Features in `(order, insertion)` order. `compose` returns the command buffers in that order; `last_report` names each feature with its buffer count, CPU time and stats, and has the [GPU time of each step](profiling.md#gpu-time-of-each-step). Features can be enabled, disabled and reordered by name, and found by type with `feature::<T>()`. |
 | `SubmitThread` | A thread that owns the `Gpu`, the composer and the output (offscreen target or window surface) and does every GPU call. One frame waits while another is recorded, so the simulation is at most one frame ahead. `spawn` builds the composer on the thread, so features need not be `Send` (text engines behind `Rc` are fine). `edit` runs a closure on the composer between frames. |
 
 ## Runtime integration (`runtime` feature)

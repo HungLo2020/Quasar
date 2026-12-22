@@ -155,6 +155,7 @@ fn measure(
         geometry_upload_bytes: drawing.stats().uploaded_bytes as u64,
         ..RendererStats::default()
     });
+    sample.gpu_steps = last.compose.gpu_steps.clone();
     benchmark.profiler.record(sample);
     if benchmark.profiler.len() < benchmark.frames {
         return;

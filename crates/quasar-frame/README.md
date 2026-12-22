@@ -56,5 +56,6 @@ when the native device is polled; synchronous reports also expose
 `gpu_frame_nanos`. `quasar-profile` resolves asynchronous handles when computing
 summaries. The interval covers the submitted command buffers, including explicit
 staging copies; implicit `Queue::write_*` transfers precede it and are excluded.
+`GpuSteps` times the steps within a frame, by name ([guide](../../docs/profiling.md#gpu-time-of-each-step)).
 Unsupported timings remain absent. Backend-private validation and
 allocator counters are not invented; native allocator reports are optional.

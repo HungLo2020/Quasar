@@ -361,7 +361,21 @@ impl StandardPart for Looks {
             Some(chain) => chain,
             None => self.chain.insert(PostChain::new(ctx.gpu)?),
         };
-        ctx.submit(chain.prepare_scene(ctx.gpu, scene, ctx.output, &settings)?);
+        let (picture, size) = (scene.color_view(), scene.size());
+        let mut encoder = ctx.gpu.encoder("looks");
+        quasar_frame::validation_scope(ctx.gpu, || {
+            let (gpu, output) = (ctx.gpu, ctx.output);
+            chain.record_steps(
+                gpu,
+                &mut encoder,
+                picture,
+                size,
+                output,
+                &settings,
+                ctx.steps,
+            )
+        })??;
+        ctx.submit(encoder.finish());
         ctx.count(1, 0);
         Ok(())
     }

@@ -26,7 +26,8 @@ draw/upload counters with `with_renderer_stats`.
 - `FrameProfiler`: bounded ring, total frame count, min/mean/p50/p95/p99/max.
 - `ProfileThresholds`: opt-in p99 limits for CPU/GPU frame, acquire, present,
   draws, resource creates and host writes.
-- `ProfileSummary`: machine-readable JSON with optional GPU scope distributions.
+- `ProfileSummary`: machine-readable JSON with the GPU time of
+  each step of a frame, by name, where there is one.
 - `micro`: CPU microbenchmark gates that tolerate a busy machine.
   `best_batch_micros` keeps the best of several batches, and `MicroGate`
   re-measures passes while a target is missed. It divides timings by the

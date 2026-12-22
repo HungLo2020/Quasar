@@ -110,6 +110,15 @@ fn a_data_pipeline_runs_after_the_composer_features() {
         .map(|f| f.name.clone())
         .collect();
     assert_eq!(names, ["scene", "post"]);
+    // On the graphics card, each pass of the pipeline is a step.
+    assert_eq!(composer.last_report().gpu_steps, None);
+    gpu.set_gpu_timestamps(true);
+    composer.render_offscreen(&gpu, &target, &snapshot).unwrap();
+    if let Some(steps) = composer.last_report().gpu_steps.as_ref() {
+        let names = steps.get().unwrap().iter().map(|s| s.name.as_str());
+        assert!(names.eq(["scene", "post: invert", "post: final"]));
+    }
+    gpu.set_gpu_timestamps(false);
     // Half scene, half inverted: 0.5 in r and g; blue is the depth.
     let left = pixel(&rgba, 64, 8, 16);
     let right = pixel(&rgba, 64, 56, 16);
@@ -167,6 +176,7 @@ fn parameters_change_and_bad_shaders_are_errors() {
                     target: &scene,
                     snapshot: &RenderSnapshot::new(0),
                     frame: 0,
+                    steps: &Default::default(),
                 })?;
                 let mut commands = out.commands;
                 commands.push(pipeline.run(gpu, t)?);

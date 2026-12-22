@@ -20,8 +20,8 @@
 //!   the `Render` schedule composes it inline or on the submit thread.
 
 use quasar_frame::{
-    FrameReport, FrameSurface, Gpu, GraphicsResult, OffscreenTarget, RenderTarget,
-    record_and_submit,
+    FrameReport, FrameSurface, Gpu, GpuStepTimes, GpuSteps, GraphicsResult, OffscreenTarget,
+    RenderTarget, record_and_submit,
 };
 use std::any::{Any, TypeId};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
@@ -216,6 +216,9 @@ pub struct FeatureContext<'f> {
     pub snapshot: &'f RenderSnapshot<'f>,
     /// Frames composed before this one.
     pub frame: u64,
+    /// Times this frame's steps on the GPU. A feature is one step, unless it
+    /// ends steps of its own here; then it does so for all of its work.
+    pub steps: &'f GpuSteps,
 }
 
 /// Counters a feature reports.
@@ -319,6 +322,9 @@ pub struct FeatureReport {
 pub struct ComposeReport {
     pub frame: u64,
     pub features: Vec<FeatureReport>,
+    /// How long the GPU takes for each step of the frame, some frames later.
+    /// `None` unless [`Gpu::set_gpu_timestamps`] is on and the GPU can.
+    pub gpu_steps: Option<GpuStepTimes>,
 }
 
 impl ComposeReport {
@@ -460,9 +466,11 @@ impl Composer {
         snapshot: &RenderSnapshot<'_>,
     ) -> GraphicsResult<Vec<CommandBuffer>> {
         let mut commands = Vec::new();
+        let steps = GpuSteps::begin(gpu, &mut commands);
         let mut report = ComposeReport {
             frame: self.frame,
             features: Vec::with_capacity(self.slots.len()),
+            gpu_steps: None,
         };
         // Shorten the snapshot's lifetime to the frame.
         let snapshot: &RenderSnapshot<'_> = snapshot;
@@ -475,9 +483,11 @@ impl Composer {
             target: scene.as_ref().unwrap_or(target),
             snapshot: shorten(snapshot),
             frame: self.frame,
+            steps: &steps,
         };
         for slot in self.slots.iter_mut().filter(|s| s.enabled) {
             let started = Instant::now();
+            let step = steps.start(&commands);
             let out = slot.feature.prepare(&ctx)?;
             report.features.push(FeatureReport {
                 name: slot.feature.name().to_owned(),
@@ -486,9 +496,11 @@ impl Composer {
                 stats: out.stats,
             });
             commands.extend(out.commands);
+            steps.end(step, &mut commands, slot.feature.name());
         }
         if let Some(post) = &mut self.post {
             let started = Instant::now();
+            let step = steps.start(&commands);
             let ctx = FeatureContext { target, ..ctx };
             let out = post.run(&ctx)?;
             report.features.push(FeatureReport {
@@ -498,7 +510,9 @@ impl Composer {
                 stats: out.stats,
             });
             commands.extend(out.commands);
+            steps.end(step, &mut commands, "post");
         }
+        report.gpu_steps = steps.finish(&mut commands);
         self.frame += 1;
         self.last = report;
         Ok(commands)

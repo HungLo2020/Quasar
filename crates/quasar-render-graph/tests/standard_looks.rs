@@ -203,3 +203,47 @@ fn an_area_has_a_look_of_its_own() {
     app.insert_resource(LookQuality::Low);
     assert!(plain == picture(&mut app, "low"));
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn each_step_of_a_frame_is_timed_when_asked() {
+    use quasar_render_graph::runtime::{LastFrame, RenderRequests, RenderSetup, Renderer};
+    let mut app = app();
+    let bloom = Look {
+        bloom: 0.6,
+        ..Default::default()
+    };
+    let world = app.world_mut();
+    world.spawn((bloom, Transform::IDENTITY));
+    let gpu = quasar_frame::Gpu::headless().unwrap();
+    let supported = gpu.gpu_timestamps_supported();
+    let composer = world.resource::<RenderSetup>().build(&gpu).unwrap();
+    let renderer = Renderer::inline_offscreen(gpu, composer, SIZE.0, SIZE.1).unwrap();
+    world.insert_non_send(renderer);
+    world.resource_mut::<RenderRequests>().readback = true;
+    let mut frame = |timed: bool| {
+        app.world_mut().resource_mut::<RenderRequests>().gpu_times = timed;
+        app.frame(std::time::Duration::from_millis(20));
+        app.world().resource::<LastFrame>().clone()
+    };
+    let plain = frame(false);
+    assert!(plain.compose.gpu_steps.is_none());
+    let timed = frame(true);
+    assert!(plain.rgba == timed.rgba, "timing changes no pixels");
+    assert_eq!(timed.compose.gpu_steps.is_some(), supported);
+    if let Some(times) = timed.compose.gpu_steps {
+        let steps = times.get().expect("read back, so it is done");
+        let names: Vec<_> = steps.iter().map(|s| s.name.as_str()).collect();
+        let expected = [
+            "shadows",
+            "clear",
+            "solid: objects",
+            "post: bloom",
+            "post: colors",
+        ];
+        assert_eq!(names, expected);
+        let all: u64 = steps.iter().map(|s| s.nanos).sum();
+        let whole = timed.report.gpu_frame_nanos.unwrap();
+        assert!(0 < all && all <= whole, "{all} of {whole}");
+    }
+}

@@ -119,6 +119,72 @@ fn timestamps_remain_frame_correlated_without_polling_waits() {
     );
 }
 
+/// Draws two steps, one of them in two parts, and one that does nothing.
+fn stepped(gpu: &Gpu, target: &OffscreenTarget) -> Option<GpuStepTimes> {
+    let mut times = None;
+    record_and_submit(gpu, |gpu| {
+        let mut commands = Vec::new();
+        let steps = GpuSteps::begin(gpu, &mut commands);
+        for name in ["one", "nothing", "two", "one"] {
+            let start = steps.start(&commands);
+            if name != "nothing" {
+                commands.push(clear(gpu, &target.target.color, Color::BLUE));
+            }
+            steps.end(start, &mut commands, name);
+        }
+        // Split into steps of its own.
+        let start = steps.start(&commands);
+        let mut encoder = gpu.encoder("split");
+        steps.end_in(&mut encoder, "first half");
+        steps.end_in(&mut encoder, "second half");
+        commands.push(encoder.finish());
+        steps.end(start, &mut commands, "whole");
+        let before = commands.len();
+        times = steps.finish(&mut commands);
+        assert_eq!(commands.len() - before, usize::from(times.is_some()));
+        if times.is_none() {
+            assert_eq!(commands.len(), 4, "nothing extra is recorded");
+        }
+        Ok(commands)
+    })
+    .unwrap();
+    gpu.wait().unwrap();
+    times
+}
+
+#[test]
+#[ignore = "native GPU timestamp query"]
+fn steps_are_timed_by_name_only_when_asked() {
+    let gpu = Gpu::headless().unwrap();
+    let target = OffscreenTarget::new(&gpu, 256, 256).unwrap();
+    assert!(stepped(&gpu, &target).is_none());
+    gpu.set_gpu_timestamps(true);
+    let times = stepped(&gpu, &target);
+    assert_eq!(times.is_some(), gpu.gpu_timestamps_supported());
+    if let Some(times) = times {
+        let steps = times.get().expect("the GPU is done");
+        let names: Vec<_> = steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["one", "two", "first half", "second half"]);
+        assert!(steps[0].nanos > 0);
+    }
+}
+
+#[test]
+#[ignore = "native GPU device without timestamp queries"]
+fn a_card_that_cannot_time_draws_the_same() {
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle_from_env());
+    let gpu = Gpu::request(instance, None).unwrap();
+    let plain = DeviceDescriptor::default();
+    let (device, queue) = quasar_frame::block_on(gpu.adapter.request_device(&plain)).unwrap();
+    let gpu = Gpu::from_parts(gpu.instance, gpu.adapter, device, queue);
+    gpu.set_gpu_timestamps(true);
+    assert!(!gpu.gpu_timestamps_supported());
+    let target = OffscreenTarget::new(&gpu, 16, 16).unwrap();
+    assert!(stepped(&gpu, &target).is_none());
+    let (_, report) = record_and_submit(&gpu, |_| Ok(Vec::new())).unwrap();
+    assert!(report.gpu_timing.is_none());
+}
+
 #[test]
 #[ignore = "native GPU offscreen render helper"]
 fn render_offscreen_returns_packed_pixels_of_the_recorded_frame() {
