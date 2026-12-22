@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 
 /// Shader sources and colour attachments shared with
 /// [`RecordRenderer`](quasar_render_3d::RecordRenderer).
-pub use quasar_render_3d::{PassTarget, ProgramSource};
+pub use quasar_render_3d::{PassTarget, ProgramSource, SharedSource};
 
 /// One layer's program and render state in a [`VoxelGeometryPass`].
 ///
@@ -25,7 +25,11 @@ pub use quasar_render_3d::{PassTarget, ProgramSource};
 ///   (feature `spirv`) are complete stages with entry point `main`. They
 ///   read the renderer's resources at `set = 0` (bindings in
 ///   [`VoxelGeometryPass`]) and the pass's bind groups from `set = 1` on. In GLSL
-///   `ALPHA_CUTOFF` is a preprocessor define.
+///   `ALPHA_CUTOFF` is a preprocessor define. `gl_VertexIndex` is four
+///   times the quad's index in the geometry page plus the corner (0 to 3;
+///   triangles `0 1 2` and `0 2 3`), or the vertex's index in a smooth mesh.
+/// * [`ProgramSource::shared`] wraps any of them so that it is hashed once
+///   instead of in every pass.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoxelProgram {
     pub source: ProgramSource,
@@ -228,11 +232,7 @@ pub(crate) struct ProgramPipelineKey {
 /// Identifies a program's compiled modules.
 fn module_key(program: &VoxelProgram, depth_only: bool) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    match &program.source {
-        ProgramSource::Wgsl(s) => (0u8, s).hash(&mut hasher),
-        ProgramSource::Glsl { vertex, fragment } => (1u8, vertex, fragment).hash(&mut hasher),
-        ProgramSource::SpirV { vertex, fragment } => (2u8, vertex, fragment).hash(&mut hasher),
-    }
+    program.source.key().hash(&mut hasher);
     program.alpha_cutoff.map(f32::to_bits).hash(&mut hasher);
     hasher.finish() ^ u64::from(depth_only)
 }
@@ -242,14 +242,14 @@ impl VoxelRenderer {
         &mut self,
         gpu: &Gpu,
         program: &VoxelProgram,
+        key: u64,
         depth_only: bool,
-    ) -> GraphicsResult<u64> {
-        let key = module_key(program, depth_only);
+    ) -> GraphicsResult<()> {
         if self.pass_modules.contains_key(&key) {
-            return Ok(key);
+            return Ok(());
         }
         let cutoff = program.alpha_cutoff.unwrap_or(-1.0);
-        let modules = match &program.source {
+        let modules = match program.source.get() {
             ProgramSource::Wgsl(source) => {
                 let vs_program = source.contains("fn vs_program");
                 let fs_program = source.contains("fn fs_program");
@@ -293,7 +293,7 @@ impl VoxelRenderer {
             }
         };
         self.pass_modules.insert(key, modules);
-        Ok(key)
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -305,7 +305,7 @@ impl VoxelRenderer {
         program: &VoxelProgram,
         module_key: u64,
         pass: &VoxelGeometryPass,
-    ) -> GraphicsResult<ProgramPipelineKey> {
+    ) -> GraphicsResult<RenderPipeline> {
         let key = ProgramPipelineKey {
             stream,
             layer,
@@ -318,8 +318,8 @@ impl VoxelRenderer {
             depth: pass.depth.is_some(),
             groups: pass.bind_groups.iter().map(|(l, _)| l.clone()).collect(),
         };
-        if self.pass_pipelines.contains_key(&key) {
-            return Ok(key);
+        if let Some(pipeline) = self.pass_pipelines.get(&key) {
+            return Ok(pipeline.clone());
         }
         let modules = &self.pass_modules[&module_key];
         if modules.wgsl && !modules.fs_program && pass.targets.len() > 1 {
@@ -409,8 +409,8 @@ impl VoxelRenderer {
                 multiview_mask: None,
                 cache: None,
             });
-        self.pass_pipelines.insert(key.clone(), pipeline);
-        Ok(key)
+        self.pass_pipelines.insert(key, pipeline.clone());
+        Ok(pipeline)
     }
 
     /// Records one geometry pass with pack programs: each layer that has a
@@ -462,59 +462,48 @@ impl VoxelRenderer {
         }
         let mut encoder = gpu.encoder(&pass.label);
         self.write_frame(gpu, &mut encoder, origin, vp, None, &pass.shading)?;
-        // (program, record) in draw order.
-        let draws = if ordered {
+        let runs = if ordered {
             self.ordered_draws(pass, &programs, origin, &mut stats)
         } else {
             self.culled_draws(pass, &programs, origin, &frustum_planes(vp), &mut stats)
         };
         // Modules and pipelines for every (program, stream) drawn.
         let depth_only = pass.targets.is_empty();
-        let missing = programs
+        let modules: Vec<u64> = programs
             .iter()
-            .filter(|p| {
-                let key = module_key(p.program, depth_only);
-                !self.pass_modules.contains_key(&key)
-            })
+            .map(|p| module_key(p.program, depth_only))
+            .collect();
+        let missing = modules
+            .iter()
+            .filter(|key| !self.pass_modules.contains_key(key))
             .count();
         // Makes room before the first program: all of this pass's stay.
         if missing > 0 && self.pass_modules.len() + missing > 64 {
             self.pass_modules.clear();
             self.pass_pipelines.clear();
         }
-        let modules = programs
-            .iter()
-            .map(|p| {
-                self.program_modules(gpu, p.program, depth_only)
-                    .map_err(|e| error(format!("voxel pass program: {e}")))
-            })
-            .collect::<GraphicsResult<Vec<u64>>>()?;
-        let mut pipelines: Vec<(usize, u8, ProgramPipelineKey)> = Vec::new();
-        for (index, r) in &draws {
-            let stream = r.key.stream;
-            if pipelines.iter().any(|(i, s, _)| i == index && *s == stream) {
+        for (p, key) in programs.iter().zip(&modules) {
+            self.program_modules(gpu, p.program, *key, depth_only)
+                .map_err(|e| error(format!("voxel pass program: {e}")))?;
+        }
+        let mut pipelines: HashMap<(usize, u8), RenderPipeline> = HashMap::new();
+        for run in &runs.runs {
+            if pipelines.contains_key(&(run.program, run.stream)) {
                 continue;
             }
-            let PassProgram { layer, program, .. } = programs[*index];
+            let PassProgram { layer, program, .. } = programs[run.program];
             // The built-in shading keeps alpha in every layer after cutout.
             let layer = match layer {
                 Layer::Opaque => 0,
                 Layer::Cutout => 1,
                 Layer::Translucent | Layer::Custom(_) => 2,
             };
-            let key = self.pass_pipeline(gpu, stream, layer, program, modules[*index], pass)?;
-            pipelines.push((*index, stream, key));
+            let modules = modules[run.program];
+            let pipeline = self.pass_pipeline(gpu, run.stream, layer, program, modules, pass)?;
+            pipelines.insert((run.program, run.stream), pipeline);
         }
-        let mut groups: Vec<(u8, u32, BindGroup)> = Vec::new();
-        for (_, r) in &draws {
-            if !groups
-                .iter()
-                .any(|(s, p, _)| *s == r.key.stream && *p == r.page)
-            {
-                let group = self.group(gpu, r.key.stream, r.page, None);
-                groups.push((r.key.stream, r.page, group));
-            }
-        }
+        self.upload_runs(gpu, &mut encoder, &runs)?;
+        let groups = self.run_groups(gpu, &runs);
         {
             let colors: Vec<_> = pass.targets.iter().map(|t| Some(t.attachment())).collect();
             let mut render = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -539,36 +528,10 @@ impl VoxelRenderer {
             for (index, (_, group)) in (1..).zip(&pass.bind_groups) {
                 render.set_bind_group(index, group, &[]);
             }
-            for (index, r) in &draws {
-                let key = &pipelines
-                    .iter()
-                    .find(|(i, s, _)| i == index && *s == r.key.stream)
-                    .expect("pipeline")
-                    .2;
-                let group = &groups
-                    .iter()
-                    .find(|(s, p, _)| *s == r.key.stream && *p == r.page)
-                    .expect("group")
-                    .2;
-                render.set_pipeline(&self.pass_pipelines[key]);
-                render.set_bind_group(0, group, &[]);
-                if r.key.stream == STREAM_SMOOTH {
-                    let buffer = &self.streams[STREAM_SMOOTH as usize].buffers[r.page as usize];
-                    render.set_index_buffer(buffer.slice(..), IndexFormat::Uint32);
-                    render.draw_indexed(
-                        r.first..r.first + r.count,
-                        r.base_vertex,
-                        r.instance..r.instance + 1,
-                    );
-                    stats.triangles += r.count as usize / 3;
-                } else {
-                    render.draw(
-                        r.first * 6..(r.first + r.count) * 6,
-                        r.instance..r.instance + 1,
-                    );
-                    stats.triangles += r.count as usize * 2;
-                }
-                stats.direct_draws += 1;
+            let mut recorder = Recorder::new(&mut render);
+            for (run, group) in runs.runs.iter().zip(&groups) {
+                let pipeline = &pipelines[&(run.program, run.stream)];
+                self.record_run(&mut recorder, pipeline, group, &runs, run, &mut stats);
             }
         }
         Ok(PreparedVoxels {
@@ -578,46 +541,56 @@ impl VoxelRenderer {
         })
     }
 
-    /// What a pass with the game's own order draws: indices into `programs`
-    /// with their records.
+    /// What a pass with the game's own order draws, with indices into
+    /// `programs`.
     fn ordered_draws(
         &self,
         pass: &VoxelGeometryPass,
         programs: &[PassProgram<'_>],
         origin: DVec3,
         stats: &mut VoxelStats,
-    ) -> Vec<(usize, DrawRecord)> {
+    ) -> Runs<usize> {
         let mut rank = [6u8; 6];
         for (at, face) in (0u8..).zip(pass.face_order) {
             rank[face.index()] = at;
         }
-        let mut draws = Vec::new();
+        let mut runs = Runs::default();
+        let mut records: Vec<&DrawRecord> = Vec::new();
+        // Neighbouring steps mostly draw the same variant.
+        let mut last = None;
+        let mut program_of = |layer, variant| match last {
+            Some((key, program)) if key == (layer, variant) => program,
+            _ => {
+                let program = pass.program_of(programs, layer, variant);
+                last = Some(((layer, variant), program));
+                program
+            }
+        };
         let mut step = |key: &ChunkKey, layer: Layer, variant: Option<u8>| {
             let Some(chunk) = self.chunks.get(key) else {
                 return;
             };
-            let mut keys: Vec<DrawKey> = chunk
-                .keys
-                .iter()
-                .filter(|k| k.layer == layer && variant.is_none_or(|v| k.variant == v))
-                .copied()
-                .collect();
-            keys.sort_unstable_by_key(|k| {
-                let face = k.facing.map_or(7, |face| rank[face.index()]);
-                (k.variant, k.stream, face)
+            records.clear();
+            records.extend(chunk.records.iter().filter(|r| {
+                r.key.layer == layer && variant.is_none_or(|variant| r.key.variant == variant)
+            }));
+            records.sort_unstable_by_key(|r| {
+                let face = r.key.facing.map_or(7, |face| rank[face.index()]);
+                (r.key.variant, r.key.stream, face)
             });
-            for r in keys.iter().filter_map(|key| self.draws.get(key)) {
-                let Some(program) = pass.program_of(programs, layer, r.key.variant) else {
+            for r in &records {
+                let Some(program) = program_of(layer, r.key.variant) else {
                     continue;
                 };
                 stats.records += 1;
-                if skips_facing(pass, programs[program].program)
+                if r.key.facing.is_some()
+                    && skips_facing(pass, programs[program].program)
                     && !faces_origin(&self.grid_matrix(self.instance_grid(r.instance), origin), r)
                 {
                     stats.facing_culled += 1;
                     continue;
                 }
-                draws.push((program, *r));
+                runs.push(program, r);
             }
         };
         if let Some(sequence) = &pass.sequence {
@@ -634,7 +607,7 @@ impl VoxelRenderer {
                 }
             }
         }
-        draws
+        runs
     }
 
     /// What a pass without an order draws: everything its camera can see,
@@ -646,10 +619,10 @@ impl VoxelRenderer {
         origin: DVec3,
         planes: &[[f32; 4]; 6],
         stats: &mut VoxelStats,
-    ) -> Vec<(usize, DrawRecord)> {
-        let mut draws = Vec::new();
+    ) -> Runs<usize> {
+        let mut runs = Runs::default();
         for layer in LAYERS {
-            let mut visible: Vec<(f32, usize, DrawRecord)> = Vec::new();
+            let mut visible: Vec<(f32, usize, &DrawRecord)> = Vec::new();
             for r in self.draws.records().filter(|r| r.key.layer == layer) {
                 let Some(program) = pass.program_of(programs, layer, r.key.variant) else {
                     continue;
@@ -665,15 +638,17 @@ impl VoxelRenderer {
                     let distance = model
                         .transform_point3((r.min + r.max) * 0.5)
                         .length_squared();
-                    visible.push((distance, program, *r));
+                    visible.push((distance, program, r));
                 }
             }
             if layer == Layer::Translucent {
                 visible.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.2.key.cmp(&b.2.key)));
             }
-            draws.extend(visible.into_iter().map(|(_, program, r)| (program, r)));
+            for (_, program, r) in visible {
+                runs.push(program, r);
+            }
         }
-        draws
+        runs
     }
 
     /// Draws `key`'s translucent quads in the game's `order` (indices into

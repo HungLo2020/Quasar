@@ -839,9 +839,17 @@ fn gpu_nearest_sampled_matches_the_sampler_rule() {
 type StandardSprite = ([f32; 4], [f32; 4]);
 
 /// Corner positions (top-left, top-right, bottom-left, bottom-right) and
-/// the texel rectangle of one quad for [`standard_quads`].
+/// the normalized texture coordinates `(u0, v0, u1, v1)` of one quad for
+/// [`standard_quads`].
 #[cfg(feature = "gpu")]
 type StandardQuad = ([[f32; 2]; 4], [f32; 4]);
+
+/// A texel rectangle's normalized edges, `(u + w) / width`.
+#[cfg(feature = "gpu")]
+fn normalized_edges(image: &Image, [u, v, w, h]: [f32; 4]) -> [f32; 4] {
+    let (tw, th) = (image.width as f32, image.height as f32);
+    [u / tw, v / th, (u + w) / tw, (v + h) / th]
+}
 
 /// [`standard_quads`] for upright sprites in target pixels, nearest.
 #[cfg(feature = "gpu")]
@@ -856,7 +864,10 @@ fn standard_pipeline(
         .iter()
         .map(|&([x, y, w, h], texels)| {
             let (x1, y1) = (x + w, y + h);
-            ([[x, y], [x1, y], [x, y1], [x1, y1]], texels)
+            (
+                [[x, y], [x1, y], [x, y1], [x1, y1]],
+                normalized_edges(image, texels),
+            )
         })
         .collect();
     let extent = [size.0 as f32, size.1 as f32];
@@ -865,7 +876,7 @@ fn standard_pipeline(
 
 /// A standard GL/Vulkan-style sprite pipeline, as games and ports write
 /// one: vertex buffer of positions and normalized texture coordinates
-/// (`(u + w) / width`) per corner, clip `position * (2 / extent) - 1`, a
+/// per corner, clip `position * (2 / extent) - 1`, a
 /// nearest or linear sampler, two triangles per quad split top-left to
 /// bottom-right, vertices in `order` (corner indices: 0 top-left, 1
 /// top-right, 2 bottom-left, 3 bottom-right).
@@ -881,10 +892,8 @@ fn standard_quads(
 ) -> Vec<u8> {
     use vulkanic_gal as g;
     use vulkanic_gal::util::DeviceExt;
-    let (tw, th) = (image.width as f32, image.height as f32);
     let mut vertices: Vec<f32> = Vec::new();
-    for &(corners, [u, v, uw, vh]) in quads {
-        let (u0, v0, u1, v1) = (u / tw, v / th, (u + uw) / tw, (v + vh) / th);
+    for &(corners, [u0, v0, u1, v1]) in quads {
         let texels = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
         for i in order {
             vertices.extend(corners[i]);
@@ -1543,7 +1552,10 @@ fn gpu_projected_canvases_match_a_standard_sprite_pipeline() {
                 sprite.filter = Some(filter);
                 canvas.sprite(sprite);
                 let corners = [[0.0, 0.0], [4.0, 0.0], [0.0, 4.0], [4.0, 4.0]];
-                quads.push((corners.map(|p| transform.point(p)), texels));
+                quads.push((
+                    corners.map(|p| transform.point(p)),
+                    normalized_edges(&image, texels),
+                ));
             }
             let ours = renderer.render_to_image(&canvas, &textures).unwrap();
             let theirs = standard_quads(
@@ -1567,5 +1579,139 @@ fn gpu_projected_canvases_match_a_standard_sprite_pipeline() {
                 renderer.device_name()
             );
         }
+    }
+}
+
+/// The same part of `atlas` (16 by 16) with every filter, given in texels
+/// or normalized. Dividing by 16 is exact, so both must look alike.
+fn source_scene(atlas: TextureId, normalized: bool) -> Canvas {
+    let filters = [
+        Filter::Nearest,
+        Filter::Linear,
+        Filter::NearestSampled,
+        Filter::LinearSampled,
+    ];
+    let mut canvas = Canvas::new(80, 20).unwrap();
+    for (at, filter) in filters.into_iter().enumerate() {
+        let place = Rect::new(at as f32 * 20.0 + 0.7, 1.2, 17.3, 15.9);
+        let mut sprite = Sprite::new(atlas, place);
+        sprite.filter = Some(filter);
+        if normalized {
+            sprite.source_uv = Some(Rect::new(0.25, 0.125, 0.5, 0.75));
+        } else {
+            sprite.source = Some(Rect::new(4.0, 2.0, 8.0, 12.0));
+        }
+        canvas.sprite(sprite);
+    }
+    canvas
+}
+
+#[test]
+fn normalized_sources_draw_like_texels() {
+    let mut textures = Textures::default();
+    let atlas = checker(&mut textures, 16, 16);
+    let [texels, normalized] =
+        [false, true].map(|uv| reference::rasterize(&source_scene(atlas, uv), &textures).unwrap());
+    assert!(texels == normalized);
+}
+
+#[test]
+fn normalized_sources_are_checked() {
+    let mut textures = Textures::default();
+    let atlas = checker(&mut textures, 100, 100);
+    let check = |source, uv| {
+        let mut canvas = Canvas::new(8, 8).unwrap();
+        let mut sprite = Sprite::new(atlas, Rect::new(0.0, 0.0, 8.0, 8.0));
+        (sprite.source, sprite.source_uv) = (source, uv);
+        canvas.sprite(sprite);
+        canvas.validate(&textures).is_ok()
+    };
+    let all = Rect::new(0.0, 0.0, 1.0, 1.0);
+    assert!(check(None, Some(all)));
+    // An end a rounding step past 1.
+    let rounded = f32::from_bits(1.0f32.to_bits() + 1);
+    assert!(check(None, Some(Rect::new(0.0, 0.0, rounded, 1.0))));
+    assert!(!check(Some(all), Some(all)));
+    for bad in [
+        Rect::new(-0.1, 0.0, 0.5, 0.5),
+        Rect::new(0.6, 0.0, 0.5, 0.5),
+        Rect::new(0.0, 0.0, 100.0, 100.0),
+        Rect::new(0.0, f32::NAN, 1.0, 1.0),
+    ] {
+        assert!(!check(None, Some(bad)), "{bad:?}");
+    }
+}
+
+/// Normalized sources whose edges cannot be written in texels, stretched so
+/// that pixel centres land exactly on texel edges, against
+/// [`standard_quads`] with the same coordinates: every pixel must match.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires Vulkan; run cargo test -p quasar-render-2d -- --include-ignored"]
+fn gpu_normalized_sources_match_a_standard_sprite_pipeline() {
+    const SIZE: u32 = 256;
+    let mut renderer = Renderer2D::headless().unwrap();
+    let mut textures = Textures::default();
+    let small = checker(&mut textures, 16, 16);
+    let [texels, normalized] = [false, true].map(|uv| {
+        let canvas = source_scene(small, uv);
+        renderer.render_to_image(&canvas, &textures).unwrap()
+    });
+    assert!(texels == normalized, "every filter");
+
+    let texels = (0..100u32 * 100).flat_map(|i| {
+        let (x, y) = (i % 100, i / 100);
+        [
+            (x * 97 % 256) as u8,
+            (y * 151 % 256) as u8,
+            (y % 2 * 255) as u8,
+            255,
+        ]
+    });
+    let atlas = textures.insert(Image::new(100, 100, texels.collect::<Vec<u8>>()).unwrap());
+    let image = textures.get(atlas).unwrap().clone();
+    let (region, size) = ([0.1f32, 0.1f32], [0.1f32, 0.8f32]);
+    let order = QuadVertexOrder::COUNTER_CLOCKWISE;
+    for filter in [Filter::NearestSampled, Filter::LinearSampled] {
+        // The pixels that differ, with a normalized source and with the
+        // nearest thing in texels.
+        let mut differing = |normalized: bool| {
+            let mut canvas = Canvas::new(SIZE, SIZE).unwrap();
+            canvas.clear = Color::BLACK;
+            canvas.set_quad_vertex_order(order);
+            let mut quads = Vec::new();
+            for i in 1..=7u32 {
+                let (x, height) = ((i * 32) as f32, (i * 12) as f32);
+                let place = Rect::new(x, 4.0, 30.0, height);
+                let mut sprite = Sprite::new(atlas, place);
+                sprite.filter = Some(filter);
+                let uv = Rect::new(region[0], region[1], size[0], size[1]);
+                if normalized {
+                    sprite.source_uv = Some(uv);
+                } else {
+                    sprite.source = Some(Rect::new(10.0, 10.0, 10.0, 80.0));
+                }
+                canvas.sprite(sprite);
+                let (x1, y1) = (x + 30.0, 4.0 + height);
+                let corners = [[x, 4.0], [x1, 4.0], [x, y1], [x1, y1]];
+                let ends = [region[0] + size[0], region[1] + size[1]];
+                quads.push((corners, [region[0], region[1], ends[0], ends[1]]));
+            }
+            let ours = renderer.render_to_image(&canvas, &textures).unwrap();
+            let theirs = standard_quads(
+                &renderer.gpu,
+                &image,
+                &quads,
+                (SIZE, SIZE),
+                canvas.extent(),
+                order.corners().map(usize::from),
+                filter == Filter::LinearSampled,
+            );
+            let pixels = ours.chunks(4).zip(theirs.chunks(4));
+            pixels.filter(|(a, b)| a != b).count()
+        };
+        assert_eq!(differing(true), 0, "{filter:?}");
+        let texels = differing(false);
+        println!("{filter:?}: {texels} pixels differ with a source in texels");
     }
 }

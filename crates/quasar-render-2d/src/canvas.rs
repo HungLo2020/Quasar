@@ -1,5 +1,5 @@
 use crate::{Camera2D, Color, Filter, Rect, Result, TextureId, Textures, Transform2D, invalid};
-/// One ordered, transformed quad. Texture source rectangles use pixel units.
+/// One ordered, transformed quad.
 #[derive(Debug, Clone)]
 pub struct Quad {
     pub texture: TextureId,
@@ -8,7 +8,10 @@ pub struct Quad {
     pub origin: [f32; 2],
     pub x: [f32; 2],
     pub y: [f32; 2],
+    /// See [`Sprite::source`].
     pub source: Option<Rect>,
+    /// See [`Sprite::source_uv`].
+    pub source_uv: Option<Rect>,
     pub color: Color,
     pub clip: Rect,
     pub filter: Option<Filter>,
@@ -21,6 +24,23 @@ pub struct Quad {
     pub corners: Option<[Color; 4]>,
     /// How the quad combines with what is already drawn.
     pub blend: BlendMode,
+}
+
+impl Quad {
+    /// The source rectangle in texels of an image of this size.
+    pub(crate) fn texels(&self, (width, height): (u32, u32)) -> Rect {
+        let [width, height] = [width as f32, height as f32];
+        match (self.source_uv, self.source) {
+            (Some(uv), _) => Rect::new(
+                uv.x * width,
+                uv.y * height,
+                uv.width * width,
+                uv.height * height,
+            ),
+            (None, Some(texels)) => texels,
+            (None, None) => Rect::new(0.0, 0.0, width, height),
+        }
+    }
 }
 
 /// The order a quad's six vertices (two triangles) reach the GPU. Both
@@ -221,7 +241,16 @@ pub struct CustomPass {
 pub struct Sprite {
     pub texture: TextureId,
     pub destination: Rect,
+    /// The part of the texture to draw, in texels (`None`: all of it).
     pub source: Option<Rect>,
+    /// The part to draw in normalized coordinates (0 to 1 across the
+    /// texture), instead of [`source`](Self::source): set one of the two.
+    /// With [`Filter::NearestSampled`] and [`Filter::LinearSampled`] the
+    /// corners get exactly these coordinates (`x` and `x + width`), with no
+    /// rounding on the way through texels, so that exact texel edges fall as
+    /// in the renderer the coordinates come from. Other filters turn it into
+    /// texels.
+    pub source_uv: Option<Rect>,
     pub tint: Color,
     pub filter: Option<Filter>,
 }
@@ -231,6 +260,7 @@ impl Sprite {
             texture,
             destination,
             source: None,
+            source_uv: None,
             tint: Color::WHITE,
             filter: None,
         }
@@ -391,6 +421,7 @@ impl Canvas {
                 texture: TextureId::WHITE,
                 destination: rect,
                 source: None,
+                source_uv: None,
                 tint: Color::WHITE,
                 filter: None,
             },
@@ -615,6 +646,7 @@ impl Canvas {
             texture: TextureId::WHITE,
             destination: rect,
             source: None,
+            source_uv: None,
             tint: color.into(),
             filter: None,
         });
@@ -669,6 +701,7 @@ impl Canvas {
             x: [x[0] - p[0], x[1] - p[1]],
             y: [y[0] - p[0], y[1] - p[1]],
             source: sprite.source,
+            source_uv: sprite.source_uv,
             color: sprite.tint,
             clip,
             filter: sprite.filter,
@@ -702,6 +735,7 @@ impl Canvas {
                     5.0,
                     7.0,
                 )),
+                source_uv: None,
                 tint: color,
                 filter: None,
             });
@@ -743,6 +777,21 @@ impl Canvas {
                     || r.y + r.height > image.1 as f32)
             {
                 return Err(invalid("sprite region is outside its texture"));
+            }
+            if let Some(r) = q.source_uv {
+                if q.source.is_some() {
+                    return Err(invalid("set a sprite's source or source_uv, not both"));
+                }
+                // An end computed as `x + (end - x)` may land just past 1.
+                let most = 1.0 + 4.0 * f32::EPSILON;
+                if !r.valid()
+                    || r.x < 0.0
+                    || r.y < 0.0
+                    || r.x + r.width > most
+                    || r.y + r.height > most
+                {
+                    return Err(invalid("sprite source_uv must be within 0 to 1"));
+                }
             }
         }
         Ok(())

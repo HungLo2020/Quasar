@@ -9,7 +9,7 @@ struct CullRecord {
     min: vec4<f32>,
     // w: layer index, as bits
     max: vec4<f32>,
-    // x: first vertex, y: vertex count, z: instance, w: grid
+    // x: base vertex, y: index count, z: instance, w: grid
     draw: vec4<u32>,
 };
 struct GridData {
@@ -22,9 +22,10 @@ struct Planes {
     info: vec4<u32>,
 };
 struct DrawArgs {
-    vertex_count: u32,
+    index_count: u32,
     instance_count: u32,
-    first_vertex: u32,
+    first_index: u32,
+    base_vertex: i32,
     first_instance: u32,
 };
 
@@ -81,9 +82,10 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         inside = dot(normal, -world) > 0.0;
     }
     var out: DrawArgs;
-    out.vertex_count = r.draw.y;
+    out.index_count = r.draw.y;
     out.instance_count = select(0u, 1u, inside);
-    out.first_vertex = r.draw.x;
+    out.first_index = 0u;
+    out.base_vertex = i32(r.draw.x);
     out.first_instance = r.draw.z;
     args[i] = out;
 }

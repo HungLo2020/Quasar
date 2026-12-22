@@ -1,5 +1,6 @@
 // One instance per quad: origin and x axis, y axis, effect flags, the
-// source rectangle in texels (x, y, width, height), tint, clip (x0, y0, x1,
+// source rectangle in texels, or normalized with effects.x bit 22 (x, y,
+// width, height), tint, clip (x0, y0, x1,
 // y1) and four packed RGBA8 corner colours (top-left, top-right,
 // bottom-left, bottom-right).
 struct Quad { origin_x: vec4<f32>, axis_y: vec2<f32>, effects: vec2<u32>, source: vec4<f32>, color: vec4<f32>, clip: vec4<f32>, corners: vec4<u32> }
@@ -42,7 +43,8 @@ struct Output {
         // As a standard sprite pipeline: normalized coordinates per vertex
         // (the corner's texel edge over the texture size, so u1 = (x + w) /
         // width).
-        uv = (q.source.xy + p * q.source.zw) / vec2<f32>(textureDimensions(image));
+        uv = q.source.xy + p * q.source.zw;
+        if (q.effects.x & (1u << 22u)) == 0u { uv /= vec2<f32>(textureDimensions(image)); }
     }
     if frame.origin.z > 0. && ((q.effects.x & (1u << 20u)) != 0u || frame.order.y != 0u) {
         // And clip = position * (2 / extent) - 1.

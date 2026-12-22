@@ -126,6 +126,8 @@ trails, grass, debug lines. The engine knows only their size in bytes.
   storage buffer (group 0, binding 0) and the uniform block (binding 1).
   `RecordVertices::Run(n)` makes `n` vertices per record in one draw,
   `Instanced(n)` an instance per record.
+- `ProgramSource::shared()` hashes a source once, for renderers that look a
+  program up in every pass (`quasar-render-voxel`).
 - `encode` records a pass into the caller's encoder and targets, with or without
   depth; `draw` draws inside a render pass the caller has open; `prepare`
   returns a command buffer. `RecordDraw`s run in the order given, each with a
