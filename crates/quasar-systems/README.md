@@ -7,7 +7,7 @@ to a game's entities.
 
 | Feature | Adds |
 |---|---|
-| `physics-2d`, `physics-3d` | `physics::PhysicsPlugin`: `Body`, `Collider`, `Character`, `Joint` |
+| `physics-2d`, `physics-3d` | `physics::PhysicsPlugin`: `Body`, `Collider`, `Character`, `Joint`; in 3D also `Vehicle`, `Seat`, `ChaseCamera` |
 | `navigation` (with a physics feature) | `navigation::NavigationPlugin`: `Agent`, in 3D, seen from above, or jumping and climbing in 2D with gravity |
 | `building` (with a physics feature) | `building::BuildPlugin`: previews, snaps, places and removes the pieces of a `PieceKinds` |
 | `tilemap` | `tilemap::TileMapPlugin`: `TileMap`, whose tiles are in a `TileGrid`; `TileWorld`, for worlds too big for memory, made by a `TileGenerator`; liquids, and what `Floats` in them. Physics makes its solid tiles solid; the standard renderer draws it. |
@@ -41,4 +41,4 @@ Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate the
 features are `physics-2d`, `physics-3d`, `navigation`, `tilemap`, `voxel-world`, `terrain`, `sky`, `water`, `values`, `sound`, `scene`, `saves`, `multiplayer`, `content`, `check` and `game-ui`
 (`quasar::systems`), and the names are in `quasar::prelude`.
 
-Guides: [Game components](../../docs/components.md), [Menus, scenes, levels and saves](../../docs/whole-games.md), [Playing together](../../docs/multiplayer.md), [Content in files](../../docs/content.md), [Swap a part, keep the game exact](../../docs/exact-games.md), [Big 2D worlds](../../docs/tile-worlds.md), [Outdoor worlds](../../docs/outdoor-worlds.md). All crates: [docs/crates.md](../../docs/crates.md).
+Guides: [Game components](../../docs/components.md), [Menus, scenes, levels and saves](../../docs/whole-games.md), [Playing together](../../docs/multiplayer.md), [Content in files](../../docs/content.md), [Swap a part, keep the game exact](../../docs/exact-games.md), [Big 2D worlds](../../docs/tile-worlds.md), [Outdoor worlds](../../docs/outdoor-worlds.md), [Vehicles](../../docs/vehicles.md). All crates: [docs/crates.md](../../docs/crates.md).

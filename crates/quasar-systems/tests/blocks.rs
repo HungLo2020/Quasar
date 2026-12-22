@@ -303,3 +303,63 @@ fn worlds_can_be_turned_moved_and_not_solid() {
     assert!(game.at(one).y < 0.0);
     assert_eq!(game.physics().within(Vec3::ZERO, 10.0), []);
 }
+
+#[test]
+fn a_car_drives_over_blocks_and_up_steps() {
+    use quasar_components::vehicle::*;
+    let mut game = flat();
+    game.app.run_ticks(60);
+    // Half a block up, and down again.
+    for (x, z) in (-3..3).flat_map(|x| (-14..-10).map(move |z| (x, z))) {
+        game.blocks().set(IVec3::new(x, 0, z), "slab").unwrap();
+    }
+    let car = (
+        Vehicle::default(),
+        Body {
+            mass: 1200.0,
+            ..Body::default()
+        },
+        Collider::cuboid(1.6, 0.6, 3.0),
+        Transform::from_xyz(0.0, 1.0, 0.0),
+    );
+    let car = game.app.world_mut().spawn(car).id();
+    for (x, z) in [(-0.9, -1.4), (0.9, -1.4), (-0.9, 1.4), (0.9, 1.4)] {
+        let wheel = (Wheel::default(), Transform::from_xyz(x, -0.4, z));
+        game.app.world_mut().spawn((wheel, ChildOf(car)));
+    }
+    game.app.run_ticks(30);
+    let rests = game.at(car).y;
+    let gas = |game: &mut Game, throttle, brake| {
+        let mut v = game.app.world_mut().get_mut::<Vehicle>(car).unwrap();
+        (v.throttle, v.brake) = (throttle, brake);
+    };
+    gas(&mut game, 0.35, 0.0);
+    let mut highest = 0f32;
+    for _ in 0..400 {
+        game.app.run_ticks(1);
+        let at = *game.app.world().get::<Transform>(car).unwrap();
+        assert!((at.rotation * Vec3::Y).y > 0.8, "{at:?}");
+        near(at.translation.x, 0.0, 0.3);
+        highest = highest.max(at.translation.y);
+        if at.translation.z < -20.0 {
+            break;
+        }
+    }
+    near(highest, rests + 0.5, 0.25);
+    gas(&mut game, 0.0, 1.0);
+    game.app.run_ticks(80);
+    let at = game.at(car);
+    assert!(at.z < -20.0, "{at}");
+    near(at.y, rests, 0.05);
+
+    // It sleeps there, till its ground is dug away.
+    game.app.run_ticks(60);
+    let under = at.floor().as_ivec3();
+    let (a, b) = (
+        IVec3::new(-4, -3, under.z - 5),
+        IVec3::new(3, -1, under.z + 5),
+    );
+    game.blocks().fill(a, b, "air").unwrap();
+    game.app.run_ticks(80);
+    near(game.at(car).y, rests - 3.0, 0.1);
+}

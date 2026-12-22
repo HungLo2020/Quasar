@@ -68,15 +68,16 @@ your side.
 ## What the engine does
 
 * **New players** get the scenes that are open, everything `Shared` as it is
-  now, and every block and tile that was changed. Nobody plays before it is all
+  now, and all ground that was changed. Nobody plays before it is all
   there.
 * **Your own player** moves at once. If the host saw it otherwise, it is put
   right in small steps. Others and creatures are drawn a moment late, and
   smoothly, even if some news is lost.
 * **Components** of what is shared go along when they change. They have to be
   [registered](scenes.md), as for scene files.
-* **Block and tile worlds** with a `Shared` are made by every computer from the
-  same seed. Only what someone changed is sent.
+* **Block and tile worlds and landscapes** with a `Shared` are made by every
+  computer from the same seed and files. Only what someone changed is sent: what
+  was built, dug and painted, and which plants were felled and planted.
 * **Scenes:** when the host opens the next one, all go there. Each player can be
   in a different [level](whole-games.md#several-places-at-once).
 * **Physics:** the host moves bodies, the others see it.
@@ -185,11 +186,8 @@ each. With a `reach` it is only what is near them. (`a_crowd` in
 * Friends outside your home network need the host's port opened in the router.
   There is no meeting place on the internet and no list of games.
 * What is sent is not encrypted, and anyone who knows the address can join.
-* A shared `TileWorld` can't have a `folder` of its own; its changes belong in
-  the game's saves.
-* What is dug in a `Terrain`, and which plants of a `Foliage` were felled or
-  planted, isn't sent. `Tell` everyone where it happened and do the same there;
-  see [Outdoor worlds](outdoor-worlds.md#levels-saved-games-and-far-places).
+* A shared `TileWorld` can't have a `folder` of its own, nor a shared `Terrain` or
+  `Foliage` a `saves`; their changes belong in the game's saves.
 * All need the same version of the game. Change `MultiplayerPlugin::version`
   when an older one would not understand; it is turned away then.
 

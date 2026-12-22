@@ -20,6 +20,8 @@ cargo run --release -p terra-nova -- --life 0.6 --screenshot /tmp/nova.png
 | Dig out a crystal, fell a tree, take a machine back | left button | right trigger |
 | Put down a machine (4 crystals) | E | X |
 | Put down a raft (2 wood) | R | Y |
+| Get into the rover, and out | G | right stick pressed |
+| Drive, brake | W A S D, Space | left stick, A |
 | Let time fly | hold T | |
 
 What is a file and what is code:
@@ -33,7 +35,7 @@ What is a file and what is code:
   the kinds of ground and plants, and where they are.
   [generate.py](assets/generate.py) draws the pictures.
 * [src/land.rs](src/land.rs): the shape of the hills, basins and craters.
-* [src/lib.rs](src/lib.rs): walking, flying, digging, machines and rafts.
+* [src/lib.rs](src/lib.rs): walking, driving, flying, digging, machines and rafts.
 
 ```sh
 cargo test -p terra-nova                      # plays it, saves it and loads it
@@ -45,5 +47,5 @@ cargo run --release -p terra-nova -- --measure grow   # bare, green and back in 
 `tools/check_budgets.py` runs the last two and holds them to
 [budgets.json](budgets.json).
 
-Guide: [Outdoor worlds](../../docs/outdoor-worlds.md). All examples:
+Guides: [Outdoor worlds](../../docs/outdoor-worlds.md), [Vehicles](../../docs/vehicles.md). All examples:
 [docs/examples.md](../../docs/examples.md).

@@ -65,7 +65,7 @@ impl Plugin for TerraNova {
         app.add_plugins((ComponentsPlugin::default(), ScenesPlugin::new(scenes)))
             .insert_resource(AssetRoot(assets()))
             .add_plugins((PhysicsPlugin::three_d(), StandardRenderPlugin::default()))
-            .add_systems(Frame, (look, walk, act, hurry, tell).chain())
+            .add_systems(Frame, (look, ride, drive, walk, act, hurry, tell).chain())
             .add_systems(FixedTick, (enliven, spin))
             .add_systems(TickEnd, arrive);
         app.set_clock(Clock::new(60.0, 8));
@@ -141,7 +141,8 @@ pub fn home(land: &land::Planet) -> Vec3 {
 fn arrive(
     mut ready: MessageReader<SceneReady>,
     lands: Query<&Terrain>,
-    mut players: Query<(&mut Transform, &mut Player)>,
+    mut players: Query<(&mut Transform, &mut Player), Without<Vehicle>>,
+    mut rovers: Query<&mut Transform, With<Vehicle>>,
 ) {
     if ready.read().filter(|s| !s.loaded).count() == 0 {
         return;
@@ -161,6 +162,13 @@ fn arrive(
         player.turn = ways
             .min_by(|a, b| low(*a).total_cmp(&low(*b)))
             .unwrap_or(0.0);
+        for mut rover in &mut rovers {
+            let ahead = forward(player.turn, 0.0);
+            let there = home + ahead * 4.0 + ahead.cross(Vec3::Y) * 3.0;
+            let up = land.height(there.x, there.z) + 1.5;
+            rover.translation = Vec3::new(there.x, up, there.z);
+            rover.rotation = Quat::from_rotation_y(player.turn);
+        }
     }
 }
 
@@ -203,6 +211,68 @@ fn look(
             {
                 camera.rotation = to;
             }
+        }
+    }
+}
+
+/// `Frame`: gets into the rover that is near, and out again.
+fn ride(
+    input: Res<Input>,
+    players: Query<(Entity, &GlobalTransform, Option<&Sitting>), With<Player>>,
+    seats: Query<(Entity, &GlobalTransform), With<Seat>>,
+    mut vehicles: Query<&mut Vehicle>,
+    mut cameras: Query<(&mut Camera, Has<ChaseCamera>)>,
+    mut commands: Commands,
+) {
+    if input.0.pressed(Key::KeyG)
+        || input
+            .0
+            .button_pressed(Button::Gamepad(GamepadButton::RightStick))
+    {
+        for (me, at, sitting) in &players {
+            if sitting.is_some() {
+                commands.entity(me).remove::<Sitting>();
+                for mut vehicle in &mut vehicles {
+                    (vehicle.throttle, vehicle.steer, vehicle.brake) = (0.0, 0.0, 1.0);
+                }
+                continue;
+            }
+            let far = |s: &GlobalTransform| s.translation().distance(at.translation());
+            let near = seats.iter().filter(|(_, s)| far(s) < REACH);
+            if let Some((seat, _)) = near.min_by(|a, b| far(a.1).total_cmp(&far(b.1))) {
+                commands.entity(me).insert(Sitting(seat));
+            }
+        }
+    }
+    // Outside one sees with one's own eyes.
+    let rides = players.iter().any(|(.., sitting)| sitting.is_some());
+    for (mut camera, chases) in &mut cameras {
+        if camera.active != (chases == rides) {
+            camera.active = chases == rides;
+        }
+    }
+}
+
+/// `Frame`: drives what the player sits in.
+fn drive(
+    input: Res<Input>,
+    players: Query<&Sitting, With<Player>>,
+    above: Query<&ChildOf>,
+    mut vehicles: Query<&mut Vehicle>,
+) {
+    let input = &input.0;
+    let held = |k: Key| f32::from(input.held(k));
+    for sitting in &players {
+        let Ok(vehicle) = above.get(sitting.0).map(ChildOf::parent) else {
+            continue;
+        };
+        if let Ok(mut vehicle) = vehicles.get_mut(vehicle) {
+            let stick = |a| input.gamepad_axis(a);
+            vehicle.throttle = held(Key::KeyW) - held(Key::KeyS) + stick(GamepadAxis::LeftStickY);
+            vehicle.steer = held(Key::KeyD) - held(Key::KeyA) + stick(GamepadAxis::LeftStickX);
+            vehicle.brake = held(Key::Space).max(f32::from(
+                input.button_held(Button::Gamepad(GamepadButton::South)),
+            ));
         }
     }
 }
