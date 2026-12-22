@@ -9,6 +9,11 @@ publish.workspace = true
 [features]
 default = []
 physics3d = ["dep:quasar-physics", "quasar-physics/dim3"]
+# Agents that find their own way through a physics world.
+crowd2d = ["crowd", "quasar-physics/dim2"]
+crowd3d = ["crowd", "quasar-physics/dim3"]
+# What both need. It does nothing by itself.
+crowd = ["dep:quasar-physics", "quasar-physics/dynamics", "dep:quasar-jobs", "dep:quasar-math"]
 jobs = ["dep:quasar-jobs"]
 spatial = ["dep:quasar-spatial"]
 tilemap = ["dep:quasar-tilemap"]

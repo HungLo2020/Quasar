@@ -10,8 +10,8 @@ description = "What makes quasar-components work in a game on quasar-runtime: ph
 [features]
 default = []
 # `Body`, `Collider`, `Character`, `Joint`...
-physics-2d = ["physics", "quasar-physics/dim2"]
-physics-3d = ["physics", "quasar-physics/dim3"]
+physics-2d = ["physics", "quasar-physics/dim2", "quasar-nav?/crowd2d"]
+physics-3d = ["physics", "quasar-physics/dim3", "quasar-nav?/crowd3d"]
 # `Vehicle`, `Wheel`, `Seat` and `ChaseCamera`.
 vehicles = ["physics-3d", "quasar-physics/vehicles"]
 # What both have in common; does nothing alone.
@@ -58,7 +58,7 @@ voxel = [
 # remote control.
 voxel-tools = ["voxel", "dep:quasar-scene", "dep:quasar-tools", "dep:serde_json"]
 # `Agent`: finds its way between the colliders. Needs one of the physics parts.
-navigation = ["dep:quasar-nav", "dep:quasar-jobs", "physics", "dep:quasar-core"]
+navigation = ["dep:quasar-nav", "dep:quasar-math", "physics"]
 # `Particles`: smoke, sparks and rain.
 particles = ["dep:quasar-core", "dep:quasar-math", "dep:serde_json"]
 # `Sprite`s from a sheet, their `Animation`, and `FollowCamera`.

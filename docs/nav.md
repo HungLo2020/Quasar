@@ -1,7 +1,7 @@
 # Navigation and pathfinding
 
 `quasar-nav` addresses Quasar issue **#34**. It provides general-purpose path
-and navigation queries, not an agent AI framework, ECS or steering system. For
+and navigation queries, not an agent AI framework or an ECS. For
 entities that walk to a target by themselves, use the
 [`Agent` component](components.md#finding-a-way), which is built on it.
 
@@ -18,7 +18,7 @@ Graph trait ── astar / dijkstra ── SearchOutcome<Path>
                         └─ navmesh queries (optional, built in)
 ```
 
-Games own graphs or `Grid<N>`, agents, ways to convert world positions to cell
+Games own graphs or `Grid<N>`, their agents, ways to convert world positions to cell
 coordinates, and steering. `quasar-nav` returns paths and reason codes.
 
 ## Search semantics
@@ -178,6 +178,30 @@ binary heap and neighbour generation.
   to be globally optimal, only collision-free under that predicate.
 - Navmesh generation is out of scope and delegated to `navmesh`/external tools.
 - Cost/visited limits return `LimitReached` rather than partial paths.
+
+## Agents in a physics world
+
+With the feature `crowd2d` or `crowd3d`, `quasar_nav::crowd::Crowd` finds the way
+for many agents through a `quasar-physics` world. It is what the `Agent`
+component uses. There is no grid to fill and nothing to bake: it works out where
+an agent of a size fits from the colliders, only where a search passes, and looks
+again when something was built or dug away.
+
+Each tick:
+
+1. If `is_due` says so, call `look_2d` or `look_3d` with the physics world. A
+   closure tells it what a collider is by its `user_data`: ground, a ladder, or one
+   of the agents.
+2. Call `update` with where each agent is, where it wants to go and what it can do.
+   Searches run on your `JobPool`. For each agent you get a `Told`: its status, the
+   way that is left and how fast to go, past the other agents.
+3. Move them: as the `walk` of a character, as the speed of a body, or with
+   `place_after`.
+
+In a 2D world seen from the side, give an agent `falls`. Then it walks, jumps, lets
+itself fall and climbs, and plans only jumps that it can make. `find_path` answers
+right away, without an agent. The documentation of the module `crowd` has an
+example.
 
 ## Moving goals and steering
 

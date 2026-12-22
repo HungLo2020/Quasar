@@ -1,15 +1,11 @@
 //! What stands in the way in 2D.
 use super::side::{Column, Span};
-use crate::physics::is_ladder;
 use quasar_physics::dim2::{ONE_WAY, PhysicsWorld, Pose};
 use quasar_physics::rapier2d as rapier;
 use rapier::math::Vector;
 use rapier::parry::bounding_volume::Aabb;
 use rapier::parry::query::{Ray, intersection_test};
 use rapier::parry::shape::Ball;
-
-#[cfg(feature = "tilemap")]
-const FLAT: bool = true;
 
 include!("ground.rs");
 

@@ -5,22 +5,22 @@
 //! at in tiles of [`TILE`] by [`TILE`] when a search first gets there, so
 //! nothing has to know how large the level is.
 
+use crate::{Graph, Neighbor, SearchOptions, astar_toward, smooth_path};
 use quasar_core::FxHashMap;
 use quasar_math::Vec3;
-use quasar_nav::{Graph, Neighbor, SearchOptions, astar_toward, smooth_path};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Columns along the side of a tile.
-pub const TILE: i32 = 16;
+pub(super) const TILE: i32 = 16;
 
 /// How much of an agent's radius has to fit, so that rounding does not close
 /// a gap that is just wide enough.
-pub const SLACK: f32 = 0.95;
+pub(super) const SLACK: f32 = 0.95;
 
 /// The least and most of a tile on the ground plane, with `room` around it.
-pub fn bounds(at: (i32, i32), cell: f32, room: f32) -> ([f32; 2], [f32; 2]) {
+pub(super) fn bounds(at: (i32, i32), cell: f32, room: f32) -> ([f32; 2], [f32; 2]) {
     let size = cell * TILE as f32;
     let least = [at.0 as f32 * size - room, at.1 as f32 * size - room];
     (least, least.map(|v| v + size + 2.0 * room))
@@ -28,7 +28,7 @@ pub fn bounds(at: (i32, i32), cell: f32, room: f32) -> ([f32; 2], [f32; 2]) {
 
 /// Everything about an agent that says where it fits.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Fit {
+pub(super) struct Fit {
     pub radius: f32,
     pub height: f32,
     pub step: f32,
@@ -59,7 +59,7 @@ impl Fit {
 
 /// The heights of the floors in the columns of a tile, lowest first.
 #[derive(Default)]
-pub struct Tile {
+pub(super) struct Tile {
     /// Where each column's floors start; one more for the end.
     starts: Vec<u32>,
     floors: Vec<f32>,
@@ -97,27 +97,27 @@ fn middle(column: (i32, i32), cell: f32) -> [f32; 2] {
 }
 
 /// What stands in the world, as it was when it was last looked at.
-pub trait Ground: Send + Sync {
+pub(super) trait Ground: Send + Sync {
     fn tile(&self, fit: &Fit, cell: f32, at: (i32, i32)) -> Tile;
 
     /// What is above and below a place, for a world seen from the side.
-    #[cfg(feature = "physics-2d")]
+    #[cfg(feature = "crowd2d")]
     fn column(&self, fit: &Fit, x: f32) -> super::side::Column;
 
     /// How wide the tiles of a tile map are, and where one starts.
-    #[cfg(feature = "physics-2d")]
+    #[cfg(feature = "crowd2d")]
     fn tiles(&self) -> Option<[f32; 2]>;
 }
 
 /// A floor in a column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Spot {
+pub(super) struct Spot {
     column: (i32, i32),
     floor: u8,
 }
 
 /// The places an agent of one size can be.
-pub struct Map {
+pub(super) struct Map {
     ground: Arc<dyn Ground>,
     pub fit: Fit,
     pub cell: f32,
@@ -127,7 +127,7 @@ pub struct Map {
 
 /// A way from one place to another.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Route {
+pub(super) struct Route {
     /// The start and every corner up to the end, on the ground.
     pub points: Vec<Vec3>,
     /// Whether it gets there, or only as near as possible.
@@ -135,7 +135,7 @@ pub struct Route {
 }
 
 /// A world position on the ground plane, and its height above it.
-pub fn flatten(flat: bool, at: Vec3) -> ([f32; 2], f32) {
+pub(super) fn flatten(flat: bool, at: Vec3) -> ([f32; 2], f32) {
     if flat {
         ([at.x, at.y], 0.0)
     } else {
@@ -144,7 +144,7 @@ pub fn flatten(flat: bool, at: Vec3) -> ([f32; 2], f32) {
 }
 
 /// The opposite of [`flatten`].
-pub fn raise(flat: bool, at: [f32; 2], height: f32) -> Vec3 {
+pub(super) fn raise(flat: bool, at: [f32; 2], height: f32) -> Vec3 {
     if flat {
         Vec3::new(at[0], at[1], 0.0)
     } else {

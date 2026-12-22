@@ -83,6 +83,8 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             step("cargo check --locked -p quasar-animation --features serde,sprite --all-targets"),
             step("cargo check --locked -p quasar-nav --all-targets"),
             step("cargo check --locked -p quasar-nav --no-default-features --all-targets"),
+            step("cargo check --locked -p quasar-nav --no-default-features --features crowd2d --all-targets"),
+            step("cargo check --locked -p quasar-nav --no-default-features --features crowd3d --all-targets"),
             step("cargo check --locked -p quasar-nav --all-features --all-targets"),
             step("cargo check --locked -p quasar-ui --lib"),
             step("cargo check --locked -p quasar-ui --lib --no-default-features"),

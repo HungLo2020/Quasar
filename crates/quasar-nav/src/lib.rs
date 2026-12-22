@@ -1,8 +1,10 @@
 //! Reusable A*/Dijkstra pathfinding, grid navigation and optional adapters.
 //!
-//! `quasar-nav` owns no agents, steering, ECS, renderer or global world. Games
-//! own graphs/grids, decision-making and movement; this crate returns paths
-//! and, for hordes, [`DistanceField`] flow fields that many agents share.
+//! `quasar-nav` knows no ECS, renderer or global world. Games own graphs and
+//! grids, decisions and movement; this crate returns paths and, for hordes,
+//! [`DistanceField`] flow fields that many agents share. With the feature
+//! `crowd2d` or `crowd3d`, `crowd::Crowd` steers agents through a
+//! `quasar-physics` world without a grid or a baked map.
 //!
 //! ```
 //! use quasar_nav::{Grid, GridCell, SearchOptions};
@@ -30,6 +32,8 @@
 //! `SearchOptions` bounds visited nodes and total cost and accepts an atomic
 //! cancellation flag. The synchronous search is the default; the optional
 //! `jobs` feature submits grid searches to `quasar-jobs`.
+#[cfg(any(feature = "crowd2d", feature = "crowd3d"))]
+pub mod crowd;
 mod error;
 mod field;
 mod graph;

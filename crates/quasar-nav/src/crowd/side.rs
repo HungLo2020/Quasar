@@ -4,22 +4,22 @@
 //! The world is cut into upright strips. What is known of each is where an
 //! agent of one size has room in it, and what it can stand on there. How an
 //! agent moves between them follows the same rules as its
-//! [`Character`](crate::physics::Character) in the physics world: a jump is
+//! [`Walker`](quasar_physics::dim2::Walker): a jump is
 //! played through before it becomes part of a way.
 
 use super::map::{Fit, Ground};
+use crate::{Graph, Neighbor, SearchOptions, astar_toward};
 use quasar_core::FxHashMap;
 use quasar_math::Vec2;
-use quasar_nav::{Graph, Neighbor, SearchOptions, astar_toward};
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// From one height to another.
-pub type Span = [f32; 2];
+pub(super) type Span = [f32; 2];
 
 /// Something to stand on.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Stand {
+pub(super) struct Stand {
     pub y: f32,
     /// It is under the agent's middle, not only under its edge.
     pub firm: bool,
@@ -29,7 +29,7 @@ pub struct Stand {
 
 /// What is in a strip of the world as wide as an agent.
 #[derive(Clone, Debug, Default)]
-pub struct Column {
+pub(super) struct Column {
     /// Where there is no room.
     pub solid: Vec<Span>,
     /// What can be stood on, but passed from below.
@@ -115,7 +115,7 @@ impl Column {
 
 /// Everything about an agent that says where it can get to.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Able {
+pub(super) struct Able {
     pub fit: Fit,
     pub speed: f32,
     /// How fast it takes off.
@@ -149,7 +149,7 @@ impl Able {
 
 /// How to get from one place to the next.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum How {
+pub(super) enum How {
     Walk,
     /// Walk off and fall.
     Fall,
@@ -164,7 +164,7 @@ pub enum How {
 
 /// A part of a way.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Leg {
+pub(super) struct Leg {
     pub how: How,
     /// Where the feet are at its start and end.
     pub from: Vec2,
@@ -174,7 +174,7 @@ pub struct Leg {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct SideRoute {
+pub(super) struct SideRoute {
     pub start: Vec2,
     pub legs: Vec<Leg>,
     /// Whether it gets there, or only as near as possible.
@@ -204,7 +204,7 @@ struct Link {
 }
 
 /// The places an agent of one kind can be.
-pub struct Side {
+pub(super) struct Side {
     ground: Arc<dyn Ground>,
     pub able: Able,
     /// How far apart the strips are, and where the first one is.
@@ -214,7 +214,7 @@ pub struct Side {
 }
 
 /// The strips that fit an agent, given what was set for how wide they are.
-pub fn strips(ground: &dyn Ground, fit: &Fit, wanted: f32) -> [f32; 2] {
+pub(super) fn strips(ground: &dyn Ground, fit: &Fit, wanted: f32) -> [f32; 2] {
     let tiles = ground.tiles();
     let origin = tiles.map_or(0.0, |t| t[1]);
     if wanted.is_finite() && wanted > 0.0 {

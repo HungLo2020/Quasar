@@ -8,7 +8,7 @@ use quasar_math::Vec2;
 const AHEAD: f32 = 1.5;
 
 /// An agent on the ground plane.
-pub struct Plan {
+pub(super) struct Plan {
     pub at: Vec2,
     /// Where it is above the ground plane, and how tall.
     pub height: f32,
@@ -41,7 +41,7 @@ fn touch(p: Vec2, v: Vec2, r: f32) -> Option<f32> {
 
 /// The velocity each should take. `open` tells whether the agent can go
 /// straight to a place.
-pub fn steer(plans: &[Plan], open: impl Fn(usize, Vec2) -> bool) -> Vec<Vec2> {
+pub(super) fn steer(plans: &[Plan], open: impl Fn(usize, Vec2) -> bool) -> Vec<Vec2> {
     let reach = plans
         .iter()
         .map(|p| p.speed * AHEAD + p.radius)

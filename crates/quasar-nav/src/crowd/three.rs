@@ -1,14 +1,10 @@
 //! What stands in the way in 3D, and what can be stood on.
-use crate::physics::is_ladder;
 use quasar_physics::dim3::{ONE_WAY, PhysicsWorld, Pose};
 use quasar_physics::rapier3d as rapier;
 use rapier::math::Vector;
 use rapier::parry::bounding_volume::Aabb;
 use rapier::parry::query::{Ray, intersection_test};
 use rapier::parry::shape::Capsule;
-
-#[cfg(feature = "tilemap")]
-const FLAT: bool = false;
 
 include!("ground.rs");
 
@@ -72,12 +68,12 @@ impl Ground for Parts {
         })
     }
 
-    #[cfg(feature = "physics-2d")]
+    #[cfg(feature = "crowd2d")]
     fn column(&self, _: &Fit, _: f32) -> super::side::Column {
         super::side::Column::default()
     }
 
-    #[cfg(feature = "physics-2d")]
+    #[cfg(feature = "crowd2d")]
     fn tiles(&self) -> Option<[f32; 2]> {
         None
     }
