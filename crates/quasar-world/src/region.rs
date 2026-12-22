@@ -52,7 +52,7 @@ pub struct RegionShape {
 }
 
 impl RegionShape {
-    /// `x` by `z` chunk columns in one layer (Minecraft's regions are 32 x 32).
+    /// `x` by `z` chunk columns in one layer.
     pub const fn columns(x: u32, z: u32) -> Self {
         Self { x, y: 1, z }
     }

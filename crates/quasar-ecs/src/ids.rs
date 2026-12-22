@@ -2,8 +2,8 @@
 //!
 //! ECS entity handles recycle their index (with a new generation) as soon as
 //! an entity despawns. Games that put IDs on the wire or in save files need
-//! IDs that are never reused within a session: Minecraft's sequential entity
-//! IDs and UUIDs, for example. [`NetworkId`] and [`GameUuid`] are such IDs,
+//! IDs that are never reused within a session, such as sequential numbers and
+//! UUIDs. [`NetworkId`] and [`GameUuid`] are such IDs,
 //! with lookup maps kept up to date by component hooks.
 
 use crate::__bevy::component::{Component, Immutable, StorageType};
@@ -28,8 +28,7 @@ pub struct NetworkIds {
 }
 
 impl Default for NetworkIds {
-    /// The first allocated ID is 1, as with Minecraft's
-    /// `ENTITY_COUNTER.incrementAndGet()`.
+    /// The first allocated ID is 1.
     fn default() -> Self {
         Self::starting_at(1)
     }
@@ -177,7 +176,7 @@ impl Uuids {
     }
 
     /// Whether a live entity has `uuid`; games check this before spawning to
-    /// reject duplicates, as Minecraft does.
+    /// reject duplicates.
     pub fn contains(&self, uuid: GameUuid) -> bool {
         self.map.contains_key(&uuid.0)
     }

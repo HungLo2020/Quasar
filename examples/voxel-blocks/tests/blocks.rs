@@ -215,7 +215,7 @@ fn incremental_column_lighting_matches_a_full_recompute() {
 
 #[test]
 fn background_streaming_in_a_tall_world_keeps_light_exact() {
-    // The MattMC-sized shape, flown through with generation in the
+    // The tall shape, flown through with generation in the
     // background and columns lit within a per-tick budget, then settled.
     use voxel_blocks::world::travel_input;
     let mut world = Session::of(Settings {

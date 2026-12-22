@@ -128,7 +128,7 @@ pub trait IndexOrder: Copy + Default + Send + Sync + 'static {
     const AXES: [usize; 3];
 }
 
-/// `x` fastest, then `z`, then `y` (column-major heights; Minecraft-style).
+/// `x` fastest, then `z`, then `y` (column-major heights).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Xzy;
 /// `x` fastest, then `y`, then `z`.
@@ -216,7 +216,7 @@ impl<const LOG2: u32, O: IndexOrder> ChunkLayout for Cube<LOG2, O> {
     type Order = O;
 }
 
-/// 16³ chunks, `x`-`z`-`y` order: the Minecraft-style section default.
+/// 16³ chunks, `x`-`z`-`y` order.
 pub type Cube16 = Cube<4, Xzy>;
 /// 32³ chunks, `x`-`z`-`y` order: the default for terrain, ships and density maps.
 pub type Cube32 = Cube<5, Xzy>;

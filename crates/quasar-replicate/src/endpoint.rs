@@ -17,7 +17,7 @@ const ENCRYPTED: u8 = 2;
 /// Reserved reliable channel for stage changes.
 const CONTROL: u8 = 0x3f;
 
-/// Where a connection is in its life, as in Minecraft's protocol states.
+/// Where a connection is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Stage {
     Login,

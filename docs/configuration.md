@@ -52,8 +52,8 @@ adds its own flags without conflicts. `CommonArgs::from_env(prefix)` reads the
 matching `PREFIX_*` variables; game config keys use explicit mappings through
 `Config::apply_env[_with]`.
 
-`crates/quasar-config/examples/desktop.rs` is a MissileCommand-like desktop
-application and `examples/server.rs` is a MattMC-like headless server. They share
+`crates/quasar-config/examples/desktop.rs` is a desktop
+application and `examples/server.rs` is a headless server. They share
 the primitives but define distinct player/server flags.
 
 `examples/starfall` demonstrates the same APIs in a real desktop/headless game:

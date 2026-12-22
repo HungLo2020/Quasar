@@ -783,7 +783,7 @@ The voxel tool draws a structure's blocks as solid, lit cubes (each block
 outlined) on the GPU, depth-tested against the game's renderer when the
 project has one. It draws every block with an open face; the set is kept
 up to date by each edit, and edits apply in place, so a structure of
-150,000 blocks (a full-height 48 x 384 x 48 region of a MattMC-sized world,
+150,000 blocks (a full-height 48 x 384 x 48 region of a tall world,
 see [measurements/voxel-stress.md](measurements/voxel-stress.md)) edits in
 well under a millisecond. A plugin tool does the same with
 `ViewPaint::Solid` (a world-space box): the boxes are instanced, 4,096 to a

@@ -87,11 +87,11 @@ again: bindings are kept per texture until `Textures` changes.
 
 ## GUI drawing
 
-Built for Minecraft-style GUIs drawn pixel-identically:
+For GUIs that must match a reference pixel by pixel:
 
 - **Corner colours.** `Quad::corners` holds four colours (top-left, top-right,
   bottom-left, bottom-right) multiplied with the quad colour.
-  `vertical_gradient` (Minecraft's `fillGradient`), `gradient_rect` and
+  `vertical_gradient`, `gradient_rect` and
   `sprite_with_corners` set them. Quads are drawn as two triangles split along
   the top-left to bottom-right diagonal, on the GPU and in the reference alike.
 - **Blend modes per draw.** `Canvas::set_blend` captures a `BlendMode` per quad:
@@ -170,7 +170,7 @@ texture), from `gpu_inventory_screen_batching_numbers` (release build):
 
 | Draw order | Batches | Instance bytes | CPU prepare per frame |
 |---|---|---|---|
-| Minecraft order (item, then its count) | 352 | 364,512 | 0.94 ms |
+| Each item, then its count | 352 | 364,512 | 0.94 ms |
 | Items first, then counts | 173 | 364,512 | 0.76 ms |
 
 Each quad is 96 bytes of instance data; atlases upload once. A batch ends when

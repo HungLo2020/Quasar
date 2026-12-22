@@ -158,7 +158,7 @@ fn serve_requests(
 
 fn overloaded_server(policy: FixedRate) -> App {
     let mut app = server_app(settings());
-    // One tick per iteration, Minecraft style; a tick takes 70 ms of a 50 ms step.
+    // One tick per iteration; a tick takes 70 ms of a 50 ms step.
     app.set_clock(Clock::new(20.0, 1))
         .insert_resource(ServerPacing::new(policy))
         .insert_resource(Requests {

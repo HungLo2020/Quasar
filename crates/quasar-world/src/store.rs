@@ -1,7 +1,7 @@
 //! Persistence: codecs turn cell data into bytes, stores keep the bytes.
 //!
-//! Codecs and stores are separate so a game can pair its own format (a
-//! Minecraft region/NBT codec, a compressed voxel codec) with any store, and
+//! Codecs and stores are separate so a game can pair its own format (an
+//! existing save format, a compressed voxel codec) with any store, and
 //! tests can use [`MemoryStore`]. Every listing is in cell order.
 
 use crate::cell::Cell;

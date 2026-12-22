@@ -5,11 +5,11 @@ fixtures before MattMC or Black Ops adopts it (see `docs/engine-layer.md`).
 They grow out of existing examples, so the examples' current tests keep
 guarding the basics. Tracking issue: #69.
 
-## Voxel fixture (MattMC-shaped): `examples/voxel-blocks`
+## Voxel fixture : `examples/voxel-blocks`
 
 It is a normal Quasar game: a plugin and a scene with a
 [`VoxelWorld`](block-worlds.md), run by the engine's loop, loading and renderer.
-What it models from MattMC:
+What it models:
 
 * A 20 Hz server tick that runs in an `Ordered` schedule, with mobs made of
   [behaviours](behaviours.md): entity by entity in insertion order, each with its

@@ -20,7 +20,7 @@ impl Cell {
         Self { x, y, z }
     }
 
-    /// A chunk-column cell (Minecraft's `ChunkPos`): `y` is zero.
+    /// A chunk-column cell: `y` is zero.
     pub const fn column(x: i32, z: i32) -> Self {
         Self { x, y: 0, z }
     }
@@ -62,7 +62,7 @@ impl fmt::Display for Cell {
 }
 
 /// Which cells are adjacent. Steps are Chebyshev: diagonals count as one
-/// step, matching Minecraft's chunk ticket propagation.
+/// step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Neighborhood {
     /// Columns over `x` and `z` (8 neighbors), with `y` always zero.

@@ -572,7 +572,7 @@ lit identically. `OverlayBox` draws selection outlines and ghost previews.
 
 ## Examples and benchmarks
 
-- `examples/voxel-blocks`: a block world with MattMC-like defaults.
+- `examples/voxel-blocks`: a block world in the classic style.
   `--showcase` shows the optional features on this page in one place:
   red, green and blue block light filtered by tinted glass and water
   (`LightRules` per colour channel over the propagator), drawn with fine

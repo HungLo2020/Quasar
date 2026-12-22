@@ -5,7 +5,7 @@ scene file with a `VoxelWorld`, the engine's loop, loading, light, geometry and
 drawing, and only what is special about this game in code. The guide walks
 through it: [Block worlds](../../docs/block-worlds.md#putting-a-large-game-together).
 
-It has MattMC-style defaults: 16³ chunks in 80-block columns, per-block models
+Its defaults: 16³ chunks in 80-block columns, per-block models
 with AO, block and sky light, and cutout and translucent layers. Blocks,
 their pictures and the creatures are files in `assets/content/base`; the game is original. It starts with a menu, and each world
 is saved: what was built, the creatures, and the player in either of the two
@@ -160,9 +160,9 @@ Loaded neighbours then flood in only where they would raise the new column.
 Tests check the result against a full recompute, also after flying through
 a tall world with background streaming.
 
-## A MattMC-sized world (stress)
+## A tall world (stress)
 
-`--tall` makes the world 384 blocks (24 chunks) tall like Minecraft 1.18+:
+`--tall` makes the world 384 blocks (24 chunks) tall:
 deep stone with caves and ore under hills around y 64-105, and mountains up
 to about y 200. `--travel` flies straight ahead so terrain streams in every
 tick (headless runs then mesh in the background like the window). At

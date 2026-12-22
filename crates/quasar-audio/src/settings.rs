@@ -53,8 +53,8 @@ impl Default for BusSettings {
 
 /// Persistent, backend-independent audio settings.
 ///
-/// `buses` is keyed by the game's own bus name (`"music"`, `"sfx"`, ...), not a
-/// Minecraft category enum or another title-specific identifier.
+/// `buses` is keyed by the game's own bus name (`"music"`, `"sfx"`, ...), not by
+/// a fixed list of categories.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AudioSettings {

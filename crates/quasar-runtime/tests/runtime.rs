@@ -276,7 +276,7 @@ fn drop_whole_skips_whole_ticks_but_keeps_the_fraction() {
     assert_eq!(frozen.frozen_ticks_this_frame(), 1);
 }
 
-/// A Minecraft-style client timer: the partial tick lives in an `f32` and
+/// A client timer kept by hand: the partial tick lives in an `f32` and
 /// grows by `elapsed_ms / 50` each frame, at most 10 ticks per frame.
 struct FloatTimer {
     partial: f32,

@@ -245,8 +245,7 @@ server endpoint and a client endpoint that is already connecting;
 The game code is the one it uses for a dedicated server and remote clients,
 and the server app sets `Role::Listen`.
 
-For a server on its own thread (`quasar_runtime::ListenServer`, as in
-Minecraft's integrated server), `ListenLink::threaded(name, config)` returns
+For a server on its own thread (`quasar_runtime::ListenServer`), `ListenLink::threaded(name, config)` returns
 a server and client endpoint on a perfect in-memory link with no shared
 pump: each side updates its own endpoint from its own loop and clock, and
 datagrams arrive as they are sent. `cargo test -p voxel-blocks --test

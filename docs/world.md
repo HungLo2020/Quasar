@@ -13,11 +13,11 @@ neighborhood decides which axes it uses:
 
 | Neighborhood | Axes | Neighbors | Typical use |
 | --- | --- | --- | --- |
-| `Columns` | x, z | 8 | Minecraft chunk columns |
+| `Columns` | x, z | 8 | columns of blocks, all of their height |
 | `Plane` | x, y | 8 | 2D tile maps |
 | `Volume` | x, y, z | 26 | voxel sections, areas of a map |
 
-Steps are Chebyshev: diagonals cost one, as in Minecraft's chunk tracker.
+Steps are Chebyshev: diagonals cost one.
 
 ## Tickets and levels
 

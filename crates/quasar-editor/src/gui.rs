@@ -309,7 +309,7 @@ fn edged() -> Vec<u8> {
 /// Draws [`ViewPaint::Solid`] boxes: one shared cube mesh, tinted per
 /// box, depth-tested against what the game's renderer drew. Opaque boxes
 /// are instanced, [`SOLIDS_PER_PASS`] to a pass, with as many passes as the
-/// tools paint (a MattMC-sized voxel region shows tens of thousands).
+/// tools paint (a large voxel region shows tens of thousands).
 struct SolidPass {
     states: Vec<quasar_render_3d::RenderState3D>,
     cube: quasar_render_3d::Mesh,

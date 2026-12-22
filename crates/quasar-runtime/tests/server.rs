@@ -143,7 +143,7 @@ struct Queue {
 
 /// A 20 ms tick that takes 30 ms, and a background queue where each item
 /// takes 1 ms and more is always waiting. One tick per iteration, as in a
-/// Minecraft-style server loop.
+/// simple server loop.
 fn overrunning_app(policy: FixedRate) -> App {
     let mut app = counting_app(50.0);
     app.set_clock(Clock::new(50.0, 1))

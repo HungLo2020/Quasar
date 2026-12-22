@@ -424,8 +424,7 @@ impl Ui {
     }
 
     /// Blinks text field carets with this period in seconds, on for the
-    /// first half and restarting at every edit or caret move (Minecraft:
-    /// `Some(0.6)`). `None` (the default) keeps carets steady.
+    /// first half and restarting at every edit or caret move. `None` (the default) keeps carets steady.
     pub fn set_caret_blink(&mut self, period: Option<f64>) {
         self.caret_blink = period.filter(|p| p.is_finite() && *p > 0.0);
     }

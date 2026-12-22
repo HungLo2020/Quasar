@@ -105,7 +105,7 @@ belongs to the world backends.
   `quasar-tilemap`'s data; the scene holds the level's objects (player start,
   crystals, enemies, doors) and references the tilemap as an asset
   (`{"$asset": "levels/1.tmx"}`).
-* **Voxel world** (the voxel fixture, MattMC): a scene has the
+* **Voxel world** (the voxel fixture): a scene has the
   [`VoxelWorld`](block-worlds.md) component, which names the block file, the
   terrain and the file with what was built. The blocks themselves are never
   scene nodes. A game with its own chunk storage is free to bypass this and

@@ -1,4 +1,4 @@
-//! Editor stress at MattMC scale (ignored by default; `tools/full_checks.py`
+//! Editor stress at the scale of a large game (ignored by default; `tools/full_checks.py`
 //! runs it for every release, in a debug build, where it takes a few
 //! seconds; the numbers in the measurements page are from `--release`):
 //!
@@ -80,7 +80,7 @@ fn frame(bench: &mut Workbench, editor: &mut Editor, input: &UiInput) -> f64 {
 
 #[test]
 #[ignore = "stress run: a few seconds, longer to build"]
-fn a_mattmc_sized_region_stays_interactive_in_the_editor() {
+fn a_very_large_region_stays_interactive_in_the_editor() {
     let started = Instant::now();
     let structure = region();
     let cells = structure.len();
