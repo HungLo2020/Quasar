@@ -59,7 +59,7 @@ building = ["physics", "dep:quasar-scene", "dep:serde_json"]
 # `Sprite`s from a sheet, and their `Animation`.
 sprites = ["dep:serde_json"]
 
-# `Content`: blocks, creatures and other lists from readable files.
+# `Content`: objects, blocks and other lists from readable files.
 content = ["dep:quasar-config", "dep:serde", "dep:serde_json"]
 # Asking a running game about its content, for the editor and remote control.
 content-tools = ["content", "dep:quasar-tools"]

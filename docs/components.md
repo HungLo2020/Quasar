@@ -52,7 +52,7 @@ feature reads it. The sound decoders for these formats come from
 | Finding a way | `Agent` |
 | Items and building | `Inventory`, `Piece` |
 | Places and saved games | `Level`, `Persistent`, `Keep`, `KeepsAwake`, `MovingOrigin`, `WorldPosition` ([guide](whole-games.md)) |
-| Creatures | `Kind`, which stands for a [file](content.md) with components; `Turn` and `Dice`, for [behaviours](behaviours.md) |
+| Objects from files, behaviours | `Kind`, which stands for a [file](content.md) with components; `Turn` and `Dice`, for [behaviours](behaviours.md) |
 | Friends who join | `Shared`, `EachPlayer`, `Owner`, `SeenByOthers` ([guide](multiplayer.md)) |
 | Sound | `Sound`, `SoundListener` |
 | On-screen UI | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiSlot`, `UiSlots`, `UiTip` |
@@ -76,9 +76,8 @@ values, for scripts and AI agents.
 
 For a menu, a pause, several scenes and saved games, go on with
 [Menus, scenes, levels and saves](whole-games.md), and then with
-[Playing together](multiplayer.md). For many creatures and blocks, see
-[Blocks and creatures in files](content.md) and
-[Creatures made of small behaviours](behaviours.md).
+[Playing together](multiplayer.md). For many kinds of objects and blocks, see
+[Content in files](content.md) and [Behaviours](behaviours.md).
 
 ## Smooth movement
 

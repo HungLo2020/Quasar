@@ -206,7 +206,7 @@ cargo run --release -p voxel-blocks -- --server --autoplay --ticks 200
 [Playing together](../../docs/multiplayer.md) explains how it is made.
 `--pack DIR` puts a pack on top of the game's own blocks and creatures (repeatable;
 `tests/packs/foxes` adds a fox and its den without any code, see
-[Blocks and creatures in files](../../docs/content.md)), `--far N` adds far-terrain LOD levels beyond the view
+[Content in files](../../docs/content.md)), `--far N` adds far-terrain LOD levels beyond the view
 radius (`--far-layered` builds them from layered columns, so tree crowns
 overhang the ground), `--pipeline FILE` draws through a shader-pack pipeline (for example
 `assets/pipelines/dusk/pipeline.json`, see the
