@@ -7,18 +7,15 @@
 //! [`Particles::despawn`] works there too.
 pub use quasar_components::particles::{ParticleEffect, Particles};
 
+use crate::files::Files;
 use quasar_components::{AssetRoot, DrawnTransforms, GlobalTransform, MotionSystems};
 use quasar_core::Rng;
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, Quat, Vec3};
 use quasar_runtime::{App, Clock, Extract, FrameTime, Plugin, PostTick};
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
-
-/// How long a file is trusted before it is looked at again.
-const RECHECK: Duration = Duration::from_secs(1);
+use std::time::{Duration, Instant};
 
 /// The most particles one effect has at a time.
 pub const MOST: usize = 20_000;
@@ -279,16 +276,10 @@ impl ParticleState {
 
 type Effects = Arc<[Arc<ParticleEffect>]>;
 
-struct File {
-    changed: Option<SystemTime>,
-    looked: Instant,
-    effects: Result<Effects, String>,
-}
-
 /// The effect files that were read (a resource).
 #[derive(Resource, Default)]
 pub struct ParticleFiles {
-    files: HashMap<String, File>,
+    files: Files<Effects>,
 }
 
 /// Reads an effect file: one effect or a list of them.
@@ -304,42 +295,13 @@ pub fn read_effects(json: &str) -> Result<Vec<ParticleEffect>, String> {
 
 impl ParticleFiles {
     fn get(&mut self, root: &Path, name: &str) -> Option<Effects> {
-        let now = Instant::now();
-        let path = root.join(name);
-        let old = self.files.get(name);
-        if old.is_none_or(|f| now - f.looked >= RECHECK) {
-            let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-            let same = old.is_some_and(|f| f.changed == changed && changed.is_some());
-            if same {
-                self.files
-                    .entry(name.to_owned())
-                    .and_modify(|f| f.looked = now);
-            } else {
-                let effects = std::fs::read_to_string(&path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|json| read_effects(&json))
-                    .map(|effects| effects.into_iter().map(Arc::new).collect());
-                if let Err(e) = &effects
-                    && old.is_none_or(|f| f.effects.as_ref().err() != Some(e))
-                {
-                    eprintln!("particles: {name}: {e}");
-                }
-                let file = File {
-                    changed,
-                    looked: now,
-                    effects,
-                };
-                self.files.insert(name.to_owned(), file);
-            }
-        }
-        self.files[name].effects.as_ref().ok().cloned()
+        let read = |json: &str| Ok(read_effects(json)?.into_iter().map(Arc::new).collect());
+        self.files.get(root, name, "particles", read).cloned()
     }
 
     /// Why files could not be used, by file.
     pub fn problems(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.files
-            .iter()
-            .filter_map(|(name, f)| Some((name.as_str(), f.effects.as_ref().err()?.as_str())))
+        self.files.problems()
     }
 }
 

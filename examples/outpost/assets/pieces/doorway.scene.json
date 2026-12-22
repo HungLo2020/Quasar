@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "name": "doorway",
+  "nodes": [
+    {
+      "id": "left",
+      "components": {
+        "Transform": {"translation": [-1.3, 1.5, 0], "scale": [1.4, 3, 0.2]},
+        "Mesh": {"color": [0.62, 0.43, 0.26, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "right",
+      "components": {
+        "Transform": {"translation": [1.3, 1.5, 0], "scale": [1.4, 3, 0.2]},
+        "Mesh": {"color": [0.62, 0.43, 0.26, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "top",
+      "components": {
+        "Transform": {"translation": [0, 2.65, 0], "scale": [1.2, 0.7, 0.2]},
+        "Mesh": {"color": [0.62, 0.43, 0.26, 1]},
+        "Collider": {}
+      }
+    },
+    {"id": "door", "components": {"Transform": {"translation": [-0.6, 0, 0]}, "Door": {}}},
+    {
+      "id": "leaf",
+      "parent": "door",
+      "components": {
+        "Transform": {"translation": [0.6, 1.15, 0], "scale": [1.16, 2.26, 0.1]},
+        "Mesh": {"color": [0.42, 0.28, 0.16, 1]},
+        "Collider": {}
+      }
+    }
+  ]
+}

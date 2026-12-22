@@ -1039,11 +1039,25 @@ impl Simulation {
         if !center.is_finite() || !radius.is_finite() || radius <= 0.0 {
             return Vec::new();
         }
-        let raw = self.world.raw();
-        let ball = SharedShape::ball(radius);
-        raw.intersect_shape(
+        self.within_shape(
             Pose::from_translation(vector(center)),
-            ball.as_ref(),
+            &SharedShape::ball(radius),
+        )
+    }
+
+    pub fn within_box(&self, center: Vec3, half: Vec3, turn: Quat) -> Vec<Entity> {
+        let fine = center.is_finite() && half.is_finite() && turn.is_finite();
+        if !fine || half.min_element() <= 0.0 {
+            return Vec::new();
+        }
+        self.within_shape(pose(Place { at: center, turn }), &cuboid(half * 2.0))
+    }
+
+    fn within_shape(&self, at: Pose, shape: &SharedShape) -> Vec<Entity> {
+        let raw = self.world.raw();
+        raw.intersect_shape(
+            at,
+            shape.as_ref(),
             QueryFilter {
                 flags: QueryFilterFlags::EXCLUDE_SENSORS,
                 ..Default::default()

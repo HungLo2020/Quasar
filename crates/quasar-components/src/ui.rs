@@ -6,8 +6,8 @@
 //! plugin and draws them.
 //!
 //! An entity with one of [`UiPanel`], [`UiLabel`], [`UiButton`],
-//! [`UiPicture`], [`UiBar`], [`UiSlider`], [`UiToggle`], [`UiTextBox`] or
-//! [`UiChoice`] is on the screen. [`UiPlace`] says where. An entity below a
+//! [`UiPicture`], [`UiBar`], [`UiSlider`], [`UiToggle`], [`UiTextBox`],
+//! [`UiChoice`], [`UiSlot`] or [`UiSlots`] is on the screen. [`UiPlace`] says where. An entity below a
 //! [`UiPanel`] in the scene is placed inside that panel.
 //!
 //! Sizes are in points. A window of [`UiSettings::size`] (1280 by 720) has
@@ -334,6 +334,11 @@ impl UiButton {
 pub struct UiPicture {
     /// A `.png` in the asset folder; empty is a plain box.
     pub image: String,
+    /// The part of `image` it shows: left, top, width and height in pixels.
+    /// All zero is all of it.
+    pub area: [f32; 4],
+    /// Blend between the picture's pixels; turn it off for pixel art.
+    pub smooth: bool,
     pub tint: [f32; 4],
     /// As in [`UiPanel::slice`].
     pub slice: f32,
@@ -343,6 +348,8 @@ impl Default for UiPicture {
     fn default() -> Self {
         Self {
             image: String::new(),
+            area: [0.0; 4],
+            smooth: true,
             tint: [1.0; 4],
             slice: 0.0,
         }
@@ -583,6 +590,180 @@ impl UiChoice {
             action: action.into(),
             ..Self::default()
         }
+    }
+}
+
+/// More about something, shown while the mouse is on it or the keyboard
+/// works it. Goes beside another component of the UI.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiTip {
+    /// The first line, in larger letters. May be empty.
+    pub title: String,
+    pub text: String,
+}
+
+impl UiTip {
+    pub fn new(title: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            text: text.into(),
+        }
+    }
+}
+
+/// A box with a picture and a number: something to craft or buy, or one slot
+/// of an [`Inventory`](crate::items::Inventory).
+///
+/// Alone it is a button: it shows `image` and `count`, and a click sends a
+/// [`UiAction`]. With an `inventory` it shows what is in that `slot`, which
+/// can be dragged to other slots; see [`UiSlots`].
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSlot {
+    /// A `.png` in the asset folder. May be empty.
+    pub image: String,
+    /// As in [`UiPicture::area`].
+    pub area: [f32; 4],
+    /// As in [`UiPicture::smooth`].
+    pub smooth: bool,
+    /// Shown in the corner if it is more than 1.
+    pub count: u32,
+    /// The name the game knows it by: see [`UiAction::clicked`].
+    pub action: String,
+    /// The name of the entity with the inventory. May be empty.
+    pub inventory: String,
+    /// That entity itself, instead of its name.
+    #[serde(skip)]
+    pub entity: Option<Entity>,
+    pub slot: u32,
+    /// Draws the line around it: this one is in the player's hand.
+    pub selected: bool,
+    pub color: [f32; 4],
+    pub select_color: [f32; 4],
+    /// Roundness of the corners, in points.
+    pub radius: f32,
+    pub enabled: bool,
+}
+
+/// Behind what is in a slot.
+const SLOT: [f32; 4] = [0.2, 0.22, 0.28, 0.9];
+/// Around the slot in the player's hand.
+const SELECTED: [f32; 4] = [1.0, 1.0, 1.0, 0.95];
+
+impl Default for UiSlot {
+    fn default() -> Self {
+        Self {
+            image: String::new(),
+            area: [0.0; 4],
+            smooth: true,
+            count: 1,
+            action: String::new(),
+            inventory: String::new(),
+            entity: None,
+            slot: 0,
+            selected: false,
+            color: SLOT,
+            select_color: SELECTED,
+            radius: 6.0,
+            enabled: true,
+        }
+    }
+}
+
+impl UiSlot {
+    /// Something to click.
+    pub fn new(image: impl Into<String>, count: u32, action: impl Into<String>) -> Self {
+        Self {
+            image: image.into(),
+            count,
+            action: action.into(),
+            ..Self::default()
+        }
+    }
+    /// A slot of an entity's inventory.
+    pub fn of(inventory: Entity, slot: u32) -> Self {
+        Self {
+            entity: Some(inventory),
+            slot,
+            ..Self::default()
+        }
+    }
+}
+
+/// Slots of an [`Inventory`](crate::items::Inventory), in rows: a backpack,
+/// a chest, a hotbar.
+///
+/// With the mouse, drag a stack or click it and click where it should go.
+/// The right button takes half, and puts down one. Shift-click sends a stack
+/// to the other slots on the screen. In a menu, Enter or a gamepad's A does
+/// the same as a click, Ctrl+Enter or X as the right button, and Shift+Enter
+/// or Y as a Shift-click.
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSlots {
+    /// The name of the entity with the inventory.
+    pub inventory: String,
+    /// That entity itself, instead of its name: the chest just opened.
+    #[serde(skip)]
+    pub entity: Option<Entity>,
+    /// The first slot to show.
+    pub first: u32,
+    /// How many; 0 is all from the first.
+    pub count: u32,
+    /// Slots in a row.
+    pub columns: u32,
+    /// Width and height of a slot, in points.
+    pub size: f32,
+    /// Space between slots, in points.
+    pub gap: f32,
+    /// Draws the line around one: it is in the player's hand.
+    pub selected: Option<u32>,
+    pub color: [f32; 4],
+    pub select_color: [f32; 4],
+    /// Roundness of the corners, in points.
+    pub radius: f32,
+}
+
+impl Default for UiSlots {
+    fn default() -> Self {
+        Self {
+            inventory: String::new(),
+            entity: None,
+            first: 0,
+            count: 0,
+            columns: 10,
+            size: 56.0,
+            gap: 6.0,
+            selected: None,
+            color: SLOT,
+            select_color: SELECTED,
+            radius: 6.0,
+        }
+    }
+}
+
+impl UiSlots {
+    /// The inventory of the entity with this name.
+    pub fn new(inventory: impl Into<String>, columns: u32) -> Self {
+        Self {
+            inventory: inventory.into(),
+            columns,
+            ..Self::default()
+        }
+    }
+    /// An entity's inventory.
+    pub fn of(inventory: Entity, columns: u32) -> Self {
+        Self {
+            entity: Some(inventory),
+            columns,
+            ..Self::default()
+        }
+    }
+    /// Only `count` slots, from `first`.
+    pub fn with_range(mut self, first: u32, count: u32) -> Self {
+        (self.first, self.count) = (first, count);
+        self
     }
 }
 

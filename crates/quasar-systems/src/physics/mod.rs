@@ -322,6 +322,15 @@ impl Physics {
         found
     }
 
+    /// The entities in a box around `center`, turned by `turn`, in a stable
+    /// order. `half` is half its width, height and depth.
+    pub fn within_box(&self, center: Vec3, half: Vec3, turn: Quat) -> Vec<Entity> {
+        let mut found = each!(&self.simulation, s => s.within_box(center, half, turn));
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
     /// Rapier's 2D world, for what the components don't cover.
     #[cfg(feature = "physics-2d")]
     pub fn dim2(&self) -> Option<&quasar_physics::dim2::PhysicsWorld> {

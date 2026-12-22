@@ -267,6 +267,8 @@ impl UiFeature {
                 UiShape::Picture {
                     rect,
                     image,
+                    area,
+                    smooth,
                     tint,
                     slice,
                     scale,
@@ -275,6 +277,10 @@ impl UiFeature {
                         // Something is there, though its file is not.
                         self.draw_box(canvas, sharp(*rect), color([1.0, 0.0, 1.0, 0.5]), 0.0, 0);
                         continue;
+                    };
+                    let [left, top, w, h] = &match *area {
+                        [_, _, 0.0, _] | [_, _, _, 0.0] => [0.0, 0.0, *w, *h],
+                        area => area,
                     };
                     let r = sharp(*rect);
                     let cut = slice.clamp(0.0, (w.min(*h) / 2.0).floor());
@@ -297,9 +303,13 @@ impl UiFeature {
                         };
                         let ((x, w), (y, h)) = (part(&fx, i), part(&fy, j));
                         let mut sprite = Sprite::new(*texture, place);
-                        sprite.source = Some(Rect::new(x, y, w, h));
+                        sprite.source = Some(Rect::new(left + x, top + y, w, h));
                         sprite.tint = color(*tint);
-                        sprite.filter = Some(Filter::Linear);
+                        sprite.filter = Some(if *smooth {
+                            Filter::Linear
+                        } else {
+                            Filter::Nearest
+                        });
                         canvas.sprite(sprite);
                     }
                 }

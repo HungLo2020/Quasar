@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "name": "wall",
+  "nodes": [
+    {
+      "id": "planks",
+      "components": {
+        "Transform": {"translation": [0, 1.5, 0], "scale": [4, 3, 0.2]},
+        "Mesh": {"color": [0.62, 0.43, 0.26, 1]},
+        "Collider": {}
+      }
+    }
+  ]
+}

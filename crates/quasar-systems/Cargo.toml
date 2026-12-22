@@ -30,6 +30,11 @@ tilemap = ["dep:quasar-tilemap", "dep:quasar-math", "dep:serde_json"]
 navigation = ["dep:quasar-nav", "dep:quasar-jobs", "physics", "dep:quasar-core"]
 # `Particles`: smoke, sparks and rain.
 particles = ["dep:quasar-core", "dep:quasar-math", "dep:serde_json"]
+# `BuildPlugin`: previews, snaps and places pieces. Needs one of the physics
+# parts.
+building = ["physics", "dep:quasar-scene", "dep:serde_json"]
+# `Sprite`s from a sheet, and their `Animation`.
+sprites = ["dep:serde_json"]
 
 [dependencies]
 quasar-components.workspace = true
@@ -47,6 +52,7 @@ quasar-nav = { workspace = true, optional = true }
 quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
 quasar-text = { workspace = true, optional = true }
 quasar-ui = { workspace = true, optional = true, features = ["input", "text"] }
+quasar-scene = { workspace = true, optional = true, features = ["ecs"] }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
@@ -54,6 +60,14 @@ serde_json = { workspace = true, optional = true }
 hound = "3.5"
 serde_json.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "building"
+required-features = ["building", "physics-2d", "physics-3d"]
+
+[[test]]
+name = "slots"
+required-features = ["ui"]
 
 [[test]]
 name = "ui"

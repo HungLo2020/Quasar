@@ -1,0 +1,8 @@
+{
+  "image": "sprites/wanderer.png",
+  "frame": [16, 16],
+  "clips": {
+    "stand": { "frames": [0] },
+    "walk": { "frames": [0, 1], "fps": 8, "events": { "1": "step" } }
+  }
+}

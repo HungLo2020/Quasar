@@ -1,0 +1,915 @@
+{
+  "format": 1,
+  "name": "outpost",
+  "nodes": [
+    {
+      "id": "land",
+      "components": {
+        "Transform": {"translation": [0, -0.5, 0], "scale": [120, 1, 120]},
+        "Mesh": {"color": [0.33, 0.47, 0.25, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "sun",
+      "components": {"Transform": {"rotation": [-0.42, 0.36, 0.18, 0.81]}, "Light": {"intensity": 1.2}}
+    },
+    {
+      "id": "air",
+      "components": {"Transform": {}, "Look": {"fog": {"color": [0.62, 0.74, 0.85], "start": 30, "end": 110}}}
+    },
+    {
+      "id": "player",
+      "name": "player",
+      "components": {
+        "Transform": {"translation": [0, 1, 8]},
+        "Collider": {"shape": {"kind": "capsule", "radius": 0.35, "height": 1.8}},
+        "Character": {},
+        "Player": {},
+        "Inventory": {
+          "size": 24,
+          "stacks": [
+            {"item": "floor", "count": 4},
+            {"item": "wall", "count": 6},
+            {"item": "doorway", "count": 1},
+            {"item": "chest", "count": 1}
+          ]
+        }
+      }
+    },
+    {
+      "id": "eyes",
+      "parent": "player",
+      "components": {
+        "Transform": {"translation": [0, 0.7, 0]},
+        "Camera": {"clear_color": [0.62, 0.74, 0.85, 1], "ambient": [0.45, 0.5, 0.58]}
+      }
+    },
+    {
+      "id": "tree-1",
+      "components": {"Transform": {"translation": [-23.8, 0, -35.7]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-1",
+      "parent": "tree-1",
+      "components": {
+        "Transform": {"translation": [0, 1.8, 0], "scale": [0.5, 3.6, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-1",
+      "parent": "tree-1",
+      "components": {
+        "Transform": {"translation": [0, 4.2, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-2",
+      "components": {"Transform": {"translation": [-31.1, 0, -39.0]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-2",
+      "parent": "tree-2",
+      "components": {
+        "Transform": {"translation": [0, 1.8, 0], "scale": [0.5, 3.6, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-2",
+      "parent": "tree-2",
+      "components": {
+        "Transform": {"translation": [0, 4.2, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-3",
+      "components": {"Transform": {"translation": [37.6, 0, 27.0]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-3",
+      "parent": "tree-3",
+      "components": {
+        "Transform": {"translation": [0, 2.05, 0], "scale": [0.5, 4.1, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-3",
+      "parent": "tree-3",
+      "components": {
+        "Transform": {"translation": [0, 4.699999999999999, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-4",
+      "components": {"Transform": {"translation": [-25.0, 0, 3.3]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-4",
+      "parent": "tree-4",
+      "components": {
+        "Transform": {"translation": [0, 1.7, 0], "scale": [0.5, 3.4, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-4",
+      "parent": "tree-4",
+      "components": {
+        "Transform": {"translation": [0, 4.0, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-5",
+      "components": {"Transform": {"translation": [-29.5, 0, -35.4]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-5",
+      "parent": "tree-5",
+      "components": {
+        "Transform": {"translation": [0, 1.65, 0], "scale": [0.5, 3.3, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-5",
+      "parent": "tree-5",
+      "components": {
+        "Transform": {"translation": [0, 3.9, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-6",
+      "components": {"Transform": {"translation": [38.5, 0, 29.6]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-6",
+      "parent": "tree-6",
+      "components": {
+        "Transform": {"translation": [0, 2.1, 0], "scale": [0.5, 4.2, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-6",
+      "parent": "tree-6",
+      "components": {
+        "Transform": {"translation": [0, 4.8, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-7",
+      "components": {"Transform": {"translation": [27.0, 0, -27.6]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-7",
+      "parent": "tree-7",
+      "components": {
+        "Transform": {"translation": [0, 1.75, 0], "scale": [0.5, 3.5, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-7",
+      "parent": "tree-7",
+      "components": {
+        "Transform": {"translation": [0, 4.1, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-8",
+      "components": {"Transform": {"translation": [11.4, 0, 20.9]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-8",
+      "parent": "tree-8",
+      "components": {
+        "Transform": {"translation": [0, 2.15, 0], "scale": [0.5, 4.3, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-8",
+      "parent": "tree-8",
+      "components": {
+        "Transform": {"translation": [0, 4.8999999999999995, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-9",
+      "components": {"Transform": {"translation": [34.2, 0, -37.2]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-9",
+      "parent": "tree-9",
+      "components": {
+        "Transform": {"translation": [0, 1.95, 0], "scale": [0.5, 3.9, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-9",
+      "parent": "tree-9",
+      "components": {
+        "Transform": {"translation": [0, 4.5, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-10",
+      "components": {"Transform": {"translation": [15.5, 0, 0.5]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-10",
+      "parent": "tree-10",
+      "components": {
+        "Transform": {"translation": [0, 1.65, 0], "scale": [0.5, 3.3, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-10",
+      "parent": "tree-10",
+      "components": {
+        "Transform": {"translation": [0, 3.9, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-11",
+      "components": {"Transform": {"translation": [-2.4, 0, -37.0]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-11",
+      "parent": "tree-11",
+      "components": {
+        "Transform": {"translation": [0, 2.2, 0], "scale": [0.5, 4.4, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-11",
+      "parent": "tree-11",
+      "components": {
+        "Transform": {"translation": [0, 5.0, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-12",
+      "components": {"Transform": {"translation": [32.9, 0, 4.3]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-12",
+      "parent": "tree-12",
+      "components": {
+        "Transform": {"translation": [0, 1.75, 0], "scale": [0.5, 3.5, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-12",
+      "parent": "tree-12",
+      "components": {
+        "Transform": {"translation": [0, 4.1, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-13",
+      "components": {"Transform": {"translation": [36.8, 0, 6.5]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-13",
+      "parent": "tree-13",
+      "components": {
+        "Transform": {"translation": [0, 2.15, 0], "scale": [0.5, 4.3, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-13",
+      "parent": "tree-13",
+      "components": {
+        "Transform": {"translation": [0, 4.8999999999999995, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-14",
+      "components": {"Transform": {"translation": [31.3, 0, 0.8]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-14",
+      "parent": "tree-14",
+      "components": {
+        "Transform": {"translation": [0, 1.8, 0], "scale": [0.5, 3.6, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-14",
+      "parent": "tree-14",
+      "components": {
+        "Transform": {"translation": [0, 4.2, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-15",
+      "components": {"Transform": {"translation": [-30.5, 0, -17.5]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-15",
+      "parent": "tree-15",
+      "components": {
+        "Transform": {"translation": [0, 2.1, 0], "scale": [0.5, 4.2, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-15",
+      "parent": "tree-15",
+      "components": {
+        "Transform": {"translation": [0, 4.8, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-16",
+      "components": {"Transform": {"translation": [-41.1, 0, -40.8]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-16",
+      "parent": "tree-16",
+      "components": {
+        "Transform": {"translation": [0, 1.95, 0], "scale": [0.5, 3.9, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-16",
+      "parent": "tree-16",
+      "components": {
+        "Transform": {"translation": [0, 4.5, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-17",
+      "components": {"Transform": {"translation": [-19.8, 0, 3.1]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-17",
+      "parent": "tree-17",
+      "components": {
+        "Transform": {"translation": [0, 1.85, 0], "scale": [0.5, 3.7, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-17",
+      "parent": "tree-17",
+      "components": {
+        "Transform": {"translation": [0, 4.3, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-18",
+      "components": {"Transform": {"translation": [-14.1, 0, 44.8]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-18",
+      "parent": "tree-18",
+      "components": {
+        "Transform": {"translation": [0, 1.65, 0], "scale": [0.5, 3.3, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-18",
+      "parent": "tree-18",
+      "components": {
+        "Transform": {"translation": [0, 3.9, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-19",
+      "components": {"Transform": {"translation": [-7.8, 0, -26.8]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-19",
+      "parent": "tree-19",
+      "components": {
+        "Transform": {"translation": [0, 1.95, 0], "scale": [0.5, 3.9, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-19",
+      "parent": "tree-19",
+      "components": {
+        "Transform": {"translation": [0, 4.5, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-20",
+      "components": {"Transform": {"translation": [-20.1, 0, -13.0]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-20",
+      "parent": "tree-20",
+      "components": {
+        "Transform": {"translation": [0, 2.05, 0], "scale": [0.5, 4.1, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-20",
+      "parent": "tree-20",
+      "components": {
+        "Transform": {"translation": [0, 4.699999999999999, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-21",
+      "components": {"Transform": {"translation": [-16.1, 0, 5.3]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-21",
+      "parent": "tree-21",
+      "components": {
+        "Transform": {"translation": [0, 2.2, 0], "scale": [0.5, 4.4, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-21",
+      "parent": "tree-21",
+      "components": {
+        "Transform": {"translation": [0, 5.0, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-22",
+      "components": {"Transform": {"translation": [-35.9, 0, -39.5]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-22",
+      "parent": "tree-22",
+      "components": {
+        "Transform": {"translation": [0, 1.65, 0], "scale": [0.5, 3.3, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-22",
+      "parent": "tree-22",
+      "components": {
+        "Transform": {"translation": [0, 3.9, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-23",
+      "components": {"Transform": {"translation": [23.9, 0, 10.4]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-23",
+      "parent": "tree-23",
+      "components": {
+        "Transform": {"translation": [0, 1.7, 0], "scale": [0.5, 3.4, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-23",
+      "parent": "tree-23",
+      "components": {
+        "Transform": {"translation": [0, 4.0, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-24",
+      "components": {"Transform": {"translation": [-15.2, 0, -29.0]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-24",
+      "parent": "tree-24",
+      "components": {
+        "Transform": {"translation": [0, 1.85, 0], "scale": [0.5, 3.7, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-24",
+      "parent": "tree-24",
+      "components": {
+        "Transform": {"translation": [0, 4.3, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-25",
+      "components": {"Transform": {"translation": [-41.1, 0, 17.8]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-25",
+      "parent": "tree-25",
+      "components": {
+        "Transform": {"translation": [0, 2.15, 0], "scale": [0.5, 4.3, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-25",
+      "parent": "tree-25",
+      "components": {
+        "Transform": {"translation": [0, 4.8999999999999995, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-26",
+      "components": {"Transform": {"translation": [40.9, 0, 21.1]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-26",
+      "parent": "tree-26",
+      "components": {
+        "Transform": {"translation": [0, 2.2, 0], "scale": [0.5, 4.4, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-26",
+      "parent": "tree-26",
+      "components": {
+        "Transform": {"translation": [0, 5.0, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-27",
+      "components": {"Transform": {"translation": [-43.4, 0, -19.0]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-27",
+      "parent": "tree-27",
+      "components": {
+        "Transform": {"translation": [0, 2.2, 0], "scale": [0.5, 4.4, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-27",
+      "parent": "tree-27",
+      "components": {
+        "Transform": {"translation": [0, 5.0, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-28",
+      "components": {"Transform": {"translation": [24.8, 0, -8.1]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-28",
+      "parent": "tree-28",
+      "components": {
+        "Transform": {"translation": [0, 2.2, 0], "scale": [0.5, 4.4, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-28",
+      "parent": "tree-28",
+      "components": {
+        "Transform": {"translation": [0, 5.0, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-29",
+      "components": {"Transform": {"translation": [10.8, 0, 28.6]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-29",
+      "parent": "tree-29",
+      "components": {
+        "Transform": {"translation": [0, 1.7, 0], "scale": [0.5, 3.4, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-29",
+      "parent": "tree-29",
+      "components": {
+        "Transform": {"translation": [0, 4.0, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "tree-30",
+      "components": {"Transform": {"translation": [-27.8, 0, -5.0]}, "Source": {"item": "wood", "left": 12}}
+    },
+    {
+      "id": "trunk-30",
+      "parent": "tree-30",
+      "components": {
+        "Transform": {"translation": [0, 1.6, 0], "scale": [0.5, 3.2, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [0.4, 0.28, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-30",
+      "parent": "tree-30",
+      "components": {
+        "Transform": {"translation": [0, 3.8000000000000003, 0], "scale": [3, 2.6, 3]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.42, 0.2, 1]}
+      }
+    },
+    {
+      "id": "rock-1",
+      "components": {
+        "Transform": {"translation": [-10.7, 0.325, 41.6], "scale": [1.3, 0.9099999999999999, 1.3]},
+        "Mesh": {"shape": "sphere", "color": [0.5, 0.52, 0.55, 1]},
+        "Collider": {},
+        "Source": {"item": "stone", "left": 15}
+      }
+    },
+    {
+      "id": "rock-2",
+      "components": {
+        "Transform": {"translation": [-44.2, 0.275, -41.0], "scale": [1.1, 0.77, 1.1]},
+        "Mesh": {"shape": "sphere", "color": [0.5, 0.52, 0.55, 1]},
+        "Collider": {},
+        "Source": {"item": "stone", "left": 15}
+      }
+    },
+    {
+      "id": "rock-3",
+      "components": {
+        "Transform": {"translation": [25.5, 0.3, -12.4], "scale": [1.2, 0.84, 1.2]},
+        "Mesh": {"shape": "sphere", "color": [0.5, 0.52, 0.55, 1]},
+        "Collider": {},
+        "Source": {"item": "stone", "left": 15}
+      }
+    },
+    {
+      "id": "rock-4",
+      "components": {
+        "Transform": {"translation": [-36.3, 0.325, 43.4], "scale": [1.3, 0.9099999999999999, 1.3]},
+        "Mesh": {"shape": "sphere", "color": [0.5, 0.52, 0.55, 1]},
+        "Collider": {},
+        "Source": {"item": "stone", "left": 15}
+      }
+    },
+    {
+      "id": "rock-5",
+      "components": {
+        "Transform": {"translation": [-26.3, 0.25, -39.7], "scale": [1.0, 0.7, 1.0]},
+        "Mesh": {"shape": "sphere", "color": [0.5, 0.52, 0.55, 1]},
+        "Collider": {},
+        "Source": {"item": "stone", "left": 15}
+      }
+    },
+    {
+      "id": "rock-6",
+      "components": {
+        "Transform": {"translation": [-29.8, 0.275, 15.9], "scale": [1.1, 0.77, 1.1]},
+        "Mesh": {"shape": "sphere", "color": [0.5, 0.52, 0.55, 1]},
+        "Collider": {},
+        "Source": {"item": "stone", "left": 15}
+      }
+    },
+    {
+      "id": "rock-7",
+      "components": {
+        "Transform": {"translation": [-41.3, 0.3, -0.8], "scale": [1.2, 0.84, 1.2]},
+        "Mesh": {"shape": "sphere", "color": [0.5, 0.52, 0.55, 1]},
+        "Collider": {},
+        "Source": {"item": "stone", "left": 15}
+      }
+    },
+    {
+      "id": "rock-8",
+      "components": {
+        "Transform": {"translation": [44.8, 0.35, -34.0], "scale": [1.4, 0.9799999999999999, 1.4]},
+        "Mesh": {"shape": "sphere", "color": [0.5, 0.52, 0.55, 1]},
+        "Collider": {},
+        "Source": {"item": "stone", "left": 15}
+      }
+    },
+    {
+      "id": "rock-9",
+      "components": {
+        "Transform": {"translation": [24.6, 0.45, -8.2], "scale": [1.8, 1.26, 1.8]},
+        "Mesh": {"shape": "sphere", "color": [0.5, 0.52, 0.55, 1]},
+        "Collider": {},
+        "Source": {"item": "stone", "left": 15}
+      }
+    },
+    {
+      "id": "rock-10",
+      "components": {
+        "Transform": {"translation": [-2.0, 0.325, -23.2], "scale": [1.3, 0.9099999999999999, 1.3]},
+        "Mesh": {"shape": "sphere", "color": [0.5, 0.52, 0.55, 1]},
+        "Collider": {},
+        "Source": {"item": "stone", "left": 15}
+      }
+    },
+    {
+      "id": "rock-11",
+      "components": {
+        "Transform": {"translation": [-41.7, 0.3, -7.1], "scale": [1.2, 0.84, 1.2]},
+        "Mesh": {"shape": "sphere", "color": [0.5, 0.52, 0.55, 1]},
+        "Collider": {},
+        "Source": {"item": "stone", "left": 15}
+      }
+    },
+    {
+      "id": "rock-12",
+      "components": {
+        "Transform": {"translation": [35.0, 0.35, 29.8], "scale": [1.4, 0.9799999999999999, 1.4]},
+        "Mesh": {"shape": "sphere", "color": [0.5, 0.52, 0.55, 1]},
+        "Collider": {},
+        "Source": {"item": "stone", "left": 15}
+      }
+    },
+    {
+      "id": "cross",
+      "components": {"UiPlace": {"anchor": "center", "size": [4, 4]}, "UiPicture": {"tint": [1, 1, 1, 0.8]}}
+    },
+    {
+      "id": "hint",
+      "name": "hint",
+      "components": {"UiPlace": {"anchor": "center", "offset": [0, 48]}, "UiLabel": {"text": "", "shadow": true}}
+    },
+    {
+      "id": "hotbar",
+      "name": "hotbar",
+      "components": {
+        "UiPlace": {"anchor": "bottom", "offset": [0, -14]},
+        "UiSlots": {"inventory": "player", "count": 8, "columns": 8, "selected": 0}
+      }
+    },
+    {
+      "id": "menu",
+      "name": "menu",
+      "components": {"UiPlace": {"anchor": "center", "hidden": true, "order": 1}, "UiPanel": {"menu": true}}
+    },
+    {
+      "id": "chest",
+      "name": "chest",
+      "parent": "menu",
+      "components": {"UiPlace": {"hidden": true}, "UiPanel": {"color": [0, 0, 0, 0], "padding": 0}}
+    },
+    {
+      "id": "chest-title",
+      "parent": "chest",
+      "components": {"UiPlace": {}, "UiLabel": {"text": "Chest", "size": 20}}
+    },
+    {
+      "id": "chest-slots",
+      "name": "chest slots",
+      "parent": "chest",
+      "components": {"UiPlace": {}, "UiSlots": {"columns": 8}}
+    },
+    {
+      "id": "backpack-title",
+      "parent": "menu",
+      "components": {"UiPlace": {}, "UiLabel": {"text": "Backpack", "size": 20}}
+    },
+    {
+      "id": "backpack",
+      "name": "backpack",
+      "parent": "menu",
+      "components": {"UiPlace": {}, "UiSlots": {"inventory": "player", "first": 8, "columns": 8}}
+    },
+    {
+      "id": "belt",
+      "parent": "menu",
+      "components": {
+        "UiPlace": {},
+        "UiSlots": {"inventory": "player", "count": 8, "columns": 8, "color": [0.3, 0.32, 0.4, 0.9]}
+      }
+    },
+    {
+      "id": "craft-title",
+      "parent": "menu",
+      "components": {"UiPlace": {}, "UiLabel": {"text": "Make", "size": 20}}
+    },
+    {
+      "id": "craft",
+      "parent": "menu",
+      "components": {"UiPlace": {}, "UiPanel": {"layout": "row", "color": [0, 0, 0, 0], "padding": 0, "gap": 6}}
+    },
+    {
+      "id": "make-floor",
+      "parent": "craft",
+      "components": {
+        "UiPlace": {},
+        "UiSlot": {
+          "image": "items.png",
+          "area": [32, 0, 16, 16],
+          "smooth": false,
+          "count": 2,
+          "action": "make floor"
+        },
+        "UiTip": {"title": "Floor", "text": "4 wood and 2 stone"}
+      }
+    },
+    {
+      "id": "make-wall",
+      "parent": "craft",
+      "components": {
+        "UiPlace": {},
+        "UiSlot": {
+          "image": "items.png",
+          "area": [48, 0, 16, 16],
+          "smooth": false,
+          "count": 2,
+          "action": "make wall"
+        },
+        "UiTip": {"title": "Wall", "text": "6 wood"}
+      }
+    },
+    {
+      "id": "make-doorway",
+      "parent": "craft",
+      "components": {
+        "UiPlace": {},
+        "UiSlot": {
+          "image": "items.png",
+          "area": [64, 0, 16, 16],
+          "smooth": false,
+          "count": 1,
+          "action": "make doorway"
+        },
+        "UiTip": {"title": "Doorway", "text": "5 wood"}
+      }
+    },
+    {
+      "id": "make-chest",
+      "parent": "craft",
+      "components": {
+        "UiPlace": {},
+        "UiSlot": {
+          "image": "items.png",
+          "area": [80, 0, 16, 16],
+          "smooth": false,
+          "count": 1,
+          "action": "make chest"
+        },
+        "UiTip": {"title": "Chest", "text": "8 wood"}
+      }
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 //! From the entities to a [`Ui`] tree.
+use super::slots::SlotAt;
 use super::{ROW_HEIGHT, UiEntities};
 use quasar_components::ui::*;
 use quasar_ecs::prelude::*;
@@ -20,6 +21,106 @@ pub enum Kind {
     Toggle(UiToggle),
     TextBox(UiTextBox),
     Choice(UiChoice),
+    Slot(Box<Shown>),
+}
+
+/// What a slot looks like.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    /// The slot of an inventory it is, if it isn't a button.
+    pub at: Option<SlotAt>,
+    pub action: String,
+    pub image: String,
+    pub area: [f32; 4],
+    pub smooth: bool,
+    pub count: u32,
+    /// Shown for something without a picture.
+    pub letters: String,
+    pub selected: bool,
+    pub color: [f32; 4],
+    pub select_color: [f32; 4],
+    pub radius: f32,
+    pub enabled: bool,
+}
+
+/// Width and height of a slot that doesn't say, in points.
+const SLOT_SIZE: f32 = 56.0;
+
+/// A slot, and the tip of what is in it.
+fn slot(slot: &UiSlot, entities: &UiEntities) -> (Kind, Option<UiTip>) {
+    let mut shown = Shown {
+        at: None,
+        action: slot.action.clone(),
+        image: slot.image.clone(),
+        area: slot.area,
+        smooth: slot.smooth,
+        count: slot.count,
+        letters: String::new(),
+        selected: slot.selected,
+        color: slot.color,
+        select_color: slot.select_color,
+        radius: slot.radius,
+        enabled: slot.enabled,
+    };
+    if slot.entity.is_none() && slot.inventory.is_empty() {
+        return (Kind::Slot(Box::new(shown)), None);
+    }
+    shown.count = 0;
+    shown.image.clear();
+    let mut tip = None;
+    let entity = slot
+        .entity
+        .or_else(|| entities.inventory_of(&slot.inventory));
+    let inventory = entity.and_then(|e| Some((e, entities.inventory(e)?)));
+    if let Some((entity, inventory)) = inventory
+        && slot.slot < inventory.size
+    {
+        shown.at = Some(SlotAt {
+            entity,
+            slot: slot.slot,
+        });
+        if let Some(stack) = inventory.get(slot.slot) {
+            shown.count = stack.count;
+            let kinds = entities.kinds();
+            let name = kinds.name(&stack.item);
+            let kind = kinds.get(&stack.item);
+            if let Some(kind) = kind {
+                shown.image.clone_from(&kind.image);
+                (shown.area, shown.smooth) = (kind.area, kind.smooth);
+            }
+            if shown.image.is_empty() {
+                shown.letters = name.chars().take(3).collect();
+            }
+            tip = Some(UiTip::new(name, kind.map_or("", |k| &k.tip)));
+        }
+    }
+    (Kind::Slot(Box::new(shown)), tip)
+}
+
+/// The slots of a [`UiSlots`], one after another.
+fn slots(all: &UiSlots, entities: &UiEntities) -> impl Iterator<Item = UiSlot> {
+    let entity = all.entity.or_else(|| entities.inventory_of(&all.inventory));
+    let size = entity.and_then(|e| Some(entities.inventory(e)?.size));
+    let rest = size.map_or(all.count, |s| s.saturating_sub(all.first));
+    let count = if all.count == 0 {
+        rest
+    } else {
+        rest.min(all.count)
+    };
+    let look = UiSlot {
+        inventory: all.inventory.clone(),
+        entity,
+        color: all.color,
+        select_color: all.select_color,
+        radius: all.radius,
+        ..UiSlot::default()
+    };
+    let (first, selected) = (all.first, all.selected);
+    (first..first.saturating_add(count)).map(move |slot| UiSlot {
+        slot,
+        selected: selected == Some(slot),
+        ..look.clone()
+    })
 }
 
 impl Kind {
@@ -32,6 +133,7 @@ impl Kind {
                 | Self::Toggle(_)
                 | Self::TextBox(_)
                 | Self::Choice(_)
+                | Self::Slot(_)
         )
     }
 
@@ -43,6 +145,7 @@ impl Kind {
             Self::Toggle(t) => &t.action,
             Self::TextBox(t) => &t.action,
             Self::Choice(c) => &c.action,
+            Self::Slot(s) => &s.action,
             _ => "",
         }
     }
@@ -54,6 +157,7 @@ impl Kind {
             Self::Toggle(t) => t.enabled,
             Self::TextBox(t) => t.enabled,
             Self::Choice(c) => c.enabled,
+            Self::Slot(s) => s.enabled,
             _ => true,
         }
     }
@@ -67,15 +171,20 @@ pub struct Spec {
     pub parent: Option<usize>,
     pub place: UiPlace,
     pub kind: Kind,
+    /// 0 for the entity itself; the slots of a [`UiSlots`] count from 1.
+    pub part: u32,
+    pub tip: Option<UiTip>,
 }
 
 /// The entities to show, panels before what is in them, back to front.
 pub fn collect(entities: &UiEntities) -> Vec<Spec> {
-    struct Found {
+    struct Found<'a> {
         entity: Entity,
         parent: Option<Entity>,
         place: UiPlace,
         kind: Kind,
+        tip: Option<UiTip>,
+        slots: Option<&'a UiSlots>,
         /// Where it is in the scene.
         path: Vec<u32>,
     }
@@ -86,7 +195,9 @@ pub fn collect(entities: &UiEntities) -> Vec<Spec> {
         if place.hidden {
             continue;
         }
-        let (panel, label, button, picture, bar, slider, toggle, text_box, choice) = parts;
+        let (panel, label, button, picture, bar, slider, toggle, text_box, choice, one, many) =
+            parts;
+        let mut tip = None;
         let kind = None
             .or_else(|| panel.map(|c| Kind::Panel(c.clone())))
             .or_else(|| button.map(|c| Kind::Button(c.clone())))
@@ -94,10 +205,26 @@ pub fn collect(entities: &UiEntities) -> Vec<Spec> {
             .or_else(|| toggle.map(|c| Kind::Toggle(c.clone())))
             .or_else(|| text_box.map(|c| Kind::TextBox(c.clone())))
             .or_else(|| choice.map(|c| Kind::Choice(c.clone())))
+            .or_else(|| {
+                let (kind, of_item) = slot(one?, entities);
+                tip = of_item;
+                Some(kind)
+            })
+            .or_else(|| {
+                many.map(|c| {
+                    Kind::Panel(UiPanel {
+                        columns: c.columns,
+                        gap: c.gap,
+                        ..UiPanel::invisible(UiLayout::Grid)
+                    })
+                })
+            })
             .or_else(|| label.map(|c| Kind::Label(c.clone())))
             .or_else(|| bar.map(|c| Kind::Bar(*c)))
             .or_else(|| picture.map(|c| Kind::Picture(c.clone())));
         let Some(kind) = kind else { continue };
+        let slots = many.filter(|_| panel.is_none() && matches!(kind, Kind::Panel(_)));
+        let tip = tip.or_else(|| entities.tips.get(entity).ok().cloned());
         let mut path = Vec::new();
         let mut parent = None;
         let mut at = entity;
@@ -129,6 +256,8 @@ pub fn collect(entities: &UiEntities) -> Vec<Spec> {
             parent,
             place,
             kind,
+            tip,
+            slots,
             path,
         });
     }
@@ -152,7 +281,21 @@ pub fn collect(entities: &UiEntities) -> Vec<Spec> {
             parent,
             place: f.place,
             kind: f.kind,
+            part: 0,
+            tip: f.tip,
         });
+        let Some(all) = f.slots else { continue };
+        for (one, part) in slots(all, entities).zip(1..) {
+            let (kind, tip) = slot(&one, entities);
+            specs.push(Spec {
+                entity: f.entity,
+                parent: Some(index),
+                place: UiPlace::default().with_size(all.size, all.size),
+                kind,
+                part,
+                tip,
+            });
+        }
     }
     specs
 }
@@ -188,7 +331,9 @@ fn natural(kind: &Kind, measure: &dyn TextMeasure, image: impl Fn(&str) -> Vec2)
         Kind::Panel(_) | Kind::Label(_) => return None,
         Kind::Button(b) => Vec2::new(wide(&b.text, b.size) + b.size * 1.6, b.size * 2.1),
         Kind::Picture(p) if p.image.is_empty() => Vec2::new(64.0, 64.0),
+        Kind::Picture(p) if p.area[2] > 0.0 => Vec2::new(p.area[2], p.area[3]),
         Kind::Picture(p) => image(&p.image),
+        Kind::Slot(_) => Vec2::new(SLOT_SIZE, SLOT_SIZE),
         Kind::Bar(_) => Vec2::new(200.0, 18.0),
         Kind::Slider(_) => Vec2::new(220.0, 28.0),
         Kind::Toggle(t) => {
@@ -235,6 +380,10 @@ fn widget(entity: Entity, kind: &Kind) -> Widget {
         Kind::Button(b) => Widget::Button {
             text: plain(&b.text),
             action: Some(ActionId::new(entity.to_bits())),
+        },
+        Kind::Slot(s) => Widget::Button {
+            text: plain(&s.letters),
+            action: s.at.is_none().then(|| ActionId::new(entity.to_bits())),
         },
         Kind::Picture(_) | Kind::Bar(_) => Widget::Spacer,
         Kind::Slider(s) => Widget::Slider {
@@ -335,7 +484,11 @@ pub fn build(
             Some(parent) => ui.add_child(parent, widget, item).expect("made before it"),
             None => ui.add_root(widget, item, Layer::Normal, false),
         };
-        let _ = ui.set_key(id, Some(spec.entity.to_bits().to_string()));
+        let mut key = spec.entity.to_bits().to_string();
+        if spec.part > 0 {
+            key += &format!(":{}", spec.part);
+        }
+        let _ = ui.set_key(id, Some(key));
         let _ = ui.set_enabled(id, spec.kind.enabled());
         let _ = ui.set_paint_overflow(id, true);
         let _ = ui.set_content_size(id, natural);

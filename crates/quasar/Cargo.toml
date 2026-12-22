@@ -50,6 +50,8 @@ navigation = ["nav", "systems", "quasar-systems/navigation"]
 text = ["dep:quasar-text"]
 system-fonts = ["text", "quasar-text/system-fonts"]
 ui = ["dep:quasar-ui"]
+# Pieces that preview, snap and are placed. Needs `physics-2d` or `physics-3d` too.
+building = ["systems", "scene", "quasar-systems/building"]
 # The on-screen UI components (`UiPanel`, `UiButton`...).
 game-ui = ["ui", "systems", "quasar-systems/ui"]
 audio = ["dep:quasar-audio"]
@@ -62,6 +64,8 @@ frame = ["dep:quasar-frame"]
 png = ["frame", "quasar-frame?/png"]
 render-2d = ["dep:quasar-render-2d"]
 render-3d = ["dep:quasar-render-3d"]
+# Sprite sheets and their animations. `render` includes it.
+sprites = ["systems", "quasar-systems/sprites"]
 tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap"]
 voxel = ["dep:quasar-voxel"]
 voxel-mesh = ["dep:quasar-voxel-mesh"]
@@ -72,7 +76,7 @@ reflect = ["dep:quasar-reflect", "quasar-reflect/tools", "tools"]
 scene = ["dep:quasar-scene", "quasar-scene/ecs", "quasar-scene/tools", "reflect"]
 components = ["dep:quasar-components", "reflect"]
 # What makes the components work; its parts are `physics-2d`, `physics-3d`,
-# `navigation`, `sound`, `tilemap` and `game-ui`.
+# `navigation`, `building`, `sound`, `tilemap`, `sprites` and `game-ui`.
 systems = ["dep:quasar-systems", "components"]
 world = ["dep:quasar-world", "quasar-world/runtime", "components"]
 voxel-world = ["dep:quasar-voxel-world", "world", "voxel"]
@@ -81,7 +85,7 @@ bridge = ["dep:quasar-bridge", "world", "tools"]
 render-graph = ["dep:quasar-render-graph", "quasar-render-graph/runtime", "frame"]
 # The standard renderer: draws the built-in Camera, Mesh, Sprite, Light and
 # Text components and the on-screen UI in the game window and the editor's viewport.
-render = ["render-graph", "quasar-render-graph/standard", "quasar-render-graph/window", "components", "game-ui", "render-3d", "window", "app"]
+render = ["render-graph", "quasar-render-graph/standard", "quasar-render-graph/window", "components", "game-ui", "sprites", "render-3d", "window", "app"]
 replicate = ["dep:quasar-replicate", "net"]
 script = ["dep:quasar-script", "quasar-script/runtime"]
 memory = ["dep:quasar-memory"]

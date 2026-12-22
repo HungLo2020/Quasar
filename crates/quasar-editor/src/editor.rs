@@ -1139,6 +1139,22 @@ impl Editor {
                     .map_err(|e| format!("{path}: {e}"))?;
                 Ok(json!({ "path": path, "clips": clips }))
             }
+            #[cfg(feature = "tools")]
+            A::AssetSheet {
+                path,
+                width,
+                height,
+                margin,
+                spacing,
+            } => {
+                let path = refs::clean_asset_path(&path)?;
+                let frame = [width, height];
+                let (file, frames) =
+                    crate::assets::make_sheet(self.assets_root(), &path, frame, margin, spacing)?;
+                Ok(json!({ "path": file, "frames": frames }))
+            }
+            #[cfg(not(feature = "tools"))]
+            A::AssetSheet { .. } => Err("asset.sheet needs the feature `tools`".into()),
             A::AssetReferences { path } => {
                 let path = refs::clean_asset_path(&path)?;
                 let open = refs::references(self.scene(), &path);
@@ -1215,14 +1231,32 @@ impl Editor {
                 let path = refs::clean_asset_path(&path)?;
                 let kind = Placeable::of(&path).ok_or_else(|| {
                     format!(
-                        "'{path}' can't be added to a scene: only models (.glb, .gltf), pictures (.png), tile maps (.tmj, .tilemap.json), effects (.particles.json) and scenes (.scene.json) can"
+                        "'{path}' can't be added to a scene: only models (.glb, .gltf), pictures (.png), sprite sheets (.sprites.json), tile maps (.tmj, .tilemap.json), effects (.particles.json) and scenes (.scene.json) can"
                     )
                 })?;
+                let mut plays = false;
                 let content = match kind {
                     Placeable::Scene => None,
                     Placeable::Model => Some(("Mesh", json!({"shape": {"model": path}}))),
                     Placeable::TileMap => Some(("TileMap", json!({"map": path}))),
                     Placeable::Particles => Some(("Particles", json!({"file": path}))),
+                    Placeable::Sheet => {
+                        let file = self.assets_root.join(&path);
+                        let frame = std::fs::read(&file)
+                            .ok()
+                            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                            .map(|sheet| sheet["frame"].clone());
+                        let side = |i: usize| frame.as_ref().and_then(|f| f[i].as_f64());
+                        let shape = match (side(0), side(1)) {
+                            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => w / h,
+                            _ => 1.0,
+                        };
+                        let width = (shape * 1000.0).round() / 1000.0;
+                        if crate::assets::clips(&file).is_ok_and(|c| !c.is_empty()) {
+                            plays = self.schema.known("Animation");
+                        }
+                        Some(("Sprite", json!({"image": path, "size": [width, 1.0]})))
+                    }
                     Placeable::Picture => {
                         // One unit tall, as wide as the picture's shape asks.
                         let (w, h) = crate::assets::png_size(&self.assets_root.join(&path))
@@ -1276,6 +1310,13 @@ impl Editor {
                         },
                     },
                 ];
+                if plays {
+                    commands.push(EditCommand::SetComponent {
+                        id: id.clone(),
+                        component: "Animation".into(),
+                        value: self.schema.default_value("Animation").unwrap_or(json!({})),
+                    });
+                }
                 // Models and pictures need a place to be drawn at.
                 let at = at.or((kind != Placeable::Scene).then_some([0.0; 3]).map(|local| {
                     parent
