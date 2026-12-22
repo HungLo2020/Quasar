@@ -231,8 +231,6 @@ fn dig(grids: Res<VoxelGrids>, mut voxels: Query<(&mut Voxels, &GlobalTransform)
 }
 ```
 
-`in_box` lists those near a place.
-
 **What it costs.** One that lies still sleeps: no physics, no colliders, no
 geometry, until something touches it, its blocks change, or the ground under it
 does. An edit builds the colliders and pictures of the chunks it changed again,
