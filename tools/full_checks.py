@@ -554,6 +554,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo run --locked --release -p quasar-voxel --example propagation_benchmark -- --check
                     cargo run --locked --release -p quasar-voxel-mesh --example mesh_benchmark -- --check
                     cargo run --locked --release -p quasar-voxel-view --example traversal_benchmark -- --check
+                    CARGO_PROFILE_RELEASE_LTO=off cargo run --locked --release -p quasar-voxel-view --example traversal_benchmark -- --check
                 """,
             ),
             named(

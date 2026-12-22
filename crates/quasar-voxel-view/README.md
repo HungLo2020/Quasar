@@ -8,8 +8,8 @@ stream, which LOD to show, and where geometry lives on the GPU.
   policy hooks, with a per-chunk game payload passed to the hooks and
   returned with each visit) with frustum and range tests, over chunk
   nodes linked to their face neighbours (about 0.5 ms for 11,000 visible
-  chunks; `examples/traversal_benchmark.rs` keeps it within about 1.1x of
-  a hand-written slot-linked traversal).
+  chunks; `examples/traversal_benchmark.rs` compares it with a hand-written
+  slot-linked traversal: 1.0x to 1.15x its time).
 * `streaming`: ordered load/unload plans around viewers with budgets.
 * `far`: level-of-detail tiles that double in size per level, covering the
   ground beyond the loaded area without overlap or holes, with pluggable

@@ -280,9 +280,11 @@ and diff them. `Recording::compare` reports the first differing byte.
   traversal touched. `cargo run --release -p quasar-voxel-view --example
   traversal_benchmark` runs a camera-relative policy over 65 x 65 x 24 and
   33 x 33 x 24 section worlds and checks the visits against a hand-written,
-  slot-linked traversal (run in alternating order): identical visits, about
-  1.1x its time (1.07x to 1.11x in the open, in caves, over sealed ground and
-  in the small world); `--check` (in the full checks) fails above 1.3x.
+  slot-linked traversal (run in alternating order): identical visits, 1.0x to
+  1.15x its time, with a frustum policy and with one that costs next to
+  nothing, with and without link-time optimization; `--check` (in the full
+  checks) fails above 1.3x. Mark policy hooks and their helpers `#[inline]`
+  if they live in another module than the call to the traversal.
 - `StreamingPlanner` turns viewers and budgets into ordered generate, mesh
   and evict work.
 - `LodSelector` picks octree nodes for density volumes, with two-sided

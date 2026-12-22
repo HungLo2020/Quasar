@@ -224,7 +224,9 @@ pub fn chunk_connectivity<L: ChunkLayout, T: Value>(
 /// `u32` stored with [`VisibilityGraph::set_with`], 0 by default), so a
 /// game can index its own per-chunk data instead of looking the chunk up
 /// in every hook. The `_with` forms default to the plain ones; override
-/// whichever fits.
+/// whichever fits. Mark hooks (and what they call) `#[inline]` when they live
+/// in another module than the traversal's caller: they run once per chunk or
+/// neighbour, so in a build without link-time optimization the calls show.
 pub trait TraversalPolicy {
     /// Order in which a chunk's neighbours are queued.
     fn face_order(&self) -> [Face; 6] {
@@ -390,6 +392,7 @@ impl VisibilityGraph {
     /// is asked at most once per chunk, so it must not change its answer
     /// during a traversal. Same as [`traverse_from`](Self::traverse_from)
     /// with the one seed `(start, 0)`.
+    #[inline]
     pub fn traverse(&mut self, start: IVec3, policy: &impl TraversalPolicy) -> Vec<IVec3> {
         self.traverse_from(&[(start, 0)], policy)
     }
@@ -402,6 +405,7 @@ impl VisibilityGraph {
     /// [`accumulate_entries`](TraversalPolicy::accumulate_entries) its
     /// entry faces add up). Use it for a camera outside the loaded world:
     /// seed the boundary layer in the order the game defines.
+    #[inline]
     pub fn traverse_from(
         &mut self,
         seeds: &[(IVec3, u8)],
@@ -414,6 +418,7 @@ impl VisibilityGraph {
 
     /// Like [`traverse_from`](Self::traverse_from), but fills `out` (cleared
     /// first) with each visit's chunk and payload, reusing its memory.
+    #[inline]
     pub fn traverse_into(
         &mut self,
         seeds: &[(IVec3, u8)],
@@ -427,6 +432,9 @@ impl VisibilityGraph {
     /// Like [`traverse_into`](Self::traverse_into), but calls `visit` for each
     /// visited chunk as it is reached, in visit order, instead of filling a
     /// list. Cheapest when the game keeps a list of its own.
+    // `inline` compiles the walk beside the policy it is used with. Without
+    // it, a build without link-time optimization leaves every hook a call.
+    #[inline]
     pub fn traverse_each(
         &mut self,
         seeds: &[(IVec3, u8)],

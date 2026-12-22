@@ -11,11 +11,15 @@
 //! `exits` = faces connected to an entry face and pointing away from the
 //! camera, entries accumulated. The policy reads the game's own per-section
 //! data through the payload stored with each mask. The reference does the
-//! same with neighbour links between section slots and no hashing at all.
+//! same with everything about a section in one record, neighbour links
+//! included, and no hashing at all. The "cheap policy" cases replace the
+//! frustum by a few integer sums, so that the walk itself is what's measured.
 //! Both must visit the same sections in the same order. Prints JSON; with
 //! `--check`, exits non-zero when the visits differ or the graph is more
-//! than 1.3x slower (median of 201 traversals each, run in alternating
-//! order; it is about 1.1x on a quiet machine).
+//! than 1.3x slower (medians, run in alternating order; it is 1.0x to 1.15x
+//! on a quiet machine). The full checks also run it with
+//! `CARGO_PROFILE_RELEASE_LTO=off`, the build in which hooks that are not
+//! inlined show most.
 use quasar_core::Rng;
 use quasar_math::{IVec3, Vec3, look_at, perspective};
 use quasar_voxel::Face;
@@ -23,7 +27,9 @@ use quasar_voxel_view::{ChunkFrustum, Connectivity, TraversalPolicy, VisibilityG
 use std::time::Instant;
 
 const HEIGHT: i32 = 24;
-const ROUNDS: usize = 201;
+const ROUNDS: usize = 101;
+/// Traversals per measurement.
+const REPEAT: u32 = 4;
 const EDGE: usize = 16;
 const ORDER: [Face; 6] = [
     Face::NegY,
@@ -138,19 +144,19 @@ fn exits(entered: u8, mask: Connectivity, chunk: IVec3, camera: IVec3) -> u8 {
 }
 
 /// The game policy over the graph: payload = section slot.
-struct Policy<'a> {
+struct Policy<'a, S> {
     world: &'a World,
-    frustum: &'a ChunkFrustum,
+    sees: S,
     camera: IVec3,
 }
 
-impl TraversalPolicy for Policy<'_> {
+impl<S: Fn(IVec3) -> bool> TraversalPolicy for Policy<'_, S> {
     fn face_order(&self) -> [Face; 6] {
         ORDER
     }
     #[inline]
     fn admit_with(&self, _: IVec3, payload: u32) -> bool {
-        self.frustum.contains(self.world.coords[payload as usize])
+        (self.sees)(self.world.coords[payload as usize])
     }
     fn admit_seed_with(&self, _: IVec3, _: u32) -> bool {
         true
@@ -169,63 +175,82 @@ impl TraversalPolicy for Policy<'_> {
     }
 }
 
-/// The hand-written traversal's per-traversal state.
+/// A section of the hand-written traversal: all it needs in one record.
+#[derive(Clone)]
+struct Section {
+    at: IVec3,
+    links: [u32; 6],
+    mask: Connectivity,
+    entered: u8,
+    mark: u32,
+    queued: u32,
+}
+
+/// The hand-written traversal.
 struct Reference {
-    marks: Vec<u32>,
-    queued: Vec<u32>,
-    entered: Vec<u8>,
+    sections: Vec<Section>,
     epoch: u32,
     queue: Vec<u32>,
 }
 
 impl Reference {
-    fn run(&mut self, world: &World, frustum: &ChunkFrustum, start: u32, camera: IVec3) {
+    fn new(world: &World) -> Self {
+        let sections = (0..world.coords.len()).map(|i| Section {
+            at: world.coords[i],
+            links: world.links[i],
+            mask: world.masks[i],
+            entered: 0,
+            mark: 0,
+            queued: 0,
+        });
+        Self {
+            sections: sections.collect(),
+            epoch: 0,
+            queue: Vec::new(),
+        }
+    }
+
+    fn run(&mut self, sees: impl Fn(IVec3) -> bool, start: u32, camera: IVec3) {
         self.epoch += 2;
         let (visited, rejected) = (self.epoch, self.epoch + 1);
         self.queue.clear();
-        self.marks[start as usize] = visited;
-        self.queued[start as usize] = 0;
-        self.entered[start as usize] = 0;
+        let first = &mut self.sections[start as usize];
+        (first.mark, first.queued, first.entered) = (visited, 0, 0);
         self.queue.push(start);
         let mut head = 0;
         while head < self.queue.len() {
-            let here = self.queue[head] as usize;
+            let here = &self.sections[self.queue[head] as usize];
             head += 1;
-            let out = exits(
-                self.entered[here],
-                world.masks[here],
-                world.coords[here],
-                camera,
-            );
+            let out = exits(here.entered, here.mask, here.at, camera);
             if out == 0 {
                 continue;
             }
+            let links = here.links;
             for face in ORDER {
                 if out & face.bit() == 0 {
                     continue;
                 }
-                let next = world.links[here][face.index()];
+                let next = links[face.index()];
                 if next == NONE {
                     continue;
                 }
-                let n = next as usize;
-                let mark = self.marks[n];
-                if mark == visited {
-                    if self.queued[n] as usize >= head {
-                        self.entered[n] |= face.opposite().bit();
+                let section = &mut self.sections[next as usize];
+                if section.mark == visited {
+                    if section.queued as usize >= head {
+                        section.entered |= face.opposite().bit();
                     }
                     continue;
                 }
-                if mark == rejected {
+                if section.mark == rejected {
                     continue;
                 }
-                if !frustum.contains(world.coords[n]) {
-                    self.marks[n] = rejected;
+                if !sees(section.at) {
+                    section.mark = rejected;
                     continue;
                 }
-                self.marks[n] = visited;
-                self.queued[n] = self.queue.len() as u32;
-                self.entered[n] = face.opposite().bit();
+                section.mark = visited;
+                section.queued = self.queue.len() as u32;
+                section.entered = face.opposite().bit();
                 self.queue.push(next);
             }
         }
@@ -237,71 +262,93 @@ fn median(mut v: Vec<f64>) -> f64 {
     v[v.len() / 2]
 }
 
+/// One world, view and pair of traversals, measured in turns.
+struct Case {
+    visits: usize,
+    same_visits: bool,
+    graph_ms: f64,
+    reference_ms: f64,
+}
+
+fn measure(world: &World, camera: IVec3, sees: impl Fn(IVec3) -> bool + Copy) -> Case {
+    let mut graph = VisibilityGraph::new();
+    for (i, (&c, &mask)) in world.coords.iter().zip(&world.masks).enumerate() {
+        graph.set_with(c, mask, i as u32);
+    }
+    let policy = Policy {
+        world,
+        sees,
+        camera,
+    };
+    let mut reference = Reference::new(world);
+    let start = slot_of(world.half, camera).unwrap();
+    let mut visits: Vec<u32> = Vec::new();
+    let (mut graph_ms, mut reference_ms) = (Vec::new(), Vec::new());
+    // Alternate which runs first, so neither gets the other's warm
+    // caches every time.
+    for round in 0..ROUNDS {
+        for graph_turn in [round % 2 == 0, round % 2 == 1] {
+            let t = Instant::now();
+            for _ in 0..REPEAT {
+                if graph_turn {
+                    visits.clear();
+                    graph.traverse_each(&[(camera, 0)], &policy, |v| visits.push(v.payload));
+                } else {
+                    reference.run(sees, start, camera);
+                }
+            }
+            let ms = t.elapsed().as_secs_f64() * 1e3 / f64::from(REPEAT);
+            if graph_turn {
+                graph_ms.push(ms);
+            } else {
+                reference_ms.push(ms);
+            }
+        }
+    }
+    Case {
+        visits: visits.len(),
+        same_visits: visits == reference.queue,
+        graph_ms: median(graph_ms),
+        reference_ms: median(reference_ms),
+    }
+}
+
 fn main() {
     let check = std::env::args().any(|a| a == "--check");
     let mut ok = true;
     let mut cases = Vec::new();
-    for (name, half, ground) in [
-        ("open", 32, Ground::Solid),
-        ("caves", 32, Ground::Caves),
-        ("sealed", 32, Ground::Sealed),
-        ("small", 16, Ground::Solid),
+    for (name, half, ground, cheap) in [
+        ("open", 32, Ground::Solid, false),
+        ("caves", 32, Ground::Caves, false),
+        ("sealed", 32, Ground::Sealed, false),
+        ("small", 16, Ground::Solid, false),
+        ("open, cheap policy", 32, Ground::Solid, true),
+        ("sealed, cheap policy", 32, Ground::Sealed, true),
+        ("small, cheap policy", 16, Ground::Solid, true),
     ] {
-        let caves = ground == Ground::Caves;
         let world = world(half, ground);
         // Camera: above the ground in the open case, inside it for caves.
-        let eye = if caves {
-            Vec3::new(8.0, 4.5 * EDGE as f32, 8.0)
-        } else {
-            Vec3::new(8.0, 12.5 * EDGE as f32, 8.0)
-        };
+        let height = if ground == Ground::Caves { 4.5 } else { 12.5 };
+        let eye = Vec3::new(8.0, height * EDGE as f32, 8.0);
         let camera = (eye / EDGE as f32).floor().as_ivec3();
-        let view = look_at(eye, eye + Vec3::new(1.0, -0.25, 0.35), Vec3::Y).unwrap();
-        let projection = perspective(70f32.to_radians(), 16.0 / 9.0, 0.05, 600.0).unwrap();
-        let frustum = ChunkFrustum::new(projection * view, EDGE, eye, 600.0);
-        let mut graph = VisibilityGraph::new();
-        for (i, (&c, &mask)) in world.coords.iter().zip(&world.masks).enumerate() {
-            graph.set_with(c, mask, i as u32);
-        }
-        let policy = Policy {
-            world: &world,
-            frustum: &frustum,
-            camera,
+        let case = if cheap {
+            // Half the horizon, in whole sections.
+            measure(&world, camera, |c: IVec3| {
+                let d = c - camera;
+                d.x * d.x + d.z * d.z <= 32 * 32 && 2 * d.x + d.z >= -2
+            })
+        } else {
+            let view = look_at(eye, eye + Vec3::new(1.0, -0.25, 0.35), Vec3::Y).unwrap();
+            let projection = perspective(70f32.to_radians(), 16.0 / 9.0, 0.05, 600.0).unwrap();
+            let frustum = ChunkFrustum::new(projection * view, EDGE, eye, 600.0);
+            measure(&world, camera, |c| frustum.contains(c))
         };
-        let n = world.coords.len();
-        let mut reference = Reference {
-            marks: vec![0; n],
-            queued: vec![0; n],
-            entered: vec![0; n],
-            epoch: 0,
-            queue: Vec::new(),
-        };
-        let start = slot_of(world.half, camera).unwrap();
-        let mut visits: Vec<u32> = Vec::new();
-        let (mut graph_ms, mut reference_ms) = (Vec::new(), Vec::new());
-        // Alternate which runs first, so neither gets the other's warm
-        // caches every time.
-        for round in 0..ROUNDS {
-            for graph_turn in [round % 2 == 0, round % 2 == 1] {
-                let t = Instant::now();
-                if graph_turn {
-                    visits.clear();
-                    graph.traverse_each(&[(camera, 0)], &policy, |v| visits.push(v.payload));
-                    graph_ms.push(t.elapsed().as_secs_f64() * 1e3);
-                } else {
-                    reference.run(&world, &frustum, start, camera);
-                    reference_ms.push(t.elapsed().as_secs_f64() * 1e3);
-                }
-            }
-        }
-        let same = visits == reference.queue;
-        let (g, r) = (median(graph_ms), median(reference_ms));
-        let ratio = g / r;
-        ok &= same && ratio <= 1.3;
+        let ratio = case.graph_ms / case.reference_ms;
+        ok &= case.same_visits && ratio <= 1.3;
         cases.push(format!(
-            "{{\"case\":\"{name}\",\"visits\":{},\"same_visits\":{same},\"graph_ms\":{g:.3},\
-             \"reference_ms\":{r:.3},\"ratio\":{ratio:.2}}}",
-            visits.len()
+            "{{\"case\":\"{name}\",\"visits\":{},\"same_visits\":{},\"graph_ms\":{:.3},\
+             \"reference_ms\":{:.3},\"ratio\":{ratio:.2}}}",
+            case.visits, case.same_visits, case.graph_ms, case.reference_ms
         ));
     }
     println!("[{}]", cases.join(",\n "));
