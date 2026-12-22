@@ -13,6 +13,7 @@
 //! tabs, undo and rust-analyzer see every change.
 use super::{CodeWorkspace, workspace};
 use crate::{ActionInfo, Editor};
+use quasar_document::Pos;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -582,7 +583,12 @@ fn write(ws: &mut CodeWorkspace, rel: &str, text: &str) -> Result<(), String> {
     if ws.files[i].text() == text {
         return Ok(());
     }
+    let new = ws.files[i].text().is_empty();
     ws.files[i].set_text(text);
+    if new {
+        // Read from the top, not from the end of what was written.
+        ws.files[i].go_to(Pos::new(0, 0));
+    }
     ws.sync_lsp(i);
     ws.save(i)?;
     Ok(())

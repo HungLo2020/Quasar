@@ -270,6 +270,18 @@ impl Editor {
         }
     }
 
+    /// The first `Sprite.layer` in front of the scene's tile maps, so that a
+    /// new sprite isn't hidden behind the ground.
+    pub(crate) fn front_layer(&self) -> i64 {
+        let maps = self.scene().nodes.iter().filter_map(|node| {
+            let map = node.components.get("TileMap")?;
+            let file = map["map"].as_str().filter(|file| !file.is_empty())?;
+            let layers = crate::assets::map_layers(&self.assets_root.join(file))?;
+            Some(map["layer"].as_i64().unwrap_or(0) + layers as i64)
+        });
+        maps.fold(0, i64::max)
+    }
+
     /// The edits that show the picture or sprite sheet `image` on the
     /// `Sprite` of node `id`. One that was a plain rectangle so far gets the
     /// size of the picture and its own colors.
@@ -895,7 +907,16 @@ impl Editor {
             .primary()
             .filter(|id| Some(*id) != selected.as_deref())
         {
-            self.state.level = crate::view::level_of(scene, id);
+            let level = crate::view::level_of(scene, id);
+            // A brush doesn't stay in the hand for a node it can't work on.
+            let tool = self.state.tool.as_ref().and_then(|t| self.plugins.tool(t));
+            let works = tool
+                .and_then(|t| t.component.as_ref())
+                .is_none_or(|c| scene.node(id).is_none_or(|n| n.components.contains_key(c)));
+            self.state.level = level;
+            if !works {
+                self.state.tool = None;
+            }
             self.show_play_level();
         }
         self.stats
@@ -1405,6 +1426,10 @@ impl Editor {
                 let sprite = |w, h| {
                     let size = self.pictures.size(w, h);
                     let mut fields = json!({"image": path, "size": size});
+                    let layer = self.front_layer();
+                    if layer > 0 {
+                        fields["layer"] = json!(layer);
+                    }
                     if self.pictures.pixel_art {
                         fields["smooth"] = json!(false);
                     }

@@ -238,6 +238,12 @@ impl Editor {
             components: complete(components),
             ..Node::default()
         });
+        if let Some(sprite) = node.components.get_mut("Sprite") {
+            let front = self.front_layer();
+            if front > sprite["layer"].as_i64().unwrap_or(0) {
+                sprite["layer"] = json!(front);
+            }
+        }
         if let Some(parent) = &parent {
             self.check_node(parent)?;
             if let Some(place) = moved(&node, &Xform::IDENTITY, &self.place(parent)) {

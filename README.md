@@ -158,7 +158,8 @@ control, action scripts and an MCP server for AI agents can do too; play mode,
 an asset browser, domain tools (tile maps, sprite sheets, particle effects, block worlds and structures
 with sculpt, copy and stamp tools, brush maps,
 animation clips) and plugins are included. Play runs the code you just wrote,
-and projects share their builds, so another one like it opens in seconds. See [docs/editor.md](docs/editor.md).
+and projects share their builds, so another one like it opens in seconds. See [docs/editor.md](docs/editor.md),
+or make [your first 2D game](docs/first-2d-game.md) step by step.
 Controller support is available through `quasar-input`'s optional
 `gilrs` backend and pure event API. Audio is provided by `quasar-audio`; see
 [the audio audit and feature matrix](docs/history/audio-audit.md) and

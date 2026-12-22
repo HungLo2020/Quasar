@@ -354,4 +354,14 @@ fn keys_copy_rename_and_add() {
     hand.enter();
     assert_eq!(hand.selection(), ["spotlight"], "after the realistic light");
     assert!(!hand.bench.add_open());
+    // Buttons go into the menu that is selected, and next to each other.
+    for name in ["menu", "button", "button"] {
+        hand.chord("shift+a");
+        hand.type_text(name);
+        hand.enter();
+    }
+    let parent = |id: &str| hand.editor.scene().node(id).unwrap().parent.clone();
+    assert_eq!(parent("button").as_deref(), Some("menu"));
+    assert_eq!(parent("button2").as_deref(), Some("menu"));
+    assert_eq!(parent("menu"), None);
 }

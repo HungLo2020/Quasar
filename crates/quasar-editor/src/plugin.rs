@@ -275,6 +275,9 @@ pub struct ViewportTool {
     pub paint: Option<ToolPaint>,
     /// Makes the window redraw while the tool's drawing moves.
     pub animation: Option<ToolAnimation>,
+    /// The component of the nodes it works on. Selecting another node puts
+    /// the tool down.
+    pub component: Option<String>,
 }
 
 impl ViewportTool {
@@ -289,7 +292,14 @@ impl ViewportTool {
             gesture: Arc::new(gesture),
             paint: None,
             animation: None,
+            component: None,
         }
+    }
+
+    /// See [`ViewportTool::component`].
+    pub fn for_component(mut self, component: impl Into<String>) -> Self {
+        self.component = Some(component.into());
+        self
     }
 
     pub fn with_paint(

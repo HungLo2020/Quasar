@@ -1324,10 +1324,52 @@ fn tile_maps_are_made_in_the_window() {
     let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
     act("tilemap.paint", json!({"cells": [[2, 0], [3, 0]]})).unwrap();
 
+    // Selecting something else puts the brush down.
+    assert_eq!(p.editor.state().tool.as_deref(), Some("tilemap.paint"));
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+    act("node.create", json!({"id": "other", "components": {}})).unwrap();
+    act("select", json!({"ids": ["other"]})).unwrap();
+    assert_eq!(p.editor.state().tool, None);
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+    act("tilemap.edit", json!({"node": "level"})).unwrap();
+    assert_eq!(p.editor.state().tool.as_deref(), Some("tilemap.paint"));
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+
     // Tiles in use stay; others can go.
     act("tilemap.tileset.add", json!({"image": "sign.png"})).unwrap();
     assert!(act("tilemap.tileset.remove", json!({"tileset": 0})).is_err());
     act("tilemap.tileset.remove", json!({"tileset": 1})).unwrap();
+    act("doc.save", json!({})).unwrap();
+    // Another level with these tiles knows which are solid.
+    let next = json!({"path": "two", "image": "sign.png", "tile_width": 16, "tile_height": 16});
+    act("tilemap.new", next).unwrap();
+    let two = std::fs::read_to_string(dir.path().join("two.tilemap.json")).unwrap();
+    assert!(two.contains("solid"), "{two}");
+    // A new sprite is in front of the map's layers.
+    act("asset.instance", json!({"path": "sign.png", "id": "sign"})).unwrap();
+    act("node.add", json!({"kind": "sprite", "id": "plain"})).unwrap();
+    for (id, layer) in [("sign", 2), ("plain", 2)] {
+        let layer = json!(layer);
+        assert_eq!(
+            p.editor.scene().get(&format!("{id}:Sprite.layer")),
+            Some(&layer)
+        );
+    }
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+    // Coming back to the first, the brush paints on the layer the level is
+    // on; the empty one comes before it.
+    act("tilemap.edit", json!({"path": "levels/one.tilemap.json"})).unwrap();
+    act("tilemap.layer.add", json!({"name": "sky", "index": 0})).unwrap();
+    act("tilemap.edit", json!({"path": "two.tilemap.json"})).unwrap();
+    act("tilemap.edit", json!({"path": "levels/one.tilemap.json"})).unwrap();
+    let at = json!({"cells": [[2, 0], [3, 0]], "gid": 3});
+    let painted = act("tilemap.paint", at).unwrap();
+    let doc = map(&p);
+    let tiles = quasar_editor::tools::tilemap::gid_at;
+    let layer = painted["layer"].as_u64().unwrap() as u32;
+    assert_eq!(tiles(&doc, layer, 2, 0), 3);
+    assert_ne!(doc.layers[0].id, layer);
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
     act("doc.save", json!({})).unwrap();
     let text = std::fs::read_to_string(dir.path().join("levels/one.tilemap.json")).unwrap();
     assert!(text.lines().all(|l| l.len() < 200), "{text}");
