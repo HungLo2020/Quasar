@@ -60,7 +60,7 @@ pub use skinning::{
 };
 use std::collections::{BTreeMap, HashMap};
 use submission::Visibility;
-pub use submission::{RenderWork, SubmissionConfig};
+pub use submission::{MAX_INSTANCES, RenderWork, SubmissionConfig};
 pub use surface::{
     DEFAULT_SURFACE_FRAGMENT_SHADER, EmissiveMap, NormalMap, SurfaceDraw3D, SurfaceMaterial,
     SurfaceRenderState3D,

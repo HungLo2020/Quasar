@@ -18,8 +18,11 @@ standard = [
     "dep:quasar-reflect",
     "dep:quasar-render-3d",
     "quasar-render-3d/model-assets",
+    "quasar-render-3d/visibility",
     "dep:quasar-assets",
     "quasar-assets/gltf",
+    "dep:quasar-animation",
+    "quasar-animation/model",
     "dep:quasar-text",
 ]
 # Composes into the window of `quasar_runtime::run_windowed`.
@@ -37,9 +40,10 @@ quasar-components = { workspace = true, optional = true }
 quasar-reflect = { workspace = true, optional = true }
 quasar-render-3d = { workspace = true, optional = true }
 quasar-assets = { workspace = true, optional = true }
+quasar-animation = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
 png.workspace = true
 
 [dev-dependencies]
-quasar-frame = { workspace = true, features = ["vulkan"] }
+quasar-frame = { workspace = true, features = ["vulkan", "png"] }
 quasar-math.workspace = true

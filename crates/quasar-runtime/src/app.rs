@@ -44,6 +44,10 @@ pub struct FrozenTick;
 /// through [`BetweenTicksWork`](crate::BetweenTicksWork).
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BetweenTicks;
+/// Before every `Frame`, for engine bookkeeping its systems rely on
+/// (where moving entities are drawn). Games normally use `Frame`.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PreFrame;
 /// Variable-rate work once per frame: cameras, UI, animation, audio.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Frame;
@@ -281,6 +285,7 @@ impl App {
             TickEnd.intern(),
             FrozenTick.intern(),
             BetweenTicks.intern(),
+            PreFrame.intern(),
             Frame.intern(),
             Extract.intern(),
             Render.intern(),
@@ -294,6 +299,7 @@ impl App {
         app.set_schedule_mode(Suspend, ScheduleMode::Ordered);
         app.set_schedule_mode(Render, ScheduleMode::SingleThreaded);
         app.set_schedule_mode(TickEnd, ScheduleMode::Ordered);
+        app.set_schedule_mode(PreFrame, ScheduleMode::Ordered);
         app.add_systems(Input, message_update_system);
         app
     }
@@ -583,6 +589,7 @@ impl App {
 
     /// The second half of a frame: `Frame`, `Extract` and `Render`.
     pub fn end_frame(&mut self) {
+        self.world.run_schedule(PreFrame);
         self.world.run_schedule(Frame);
         self.keep_input_for_tick();
         self.world.run_schedule(Extract);
@@ -593,6 +600,7 @@ impl App {
     /// The second half of a frame without `Render` (the windowed runner calls
     /// [`App::render`] separately).
     pub fn end_frame_without_render(&mut self) {
+        self.world.run_schedule(PreFrame);
         self.world.run_schedule(Frame);
         self.keep_input_for_tick();
         self.world.run_schedule(Extract);

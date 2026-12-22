@@ -36,14 +36,16 @@ fn shadow_visibility(light_index:i32,n:vec3<f32>,position:vec3<f32>,receives:boo
     for(var j=0;j<i32(shadows.info.x);j++) {
         let map=shadows.maps[j];if i32(map.settings.x)!=light_index {continue;}
         let projected=map.viewProjection*vec4<f32>(position+n*map.settings.w,1.);
-        if projected.w<=0. {return 1.;}
+        if projected.w<=0. {continue;}
         let p=projected.xyz/projected.w;var coord=p.xy*0.5+0.5;coord.y=1.-coord.y;
-        if p.z<0. || p.z>1. || any(coord<vec2<f32>(0.)) || any(coord>vec2<f32>(1.)) {return 1.;}
+        // A light may have several maps (cascades, cube faces): the first one
+        // that covers the point and its filter kernel decides.
+        let margin=vec2<f32>(map.sampling.x*map.sampling.y);
+        if p.z<0. || p.z>1. || any(coord<margin) || any(coord>1.-margin) {continue;}
         var sum=0.;var weight=0.;let radius=i32(map.sampling.y);
         for(var y=-radius;y<=radius;y++) {for(var x=-radius;x<=radius;x++) {
             let tap=coord+vec2<f32>(f32(x),f32(y))*map.sampling.x;
-            if any(tap<vec2<f32>(0.)) || any(tap>vec2<f32>(1.)) {sum+=1.;}
-            else {sum+=textureSampleCompareLevel(shadow_image,shadow_sampler,tap,i32(map.settings.y),p.z-map.settings.z);}
+            sum+=textureSampleCompareLevel(shadow_image,shadow_sampler,tap,i32(map.settings.y),p.z-map.settings.z);
             weight+=1.;
         }}
         return mix(1.,sum/weight,map.sampling.z);

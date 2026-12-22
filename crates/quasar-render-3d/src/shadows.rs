@@ -42,9 +42,10 @@ impl Default for ShadowSettings {
 pub struct ShadowConfig {
     /// Square map extent, 32..=4096 subject to device/memory limits.
     pub resolution: u32,
-    /// Maps per preparation, 1..=16. One map per directional/spot light.
+    /// Maps per preparation, 1..=16: one per view, so one for a spot light,
+    /// several for cascades or the faces around a point light.
     pub max_maps: usize,
-    /// Total caster draws across all maps in one preparation.
+    /// Total visible caster draws across all maps in one preparation.
     pub max_casters: usize,
     /// Budget per prepared depth array, including the minimum two layers.
     /// Applications bound outstanding native frames to control total GPU memory.
@@ -74,7 +75,9 @@ pub struct ShadowCaster<'a> {
     pub alpha_cutoff: f32,
     pub opacity: f32,
 }
-/// One explicit light-space view; no scene fitting, discovery or culling.
+/// One explicit light-space view; no scene fitting or discovery. A light may
+/// have several views (cascades, the six faces around a point light), listed
+/// best first: a receiver uses the first one that covers it.
 pub struct ShadowView<'a> {
     /// Index into each receiving pass's Lighting::lights slice.
     pub light_index: usize,
@@ -258,7 +261,7 @@ impl ShadowConfig {
             || self.resolution > gpu.device.limits().max_texture_dimension_2d
             || !(1..=16).contains(&self.max_maps)
             || self.max_maps.max(2) as u32 > gpu.device.limits().max_texture_array_layers
-            || !(1..=4096).contains(&self.max_casters)
+            || !(1..=MAX_INSTANCES).contains(&self.max_casters)
             || !self.raster_bias.slope_scale.is_finite()
             || self.raster_bias.slope_scale < 0.
             || self.raster_bias.constant < 0
@@ -442,19 +445,11 @@ impl ShadowRenderState3D {
     ) -> GraphicsResult<PreparedShadows> {
         checked(gpu, || {
             let total: usize = views.iter().map(|v| v.casters.len()).sum();
-            if self.released
-                || views.len() > self.config.max_maps
-                || total > self.config.max_casters
-                || total > self.submission.max_instances
-            {
-                return Err(error(
-                    "released shadow renderer or map/caster budget exceeded",
-                ));
+            if self.released || views.len() > self.config.max_maps {
+                return Err(error("released shadow renderer or map budget exceeded"));
             }
-            let mut light_indices = std::collections::BTreeSet::new();
             for v in views {
                 if v.light_index >= 4096
-                    || !light_indices.insert(v.light_index)
                     || !v.view_projection.finite()
                     || v.view_projection.0.iter().flatten().all(|x| *x == 0.)
                     || !v.settings.bias.is_finite()
@@ -537,6 +532,11 @@ impl ShadowRenderState3D {
                 }
                 stats.uniform_upload_bytes += data.len();
                 work.visible += count as usize;
+                if work.visible > self.config.max_casters
+                    || work.visible > self.submission.max_instances
+                {
+                    return Err(error("shadow caster budget exceeded"));
+                }
                 work.draws += batches.len();
                 stats.draws += batches.len();
                 if data.is_empty() {

@@ -1,0 +1,235 @@
+//! Smooth movement: entities are drawn between their last two ticks.
+//!
+//! A game ticks at a fixed rate, often below the screen's refresh rate.
+//! Drawn as they are, moving entities would step at the tick rate. Instead,
+//! what a tick moved is drawn on its way from where it was before that tick
+//! to where it is now. The simulation never sees this: [`Transform`] and
+//! [`GlobalTransform`] always hold the state of the last tick.
+//!
+//! Only movement made during a tick is smoothed. What `Frame` systems move
+//! (mouse look, a camera that follows every frame) is drawn exactly where
+//! they put it, and translation, rotation and scale are handled on their
+//! own, so a player that walks in ticks and looks around in frames does
+//! both without a stutter.
+//!
+//! [`DrawnTransforms`] says where an entity is drawn. A `Frame` system that
+//! follows something reads it from there; a renderer's `Extract` systems
+//! run after [`MotionSystems`] and do the same. [`Motion::jump`] makes a
+//! teleport instant, and [`SmoothMotion`] turns all of it off.
+use crate::transform::{GlobalTransform, Transform, propagate_transforms};
+use quasar_ecs::change_detection::{DetectChanges, Ref, Tick};
+use quasar_ecs::prelude::*;
+use quasar_math::Affine3A;
+use quasar_runtime::{Clock, ClockMode, FrameTime};
+use std::collections::HashMap;
+
+/// Whether entities are drawn between ticks (a resource, on by default).
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SmoothMotion(pub bool);
+
+impl Default for SmoothMotion {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// The systems in `Extract` that bring [`GlobalTransform`] and
+/// [`DrawnTransforms`] up to date. Run extraction after them.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MotionSystems;
+
+/// Remembers where an entity was before the tick. Every entity with a
+/// [`Transform`] has one.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Motion {
+    before: Option<Transform>,
+}
+
+impl Motion {
+    /// Call it when moving the entity somewhere else at once (a teleport,
+    /// a respawn), so it isn't drawn sliding there.
+    ///
+    /// ```
+    /// use quasar_components::{Motion, Transform};
+    /// use quasar_ecs::prelude::*;
+    /// fn respawn(mut players: Query<(&mut Transform, &mut Motion)>) {
+    ///     for (mut transform, mut motion) in &mut players {
+    ///         transform.translation = quasar_math::Vec3::ZERO;
+    ///         motion.jump();
+    ///     }
+    /// }
+    /// # let _ = respawn;
+    /// ```
+    pub fn jump(&mut self) {
+        self.before = None;
+    }
+}
+
+/// Where entities are drawn this frame (a resource).
+#[derive(Resource, Debug, Default)]
+pub struct DrawnTransforms {
+    /// What the last tick moved.
+    moved: HashMap<Entity, Step>,
+    /// World transforms that differ from [`GlobalTransform`].
+    drawn: HashMap<Entity, Affine3A>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Step {
+    from: Transform,
+    to: Transform,
+}
+
+impl Step {
+    /// `now` with everything the tick changed, and nothing changed since,
+    /// taken back to `alpha` of the way.
+    fn at(&self, now: &Transform, alpha: f32) -> Transform {
+        let mut out = *now;
+        if now.translation == self.to.translation {
+            out.translation = self.from.translation.lerp(self.to.translation, alpha);
+        }
+        if now.rotation == self.to.rotation {
+            out.rotation = self.from.rotation.slerp(self.to.rotation, alpha);
+        }
+        if now.scale == self.to.scale {
+            out.scale = self.from.scale.lerp(self.to.scale, alpha);
+        }
+        out
+    }
+}
+
+impl DrawnTransforms {
+    /// The world transform `entity` is drawn with; `global` is its own.
+    pub fn get(&self, entity: Entity, global: &GlobalTransform) -> GlobalTransform {
+        GlobalTransform(self.drawn.get(&entity).copied().unwrap_or(global.0))
+    }
+}
+
+/// `PreTick`: notes where everything that moved since the last tick is.
+pub(crate) fn before_tick(mut entities: Query<(&Transform, &mut Motion), Changed<Transform>>) {
+    for (transform, mut motion) in &mut entities {
+        motion.before = Some(*transform);
+    }
+}
+
+/// `TickEnd`: finds what the tick moved.
+pub(crate) fn after_tick(
+    mut entities: Query<
+        (Entity, &Transform, &mut Motion),
+        Or<(Changed<Transform>, Changed<Motion>)>,
+    >,
+    mut drawn: ResMut<DrawnTransforms>,
+) {
+    drawn.moved.clear();
+    drawn.drawn.clear();
+    for (entity, transform, mut motion) in &mut entities {
+        if let Some(from) = motion.before
+            && from != *transform
+        {
+            drawn.moved.insert(
+                entity,
+                Step {
+                    from,
+                    to: *transform,
+                },
+            );
+        }
+        if motion.before != Some(*transform) {
+            motion.before = Some(*transform);
+        }
+    }
+}
+
+/// How far between the last two ticks to draw. A clock that isn't running
+/// shows the last tick itself.
+fn alpha(world: &World) -> f32 {
+    let clock = world.resource::<Clock>();
+    let smooth = world.get_resource::<SmoothMotion>().copied();
+    if !smooth.unwrap_or_default().0
+        || clock.mode() != ClockMode::Running
+        || clock.is_sprinting()
+        || world.resource::<FrameTime>().frame == 0
+    {
+        return 1.0;
+    }
+    clock.interpolation().clamp(0.0, 1.0) as f32
+}
+
+/// Fills [`DrawnTransforms`] for this frame. `ComponentsPlugin` runs it at
+/// `PreFrame`, and again in `Extract` for what `Frame` moved.
+pub fn draw_transforms(world: &mut World) {
+    if !world.contains_resource::<DrawnTransforms>() {
+        return;
+    }
+    let mut state = world
+        .remove_resource::<DrawnTransforms>()
+        .unwrap_or_default();
+    state.drawn.clear();
+    let alpha = alpha(world);
+    if alpha < 1.0 && !state.moved.is_empty() {
+        // From the topmost moved entity down: everything below moves along.
+        let mut stack: Vec<(Entity, Affine3A)> = Vec::new();
+        for entity in state.moved.keys() {
+            let mut parent = world.get::<ChildOf>(*entity).map(ChildOf::parent);
+            let base = parent
+                .and_then(|p| world.get::<GlobalTransform>(p))
+                .map_or(Affine3A::IDENTITY, |g| g.0);
+            let mut top = true;
+            while let Some(p) = parent {
+                if state.moved.contains_key(&p) {
+                    top = false;
+                    break;
+                }
+                parent = world.get::<ChildOf>(p).map(ChildOf::parent);
+            }
+            if top {
+                stack.push((*entity, base));
+            }
+        }
+        while let Some((entity, base)) = stack.pop() {
+            let Some(now) = world.get::<Transform>(entity) else {
+                continue;
+            };
+            let local = match state.moved.get(&entity) {
+                Some(step) => step.at(now, alpha),
+                None => *now,
+            };
+            let global = base * local.affine();
+            state.drawn.insert(entity, global);
+            if let Some(children) = world.get::<Children>(entity) {
+                stack.extend(children.iter().map(|c| (c, global)));
+            }
+        }
+    }
+    world.insert_resource(state);
+}
+
+/// The change tick [`propagate_transforms`] last ran at in `PreFrame`.
+#[derive(Resource)]
+pub(crate) struct Propagated(Tick);
+
+/// `PreFrame`: propagates and notes when.
+pub(crate) fn frame_transforms(world: &mut World) {
+    propagate_transforms(world);
+    let now = world.increment_change_tick();
+    world.insert_resource(Propagated(now));
+    draw_transforms(world);
+}
+
+/// `Extract`: catches up with what other `Frame` systems moved. Worlds
+/// extracted without a frame (an editor showing a scene) set their own
+/// [`GlobalTransform`]s and are left alone.
+pub(crate) fn extract_transforms(world: &mut World) {
+    let Some(at) = world.get_resource::<Propagated>().map(|p| p.0) else {
+        return;
+    };
+    let now = world.change_tick();
+    let mut transforms = world.query::<Ref<Transform>>();
+    if transforms
+        .iter(world)
+        .any(|t| t.last_changed().is_newer_than(at, now))
+    {
+        propagate_transforms(world);
+    }
+    draw_transforms(world);
+}

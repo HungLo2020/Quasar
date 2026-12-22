@@ -1,6 +1,6 @@
 //! The standard renderer (feature `standard`): draws the built-in
 //! components of `quasar-components` ([`Camera`], [`Mesh`], [`Sprite`],
-//! [`Light`], [`Text`]) with no game code.
+//! [`Light`], [`Text`]) with no game code, and moves [`Animation`]s on.
 //!
 //! [`StandardRenderPlugin`] adds an `Extract` system that copies them into
 //! a [`StandardFrame`] each frame, and a [`RenderSetup`] whose composer
@@ -11,27 +11,35 @@
 //! [`StandardRenderPlugin::with_features`].
 //!
 //! Lit meshes and glTF models go through `quasar-render-3d`'s forward
-//! surface pipeline (directional, point and spot lights); unlit meshes,
+//! surface pipeline (directional, point and spot lights, with shadows); unlit meshes,
 //! sprites and text are drawn after them, transparent ones back to front.
 //! Images and models are read from [`AssetRoot`] the first time they are
 //! drawn and kept until the feature is released.
 use crate::runtime::{Extracted, RenderGraphPlugin, RenderSetup};
 use crate::{CameraOverride, Composer, FeatureContext, FeatureOutput, FeatureStats, RenderFeature};
-use quasar_components::GlobalTransform;
-use quasar_components::render::{Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text};
+use quasar_components::render::{
+    Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
+};
+use quasar_components::{DrawnTransforms, GlobalTransform, MotionSystems};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4 as GMat4, Vec3};
 use quasar_render_3d::{
-    Attenuation, ColorSpace, LightCookie, Lighting, LitCamera3D, LitMaterial, Mat4, Material,
-    Mesh as GpuMesh, MeshData, MeshFacePolicy, PassOptions, ShadingModel, SurfaceDraw3D,
-    SurfaceRenderState3D, UploadedModel,
+    Attenuation, ColorSpace, LightCookie, Lighting, LitCamera3D, LitMaterial, MAX_INSTANCES, Mat4,
+    Material, Mesh as GpuMesh, MeshData, MeshFacePolicy, PassOptions, ShadingModel, SkinnedCrowd,
+    SkinningPass, SubmissionConfig, SurfaceDraw3D, SurfaceRenderState3D, UploadedModel,
 };
-use quasar_runtime::{App, Extract, Plugin};
+use quasar_runtime::{App, Extract, Frame, Plugin};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
+use vulkanic_gal::CommandBuffer;
+
+mod models;
+mod shadows;
+
+pub use models::{Models, SceneModel};
 
 /// Where images, models and other assets are read from (a resource;
 /// `assets` in the working directory when missing).
@@ -56,6 +64,8 @@ pub struct CameraItem {
 pub struct MeshItem {
     pub mesh: Mesh,
     pub world: [[f32; 4]; 4],
+    /// Where its animation is, for a model with an [`Animation`].
+    pub animation: Option<AnimationState>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,19 +111,30 @@ fn order(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> std::cmp::Ordering {
 #[allow(clippy::type_complexity)]
 pub fn extract_standard(
     mut out: ResMut<Extracted>,
-    cameras: Query<(&Camera, &GlobalTransform)>,
-    meshes: Query<(&Mesh, &GlobalTransform)>,
-    sprites: Query<(&Sprite, &GlobalTransform)>,
-    lights: Query<(&Light, &GlobalTransform)>,
-    texts: Query<(&Text, &GlobalTransform)>,
+    drawn: Option<Res<DrawnTransforms>>,
+    cameras: Query<(Entity, &Camera, &GlobalTransform)>,
+    meshes: Query<(
+        Entity,
+        &Mesh,
+        &GlobalTransform,
+        Option<(&Animation, &AnimationState)>,
+    )>,
+    sprites: Query<(Entity, &Sprite, &GlobalTransform)>,
+    lights: Query<(Entity, &Light, &GlobalTransform)>,
+    texts: Query<(Entity, &Text, &GlobalTransform)>,
 ) {
+    // Between the last two ticks, for smooth movement.
+    let at = |e: Entity, g: &GlobalTransform| match &drawn {
+        Some(d) => d.get(e, g),
+        None => *g,
+    };
     let mut frame = StandardFrame {
         camera: cameras
             .iter()
-            .filter(|(c, _)| c.active)
-            .map(|(c, g)| CameraItem {
+            .filter(|(_, c, _)| c.active)
+            .map(|(e, c, g)| CameraItem {
                 camera: *c,
-                world: cols(g),
+                world: cols(&at(e, g)),
             })
             .min_by(|a, b| {
                 a.camera
@@ -123,35 +144,46 @@ pub fn extract_standard(
             }),
         meshes: meshes
             .iter()
-            .map(|(m, g)| MeshItem {
+            .map(|(e, m, g, animation)| MeshItem {
                 mesh: m.clone(),
-                world: cols(g),
+                world: cols(&at(e, g)),
+                animation: animation.map(|(a, state)| {
+                    if state.duration > 0.0 {
+                        state.clone()
+                    } else {
+                        // Not started (an editor's scene): its first pose.
+                        AnimationState::at(a.clip.clone(), 0.0)
+                    }
+                }),
             })
             .collect(),
         sprites: sprites
             .iter()
-            .map(|(s, g)| SpriteItem {
+            .map(|(e, s, g)| SpriteItem {
                 sprite: s.clone(),
-                world: cols(g),
+                world: cols(&at(e, g)),
             })
             .collect(),
         lights: lights
             .iter()
-            .map(|(l, g)| LightItem {
-                light: *l,
-                position: g.translation().to_array(),
-                direction: g
-                    .0
-                    .transform_vector3(Vec3::NEG_Z)
-                    .normalize_or(Vec3::NEG_Y)
-                    .to_array(),
+            .map(|(e, l, g)| {
+                let g = at(e, g);
+                LightItem {
+                    light: *l,
+                    position: g.translation().to_array(),
+                    direction: g
+                        .0
+                        .transform_vector3(Vec3::NEG_Z)
+                        .normalize_or(Vec3::NEG_Y)
+                        .to_array(),
+                }
             })
             .collect(),
         texts: texts
             .iter()
-            .map(|(t, g)| TextItem {
+            .map(|(e, t, g)| TextItem {
                 text: t.clone(),
-                world: cols(g),
+                world: cols(&at(e, g)),
             })
             .collect(),
     };
@@ -203,11 +235,17 @@ impl Plugin for StandardRenderPlugin {
         let extra = self.extra.clone();
         app.add_plugins(RenderGraphPlugin)
             .init_resource::<AssetRoot>()
-            .add_systems(Extract, extract_standard);
+            .add_systems(Extract, extract_standard.after(MotionSystems));
         let root = app.world().resource::<AssetRoot>().0.clone();
+        let models = Models::new(root.clone());
+        app.insert_resource(models.clone())
+            .add_systems(Frame, models::animate);
         app.insert_resource(RenderSetup::new(move |gpu| {
             let mut composer = Composer::new();
-            composer.add(0, StandardFeature::new(gpu, root.clone())?);
+            composer.add(
+                0,
+                StandardFeature::with_models(gpu, root.clone(), models.clone())?,
+            );
             if let Some(extra) = &extra {
                 extra(gpu, &mut composer)?;
             }
@@ -399,6 +437,7 @@ fn shape_data(shape: &Shape) -> Option<MeshData> {
 pub struct StandardFeature {
     root: PathBuf,
     lit: SurfaceRenderState3D,
+    shadows: shadows::Shadows,
     /// Unlit meshes, sprites and text (a second pass).
     unlit: SurfaceRenderState3D,
     shapes: HashMap<String, GpuMesh>,
@@ -406,24 +445,126 @@ pub struct StandardFeature {
     card: GpuMesh,
     white: Image,
     images: HashMap<String, Option<Image>>,
-    models: HashMap<String, Option<UploadedModel>>,
+    library: Models,
+    models: HashMap<String, Option<DrawnModel>>,
+    skinning: Option<SkinningPass>,
     texts: HashMap<String, Option<Image>>,
     fonts: Option<(quasar_text::TextEngine, quasar_text::GlyphRasterizer)>,
     /// Files that did not load, and when: each is tried again every
-    /// [`RETRY`], so a file added or fixed later shows up.
+    /// second, so a file added or fixed later shows up.
     failed: HashMap<String, Instant>,
     /// Problems loading assets, printed once each.
     problems: Vec<String>,
 }
 
-/// How long a file that did not load is left alone.
-const RETRY: Duration = Duration::from_secs(1);
+const NO_CLIP: &str = "has no animation called";
+
+/// Says that the model at `path` has no clip called `clip`.
+fn no_clip(path: &str, clip: &str, model: &SceneModel) -> String {
+    let names: Vec<_> = model.clips().map(|(n, _)| format!("{n:?}")).collect();
+    if names.is_empty() {
+        return format!("{path} {NO_CLIP} {clip:?}: it has no animations");
+    }
+    format!("{path} {NO_CLIP} {clip:?}; it has {}", names.join(", "))
+}
+
+/// A model on the GPU.
+struct DrawnModel {
+    scene: Arc<SceneModel>,
+    uploaded: UploadedModel,
+    /// Skinned parts, by model instance: a posed copy for each entity.
+    crowds: HashMap<usize, SkinnedCrowd>,
+}
+
+impl DrawnModel {
+    /// Records the skinning for entities in the poses `poses`.
+    fn skin(
+        &mut self,
+        gpu: &Gpu,
+        pass: &mut SkinningPass,
+        poses: &[Vec<[[f32; 4]; 4]>],
+    ) -> GraphicsResult<Option<CommandBuffer>> {
+        let data = self.scene.data();
+        let mut encoder = None;
+        for (i, instance) in data.instances.iter().enumerate() {
+            let Some(skin) = instance.skin.and_then(|s| data.skins.get(s)) else {
+                continue;
+            };
+            let part = &data.primitives[instance.primitive];
+            if part.skin.is_none() || poses.is_empty() {
+                continue;
+            }
+            let crowd = match self.crowds.remove(&i) {
+                Some(crowd) if crowd.capacity() >= poses.len() => crowd,
+                old => {
+                    if let Some(mut old) = old {
+                        old.release(gpu)?;
+                    }
+                    let material = &data.materials[part.material];
+                    let mut placed = part.clone();
+                    for v in &mut placed.vertices {
+                        v.uv = material.base_uv.apply(v.uv);
+                    }
+                    let mut crowd = SkinnedCrowd::from_model_primitive(
+                        gpu,
+                        &placed,
+                        skin.joints.len(),
+                        poses.len().next_power_of_two(),
+                    )?;
+                    crowd.set_face_policy(if material.double_sided {
+                        MeshFacePolicy::DoubleSided
+                    } else {
+                        MeshFacePolicy::SingleSided
+                    });
+                    if let Some((min, max)) = self.scene.skin_bounds() {
+                        crowd.set_local_bounds(min, max)?;
+                    }
+                    crowd
+                }
+            };
+            let crowd = self.crowds.entry(i).or_insert(crowd);
+            let palettes: Vec<Vec<Mat4>> = poses
+                .iter()
+                .map(|p| skin.joint_matrices(p).into_iter().map(Mat4).collect())
+                .collect();
+            let palettes: Vec<&[Mat4]> = palettes.iter().map(Vec::as_slice).collect();
+            let encoder = encoder.get_or_insert_with(|| gpu.encoder("skinned models"));
+            pass.record_crowd(gpu, encoder, crowd, &palettes)?;
+        }
+        Ok(encoder.map(|e| e.finish()))
+    }
+
+    /// The draws of the entity in slot `slot` of the last [`Self::skin`],
+    /// posed as `pose`.
+    fn draws(&self, slot: usize, root: Mat4, pose: &[[[f32; 4]; 4]]) -> Vec<SurfaceDraw3D<'_>> {
+        let instances = &self.scene.data().instances;
+        let draw = |(i, instance): (usize, &quasar_assets::model::ModelInstance)| {
+            if let Some(crowd) = self.crowds.get(&i) {
+                // The joints already place it in the model.
+                let mut draw = self.uploaded.primitive_draw(instance.primitive, root)?;
+                draw.mesh = crowd.instance(slot);
+                return Some(draw);
+            }
+            let node = pose.get(instance.node).copied();
+            let local = Mat4(node.unwrap_or(instance.transform));
+            self.uploaded
+                .primitive_draw(instance.primitive, root * local)
+        };
+        instances.iter().enumerate().filter_map(draw).collect()
+    }
+}
 
 /// Most lights the lit pass takes.
 const MAX_LIGHTS: usize = 32;
 
 impl StandardFeature {
     pub fn new(gpu: &Gpu, root: PathBuf) -> GraphicsResult<Self> {
+        let models = Models::new(root.clone());
+        Self::with_models(gpu, root, models)
+    }
+
+    /// Shares its model files with the game's world.
+    pub fn with_models(gpu: &Gpu, root: PathBuf, library: Models) -> GraphicsResult<Self> {
         let (texture, view) = quasar_frame::rgba8_texture(gpu, "standard white", 1, 1, &[255; 4])?;
         let quad = MeshData::plane(0.5, 0.5, 1).transformed(Mat4::from_glam(
             GMat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
@@ -432,7 +573,17 @@ impl StandardFeature {
         card.set_face_policy(MeshFacePolicy::DoubleSided);
         Ok(Self {
             root,
-            lit: SurfaceRenderState3D::new(gpu, MAX_LIGHTS, 0)?,
+            lit: SurfaceRenderState3D::with_submission(
+                gpu,
+                MAX_LIGHTS,
+                16,
+                SubmissionConfig {
+                    instancing: true,
+                    frustum_culling: true,
+                    max_instances: MAX_INSTANCES,
+                },
+            )?,
+            shadows: shadows::Shadows::default(),
             unlit: SurfaceRenderState3D::new(gpu, 1, 0)?,
             shapes: HashMap::new(),
             card,
@@ -442,7 +593,9 @@ impl StandardFeature {
                 size: (1, 1),
             },
             images: HashMap::new(),
+            library,
             models: HashMap::new(),
+            skinning: None,
             texts: HashMap::new(),
             fonts: None,
             failed: HashMap::new(),
@@ -460,7 +613,11 @@ impl StandardFeature {
     /// Whether to load the file at `path`: not loaded yet, or it failed a
     /// while ago.
     fn due(&self, path: &str, seen: bool) -> bool {
-        !seen || self.failed.get(path).is_some_and(|t| t.elapsed() >= RETRY)
+        !seen
+            || self
+                .failed
+                .get(path)
+                .is_some_and(|t| t.elapsed() >= models::RETRY)
     }
 
     /// Notes how loading `path` went, passing on what loaded.
@@ -530,28 +687,25 @@ impl StandardFeature {
         if !self.due(path, self.models.contains_key(path)) {
             return;
         }
-        let model = (|| -> Result<UploadedModel, String> {
-            let mut server = quasar_assets::AssetServer::new();
-            server.register(quasar_assets::GltfLoader {
-                allow_animation_default_pose: true,
-                ..Default::default()
-            });
-            server
-                .mount_file("", &self.root)
-                .map_err(|e| e.to_string())?;
-            let handle = server
-                .load::<quasar_assets::GltfLoader>(path)
-                .map_err(|e| e.message().to_owned())?;
-            UploadedModel::upload(
+        let model = self.library.get(path).and_then(|scene| {
+            let uploaded = UploadedModel::upload(
                 gpu,
-                &handle,
+                scene.data(),
                 quasar_render_3d::ModelUploadOptions {
                     material_conversion: quasar_render_3d::MaterialConversion::ClassicApproximation,
                     ..Default::default()
                 },
             )
-            .map_err(|e| e.to_string())
-        })();
+            .map_err(|e| e.to_string())?;
+            uploaded
+                .bind_samplers(gpu, &mut self.lit)
+                .map_err(|e| e.to_string())?;
+            Ok(DrawnModel {
+                scene,
+                uploaded,
+                crowds: HashMap::new(),
+            })
+        });
         let model = self.loaded(path, model);
         self.models.insert(path.to_owned(), model);
     }
@@ -626,6 +780,51 @@ impl RenderFeature for StandardFeature {
         for t in &frame.texts {
             self.ensure_text(gpu, &t.text.text);
         }
+        // Poses: each entity gets a slot among those with the same model.
+        let mut commands = Vec::new();
+        let mut poses: HashMap<&str, Vec<Vec<[[f32; 4]; 4]>>> = HashMap::new();
+        let mut unknown = Vec::new();
+        let mut slots = Vec::with_capacity(frame.meshes.len());
+        for m in &frame.meshes {
+            let model = match &m.mesh.shape {
+                Shape::Model(path) => self.models.get(path).and_then(Option::as_ref),
+                _ => None,
+            };
+            let (Shape::Model(path), Some(model)) = (&m.mesh.shape, model) else {
+                slots.push(0);
+                continue;
+            };
+            if let Some(a) = &m.animation
+                && model.scene.duration(&a.clip).is_none()
+            {
+                unknown.push(no_clip(path, &a.clip, &model.scene));
+            }
+            let of_model = poses.entry(path).or_default();
+            slots.push(of_model.len());
+            of_model.push(if model.scene.is_posable() {
+                model.scene.pose(m.animation.as_ref())
+            } else {
+                Vec::new()
+            });
+        }
+        self.problems
+            .retain(|p| !p.contains(NO_CLIP) || unknown.contains(p));
+        for message in unknown {
+            self.problem(message);
+        }
+        for (path, poses) in &poses {
+            let Some(Some(model)) = self.models.get_mut(*path) else {
+                continue;
+            };
+            if model.scene.data().skins.is_empty() {
+                continue;
+            }
+            if self.skinning.is_none() {
+                self.skinning = Some(SkinningPass::new(gpu)?);
+            }
+            let pass = self.skinning.as_mut().expect("just made");
+            commands.extend(model.skin(gpu, pass, poses)?);
+        }
         let texture = |path: &str| -> &vulkanic_gal::TextureView {
             self.images
                 .get(path)
@@ -634,15 +833,28 @@ impl RenderFeature for StandardFeature {
         };
         // Lit meshes and models.
         let mut lit = Vec::new();
-        for m in frame.meshes.iter().filter(|m| !m.mesh.unlit) {
+        let mut casters = Vec::new();
+        for (m, slot) in frame.meshes.iter().zip(&slots) {
+            // Unlit shapes are drawn below; a model keeps its materials.
+            if m.mesh.unlit && !matches!(m.mesh.shape, Shape::Model(_)) {
+                continue;
+            }
             let world = Mat4(m.world);
             match &m.mesh.shape {
                 Shape::Model(path) => {
                     if let Some(Some(model)) = self.models.get(path) {
-                        for mut d in model.draws(world) {
+                        let pose = &poses[path.as_str()][*slot];
+                        for mut d in model.draws(*slot, world, pose) {
+                            if m.mesh.unlit {
+                                d.material.lit.shading = ShadingModel::Unlit;
+                            }
                             let tint = &mut d.material.lit.base.tint;
                             for (c, k) in tint.iter_mut().zip(m.mesh.color) {
                                 *c *= k;
+                            }
+                            d.material.receives_shadows = m.mesh.shadows;
+                            if m.mesh.shadows && !d.material.lit.base.transparent {
+                                casters.push(d.shadow_caster());
                             }
                             lit.push(d);
                         }
@@ -657,30 +869,49 @@ impl RenderFeature for StandardFeature {
                     material.base.tint[3] = m.mesh.color[3].clamp(0.0, 1.0);
                     material.base.transparent = m.mesh.color[3] < 1.0;
                     material.emissive = m.mesh.emissive.map(|c| c.max(0.0));
-                    lit.push(SurfaceDraw3D {
+                    let transparent = material.base.transparent;
+                    let mut draw = SurfaceDraw3D {
                         mesh,
                         model: world,
                         material: material.into(),
-                    });
+                    };
+                    draw.material.receives_shadows = m.mesh.shadows;
+                    if m.mesh.shadows && !transparent {
+                        casters.push(draw.shadow_caster());
+                    }
+                    lit.push(draw);
                 }
             }
         }
-        let mut lights: Vec<quasar_render_3d::Light> =
-            frame.lights.iter().take(MAX_LIGHTS).map(light_of).collect();
-        if frame.lights.is_empty() {
-            // A scene without lights is still visible.
-            lights.push(quasar_render_3d::Light::Directional {
-                direction: [-0.4, -0.9, -0.6],
-                color: [1.0, 0.97, 0.92],
-                intensity: 1.0,
-            });
-        }
+        let default_light = [LightItem {
+            light: Light::default(),
+            position: [0.0; 3],
+            direction: Vec3::new(-0.4, -0.9, -0.6).normalize().to_array(),
+        }];
+        // A scene without lights is still visible.
+        let items = match frame.lights.as_slice() {
+            [] => &default_light[..],
+            lights => &lights[..lights.len().min(MAX_LIGHTS)],
+        };
+        let lights: Vec<quasar_render_3d::Light> = items.iter().map(light_of).collect();
         let camera = LitCamera3D {
             view_projection: Mat4::from_glam(view.view_projection),
             position: view.eye,
         };
-        let mut commands = Vec::new();
         let mut stats = FeatureStats::default();
+        let maps = if casters.is_empty() {
+            Vec::new()
+        } else {
+            shadows::plan(items, &view)
+        };
+        let shadows = if maps.is_empty() {
+            None
+        } else {
+            let prepared = self.shadows.prepare(gpu, &maps, &casters, |_| Ok(()))?;
+            stats.draws += prepared.stats.draws as u64;
+            stats.upload_bytes += prepared.stats.uniform_upload_bytes as u64;
+            Some(prepared)
+        };
         let prepared = self.lit.prepare(
             gpu,
             ctx.target,
@@ -691,7 +922,7 @@ impl RenderFeature for StandardFeature {
                 output_color_space: ColorSpace::Linear,
             },
             &lit,
-            None,
+            shadows.as_ref().map(|s| s.binding()),
             PassOptions {
                 clear_color: Some(view.clear),
                 clear_depth: true,
@@ -699,6 +930,7 @@ impl RenderFeature for StandardFeature {
         )?;
         stats.draws += prepared.stats.draws as u64;
         stats.upload_bytes += prepared.stats.uniform_upload_bytes as u64;
+        commands.extend(shadows.map(|s| s.commands));
         commands.push(prepared.commands);
         // Unlit meshes, sprites and text, transparent ones back to front.
         let depth = |world: &[[f32; 4]; 4]| {
@@ -828,12 +1060,16 @@ impl RenderFeature for StandardFeature {
         self.card.release(gpu)?;
         for (_, model) in self.models.drain() {
             if let Some(mut m) = model {
-                m.release(gpu)?;
+                for (_, mut crowd) in m.crowds.drain() {
+                    crowd.release(gpu)?;
+                }
+                m.uploaded.release(gpu)?;
             }
         }
         self.images.clear();
         self.texts.clear();
         self.lit.release(gpu)?;
+        self.shadows.release(gpu)?;
         self.unlit.release(gpu)
     }
 }

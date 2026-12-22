@@ -1,6 +1,10 @@
 //! Optional submission policies, independent of world storage and frame ownership.
 use super::*;
 
+/// The largest instance budget ([`SubmissionConfig::max_instances`],
+/// [`ShadowConfig::max_casters`]).
+pub const MAX_INSTANCES: usize = 65536;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubmissionConfig {
     pub instancing: bool,
@@ -19,8 +23,8 @@ impl Default for SubmissionConfig {
 }
 impl SubmissionConfig {
     pub(crate) fn validate(self, _gpu: &Gpu) -> GraphicsResult<()> {
-        if !(1..=4096).contains(&self.max_instances) {
-            return Err(error("instance budget must be 1..=4096"));
+        if !(1..=MAX_INSTANCES).contains(&self.max_instances) {
+            return Err(error("instance budget must be 1..=65536"));
         }
         if self.frustum_culling && !cfg!(feature = "visibility") {
             return Err(error("enable render3d visibility for frustum culling"));
@@ -48,10 +52,10 @@ impl SubmissionConfig {
             max_instances: usize::try_from(config.get_u64(&format!("{prefix}.max_instances"))?)
                 .unwrap_or(usize::MAX),
         };
-        if !(1..=4096).contains(&result.max_instances) {
+        if !(1..=MAX_INSTANCES).contains(&result.max_instances) {
             return Err(quasar_config::ConfigError::new(
                 quasar_config::ConfigErrorKind::Validation,
-                "instance budget must be 1..=4096",
+                "instance budget must be 1..=65536",
             ));
         }
         Ok(result)
@@ -162,7 +166,7 @@ mod tests {
         assert!(settings.instancing);
         assert!(!settings.frustum_culling);
         assert_eq!(settings.max_instances, 128);
-        c.set_cli("renderer.max_instances", 4097u64).unwrap();
+        c.set_cli("renderer.max_instances", 65537u64).unwrap();
         assert!(SubmissionConfig::from_config(&c, "renderer").is_err());
     }
 }

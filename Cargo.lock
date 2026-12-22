@@ -3859,6 +3859,7 @@ name = "quasar-render-graph"
 version = "0.2.42"
 dependencies = [
  "png 0.17.16",
+ "quasar-animation",
  "quasar-assets",
  "quasar-components",
  "quasar-ecs",
