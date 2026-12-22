@@ -15,7 +15,7 @@
 //! <editor> serve [--scene FILE] [--remote ADDR] [--stdio]           (feature tools)
 //! <editor> gui    [--scene FILE] [--schema FILE] [--assets DIR] [--remote ADDR] (feature gui)
 //! <editor> screenshot [--scene FILE] --out PNG [--select ID]      (feature gui)
-//! <editor> new PATH [--name NAME] [--quasar-tag TAG | --quasar-branch B | --quasar-path DIR] [--no-git]
+//! <editor> new PATH [--name NAME] [--kind 3d|2d] [--quasar-tag TAG | --quasar-branch B | --quasar-path DIR] [--no-git]
 //! <editor> open PATH [ARGS...]
 //! <editor> projects
 //! <editor> launcher [--screenshot PNG] [--frames N]                 (feature gui)
@@ -69,7 +69,7 @@ pub const USAGE: &str = "usage:
   serve [--scene FILE] [--remote ADDR] [--stdio]   (also: --headless)
   gui [--scene FILE] [--schema FILE] [--assets DIR] [--frames N] [--remote ADDR]
   screenshot [--scene FILE] --out PNG [--select ID] [--schema FILE] [--assets DIR]
-  new PATH [--name NAME] [--quasar-tag TAG | --quasar-branch BRANCH | --quasar-path DIR] [--no-git]
+  new PATH [--name NAME] [--kind 3d|2d] [--quasar-tag TAG | --quasar-branch BRANCH | --quasar-path DIR] [--no-git]
   open PATH [ARGS...]
   build [--out DIR]                                 (the finished game, in dist/)
   projects
@@ -170,13 +170,14 @@ fn parse(args: &[String]) -> Result<Args, String> {
 }
 
 fn parse_new(args: &[String]) -> Result<crate::newproject::NewProject, String> {
-    use crate::newproject::{NewProject, QuasarSource};
+    use crate::newproject::{NewProject, QuasarSource, Starter};
     let mut path = None;
     let mut new = NewProject {
         path: PathBuf::new(),
         name: None,
         quasar: None,
         no_git: false,
+        kind: Starter::default(),
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -188,6 +189,10 @@ fn parse_new(args: &[String]) -> Result<crate::newproject::NewProject, String> {
         let source = match flag.as_str() {
             "--name" => {
                 new.name = Some(value()?);
+                None
+            }
+            "--kind" => {
+                new.kind = Starter::from_id(&value()?)?;
                 None
             }
             "--quasar-tag" => Some(QuasarSource::Tag(value()?)),
@@ -303,6 +308,7 @@ impl Context {
         editor.state_mut().scene_path = path;
         if let Some(p) = &self.project {
             editor.set_project_root(Some(p.root.clone()));
+            editor.set_pictures(p.pictures);
         }
         if let Some(play) = &self.play {
             editor.set_play_host(Some(play()));

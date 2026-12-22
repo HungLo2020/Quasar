@@ -85,7 +85,7 @@ render-2d = ["dep:quasar-render-2d", "quasar-text-view?/render-2d"]
 render-3d = ["dep:quasar-render-3d"]
 # Sprite sheets and their animations. `render` includes it.
 sprites = ["systems", "quasar-systems/sprites"]
-tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap"]
+tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap", "quasar-editor?/tilemap"]
 # Outdoor worlds: landscapes with plants, the sky with days and weather,
 # water, and values that change all of it. `render` includes them.
 terrain = ["dep:quasar-terrain", "systems", "quasar-systems/terrain"]

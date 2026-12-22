@@ -53,6 +53,11 @@ mygame/
   scenes/  assets/
 ```
 
+A 2D project has the files of `templates/game2d` in `game`, `scenes` and
+`assets` instead: a small platform game with a player that walks, jumps and
+climbs, tile maps, coins, a door from one scene to another, and tests that
+play it (`cargo test`). Everything else is the same.
+
 `cargo editor` builds and opens the editor; nothing is installed. The
 editor builds the game's plugin into an app that never runs and reads the
 types it registered with `quasar-reflect`, so scene values are checked
@@ -89,15 +94,28 @@ have compiled, and starts it. The same from a terminal:
 
 ```sh
 quasar-editor new ~/games/space-game --name "Space Game"   # the template, renamed; git repo + first commit
+quasar-editor new ~/games/cave-game --kind 2d               # a 2D platform game to start from
 quasar-editor open ~/games/space-game                       # build the project's editor and open it
 quasar-editor projects                                      # the launcher's list
 ```
 
 `new` takes `--name` (any title; the package name is made from it, and
-without it from the folder name), `--quasar-tag TAG`, `--quasar-branch
+without it from the folder name), `--kind 3d` or `--kind 2d` (what the
+project starts as; 3D when left out), `--quasar-tag TAG`, `--quasar-branch
 BRANCH` or `--quasar-path DIR`, and `--no-git`. The template is built into
 the editor, so it needs no network beyond Cargo's own. Inside the project,
 `cargo editor` opens the editor directly.
+
+Two settings in `quasar.toml` tell the editor how to add pictures to a scene:
+
+```toml
+pixels_per_unit = 16   # 16 pixels are one unit in the world
+pixel_art = true       # keep pixels sharp instead of blending between them
+```
+
+A picture of 16 by 24 pixels is then 1 by 1.5 units, and tiles of 16 pixels
+are one unit wide, so all art fits together. Without `pixels_per_unit` every
+picture is one unit tall.
 
 ### Finished builds
 
@@ -457,7 +475,7 @@ agent alike:
 
 | Action | What it does |
 |---|---|
-| `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, a picture (`.png`) a `Sprite` one unit tall in its own proportions, a sprite sheet (`.sprites.json`) a `Sprite` with an `Animation`, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a scene a prefab instance |
+| `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, a picture (`.png`) a `Sprite` one unit tall in its own proportions (or as `pixels_per_unit` in `quasar.toml` says), a sprite sheet (`.sprites.json`) a `Sprite` with an `Animation`, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a scene a prefab instance |
 | `asset.references {path}` | every component field, instance and override in the open scene and in the project's other scene files that names `path` (or a file inside the folder `path`), as an asset reference or as plain text (`Mesh.texture`) |
 | `asset.clips {path}` | the clips in a model or [sprite sheet](components.md#sprite-sheets), and how long each is |
 | `asset.sheet {path, width, height, margin?, spacing?}` | makes a sprite sheet of a picture: writes a `.sprites.json` beside it, with the size of a frame and one clip of all frames |

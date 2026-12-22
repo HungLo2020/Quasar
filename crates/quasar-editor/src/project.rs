@@ -10,6 +10,8 @@
 //! play_watch = ["game/src"]
 //! theme = "dark"                          # dark, light or midnight
 //! format_on_save = true                   # rustfmt Rust files the code editor saves
+//! pixels_per_unit = 16                    # pictures added to a scene get this size, and tile maps
+//! pixel_art = true                        # added sprites keep their pixels sharp
 //!
 //! [shortcuts]                             # chord = action line
 //! "ctrl+shift+b" = "brush.delete"
@@ -44,6 +46,27 @@ pub struct Project {
     pub shortcuts: std::collections::BTreeMap<String, String>,
     /// Format Rust files with rustfmt when the code editor saves them.
     pub format_on_save: bool,
+    /// How pictures are added to scenes.
+    pub pictures: Pictures,
+}
+
+/// How big and how sharp pictures are when the editor adds them to a scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pictures {
+    /// How many pixels are one unit in the world. Without it a picture is
+    /// one unit tall, whatever its size.
+    pub pixels_per_unit: Option<std::num::NonZeroU32>,
+    /// Keep pixels sharp instead of blending between them.
+    pub pixel_art: bool,
+}
+
+impl Pictures {
+    /// The size in the world of a picture of `width` by `height` pixels.
+    pub fn size(&self, width: u32, height: u32) -> [f64; 2] {
+        let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
+        let unit = self.pixels_per_unit.map_or(h, |p| f64::from(p.get()));
+        [w, h].map(|side| (side / unit * 1000.0).round() / 1000.0)
+    }
 }
 
 #[derive(Deserialize)]
@@ -60,6 +83,9 @@ struct File {
     shortcuts: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     format_on_save: bool,
+    pixels_per_unit: Option<std::num::NonZeroU32>,
+    #[serde(default)]
+    pixel_art: bool,
 }
 
 impl Project {
@@ -92,6 +118,10 @@ impl Project {
             theme: file.theme,
             shortcuts: file.shortcuts,
             format_on_save: file.format_on_save,
+            pictures: Pictures {
+                pixels_per_unit: file.pixels_per_unit,
+                pixel_art: file.pixel_art,
+            },
         })
     }
 
@@ -152,5 +182,15 @@ mod tests {
             ("x", PathBuf::from("/g/a.scene.json"))
         );
         assert!(Project::from_toml(Path::new("/g"), "colour = 1").is_err());
+    }
+
+    #[test]
+    fn pictures_get_the_size_the_project_asks_for() {
+        let load = |text| Project::from_toml(Path::new("/g"), text);
+        assert_eq!(load("").unwrap().pictures.size(16, 24), [0.667, 1.0]);
+        let p = load("pixels_per_unit = 16\npixel_art = true").unwrap();
+        assert!(p.pictures.pixel_art);
+        assert_eq!(p.pictures.size(16, 24), [1.0, 1.5]);
+        assert!(load("pixels_per_unit = 0").is_err());
     }
 }
