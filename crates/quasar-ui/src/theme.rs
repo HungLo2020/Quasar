@@ -42,6 +42,27 @@ pub enum TextStyle {
     Dim,
 }
 
+/// How selected text looks in text fields ([`Theme::text_selection`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SelectionStyle {
+    /// `None`: [`Theme::selection`], a little transparent.
+    pub color: Option<Color>,
+    pub blend: crate::Blend,
+    /// Over the text instead of under it.
+    pub over_text: bool,
+}
+
+impl SelectionStyle {
+    /// Inverts the text and what is under it, so that both can be told apart
+    /// on any background.
+    pub const INVERTED: Self = Self {
+        color: Some(Color::WHITE),
+        blend: crate::Blend::Invert,
+        over_text: true,
+    };
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Theme {
@@ -85,6 +106,14 @@ pub struct Theme {
     /// sprites, one per state). Empty styles keep the flat colours above.
     #[cfg_attr(feature = "serde", serde(default))]
     pub sprites: crate::ThemeSprites,
+    /// Selected text in text fields.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub text_selection: SelectionStyle,
+    /// The caret's colour (`None`: [`focus`](Self::focus)).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub caret: Option<Color>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub caret_blend: crate::Blend,
 }
 
 impl Theme {
@@ -120,6 +149,9 @@ impl Theme {
             control_inset: 3.0,
             scroll_bar: 0.0,
             sprites: crate::ThemeSprites::default(),
+            text_selection: SelectionStyle::default(),
+            caret: None,
+            caret_blend: crate::Blend::Alpha,
         }
     }
 
@@ -155,6 +187,9 @@ impl Theme {
             control_inset: 4.0,
             scroll_bar: 0.0,
             sprites: crate::ThemeSprites::default(),
+            text_selection: SelectionStyle::default(),
+            caret: None,
+            caret_blend: crate::Blend::Alpha,
         }
     }
 
@@ -231,6 +266,18 @@ impl Theme {
         self.fill = readable;
         self.focus = readable;
         self
+    }
+
+    /// The colour and blend of selected text.
+    pub(crate) fn selection_look(&self) -> (Color, crate::Blend) {
+        let look = &self.text_selection;
+        let color = look.color.unwrap_or(self.selection.with_alpha(190));
+        (color, look.blend)
+    }
+
+    /// The colour and blend of a caret.
+    pub(crate) fn caret_look(&self) -> (Color, crate::Blend) {
+        (self.caret.unwrap_or(self.focus), self.caret_blend)
     }
 
     pub fn color(&self, style: TextStyle) -> Color {

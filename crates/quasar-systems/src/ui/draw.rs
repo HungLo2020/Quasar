@@ -2,7 +2,7 @@
 use super::font::UiFont;
 use super::tree::{Kind, Shown, Spec};
 use quasar_components::ui::*;
-use quasar_ui::{LayoutEntry, Rect, TextMeasure, Ui, UiNode, Vec2, Widget};
+use quasar_ui::{PaintMatrix, PaintedNode, Rect, TextMeasure, Ui, UiNode, Vec2, Widget};
 
 /// One thing to draw. Lengths are in pixels.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,11 +47,28 @@ pub enum UiShape {
     },
 }
 
-/// A shape and the part of the screen it may cover.
+/// A shape and how it is drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiShapeItem {
     pub shape: UiShape,
+    /// The part of the screen it may cover.
     pub clip: Rect,
+    /// Turns and scales the shape, but not its clip.
+    pub matrix: Option<PaintMatrix>,
+    pub mask: Option<UiMask>,
+    pub blend: UiBlend,
+}
+
+/// An image file whose alpha hides a shape ([`UiEffect::mask`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiMask {
+    pub image: String,
+    /// The part of it, as in [`UiShape::Picture`].
+    pub area: [f32; 4],
+    /// What it covers. Nothing shows outside.
+    pub rect: Rect,
+    /// Turns and scales `rect`.
+    pub matrix: Option<PaintMatrix>,
 }
 
 /// All of the UI, back to front.
@@ -87,7 +104,12 @@ pub(super) struct Painter<'a> {
     /// Items that are not drawn in their slot.
     pub held: Option<super::HeldStack>,
     pub shapes: Vec<UiShapeItem>,
-    clip: Rect,
+    /// What is being painted: a node, or something in front of all of them.
+    at: Option<PaintedNode<'a>>,
+    mask: Option<UiMask>,
+    blend: UiBlend,
+    /// The part of it that shows.
+    clip: Option<Rect>,
 }
 
 impl<'a> Painter<'a> {
@@ -106,7 +128,10 @@ impl<'a> Painter<'a> {
             mark_focus,
             held: None,
             shapes: Vec::new(),
-            clip: Rect::ZERO,
+            at: None,
+            mask: None,
+            blend: UiBlend::Alpha,
+            clip: None,
         }
     }
 
@@ -117,12 +142,25 @@ impl<'a> Painter<'a> {
             | UiShape::Text { color, .. } => color,
             UiShape::Picture { tint, .. } => tint,
         };
-        if color[3] > 0.0 && self.clip.width > 0.0 && self.clip.height > 0.0 {
+        let clip = match (&self.at, self.clip) {
+            (Some(node), None) => node.clip(),
+            (Some(node), Some(part)) => node.clip_to(part),
+            (None, _) => self.ui.viewport(),
+        };
+        if color[3] > 0.0 && clip.width > 0.0 && clip.height > 0.0 {
             self.shapes.push(UiShapeItem {
                 shape,
-                clip: self.clip,
+                clip,
+                matrix: self.at.as_ref().and_then(|node| node.matrix),
+                mask: self.mask.clone(),
+                blend: self.blend,
             });
         }
+    }
+
+    /// What comes next is in front of all nodes.
+    pub fn in_front(&mut self) {
+        (self.at, self.mask, self.blend) = (None, None, UiBlend::Alpha);
     }
 
     fn fill(&mut self, rect: Rect, color: [f32; 4], radius: f32) {
@@ -169,6 +207,7 @@ impl<'a> Painter<'a> {
     fn focus(&mut self, node: &UiNode, rect: Rect, radius: f32) {
         if self.mark_focus && node.state.focus_t > 0.5 {
             let out = 3.0 * self.scale;
+            let blend = std::mem::take(&mut self.blend);
             self.push(UiShape::Border {
                 rect: Rect::new(
                     rect.x - out,
@@ -180,12 +219,19 @@ impl<'a> Painter<'a> {
                 radius: radius * self.scale + out,
                 width: 2.0 * self.scale,
             });
+            self.blend = blend;
         }
     }
 
-    pub fn paint(&mut self, spec: &Spec, node: &UiNode, entry: &LayoutEntry) {
-        self.clip = entry.paint_clip;
-        let rect = entry.rect;
+    pub fn paint(
+        &mut self,
+        spec: &Spec,
+        painted: PaintedNode<'a>,
+        mask: Option<UiMask>,
+        blend: UiBlend,
+    ) {
+        let (node, rect) = (painted.node, painted.entry.rect);
+        (self.at, self.mask, self.blend) = (Some(painted), mask, blend);
         let state = node.state;
         let alpha = if node.enabled { 1.0 } else { DISABLED };
         let lit = |color: [f32; 4]| {
@@ -278,10 +324,9 @@ impl<'a> Painter<'a> {
                 let full = Rect::new(rect.x, rect.y, rect.width * b.fraction(), rect.height);
                 if full.width >= 1.0 {
                     // The full part keeps the bar's rounded corners.
-                    let clip = self.clip;
-                    self.clip = clip.intersection(full);
+                    self.clip = Some(full);
                     self.fill(rect, b.color, b.radius);
-                    self.clip = clip;
+                    self.clip = None;
                 }
             }
             Kind::Slider(v) => {
@@ -345,12 +390,11 @@ impl<'a> Painter<'a> {
                 let pad = c.size * 0.6 * s;
                 let color = with_alpha(c.text_color, alpha);
                 if let Some(text) = c.options.get(c.chosen as usize) {
-                    let clip = self.clip;
                     let inner =
                         Rect::new(rect.x + pad, rect.y, rect.width - pad * 3.0, rect.height);
-                    self.clip = clip.intersection(inner);
+                    self.clip = Some(inner);
                     self.line(inner, text, c.size, color, UiAlign::Start);
-                    self.clip = clip;
+                    self.clip = None;
                 }
                 let arrow = Rect::new(rect.x, rect.y, rect.width - pad, rect.height);
                 self.line(arrow, "▾", c.size, color, UiAlign::End);
@@ -422,7 +466,6 @@ impl<'a> Painter<'a> {
 
     /// Items that were picked up, in front of everything.
     pub fn held(&mut self, slot: &Shown, rect: Rect, count: u32) {
-        self.clip = self.ui.viewport();
         self.items(slot, rect, count, 1.0);
     }
 
@@ -431,7 +474,6 @@ impl<'a> Painter<'a> {
         const WIDTH: f32 = 340.0;
         let s = self.scale;
         let screen = self.ui.viewport();
-        self.clip = screen;
         let pad = 10.0 * s;
         let widest = (WIDTH * s).min(screen.width - pad * 2.0);
         let parts = [
@@ -503,9 +545,7 @@ impl<'a> Painter<'a> {
             width: if focused { 2.0 } else { 1.0 } * self.scale,
         });
         let pad = super::TEXT_BOX_PADDING * self.scale;
-        let clip = self.clip;
         let inner = Rect::new(rect.x + pad, rect.y, rect.width - pad * 2.0, rect.height);
-        self.clip = clip.intersection(inner);
         let Widget::TextInput {
             text,
             cursor,
@@ -515,6 +555,7 @@ impl<'a> Painter<'a> {
         else {
             return;
         };
+        self.clip = Some(inner);
         let shown = super::tree::shown_text(text, t.password);
         let line = Rect::new(inner.x - node.text_scroll, rect.y, 1.0, rect.height);
         let preedit = !node.preedit.is_empty();
@@ -561,7 +602,7 @@ impl<'a> Painter<'a> {
                 );
             }
         }
-        self.clip = clip;
+        self.clip = None;
     }
 
     /// The open list of a [`UiChoice`], in front of everything.
@@ -582,7 +623,6 @@ impl<'a> Painter<'a> {
             first.width,
             last.bottom() - first.y + pad * 2.0,
         );
-        self.clip = self.ui.viewport();
         self.fill(list, [c.color[0], c.color[1], c.color[2], 1.0], 6.0);
         self.push(UiShape::Border {
             rect: list,

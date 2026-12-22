@@ -4,6 +4,8 @@
 // y1) and four packed RGBA8 corner colours (top-left, top-right,
 // bottom-left, bottom-right).
 struct Quad { origin_x: vec4<f32>, axis_y: vec2<f32>, effects: vec2<u32>, source: vec4<f32>, color: vec4<f32>, clip: vec4<f32>, corners: vec4<u32> }
+// The quads' masks follow the quads: such an entry has the mask's origin, axes
+// and source rectangle. order.z of the frame is where they start.
 // size: canvas width and height in units, then units per target pixel.
 // viewport: normalized target viewport. origin: viewport origin in pixels,
 // then the extent clip positions divide by: the target's in pixels when the
@@ -16,6 +18,7 @@ struct Frame { size: vec4<f32>, viewport: vec4<f32>, origin: vec4<f32>, order: v
 @group(1) @binding(0) var image: texture_2d<f32>;
 @group(1) @binding(1) var image_sampler: sampler;
 @group(1) @binding(2) var palette: texture_2d<f32>;
+@group(1) @binding(3) var mask: texture_2d<f32>;
 // Texel ties: a pixel centre this close below a texel edge takes the next
 // texel, so GPU division rounding cannot flip an exact edge.
 const TIE: f32 = 1.0 / 512.0;
@@ -28,6 +31,32 @@ struct Output {
     // Normalized texture coordinate interpolated from the corners
     // (Filter::NearestSampled and LinearSampled).
     @location(6) uv: vec2<f32>,
+}
+// How much the mask lets through at a point of the canvas.
+fn mask_alpha(logical: vec2<f32>, number: u32, coverage: bool) -> f32 {
+    let entry = &quads[frame.order.z + number - 1u];
+    let d = logical - (*entry).origin_x.xy;
+    let x = (*entry).origin_x.zw;
+    let y = (*entry).axis_y;
+    let source = (*entry).source;
+    let det = x.x * y.y - x.y * y.x;
+    if abs(det) < 1e-12 { return 0.; }
+    let uv = vec2((d.x * y.y - d.y * y.x) / det, (x.x * d.y - x.y * d.x) / det);
+    if any(uv < vec2(0.)) || any(uv >= vec2(1.)) { return 0.; }
+    // Half a texel inside the source: its neighbours don't bleed in.
+    let half_texel = min(vec2(0.5), source.zw * 0.5);
+    let t = clamp(source.xy + uv * source.zw, source.xy + half_texel, source.xy + source.zw - half_texel) - vec2(0.5);
+    let low = vec2<i32>(floor(t));
+    let part = t - floor(t);
+    let last = vec2<i32>(textureDimensions(mask)) - vec2<i32>(1);
+    var rows = vec2(0.);
+    for (var i = 0; i < 2; i++) {
+        let a = textureLoad(mask, clamp(low + vec2(0, i), vec2<i32>(0), last), 0);
+        let b = textureLoad(mask, clamp(low + vec2(1, i), vec2<i32>(0), last), 0);
+        let texels = select(vec2(a.a, b.a), vec2(a.r, b.r), coverage);
+        rows[i] = mix(texels.x, texels.y, part.x);
+    }
+    return mix(rows.x, rows.y, part.y);
 }
 @vertex fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Output {
     // Two triangles split along the top-left to bottom-right diagonal, in the
@@ -84,9 +113,27 @@ struct Output {
     }
     // Bit 21: a coverage texture, white with the red channel as alpha.
     if (input.effects.x & (1u << 21u)) != 0u { texel = vec4(1., 1., 1., texel.r); }
-    let color = texel * input.tint;
-    // effects.y: the byte threshold, then bit 8 for "exactly zero".
+    var color = texel * input.tint;
+    // effects.y: the byte threshold, then bit 8 for "exactly zero", three bits
+    // for the blend mode's weight, bit 12 for a coverage mask, and from bit 16
+    // the mask's number (0: none).
     if color.a * 255. + 0.00001 < f32(input.effects.y & 255u) { discard; }
     if (input.effects.y & 256u) != 0u && color.a <= 0. { discard; }
+    var shown = 1.;
+    let mask_number = input.effects.y >> 16u;
+    if mask_number != 0u {
+        let coverage = (input.effects.y & (1u << 12u)) != 0u;
+        shown = mask_alpha(logical, mask_number, coverage);
+        if shown <= 0. { discard; }
+    }
+    // `Weight` in canvas.rs.
+    color.a *= shown;
+    switch (input.effects.y >> 9u) & 7u {
+        case 1u: { color = vec4(color.rgb * shown, color.a); }
+        case 2u: { color = vec4(mix(vec3(1.), color.rgb, shown), color.a); }
+        case 3u: { color = vec4(color.rgb * sqrt(shown), color.a); }
+        case 4u: { color = vec4(color.rgb * color.a, color.a); }
+        default: {}
+    }
     return color;
 }

@@ -554,6 +554,55 @@ ui.set_style(title_bar, Some(title.with_radius(4.0)))?;
 In the paint list it is one `PaintCommand::Gradient`, or a few with a rounded
 style, which `Canvas::gradient_rect` draws as they are.
 
+### Turning, masks and blend modes
+
+`Ui::set_paint_transform` turns and scales what a node and its children paint:
+a map that turns with the player, a compass needle, a gauge, a loading spinner.
+`Ui::set_mask` shows a node and its children through a picture's alpha, for
+round and shaped frames:
+
+```rust
+ui.set_mask(frame, Some(PaintMask::new(ROUND)))?;
+// Every frame. Nothing is laid out again.
+ui.set_paint_transform(ground, Some(PaintTransform::turned(-heading)))?;
+ui.set_paint_transform(needle, Some(PaintTransform::turned(speed).with_pivot(0.5, 1.0)))?;
+```
+
+- Angles are in radians, clockwise. The pivot is a part of the node's size, the
+  middle by default. Transforms within each other add up.
+- Clicks, hovering and focus go by the layout, which doesn't turn.
+- A clipping panel in a turned node cuts off at the upright box around it. For
+  an exact edge, use a mask.
+- A mask turns with its own node, not with its children. In a mask within a mask
+  only the inner one counts.
+
+`NodeStyle::with_blend` says how all that a node paints itself combines with
+what is under it: `Blend::Alpha` (the default), `Add` for glows and flashes,
+`Multiply` for darkening pictures, and `Invert` for a crosshair that shows on
+any background.
+
+Selected text and the caret have looks of their own in the theme, for every text
+field:
+
+```rust
+theme.text_selection = SelectionStyle::INVERTED; // white, inverting, over the text
+theme.caret = Some(Color::WHITE);
+theme.caret_blend = Blend::Invert;
+```
+
+`SelectionStyle` has a `color`, a `blend` and `over_text`. The default is the
+theme's selection colour under the text.
+
+In the paint list these are `PushTransform`, `PushMask` and `PushBlend`, each
+with its pop. A game with its own renderer keeps a stack of each. A
+`PaintMatrix` applies to every rectangle and position until its pop, except
+those of `PushClip`, which are on the screen already. A game that paints its
+nodes itself, without the list, goes through `Ui::painted_nodes`: each comes with
+its transform, mask and clip.
+
+In scenes and with components, `UiEffect` does all of this:
+[components](components.md#turning-masks-and-blending).
+
 ## Auto layout with fixed sizes
 
 Auto-sized panels measure each child by its fixed `LayoutItem` size when it

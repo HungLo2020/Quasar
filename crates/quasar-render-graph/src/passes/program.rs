@@ -21,6 +21,8 @@ pub(super) enum Resource {
     },
     Storage {
         read_only: bool,
+        /// The least number of bytes.
+        size: u32,
     },
 }
 
@@ -166,8 +168,9 @@ fn resource(module: &ir::Module, variable: &ir::GlobalVariable) -> GraphicsResul
         (ir::AddressSpace::Uniform, ty) => Resource::Uniform {
             size: ty.size(module.to_ctx()),
         },
-        (ir::AddressSpace::Storage { access }, _) => Resource::Storage {
+        (ir::AddressSpace::Storage { access }, ty) => Resource::Storage {
             read_only: !access.contains(ir::StorageAccess::STORE),
+            size: ty.size(module.to_ctx()),
         },
         (_, ir::TypeInner::Sampler { .. }) => Resource::Sampler,
         (

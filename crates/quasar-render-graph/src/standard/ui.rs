@@ -8,14 +8,16 @@ use quasar_components::AssetRoot;
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_render_2d::{
-    Canvas, Color, CoverageImage, DisplayOptions, Filter, GpuTextAtlas, Image, LoadOp, Rect,
-    RenderState2D, Sprite, TextureId, Textures,
+    BlendMode, Canvas, Color, CoverageImage, DisplayOptions, Filter, GpuTextAtlas, Image, LoadOp,
+    Mask, Rect, RenderState2D, Sprite, TextureId, Textures, Transform2D,
 };
 use quasar_runtime::WindowSize;
 use quasar_systems::ui::{
-    UiAlign, UiDrawing, UiEntities, UiFont, UiScreen, UiSettings, UiShape, layout_text, screen_size,
+    UiAlign, UiBlend, UiDrawing, UiEntities, UiFont, UiScreen, UiSettings, UiShape, layout_text,
+    screen_size,
 };
 use quasar_text::{AtlasConfig, GlyphCache, SharedLayout, TextEngine};
+use quasar_ui::PaintMatrix;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -76,6 +78,19 @@ pub struct UiFeature {
 
 fn color(c: [f32; 4]) -> Color {
     Color(c.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8))
+}
+
+fn transform(matrix: Option<PaintMatrix>) -> Transform2D {
+    let pair = |v: quasar_ui::Vec2| [v.x, v.y];
+    matrix.map_or(Transform2D::IDENTITY, |m| Transform2D {
+        x: pair(m.x),
+        y: pair(m.y),
+        translation: pair(m.offset),
+    })
+}
+
+fn whole(r: quasar_ui::Rect) -> Rect {
+    Rect::new(r.x, r.y, r.width, r.height)
 }
 
 /// On whole pixels, so that edges are sharp.
@@ -247,8 +262,29 @@ impl UiFeature {
     fn draw(&mut self, canvas: &mut Canvas, drawing: &UiDrawing, layouts: &[Option<SharedLayout>]) {
         let mut layouts = layouts.iter();
         for item in &drawing.shapes {
+            canvas.set_mask(None);
+            if let Some(mask) = &item.mask {
+                // Without its file nothing is hidden.
+                if let Some(Ok((texture, ..))) = self.images.get(&mask.image) {
+                    let [x, y, width, height] = mask.area;
+                    let part = Rect::new(x, y, width, height);
+                    canvas.set_transform(transform(mask.matrix));
+                    canvas.set_mask(Some(Mask {
+                        texture: *texture,
+                        destination: whole(mask.rect),
+                        source: (width > 0.0 && height > 0.0).then_some(part),
+                    }));
+                }
+            }
+            canvas.set_transform(transform(item.matrix));
+            canvas.set_blend(match item.blend {
+                UiBlend::Alpha => BlendMode::Alpha,
+                UiBlend::Add => BlendMode::Additive,
+                UiBlend::Invert => BlendMode::InvertAlpha,
+                UiBlend::Multiply => BlendMode::MultiplyAlpha,
+            });
             let clip = item.clip;
-            canvas.set_clip(Some(Rect::new(clip.x, clip.y, clip.width, clip.height)));
+            canvas.set_clip(Some(whole(clip)));
             match &item.shape {
                 UiShape::Box {
                     rect,
@@ -369,6 +405,9 @@ impl RenderFeature for UiFeature {
         for item in &drawing.shapes {
             if let UiShape::Picture { image, .. } = &item.shape {
                 self.load_image(image);
+            }
+            if let Some(mask) = &item.mask {
+                self.load_image(&mask.image);
             }
         }
         // Corners of sizes a changing window went through.

@@ -16,8 +16,8 @@ pub mod reference;
 mod texture;
 pub use atlas::{AnimationClip, AnimationFrame, SpriteAtlas};
 pub use canvas::{
-    BlendComponent, BlendFactor, BlendFactors, BlendMode, BlendOperation, Canvas, CustomPass, Quad,
-    QuadVertexOrder, Sprite, SpriteTransform,
+    BlendComponent, BlendFactor, BlendFactors, BlendMode, BlendOperation, Canvas, CustomPass, Mask,
+    MaskId, Quad, QuadMask, QuadVertexOrder, Sprite, SpriteTransform,
 };
 #[cfg(feature = "gpu")]
 pub use gpu::{

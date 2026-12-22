@@ -154,9 +154,9 @@ pub mod prelude {
     pub use quasar_components::sprites::{AnimationEvent, SpriteClip, SpriteSheet};
     #[cfg(feature = "game-ui")]
     pub use quasar_components::ui::{
-        UiAction, UiActionKind, UiAlign, UiAnchor, UiBar, UiButton, UiChoice, UiLabel, UiLayout,
-        UiPanel, UiPicture, UiPlace, UiSettings, UiSlider, UiSlot, UiSlots, UiStack, UiStackMove,
-        UiStacks, UiTextBox, UiTip, UiToggle,
+        UiAction, UiActionKind, UiAlign, UiAnchor, UiBar, UiBlend, UiButton, UiChoice, UiEffect,
+        UiLabel, UiLayout, UiPanel, UiPicture, UiPlace, UiSettings, UiSlider, UiSlot, UiSlots,
+        UiStack, UiStackMove, UiStacks, UiTextBox, UiTip, UiToggle,
     };
     #[cfg(feature = "physics-3d")]
     pub use quasar_components::vehicle::{

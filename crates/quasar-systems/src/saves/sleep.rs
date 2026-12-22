@@ -412,7 +412,8 @@ impl Ground {
             use crate::voxel::Voxels;
             let mut voxels: HashMap<InLevel, Vec<(Entity, bool)>> = HashMap::new();
             let mut all = world.query::<(Entity, &InLevel, &VoxelWorld, Has<Voxels>)>();
-            for (entity, level, ground, runs) in all.iter(world) {
+            // A ship is on the ground, and not ground itself.
+            for (entity, level, ground, runs) in all.iter(world).filter(|(_, _, w, _)| !w.whole) {
                 voxels.entry(*level).or_default().push((entity, runs));
                 for viewer in viewers.get_mut(level).into_iter().flatten() {
                     viewer.1 = viewer.1.max(ground.distance as f32 * CELL as f32);

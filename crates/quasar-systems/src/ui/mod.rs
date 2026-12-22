@@ -44,7 +44,7 @@ mod font;
 mod slots;
 mod tree;
 
-pub use draw::{UiDrawing, UiShape, UiShapeItem};
+pub use draw::{UiDrawing, UiMask, UiShape, UiShapeItem};
 pub use font::{DEFAULT_FONT, LINE_HEIGHT, UiFont, layout as layout_text};
 pub use quasar_components::ui::*;
 pub use slots::{HeldStack, SlotAt};
@@ -52,7 +52,8 @@ pub use slots::{HeldStack, SlotAt};
 use font::Measure;
 use quasar_components::{AssetRoot, InLevel, ViewedLevel};
 use quasar_ui::{
-    Edges, NodeId, Rect, Ui, UiBindings, UiEvent, UiInputEvent, UiKey, UiValue, Vec2, Widget,
+    Edges, NodeId, PaintMask, PaintTransform, Rect, Ui, UiBindings, UiEvent, UiInputEvent, UiKey,
+    UiValue, Vec2, Widget,
 };
 // What the `SystemParam` derive writes paths with.
 use quasar_ecs::__bevy as bevy_ecs;
@@ -104,7 +105,7 @@ impl Plugin for UiPlugin {
         }
         register!(
             UiPlace, UiPanel, UiLabel, UiButton, UiPicture, UiBar, UiSlider, UiToggle, UiTextBox,
-            UiChoice, UiTip, UiSlot, UiSlots
+            UiChoice, UiTip, UiEffect, UiSlot, UiSlots
         );
         registry
             .register_resource::<UiSettings>()
@@ -137,6 +138,7 @@ pub struct UiEntities<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     tips: Query<'w, 's, &'static UiTip>,
     stacks: Query<'w, 's, (Entity, Option<&'static Name>, &'static UiStacks)>,
+    effects: Query<'w, 's, &'static UiEffect>,
 }
 
 impl UiEntities<'_, '_> {
@@ -156,6 +158,13 @@ impl UiEntities<'_, '_> {
         let mut all = self.stacks.iter();
         all.find(|(_, n, _)| n.is_some_and(|n| n.as_str() == name))
             .map(|(e, ..)| e)
+    }
+
+    /// The effect on a part of the UI; on the slots of a [`UiSlots`] it is on
+    /// their panel.
+    fn effect(&self, spec: &Spec) -> Option<&UiEffect> {
+        let effect = self.effects.get(spec.entity).ok();
+        effect.filter(|_| spec.part == 0)
     }
 }
 
@@ -520,10 +529,31 @@ impl UiScreen {
         } else if resized {
             self.ui.layout(viewport, scale, Edges::ZERO, measure);
         }
+        self.place_effects(entities);
         self.check_held(entities);
         // Outside menus the keyboard is the game's, except while typing.
         if self.ui.modal().is_none() && !self.types() && self.ui.open_select().is_none() {
             self.ui.focus(None);
+        }
+    }
+
+    /// Turns and masks the nodes as their entities say. The layout stays.
+    fn place_effects(&mut self, entities: &UiEntities) {
+        for (i, (spec, id)) in self.specs.iter().zip(&self.nodes).enumerate() {
+            let effect = entities.effect(spec);
+            let transform = effect.map(|e| PaintTransform {
+                angle: e.angle.to_radians(),
+                scale: Vec2::new(e.scale[0], e.scale[1]),
+                pivot: Vec2::new(e.pivot[0], e.pivot[1]),
+            });
+            let transform = transform.filter(|t| *t != PaintTransform::default());
+            // Something that isn't a number turns nothing.
+            if self.ui.set_paint_transform(*id, transform).is_err() {
+                let _ = self.ui.set_paint_transform(*id, None);
+            }
+            // The number leads back to the entity, which has the file.
+            let mask = effect.filter(|e| !e.mask.is_empty());
+            let _ = (self.ui).set_mask(*id, mask.map(|_| PaintMask::new(i as u64)));
         }
     }
 
@@ -583,11 +613,24 @@ impl UiScreen {
         painter.held = self.held;
         let entries: HashMap<NodeId, _> =
             self.ui.layout_entries().iter().map(|e| (e.id, e)).collect();
-        for (spec, id) in self.specs.iter().zip(&self.nodes) {
-            if let (Some(node), Some(entry)) = (self.ui.node(*id), entries.get(id)) {
-                painter.paint(spec, node, entry);
-            }
+        let specs: HashMap<NodeId, _> = self.nodes.iter().copied().zip(&self.specs).collect();
+        for painted in self.ui.painted_nodes() {
+            let Some(spec) = specs.get(&painted.node.id) else {
+                continue;
+            };
+            let mask = painted.mask.and_then(|placed| {
+                let effect = entities.effect(self.specs.get(placed.mask.image as usize)?)?;
+                Some(UiMask {
+                    image: effect.mask.clone(),
+                    area: effect.mask_area,
+                    rect: placed.rect,
+                    matrix: placed.matrix,
+                })
+            });
+            let blend = entities.effect(spec).map_or(UiBlend::Alpha, |e| e.blend);
+            painter.paint(spec, painted, mask, blend);
         }
+        painter.in_front();
         if let Some(id) = self.ui.open_select()
             && let Some(i) = self.nodes.iter().position(|n| *n == id)
             && let Some(node) = self.ui.node(id)

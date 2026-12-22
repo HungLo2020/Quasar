@@ -15,6 +15,7 @@
 //! [`Ui::update`]. A text run's `position` is the top-left of its line box
 //! and `size` its font size.
 use crate::math::{Edges, Rect, Vec2};
+use crate::paint_scope::{Blend, PaintMatrix, PaintScopes};
 use crate::pointer::DragPayload;
 use crate::sprite::{SpriteSlice, SpriteStyle};
 use crate::theme::{Color, TextStyle};
@@ -69,6 +70,25 @@ pub enum PaintCommand {
     /// The rectangle is already intersected with its parents' clips.
     PushClip(Rect),
     PopClip,
+    /// Everything until the matching [`PaintCommand::PopTransform`] is
+    /// painted where the matrix puts it, and then where the transforms around
+    /// it do. Clips are not: their rectangles are on the screen already.
+    PushTransform(PaintMatrix),
+    PopTransform,
+    /// Everything until the matching [`PaintCommand::PopMask`] shows through
+    /// a picture over `rect`: its alpha scales theirs, and nothing shows
+    /// outside. In a mask within a mask only the inner one counts.
+    PushMask {
+        image: u64,
+        rect: Rect,
+        source: Option<Rect>,
+    },
+    PopMask,
+    /// How everything until the matching [`PaintCommand::PopBlend`] combines
+    /// with what is under it. The innermost one counts, and without any it is
+    /// [`Blend::Alpha`].
+    PushBlend(Blend),
+    PopBlend,
     /// A [`Widget::Custom`] node: the game draws its content here.
     Custom {
         id: NodeId,
@@ -87,7 +107,7 @@ pub enum PaintCommand {
         hovered: bool,
     },
     /// Where a text field's text and caret are, for a game drawing its
-    /// own text: sent after the field's built-in text and caret, inside the
+    /// own text: sent after the field's built-in text, selection and caret, inside the
     /// field's clip. Renderers that draw the built-in commands can ignore
     /// it.
     TextField {
@@ -162,26 +182,53 @@ impl Ui {
             None => measure,
         };
         let bars = self.scroll_bars();
+        let mut scopes = PaintScopes::default();
         for (index, entry) in self.layout.iter().enumerate() {
-            if !entry.in_view() {
-                continue;
+            for (_, bar) in bars.iter().filter(|(last, _)| last + 1 == index) {
+                scopes.paint_bar(self, bar, out);
             }
-            let Some(node) = self.nodes.get(&entry.id) else {
+            let Some(node) = self.nodes.get(&entry.id).filter(|node| node.visible) else {
                 continue;
             };
-            if !node.visible {
+            let place = scopes.enter(self, node, entry, &mut |command| out.push(command));
+            if !place.shows() {
                 continue;
             }
-            out.push(PaintCommand::PushClip(entry.paint_clip));
+            let entry = &place.entry(entry);
+            let blend = node.blend();
+            out.push(PaintCommand::PushClip(place.clip()));
+            if let Some(blend) = blend {
+                out.push(PaintCommand::PushBlend(blend));
+            }
+            let first = out.len();
             self.paint_style_background(node, entry, out);
             self.paint_widget(node, entry, measure, out);
             self.paint_style_border(node, entry, out);
-            out.push(PaintCommand::PopClip);
-            for (_, bar) in bars.iter().filter(|(last, _)| *last == index) {
-                self.paint_scroll_bar(bar, out);
+            place.place_clips(&mut out[first..]);
+            if blend.is_some() {
+                out.push(PaintCommand::PopBlend);
             }
+            out.push(PaintCommand::PopClip);
         }
+        for (_, bar) in bars
+            .iter()
+            .filter(|(last, _)| last + 1 == self.layout.len())
+        {
+            scopes.paint_bar(self, bar, out);
+        }
+        scopes.close_all(&mut |command| out.push(command));
         self.paint_overlays(measure, out);
+    }
+
+    /// The part of some selected text.
+    pub(crate) fn paint_selection(&self, rect: Rect, out: &mut Vec<PaintCommand>) {
+        let (color, blend) = self.theme.selection_look();
+        blended_rect(out, rect, color, blend);
+    }
+
+    pub(crate) fn paint_caret(&self, rect: Rect, out: &mut Vec<PaintCommand>) {
+        let (color, blend) = self.theme.caret_look();
+        blended_rect(out, rect, color, blend);
     }
 
     /// The paint list as a new vector.
@@ -726,7 +773,29 @@ impl Ui {
                     rect.x + padding - scroll,
                     rect.y + (rect.height - font).max(0.0) * 0.5,
                 );
+                let shown = if text.is_empty() { "" } else { value.as_str() };
+                let count = shown.chars().count();
+                let x_of = |index: usize| {
+                    measure
+                        .caret_x(shown, TextStyle::Body, font, index)
+                        .unwrap_or_else(|| {
+                            let prefix: String = shown.chars().take(index).collect();
+                            measure.measure_style(&prefix, TextStyle::Body, font).x
+                        })
+                };
+                let cursor_index = (*cursor).min(count);
+                let anchor_index = (*anchor).min(count);
+                let selected =
+                    (cursor_index != anchor_index && node.state.focus_t > 0.01).then(|| {
+                        let from = x_of(cursor_index.min(anchor_index));
+                        let to = x_of(cursor_index.max(anchor_index));
+                        Rect::new(origin.x + from, inner.y, to - from, inner.height)
+                    });
+                let over = theme.text_selection.over_text;
                 out.push(PaintCommand::PushClip(inner.intersection(entry.clip)));
+                if let Some(selected) = selected.filter(|_| !over) {
+                    self.paint_selection(selected, out);
+                }
                 self.text(
                     out,
                     origin.x,
@@ -736,25 +805,14 @@ impl Ui {
                     TextStyle::Body,
                     color,
                 );
-                let shown: String = if *password {
-                    "*".repeat(text.chars().count())
-                } else {
-                    text.clone()
-                };
-                let cursor_index = (*cursor).min(text.chars().count());
-                let caret_offset = measure
-                    .caret_x(&shown, TextStyle::Body, font, cursor_index)
-                    .unwrap_or_else(|| {
-                        let prefix: String = shown.chars().take(cursor_index).collect();
-                        measure.measure_style(&prefix, TextStyle::Body, font).x
-                    });
+                if let Some(selected) = selected.filter(|_| over) {
+                    self.paint_selection(selected, out);
+                }
+                let caret_offset = x_of(cursor_index);
                 let caret = Rect::new(origin.x + caret_offset, inner.y, 1.0, inner.height);
                 let caret_visible = node.state.focus_t > 0.5 && self.caret_visible(node.id);
                 if caret_visible {
-                    out.push(PaintCommand::Rect {
-                        rect: caret,
-                        color: theme.focus,
-                    });
+                    self.paint_caret(caret, out);
                 }
                 out.push(PaintCommand::TextField {
                     id: node.id,
@@ -762,7 +820,7 @@ impl Ui {
                     scroll,
                     text_origin: origin,
                     cursor: cursor_index,
-                    anchor: (*anchor).min(text.chars().count()),
+                    anchor: anchor_index,
                     caret,
                     caret_visible,
                     caret_age: self.caret_age(node.id).unwrap_or(0.0),
@@ -773,7 +831,7 @@ impl Ui {
                 }
             }
             Widget::NumberInput { label, .. } => {
-                self.paint_number(node, rect, label, &paint, measure, out)
+                self.paint_number(node, entry, label, &paint, measure, out)
             }
             Widget::TextArea { .. } => self.paint_area(node, entry, &paint, measure, out),
             Widget::Section { title, open, .. } => {
@@ -1077,7 +1135,7 @@ impl Ui {
     fn paint_number(
         &self,
         node: &UiNode,
-        rect: Rect,
+        entry: &LayoutEntry,
         label: &crate::UiText,
         paint: &Paint,
         measure: &dyn TextMeasure,
@@ -1093,6 +1151,7 @@ impl Ui {
         else {
             return;
         };
+        let rect = entry.rect;
         let theme = &self.theme;
         let scale = self.scale;
         let padding = theme.padding * scale;
@@ -1123,22 +1182,22 @@ impl Ui {
             bottom: 0.0,
         });
         let x = inner.x - edit.map_or(0.0, |edit| edit.line.scroll());
-        out.push(PaintCommand::PushClip(self.clip_of(node.id, inner)));
-        if let Some((from, width)) =
-            edit.and_then(|edit| edit.line.selection_x(measure, TextStyle::Body, size))
-        {
-            out.push(PaintCommand::Rect {
-                rect: Rect::new(x + from, y, width, line),
-                color: theme.selection.with_alpha(190),
-            });
+        out.push(PaintCommand::PushClip(inner.intersection(entry.clip)));
+        let selected = edit
+            .and_then(|edit| edit.line.selection_x(measure, TextStyle::Body, size))
+            .map(|(from, width)| Rect::new(x + from, y, width, line));
+        let over = theme.text_selection.over_text;
+        if let Some(selected) = selected.filter(|_| !over) {
+            self.paint_selection(selected, out);
         }
         self.text(out, x, y, &shown, size, TextStyle::Body, color);
+        if let Some(selected) = selected.filter(|_| over) {
+            self.paint_selection(selected, out);
+        }
         if let Some(edit) = edit {
             let caret = edit.line.caret_x(measure, TextStyle::Body, size);
-            out.push(PaintCommand::Rect {
-                rect: Rect::new((x + caret).min(inner.right() - 1.0), y, 1.0, line),
-                color: theme.focus,
-            });
+            let caret = Rect::new((x + caret).min(inner.right() - 1.0), y, 1.0, line);
+            self.paint_caret(caret, out);
         }
         out.push(PaintCommand::PopClip);
 
@@ -1228,6 +1287,7 @@ impl Ui {
             }
         }
         let focused = node.state.focus_t > 0.01;
+        let over = theme.text_selection.over_text;
         let selected = (*cursor.min(anchor), *cursor.max(anchor));
         let color = if node.enabled {
             paint.text
@@ -1236,6 +1296,7 @@ impl Ui {
         };
         for row in self.area_rows(node, entry.rect) {
             let (start, end) = row.range;
+            let mut marked = None;
             if focused && selected.0 <= end && selected.1 > start && selected.0 != selected.1 {
                 let x_of = |index: usize| {
                     let at = index.clamp(start, end) - start;
@@ -1247,10 +1308,11 @@ impl Ui {
                     // The line break is selected too.
                     to += size * 0.3;
                 }
-                out.push(PaintCommand::Rect {
-                    rect: Rect::new(inner.x + from, row.top, to - from, node.area.line_height),
-                    color: theme.selection.with_alpha(190),
-                });
+                let height = node.area.line_height;
+                marked = Some(Rect::new(inner.x + from, row.top, to - from, height));
+            }
+            if let Some(marked) = marked.filter(|_| !over) {
+                self.paint_selection(marked, out);
             }
             self.text(
                 out,
@@ -1261,15 +1323,15 @@ impl Ui {
                 TextStyle::Body,
                 color,
             );
+            if let Some(marked) = marked.filter(|_| over) {
+                self.paint_selection(marked, out);
+            }
         }
         if node.state.focus_t > 0.5
             && let Some(caret) = self.area_caret(node, entry.rect, measure)
         {
             if self.caret_visible(node.id) {
-                out.push(PaintCommand::Rect {
-                    rect: caret,
-                    color: theme.focus,
-                });
+                self.paint_caret(caret, out);
             }
             if !node.preedit.is_empty() {
                 // What an input method is composing, over the text after it.
@@ -1300,14 +1362,6 @@ impl Ui {
         }
         out.push(PaintCommand::PopClip);
         self.paint_focus(node, entry.rect, out);
-    }
-
-    /// `rect` within the part of `id` that shows.
-    fn clip_of(&self, id: NodeId, rect: Rect) -> Rect {
-        self.layout
-            .iter()
-            .find(|entry| entry.id == id)
-            .map_or(rect, |entry| rect.intersection(entry.clip))
     }
 
     /// Whether the node paints any sprite background (its own or the
@@ -1529,6 +1583,24 @@ impl Ui {
                 ),
             });
         }
+    }
+}
+
+fn blended_rect(out: &mut Vec<PaintCommand>, rect: Rect, color: Color, blend: Blend) {
+    if blend == Blend::Alpha {
+        out.push(PaintCommand::Rect { rect, color });
+        return;
+    }
+    out.push(PaintCommand::PushBlend(blend));
+    out.push(PaintCommand::Rect { rect, color });
+    out.push(PaintCommand::PopBlend);
+}
+
+impl UiNode {
+    /// How its own painting blends, when not the usual way.
+    pub(crate) fn blend(&self) -> Option<Blend> {
+        let blend = self.style.as_ref()?.blend;
+        (blend != Blend::Alpha).then_some(blend)
     }
 }
 

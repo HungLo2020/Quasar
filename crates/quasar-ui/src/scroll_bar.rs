@@ -10,7 +10,7 @@ use crate::{Color, LayoutEntry, NodeId, PaintCommand, Rect, Ui, UiFrame, UiInput
 /// A bar in window coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Bar {
-    node: NodeId,
+    pub(crate) node: NodeId,
     track: Rect,
     thumb: Rect,
     /// The scroll offset at the end: pixels, or rows in a list.
@@ -90,8 +90,8 @@ impl Ui {
         })
     }
 
-    /// The bars, each with the place in the layout of the last node in view
-    /// that it lies over.
+    /// The bars, each with the place in the layout of the last node that it
+    /// lies over.
     pub(crate) fn scroll_bars(&self) -> Vec<(usize, Bar)> {
         if self.theme().scroll_bar <= 0.0 {
             return Vec::new();
@@ -108,7 +108,6 @@ impl Ui {
             let inside = entries[index..].iter().enumerate();
             let last = inside
                 .take_while(|(_, e)| self.is_descendant_or_self(e.id, entry.id))
-                .filter(|(_, e)| e.in_view() && self.node(e.id).is_some_and(|n| n.visible))
                 .last();
             out.push((index + last.map_or(0, |(i, _)| i), bar));
         }
@@ -240,7 +239,7 @@ mod tests {
         assert_eq!(ui.scroll_bar_at(Vec2::new(150.0, 5.0)), None);
         // Drawn last, over the buttons.
         let paint = ui.paint_list(&MonospaceMeasure);
-        assert_eq!(ui.scroll_bars(), [(1, ui.scroll_bars()[0].1)]);
+        assert_eq!(ui.scroll_bars(), [(3, ui.scroll_bars()[0].1)]);
         let is_bar =
             |c: &PaintCommand| matches!(c, PaintCommand::Rect { rect, .. } if rect.x > 190.0);
         assert!(paint[paint.len() - 4..].iter().any(is_bar));

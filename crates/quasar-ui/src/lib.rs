@@ -55,6 +55,7 @@ mod math;
 pub mod menu;
 mod number;
 mod paint;
+mod paint_scope;
 mod picture;
 mod pointer;
 pub mod property;
@@ -87,6 +88,7 @@ pub use list_rows::{ListRow, ListRowPart};
 pub use locale::{LocaleError, Localization, StringTable};
 pub use math::{Edges, Rect, Vec2};
 pub use paint::{PaintCommand, PaintSink};
+pub use paint_scope::{Blend, PaintMask, PaintMatrix, PaintTransform, PaintedNode, PlacedMask};
 pub use picture::{Picture, PictureFit, PictureProgress, WantedPicture};
 pub use pointer::{
     ActiveTooltip, ButtonState, Clipboard, CursorHint, DoubleClick, DragPayload, DragState,
@@ -94,7 +96,7 @@ pub use pointer::{
 };
 pub use shorten::{shorten_lines, shorten_text};
 pub use sprite::{SliceMode, SlicePiece, SpriteSlice, SpriteStyle, ThemeSprites, nine_slice};
-pub use theme::{Color, TextStyle, Theme};
+pub use theme::{Color, SelectionStyle, TextStyle, Theme};
 pub use ui::{
     DirectionalNavigator, FocusAnchor, FocusDirection, FocusNavigation, FocusNavigator,
     HoverPolicy, Ui, UiError, UiNode, UiResult,
