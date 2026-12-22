@@ -1821,7 +1821,7 @@ dependencies = [
 
 [[package]]
 name = "gearworks"
-version = "0.2.66"
+version = "0.2.67"
 dependencies = [
  "quasar",
  "serde",
@@ -4205,7 +4205,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-machines"
-version = "0.2.66"
+version = "0.2.67"
 dependencies = [
  "serde",
  "serde_json",
