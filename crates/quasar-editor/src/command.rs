@@ -250,6 +250,9 @@ pub struct EditSession {
     /// whether it changed the hierarchy (then the whole scene is).
     touched: Vec<usize>,
     structural: bool,
+    /// A command that is only tried: how to take it back, and the revision
+    /// before it.
+    trial: Option<(Restore, u64)>,
 }
 
 impl fmt::Debug for EditSession {
@@ -281,6 +284,7 @@ impl EditSession {
             deferring: false,
             touched: Vec::new(),
             structural: false,
+            trial: None,
         };
         session.validate()?;
         for node in &session.scene.nodes {
@@ -351,8 +355,38 @@ impl EditSession {
         !self.redo.is_empty()
     }
 
+    /// Shows the scene as `command` would leave it, for as long as a value
+    /// is dragged. It is no step to undo: trying another command, `None`, or
+    /// any real change takes it back.
+    pub fn try_out(&mut self, command: Option<&EditCommand>) -> Result<(), EditError> {
+        self.end_trial();
+        let before = self.revision;
+        if let Some(command) = command {
+            let restore = self.apply_inner(command)?;
+            self.revision += 1;
+            self.trial = Some((restore, before));
+        }
+        Ok(())
+    }
+
+    /// Whether a command is only being tried.
+    pub fn is_trying(&self) -> bool {
+        self.trial.is_some()
+    }
+
+    fn end_trial(&mut self) {
+        if let Some((restore, before)) = self.trial.take() {
+            self.restore(restore);
+            self.revision += 1;
+            if self.saved_revision == before {
+                self.saved_revision = self.revision;
+            }
+        }
+    }
+
     /// Applies one command, or refuses it and changes nothing.
     pub fn apply(&mut self, command: EditCommand) -> Result<(), EditError> {
+        self.end_trial();
         let restore = self.apply_inner(&command)?;
         self.undo.push((command, restore));
         self.redo.clear();
@@ -376,6 +410,7 @@ impl EditSession {
 
     /// Undoes the last command.
     pub fn undo(&mut self) -> Result<EditCommand, EditError> {
+        self.end_trial();
         let (command, restore) = self.undo.pop().ok_or(EditError::NothingTo("undo"))?;
         self.restore(restore);
         self.redo.push(command.clone());
@@ -385,6 +420,7 @@ impl EditSession {
 
     /// Redoes the last undone command.
     pub fn redo(&mut self) -> Result<EditCommand, EditError> {
+        self.end_trial();
         let command = self.redo.pop().ok_or(EditError::NothingTo("redo"))?;
         let restore = self
             .apply_inner(&command)

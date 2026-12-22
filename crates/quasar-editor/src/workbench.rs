@@ -24,7 +24,7 @@ use crate::{AssetBrowser, EditCommand, Editor, Placeable, PlayStates};
 use quasar_ui::CursorHint;
 use quasar_ui::dock::{DockArea, DockAreaEvent, DockAxis, DockFrame, DockLayout, DockNode};
 use quasar_ui::menu::{ContextMenu, Menu, MenuBar, MenuEvent, MenuItem};
-use quasar_ui::property::{PropertyGrid, PropertyRow, PropertyValue};
+use quasar_ui::property::{PropertyAsk, PropertyGrid, PropertyRow, PropertyValue};
 use quasar_ui::tree::{TreeItem, TreeRow, TreeState};
 use quasar_ui::{
     ActionId, Color, Edges, Layer, LayoutItem, Length, NodeId, NodeStyle, PanelLayout,
@@ -35,8 +35,11 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 mod add;
+mod inspector;
 mod tree;
 mod viewport;
+use inspector::asset_edit;
+pub use inspector::{clip_choices, property_request, property_rows};
 pub use viewport::FlyKeys;
 
 pub const SCENE: &str = "Scene";
@@ -333,6 +336,7 @@ enum Command {
     PlayStates,
     AddComponentNamed(String),
     RemoveComponent(String),
+    CopyComponent(String),
     Instance,
     AssetsUp,
     RefreshAssets,
@@ -380,6 +384,12 @@ impl Command {
             }
             t if t.starts_with("ui:tab:") => Some(Self::Tab(t["ui:tab:".len()..].to_owned())),
             t if t.starts_with("ui:form:") => Some(Self::Form(t["ui:form:".len()..].to_owned())),
+            t if t.starts_with("ui:remove_component:") => Some(Self::RemoveComponent(
+                t["ui:remove_component:".len()..].to_owned(),
+            )),
+            t if t.starts_with("ui:copy_component:") => Some(Self::CopyComponent(
+                t["ui:copy_component:".len()..].to_owned(),
+            )),
             t if t.starts_with("ui:add_component:") => Some(Self::AddComponentNamed(
                 t["ui:add_component:".len()..].to_owned(),
             )),
@@ -459,7 +469,10 @@ struct Parts {
     add_list: Option<NodeId>,
     name: Option<NodeId>,
     grids: Vec<PropertyGrid>,
-    component_choice: Option<NodeId>,
+    /// The bands above the components in the inspector.
+    heads: Vec<(NodeId, String)>,
+    /// The panel of an open list or colour picker.
+    popup: Option<NodeId>,
     console: Option<NodeId>,
     assets: Option<NodeId>,
     asset_tiles: Vec<(NodeId, usize)>,
@@ -513,7 +526,10 @@ pub struct Workbench {
     discard_asked: Option<(&'static str, u64)>,
     /// The form field that had focus, kept across rebuilds.
     form_focus: usize,
-    component_index: usize,
+    /// Components folded away in the inspector.
+    folded: std::collections::BTreeSet<String>,
+    /// The open colour picker.
+    picking: Option<inspector::Picking>,
     asset_index: usize,
     asset_items: Vec<AssetItem>,
     browser: Option<AssetBrowser>,
@@ -666,7 +682,8 @@ impl Workbench {
             form: None,
             discard_asked: None,
             form_focus: 0,
-            component_index: 0,
+            folded: Default::default(),
+            picking: None,
             asset_index: 0,
             asset_items: Vec::new(),
             browser: None,
@@ -971,6 +988,7 @@ impl Workbench {
         let field = self.ui.focused();
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
         self.leave_field(editor, field, input);
+        self.close_popups(input);
         self.code_pointer(editor, &frame.events);
         self.continue_drag(editor, input, dt);
         if input.cancel && self.dock.cancel_drag() {
@@ -983,6 +1001,7 @@ impl Workbench {
                 self.handle(editor, event, frame.modifiers);
             }
         }
+        self.settle_property(editor);
         self.last_pointer = input.pointer;
         if let Some(change) = self.dock.pointer(input.pointer, input.primary_down) {
             self.dock_changed(editor, change);
@@ -1542,6 +1561,8 @@ impl Workbench {
     /// The rectangle of a named part, for hosts and tests: `menu:Edit`,
     /// `button:Play`, `tab:Console`, `panel:Scene`, `field:ADDRESS`,
     /// `input:filter`, `input:add`, `input:node_id`, `input:name`, `input:console`,
+    /// `swatch:ADDRESS`, `file:ADDRESS`, `reset:ADDRESS`, `handle:ADDRESS@1`
+    /// (what to drag for the second number), `head:COMPONENT`, `picker`,
     /// `tree`, `assets`, `viewport`, `splitter:N`, `close:PANEL` (a tab's
     /// close button, shown on the active or hovered tab).
     pub fn part(&self, name: &str) -> Option<Rect> {
@@ -1554,6 +1575,25 @@ impl Workbench {
                 .grids
                 .iter()
                 .find_map(|g| g.editor_node(field).or_else(|| g.element_node(field, 0)))?;
+            return self.node_rect(node);
+        }
+        let button = |ask: PropertyAsk, path: &str| {
+            let mut grids = self.parts.grids.iter();
+            grids.find_map(|g| g.button_node(path, ask))
+        };
+        let node = match name.split_once(':') {
+            Some(("swatch", path)) => button(PropertyAsk::Color, path),
+            Some(("file", path)) => button(PropertyAsk::File, path),
+            Some(("reset", path)) => button(PropertyAsk::Reset, path),
+            Some(("handle", path)) => {
+                let (path, index) = path.rsplit_once('@').unwrap_or((path, "0"));
+                let index = index.parse().ok()?;
+                let mut grids = self.parts.grids.iter();
+                grids.find_map(|g| g.handle_node(path, index))
+            }
+            _ => None,
+        };
+        if let Some(node) = node {
             return self.node_rect(node);
         }
         let node = match name {
@@ -1657,6 +1697,11 @@ impl Workbench {
             if chord == "escape" {
                 self.end_rename(editor, None);
             }
+            return std::mem::take(&mut self.out);
+        }
+        if self.picking.is_some() && chord == "escape" {
+            self.picking = None;
+            self.generation += 1;
             return std::mem::take(&mut self.out);
         }
         if self.adding.is_some() {
@@ -1804,7 +1849,7 @@ impl Workbench {
         }
         if action == "code.field.add" {
             let mut components = editor.schema().components();
-            components.retain(|c| !BUILT_IN_COMPONENTS.contains(&c.as_str()));
+            components.retain(|c| crate::about::about(c).is_none());
             form = form.with_choices("component", components);
             if let Some(selected) = editor
                 .state()
@@ -1813,7 +1858,7 @@ impl Workbench {
                 .and_then(|n| {
                     n.components
                         .keys()
-                        .find(|c| !BUILT_IN_COMPONENTS.contains(&c.as_str()))
+                        .find(|c| crate::about::about(c).is_none())
                         .cloned()
                 })
             {
@@ -2019,6 +2064,34 @@ impl Workbench {
             self.play_focused = false;
             self.perform_action(editor, EditorAction::PlayFocus { focused: false });
         }
+    }
+
+    /// Performs several edits as one step; none is nothing.
+    fn perform_edits(&mut self, editor: &mut Editor, mut commands: Vec<EditCommand>) {
+        let command = match commands.len() {
+            0 => return,
+            1 => commands.remove(0),
+            _ => EditCommand::Batch { commands },
+        };
+        self.perform_action(editor, EditorAction::Edit(command));
+    }
+
+    /// Adds a component to every selected node without it.
+    fn add_component(&mut self, editor: &mut Editor, component: &str) {
+        let value = editor.schema().default_value(component);
+        let value = value.map_or_else(|| json!({}), choices::tidy);
+        let without = |id: &&String| {
+            let node = editor.scene().node(id);
+            node.is_some_and(|n| !n.components.contains_key(component))
+        };
+        let ids = editor.state().selection.iter().filter(without);
+        let each = ids.map(|id| EditCommand::SetComponent {
+            id: id.clone(),
+            component: component.to_owned(),
+            value: value.clone(),
+        });
+        self.perform_edits(editor, each.collect());
+        self.folded.remove(component);
     }
 
     /// Applies what was typed into the inspector field `id` as Enter would.
@@ -2268,6 +2341,7 @@ impl Workbench {
         let field = self.ui.focused();
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
         self.leave_field(editor, field, input);
+        self.close_popups(input);
         self.code_pointer(editor, &frame.events);
         self.continue_drag(editor, input, dt);
         if input.cancel && self.dock.cancel_drag() {
@@ -2280,6 +2354,7 @@ impl Workbench {
                 self.handle(editor, event, frame.modifiers);
             }
         }
+        self.settle_property(editor);
         let pointer = input.pointer;
         self.last_pointer = pointer;
         if let Some(change) = self.dock.pointer(pointer, input.primary_down) {
@@ -2695,23 +2770,8 @@ impl Workbench {
             }
             return;
         }
-        for i in 0..self.parts.grids.len() {
-            if let Some(change) = self.parts.grids[i].handle(event) {
-                match change {
-                    Ok(change) if change.commit => {
-                        if let Some(request) = property_request(editor, &change.path, &change.value)
-                        {
-                            self.perform(editor, request);
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(e) => {
-                        self.status = e;
-                        self.generation += 1;
-                    }
-                }
-                return;
-            }
+        if self.inspector_event(editor, event) {
+            return;
         }
         let p = &self.parts;
         match event {
@@ -2760,12 +2820,6 @@ impl Workbench {
                     Some(_) => self.run(editor, Command::Instance),
                     _ => {}
                 }
-            }
-            UiEvent::Changed {
-                id,
-                value: UiValue::UInt(row),
-            } if Some(*id) == p.component_choice => {
-                self.component_index = *row as usize;
             }
             UiEvent::Submitted { id, text } if Some(*id) == p.filter => {
                 let text = text.clone();
@@ -3065,34 +3119,11 @@ impl Workbench {
             }
             Command::Paste => self.paste_nodes(editor),
             Command::AddComponent => {
-                let Some(id) = editor.state().primary().map(str::to_owned) else {
-                    return;
-                };
-                let have: Vec<String> = editor
-                    .scene()
-                    .node(&id)
-                    .map(|n| n.components.keys().cloned().collect())
-                    .unwrap_or_default();
-                let items: Vec<MenuItem> = editor
-                    .schema()
-                    .components()
-                    .into_iter()
-                    .filter(|c| !have.contains(c))
-                    .map(|c| MenuItem::new(c.clone(), format!("ui:add_component:{c}")))
-                    .collect();
-                if items.is_empty() {
-                    self.status = "This node already has every component".into();
-                    self.generation += 1;
-                    return;
+                if editor.state().primary().is_some() {
+                    self.open_components();
                 }
-                let anchor = self.part("button:Add component").unwrap_or(Rect::new(
-                    self.rect.x,
-                    self.rect.y,
-                    200.0,
-                    0.0,
-                ));
-                self.open_menu_near(items, anchor);
             }
+            Command::CopyComponent(component) => self.copy_component(editor, &component),
             Command::PlayStates => {
                 let states = editor.play_states();
                 let Some(anchor) = self.part("button:State").filter(|_| !states.is_empty()) else {
@@ -3141,26 +3172,18 @@ impl Workbench {
                 }
                 self.open_menu_near(items, anchor);
             }
-            Command::AddComponentNamed(component) => {
-                let Some(id) = editor.state().primary().map(str::to_owned) else {
-                    return;
-                };
-                let value = editor
-                    .schema()
-                    .default_value(&component)
-                    .unwrap_or_else(|| json!({}));
-                let command = EditCommand::SetComponent {
-                    id,
-                    component,
-                    value,
-                };
-                self.perform_action(editor, EditorAction::Edit(command));
-            }
+            Command::AddComponentNamed(component) => self.add_component(editor, &component),
             Command::RemoveComponent(component) => {
-                if let Some(id) = editor.state().primary().map(str::to_owned) {
-                    let command = EditCommand::RemoveComponent { id, component };
-                    self.perform_action(editor, EditorAction::Edit(command));
-                }
+                let has = |id: &String| {
+                    let node = editor.scene().node(id);
+                    node.is_some_and(|n| n.components.contains_key(&component))
+                };
+                let ids = editor.state().selection.iter().filter(|id| has(id));
+                let each = ids.map(|id| EditCommand::RemoveComponent {
+                    id: id.clone(),
+                    component: component.clone(),
+                });
+                self.perform_edits(editor, each.collect());
             }
             Command::Instance => {
                 let Some(item) = self.asset_items.get(self.asset_index).cloned() else {
@@ -3652,6 +3675,13 @@ impl Workbench {
                 false,
                 act(EditorAction::Stop { keep: false }),
             );
+            if play == PlayMode::Stopped {
+                for (name, node) in &parts.named {
+                    if matches!(name.as_str(), "button:Pause" | "button:Stop") {
+                        let _ = ui.set_enabled(*node, false);
+                    }
+                }
+            }
             let states = editor.play_states();
             if !states.is_empty() {
                 let now: Vec<String> = states.iter().map(|s| s.now.join(" + ")).collect();
@@ -3759,7 +3789,7 @@ impl Workbench {
                     tree_rows: &mut self.tree_rows,
                     tree_scroll: self.tree_scroll,
                     revealed: &mut self.revealed,
-                    component_index: &mut self.component_index,
+                    folded: &self.folded,
                     asset_index: &mut self.asset_index,
                     asset_items: &mut self.asset_items,
                     browser: &mut self.browser,
@@ -3888,11 +3918,20 @@ impl Workbench {
                 let _ = context.build(ui, row);
             }
             if let Some(adding) = &self.adding {
-                let (input, list) = add::build(ui, editor, adding, rect, row);
+                let (panel, input, list) = add::build(ui, editor, adding, rect, row);
+                parts.popup = Some(panel);
                 parts.add_input = Some(input);
                 parts.add_list = Some(list);
                 parts.named.push(("input:add".into(), input));
                 parts.named.push(("add".into(), list));
+            }
+            if let Some(picking) = &mut self.picking {
+                parts.popup = inspector::build_picker(ui, &parts.grids, picking, rect, row);
+                if let Some(panel) = parts.popup {
+                    parts.named.push(("picker".into(), panel));
+                } else {
+                    self.picking = None;
+                }
             }
         }
         self.parts = parts;
@@ -4388,7 +4427,7 @@ struct PanelState<'a> {
     tree_rows: &'a mut Vec<TreeRow>,
     tree_scroll: usize,
     revealed: &'a mut Vec<String>,
-    component_index: &'a mut usize,
+    folded: &'a std::collections::BTreeSet<String>,
     asset_index: &'a mut usize,
     asset_items: &'a mut Vec<AssetItem>,
     browser: &'a mut Option<AssetBrowser>,
@@ -4473,16 +4512,14 @@ fn build_panel(
             accent_button(ui, b);
             parts.named.push(("button:Add".into(), b));
         }
-        INSPECTOR => build_inspector(
-            ui,
-            content,
-            editor,
-            parts,
-            cmd,
-            *s.component_index,
-            row,
-            s.width - 12.0,
-        ),
+        INSPECTOR => {
+            let look = inspector::Look {
+                folded: s.folded,
+                row,
+                width: s.width - 12.0,
+            };
+            inspector::build_inspector(ui, content, editor, parts, cmd, &look);
+        }
         ASSETS => {
             let root_changed = s
                 .browser
@@ -5046,158 +5083,6 @@ fn asset_items(browser: &AssetBrowser, folder: &str) -> Vec<AssetItem> {
     folders
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_inspector(
-    ui: &mut Ui,
-    content: NodeId,
-    editor: &Editor,
-    parts: &mut Parts,
-    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
-    component_index: usize,
-    row: f32,
-    width: f32,
-) {
-    let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
-    let state = editor.state();
-    let Some(id) = state.primary().map(str::to_owned) else {
-        add(
-            ui,
-            content,
-            label("Select a node to inspect it.", TextStyle::Dim),
-            line,
-        );
-        return;
-    };
-    let Some(node) = editor.scene().node(&id) else {
-        return;
-    };
-    // In play mode the inspector shows the play world's values.
-    let live = editor.live_scene().and_then(|s| s.node(&id));
-    let components = live.map_or(&node.components, |n| &n.components);
-    let header = if state.selection.len() > 1 {
-        format!("{id}   (+{} more selected)", state.selection.len() - 1)
-    } else {
-        id.clone()
-    };
-    add(ui, content, label(&header, TextStyle::Heading), line);
-    let name_row = add(ui, content, hstack(4.0, Edges::ZERO), line);
-    add(
-        ui,
-        name_row,
-        label("name", TextStyle::Small),
-        fixed((width * 0.32).clamp(64.0, 110.0), row).with_align(quasar_ui::Align::Center),
-    );
-    parts.name = Some(add(
-        ui,
-        name_row,
-        text_input(&node.name, "display name"),
-        LayoutItem::fill(),
-    ));
-    if let Some(instance) = &node.instance {
-        add(
-            ui,
-            content,
-            label(&format!("instance of {}", instance.scene), TextStyle::Small),
-            line,
-        );
-    }
-    if live.is_some() {
-        add(
-            ui,
-            content,
-            label(
-                "Live values from the play world (stop to edit)",
-                TextStyle::Small,
-            ),
-            line,
-        );
-    }
-    let label_width = (width * 0.32).clamp(64.0, 110.0);
-    for (component, value) in components {
-        add(ui, content, Widget::Spacer, fixed(1.0, 2.0));
-        // A header band per component.
-        let head = add(
-            ui,
-            content,
-            hstack(4.0, Edges::new(8.0, 0.0, 2.0, 0.0)),
-            line,
-        );
-        let theme = ui.theme().clone();
-        let _ = ui.set_style(
-            head,
-            Some(NodeStyle::filled(theme.panel_alt).with_radius(4.0)),
-        );
-        let dot = add(
-            ui,
-            head,
-            label("●", TextStyle::Small),
-            LayoutItem::auto().with_align(quasar_ui::Align::Center),
-        );
-        let _ = ui.set_text_color(dot, Some(theme.accent));
-        add(
-            ui,
-            head,
-            label(component, TextStyle::Body),
-            LayoutItem::fill().with_align(quasar_ui::Align::Center),
-        );
-        let a = cmd(parts, Command::RemoveComponent(component.clone()));
-        let b = add(
-            ui,
-            head,
-            button("✕", a),
-            fixed(24.0, row - 4.0).with_align(quasar_ui::Align::Center),
-        );
-        flat_button(ui, b);
-        let _ = ui.set_tooltip(
-            b,
-            Some(quasar_ui::Tooltip::text(format!("Remove {component}"))),
-        );
-        parts.named.push((format!("button:remove {component}"), b));
-        // Fields the scene file leaves out still show, with the defaults the
-        // game will use (editing one writes it to the file).
-        let filled;
-        let value = match editor.schema().default_value(component) {
-            Some(default) if live.is_none() => {
-                filled = if editor.schema().normalize(component, value).is_some() {
-                    choices::complete(editor.schema(), component, value)
-                } else {
-                    choices::with_defaults(default, value)
-                };
-                &filled
-            }
-            _ => value,
-        };
-        let mut rows = property_rows(editor.schema(), &id, component, value);
-        if component == "Animation" {
-            clip_choices(editor, &id, &mut rows);
-        }
-        if let Ok(grid) = PropertyGrid::build(ui, content, rows, label_width, row) {
-            parts.grids.push(grid);
-        }
-        for (name, build) in &editor.plugins().inspectors {
-            if name == component {
-                let items = build(editor, &id, value);
-                plugin_items(ui, content, &items, parts, cmd, row);
-            }
-        }
-    }
-    let components = editor.schema().components();
-    if !components.is_empty() {
-        let _ = component_index;
-        add(ui, content, Widget::Spacer, fixed(1.0, 6.0));
-        let a = cmd(parts, Command::AddComponent);
-        let b = add(ui, content, button("+ Add component…", a), line);
-        accent_button(ui, b);
-        let _ = ui.set_tooltip(
-            b,
-            Some(quasar_ui::Tooltip::text(
-                "Choose a component to add to this node",
-            )),
-        );
-        parts.named.push(("button:Add component".into(), b));
-    }
-}
-
 /// Whether a request shows a file in the code editor (so its tab comes to
 /// the front).
 fn opens_code(request: &ActionRequest) -> bool {
@@ -5228,267 +5113,6 @@ fn moving(editor: &Editor) -> bool {
         })
 }
 
-/// Components Quasar defines (their code is not in the game, so the code
-/// actions cannot add fields to them).
-const BUILT_IN_COMPONENTS: &[&str] = &[
-    "Transform",
-    "Replicated",
-    "SynchedData",
-    "Persistent",
-    "Camera",
-    "Mesh",
-    "Material",
-    "Lighting3d",
-    "Sprite",
-    "TileMap",
-    "TileWorld",
-    "TileViewer",
-    "Lighting2d",
-    "Light2d",
-    "BlocksLight",
-    "Floats",
-    "Particles",
-    "Terrain",
-    "Foliage",
-    "LoosePlant",
-    "Sky",
-    "DayTime",
-    "Weather",
-    "Water",
-    "WorldValues",
-    "Look",
-    "Light",
-    "Text",
-    "Animation",
-    "Body",
-    "Velocity",
-    "Force",
-    "Collider",
-    "Character",
-    "Joint",
-    "Agent",
-    "AgentTarget",
-    "Sound",
-    "SoundListener",
-    "UiPlace",
-    "UiPanel",
-    "UiLabel",
-    "UiButton",
-    "UiPicture",
-    "UiBar",
-    "UiSlider",
-    "UiToggle",
-    "UiTextBox",
-    "UiChoice",
-    "UiSlot",
-    "UiSlots",
-    "UiTip",
-    "Inventory",
-    "Piece",
-];
-
-/// Inspector rows for a component value. Paths are field addresses
-/// (`node:Component.field`); `Transform.rotation` shows as Euler degrees
-/// under the path `node:Transform.rotation#euler`.
-///
-/// A field with a fixed set of options (an enum) shows as a dropdown, and
-/// an option's data (`Mesh.shape`'s model file) as a row under it. A list
-/// of names shows as text with commas under the path `...#list`, and a few
-/// switches as a row each.
-pub fn property_rows(
-    schema: &dyn crate::Schema,
-    node: &str,
-    component: &str,
-    value: &Value,
-) -> Vec<PropertyRow> {
-    /// The options of the field at a path inside the component.
-    type Options<'a> = &'a dyn Fn(&str) -> Vec<String>;
-    fn walk(
-        options: Options<'_>,
-        names: &dyn Fn(&str) -> bool,
-        path: String,
-        key: &str,
-        value: &Value,
-        depth: usize,
-        out: &mut Vec<PropertyRow>,
-    ) {
-        let field = path.split_once(':').map_or("", |(_, p)| p);
-        let field = field.split_once('.').map_or("", |(_, p)| p);
-        if value.is_string() || matches!(value, Value::Object(o) if o.len() == 1) {
-            let options_here = options(field);
-            if let Some((selected, data)) = choices::selected(&options_here, value) {
-                let name = options_here[selected].clone();
-                let mut r = PropertyRow::new(
-                    path.clone(),
-                    key,
-                    PropertyValue::Choice {
-                        options: options_here,
-                        selected,
-                    },
-                );
-                r.depth = depth;
-                out.push(r);
-                if let Some(data) = data {
-                    walk(
-                        options,
-                        names,
-                        format!("{path}.{name}"),
-                        &name,
-                        data,
-                        depth + 1,
-                        out,
-                    );
-                }
-                return;
-            }
-        }
-        let mut push = |v: PropertyValue| {
-            let mut r = PropertyRow::new(path.clone(), key, v);
-            r.depth = depth;
-            out.push(r);
-        };
-        match value {
-            Value::Number(n) => {
-                let integer = n.is_i64() || n.is_u64();
-                push(PropertyValue::Number {
-                    value: n.as_f64().unwrap_or(0.0),
-                    speed: if integer { 1.0 } else { 0.05 },
-                    integer,
-                });
-            }
-            Value::Bool(b) => push(PropertyValue::Bool(*b)),
-            Value::String(s) => push(PropertyValue::Text(s.clone())),
-            Value::Object(o) if o.len() == 1 && o.get("$asset").is_some_and(Value::is_string) => {
-                push(PropertyValue::Asset(
-                    o["$asset"].as_str().unwrap_or_default().to_owned(),
-                ));
-            }
-            Value::Array(a) if (2..=4).contains(&a.len()) && a.iter().all(Value::is_number) => {
-                push(PropertyValue::Numbers {
-                    values: a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect(),
-                    speed: 0.05,
-                    color: key.contains("color") || key.contains("colour"),
-                });
-            }
-            Value::Array(a) if (1..=4).contains(&a.len()) && a.iter().all(Value::is_boolean) => {
-                push(PropertyValue::ReadOnly(String::new()));
-                for (i, on) in a.iter().enumerate() {
-                    let mut r = PropertyRow::new(
-                        format!("{path}.{i}"),
-                        ["x", "y", "z", "w"][i],
-                        PropertyValue::Bool(on.as_bool() == Some(true)),
-                    );
-                    r.depth = depth + 1;
-                    out.push(r);
-                }
-            }
-            Value::Array(a) if a.iter().all(Value::is_string) && names(field) => {
-                let list: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
-                let mut r = PropertyRow::new(
-                    format!("{path}#list"),
-                    key,
-                    PropertyValue::Text(list.join(", ")),
-                );
-                r.depth = depth;
-                out.push(r);
-            }
-            Value::Object(o) if !o.is_empty() && depth < 6 => {
-                push(PropertyValue::ReadOnly(String::new()));
-                for (k, v) in o {
-                    walk(options, names, format!("{path}.{k}"), k, v, depth + 1, out);
-                }
-            }
-            other => push(PropertyValue::ReadOnly(other.to_string())),
-        }
-    }
-    let mut out = Vec::new();
-    let prefix = format!("{node}:{component}");
-    let options = |path: &str| schema.choices(component, value, path);
-    let names = |path: &str| {
-        choices::with(value, path, json!([""])).is_some_and(|v| schema.check(component, &v).is_ok())
-    };
-    match value {
-        Value::Object(o) => {
-            for (k, v) in o {
-                if component == xform::TRANSFORM && k == "rotation" {
-                    let q = Xform::from_value(value).rotation;
-                    let e = xform::quat_to_euler_degrees(q);
-                    let mut r = PropertyRow::new(
-                        format!("{prefix}.rotation#euler"),
-                        "rotation°",
-                        PropertyValue::Numbers {
-                            values: e
-                                .iter()
-                                .map(|v| (f64::from(*v) * 1000.0).round() / 1000.0)
-                                .collect(),
-                            speed: 1.0,
-                            color: false,
-                        },
-                    );
-                    r.depth = 0;
-                    out.push(r);
-                    continue;
-                }
-                walk(&options, &names, format!("{prefix}.{k}"), k, v, 0, &mut out);
-            }
-        }
-        // A component that is only a name, a number or a switch.
-        other => walk(&options, &names, prefix, "value", other, 0, &mut out),
-    }
-    out
-}
-
-/// The clips of a node's model or sprite sheet, as what `Animation.clip` can be.
-pub fn clip_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
-    let address = format!("{node}:Animation.clip");
-    let model = editor.scene().node(node).and_then(|n| {
-        let sheet = n.components.get("Sprite").and_then(|s| s["image"].as_str());
-        let model = n.components.get("Mesh");
-        let model = model.and_then(|m| m["shape"]["model"].as_str());
-        model.or(sheet.filter(|s| s.ends_with(crate::assets::SHEET)))
-    });
-    let Some(row) = rows.iter_mut().find(|r| r.path == address) else {
-        return;
-    };
-    let PropertyValue::Text(now) = &row.value else {
-        return;
-    };
-    let clips = model.and_then(|m| crate::assets::clips(&editor.assets_root().join(m)).ok());
-    let mut options: Vec<String> = (clips.unwrap_or_default().into_iter())
-        .map(|c| c.name)
-        .filter(|n| !n.is_empty())
-        .collect();
-    if options.is_empty() {
-        return;
-    }
-    options.insert(0, FIRST_CLIP.to_owned());
-    if !now.is_empty() && !options.contains(now) {
-        options.push(now.clone());
-    }
-    let selected = options.iter().position(|o| o == now).unwrap_or(0);
-    row.path = format!("{address}#clip");
-    row.value = PropertyValue::Choice { options, selected };
-}
-
-/// What no clip name means.
-const FIRST_CLIP: &str = "(the first one)";
-
-/// The field and value that select `option` at an address, with `data` as
-/// the option's text (see [`choices::choose`]).
-fn choice_edit(
-    editor: &Editor,
-    address: &str,
-    option: &str,
-    data: Option<&str>,
-) -> Option<(String, Value)> {
-    let (id, path) = address.split_once(':')?;
-    let (component, field) = path.split_once('.').unwrap_or((path, ""));
-    let value = editor.scene().node(id)?.components.get(component)?;
-    let (field, value) = choices::choose(editor.schema(), component, value, field, option, data)?;
-    let dot = if field.is_empty() { "" } else { "." };
-    Some((format!("{id}:{component}{dot}{field}"), value))
-}
-
 /// The edit that makes `id` of the material `file`: if that is a material,
 /// and the node is a mesh.
 fn made_of(editor: &Editor, id: &str, file: &str) -> Option<EditorAction> {
@@ -5501,128 +5125,6 @@ fn made_of(editor: &Editor, id: &str, file: &str) -> Option<EditorAction> {
             value: json!({ "file": file }),
         })
     })
-}
-
-/// The edit that puts the asset `file` in the field at `address`, whose
-/// row shows `value`: a path as text, an asset reference where the
-/// component wants one, or the option that takes a file (a mesh's
-/// `model`).
-fn asset_edit(
-    editor: &Editor,
-    address: &str,
-    value: &PropertyValue,
-    file: &str,
-) -> Option<(String, Value)> {
-    let reference = json!({ "$asset": file });
-    match value {
-        PropertyValue::Asset(_) => Some((address.to_owned(), reference)),
-        PropertyValue::Text(_) => {
-            let (id, path) = address.split_once(':')?;
-            let (component, field) = path.split_once('.').unwrap_or((path, ""));
-            let current = editor.scene().node(id)?.components.get(component)?;
-            let full = choices::complete(editor.schema(), component, current);
-            let accepts = |new: &Value| {
-                choices::with(&full, field, new.clone())
-                    .is_some_and(|v| editor.schema().check(component, &v).is_ok())
-            };
-            let text = json!(file);
-            let value = if accepts(&text) || !accepts(&reference) {
-                text
-            } else {
-                reference
-            };
-            Some((address.to_owned(), value))
-        }
-        PropertyValue::Choice { options, .. } => options
-            .iter()
-            .find_map(|option| choice_edit(editor, address, option, Some(file))),
-        _ => None,
-    }
-}
-
-/// The request an inspector edit makes: an `edit` action setting the field.
-pub fn property_request(
-    editor: &Editor,
-    path: &str,
-    value: &PropertyValue,
-) -> Option<ActionRequest> {
-    if let (Some(address), PropertyValue::Text(names)) = (path.strip_suffix("#list"), value) {
-        let names: Vec<&str> = names
-            .split(',')
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .collect();
-        let address = address.to_owned();
-        let value = json!(names);
-        return Some(EditorAction::Edit(EditCommand::SetField { address, value }).into());
-    }
-    // One of a list of switches: the scene may leave the list out, so it
-    // is written whole.
-    if let PropertyValue::Bool(on) = value
-        && let Some((list, index)) = path.rsplit_once('.')
-        && index.parse::<usize>().is_ok()
-        && let Some((id, field)) = list.split_once(':')
-        && let Some((component, field)) = field.split_once('.')
-    {
-        let now = editor.scene().node(id)?.components.get(component)?;
-        let full = choices::complete(editor.schema(), component, now);
-        let value = choices::with(choices::at(&full, field)?, index, json!(on))?;
-        let address = list.to_owned();
-        return Some(EditorAction::Edit(EditCommand::SetField { address, value }).into());
-    }
-    if let (Some(address), PropertyValue::Choice { options, selected }) =
-        (path.strip_suffix("#clip"), value)
-    {
-        let name = options.get(*selected).filter(|n| *n != FIRST_CLIP);
-        let address = address.to_owned();
-        let value = json!(name.map_or("", String::as_str));
-        return Some(EditorAction::Edit(EditCommand::SetField { address, value }).into());
-    }
-    let (address, euler) = match path.strip_suffix("#euler") {
-        Some(a) => (a, true),
-        None => (path, false),
-    };
-    let json = match value {
-        PropertyValue::Number { value, integer, .. } => {
-            if *integer {
-                json!(value.round() as i64)
-            } else {
-                json!(value)
-            }
-        }
-        PropertyValue::Bool(b) => json!(b),
-        PropertyValue::Text(t) => json!(t),
-        PropertyValue::Asset(a) => json!({ "$asset": a }),
-        PropertyValue::Choice { options, selected } => {
-            let (address, value) = choice_edit(editor, address, options.get(*selected)?, None)?;
-            return Some(EditorAction::Edit(EditCommand::SetField { address, value }).into());
-        }
-        PropertyValue::Numbers { values, .. } if euler => {
-            let e = [0, 1, 2].map(|i| values.get(i).copied().unwrap_or(0.0) as f32);
-            let q = xform::quat_from_euler_degrees(e);
-            json!(q.map(|v| (f64::from(v) * 1e6).round() / 1e6))
-        }
-        PropertyValue::Numbers { values, .. } => {
-            // Keep integer arrays integer.
-            let old = editor.scene().get(address);
-            let ints = old
-                .and_then(Value::as_array)
-                .is_some_and(|a| a.iter().all(|v| v.is_i64() || v.is_u64()));
-            if ints {
-                json!(values.iter().map(|v| v.round() as i64).collect::<Vec<_>>())
-            } else {
-                json!(values)
-            }
-        }
-        PropertyValue::ReadOnly(_) => return None,
-    };
-    Some(
-        EditorAction::Edit(EditCommand::SetField {
-            address: address.to_owned(),
-            value: json,
-        })
-        .into(),
-    )
 }
 
 // Small widget helpers. Every add targets a node just created, so it

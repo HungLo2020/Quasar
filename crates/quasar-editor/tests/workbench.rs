@@ -216,10 +216,9 @@ fn clicks_and_scripts_agree() {
     );
     // A component from the inspector, and a field typed into it.
     p.click("button:Add component");
-    // The button opens a list of components; choose Spin.
+    // The button opens a list of components to search; choose Spin.
     assert!(p.editor.scene().get("coin:Spin.speed").is_none());
-    let spin = p.bench.menu_item_point("Spin").expect("Spin is offered");
-    p.click_at(spin);
+    p.type_into("input:add", "spi");
     assert_eq!(p.editor.scene().get("coin:Spin.speed"), Some(&json!(1.0)));
     p.type_into("field:coin:Spin.speed", "2.5");
     assert_eq!(p.editor.scene().get("coin:Spin.speed"), Some(&json!(2.5)));
@@ -1081,7 +1080,7 @@ fn an_animation_picks_from_the_clips_of_its_model() {
         let full = quasar_editor::choices::complete(e.schema(), "Animation", value);
         let mut rows = property_rows(e.schema(), "n", "Animation", &full);
         clip_choices(e, "n", &mut rows);
-        let row = rows.into_iter().find(|r| r.label == "clip").unwrap();
+        let row = rows.into_iter().find(|r| r.path.contains(".clip")).unwrap();
         let PropertyValue::Choice { options, selected } = row.value else {
             panic!("{:?}", row.value)
         };
@@ -1144,4 +1143,157 @@ fn particles_keep_the_window_going() {
     );
     let (a, b) = keys(&e);
     assert_eq!(a, b);
+}
+
+/// Two boxes and a light in a project with art, the first box selected.
+fn boxes(dir: &std::path::Path) -> Person {
+    let mut p = Person::with(art_editor(dir));
+    for (id, at) in [("one", [1.0, 0.0, 0.0]), ("two", [5.0, 0.0, 0.0])] {
+        let parts = json!({"Transform": {"translation": at}, "Mesh": {}});
+        let add = json!({"id": id, "components": parts});
+        let add = ActionRequest::new("node.create", add);
+        p.editor.perform(add).unwrap();
+    }
+    p.frame(UiInput::default());
+    p.select_row("one");
+    p
+}
+
+#[test]
+fn the_inspector_is_in_the_order_of_the_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = boxes(dir.path());
+    // The place first, then the fields as `Mesh` declares them.
+    let fields = [
+        "Transform.translation",
+        "Transform.rotation#euler",
+        "Transform.scale",
+        "Mesh.shape",
+        "Mesh.color",
+        "Mesh.texture",
+        "Mesh.emissive",
+        "Mesh.unlit",
+        "Mesh.shadows",
+    ];
+    let down = fields.map(|f| p.at(&format!("field:one:{f}")).y);
+    assert!(down.is_sorted(), "{down:?}");
+    // A click on a component's band folds it away.
+    p.click("head:Transform");
+    assert!(p.bench.part("field:one:Transform.scale").is_none());
+    assert!(p.at("field:one:Mesh.shape").y < down[3]);
+    p.click("head:Transform");
+    assert!(p.bench.part("field:one:Transform.scale").is_some());
+}
+
+#[test]
+fn dragging_a_number_shows_at_once_and_is_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = boxes(dir.path());
+    let get = |p: &Person, field: &str| p.editor.scene().get(field).cloned();
+    p.editor
+        .perform(ActionRequest::new("select", json!({"ids": ["two", "one"]})))
+        .unwrap();
+    p.frame(UiInput::default());
+    let steps = p.editor.session().undo_len();
+    // The letter before the second number.
+    let from = p.at("handle:one:Transform.translation@1");
+    p.press(from, PointerButton::Primary);
+    let held = ButtonState {
+        down: true,
+        pressed: false,
+        released: false,
+    };
+    let to = Vec2::new(from.x + 40.0, from.y);
+    let input = UiInput {
+        pointer: Some(to),
+        ..UiInput::default()
+    };
+    p.frame(input.with_button(PointerButton::Primary, held));
+    let up = |x: f64| Some(json!([x, 2.0, 0.0]));
+    assert_eq!(get(&p, "one:Transform.translation"), up(1.0));
+    assert_eq!(p.editor.session().undo_len(), steps, "only shown so far");
+    p.release(to, PointerButton::Primary);
+    // Both nodes moved up, and neither sideways, in one step.
+    assert_eq!(get(&p, "one:Transform.translation"), up(1.0));
+    assert_eq!(get(&p, "two:Transform.translation"), up(5.0));
+    assert_eq!(p.editor.session().undo_len(), steps + 1);
+    p.key("ctrl+z");
+    assert_eq!(
+        get(&p, "two:Transform.translation"),
+        Some(json!([5.0, 0.0, 0.0]))
+    );
+}
+
+#[test]
+fn colours_and_files_are_chosen_and_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = boxes(dir.path());
+    let get = |p: &Person, field: &str| p.editor.scene().get(field).cloned();
+    assert!(p.bench.part("reset:one:Mesh.color").is_none());
+    p.click("swatch:one:Mesh.color");
+    assert!(p.bench.picker_open());
+    // The top right corner of the square is a full colour, of the first
+    // hue as the box was grey.
+    let picker = p.bench.part("picker").unwrap();
+    let corner = Vec2::new(picker.right() - 9.0, picker.y + 9.0);
+    p.click_at(corner);
+    let red = get(&p, "one:Mesh.color").unwrap();
+    assert!(
+        red[0].as_f64() > Some(0.9) && red[1].as_f64() < Some(0.05),
+        "{red}"
+    );
+    assert_eq!(red[3], json!(1.0));
+    // A click elsewhere closes it, and the button takes the colour back.
+    p.click("viewport");
+    assert!(!p.bench.picker_open());
+    p.select_row("one");
+    p.click("reset:one:Mesh.color");
+    assert_eq!(get(&p, "one:Mesh.color"), Some(json!([0.8, 0.8, 0.8, 1.0])));
+    assert!(p.bench.part("reset:one:Mesh.color").is_none());
+
+    // Only pictures are offered for a texture.
+    p.click("file:one:Mesh.texture");
+    p.type_into("input:add", "si");
+    assert_eq!(get(&p, "one:Mesh.texture"), Some(json!("sign.png")));
+    p.click("file:one:Mesh.texture");
+    p.key("escape");
+    assert!(!p.bench.add_open());
+    p.click("reset:one:Mesh.texture");
+    assert_eq!(get(&p, "one:Mesh.texture"), Some(json!("")));
+}
+
+#[test]
+fn every_component_of_the_engine_says_what_it_is_for() {
+    let mut app = quasar_runtime::App::new();
+    app.add_plugins(quasar_components::ComponentsPlugin::default());
+    let registry = app.world().resource::<quasar_reflect::TypeRegistry>();
+    let names = quasar_editor::Schema::components(registry).into_iter();
+    let bare: Vec<_> = names
+        .filter(|name| quasar_editor::about::about(name).is_none())
+        .collect();
+    assert!(bare.is_empty(), "add these to src/about.rs: {bare:?}");
+}
+
+#[test]
+fn components_are_copied_between_nodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = boxes(dir.path());
+    let clipboard: Box<dyn quasar_ui::Clipboard> = Box::<quasar_ui::MemoryClipboard>::default();
+    p.bench
+        .set_clipboard(Arc::new(std::sync::Mutex::new(clipboard)));
+    p.type_into("field:one:Mesh.color", "0.25");
+    let menu = |p: &mut Person, component: &str, item: &str| {
+        let head = p.at(&format!("head:{component}"));
+        p.press(head, PointerButton::Secondary);
+        p.release(head, PointerButton::Secondary);
+        let item = p.bench.menu_item_point(item);
+        p.click_at(item.expect("the menu has it"));
+    };
+    menu(&mut p, "Mesh", "Copy");
+    p.select_row("two");
+    menu(&mut p, "Transform", "Paste Mesh");
+    let color = p.editor.scene().get("two:Mesh.color").cloned();
+    assert_eq!(color, Some(json!([0.25, 0.8, 0.8, 1.0])));
+    menu(&mut p, "Mesh", "Remove Mesh");
+    assert!(p.editor.scene().get("two:Mesh").is_none());
 }

@@ -52,6 +52,41 @@ pub fn with_defaults(default: Value, value: &Value) -> Value {
     }
 }
 
+/// Whether two values are the same to a component: a file may say 1 for 1.0.
+pub fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            let found = |(name, a): (&String, &Value)| b.get(name).is_some_and(|b| same(a, b));
+            a.len() == b.len() && a.iter().all(found)
+        }
+        _ => a == b,
+    }
+}
+
+/// `value` with its numbers as short as they can be written. A Rust `f32` of
+/// 0.8 comes as 0.800000011920929, which nobody wants to read in a scene.
+pub fn tidy(value: Value) -> Value {
+    match value {
+        Value::Number(n) => {
+            let short = n.as_f64().filter(|_| n.is_f64()).and_then(|v| {
+                let single = v as f32;
+                let same = f64::from(single) == v;
+                same.then(|| single.to_string().parse::<f64>().ok())?
+            });
+            short.map_or(Value::Number(n), |v| json!(v))
+        }
+        Value::Array(items) => items.into_iter().map(tidy).collect(),
+        Value::Object(fields) => (fields.into_iter())
+            .map(|(name, value)| (name, tidy(value)))
+            .collect(),
+        other => other,
+    }
+}
+
 /// `value` as the game will read it: fields the scene leaves out filled in.
 pub fn complete(schema: &dyn Schema, component: &str, value: &Value) -> Value {
     if let Some(full) = schema.normalize(component, value) {
@@ -178,4 +213,19 @@ pub fn all(schema: &dyn Schema, component: &str, value: &Value) -> Vec<(String, 
         &mut out,
     );
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_are_written_short() {
+        let noisy = json!({"a": [0.8_f32, 1.0, 3], "b": 0.123456789012});
+        assert_ne!(noisy["a"][0], json!(0.8));
+        let short = json!({"a": [0.8, 1.0, 3], "b": 0.123456789012});
+        assert_eq!(tidy(noisy), short);
+        assert!(same(&json!([1, {"a": 0}]), &json!([1.0, {"a": 0.0}])));
+        assert!(!same(&json!([1, 2]), &json!([1])));
+    }
 }

@@ -5,12 +5,15 @@
 //! editor per row to a parent node (number fields, checkboxes, choice
 //! lists, text fields, vectors and colours as several number fields), and
 //! [`PropertyGrid::handle`] turns the frame's events into
-//! [`PropertyChange`]s naming the row's path and the new value. Number
-//! labels are drag handles: dragging one sideways changes the value by
-//! `speed` per logical unit.
+//! [`PropertyChange`]s naming the row's path and the new value. The label
+//! of a number and the letters before a vector's fields are drag handles:
+//! dragging one sideways changes the value by `speed` per logical unit, and
+//! a tenth of that with Shift. Colours have a swatch, files a button to
+//! choose one, and changed rows a button to take the change back:
+//! [`PropertyGrid::asked`] says when one is pressed.
 use crate::math::{Edges, Vec2};
 use crate::widget::*;
-use crate::{TextStyle, Ui, UiResult};
+use crate::{Align, Color, PointerButton, TextStyle, Tooltip, Ui, UiResult};
 
 /// A value shown in a property row.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,8 +50,17 @@ pub struct PropertyRow {
     pub value: PropertyValue,
     /// Indent level (nested fields).
     pub depth: usize,
-    /// Marked as changed from a default or prefab (drawn highlighted).
+    /// Changed from a default or a prefab: it has a button to take the
+    /// change back ([`PropertyAsk::Reset`]).
     pub modified: bool,
+    /// Its text is a file: it has a button to choose one
+    /// ([`PropertyAsk::File`]).
+    pub file: bool,
+    /// A letter for each of several numbers; `None` is `xyzw`, or nothing
+    /// for a colour.
+    pub letters: Option<String>,
+    /// What it is for, shown under the pointer.
+    pub about: Option<String>,
 }
 
 impl PropertyRow {
@@ -59,8 +71,31 @@ impl PropertyRow {
             value,
             depth: 0,
             modified: false,
+            file: false,
+            letters: None,
+            about: None,
         }
     }
+
+    fn letter(&self, index: usize) -> Option<char> {
+        let color = matches!(self.value, PropertyValue::Numbers { color: true, .. });
+        let letters = self
+            .letters
+            .as_deref()
+            .unwrap_or(if color { "" } else { "xyzw" });
+        letters.chars().nth(index)
+    }
+}
+
+/// What a button of a row asks for ([`PropertyGrid::asked`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PropertyAsk {
+    /// The swatch of a colour: open a [`crate::ColorPicker`].
+    Color,
+    /// Choose a file.
+    File,
+    /// Take the change back ([`PropertyRow::modified`]).
+    Reset,
 }
 
 /// A row's new value. For [`PropertyValue::Numbers`], `index` names the
@@ -90,20 +125,42 @@ enum Editor {
 /// See the module docs.
 #[derive(Clone, Debug, Default)]
 pub struct PropertyGrid {
-    rows: Vec<(PropertyRow, Editor, Option<NodeId>)>,
-    dragging: Option<(usize, Option<usize>, f64, f32)>,
+    rows: Vec<Row>,
+    dragging: Option<Dragging>,
 }
+
+#[derive(Clone, Debug)]
+struct Row {
+    row: PropertyRow,
+    editor: Editor,
+    /// The drag handles, one for each number.
+    handles: Vec<NodeId>,
+    buttons: Vec<(PropertyAsk, NodeId)>,
+}
+
+/// A handle that is held.
+#[derive(Clone, Copy, Debug)]
+struct Dragging {
+    row: usize,
+    /// Which of the row's numbers.
+    element: usize,
+    value: f64,
+    x: f32,
+}
+
+/// Width of a letter before a number field, in logical units.
+const LETTER: f32 = 9.0;
+/// Width of a row's buttons, in logical units.
+const BUTTON: f32 = 18.0;
 
 fn number_text(v: f64, integer: bool) -> String {
     if integer {
-        format!("{}", v.round() as i64)
-    } else {
-        let s = format!("{v:.4}");
-        let s = s.trim_end_matches('0');
-        s.strip_suffix('.')
-            .map(|t| format!("{t}.0"))
-            .unwrap_or_else(|| s.to_owned())
+        return format!("{}", v.round() as i64);
     }
+    // Four digits after the point, and no more than needed: there is little
+    // room for three numbers in a row.
+    let v = (v * 1e4).round() / 1e4;
+    format!("{}", if v == 0.0 { 0.0 } else { v })
 }
 
 fn text_input(text: String) -> Widget {
@@ -116,6 +173,72 @@ fn text_input(text: String) -> Widget {
         max_len: 4096,
         password: false,
         action: None,
+    }
+}
+
+/// A handle to drag with a label under it. Returns the label and the handle.
+fn drag_handle(
+    ui: &mut Ui,
+    parent: NodeId,
+    label: Widget,
+    item: LayoutItem,
+    width: f32,
+    height: f32,
+) -> UiResult<(NodeId, NodeId)> {
+    let cell = Widget::Panel {
+        layout: PanelLayout::Absolute,
+        padding: Edges::ZERO,
+        clip: true,
+        scrollable: false,
+    };
+    let cell = ui.add_child(parent, cell, item)?;
+    let fill = LayoutItem::size(Length::Fill, Length::Fill);
+    let label = ui.add_child(cell, label, fill)?;
+    let handle = Widget::Custom {
+        kind: DRAG_HANDLE_KIND,
+        size: Vec2::new(width, height),
+        focusable: false,
+    };
+    Ok((label, ui.add_child(cell, handle, fill)?))
+}
+
+/// A small flat button at the side of a row; `text` stands in for the icon
+/// without feature `icons`.
+fn row_button(
+    ui: &mut Ui,
+    parent: NodeId,
+    icon: &str,
+    text: &str,
+    height: f32,
+) -> UiResult<NodeId> {
+    let icons = cfg!(feature = "icons") && !icon.is_empty();
+    let button = Widget::Button {
+        text: UiText::literal(if icons { "" } else { text }),
+        action: None,
+    };
+    let item = LayoutItem::size(Length::Fixed(BUTTON), Length::Fixed(height - 4.0))
+        .with_align(Align::Center);
+    let button = ui.add_child(parent, button, item)?;
+    if icons {
+        ui.set_icon(button, Some(crate::Icon::new(icon).sized(13.0)))?;
+    }
+    ui.set_style(button, Some(NodeStyle::transparent().with_radius(3.0)))?;
+    let flat = WidgetColors {
+        text: Some(ui.theme().dim_text),
+        background: Some(Color::TRANSPARENT),
+        ..WidgetColors::default()
+    };
+    ui.set_colors(button, Some(flat))?;
+    ui.set_pointer_events(button, true)?;
+    Ok(button)
+}
+
+fn letter_color(letter: char, theme: &crate::Theme) -> Color {
+    match letter {
+        'x' => Color::rgb(235, 105, 100),
+        'y' => Color::rgb(130, 200, 95),
+        'z' => Color::rgb(95, 155, 245),
+        _ => theme.dim_text,
     }
 }
 
@@ -136,7 +259,7 @@ impl PropertyGrid {
                 Widget::Panel {
                     layout: PanelLayout::Stack {
                         direction: StackDirection::Horizontal,
-                        gap: 4.0,
+                        gap: 3.0,
                     },
                     padding: Edges::ZERO,
                     clip: true,
@@ -145,59 +268,35 @@ impl PropertyGrid {
                 LayoutItem::size(Length::Fill, Length::Fixed(row_height)),
             )?;
             let indent = 10.0 * row.depth as f32;
-            let label_item = LayoutItem::size(
+            let mut label_item = LayoutItem::size(
                 Length::Fixed(label_width - indent),
                 Length::Fixed(row_height),
             );
-            let mut label_item = label_item;
             label_item.margin = Edges {
                 left: indent,
                 ..Edges::ZERO
             };
-            let label_text = if row.modified {
-                format!("{} *", row.label)
-            } else {
-                row.label.clone()
-            };
-            let is_number = matches!(
-                row.value,
-                PropertyValue::Number { .. } | PropertyValue::Numbers { .. }
-            );
-            let handle = if is_number {
-                // A drag handle with the label drawn over it.
-                let h = ui.add_child(
+            let mut handles = Vec::new();
+            let mut buttons = Vec::new();
+            let label = Widget::label(UiText::literal(row.label.clone()), TextStyle::Small);
+            let label = if matches!(row.value, PropertyValue::Number { .. }) {
+                let (cell, handle) = drag_handle(
+                    ui,
                     line,
-                    Widget::Panel {
-                        layout: PanelLayout::Absolute,
-                        padding: Edges::ZERO,
-                        clip: true,
-                        scrollable: false,
-                    },
+                    label,
                     label_item,
+                    label_width - indent,
+                    row_height,
                 )?;
-                ui.add_child(
-                    h,
-                    Widget::label(UiText::literal(label_text), TextStyle::Small),
-                    LayoutItem::size(Length::Fill, Length::Fill),
-                )?;
-                let cell = ui.add_child(
-                    h,
-                    Widget::Custom {
-                        kind: DRAG_HANDLE_KIND,
-                        size: Vec2::new(label_width - indent, row_height),
-                        focusable: false,
-                    },
-                    LayoutItem::size(Length::Fill, Length::Fill),
-                )?;
-                Some(cell)
+                handles.push(handle);
+                cell
             } else {
-                ui.add_child(
-                    line,
-                    Widget::label(UiText::literal(label_text), TextStyle::Small),
-                    label_item,
-                )?;
-                None
+                ui.add_child(line, label, label_item)?
             };
+            if let Some(about) = &row.about {
+                let over = handles.first().copied().unwrap_or(label);
+                ui.set_tooltip(over, Some(Tooltip::text(about.as_str())))?;
+            }
             let fill = LayoutItem::size(Length::Fill, Length::Fixed(row_height));
             let editor = match &row.value {
                 PropertyValue::Number { value, integer, .. } => Editor::Number(ui.add_child(
@@ -227,9 +326,29 @@ impl PropertyGrid {
                     },
                     fill,
                 )?),
-                PropertyValue::Numbers { values, .. } => {
+                PropertyValue::Numbers { values, color, .. } => {
+                    if *color && (3..=4).contains(&values.len()) {
+                        let seen: Vec<f32> = values.iter().map(|v| *v as f32).collect();
+                        let swatch = row_button(ui, line, "", "", row_height)?;
+                        let mut style = NodeStyle::filled(crate::color_picker::shown(&seen));
+                        style.radius = 3.0;
+                        let edge = ui.theme().dim_text;
+                        ui.set_style(swatch, Some(style.with_border(1.0, edge)))?;
+                        ui.set_tooltip(swatch, Some(Tooltip::text("Choose a colour")))?;
+                        buttons.push((PropertyAsk::Color, swatch));
+                    }
                     let mut ids = Vec::new();
-                    for v in values {
+                    for (i, v) in values.iter().enumerate() {
+                        if let Some(letter) = row.letter(i) {
+                            let text = UiText::literal(letter.to_string());
+                            let label = Widget::label(text, TextStyle::Small);
+                            let item =
+                                LayoutItem::size(Length::Fixed(LETTER), Length::Fixed(row_height));
+                            let (cell, handle) =
+                                drag_handle(ui, line, label, item, LETTER, row_height)?;
+                            ui.set_text_color(cell, Some(letter_color(letter, ui.theme())))?;
+                            handles.push(handle);
+                        }
                         ids.push(ui.add_child(line, text_input(number_text(*v, false)), fill)?);
                     }
                     Editor::Numbers(ids)
@@ -243,6 +362,20 @@ impl PropertyGrid {
                     Editor::None
                 }
             };
+            if row.file {
+                let button = row_button(ui, line, "folder", "…", row_height)?;
+                ui.set_tooltip(button, Some(Tooltip::text("Choose a file")))?;
+                buttons.push((PropertyAsk::File, button));
+            }
+            if row.modified {
+                let button = row_button(ui, line, "undo", "↺", row_height)?;
+                ui.set_tooltip(button, Some(Tooltip::text("Reset")))?;
+                buttons.push((PropertyAsk::Reset, button));
+            } else {
+                // The fields keep their width when a button appears.
+                let item = LayoutItem::size(Length::Fixed(BUTTON), Length::Fixed(row_height));
+                ui.add_child(line, Widget::Spacer, item)?;
+            }
             // Keys, so an edit under way survives a rebuild
             // ([`Ui::carry_from`]).
             let keyed = |suffix: String| Some(format!("field:{}{suffix}", row.path));
@@ -257,17 +390,29 @@ impl PropertyGrid {
                 }
                 Editor::None => {}
             }
-            if let Some(handle) = handle {
-                ui.set_key(handle, keyed("#handle".into()))?;
+            for (i, handle) in handles.iter().enumerate() {
+                ui.set_key(*handle, keyed(format!("#handle{i}")))?;
             }
-            out.rows.push((row, editor, handle));
+            for (ask, button) in &buttons {
+                ui.set_key(*button, keyed(format!("#{ask:?}")))?;
+            }
+            out.rows.push(Row {
+                row,
+                editor,
+                handles,
+                buttons,
+            });
         }
         Ok(out)
     }
 
+    fn row(&self, path: &str) -> Option<&Row> {
+        self.rows.iter().find(|r| r.row.path == path)
+    }
+
     /// Whether `id` is one of this grid's text or number fields.
     pub fn owns_text(&self, id: NodeId) -> bool {
-        self.rows.iter().any(|(_, editor, _)| match editor {
+        self.rows.iter().any(|r| match &r.editor {
             Editor::Number(n) | Editor::Text(n) => *n == id,
             Editor::Numbers(ids) => ids.contains(&id),
             _ => false,
@@ -277,213 +422,191 @@ impl PropertyGrid {
     /// Continues a handle drag under way in `old`, the grid this one was
     /// rebuilt from.
     pub fn carry_from(&mut self, old: &Self) {
-        let Some((row, element, start, x)) = old.dragging else {
+        let Some(drag) = old.dragging else {
             return;
         };
-        let path = &old.rows[row].0.path;
-        if let Some(row) = self.rows.iter().position(|(r, _, _)| r.path == *path) {
-            self.dragging = Some((row, element, start, x));
+        let path = &old.rows[drag.row].row.path;
+        if let Some(row) = self.rows.iter().position(|r| r.row.path == *path) {
+            self.dragging = Some(Dragging { row, ..drag });
         }
+    }
+
+    /// Whether a handle is held.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
     }
 
     /// The editor node of the row at `path` (the first field for vectors).
     pub fn editor_node(&self, path: &str) -> Option<NodeId> {
-        self.rows
-            .iter()
-            .find(|(r, _, _)| r.path == path)
-            .and_then(|(_, e, _)| match e {
-                Editor::Number(n) | Editor::Bool(n) | Editor::Text(n) | Editor::Choice(n) => {
-                    Some(*n)
-                }
-                Editor::Numbers(v) => v.first().copied(),
-                Editor::None => None,
-            })
+        match &self.row(path)?.editor {
+            Editor::Number(n) | Editor::Bool(n) | Editor::Text(n) | Editor::Choice(n) => Some(*n),
+            Editor::Numbers(ids) => ids.first().copied(),
+            Editor::None => None,
+        }
     }
 
     /// The `index`th field of a vector row.
     pub fn element_node(&self, path: &str, index: usize) -> Option<NodeId> {
-        self.rows
-            .iter()
-            .find(|(r, _, _)| r.path == path)
-            .and_then(|(_, e, _)| match e {
-                Editor::Numbers(v) => v.get(index).copied(),
-                _ => None,
-            })
+        match &self.row(path)?.editor {
+            Editor::Numbers(ids) => ids.get(index).copied(),
+            _ => None,
+        }
     }
 
-    /// The drag handle of a number row.
-    pub fn handle_node(&self, path: &str) -> Option<NodeId> {
-        self.rows
-            .iter()
-            .find(|(r, _, _)| r.path == path)
-            .and_then(|(_, _, h)| *h)
+    /// The drag handle of the `index`th number of a row.
+    pub fn handle_node(&self, path: &str, index: usize) -> Option<NodeId> {
+        self.row(path)?.handles.get(index).copied()
+    }
+
+    /// The button of the row at `path` that asks for `ask`.
+    pub fn button_node(&self, path: &str, ask: PropertyAsk) -> Option<NodeId> {
+        let mut buttons = self.row(path)?.buttons.iter();
+        buttons.find(|(a, _)| *a == ask).map(|(_, id)| *id)
     }
 
     /// The rows as built.
     pub fn rows(&self) -> impl Iterator<Item = &PropertyRow> {
-        self.rows.iter().map(|(r, _, _)| r)
+        self.rows.iter().map(|r| &r.row)
+    }
+
+    /// The row whose button `event` presses, and what the button asks for.
+    pub fn asked(&self, event: &UiEvent) -> Option<(&PropertyRow, PropertyAsk)> {
+        let UiEvent::PointerReleased {
+            id,
+            button: PointerButton::Primary,
+            inside: true,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        self.rows.iter().find_map(|r| {
+            let (ask, _) = r.buttons.iter().find(|(_, button)| button == id)?;
+            Some((&r.row, *ask))
+        })
     }
 
     /// Turns one event into a change, if it belongs to this grid. Bad
     /// numbers return `Err` with the text.
     pub fn handle(&mut self, event: &UiEvent) -> Option<Result<PropertyChange, String>> {
-        let parse = |text: &str| -> Result<f64, String> {
-            text.trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite())
-                .ok_or_else(|| format!("'{text}' is not a number"))
+        let change = |path: &str, value: PropertyValue, commit: bool| PropertyChange {
+            path: path.to_owned(),
+            value,
+            commit,
         };
         match event {
-            UiEvent::Submitted { id, text } => {
-                for (row, editor, _) in &self.rows {
-                    match (editor, &row.value) {
-                        (Editor::Number(n), PropertyValue::Number { speed, integer, .. })
-                            if n == id =>
-                        {
-                            return Some(parse(text).map(|v| PropertyChange {
-                                path: row.path.clone(),
-                                value: PropertyValue::Number {
-                                    value: if *integer { v.round() } else { v },
-                                    speed: *speed,
-                                    integer: *integer,
-                                },
-                                commit: true,
-                            }));
-                        }
-                        (Editor::Text(n), PropertyValue::Text(_)) if n == id => {
-                            return Some(Ok(PropertyChange {
-                                path: row.path.clone(),
-                                value: PropertyValue::Text(text.clone()),
-                                commit: true,
-                            }));
-                        }
-                        (Editor::Text(n), PropertyValue::Asset(_)) if n == id => {
-                            return Some(Ok(PropertyChange {
-                                path: row.path.clone(),
-                                value: PropertyValue::Asset(text.clone()),
-                                commit: true,
-                            }));
-                        }
-                        (
-                            Editor::Numbers(ids),
-                            PropertyValue::Numbers {
-                                values,
-                                speed,
-                                color,
-                            },
-                        ) => {
-                            if let Some(i) = ids.iter().position(|n| n == id) {
-                                return Some(parse(text).map(|v| {
-                                    let mut values = values.clone();
-                                    values[i] = v;
-                                    PropertyChange {
-                                        path: row.path.clone(),
-                                        value: PropertyValue::Numbers {
-                                            values,
-                                            speed: *speed,
-                                            color: *color,
-                                        },
-                                        commit: true,
-                                    }
-                                }));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                None
-            }
-            UiEvent::Changed { id, value } => {
-                for (row, editor, _) in &self.rows {
-                    match (editor, &row.value, value) {
-                        (Editor::Bool(n), PropertyValue::Bool(_), UiValue::Bool(b)) if n == id => {
-                            return Some(Ok(PropertyChange {
-                                path: row.path.clone(),
-                                value: PropertyValue::Bool(*b),
-                                commit: true,
-                            }));
-                        }
-                        (
-                            Editor::Choice(n),
-                            PropertyValue::Choice { options, .. },
-                            UiValue::UInt(i),
-                        ) if n == id => {
-                            return Some(Ok(PropertyChange {
-                                path: row.path.clone(),
-                                value: PropertyValue::Choice {
-                                    options: options.clone(),
-                                    selected: *i as usize,
-                                },
-                                commit: true,
-                            }));
-                        }
-                        _ => {}
-                    }
-                }
-                None
-            }
-            UiEvent::PointerPressed { id, position, .. } => {
-                let row = self.rows.iter().position(|(_, _, h)| *h == Some(*id))?;
-                let start = match &self.rows[row].0.value {
-                    PropertyValue::Number { value, .. } => *value,
-                    PropertyValue::Numbers { values, .. } => values.first().copied().unwrap_or(0.0),
+            UiEvent::Submitted { id, text } => self.rows.iter().find_map(|r| {
+                let index = match &r.editor {
+                    Editor::Number(n) | Editor::Text(n) if n == id => 0,
+                    Editor::Numbers(ids) => ids.iter().position(|n| n == id)?,
                     _ => return None,
                 };
-                let elem =
-                    matches!(self.rows[row].0.value, PropertyValue::Numbers { .. }).then_some(0);
-                self.dragging = Some((row, elem, start, position.x));
+                let value = match &r.row.value {
+                    PropertyValue::Text(_) => Ok(PropertyValue::Text(text.clone())),
+                    PropertyValue::Asset(_) => Ok(PropertyValue::Asset(text.clone())),
+                    value => parse_number(text).map(|v| with_number(value, index, v)),
+                };
+                Some(value.map(|value| change(&r.row.path, value, true)))
+            }),
+            UiEvent::Changed { id, value } => self.rows.iter().find_map(|r| {
+                let value = match (&r.editor, &r.row.value, value) {
+                    (Editor::Bool(n), PropertyValue::Bool(_), UiValue::Bool(b)) if n == id => {
+                        PropertyValue::Bool(*b)
+                    }
+                    (
+                        Editor::Choice(n),
+                        PropertyValue::Choice { options, .. },
+                        UiValue::UInt(i),
+                    ) if n == id => PropertyValue::Choice {
+                        options: options.clone(),
+                        selected: *i as usize,
+                    },
+                    _ => return None,
+                };
+                Some(Ok(change(&r.row.path, value, true)))
+            }),
+            UiEvent::PointerPressed { id, position, .. } => {
+                let (row, element) = self.rows.iter().enumerate().find_map(|(i, r)| {
+                    let element = r.handles.iter().position(|h| h == id)?;
+                    Some((i, element))
+                })?;
+                let value = match &self.rows[row].row.value {
+                    PropertyValue::Number { value, .. } => *value,
+                    PropertyValue::Numbers { values, .. } => *values.get(element)?,
+                    _ => return None,
+                };
+                self.dragging = Some(Dragging {
+                    row,
+                    element,
+                    value,
+                    x: position.x,
+                });
                 None
             }
-            UiEvent::Dragged { id, position, .. }
-            | UiEvent::PointerReleased { id, position, .. } => {
-                let (row, elem, start, x0) = self.dragging?;
-                if self.rows[row].2 != Some(*id) {
+            UiEvent::Dragged {
+                id,
+                position,
+                modifiers,
+                ..
+            }
+            | UiEvent::PointerReleased {
+                id,
+                position,
+                modifiers,
+                ..
+            } => {
+                let drag = self.dragging?;
+                let r = &self.rows[drag.row];
+                if r.handles.get(drag.element) != Some(id) {
                     return None;
                 }
                 let commit = matches!(event, UiEvent::PointerReleased { .. });
                 if commit {
                     self.dragging = None;
                 }
-                let (r, _, _) = &self.rows[row];
-                let dx = f64::from(position.x - x0);
-                let value = match &r.value {
-                    PropertyValue::Number { speed, integer, .. } => {
-                        let v = start + dx * speed;
-                        PropertyValue::Number {
-                            value: if *integer { v.round() } else { v },
-                            speed: *speed,
-                            integer: *integer,
-                        }
-                    }
-                    PropertyValue::Numbers {
-                        values,
-                        speed,
-                        color,
-                    } => {
-                        let mut values = values.clone();
-                        let i = elem.unwrap_or(0);
-                        values[i] = start + dx * speed;
-                        PropertyValue::Numbers {
-                            values,
-                            speed: *speed,
-                            color: *color,
-                        }
-                    }
-                    _ => return None,
-                };
+                let dx = f64::from(position.x - drag.x);
                 if dx == 0.0 && commit {
                     return None;
                 }
-                Some(Ok(PropertyChange {
-                    path: r.path.clone(),
-                    value,
-                    commit,
-                }))
+                let speed = match &r.row.value {
+                    PropertyValue::Number { speed, .. } | PropertyValue::Numbers { speed, .. } => {
+                        *speed
+                    }
+                    _ => return None,
+                };
+                let speed = if modifiers.shift { speed * 0.1 } else { speed };
+                let value = ((drag.value + dx * speed) * 1e4).round() / 1e4;
+                let value = with_number(&r.row.value, drag.element, value);
+                Some(Ok(change(&r.row.path, value, commit)))
             }
             _ => None,
         }
     }
+}
+
+fn parse_number(text: &str) -> Result<f64, String> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| format!("'{text}' is not a number"))
+}
+
+/// `value` with the number at `index` set to `number`.
+fn with_number(value: &PropertyValue, index: usize, number: f64) -> PropertyValue {
+    let mut out = value.clone();
+    match &mut out {
+        PropertyValue::Number { value, integer, .. } => {
+            *value = if *integer { number.round() } else { number };
+        }
+        PropertyValue::Numbers { values, .. } => {
+            if let Some(value) = values.get_mut(index) {
+                *value = number;
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 #[cfg(test)]
@@ -583,7 +706,7 @@ mod tests {
     #[test]
     fn dragging_a_label_changes_numbers() {
         let (_ui, mut g) = grid();
-        let h = g.handle_node("range").unwrap();
+        let h = g.handle_node("range", 0).unwrap();
         let press = UiEvent::PointerPressed {
             id: h,
             button: crate::PointerButton::Primary,

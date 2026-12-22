@@ -1,0 +1,987 @@
+//! The inspector: the components of the selected node with a field for each
+//! value, the colour picker, and taking changes back.
+use super::*;
+use crate::assets::is_picture;
+use quasar_ui::{ColorPicker, Icon, PointerButton};
+use std::collections::BTreeSet;
+
+/// The colour picker while it is open.
+#[derive(Clone, Debug)]
+pub(super) struct Picking {
+    /// The field it changes.
+    path: String,
+    picker: ColorPicker,
+    /// The swatch it belongs to, on screen.
+    swatch: Rect,
+    /// Whether a part of it is held.
+    held: bool,
+}
+
+/// What the inspector is built with.
+pub(super) struct Look<'a> {
+    /// Components that are folded away.
+    pub folded: &'a BTreeSet<String>,
+    pub row: f32,
+    pub width: f32,
+}
+
+/// The default of the field at `path` (`node:Mesh.color`), when the value it
+/// has now is another.
+fn changed_from(editor: &Editor, component: &str, full: &Value, path: &str) -> Option<Value> {
+    let default = editor.schema().default_value(component)?;
+    let address = path.split('#').next()?;
+    let field = address.split_once(':')?.1;
+    let field = field.split_once('.').map_or("", |(_, field)| field);
+    let default = choices::at(&default, field)?;
+    (!choices::same(choices::at(full, field)?, default)).then(|| choices::tidy(default.clone()))
+}
+
+/// `command` for every selected node that has the component, when several
+/// nodes are selected. Of a few numbers only those that changed are written,
+/// so moving nodes up leaves them where they are sideways.
+fn for_selection(editor: &Editor, command: EditCommand) -> EditCommand {
+    let EditCommand::SetField { address, value } = &command else {
+        return command;
+    };
+    let Some((id, path)) = address.split_once(':') else {
+        return command;
+    };
+    let others = editor.state().selection.iter().filter(|o| *o != id);
+    let (component, field) = path.split_once('.').unwrap_or((path, ""));
+    let now = |id: &str| {
+        let value = editor.scene().node(id)?.components.get(component)?;
+        let full = choices::complete(editor.schema(), component, value);
+        choices::at(&full, field).cloned()
+    };
+    let old = now(id).map(choices::tidy);
+    let mut commands = Vec::new();
+    for other in others {
+        let node = editor.scene().node(other);
+        if node.is_none_or(|n| !n.components.contains_key(component)) {
+            continue;
+        }
+        let value = match (&old, value, now(other).map(choices::tidy)) {
+            (Some(Value::Array(old)), Value::Array(new), Some(Value::Array(theirs)))
+                if field != "rotation" && old.len() == new.len() && new.len() == theirs.len() =>
+            {
+                let each = old.iter().zip(new).zip(theirs);
+                Value::Array(
+                    each.map(|((old, new), theirs)| if old == new { theirs } else { new.clone() })
+                        .collect(),
+                )
+            }
+            _ => value.clone(),
+        };
+        commands.push(EditCommand::SetField {
+            address: format!("{other}:{path}"),
+            value,
+        });
+    }
+    if commands.is_empty() {
+        return command;
+    }
+    commands.insert(0, command);
+    EditCommand::Batch { commands }
+}
+
+/// The edit that puts `value` in the inspector field at `path`, for every
+/// selected node.
+fn property_edit(editor: &Editor, path: &str, value: &PropertyValue) -> Option<EditCommand> {
+    let mut command = property_command(editor, path, value)?;
+    if let EditCommand::SetField { value, .. } = &mut command {
+        *value = choices::tidy(value.take());
+    }
+    Some(for_selection(editor, command))
+}
+
+/// The edit that puts the file at `path` in the inspector field `row`.
+pub(super) fn file_edit(editor: &Editor, row: &PropertyRow, path: &str) -> Option<EditCommand> {
+    let (address, value) = asset_edit(editor, &row.path, &row.value, path)?;
+    let command = EditCommand::SetField { address, value };
+    Some(for_selection(editor, command))
+}
+
+impl Workbench {
+    /// Shows `value` in the field at `path`, or writes it when it is `last`.
+    fn change_property(
+        &mut self,
+        editor: &mut Editor,
+        path: &str,
+        value: &PropertyValue,
+        last: bool,
+    ) {
+        let Some(command) = property_edit(editor, path, value) else {
+            return;
+        };
+        if last {
+            self.perform_action(editor, EditorAction::Edit(command));
+        } else if let Err(e) = editor.session_mut().try_out(Some(&command)) {
+            self.status = e.to_string();
+            self.generation += 1;
+        }
+    }
+
+    /// Handles what happens to the inspector's fields and the colour picker.
+    /// Returns whether `event` was theirs.
+    pub(super) fn inspector_event(&mut self, editor: &mut Editor, event: &UiEvent) -> bool {
+        if let Some(picking) = &mut self.picking
+            && let Some(result) = picking.picker.handle(&self.ui, event)
+        {
+            match result {
+                Ok(last) => {
+                    picking.held = !last;
+                    let color = picking.picker.color().into_iter();
+                    let value = PropertyValue::Numbers {
+                        values: color.map(|v| (f64::from(v) * 1e4).round() / 1e4).collect(),
+                        speed: 0.0,
+                        color: true,
+                    };
+                    let path = picking.path.clone();
+                    self.change_property(editor, &path, &value, last);
+                }
+                Err(e) => self.status = e,
+            }
+            self.generation += 1;
+            return true;
+        }
+        if let UiEvent::PointerReleased {
+            id,
+            button,
+            inside: true,
+            position,
+            ..
+        } = event
+            && let Some((_, component)) = self.parts.heads.iter().find(|(head, _)| head == id)
+        {
+            let component = component.clone();
+            if *button == PointerButton::Secondary {
+                let origin = self.node_rect(*id).unwrap_or(self.rect);
+                let at = Vec2::new(origin.x + position.x, origin.y + position.y);
+                self.open_component_menu(editor, &component, at);
+            } else if !self.folded.remove(&component) {
+                self.folded.insert(component);
+            }
+            self.generation += 1;
+            return true;
+        }
+        let asked = self.parts.grids.iter().find_map(|g| {
+            let (row, ask) = g.asked(event)?;
+            Some((row.clone(), ask, g.button_node(&row.path, ask)?))
+        });
+        if let Some((row, ask, button)) = asked {
+            let rect = self.node_rect(button).unwrap_or(self.rect);
+            match ask {
+                PropertyAsk::Color => self.open_picker(&row, rect),
+                PropertyAsk::File => self.open_files(editor, &row),
+                PropertyAsk::Reset => self.reset_property(editor, &row.path),
+            }
+            return true;
+        }
+        for i in 0..self.parts.grids.len() {
+            if let Some(change) = self.parts.grids[i].handle(event) {
+                match change {
+                    Ok(c) => self.change_property(editor, &c.path, &c.value, c.commit),
+                    Err(e) => {
+                        self.status = e;
+                        self.generation += 1;
+                    }
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Takes a value back that was only shown, once nothing is held. A
+    /// written one has replaced it already.
+    pub(super) fn settle_property(&mut self, editor: &mut Editor) {
+        let held = self.picking.as_ref().is_some_and(|p| p.held)
+            || self.parts.grids.iter().any(PropertyGrid::is_dragging);
+        if !held && editor.session().is_trying() {
+            let _ = editor.session_mut().try_out(None);
+        }
+    }
+
+    /// Puts the field at `path` back to its default.
+    fn reset_property(&mut self, editor: &mut Editor, path: &str) {
+        let address = path.split('#').next().unwrap_or(path).to_owned();
+        let default = (|| {
+            let (id, field) = address.split_once(':')?;
+            let component = field.split('.').next()?;
+            let value = editor.scene().node(id)?.components.get(component)?;
+            let full = choices::complete(editor.schema(), component, value);
+            changed_from(editor, component, &full, path)
+        })();
+        if let Some(value) = default {
+            let command = for_selection(editor, EditCommand::SetField { address, value });
+            self.perform_action(editor, EditorAction::Edit(command));
+        }
+    }
+
+    /// The right-click menu of a component.
+    fn open_component_menu(&mut self, editor: &Editor, component: &str, at: Vec2) {
+        let Some(id) = editor.state().primary() else {
+            return;
+        };
+        let set = |component: &str, value: Value| {
+            act_text(EditorAction::Edit(EditCommand::SetComponent {
+                id: id.to_owned(),
+                component: component.to_owned(),
+                value: choices::tidy(value),
+            }))
+        };
+        let default = editor.schema().default_value(component);
+        let mut items = vec![
+            MenuItem::new("Copy", format!("ui:copy_component:{component}")).icon("copy"),
+            match self.copied_component() {
+                Some((name, value)) => {
+                    MenuItem::new(format!("Paste {name}"), set(&name, value)).icon("paste")
+                }
+                None => MenuItem::new("Paste", "").icon("paste").enabled(false),
+            },
+        ];
+        items.push(match default {
+            Some(value) => MenuItem::new("Reset", set(component, value)).icon("undo"),
+            None => MenuItem::new("Reset", "").icon("undo").enabled(false),
+        });
+        items.push(
+            MenuItem::new(
+                format!("Remove {component}"),
+                format!("ui:remove_component:{component}"),
+            )
+            .icon("delete")
+            .separated(),
+        );
+        self.open_menu_near(items, Rect::new(at.x, at.y, 0.0, 0.0));
+    }
+
+    /// Copies a component of the selected node, as text.
+    pub(super) fn copy_component(&mut self, editor: &Editor, component: &str) {
+        let node = editor
+            .state()
+            .primary()
+            .and_then(|id| editor.scene().node(id));
+        let Some(value) = node.and_then(|n| n.components.get(component)) else {
+            return;
+        };
+        let text = json!({ "component": component, "value": value });
+        self.code
+            .clipboard_set(serde_json::to_string_pretty(&text).unwrap_or_default());
+        self.status = format!("Copied {component}");
+        self.generation += 1;
+    }
+
+    fn copied_component(&mut self) -> Option<(String, Value)> {
+        let mut copied: Value = serde_json::from_str(&self.code.clipboard_get()?).ok()?;
+        let name = copied["component"].as_str()?.to_owned();
+        Some((name, copied.get_mut("value")?.take()))
+    }
+
+    fn open_picker(&mut self, row: &PropertyRow, swatch: Rect) {
+        let PropertyValue::Numbers { values, .. } = &row.value else {
+            return;
+        };
+        let color: Vec<f32> = values.iter().map(|v| *v as f32).collect();
+        self.picking = Some(Picking {
+            path: row.path.clone(),
+            picker: ColorPicker::new(&color),
+            swatch,
+            held: false,
+        });
+        self.popup_in = self.current_float;
+        self.generation += 1;
+    }
+
+    /// Whether the colour picker is open.
+    pub fn picker_open(&self) -> bool {
+        self.picking.is_some()
+    }
+
+    /// Closes the popups of the inspector and the Add list at a press
+    /// outside them.
+    pub(super) fn close_popups(&mut self, input: &UiInput) {
+        let pressed = input.primary_pressed || input.secondary.pressed || input.middle.pressed;
+        let (Some(at), true) = (input.pointer, pressed) else {
+            return;
+        };
+        if self.picking.is_none() && self.adding.is_none() {
+            return;
+        }
+        // It may be in another window.
+        let popup = self.parts.popup.and_then(|id| self.node_rect(id));
+        if popup.is_none_or(|rect| !rect.contains(at)) {
+            self.picking = None;
+            self.adding = None;
+            self.generation += 1;
+        }
+    }
+}
+
+/// Builds the open colour picker by its swatch. Returns its panel.
+pub(super) fn build_picker(
+    ui: &mut Ui,
+    grids: &[PropertyGrid],
+    picking: &mut Picking,
+    rect: Rect,
+    row: f32,
+) -> Option<NodeId> {
+    const WIDTH: f32 = 220.0;
+    const PAD: f32 = 8.0;
+    // The field may have changed otherwise, or be gone.
+    let field = (grids.iter()).find_map(|g| g.rows().find(|r| r.path == picking.path))?;
+    let PropertyValue::Numbers { values, .. } = &field.value else {
+        return None;
+    };
+    if !picking.held {
+        let color: Vec<f32> = values.iter().map(|v| *v as f32).collect();
+        picking.picker.set(&color);
+    }
+    let scale = ui.scale().max(1e-3);
+    let height = picking.picker.height(WIDTH, row) + PAD * 2.0;
+    let (across, down) = (rect.width / scale, rect.height / scale);
+    let x = (picking.swatch.x - rect.x) / scale;
+    let below = (picking.swatch.bottom() - rect.y) / scale + 4.0;
+    let above = (picking.swatch.y - rect.y) / scale - height - 4.0;
+    let panel = ui.add_root(
+        vstack(0.0, Edges::all(PAD)),
+        LayoutItem {
+            width: Length::Fixed(WIDTH + PAD * 2.0),
+            height: Length::Fixed(height),
+            offset: Vec2::new(
+                x.min(across - WIDTH - PAD * 3.0).max(0.0),
+                if below + height <= down {
+                    below
+                } else {
+                    above.max(0.0)
+                },
+            ),
+            ..LayoutItem::auto()
+        },
+        Layer::Overlay,
+        false,
+    );
+    let _ = ui.set_style(panel, Some(popup_style(ui.theme())));
+    picking.picker.build(ui, panel, WIDTH, row).ok()?;
+    Some(panel)
+}
+
+/// The looks of a small panel over the others.
+pub(super) fn popup_style(theme: &Theme) -> NodeStyle {
+    NodeStyle::filled(theme.panel_alt)
+        .with_border(1.0, theme.accent)
+        .with_radius(4.0)
+}
+
+/// The components of a node, the one that places it first.
+fn in_order(components: &BTreeMap<String, Value>) -> Vec<(&String, &Value)> {
+    let mut all: Vec<_> = components.iter().collect();
+    all.sort_by_key(|(name, _)| *name != xform::TRANSFORM);
+    all
+}
+
+pub(super) fn build_inspector(
+    ui: &mut Ui,
+    content: NodeId,
+    editor: &Editor,
+    parts: &mut Parts,
+    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
+    look: &Look<'_>,
+) {
+    let (row, width) = (look.row, look.width);
+    let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
+    let state = editor.state();
+    let Some(id) = state.primary().map(str::to_owned) else {
+        let hint = "Select a node to inspect it.";
+        add(ui, content, label(hint, TextStyle::Dim), line);
+        return;
+    };
+    let Some(node) = editor.scene().node(&id) else {
+        return;
+    };
+    // In play mode the inspector shows the play world's values.
+    let live = editor.live_scene().and_then(|s| s.node(&id));
+    let components = live.map_or(&node.components, |n| &n.components);
+    let title = add(ui, content, label(&id, TextStyle::Heading), line);
+    let icon = Icon::new(crate::marks::icon(node)).sized(16.0);
+    let _ = ui.set_icon(title, Some(icon));
+    let mut note = |text: &str| {
+        add(ui, content, label(text, TextStyle::Small), line);
+    };
+    if state.selection.len() > 1 {
+        let others = state.selection.len() - 1;
+        let s = if others == 1 { "" } else { "s" };
+        note(&format!("and {others} more node{s}: changes go to all"));
+    }
+    if let Some(instance) = &node.instance {
+        note(&format!("instance of {}", instance.scene));
+    }
+    if live.is_some() {
+        note("Live values from the play world (stop to edit)");
+    }
+    let label_width = (width * 0.32).clamp(64.0, 130.0);
+    let name_row = add(ui, content, hstack(4.0, Edges::ZERO), line);
+    add(
+        ui,
+        name_row,
+        label("Name", TextStyle::Small),
+        fixed(label_width, row).with_align(quasar_ui::Align::Center),
+    );
+    parts.name = Some(add(
+        ui,
+        name_row,
+        text_input(&node.name, "display name"),
+        LayoutItem::fill(),
+    ));
+    for (component, value) in in_order(components) {
+        add(ui, content, Widget::Spacer, fixed(1.0, 2.0));
+        let folded = look.folded.contains(component);
+        build_head(ui, content, component, folded, parts, cmd, row);
+        if folded {
+            continue;
+        }
+        // Fields the scene file leaves out still show, with the defaults the
+        // game will use (editing one writes it to the file).
+        let filled;
+        let value = match editor.schema().default_value(component) {
+            Some(default) if live.is_none() => {
+                filled = if editor.schema().normalize(component, value).is_some() {
+                    choices::complete(editor.schema(), component, value)
+                } else {
+                    choices::with_defaults(default, value)
+                };
+                &filled
+            }
+            _ => value,
+        };
+        let mut rows = property_rows(editor.schema(), &id, component, value);
+        if component == "Animation" {
+            clip_choices(editor, &id, &mut rows);
+        }
+        if live.is_none() {
+            for row in &mut rows {
+                row.modified = changed_from(editor, component, value, &row.path).is_some();
+            }
+        }
+        if let Ok(grid) = PropertyGrid::build(ui, content, rows, label_width, row) {
+            parts.grids.push(grid);
+        }
+        for (name, build) in &editor.plugins().inspectors {
+            if name == component {
+                let items = build(editor, &id, value);
+                plugin_items(ui, content, &items, parts, cmd, row);
+            }
+        }
+    }
+    if !editor.schema().components().is_empty() {
+        add(ui, content, Widget::Spacer, fixed(1.0, 6.0));
+        let a = cmd(parts, Command::AddComponent);
+        let b = add(ui, content, button("Add component", a), line);
+        let _ = ui.set_icon(b, Some(Icon::new("add").sized(14.0)));
+        accent_button(ui, b);
+        parts.named.push(("button:Add component".into(), b));
+    }
+}
+
+/// The band above a component's fields: a click folds them away, and a
+/// right click opens its menu.
+fn build_head(
+    ui: &mut Ui,
+    content: NodeId,
+    component: &str,
+    folded: bool,
+    parts: &mut Parts,
+    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
+    row: f32,
+) {
+    let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
+    let theme = ui.theme().clone();
+    let band = add(ui, content, hstack(0.0, Edges::ZERO), line);
+    let style = NodeStyle::filled(theme.panel_alt).with_radius(4.0);
+    let _ = ui.set_style(band, Some(style));
+    let head = add(
+        ui,
+        band,
+        hstack(4.0, Edges::new(4.0, 0.0, 2.0, 0.0)),
+        LayoutItem::fill(),
+    );
+    let _ = ui.set_style(head, Some(NodeStyle::transparent()));
+    let _ = ui.set_pointer_events(head, true);
+    let _ = ui.set_key(head, Some(format!("head:{component}")));
+    if let Some(about) = crate::about::about(component) {
+        let tip = quasar_ui::Tooltip::text(format!("{component}: {about}"));
+        let _ = ui.set_tooltip(head, Some(tip));
+    }
+    let middle = quasar_ui::Align::Center;
+    let arrow = if folded {
+        "chevron-right"
+    } else {
+        "chevron-down"
+    };
+    let node = quasar_scene::Node {
+        components: [(component.to_owned(), json!({}))].into(),
+        ..Default::default()
+    };
+    let looks = [
+        (arrow, 14.0, theme.dim_text),
+        (crate::marks::icon(&node), 14.0, theme.accent),
+    ];
+    for (name, size, color) in looks {
+        let icon = Icon::new(name).sized(size).tinted(color);
+        let place = fixed(size + 2.0, row - 4.0).with_align(middle);
+        let node = add(ui, head, label("", TextStyle::Body), place);
+        let _ = ui.set_icon(node, Some(icon));
+    }
+    let text = label(component, TextStyle::Body);
+    add(ui, head, text, LayoutItem::fill().with_align(middle));
+    let a = cmd(parts, Command::RemoveComponent(component.to_owned()));
+    let place = fixed(24.0, row - 4.0).with_align(middle);
+    let b = add(ui, band, button("", a), place);
+    let _ = ui.set_icon(b, Some(Icon::new("close").sized(12.0)));
+    flat_button(ui, b);
+    let tip = quasar_ui::Tooltip::text(format!("Remove {component}"));
+    let _ = ui.set_tooltip(b, Some(tip));
+    parts.named.push((format!("button:remove {component}"), b));
+    parts.named.push((format!("head:{component}"), head));
+    parts.heads.push((head, component.to_owned()));
+}
+
+/// Where a component declares its fields, for showing them in that order.
+struct Order(BTreeMap<String, usize>);
+
+impl Order {
+    fn new(paths: Vec<String>) -> Self {
+        Self(paths.into_iter().zip(0..).collect())
+    }
+
+    /// The fields of the object at `path`; those it doesn't know come last.
+    fn of<'v>(
+        &self,
+        fields: &'v serde_json::Map<String, Value>,
+        path: &str,
+    ) -> Vec<(&'v String, &'v Value)> {
+        let dot = if path.is_empty() { "" } else { "." };
+        let place = |name: &str| self.0.get(&format!("{path}{dot}{name}")).copied();
+        let mut fields: Vec<_> = fields.iter().collect();
+        fields.sort_by_key(|(name, _)| place(name).unwrap_or(usize::MAX));
+        fields
+    }
+}
+
+/// `shadow_distance` as people write it: "Shadow distance".
+fn words(name: &str) -> String {
+    let text = name.replace('_', " ");
+    let mut letters = text.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => text,
+    }
+}
+
+/// Whether three or four numbers called `name` are a colour.
+fn is_color(name: &str) -> bool {
+    const COLORS: &[&str] = &[
+        "ambient", "daylight", "deep", "emissive", "haze", "horizon", "tint", "top",
+    ];
+    name.contains("color") || name.contains("colour") || COLORS.contains(&name)
+}
+
+/// Whether the text at `field` (`Mesh.shape.model`) names a file.
+fn takes_file(component: &str, field: &str, value: &PropertyValue) -> bool {
+    let PropertyValue::Text(text) = value else {
+        return matches!(value, PropertyValue::Asset(_));
+    };
+    let name = field.rsplit('.').next().unwrap_or(field);
+    let known = match name {
+        // A label's, and what else is written out.
+        "text" | "title" | "name" | "action" | "hint" | "tip" => false,
+        "file" | "font" | "grounds" | "heights" | "image" | "map" | "material" | "model"
+        | "picture" | "plants" | "rules" | "scene" | "texture" | "thunder" => true,
+        "sound" => component != "Sound",
+        _ => name.ends_with("_map") || name.ends_with("_texture"),
+    };
+    let extension = text.rsplit_once('.').map(|(_, end)| end);
+    let written = extension.is_some_and(|e| {
+        (2..=5).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric())
+    });
+    known || (written && !text.contains(' ') && !matches!(name, "text" | "title" | "hint" | "tip"))
+}
+
+/// Whether the file at `path` is one for the field `address`.
+pub(super) fn file_fits(address: &str, path: &str) -> bool {
+    let field = address.split(':').next_back().unwrap_or(address);
+    let component = field.split('.').next().unwrap_or(field);
+    let name = field.rsplit('.').next().unwrap_or(field);
+    let low = path.to_ascii_lowercase();
+    let ends = |ends: &[&str]| ends.iter().any(|end| low.ends_with(end));
+    let sound = || ends(&[".ogg", ".wav", ".mp3", ".flac"]);
+    match name {
+        "image" => is_picture(path) || low.ends_with(crate::assets::SHEET),
+        "texture" | "picture" => is_picture(path),
+        "model" => ends(&[".glb", ".gltf"]),
+        "font" => ends(&[".ttf", ".otf"]),
+        "sound" | "thunder" => sound(),
+        "scene" => ends(&[".scene.json"]),
+        "material" => ends(&[".material.json"]),
+        "map" => ends(&[".tmj", ".tilemap.json"]),
+        "file" => match component {
+            "Sound" => sound(),
+            "Particles" => ends(&[".particles.json"]),
+            "Material" => ends(&[".material.json"]),
+            _ => !is_picture(path) && !sound(),
+        },
+        "heights" => is_picture(path) || ends(&[".json"]),
+        "grounds" | "plants" | "rules" => ends(&[".json"]),
+        _ if name.ends_with("_map") || name.ends_with("_texture") => is_picture(path),
+        _ => true,
+    }
+}
+
+/// Inspector rows for a component value. Paths are field addresses
+/// (`node:Component.field`); `Transform.rotation` shows as Euler degrees
+/// under the path `node:Transform.rotation#euler`.
+///
+/// A field with a fixed set of options (an enum) shows as a dropdown, and
+/// an option's data (`Mesh.shape`'s model file) as a row under it. A list
+/// of names shows as text with commas under the path `...#list`, and a few
+/// switches as a row each.
+pub fn property_rows(
+    schema: &dyn crate::Schema,
+    node: &str,
+    component: &str,
+    value: &Value,
+) -> Vec<PropertyRow> {
+    /// The options of the field at a path inside the component.
+    type Options<'a> = &'a dyn Fn(&str) -> Vec<String>;
+    struct Fields<'a> {
+        options: Options<'a>,
+        /// Whether the field at a path takes a list of names.
+        names: &'a dyn Fn(&str) -> bool,
+        order: Order,
+    }
+    fn walk(
+        fields: &Fields<'_>,
+        path: String,
+        key: &str,
+        value: &Value,
+        depth: usize,
+        out: &mut Vec<PropertyRow>,
+    ) {
+        let label = words(key);
+        let field = path.split_once(':').map_or("", |(_, p)| p);
+        let field = field.split_once('.').map_or("", |(_, p)| p);
+        if value.is_string() || matches!(value, Value::Object(o) if o.len() == 1) {
+            let options_here = (fields.options)(field);
+            if let Some((selected, data)) = choices::selected(&options_here, value) {
+                let name = options_here[selected].clone();
+                let mut r = PropertyRow::new(
+                    path.clone(),
+                    label,
+                    PropertyValue::Choice {
+                        options: options_here,
+                        selected,
+                    },
+                );
+                r.depth = depth;
+                out.push(r);
+                if let Some(data) = data {
+                    walk(
+                        fields,
+                        format!("{path}.{name}"),
+                        &name,
+                        data,
+                        depth + 1,
+                        out,
+                    );
+                }
+                return;
+            }
+        }
+        let mut push = |v: PropertyValue| {
+            let mut r = PropertyRow::new(path.clone(), label.clone(), v);
+            r.depth = depth;
+            r.letters = matches!(key, "area").then(|| "xywh".to_owned());
+            out.push(r);
+        };
+        match value {
+            Value::Number(n) => {
+                let integer = n.is_i64() || n.is_u64();
+                let value = n.as_f64().unwrap_or(0.0);
+                push(PropertyValue::Number {
+                    value,
+                    speed: match value.abs() {
+                        _ if integer => 1.0,
+                        // Often a share of something, from 0 to 1.
+                        v if v <= 1.0 => 0.01,
+                        v => (v * 0.01).max(0.05),
+                    },
+                    integer,
+                });
+            }
+            Value::Bool(b) => push(PropertyValue::Bool(*b)),
+            Value::String(s) => push(PropertyValue::Text(s.clone())),
+            Value::Object(o) if o.len() == 1 && o.get("$asset").is_some_and(Value::is_string) => {
+                push(PropertyValue::Asset(
+                    o["$asset"].as_str().unwrap_or_default().to_owned(),
+                ));
+            }
+            Value::Array(a) if (2..=4).contains(&a.len()) && a.iter().all(Value::is_number) => {
+                push(PropertyValue::Numbers {
+                    values: a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect(),
+                    speed: 0.05,
+                    color: a.len() > 2 && is_color(key),
+                });
+            }
+            Value::Array(a) if (1..=4).contains(&a.len()) && a.iter().all(Value::is_boolean) => {
+                push(PropertyValue::ReadOnly(String::new()));
+                for (i, on) in a.iter().enumerate() {
+                    let mut r = PropertyRow::new(
+                        format!("{path}.{i}"),
+                        ["x", "y", "z", "w"][i],
+                        PropertyValue::Bool(on.as_bool() == Some(true)),
+                    );
+                    r.depth = depth + 1;
+                    out.push(r);
+                }
+            }
+            Value::Array(a) if a.iter().all(Value::is_string) && (fields.names)(field) => {
+                let list: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+                let mut r = PropertyRow::new(
+                    format!("{path}#list"),
+                    label,
+                    PropertyValue::Text(list.join(", ")),
+                );
+                r.depth = depth;
+                out.push(r);
+            }
+            Value::Object(o) if !o.is_empty() && depth < 6 => {
+                push(PropertyValue::ReadOnly(String::new()));
+                for (k, v) in fields.order.of(o, field) {
+                    let path = format!("{path}.{k}");
+                    walk(fields, path, k, v, depth + 1, out);
+                }
+            }
+            other => push(PropertyValue::ReadOnly(other.to_string())),
+        }
+    }
+    let mut out = Vec::new();
+    let prefix = format!("{node}:{component}");
+    let options = |path: &str| schema.choices(component, value, path);
+    let names = |path: &str| {
+        choices::with(value, path, json!([""])).is_some_and(|v| schema.check(component, &v).is_ok())
+    };
+    let fields = Fields {
+        options: &options,
+        names: &names,
+        order: Order::new(schema.field_order(component, value)),
+    };
+    match value {
+        Value::Object(o) => {
+            for (k, v) in fields.order.of(o, "") {
+                if component == xform::TRANSFORM && k == "rotation" {
+                    let q = Xform::from_value(value).rotation;
+                    let e = xform::quat_to_euler_degrees(q);
+                    let mut r = PropertyRow::new(
+                        format!("{prefix}.rotation#euler"),
+                        "Rotation°",
+                        PropertyValue::Numbers {
+                            values: e
+                                .iter()
+                                .map(|v| (f64::from(*v) * 1000.0).round() / 1000.0)
+                                .collect(),
+                            speed: 1.0,
+                            color: false,
+                        },
+                    );
+                    r.depth = 0;
+                    out.push(r);
+                    continue;
+                }
+                let path = format!("{prefix}.{k}");
+                walk(&fields, path, k, v, 0, &mut out);
+            }
+        }
+        // A component that is only a name, a number or a switch.
+        other => walk(&fields, prefix, "value", other, 0, &mut out),
+    }
+    for row in &mut out {
+        let address = row.path.split('#').next().unwrap_or(&row.path);
+        let field = address.split_once(':').map_or(address, |(_, field)| field);
+        row.file = takes_file(component, field, &row.value);
+        row.about = Some(field.to_owned());
+    }
+    out
+}
+
+/// The clips of a node's model or sprite sheet, as what `Animation.clip` can be.
+pub fn clip_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
+    let address = format!("{node}:Animation.clip");
+    let model = editor.scene().node(node).and_then(|n| {
+        let sheet = n.components.get("Sprite").and_then(|s| s["image"].as_str());
+        let model = n.components.get("Mesh");
+        let model = model.and_then(|m| m["shape"]["model"].as_str());
+        model.or(sheet.filter(|s| s.ends_with(crate::assets::SHEET)))
+    });
+    let Some(row) = rows.iter_mut().find(|r| r.path == address) else {
+        return;
+    };
+    let PropertyValue::Text(now) = &row.value else {
+        return;
+    };
+    let clips = model.and_then(|m| crate::assets::clips(&editor.assets_root().join(m)).ok());
+    let mut options: Vec<String> = (clips.unwrap_or_default().into_iter())
+        .map(|c| c.name)
+        .filter(|n| !n.is_empty())
+        .collect();
+    if options.is_empty() {
+        return;
+    }
+    options.insert(0, FIRST_CLIP.to_owned());
+    if !now.is_empty() && !options.contains(now) {
+        options.push(now.clone());
+    }
+    let selected = options.iter().position(|o| o == now).unwrap_or(0);
+    row.path = format!("{address}#clip");
+    row.value = PropertyValue::Choice { options, selected };
+}
+
+/// What no clip name means.
+const FIRST_CLIP: &str = "(the first one)";
+
+/// The field and value that select `option` at an address, with `data` as
+/// the option's text (see [`choices::choose`]).
+fn choice_edit(
+    editor: &Editor,
+    address: &str,
+    option: &str,
+    data: Option<&str>,
+) -> Option<(String, Value)> {
+    let (id, path) = address.split_once(':')?;
+    let (component, field) = path.split_once('.').unwrap_or((path, ""));
+    let value = editor.scene().node(id)?.components.get(component)?;
+    let (field, value) = choices::choose(editor.schema(), component, value, field, option, data)?;
+    let dot = if field.is_empty() { "" } else { "." };
+    Some((format!("{id}:{component}{dot}{field}"), value))
+}
+
+/// The edit that puts the asset `file` in the field at `address`, whose
+/// row shows `value`: a path as text, an asset reference where the
+/// component wants one, or the option that takes a file (a mesh's
+/// `model`).
+pub(super) fn asset_edit(
+    editor: &Editor,
+    address: &str,
+    value: &PropertyValue,
+    file: &str,
+) -> Option<(String, Value)> {
+    let reference = json!({ "$asset": file });
+    match value {
+        PropertyValue::Asset(_) => Some((address.to_owned(), reference)),
+        PropertyValue::Text(_) => {
+            let (id, path) = address.split_once(':')?;
+            let (component, field) = path.split_once('.').unwrap_or((path, ""));
+            let current = editor.scene().node(id)?.components.get(component)?;
+            let full = choices::complete(editor.schema(), component, current);
+            let accepts = |new: &Value| {
+                choices::with(&full, field, new.clone())
+                    .is_some_and(|v| editor.schema().check(component, &v).is_ok())
+            };
+            let text = json!(file);
+            let value = if accepts(&text) || !accepts(&reference) {
+                text
+            } else {
+                reference
+            };
+            Some((address.to_owned(), value))
+        }
+        PropertyValue::Choice { options, .. } => options
+            .iter()
+            .find_map(|option| choice_edit(editor, address, option, Some(file))),
+        _ => None,
+    }
+}
+
+/// The request an inspector edit makes: an `edit` action setting the field.
+pub fn property_request(
+    editor: &Editor,
+    path: &str,
+    value: &PropertyValue,
+) -> Option<ActionRequest> {
+    property_command(editor, path, value).map(|c| EditorAction::Edit(c).into())
+}
+
+fn property_command(editor: &Editor, path: &str, value: &PropertyValue) -> Option<EditCommand> {
+    if let (Some(address), PropertyValue::Text(names)) = (path.strip_suffix("#list"), value) {
+        let names: Vec<&str> = names
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .collect();
+        let address = address.to_owned();
+        let value = json!(names);
+        return Some(EditCommand::SetField { address, value });
+    }
+    // One of a list of switches: the scene may leave the list out, so it
+    // is written whole.
+    if let PropertyValue::Bool(on) = value
+        && let Some((list, index)) = path.rsplit_once('.')
+        && index.parse::<usize>().is_ok()
+        && let Some((id, field)) = list.split_once(':')
+        && let Some((component, field)) = field.split_once('.')
+    {
+        let now = editor.scene().node(id)?.components.get(component)?;
+        let full = choices::complete(editor.schema(), component, now);
+        let value = choices::with(choices::at(&full, field)?, index, json!(on))?;
+        let address = list.to_owned();
+        return Some(EditCommand::SetField { address, value });
+    }
+    if let (Some(address), PropertyValue::Choice { options, selected }) =
+        (path.strip_suffix("#clip"), value)
+    {
+        let name = options.get(*selected).filter(|n| *n != FIRST_CLIP);
+        let address = address.to_owned();
+        let value = json!(name.map_or("", String::as_str));
+        return Some(EditCommand::SetField { address, value });
+    }
+    let (address, euler) = match path.strip_suffix("#euler") {
+        Some(a) => (a, true),
+        None => (path, false),
+    };
+    let json = match value {
+        PropertyValue::Number { value, integer, .. } => {
+            if *integer {
+                json!(value.round() as i64)
+            } else {
+                json!(value)
+            }
+        }
+        PropertyValue::Bool(b) => json!(b),
+        PropertyValue::Text(t) => json!(t),
+        PropertyValue::Asset(a) => json!({ "$asset": a }),
+        PropertyValue::Choice { options, selected } => {
+            let (address, value) = choice_edit(editor, address, options.get(*selected)?, None)?;
+            return Some(EditCommand::SetField { address, value });
+        }
+        PropertyValue::Numbers { values, .. } if euler => {
+            let e = [0, 1, 2].map(|i| values.get(i).copied().unwrap_or(0.0) as f32);
+            let q = xform::quat_from_euler_degrees(e);
+            json!(q.map(|v| (f64::from(v) * 1e6).round() / 1e6))
+        }
+        PropertyValue::Numbers { values, .. } => {
+            // Keep integer arrays integer.
+            let old = editor.scene().get(address);
+            let ints = old
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.iter().all(|v| v.is_i64() || v.is_u64()));
+            if ints {
+                json!(values.iter().map(|v| v.round() as i64).collect::<Vec<_>>())
+            } else {
+                json!(values)
+            }
+        }
+        PropertyValue::ReadOnly(_) => return None,
+    };
+    Some(EditCommand::SetField {
+        address: address.to_owned(),
+        value: json,
+    })
+}

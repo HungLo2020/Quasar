@@ -107,8 +107,10 @@ pub use widget::{
     rounded_border_spans, rounded_rect_spans, wrap_greedy,
 };
 
+pub mod color_picker;
 #[cfg(feature = "input")]
 mod controls;
+pub use color_picker::ColorPicker;
 #[cfg(feature = "input")]
 pub use controls::{AXIS_CAPTURE_THRESHOLD, ControlEntry, ControlsOutcome, ControlsScreen};
 #[cfg(feature = "controls-file")]

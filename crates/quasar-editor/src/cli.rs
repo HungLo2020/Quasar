@@ -373,6 +373,10 @@ impl Context {
                 for (path, options) in crate::choices::all(registry, &name, &value) {
                     out.choices.insert(format!("{name}.{path}"), options);
                 }
+                let order = registry.field_order(&name, &value);
+                if !order.is_empty() {
+                    out.order.insert(name.clone(), order);
+                }
                 out.components.insert(name, value);
             }
         }

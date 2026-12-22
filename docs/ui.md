@@ -22,7 +22,8 @@ document/workspace coordination belongs in `quasar-editor`.
 What was built for the editor is in `quasar-ui` for any game or tool:
 
 - docking with movable, resizable panels ([Docking](#docking)), trees
-  (`tree`) and property inspectors (`property`)
+  (`tree`), property inspectors (`property`) and a colour picker
+  (`ColorPicker`)
   ([#44](https://github.com/HungLo2020/Quasar/issues/44)); tables are not
   built yet;
 - live embedded 2D/3D viewports on shared GAL targets (`viewport`,

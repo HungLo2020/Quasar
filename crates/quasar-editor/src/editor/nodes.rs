@@ -207,7 +207,7 @@ impl Editor {
         if schema.check(component, &value).is_ok() {
             return value;
         }
-        let mut full = schema.default_value(component);
+        let mut full = schema.default_value(component).map(crate::choices::tidy);
         match (&mut full, value) {
             (Some(Value::Object(full)), Value::Object(own)) => full.extend(own),
             (_, value) => return value,

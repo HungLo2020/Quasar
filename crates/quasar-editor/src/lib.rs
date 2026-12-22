@@ -34,6 +34,7 @@
 //! assert_eq!(session.scene().get("lamp:Light.range"), None);
 //! ```
 
+pub mod about;
 pub mod action;
 pub mod assets;
 pub mod bench;
