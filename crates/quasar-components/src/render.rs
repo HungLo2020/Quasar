@@ -1,4 +1,5 @@
-//! What an entity looks like: cameras, meshes, sprites, lights and text.
+//! What an entity looks like: cameras, meshes, animations, sprites, lights
+//! and text.
 //!
 //! These are plain data. A renderer draws them; Quasar's own is the
 //! standard render plugin in `quasar-render-graph` (feature `standard`,
@@ -68,6 +69,9 @@ pub struct Camera {
     pub projection: Projection,
     /// What the view shows where nothing is drawn.
     pub clear_color: [f32; 4],
+    /// Light on everything, also where no `Light` reaches: how dark the
+    /// shadows are.
+    pub ambient: [f32; 3],
     pub order: i32,
     pub active: bool,
 }
@@ -77,6 +81,7 @@ impl Default for Camera {
         Self {
             projection: Projection::default(),
             clear_color: [0.07, 0.09, 0.12, 1.0],
+            ambient: [0.34, 0.36, 0.4],
             order: 0,
             active: true,
         }
@@ -130,6 +135,8 @@ pub struct Mesh {
     pub emissive: [f32; 3],
     /// Ignore lights: draw in its own colour.
     pub unlit: bool,
+    /// Whether it casts shadows and shadows fall on it.
+    pub shadows: bool,
 }
 
 impl Default for Mesh {
@@ -140,6 +147,158 @@ impl Default for Mesh {
             texture: String::new(),
             emissive: [0.0; 3],
             unlit: false,
+            shadows: true,
+        }
+    }
+}
+
+/// Plays an animation of the entity's model ([`Shape::Model`]).
+///
+/// Set [`Animation::clip`] to change to another clip; the old one fades into
+/// it. [`AnimationState`], added along with this, tells how far it is.
+///
+/// ```
+/// use quasar_components::render::{Animation, AnimationState};
+/// use quasar_ecs::prelude::*;
+/// /// Goes back to standing once the jump is over.
+/// fn land(mut players: Query<(&mut Animation, &AnimationState)>) {
+///     for (mut animation, state) in &mut players {
+///         if animation.clip == "Jump" && state.finished() {
+///             animation.play("Idle");
+///         }
+///     }
+/// }
+/// # let _ = land;
+/// ```
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[require(AnimationState)]
+#[serde(default)]
+pub struct Animation {
+    /// The clip's name in the model file; empty plays its first one.
+    pub clip: String,
+    /// How fast it plays; 2 is twice as fast.
+    pub speed: f32,
+    /// Start over at the end, instead of holding the last pose.
+    pub looping: bool,
+    pub playing: bool,
+    /// Seconds the previous clip takes to fade into this one.
+    pub fade: f32,
+}
+
+impl Default for Animation {
+    fn default() -> Self {
+        Self {
+            clip: String::new(),
+            speed: 1.0,
+            looping: true,
+            playing: true,
+            fade: 0.2,
+        }
+    }
+}
+
+impl Animation {
+    /// Plays `clip`, over and over.
+    pub fn new(clip: impl Into<String>) -> Self {
+        Self {
+            clip: clip.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Changes to `clip`, over and over. Playing it already changes nothing.
+    pub fn play(&mut self, clip: &str) {
+        self.set(clip, true);
+    }
+
+    /// Changes to `clip`, holding its last pose at the end.
+    pub fn play_once(&mut self, clip: &str) {
+        self.set(clip, false);
+    }
+
+    fn set(&mut self, clip: &str, looping: bool) {
+        if self.clip != clip {
+            self.clip = clip.to_owned();
+        }
+        self.looping = looping;
+        self.playing = true;
+    }
+}
+
+/// Where an [`Animation`] is. Written by the animation system every frame.
+#[derive(Component, Clone, Debug, Default, PartialEq)]
+pub struct AnimationState {
+    /// The clip that plays.
+    pub clip: String,
+    /// Seconds into it.
+    pub time: f32,
+    /// Its length in seconds; 0 until the model is loaded.
+    pub duration: f32,
+    /// The clip that fades out, and where it is.
+    pub previous: Option<(String, f32)>,
+    /// How much of the pose is the new clip's, 0 to 1.
+    pub weight: f32,
+    started: bool,
+}
+
+impl AnimationState {
+    /// A state `time` seconds into `clip`, for drawing a chosen moment.
+    pub fn at(clip: impl Into<String>, time: f32) -> Self {
+        Self {
+            clip: clip.into(),
+            time,
+            weight: 1.0,
+            started: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether a clip that doesn't loop has reached its end.
+    pub fn finished(&self) -> bool {
+        self.duration > 0.0 && self.time >= self.duration
+    }
+
+    /// Plays the clip again from its start.
+    pub fn restart(&mut self) {
+        self.time = 0.0;
+    }
+
+    /// Moves on by `seconds`. `duration` finds a clip's length.
+    pub fn advance(
+        &mut self,
+        animation: &Animation,
+        seconds: f32,
+        duration: impl Fn(&str) -> Option<f32>,
+    ) {
+        if self.clip != animation.clip || !self.started {
+            let fades = self.started && animation.fade > 0.0;
+            self.previous = fades.then(|| (std::mem::take(&mut self.clip), self.time));
+            self.weight = if fades { 0.0 } else { 1.0 };
+            self.clip.clone_from(&animation.clip);
+            self.time = 0.0;
+            self.started = true;
+        }
+        self.duration = duration(&self.clip).unwrap_or(0.0);
+        if !animation.playing {
+            return;
+        }
+        let step = seconds * animation.speed;
+        if self.duration > 0.0 {
+            self.time = if animation.looping {
+                (self.time + step).rem_euclid(self.duration)
+            } else {
+                (self.time + step).clamp(0.0, self.duration)
+            };
+        }
+        if let Some((clip, time)) = &mut self.previous {
+            self.weight += seconds / animation.fade.max(1e-3);
+            match duration(clip) {
+                Some(d) if self.weight < 1.0 && d > 0.0 => *time = (*time + step).rem_euclid(d),
+                _ => {
+                    self.weight = 1.0;
+                    self.previous = None;
+                }
+            }
         }
     }
 }
@@ -198,6 +357,11 @@ pub struct Light {
     pub range: f32,
     /// Spot lights: the cone's full angle in degrees.
     pub angle: f32,
+    /// Whether things cast shadows in this light.
+    pub shadows: bool,
+    /// Directional lights: how far from the camera shadows are drawn.
+    /// Shorter is sharper.
+    pub shadow_distance: f32,
 }
 
 impl Default for Light {
@@ -208,6 +372,8 @@ impl Default for Light {
             intensity: 1.0,
             range: 10.0,
             angle: 45.0,
+            shadows: true,
+            shadow_distance: 60.0,
         }
     }
 }

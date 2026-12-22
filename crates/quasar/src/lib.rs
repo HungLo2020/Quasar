@@ -62,7 +62,7 @@ pub use quasar_memory as memory;
 pub use quasar_nav as nav;
 #[cfg(feature = "net")]
 pub use quasar_net as net;
-#[cfg(feature = "physics")]
+#[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
 pub use quasar_physics as physics;
 #[cfg(feature = "profile")]
 pub use quasar_profile as profile;
@@ -88,6 +88,8 @@ pub use quasar_sim as sim;
 pub use quasar_spatial as spatial;
 #[cfg(feature = "storage")]
 pub use quasar_storage as storage;
+#[cfg(feature = "systems")]
+pub use quasar_systems as systems;
 #[cfg(feature = "test")]
 pub use quasar_test as test;
 #[cfg(feature = "text")]
@@ -118,15 +120,37 @@ pub use vulkanic_gal as gal;
 pub mod prelude {
     #[cfg(feature = "render")]
     pub use quasar_components::render::{
-        Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
+        Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
+    };
+    #[cfg(feature = "game-ui")]
+    pub use quasar_components::ui::{
+        UiAction, UiAlign, UiAnchor, UiBar, UiButton, UiChoice, UiLabel, UiLayout, UiPanel,
+        UiPicture, UiPlace, UiSettings, UiSlider, UiTextBox, UiToggle,
     };
     #[cfg(feature = "components")]
-    pub use quasar_components::{ComponentsPlugin, GlobalTransform, Sectioned, Transform};
+    pub use quasar_components::{
+        AssetRoot, ComponentsPlugin, DrawnTransforms, GlobalTransform, Motion, Sectioned,
+        SmoothMotion, Transform,
+    };
+    #[cfg(feature = "input")]
+    pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};
     #[cfg(feature = "reflect")]
     pub use quasar_reflect::{ReflectExt, ReflectRemotePlugin, TypeRegistry};
     #[cfg(feature = "render")]
-    pub use quasar_render_graph::standard::{AssetRoot, StandardRenderPlugin};
+    pub use quasar_render_graph::standard::StandardRenderPlugin;
     pub use quasar_runtime::prelude::*;
+    #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
+    pub use quasar_systems::physics::{
+        Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint,
+        JointKind, Physics, PhysicsPlugin, PhysicsSettings, PhysicsSystems, Touch, Touching,
+        Velocity,
+    };
+    #[cfg(feature = "sound")]
+    pub use quasar_systems::sound::{
+        Sound, SoundListener, SoundPlugin, SoundSettings, SoundState, Sounds,
+    };
+    #[cfg(feature = "game-ui")]
+    pub use quasar_systems::ui::{UiPlugin, UiScreen, UiSystems};
     #[cfg(feature = "test")]
     pub use quasar_test::{InputScript, LockStep, ScriptedInputPlugin, VerifyExt, run_until};
     #[cfg(feature = "tools")]

@@ -1,11 +1,13 @@
 //! The standard renderer draws the built-in components with no game code.
 #![cfg(feature = "standard")]
 
-use quasar_components::render::{Camera, Light, LightKind, Mesh, Shape, Sprite, Text};
+use quasar_components::render::{
+    Animation, AnimationState, Camera, Light, LightKind, Mesh, Shape, Sprite, Text,
+};
 use quasar_components::{ComponentsPlugin, Transform};
 use quasar_math::Quat;
 use quasar_render_graph::runtime::{Extracted, RenderSetup};
-use quasar_render_graph::standard::{StandardFrame, StandardRenderPlugin};
+use quasar_render_graph::standard::{AssetRoot, StandardFrame, StandardRenderPlugin};
 use quasar_runtime::prelude::*;
 
 fn app() -> App {
@@ -131,7 +133,6 @@ fn draws_meshes_sprites_and_text() {
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
 fn draws_gltf_models_from_the_asset_root() {
-    use quasar_render_graph::standard::AssetRoot;
     let mut app = App::new();
     app.insert_resource(AssetRoot(
         concat!(
@@ -181,7 +182,6 @@ fn draws_gltf_models_from_the_asset_root() {
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
 fn a_missing_file_is_named_and_shows_up_once_it_is_there() {
-    use quasar_render_graph::standard::AssetRoot;
     let kit = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/nightwatch/assets/blaster-kit");
     let dir = std::env::temp_dir().join(format!("quasar-missing-{}", std::process::id()));
@@ -227,4 +227,233 @@ fn a_missing_file_is_named_and_shows_up_once_it_is_there() {
     target.release(&gpu).unwrap();
     gpu.wait().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Draws `app` offscreen; `QUASAR_SHOTS=DIR` keeps the picture as `name`.
+fn shot(app: &mut App, name: &str, (w, h): (u32, u32)) -> Vec<u8> {
+    let snapshot = extract(app);
+    let gpu = quasar_frame::Gpu::headless().unwrap();
+    let setup = app.world().resource::<RenderSetup>().clone();
+    let mut composer = setup.build(&gpu).unwrap();
+    let target = quasar_frame::OffscreenTarget::new(&gpu, w, h).unwrap();
+    let report = composer
+        .render_offscreen(&gpu, &target, &snapshot.view())
+        .unwrap();
+    let problems: Vec<_> = composer.problems().map(str::to_owned).collect();
+    assert!(problems.is_empty(), "{problems:?}");
+    composer.release(&gpu).unwrap();
+    target.release(&gpu).unwrap();
+    gpu.wait().unwrap();
+    if let Some(dir) = std::env::var_os("QUASAR_SHOTS") {
+        let path = std::path::Path::new(&dir).join(format!("{name}.png"));
+        quasar_frame::Image::new(w, h, report.rgba.clone())
+            .unwrap()
+            .write_png(path)
+            .unwrap();
+    }
+    report.rgba
+}
+
+/// A floor with a few things standing on it, seen from above.
+fn yard(light: Light, at: Transform) -> App {
+    let mut app = App::new();
+    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    let w = app.world_mut();
+    w.spawn((
+        Transform::from_xyz(0.0, 6.0, 9.0).with_rotation(Quat::from_rotation_x(-0.6)),
+        Camera::default(),
+    ));
+    w.spawn((at, light));
+    w.spawn((
+        Transform::default().with_scale(quasar_math::Vec3::new(40.0, 1.0, 40.0)),
+        Mesh {
+            shape: Shape::Plane,
+            ..Mesh::default()
+        },
+    ));
+    for (shape, x, z) in [
+        (Shape::Cube, -2.5, 0.0),
+        (Shape::Sphere, 0.0, 0.0),
+        (Shape::Cylinder, 2.5, 0.0),
+        (Shape::Cube, 1.0, -14.0),
+    ] {
+        w.spawn((
+            Transform::from_xyz(x, 0.5, z),
+            Mesh {
+                shape,
+                color: [0.8, 0.3, 0.2, 1.0],
+                ..Mesh::default()
+            },
+        ));
+    }
+    app
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn every_kind_of_light_casts_shadows() {
+    let size = (640u32, 400u32);
+    for (name, kind, at) in [
+        (
+            "sun",
+            LightKind::Directional,
+            Transform::default()
+                .with_rotation(Quat::from_rotation_y(0.9) * Quat::from_rotation_x(-0.8)),
+        ),
+        (
+            "spot",
+            LightKind::Spot,
+            Transform::from_xyz(0.0, 6.0, 3.0).with_rotation(Quat::from_rotation_x(-1.1)),
+        ),
+        (
+            "point",
+            LightKind::Point,
+            Transform::from_xyz(0.8, 2.5, 1.5),
+        ),
+    ] {
+        let light = Light {
+            kind,
+            intensity: 1.0,
+            range: 20.0,
+            angle: 70.0,
+            ..Light::default()
+        };
+        let with = shot(&mut yard(light, at), &format!("shadows_{name}"), size);
+        let without = shot(
+            &mut yard(
+                Light {
+                    shadows: false,
+                    ..light
+                },
+                at,
+            ),
+            &format!("shadows_{name}_off"),
+            size,
+        );
+        let bright = |p: &[u8]| p[0] as i32 + p[1] as i32 + p[2] as i32;
+        let (mut darker, mut lighter) = (0, 0);
+        for (a, b) in with.chunks(4).zip(without.chunks(4)) {
+            darker += (bright(b) - bright(a) > 40) as u32;
+            lighter += (bright(a) - bright(b) > 6) as u32;
+        }
+        let all = size.0 * size.1;
+        assert!(
+            darker > all / 600 && darker < all / 5,
+            "{name}: {darker} of {all} pixels in shadow"
+        );
+        assert_eq!(lighter, 0, "{name}");
+    }
+}
+
+/// The folder with the model `skinned_bar.gltf`: a bar two units high whose
+/// clip `bend` turns its upper half.
+fn bar_folder() -> std::path::PathBuf {
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../quasar-assets/tests/fixtures"
+    )
+    .into()
+}
+
+fn bar(animation: Option<Animation>) -> (App, Entity) {
+    let mut app = App::new();
+    app.insert_resource(AssetRoot(bar_folder()));
+    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    let w = app.world_mut();
+    w.spawn((
+        Transform::from_xyz(0.0, 1.0, 5.0),
+        Camera {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Camera::default()
+        },
+    ));
+    let mut bar = w.spawn((
+        Transform::default(),
+        Mesh {
+            shape: Shape::Model("skinned_bar.gltf".into()),
+            color: [1.0; 4],
+            unlit: true,
+            ..Mesh::default()
+        },
+    ));
+    if let Some(animation) = animation {
+        bar.insert(animation);
+    }
+    let bar = bar.id();
+    (app, bar)
+}
+
+#[test]
+fn animations_play_loop_fade_and_finish() {
+    let (mut app, e) = bar(Some(Animation::new("bend")));
+    let state = |app: &App| app.world().get::<AnimationState>(e).unwrap().clone();
+    let ms = std::time::Duration::from_millis;
+    app.frame(ms(0));
+    let length = state(&app).duration;
+    assert!(length > 0.0);
+    app.frame(ms(250));
+    assert!((state(&app).time - 0.25).abs() < 1e-3);
+    // Paused with the game, and with its own switch.
+    app.world_mut().resource_mut::<Clock>().freeze();
+    app.frame(ms(250));
+    app.world_mut().resource_mut::<Clock>().unfreeze();
+    let animation = |app: &mut App, f: &dyn Fn(&mut Animation)| {
+        f(&mut app.world_mut().get_mut::<Animation>(e).unwrap());
+    };
+    animation(&mut app, &|a| a.playing = false);
+    app.frame(ms(250));
+    assert!((state(&app).time - 0.25).abs() < 1e-3);
+    animation(&mut app, &|a| a.playing = true);
+    app.frame(std::time::Duration::from_secs_f32(length));
+    assert!((state(&app).time - 0.25).abs() < 1e-3, "it loops");
+    assert!(!state(&app).finished());
+    // Another clip (here the first one, by its empty name) fades in.
+    animation(&mut app, &|a| a.play_once(""));
+    app.frame(ms(100));
+    let s = state(&app);
+    assert_eq!(s.previous.as_ref().unwrap().0, "bend");
+    assert!((s.weight - 0.5).abs() < 1e-3 && (s.time - 0.1).abs() < 1e-3);
+    app.frame(ms(5000));
+    assert!(state(&app).finished() && state(&app).previous.is_none());
+    app.world_mut()
+        .get_mut::<AnimationState>(e)
+        .unwrap()
+        .restart();
+    assert!(!state(&app).finished());
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn skinned_models_are_drawn_in_their_pose() {
+    let size = (320u32, 320u32);
+    let lit = |rgba: &[u8]| {
+        rgba.chunks(4)
+            .enumerate()
+            .filter(|(_, p)| p[0] > 60)
+            .map(|(i, _)| (i as u32 % size.0, i as u32 / size.0))
+            .collect::<Vec<_>>()
+    };
+    // In its own pose the bar stands straight up.
+    let rest = lit(&shot(&mut bar(None).0, "bar_rest", size));
+    assert!(rest.len() > 500, "{} pixels", rest.len());
+    let centre = |p: &[(u32, u32)]| p.iter().map(|p| p.0 as f32).sum::<f32>() / p.len() as f32;
+    assert!((centre(&rest) - 160.0).abs() < 4.0, "{}", centre(&rest));
+    // Bent, it reaches out to one side.
+    let (mut app, _) = bar(Some(Animation {
+        looping: false,
+        ..Animation::new("bend")
+    }));
+    app.frame(std::time::Duration::from_secs(10));
+    let bent = lit(&shot(&mut app, "bar_bent", size));
+    assert!(bent.len() > 500, "{} pixels", bent.len());
+    let widest = |p: &[(u32, u32)]| {
+        let (a, b) = (p.iter().map(|p| p.0).min(), p.iter().map(|p| p.0).max());
+        b.unwrap() - a.unwrap()
+    };
+    assert!(
+        widest(&bent) > widest(&rest) + 20,
+        "{} {}",
+        widest(&bent),
+        widest(&rest)
+    );
 }

@@ -24,6 +24,8 @@ pub const HOT: Rgba = [255, 220, 90, 255];
 pub const GRID_MINOR: Rgba = [44, 48, 58, 255];
 pub const GRID_MAJOR: Rgba = [62, 68, 82, 255];
 pub const MARKER: Rgba = [120, 200, 255, 255];
+/// The squares at the edges of a selected UI part.
+pub const HANDLE: Rgba = [255, 236, 200, 255];
 pub const SELECTED: Rgba = [255, 176, 60, 255];
 pub const LINK: Rgba = [90, 110, 140, 255];
 pub const LABEL: Rgba = [205, 215, 230, 255];
@@ -928,8 +930,8 @@ pub fn wheel_zoom(lines: f32) -> EditorAction {
     }
 }
 
-/// Everything the viewport draws for `editor`, in order: grid, links,
-/// markers, gizmo. `world` may be a [`preview`].
+/// Everything the viewport draws for `editor`, in order: grid, collider
+/// outlines, links, markers, gizmo. `world` may be a [`preview`].
 pub fn paint(
     editor: &Editor,
     view: &ViewCamera,
@@ -937,6 +939,7 @@ pub fn paint(
     hot: Option<GizmoHandle>,
 ) -> Vec<ViewPaint> {
     let mut out = view.grid();
+    out.extend(crate::outlines::paint(editor, view, world));
     out.extend(markers(
         view,
         editor.live_scene().unwrap_or(editor.scene()),

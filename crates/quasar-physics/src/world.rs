@@ -18,6 +18,8 @@ use rapier::{
     pipeline::{PhysicsWorld as RapierWorld, QueryFilter},
 };
 use std::ops::{Deref, DerefMut};
+#[cfg(feature = "events")]
+use std::sync::{Mutex, PoisonError};
 
 pub use rapier::geometry::CollisionEvent;
 pub use rapier::geometry::ContactForceEvent;
@@ -60,11 +62,13 @@ fn ray_hit(
     }
 }
 
+// The receivers are behind locks so that a world can be shared between
+// threads (as a resource, for example).
 #[cfg(feature = "events")]
 struct EventQueue {
     collector: ChannelEventCollector,
-    collisions: std::sync::mpsc::Receiver<CollisionEvent>,
-    contact_forces: std::sync::mpsc::Receiver<ContactForceEvent>,
+    collisions: Mutex<std::sync::mpsc::Receiver<CollisionEvent>>,
+    contact_forces: Mutex<std::sync::mpsc::Receiver<ContactForceEvent>>,
 }
 
 #[cfg(feature = "events")]
@@ -75,14 +79,19 @@ impl EventQueue {
         let (soft_sender, _soft_receiver) = std::sync::mpsc::channel();
         Self {
             collector: ChannelEventCollector::new(collision_sender, force_sender, soft_sender),
-            collisions,
-            contact_forces,
+            collisions: Mutex::new(collisions),
+            contact_forces: Mutex::new(contact_forces),
         }
     }
     fn drain(&self) -> PhysicsEvents<CollisionEvent, ContactForceEvent> {
         let mut events = PhysicsEvents::default();
-        events.collisions.extend(self.collisions.try_iter());
-        events.contact_forces.extend(self.contact_forces.try_iter());
+        let collisions = self.collisions.lock().unwrap_or_else(PoisonError::into_inner);
+        events.collisions.extend(collisions.try_iter());
+        let forces = self
+            .contact_forces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        events.contact_forces.extend(forces.try_iter());
         events
     }
 }

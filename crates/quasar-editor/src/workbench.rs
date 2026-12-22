@@ -393,6 +393,11 @@ enum Drag {
         shift: bool,
         control: bool,
     },
+    /// A part of the game's UI, and what a click without a move selects.
+    Ui {
+        drag: crate::ui_view::UiDrag,
+        click: Option<String>,
+    },
 }
 
 #[derive(Default)]
@@ -462,6 +467,8 @@ pub struct Workbench {
     drag: Option<Drag>,
     preview: Option<EditorAction>,
     camera_preview: Option<CameraState>,
+    ui_preview: Option<crate::ui_view::UiMove>,
+    ui_view: std::cell::RefCell<crate::ui_view::UiView>,
     hot: Option<GizmoHandle>,
     status: String,
     out: WorkbenchOutput,
@@ -597,6 +604,8 @@ impl Workbench {
             drag: None,
             preview: None,
             camera_preview: None,
+            ui_preview: None,
+            ui_view: Default::default(),
             hot: None,
             status: "ready".into(),
             out: WorkbenchOutput::default(),
@@ -658,14 +667,24 @@ impl Workbench {
             Some(Drag::Camera { .. } | Drag::Gizmo(_)) => return CursorHint::Grabbing,
             Some(Drag::Asset { active: true, .. }) => return CursorHint::Grabbing,
             Some(Drag::Tool { .. }) => return CursorHint::Crosshair,
+            Some(Drag::Ui { drag, .. }) => match drag.edges() {
+                [0, 0] if drag.moves() => return CursorHint::Grabbing,
+                [0, 0] => {}
+                edges => return edge_cursor(edges),
+            },
             Some(Drag::Asset { .. }) | None => {}
         }
         let Some(p) = self.last_pointer else {
             return CursorHint::Default;
         };
         if self.viewport_rect().is_some_and(|r| r.contains(p)) {
+            let edges = (editor.state().primary())
+                .filter(|_| editor.state().tool.is_none() && !plays_in_view(&editor.state().play))
+                .and_then(|id| self.ui_view.borrow().handle(id, [p.x, p.y]));
             return if self.hot.is_some() {
                 CursorHint::Grab
+            } else if let Some(edges) = edges {
+                edge_cursor(edges)
             } else if editor.state().tool.is_some() {
                 CursorHint::Crosshair
             } else {
@@ -1117,6 +1136,61 @@ impl Workbench {
     /// drag in progress previews.
     pub fn camera(&self, editor: &Editor) -> CameraState {
         self.camera_preview.unwrap_or(editor.state().camera)
+    }
+
+    /// Where the game's on-screen UI was last drawn in the viewport.
+    pub fn ui_view(&self) -> std::cell::Ref<'_, crate::ui_view::UiView> {
+        self.ui_view.borrow()
+    }
+
+    /// Tells where the game's on-screen UI is (hosts that draw it).
+    pub fn set_ui_view(&self, view: crate::ui_view::UiView) {
+        *self.ui_view.borrow_mut() = view;
+    }
+
+    /// What a drag of a UI part in progress makes of it.
+    pub fn ui_preview(&self) -> Option<&crate::ui_view::UiMove> {
+        self.ui_preview.as_ref()
+    }
+
+    /// A press at `p` on the game's on-screen UI, if it is on it.
+    fn press_ui(&mut self, editor: &mut Editor, p: [f32; 2], additive: bool) -> bool {
+        let (picked, drag) = {
+            let ui = self.ui_view.borrow();
+            let state = editor.state();
+            let scene = editor.scene();
+            let picked = ui.pick(p, &state.locked).map(str::to_owned);
+            let primary =
+                (state.primary()).filter(|id| !additive && !state.locked.iter().any(|l| l == id));
+            let edges = primary.and_then(|id| Some((id, ui.handle(id, p)?)));
+            let drag = if let Some((id, edges)) = edges {
+                ui.begin(scene, id, edges, p)
+            } else if picked.is_some() && !additive {
+                // What is selected moves from anywhere on it, also where
+                // something else is in front.
+                (primary.filter(|id| ui.covers(id, p)))
+                    .and_then(|id| ui.begin(scene, id, [0, 0], p))
+                    .filter(crate::ui_view::UiDrag::moves)
+                    .or_else(|| ui.begin(scene, picked.as_deref()?, [0, 0], p))
+            } else {
+                None
+            };
+            (picked.filter(|_| edges.is_none()), drag)
+        };
+        let Some(drag) = drag else {
+            let Some(id) = picked else { return false };
+            self.perform_action(editor, view::click_action(Some(id), additive));
+            return true;
+        };
+        let mut click = picked;
+        if click.as_deref() == Some(drag.id()) {
+            let id = click.take();
+            if editor.state().primary() != id.as_deref() {
+                self.perform_action(editor, view::click_action(id, false));
+            }
+        }
+        self.drag = Some(Drag::Ui { drag, click });
+        true
     }
 
     /// The viewport camera for this frame.
@@ -2083,6 +2157,25 @@ impl Workbench {
                     }
                 }
             }
+            Drag::Ui { drag, click } => {
+                let to = drag.at(p, editor.state().gizmo.snap);
+                if input.primary_down {
+                    self.ui_preview = to;
+                } else {
+                    self.drag = None;
+                    self.ui_preview = None;
+                    if let Some(to) = to {
+                        self.perform_action(editor, drag.action(editor.scene(), &to));
+                    } else if click.is_some() && !drag.moved(p) {
+                        self.perform_action(editor, view::click_action(click, false));
+                    } else if drag.moved(p) && !drag.moves() {
+                        self.status = "its panel places it: give the panel the free layout, or \
+                                       drag the panel"
+                            .into();
+                        self.generation += 1;
+                    }
+                }
+            }
             Drag::Camera { pan, start, button } => {
                 let height = self.viewport_rect().map_or(600.0, |r| r.height);
                 let action = view::camera_drag(
@@ -2343,8 +2436,11 @@ impl Workbench {
                     self.drag = Some(Drag::Gizmo(g.begin(handle, p)));
                     return;
                 }
-                let picked = view::pick(&view, &world, &editor.state().locked, p);
                 let additive = modifiers.shift || modifiers.control;
+                if self.press_ui(editor, p, additive) {
+                    return;
+                }
+                let picked = view::pick(&view, &world, &editor.state().locked, p);
                 if picked.is_some() || !editor.state().selection.is_empty() {
                     self.perform_action(editor, view::click_action(picked, additive));
                 }
@@ -2865,6 +2961,7 @@ impl Workbench {
                 .collect();
             self.menubar.menus = menus(
                 state.camera.mode,
+                !state.hide_ui,
                 &panel_items,
                 self.dock.maximized().is_some(),
                 !self.dock.floating().is_empty(),
@@ -3496,7 +3593,22 @@ fn gizmo_mode(mode: GizmoMode) -> EditorAction {
     }
 }
 
-fn menus(view: ViewMode, panels: &[(String, bool)], maximized: bool, floating: bool) -> Vec<Menu> {
+/// The pointer over an edge or a corner of a UI part.
+fn edge_cursor(edges: crate::ui_view::UiEdges) -> CursorHint {
+    match edges {
+        [_, 0] => CursorHint::ResizeHorizontal,
+        [0, _] => CursorHint::ResizeVertical,
+        _ => CursorHint::Move,
+    }
+}
+
+fn menus(
+    view: ViewMode,
+    ui: bool,
+    panels: &[(String, bool)],
+    maximized: bool,
+    floating: bool,
+) -> Vec<Menu> {
     let a = act_text;
     let mut window = vec![
         MenuItem::new("Maximize panel", "ui:maximize")
@@ -3563,6 +3675,9 @@ fn menus(view: ViewMode, panels: &[(String, bool)], maximized: bool, floating: b
                     }),
                 )
                 .checked(view == ViewMode::ThreeD),
+                MenuItem::new("Game UI", a(EditorAction::ViewUi { shown: !ui }))
+                    .checked(ui)
+                    .separated(),
                 MenuItem::new(
                     "Focus selection",
                     a(EditorAction::CameraFocus { ids: None }),
@@ -4452,7 +4567,10 @@ fn build_inspector(
             }
             _ => value,
         };
-        let rows = property_rows(editor.schema(), &id, component, value);
+        let mut rows = property_rows(editor.schema(), &id, component, value);
+        if component == "Animation" {
+            clip_choices(editor, &id, &mut rows);
+        }
         if let Ok(grid) = PropertyGrid::build(ui, content, rows, label_width, row) {
             parts.grids.push(grid);
         }
@@ -4502,6 +4620,25 @@ const BUILT_IN_COMPONENTS: &[&str] = &[
     "Sprite",
     "Light",
     "Text",
+    "Animation",
+    "Body",
+    "Velocity",
+    "Force",
+    "Collider",
+    "Character",
+    "Joint",
+    "Sound",
+    "SoundListener",
+    "UiPlace",
+    "UiPanel",
+    "UiLabel",
+    "UiButton",
+    "UiPicture",
+    "UiBar",
+    "UiSlider",
+    "UiToggle",
+    "UiTextBox",
+    "UiChoice",
 ];
 
 /// Inspector rows for a component value. Paths are field addresses
@@ -4509,7 +4646,9 @@ const BUILT_IN_COMPONENTS: &[&str] = &[
 /// under the path `node:Transform.rotation#euler`.
 ///
 /// A field with a fixed set of options (an enum) shows as a dropdown, and
-/// an option's data (`Mesh.shape`'s model file) as a row under it.
+/// an option's data (`Mesh.shape`'s model file) as a row under it. A list
+/// of names shows as text with commas under the path `...#list`, and a few
+/// switches as a row each.
 pub fn property_rows(
     schema: &dyn crate::Schema,
     node: &str,
@@ -4520,6 +4659,7 @@ pub fn property_rows(
     type Options<'a> = &'a dyn Fn(&str) -> Vec<String>;
     fn walk(
         options: Options<'_>,
+        names: &dyn Fn(&str) -> bool,
         prefix: &str,
         key: &str,
         value: &Value,
@@ -4527,9 +4667,9 @@ pub fn property_rows(
         out: &mut Vec<PropertyRow>,
     ) {
         let path = format!("{prefix}.{key}");
+        let field = path.split_once(':').map_or("", |(_, p)| p);
+        let field = field.split_once('.').map_or("", |(_, p)| p);
         if value.is_string() || matches!(value, Value::Object(o) if o.len() == 1) {
-            let field = path.split_once(':').map_or("", |(_, p)| p);
-            let field = field.split_once('.').map_or("", |(_, p)| p);
             let options_here = options(field);
             if let Some((selected, data)) = choices::selected(&options_here, value) {
                 let name = options_here[selected].clone();
@@ -4544,7 +4684,7 @@ pub fn property_rows(
                 r.depth = depth;
                 out.push(r);
                 if let Some(data) = data {
-                    walk(options, &path, &name, data, depth + 1, out);
+                    walk(options, names, &path, &name, data, depth + 1, out);
                 }
                 return;
             }
@@ -4577,10 +4717,32 @@ pub fn property_rows(
                     color: key.contains("color") || key.contains("colour"),
                 });
             }
+            Value::Array(a) if (1..=4).contains(&a.len()) && a.iter().all(Value::is_boolean) => {
+                push(PropertyValue::ReadOnly(String::new()));
+                for (i, on) in a.iter().enumerate() {
+                    let mut r = PropertyRow::new(
+                        format!("{path}.{i}"),
+                        ["x", "y", "z", "w"][i],
+                        PropertyValue::Bool(on.as_bool() == Some(true)),
+                    );
+                    r.depth = depth + 1;
+                    out.push(r);
+                }
+            }
+            Value::Array(a) if a.iter().all(Value::is_string) && names(field) => {
+                let list: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+                let mut r = PropertyRow::new(
+                    format!("{path}#list"),
+                    key,
+                    PropertyValue::Text(list.join(", ")),
+                );
+                r.depth = depth;
+                out.push(r);
+            }
             Value::Object(o) if !o.is_empty() && depth < 6 => {
                 push(PropertyValue::ReadOnly(String::new()));
                 for (k, v) in o {
-                    walk(options, &path, k, v, depth + 1, out);
+                    walk(options, names, &path, k, v, depth + 1, out);
                 }
             }
             other => push(PropertyValue::ReadOnly(other.to_string())),
@@ -4612,6 +4774,10 @@ pub fn property_rows(
                 }
                 walk(
                     &|path| schema.choices(component, value, path),
+                    &|path| {
+                        choices::with(value, path, json!([""]))
+                            .is_some_and(|v| schema.check(component, &v).is_ok())
+                    },
                     &prefix,
                     k,
                     v,
@@ -4632,6 +4798,38 @@ pub fn property_rows(
     }
     out
 }
+
+/// The clips of a node's model, as what `Animation.clip` can be.
+pub fn clip_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
+    let address = format!("{node}:Animation.clip");
+    let model = (editor.scene().node(node))
+        .and_then(|n| n.components.get("Mesh"))
+        .and_then(|m| m["shape"]["model"].as_str());
+    let Some(row) = rows.iter_mut().find(|r| r.path == address) else {
+        return;
+    };
+    let PropertyValue::Text(now) = &row.value else {
+        return;
+    };
+    let clips = model.and_then(|m| crate::assets::clips(&editor.assets_root().join(m)).ok());
+    let mut options: Vec<String> = (clips.unwrap_or_default().into_iter())
+        .map(|c| c.name)
+        .filter(|n| !n.is_empty())
+        .collect();
+    if options.is_empty() {
+        return;
+    }
+    options.insert(0, FIRST_CLIP.to_owned());
+    if !now.is_empty() && !options.contains(now) {
+        options.push(now.clone());
+    }
+    let selected = options.iter().position(|o| o == now).unwrap_or(0);
+    row.path = format!("{address}#clip");
+    row.value = PropertyValue::Choice { options, selected };
+}
+
+/// What no clip name means.
+const FIRST_CLIP: &str = "(the first one)";
 
 /// The field and value that select `option` at an address, with `data` as
 /// the option's text (see [`choices::choose`]).
@@ -4691,6 +4889,38 @@ pub fn property_request(
     path: &str,
     value: &PropertyValue,
 ) -> Option<ActionRequest> {
+    if let (Some(address), PropertyValue::Text(names)) = (path.strip_suffix("#list"), value) {
+        let names: Vec<&str> = names
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .collect();
+        let address = address.to_owned();
+        let value = json!(names);
+        return Some(EditorAction::Edit(EditCommand::SetField { address, value }).into());
+    }
+    // One of a list of switches: the scene may leave the list out, so it
+    // is written whole.
+    if let PropertyValue::Bool(on) = value
+        && let Some((list, index)) = path.rsplit_once('.')
+        && index.parse::<usize>().is_ok()
+        && let Some((id, field)) = list.split_once(':')
+        && let Some((component, field)) = field.split_once('.')
+    {
+        let now = editor.scene().node(id)?.components.get(component)?;
+        let full = choices::complete(editor.schema(), component, now);
+        let value = choices::with(choices::at(&full, field)?, index, json!(on))?;
+        let address = list.to_owned();
+        return Some(EditorAction::Edit(EditCommand::SetField { address, value }).into());
+    }
+    if let (Some(address), PropertyValue::Choice { options, selected }) =
+        (path.strip_suffix("#clip"), value)
+    {
+        let name = options.get(*selected).filter(|n| *n != FIRST_CLIP);
+        let address = address.to_owned();
+        let value = json!(name.map_or("", String::as_str));
+        return Some(EditorAction::Edit(EditCommand::SetField { address, value }).into());
+    }
     let (address, euler) = match path.strip_suffix("#euler") {
         Some(a) => (a, true),
         None => (path, false),
@@ -4874,7 +5104,7 @@ mod tests {
         crate::reload::install(&mut editor).unwrap();
         let known: Vec<String> = editor.actions().into_iter().map(|a| a.name).collect();
         let panels = [("Scene".to_owned(), true)];
-        for menu in menus(ViewMode::ThreeD, &panels, false, true) {
+        for menu in menus(ViewMode::ThreeD, true, &panels, false, true) {
             for item in menu.items {
                 let command = Command::from_text(&item.command)
                     .unwrap_or_else(|| panic!("{}: {}", item.label, item.command));

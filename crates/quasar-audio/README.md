@@ -23,6 +23,8 @@ quasar-audio = { path = "../Quasar/crates/quasar-audio" }
 
 `native` is on by default and adds CPAL and the PulseAudio backend. Offline rendering works with
 `default-features = false`. The `settings` feature is independent of `native`.
+A game on the engine layer adds `Sound` components to its entities instead
+([guide](../../docs/components.md#sound)).
 
 ## Quick start
 

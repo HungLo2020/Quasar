@@ -200,13 +200,8 @@ impl SurfaceRenderState3D {
         }
         if let Some(binding) = shadows {
             for record in &binding.records {
-                if !matches!(
-                    lighting.lights.get(record[16] as usize),
-                    Some(Light::Directional { .. } | Light::Spot { .. })
-                ) {
-                    return Err(error(
-                        "shadow map must reference a supplied directional or spot light",
-                    ));
+                if lighting.lights.get(record[16] as usize).is_none() {
+                    return Err(error("shadow map must reference a supplied light"));
                 }
             }
         }

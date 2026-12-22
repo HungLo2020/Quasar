@@ -356,11 +356,21 @@ agent and a person can work on the same editor. `screenshot --out
 editor.png [--select ID]` and the `screenshot` action render the workbench
 offscreen; the `golden` test keeps reference images of it.
 
+### The game's on-screen UI
+
+The viewport shows the scene's `UiPanel`, `UiButton` and other
+[UI components](components.md#on-screen-ui) as large as they are in a window of
+the viewport's shape. Click a part to select it. Drag it to move it; a selected
+panel moves from anywhere on it. Its eight handles size it, and Snap rounds to
+ten points. A part inside a column, row or grid is placed by its panel, so there
+only the handles do something. Each drag is one `edit` of `UiPlace`, undone in
+one step. View > Game UI (`view.ui {"shown": false}`) gets it out of the way.
+
 ### The game's renderer in the viewport
 
 A new project needs no rendering code: the scene's `Camera`, `Mesh`,
-`Sprite`, `Light` and `Text` components (from `quasar-components`) are
-drawn by Quasar's standard renderer, which the template adds with
+`Sprite`, `Light`, `Text`, `Animation` and `Ui...` components (from
+`quasar-components`, see [Game components](components.md)) are drawn by Quasar's standard renderer, which the template adds with
 `StandardRenderPlugin` (see [render-graph.md](render-graph.md#standard-renderer)),
 in the game's window and in the editor's viewport alike.
 

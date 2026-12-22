@@ -4,6 +4,10 @@
 over **Rapier 0.36** (`rapier2d` / `rapier3d`), not a custom collision or
 rigid-body implementation.
 
+Games on the engine layer add `Body`, `Collider` and `Character` components
+instead of using the wrappers below: see
+[Game components](components.md#physics) (crate `quasar-systems`).
+
 ## Why Rapier
 
 Rapier already provides a mature broad phase, narrow phase, impulse solver,

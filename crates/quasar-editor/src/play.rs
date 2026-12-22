@@ -148,7 +148,11 @@ impl GamePlay {
             let mut state = world.resource_mut::<WindowState>();
             state.focus_changed = (state.focused != focused).then_some(focused);
             state.focused = focused;
-            state.drawable = true;
+            // Without a window (the command line) nobody sees or hears it.
+            #[cfg(feature = "gui")]
+            {
+                state.drawable = drawn.is_some();
+            }
             VirtualInput::fill(world);
             #[cfg(feature = "gui")]
             {

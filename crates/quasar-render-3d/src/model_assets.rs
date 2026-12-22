@@ -102,7 +102,9 @@ impl UploadedTexture {
         Ok(())
     }
 }
-/// Classic shading is an explicit approximation of glTF metallic/roughness PBR.
+/// Classic shading is an explicit approximation of glTF metallic/roughness
+/// PBR: metal-roughness maps count with their average, and occlusion maps and
+/// maps placed differently from the base texture are left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaterialConversion {
     RejectPbr,
@@ -126,6 +128,54 @@ impl Default for ModelUploadOptions {
 struct Primitive {
     mesh: Mesh,
     material: SurfaceMaterial,
+}
+/// Errors about anything in `m` that classic shading can't show exactly.
+fn reject_pbr(m: &ModelMaterial) -> GraphicsResult<()> {
+    if m.normal_texture.is_some() && m.normal_scale > 8. {
+        return Err(error(
+            "normal-map strength exceeds the surface shader's limit",
+        ));
+    }
+    if !m.unlit {
+        return Err(error(
+            "choose ClassicApproximation explicitly to render PBR model materials",
+        ));
+    }
+    if m.metallic_roughness_texture.is_some() || m.occlusion_texture.is_some() {
+        return Err(error(
+            "classic materials do not support PBR metal-roughness/occlusion texture maps",
+        ));
+    }
+    if m.normal_texture.is_some() && m.normal_uv != m.base_uv {
+        return Err(error("base and normal texture UV transforms must agree"));
+    }
+    // Emissive maps share the base texture's UVs.
+    if m.emissive_texture.is_some() && m.emissive_uv != m.base_uv {
+        return Err(error("base and emissive texture UV transforms must agree"));
+    }
+    Ok(())
+}
+/// Metalness and roughness averaged over the material's texture (metalness
+/// in blue, roughness in green), for a shader with one value of each.
+fn average_metal(model: &Model3D, m: &ModelMaterial) -> (f32, f32) {
+    let image = m
+        .metallic_roughness_texture
+        .and_then(|t| model.textures.get(t))
+        .and_then(|t| model.images.get(t.image));
+    let Some(image) = image.filter(|i| i.rgba.len() >= 4) else {
+        return (m.metallic, m.roughness);
+    };
+    // A sparse sample is plenty for an average.
+    let pixels = image.rgba.as_chunks::<4>().0;
+    let step = (pixels.len() / 4096).max(1);
+    let (mut blue, mut green, mut n) = (0u64, 0u64, 0u64);
+    for p in pixels.iter().step_by(step) {
+        blue += u64::from(p[2]);
+        green += u64::from(p[1]);
+        n += 1;
+    }
+    let mean = |v: u64| v as f32 / (n as f32 * 255.);
+    (m.metallic * mean(blue), m.roughness * mean(green))
 }
 /// One independent GPU generation. Upload a replacement first, then swap owners;
 /// keep/release the old generation according to its command reservations.
@@ -167,27 +217,9 @@ impl UploadedModel {
                 continue;
             }
             m.validate().map_err(|e| error(e.to_string()))?;
-            if m.normal_texture.is_some() && m.normal_scale > 8. {
-                return Err(error(
-                    "normal-map strength exceeds the surface shader's limit",
-                ));
-            }
-            if options.material_conversion == MaterialConversion::RejectPbr && !m.unlit {
-                return Err(error(
-                    "choose ClassicApproximation explicitly to render PBR model materials",
-                ));
-            }
-            if m.metallic_roughness_texture.is_some() || m.occlusion_texture.is_some() {
-                return Err(error(
-                    "classic materials do not support PBR metal-roughness/occlusion texture maps",
-                ));
-            }
-            if m.normal_texture.is_some() && m.normal_uv != m.base_uv {
-                return Err(error("base and normal texture UV transforms must agree"));
-            }
-            // Emissive maps share the base texture's UVs.
-            if m.emissive_texture.is_some() && m.emissive_uv != m.base_uv {
-                return Err(error("base and emissive texture UV transforms must agree"));
+            // An approximation leaves out what classic shading has no place for.
+            if options.material_conversion == MaterialConversion::RejectPbr {
+                reject_pbr(m)?;
             }
             for t in [m.base_texture, m.normal_texture, m.emissive_texture]
                 .into_iter()
@@ -277,6 +309,7 @@ impl UploadedModel {
                     .map_or(result.textures[white_index].view(), |t| {
                         result.textures[images[&(t, false)]].view()
                     });
+                let (metallic, roughness) = average_metal(model, m);
                 let mut lit = LitMaterial::textured(view);
                 lit.base.tint = m.base_color;
                 if m.alpha == ModelAlpha::Opaque {
@@ -296,19 +329,20 @@ impl UploadedModel {
                     ShadingModel::BlinnPhong
                 };
                 lit.texture_color_space = ColorSpace::Srgb;
-                lit.specular = std::array::from_fn(|i| {
-                    0.04 * (1. - m.metallic) + m.base_color[i] * m.metallic
-                });
-                lit.shininess = (2. / m.roughness.max(0.05).powi(4) - 2.).clamp(1., 8192.);
+                lit.specular =
+                    std::array::from_fn(|i| 0.04 * (1. - metallic) + m.base_color[i] * metallic);
+                lit.shininess = (2. / roughness.max(0.05).powi(4) - 2.).clamp(1., 8192.);
                 let mut material = SurfaceMaterial::from(lit);
-                material.normal_map = m.normal_texture.map(|t| NormalMap {
-                    strength: m.normal_scale,
+                let normal = m.normal_texture.filter(|_| m.normal_uv == m.base_uv);
+                material.normal_map = normal.map(|t| NormalMap {
+                    strength: m.normal_scale.min(8.),
                     ..NormalMap::new(result.textures[images[&(t, true)]].view())
                 });
                 // Colour textures upload as UNORM and decode in the shader,
                 // like the base texture (`texture_color_space` sRGB).
                 material.emissive_map = m
                     .emissive_texture
+                    .filter(|_| m.emissive_uv == m.base_uv)
                     .map(|t| EmissiveMap::new(result.textures[images[&(t, false)]].view()));
                 let vertices: Vec<_> = p
                     .vertices

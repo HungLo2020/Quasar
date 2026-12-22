@@ -368,6 +368,12 @@ impl Context {
     pub fn run(&self, argv: &[String]) -> Result<(), String> {
         // `cargo editor -- show` passes a separator through the alias.
         let argv = argv.strip_prefix(&["--".to_owned()]).unwrap_or(argv);
+        if argv.first().is_some_and(|a| a == "help")
+            || argv.iter().any(|a| a == "--help" || a == "-h")
+        {
+            println!("{USAGE}");
+            return Ok(());
+        }
         let (command, rest) = match argv.split_first() {
             _ if argv.iter().any(|a| a == "--headless") => ("serve", argv),
             Some((c, rest)) if !c.starts_with("--") => (c.as_str(), rest),

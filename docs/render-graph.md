@@ -46,14 +46,17 @@ scene components of `quasar-components` with no game code:
 
 | Component | Draws |
 |---|---|
-| `Camera` | the view: `Projection::Perspective { fov_y, near, far }` or `Orthographic { height, near, far }`, a clear colour; the active camera with the lowest `order` wins |
-| `Mesh` | `shape`: `Cube`, `Sphere`, `Cylinder`, `Plane`, `Quad` or `Model("models/ship.glb")` (glTF under the asset root); `color`, optional `texture` (PNG), `emissive`, `unlit` |
+| `Camera` | the view: `Projection::Perspective { fov_y, near, far }` or `Orthographic { height, near, far }`, a clear colour and the `ambient` light; the active camera with the lowest `order` wins |
+| `Mesh` | `shape`: `Cube`, `Sphere`, `Cylinder`, `Plane`, `Quad` or `Model("models/ship.glb")` (glTF under the asset root, with or without a skeleton); `color`, optional `texture` (PNG), `emissive`, `unlit`, `shadows` |
+| `Animation` | plays a clip of the entity's model, fading from the last one |
 | `Sprite` | a PNG `image` on a card of `size`, with `tint`, `layer` and flips |
-| `Light` | `Directional`, `Point` or `Spot`, with `color`, `intensity`, `range` and `angle` |
+| `Light` | `Directional`, `Point` or `Spot`, with `color`, `intensity`, `range` and `angle`; casts `shadows` |
 | `Text` | a line of text in the world, at `size` and `color` |
+| `UiPanel`, `UiButton`... | the [on-screen UI](components.md#on-screen-ui), in front of everything |
 
 A scene without lights gets a default sun; without a camera, a default
-view. Transparent draws are sorted back to front. Textures, models and
+view. Things that move in ticks are drawn [smoothly in between](components.md#smooth-movement).
+Transparent draws are sorted back to front. Textures, models and
 fonts load from the `AssetRoot` resource (default `assets`). Problems (a
 missing file) are printed once each.
 
@@ -67,7 +70,9 @@ app.insert_resource(AssetRoot("assets".into()))
 quasar::runtime::run_windowed(app, quasar::app::AppConfig::for_window(window));
 ```
 
-The template game does this in `game/src/render.rs`. Games add their own
+The template game does this in `game/src/render.rs`. `standard::screenshot(&mut
+app, (960, 540))` draws the app's current state without a window.
+[Game components](components.md) shows how to use all of these. Games add their own
 render features next to it with `StandardRenderPlugin::with_features`.
 
 ## Shader packs (data-defined pipelines)

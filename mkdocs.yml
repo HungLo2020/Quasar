@@ -50,6 +50,7 @@ nav:
       - Examples: examples.md
       - Architecture: architecture.md
   - Engine layer:
+      - Game components: components.md
       - Decision record: engine-layer.md
       - Reference fixtures: engine-fixtures.md
       - World model: world.md

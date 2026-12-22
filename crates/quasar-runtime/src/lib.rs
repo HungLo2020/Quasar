@@ -14,7 +14,7 @@
 //! 2. For every due tick: `PreTick`, `FixedTick`, `PostTick`, then the
 //!    engine's `TickEnd` (state hashing in deterministic mode); while the
 //!    clock is frozen, `FrozenTick` once per step instead
-//! 3. `Frame`, `Extract`, `Render`
+//! 3. `PreFrame` (engine bookkeeping), `Frame`, `Extract`, `Render`
 //!
 //! The [`Clock`] decides how many ticks are due: fixed rate (20 Hz by
 //! default) with a catch-up cap, plus freeze, single-step and sprint. A game
@@ -45,7 +45,7 @@
 //! time in exactly the order they were added, which parity simulations need.
 //! Exclusive systems (`fn(&mut World)`) take the whole world in any mode.
 //!
-//! `Startup`, `Shutdown` and `TickEnd` are ordered; `Render` is
+//! `Startup`, `Shutdown`, `TickEnd` and `PreFrame` are ordered; `Render` is
 //! single-threaded.
 //!
 //! # Deterministic mode
@@ -69,8 +69,8 @@ mod window;
 
 pub use app::{
     App, AppExit, BetweenTicks, Extract, FixedTick, Frame, FrozenTick, Input as InputSchedule,
-    Plugin, Plugins, PostTick, PreTick, Render, Role, ScheduleMode, Shutdown, Startup, Suspend,
-    TickEnd,
+    Plugin, Plugins, PostTick, PreFrame, PreTick, Render, Role, ScheduleMode, Shutdown, Startup,
+    Suspend, TickEnd,
 };
 pub use clock::{
     Backlog, Clock, ClockMode, FramePlanner, FrameTime, SprintReport, TickPlan, TickPlanner,
@@ -122,10 +122,11 @@ pub mod prelude {
         EngineJobs, Extract, FixedRate, FixedTick, Frame, FramePlanner, FrameTime, FrozenTick,
         HeadlessRun, Input, InputSchedule, JobsPlugin, ListenServer, ListenServerBuilder,
         ListenServerPlugin, LoopStage, PacingContext, PacingDecision, PacingPolicy, Plugin,
-        PostTick, PreTick, Render, Role, ScheduleMode, ServerEvent, ServerHandle, ServerIdle,
-        ServerLoopStats, ServerPacing, ServerProgress, ServerRun, ServerStatus, Shutdown,
-        SprintReport, Startup, Suspend, TickDeadline, TickEnd, TickPlan, TickPlanner, TimeSource,
-        VirtualInput, WindowRequests, WindowSize, WindowState, run_headless, run_server,
+        PostTick, PreFrame, PreTick, Render, Role, ScheduleMode, ServerEvent, ServerHandle,
+        ServerIdle, ServerLoopStats, ServerPacing, ServerProgress, ServerRun, ServerStatus,
+        Shutdown, SprintReport, Startup, Suspend, TickDeadline, TickEnd, TickPlan, TickPlanner,
+        TimeSource, VirtualInput, WindowRequests, WindowSize, WindowState, run_headless,
+        run_server,
     };
     #[cfg(feature = "desktop")]
     pub use crate::{

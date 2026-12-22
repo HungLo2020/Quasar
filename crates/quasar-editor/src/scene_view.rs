@@ -13,16 +13,19 @@
 //! show live), runs the game's `Extract` systems and composes the snapshot
 //! with a [`CameraOverride`] for the editor camera.
 use crate::Editor;
+use crate::ui_view::{UiMove, UiPart, UiView};
 use crate::view::ViewCamera;
 use crate::xform::Xform;
+use quasar_components::ui::UiPlace;
 use quasar_components::{GlobalTransform, Transform};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::{Affine3A, Mat4, Quat, Vec3};
 use quasar_render_graph::runtime::{Extracted, RenderSetup};
 use quasar_render_graph::{CameraOverride, Composer};
-use quasar_runtime::{App, Extract};
+use quasar_runtime::{App, Extract, WindowSize};
 use quasar_scene::ecs::SceneId;
+use quasar_systems::ui::{UiDrawing, UiScreen};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use vulkanic_gal::CommandBuffer;
@@ -37,6 +40,8 @@ pub struct ViewportFrame<'a> {
     /// Shown nodes' world transforms (hidden nodes left out, a gizmo
     /// drag's preview applied).
     pub world: &'a BTreeMap<String, Xform>,
+    /// What a drag of a part of the on-screen UI makes of it so far.
+    pub ui: Option<&'a UiMove>,
 }
 
 /// Draws the scene into the viewport's target with real GPU renderers.
@@ -54,6 +59,12 @@ pub trait ViewportRenderer {
     /// game's types refuse), shown over the viewport.
     fn problem(&self) -> Option<&str> {
         None
+    }
+
+    /// Where the game's on-screen UI went in the frame just rendered, in
+    /// window coordinates, so its parts can be picked and moved.
+    fn ui(&self) -> UiView {
+        UiView::default()
     }
 
     /// Frees GPU resources (the window is closing).
@@ -134,6 +145,11 @@ pub struct GameViewport {
     key: Option<((u64, u64), Vec<String>)>,
     /// What the running game draws (see [`crate::play::GamePlay`]).
     play: Option<crate::play::PlayFrame>,
+    /// The scene's nodes and their entities.
+    entities: BTreeMap<String, Entity>,
+    /// The `UiPlace` a UI drag previews over, to put it back.
+    moved: Option<(Entity, Option<UiPlace>)>,
+    ui: UiView,
     /// Why the scene could not be instantiated, if it could not.
     problem: Option<String>,
     rebuilds: u64,
@@ -159,6 +175,9 @@ impl GameViewport {
             app: None,
             key: None,
             play: None,
+            entities: BTreeMap::new(),
+            moved: None,
+            ui: UiView::default(),
             problem: None,
             rebuilds: 0,
         }))
@@ -210,6 +229,7 @@ impl GameViewport {
         }
         self.key = Some(key);
         self.rebuilds += 1;
+        self.moved = None;
         let scene = editor.live_scene().unwrap_or(editor.scene());
         let mut app = (self.make)();
         let world = app.world_mut();
@@ -225,6 +245,7 @@ impl GameViewport {
                         world.entity_mut(*e).despawn();
                     }
                 }
+                self.entities = spawned.entities.into_iter().collect();
                 self.problem = None;
                 self.app = Some(app);
             }
@@ -267,6 +288,62 @@ impl GameViewport {
         }
     }
 
+    /// Shows a UI drag in progress, and takes back the last one.
+    fn move_ui(&mut self, to: Option<&UiMove>) {
+        let Some(app) = &mut self.app else { return };
+        let world = app.world_mut();
+        if let Some((entity, place)) = self.moved.take()
+            && let Ok(mut entity) = world.get_entity_mut(entity)
+        {
+            match place {
+                Some(place) => entity.insert(place),
+                None => entity.remove::<UiPlace>(),
+            };
+        }
+        if let Some(to) = to
+            && let Some(id) = self.entities.get(&to.id)
+            && let Ok(mut entity) = world.get_entity_mut(*id)
+        {
+            let place = entity.get::<UiPlace>().copied();
+            entity.insert(UiPlace {
+                offset: to.offset,
+                size: to.size,
+                ..place.unwrap_or_default()
+            });
+            self.moved = Some((*id, place));
+        }
+    }
+
+    /// Where the UI went, for a viewport at `rect`.
+    fn read_ui(world: &World, editor: &Editor, rect: quasar_ui::Rect) -> UiView {
+        let Some(screen) = world.get_resource::<UiScreen>() else {
+            return UiView::default();
+        };
+        let scene = editor.live_scene().unwrap_or(editor.scene());
+        let place = |r: quasar_ui::Rect| {
+            quasar_ui::Rect::new(r.x + rect.x, r.y + rect.y, r.width, r.height)
+        };
+        let parts = screen.parts().filter_map(|part| {
+            let id = &world.get::<SceneId>(part.entity)?.0;
+            // What is inside a prefab stands for the prefab's node.
+            let mut node = id.as_str();
+            while scene.node(node).is_none() {
+                node = node.rsplit_once('/')?.0;
+            }
+            Some(UiPart {
+                id: node.to_owned(),
+                rect: place(part.rect),
+                clip: place(part.clip),
+                visible: part.visible,
+                free: part.free,
+            })
+        });
+        UiView {
+            parts: parts.collect(),
+            scale: screen.scale(),
+        }
+    }
+
     fn chosen(world: &World, e: Entity, shown: &BTreeMap<String, Xform>) -> Option<Affine3A> {
         let id = world.get::<SceneId>(e)?;
         shown.get(&id.0).map(affine)
@@ -289,6 +366,7 @@ impl ViewportRenderer for GameViewport {
         {
             // Asks the play host, which looks into the same slot.
             let game = frame.editor.shows_game();
+            self.ui = UiView::default();
             let mut slot = slot.lock();
             let Some(snapshot) = slot.as_mut() else {
                 return Ok(Vec::new());
@@ -301,13 +379,29 @@ impl ViewportRenderer for GameViewport {
             return self.composer.compose(gpu, target, &snapshot.view());
         }
         self.sync(frame.editor);
+        self.move_ui(frame.ui);
+        self.ui = UiView::default();
+        let hide_ui = frame.editor.state().hide_ui;
         let mut snapshot = match &mut self.app {
             Some(app) => {
                 let world = app.world_mut();
                 Self::write_globals(world, frame.world);
+                // The UI fits the viewport as it fits the game's window.
+                let (width, height) = target.size();
+                world.insert_resource(WindowSize {
+                    width,
+                    height,
+                    scale_factor: 1.0,
+                });
                 world.resource_mut::<Extracted>().0 = Default::default();
                 let _ = world.try_run_schedule(Extract);
-                std::mem::take(&mut world.resource_mut::<Extracted>().0)
+                let mut snapshot = std::mem::take(&mut world.resource_mut::<Extracted>().0);
+                if hide_ui {
+                    snapshot.remove::<UiDrawing>();
+                } else {
+                    self.ui = Self::read_ui(world, frame.editor, frame.view.rect);
+                }
+                snapshot
             }
             None => Default::default(),
         };
@@ -320,6 +414,10 @@ impl ViewportRenderer for GameViewport {
         self.problem
             .as_deref()
             .or_else(|| self.composer.problems().last())
+    }
+
+    fn ui(&self) -> UiView {
+        self.ui.clone()
     }
 
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {

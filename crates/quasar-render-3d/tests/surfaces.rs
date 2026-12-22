@@ -779,11 +779,16 @@ fn shadow_and_surface_validation_rejects_invalid_data_before_recording() {
         assert!(shadows.prepare(&gal, std::slice::from_ref(&map)).is_err());
     }
     map.settings = ShadowSettings::default();
-    assert!(
-        shadows
-            .prepare(&gal, &[ShadowView { ..map }, ShadowView { ..map }])
-            .is_err()
-    );
+    // A light may have several maps, up to the renderer's budget.
+    shadows
+        .prepare(&gal, &[ShadowView { ..map }, ShadowView { ..map }])
+        .unwrap();
+    let three = [
+        ShadowView { ..map },
+        ShadowView { ..map },
+        ShadowView { ..map },
+    ];
+    assert!(shadows.prepare(&gal, &three).is_err());
     let casters = [
         ShadowCaster {
             mesh: &mesh,

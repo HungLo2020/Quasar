@@ -129,6 +129,8 @@ pub enum EditorAction {
     CameraZoom { factor: f32 },
     #[serde(rename = "view.mode")]
     ViewMode { mode: ViewMode },
+    #[serde(rename = "view.ui")]
+    ViewUi { shown: bool },
     #[serde(rename = "gizmo.set")]
     GizmoSet {
         #[serde(default)]
@@ -156,6 +158,8 @@ pub enum EditorAction {
     AssetsFolder { path: String },
     #[serde(rename = "asset.references")]
     AssetReferences { path: String },
+    #[serde(rename = "asset.clips")]
+    AssetClips { path: String },
     #[serde(rename = "asset.rename")]
     AssetRename { from: String, to: String },
     #[serde(rename = "asset.instance")]
@@ -745,6 +749,12 @@ pub fn catalog() -> Vec<ActionInfo> {
             false,
         ),
         info(
+            "view.ui",
+            "Shows or hides the game's on-screen UI in the viewport while editing.",
+            object(json!({"shown": {"type": "boolean"}}), &["shown"]),
+            false,
+        ),
+        info(
             "gizmo.set",
             "Changes the gizmo's mode, space or snapping.",
             object(
@@ -786,6 +796,12 @@ pub fn catalog() -> Vec<ActionInfo> {
         info(
             "asset.references",
             "Lists every reference to an asset (file or folder) in the open scene and in every scene file of the project.",
+            object(json!({"path": {"type": "string"}}), &["path"]),
+            false,
+        ),
+        info(
+            "asset.clips",
+            "Lists the animation clips in a model file: the names `Animation.clip` takes, and how long each is.",
             object(json!({"path": {"type": "string"}}), &["path"]),
             false,
         ),

@@ -216,7 +216,7 @@ impl ShapedTextMeasure {
 mod gpu {
     use super::{ShapedTextMeasure, UiTextStyles};
     use crate::paint::format_slider_value;
-    use crate::{Color, LayoutEntry, Rect, TextStyle, Theme, Ui, UiNode, Widget};
+    use crate::{Color, LayoutEntry, Rect, TextStyle, Ui, UiNode, Widget};
     use quasar_render_2d::{
         Canvas, Color as RenderColor, Filter, Gpu, GpuTextAtlas, GraphicsResult,
         Rect as RenderRect, RenderState2D, Sprite, Textures,
@@ -278,7 +278,6 @@ mod gpu {
             textures: &mut Textures,
             ui: &Ui,
         ) -> GraphicsResult<()> {
-            let theme = ui.theme();
             let scale = ui.scale();
             for entry in ui.layout_entries() {
                 let Some(node) = ui.node(entry.id) else {
@@ -287,7 +286,7 @@ mod gpu {
                 if !node.visible {
                     continue;
                 }
-                for (text, style, size) in self.texts(ui, node, theme, scale) {
+                for (text, style, size) in self.texts(ui, node, scale) {
                     let format = self.measure.styles().format(style, size);
                     let mut engine = self.engine.borrow_mut();
                     if let Ok(layout) = engine.layout(&text, &format, None) {
@@ -304,7 +303,7 @@ mod gpu {
                     ..
                 } = &node.widget
                 {
-                    let size = theme.size(*style) * scale;
+                    let size = ui.text_size(node, *style) * scale;
                     if let Some(layout) = self.measure.wrapped_layout(
                         ui.resolve_text(text),
                         *style,
@@ -317,7 +316,7 @@ mod gpu {
                 }
                 // Rich text draws one run per row segment; warm those runs.
                 if let Widget::RichText { style, wrap, .. } = &node.widget {
-                    let size = theme.size(*style) * scale;
+                    let size = ui.text_size(node, *style) * scale;
                     let limit = match wrap {
                         crate::LabelWrap::None => f32::INFINITY,
                         crate::LabelWrap::Word => entry.rect.width,
@@ -401,13 +400,13 @@ mod gpu {
             let scale = ui.scale();
             let rect = to_rect(entry.rect);
             let padding = theme.padding * scale;
-            let font = theme.font_size * scale;
-            let small = theme.small_size * scale;
+            let font = ui.text_size(node, TextStyle::Body) * scale;
+            let small = ui.text_size(node, TextStyle::Small) * scale;
             match &node.widget {
                 Widget::Label {
                     text, style, wrap, ..
                 } => {
-                    let size = theme.size(*style) * scale;
+                    let size = ui.text_size(node, *style) * scale;
                     let layout = match wrap {
                         crate::LabelWrap::None => self.layout(ui.resolve_text(text), *style, size),
                         crate::LabelWrap::Word => self.measure.wrapped_layout(
@@ -819,20 +818,14 @@ mod gpu {
             }
         }
 
-        fn texts(
-            &self,
-            ui: &Ui,
-            node: &UiNode,
-            theme: &Theme,
-            scale: f32,
-        ) -> Vec<(String, TextStyle, f32)> {
-            let font = theme.font_size * scale;
-            let small = theme.small_size * scale;
+        fn texts(&self, ui: &Ui, node: &UiNode, scale: f32) -> Vec<(String, TextStyle, f32)> {
+            let font = ui.text_size(node, TextStyle::Body) * scale;
+            let small = ui.text_size(node, TextStyle::Small) * scale;
             match &node.widget {
                 Widget::Label { text, style, .. } => vec![(
                     ui.resolve_text(text).to_owned(),
                     *style,
-                    theme.size(*style) * scale,
+                    ui.text_size(node, *style) * scale,
                 )],
                 Widget::Button { text, .. } => {
                     vec![(ui.resolve_text(text).to_owned(), TextStyle::Body, font)]

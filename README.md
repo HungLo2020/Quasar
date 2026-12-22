@@ -115,6 +115,11 @@ macOS, so no extra driver bundle is needed there. Only Linux has been verified
 so far: x86-64 is the verified architecture; Windows, macOS, arm64 and riscv64
 remain unverified targets.
 
+A scene is made of ready components: models with skeletons and animations,
+lights with shadows, physics bodies and characters, sounds, and menus and
+scores on the screen. They work the same from the editor, a scene file or
+code: see [docs/components.md](docs/components.md).
+
 Quasar has an optional editor, `quasar-editor`, built on `quasar-ui` with no
 Qt/KDE/GTK dependency. A game project builds its own editor binary
 (`cargo editor`; nothing to install) and the shipped game never compiles it.
@@ -152,9 +157,10 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-tools` | Typed cvars (flags, `+set`/env overrides), console commands and a JSON-lines remote-control API over a local socket ([docs/tools.md](docs/tools.md)) |
 | `quasar-reflect` | Opt-in type registry: read and write registered components and resources by name and field path (`Mob.position.1`) as JSON, for inspectors, saves, scenes and remote control (`reflect.*` queries) |
 | `quasar-scene` | Versioned scene documents: stable authoring IDs, hierarchy, components, asset references, prefabs with overrides, migrations, validation and deterministic JSON; `ecs` feature spawns and captures them ([docs/scenes.md](docs/scenes.md)) |
-| `quasar-components` | Shared engine components: transforms with hierarchy propagation, spatial sections with ordered range queries, replication data (tracking rules, synched data, viewers) and save/load of registered components |
+| `quasar-components` | Shared engine components: transforms with hierarchy propagation, what entities look like, physics, sound and on-screen UI as data ([guide](docs/components.md)), spatial sections with ordered range queries, replication data (tracking rules, synched data, viewers) and save/load of registered components |
 | `quasar-render-graph` | Frame composer: features draw from an immutable snapshot, on the caller's thread or a submit thread; data-defined post pipelines (shader packs) ([docs/render-graph.md](docs/render-graph.md)) |
 | `quasar-replicate` | Client/server networking: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, ECS replication with interest and budgets, prediction, lag compensation, listen mode, byte-stream connections for a game's own protocol and in-process packet links ([docs/networking.md](docs/networking.md)) |
+| `quasar-systems` | Makes the physics, sound and on-screen UI components work in a game, on top of `quasar-physics`, `quasar-audio` and `quasar-ui`, which stay usable without entities ([docs/components.md](docs/components.md)) |
 | `quasar-script` | Hosted script VMs: a trait for content-script interpreters run as a budgeted tick step, with GSC-style threads (wait, waittill, notify, endon), natives, reflected fields, console and debugger hooks ([docs/scripting.md](docs/scripting.md)) |
 | `quasar-editor` | Optional editor a game builds as its own binary (`cargo editor`): every change is a named, undoable action shared by the docked workbench window (scene tree, viewport with gizmos, inspector, assets, console, profiler; panels tear off into windows of their own), the command line, remote control and an MCP server for AI agents; play mode in process or as a separate process; plugins and domain tools ([docs/editor.md](docs/editor.md)) |
 | `quasar-workspace-checks` | Test-only: workspace-wide architecture checks (wgpu and bevy_ecs only behind their facades; every crate documented here and covered by `tools/full_checks.py`) |

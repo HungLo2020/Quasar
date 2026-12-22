@@ -1133,6 +1133,12 @@ impl Editor {
                 self.state.selection = vec![id.clone()];
                 Ok(json!({"id": id, "revision": self.session.revision()}))
             }
+            A::AssetClips { path } => {
+                let path = refs::clean_asset_path(&path)?;
+                let clips = crate::assets::clips(&self.assets_root().join(&path))
+                    .map_err(|e| format!("{path}: {e}"))?;
+                Ok(json!({ "path": path, "clips": clips }))
+            }
             A::AssetReferences { path } => {
                 let path = refs::clean_asset_path(&path)?;
                 let open = refs::references(self.scene(), &path);
@@ -1445,6 +1451,10 @@ impl Editor {
             }
             A::ViewMode { mode } => {
                 self.state.camera.mode = mode;
+                self.bump()
+            }
+            A::ViewUi { shown } => {
+                self.state.hide_ui = !shown;
                 self.bump()
             }
             A::GizmoSet { mode, space, snap } => {

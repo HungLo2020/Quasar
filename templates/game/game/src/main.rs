@@ -3,7 +3,6 @@
 use quasar::prelude::*;
 use quasar::scene::Scene;
 use std::path::PathBuf;
-use std::time::Duration;
 
 const HELP: &str = "\
 Plays the game in a window. Options:
@@ -57,7 +56,7 @@ fn run() -> Result<i32, String> {
         Some(n) => n
             .parse()
             .map_err(|_| format!("--ticks needs a number, not {n}"))?,
-        None => 40,
+        None => 60,
     };
     let scene_error = |e: String| format!("{}: {e}", scene_path.display());
     let text = std::fs::read_to_string(&scene_path).map_err(|e| scene_error(e.to_string()))?;
@@ -85,8 +84,9 @@ fn run() -> Result<i32, String> {
         return quasar::runtime::run_windowed(app, config).map_err(|e| e.to_string());
     }
     app.startup();
+    let tick = app.world().resource::<Clock>().step_duration();
     for _ in 0..ticks {
-        app.frame(Duration::from_millis(50));
+        app.frame(tick);
     }
     if let Some(path) = value("--screenshot") {
         let size = (960, 540);

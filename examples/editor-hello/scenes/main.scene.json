@@ -12,7 +12,7 @@
     {
       "id": "sun",
       "components": {
-        "Transform": { "rotation": [-0.4143, 0.2612, 0.1254, 0.8628] },
+        "Transform": { "rotation": [-0.4031, -0.2725, -0.1271, 0.8644] },
         "Light": { "kind": "directional", "intensity": 1.2 }
       }
     },

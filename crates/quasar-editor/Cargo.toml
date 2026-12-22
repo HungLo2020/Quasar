@@ -48,6 +48,8 @@ gui = [
     "quasar-ui/input",
     "quasar-ui/render2d",
     "quasar-ui/viewport-gpu",
+    "dep:quasar-systems",
+    "quasar-systems/ui",
     "dep:quasar-render-graph",
     "quasar-render-graph/runtime",
     "dep:quasar-render-3d",
@@ -67,6 +69,7 @@ serde_json.workspace = true
 quasar-tools = { workspace = true, optional = true }
 quasar-runtime = { workspace = true, optional = true }
 quasar-ecs = { workspace = true, optional = true }
+quasar-systems = { workspace = true, optional = true }
 quasar-app = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
 quasar-assets = { workspace = true, optional = true }
@@ -93,6 +96,7 @@ quasar-ecs.workspace = true
 quasar-runtime.workspace = true
 quasar-components.workspace = true
 tempfile.workspace = true
+quasar-render-graph = { workspace = true, features = ["standard"] }
 quasar-voxel-world.workspace = true
 quasar-tilemap.workspace = true
 quasar-animation = { workspace = true, features = ["serde"] }
@@ -116,6 +120,10 @@ name = "plugins"
 
 [[test]]
 name = "game_view"
+required-features = ["gui"]
+
+[[test]]
+name = "ui_view"
 required-features = ["gui"]
 
 [[test]]

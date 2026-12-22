@@ -14,9 +14,24 @@ pub struct GltfLoader {
     /// the static loader keeps rejecting files it would otherwise draw in
     /// their bind pose without warning.
     pub import_animation: bool,
+    /// Load the rest of a file that uses something unsupported instead of
+    /// rejecting it: morph targets, second UV sets, lines and points are
+    /// left out, broken normals and weights are repaired. Each is named in
+    /// [`Model3D::warnings`].
+    pub lenient: bool,
 }
 
 impl GltfLoader {
+    /// A loader for models as artists export them: skins and animation
+    /// clips are imported, and what isn't supported is left out with a
+    /// warning in [`Model3D::warnings`] (see [`GltfLoader::lenient`]).
+    pub fn lenient() -> Self {
+        Self {
+            import_animation: true,
+            lenient: true,
+            ..Self::default()
+        }
+    }
     /// A loader that imports skins and animation clips.
     pub fn animated() -> Self {
         Self {
@@ -145,7 +160,12 @@ impl GltfLoader {
                 return Err(error("buffer view is outside its buffer"));
             }
         }
+        // A lenient load may skip accessors it can't read, but not use them.
+        let used = accessors_read(&file);
         for accessor in file.accessors() {
+            if self.lenient && !used.contains(&accessor.index()) {
+                continue;
+            }
             if accessor.sparse().is_some() {
                 return Err(error(
                     "sparse accessors are not supported by the static loader",
@@ -277,8 +297,17 @@ impl GltfLoader {
                 || normal.as_ref().is_some_and(|t| t.tex_coord() != 0)
                 || emissive.as_ref().is_some_and(|t| t.tex_coord() != 0)
             {
-                return Err(error("only TEXCOORD_0 is supported"));
+                if !self.lenient {
+                    return Err(error("only TEXCOORD_0 is supported"));
+                }
+                model
+                    .warnings
+                    .push("textures on a second set of UVs are left out".into());
             }
+            // Keep the textures the first set of UVs can place.
+            let base = base.filter(|t| t.tex_coord() == 0);
+            let normal = normal.filter(|t| t.tex_coord() == 0);
+            let emissive = emissive.filter(|t| t.tex_coord() == 0);
             let base_uv = if let Some(t) = base.as_ref().and_then(|t| t.texture_transform()) {
                 if t.tex_coord().is_some_and(|set| set != 0) {
                     return Err(error("texture transform requires TEXCOORD_0"));
@@ -307,6 +336,7 @@ impl GltfLoader {
             if normal
                 .as_ref()
                 .is_some_and(|t| t.extension_value("KHR_texture_transform").is_some())
+                && !self.lenient
             {
                 return Err(error("normal texture transforms are not supported"));
             }
@@ -350,9 +380,19 @@ impl GltfLoader {
                 if model.primitives.len() >= l.max_primitives {
                     return Err(budget("primitive budget exceeded"));
                 }
-                if primitive.mode() != gltf::mesh::Mode::Triangles
-                    || primitive.morph_targets().next().is_some()
-                {
+                let triangles = primitive.mode() == gltf::mesh::Mode::Triangles;
+                let morphs = primitive.morph_targets().next().is_some();
+                if self.lenient && !triangles {
+                    model
+                        .warnings
+                        .push("lines, points and triangle strips are left out".into());
+                    continue;
+                }
+                if self.lenient && morphs {
+                    model
+                        .warnings
+                        .push("morph targets are left out: the base shape is shown".into());
+                } else if !triangles || morphs {
                     return Err(error(
                         "only triangle primitives without morph targets are supported",
                     ));
@@ -440,12 +480,13 @@ impl GltfLoader {
                     return Err(error("invalid COLOR_0"));
                 }
                 let skin_weights = if self.import_animation {
-                    read_skin_weights(&reader, &primitive, count)?
+                    read_skin_weights(&reader, &primitive, count, self.lenient)?
                 } else {
                     None
                 };
                 let material = primitive.material().index().unwrap_or(default_material);
                 if uv.is_none()
+                    && !self.lenient
                     && (model.materials[material].base_texture.is_some()
                         || model.materials[material].normal_texture.is_some())
                 {
@@ -490,7 +531,8 @@ impl GltfLoader {
                             ab[0] * ac[1] - ab[1] * ac[0],
                         ];
                         let length = n.iter().map(|v| v * v).sum::<f64>().sqrt();
-                        if length == 0. || !length.is_finite() {
+                        let flat = length == 0. || !length.is_finite();
+                        if flat && !self.lenient {
                             return Err(error(
                                 "cannot generate a normal for a degenerate triangle",
                             ));
@@ -498,7 +540,11 @@ impl GltfLoader {
                         for i in face {
                             verts.push(ModelVertex {
                                 position: positions[*i as usize],
-                                normal: n.map(|v| (v / length) as f32),
+                                normal: if flat {
+                                    [0., 1., 0.]
+                                } else {
+                                    n.map(|v| (v / length) as f32)
+                                },
                                 uv: uv.as_ref().map_or([0.; 2], |u| u[*i as usize]),
                             });
                         }
@@ -788,10 +834,32 @@ const IDENTITY_MATRIX: [[f32; 4]; 4] = [
     [0., 0., 0., 1.],
 ];
 
+/// The accessors an import reads: everything but morph targets.
+fn accessors_read(file: &gltf::Gltf) -> std::collections::HashSet<usize> {
+    let mut used = std::collections::HashSet::new();
+    for primitive in file.meshes().flat_map(|m| m.primitives()) {
+        used.extend(primitive.attributes().map(|(_, a)| a.index()));
+        used.extend(primitive.indices().map(|a| a.index()));
+    }
+    used.extend(
+        file.skins()
+            .filter_map(|s| s.inverse_bind_matrices())
+            .map(|a| a.index()),
+    );
+    for channel in file.animations().flat_map(|a| a.channels()) {
+        if channel.target().property() != gltf::animation::Property::MorphTargetWeights {
+            used.insert(channel.sampler().input().index());
+            used.insert(channel.sampler().output().index());
+        }
+    }
+    used
+}
+
 fn read_skin_weights<'a, 's, F>(
     reader: &gltf::mesh::Reader<'a, 's, F>,
     primitive: &gltf::Primitive<'_>,
     count: usize,
+    lenient: bool,
 ) -> Result<Option<ModelSkinWeights>, AssetError>
 where
     F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
@@ -801,7 +869,8 @@ where
     if !has_joints && !has_weights {
         return Ok(None);
     }
-    if primitive.get(&gltf::Semantic::Joints(1)).is_some() {
+    // The first four influences are the strongest in every common exporter.
+    if primitive.get(&gltf::Semantic::Joints(1)).is_some() && !lenient {
         return Err(error(
             "more than four joint influences per vertex are unsupported",
         ));
@@ -825,6 +894,10 @@ where
         }
         let sum: f32 = weight.iter().sum();
         if sum <= f32::EPSILON {
+            if lenient {
+                *weight = [1., 0., 0., 0.];
+                continue;
+            }
             return Err(error("every skinned vertex needs a positive weight"));
         }
         for w in weight.iter_mut() {

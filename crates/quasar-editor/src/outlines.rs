@@ -1,0 +1,263 @@
+//! Outlines in the viewport for what the game never draws: the shapes of
+//! `Collider`s and where `Joint`s are tied.
+use crate::Editor;
+use crate::view::{Rgba, ViewCamera, ViewPaint};
+use crate::xform::{self, V3, Xform};
+use quasar_scene::Node;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// A collider things bump into.
+pub const SOLID: Rgba = [110, 230, 140, 255];
+/// A collider that is a trigger.
+pub const TRIGGER: Rgba = [235, 200, 90, 255];
+/// Where a joint is tied, and its axis.
+pub const JOINT: Rgba = [240, 130, 220, 255];
+
+const ROUND: usize = 24;
+
+/// The outlines of `editor`'s nodes: faint, and clear for selected ones.
+/// `world` is where the nodes are (maybe a [`preview`](crate::view::preview)).
+pub fn paint(
+    editor: &Editor,
+    view: &ViewCamera,
+    world: &BTreeMap<String, Xform>,
+) -> Vec<ViewPaint> {
+    let mut out = Vec::new();
+    let scene = editor.live_scene().unwrap_or(editor.scene());
+    for node in &scene.nodes {
+        let Some(x) = world.get(&node.id) else {
+            continue;
+        };
+        let selected = editor.state().selection.contains(&node.id);
+        let mut draw = |lines: Vec<(V3, V3)>, color: Rgba, at: &Xform| {
+            let [r, g, b, _] = color;
+            let color = if selected { color } else { [r, g, b, 110] };
+            for (a, b) in lines {
+                if let Some((a, b)) = view.project_segment(at.apply(a), at.apply(b)) {
+                    out.push(ViewPaint::Line {
+                        a,
+                        b,
+                        width: if selected { 2.0 } else { 1.0 },
+                        color,
+                    });
+                }
+            }
+        };
+        if let Some(collider) = node.components.get("Collider")
+            && let Some((lines, at)) = collider_lines(node, collider, x)
+        {
+            let trigger = collider["trigger"].as_bool() == Some(true);
+            draw(lines, if trigger { TRIGGER } else { SOLID }, &at);
+        }
+        if selected && let Some(joint) = node.components.get("Joint") {
+            draw(joint_lines(joint, x), JOINT, x);
+        }
+    }
+    out
+}
+
+fn vector(value: &Value, default: V3) -> V3 {
+    let Some(a) = value.as_array() else {
+        return default;
+    };
+    [0, 1, 2].map(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0) as f32)
+}
+
+fn number(value: &Value, default: f32) -> f32 {
+    value.as_f64().map_or(default, |v| v as f32)
+}
+
+/// How thick `quasar-physics` makes flat shapes.
+const SHEET: f32 = 0.1;
+
+/// The outline of a collider and where it is, as `quasar-physics` places
+/// it. `None` for a shape that is a model's own.
+fn collider_lines(node: &Node, collider: &Value, x: &Xform) -> Option<(Vec<(V3, V3)>, Xform)> {
+    let scale = x.scale.map(f32::abs);
+    let mut at = Xform {
+        translation: x.apply(vector(&collider["offset"], [0.0; 3])),
+        rotation: x.rotation,
+        scale: [1.0; 3],
+    };
+    let shape = &collider["shape"];
+    let wide = scale[0].max(scale[2]);
+    let lines = match shape["kind"].as_str().unwrap_or("auto") {
+        "box" => cuboid(xform::mul3(vector(&shape["size"], [1.0; 3]), scale)),
+        "sphere" => {
+            let r = number(&shape["radius"], 0.5) * scale[1].max(wide);
+            capsule(r, 0.0)
+        }
+        "capsule" => {
+            let r = number(&shape["radius"], 0.5) * wide;
+            capsule(
+                r,
+                (number(&shape["height"], 2.0) * scale[1] / 2.0 - r).max(0.0),
+            )
+        }
+        "cylinder" => cylinder(
+            number(&shape["radius"], 0.5) * wide,
+            number(&shape["height"], 1.0) * scale[1] / 2.0,
+        ),
+        "auto" => {
+            if let Some(mesh) = node.components.get("Mesh") {
+                match mesh["shape"].as_str() {
+                    Some("cube") => cuboid(scale),
+                    Some("sphere") => capsule(0.5 * scale[1].max(wide), 0.0),
+                    Some("cylinder") => cylinder(0.5 * wide, 0.5 * scale[1]),
+                    Some("plane") => {
+                        let down = xform::quat_rotate(x.rotation, [0.0, -SHEET / 2.0, 0.0]);
+                        at.translation = xform::add(at.translation, down);
+                        cuboid([scale[0], SHEET, scale[2]])
+                    }
+                    Some("quad") => cuboid([scale[0], scale[1], SHEET]),
+                    // The default, or a model.
+                    _ if mesh["shape"].is_null() => cuboid(scale),
+                    _ => return None,
+                }
+            } else {
+                let sprite = node.components.get("Sprite")?;
+                let size = match sprite["size"].as_array() {
+                    Some(_) => vector(&sprite["size"], [1.0; 3]),
+                    None => [1.0; 3],
+                };
+                cuboid([size[0] * scale[0], size[1] * scale[1], SHEET])
+            }
+        }
+        _ => return None,
+    };
+    Some((lines, at))
+}
+
+fn cuboid(size: V3) -> Vec<(V3, V3)> {
+    let h = size.map(|s| s / 2.0);
+    let corner =
+        |i: usize| -> V3 { [0, 1, 2].map(|a| if i & (1 << a) == 0 { -h[a] } else { h[a] }) };
+    (0..8)
+        .flat_map(|i| {
+            (0..3)
+                .filter(move |a| i & (1 << a) == 0)
+                .map(move |a| (corner(i), corner(i | (1 << a))))
+        })
+        .collect()
+}
+
+/// Part of a circle of radius `r` around `at`, in the plane of `u` and `v`.
+fn arc(at: V3, r: f32, u: V3, v: V3, parts: std::ops::Range<usize>, out: &mut Vec<(V3, V3)>) {
+    let point = |i: usize| {
+        let (s, c) = (i as f32 / ROUND as f32 * std::f32::consts::TAU).sin_cos();
+        xform::add(at, xform::add(xform::mul(u, c * r), xform::mul(v, s * r)))
+    };
+    out.extend(parts.map(|i| (point(i), point(i + 1))));
+}
+
+const X: V3 = [1.0, 0.0, 0.0];
+const Y: V3 = [0.0, 1.0, 0.0];
+const Z: V3 = [0.0, 0.0, 1.0];
+
+/// `half` is half the length of the straight part; 0 is a sphere.
+fn capsule(r: f32, half: f32) -> Vec<(V3, V3)> {
+    let mut out = Vec::new();
+    for (end, parts) in [(half, 0..ROUND / 2), (-half, ROUND / 2..ROUND)] {
+        let at = [0.0, end, 0.0];
+        arc(at, r, X, Y, parts.clone(), &mut out);
+        arc(at, r, Z, Y, parts, &mut out);
+        if half > 0.0 || end >= 0.0 {
+            arc(at, r, X, Z, 0..ROUND, &mut out);
+        }
+    }
+    if half > 0.0 {
+        out.extend(sides(r, half));
+    }
+    out
+}
+
+fn cylinder(r: f32, half: f32) -> Vec<(V3, V3)> {
+    let mut out = sides(r, half);
+    for y in [half, -half] {
+        arc([0.0, y, 0.0], r, X, Z, 0..ROUND, &mut out);
+    }
+    out
+}
+
+fn sides(r: f32, half: f32) -> Vec<(V3, V3)> {
+    [[r, 0.0], [-r, 0.0], [0.0, r], [0.0, -r]]
+        .map(|[x, z]| ([x, half, z], [x, -half, z]))
+        .to_vec()
+}
+
+/// A cross where the joint is tied, and its axis, in the node's space.
+fn joint_lines(joint: &Value, x: &Xform) -> Vec<(V3, V3)> {
+    let at = vector(&joint["anchor"], [0.0; 3]);
+    let inverse = x.scale.map(|s| if s == 0.0 { 1.0 } else { 1.0 / s });
+    let line = |axis: V3, length: f32| {
+        let half = xform::mul3(xform::mul(xform::normalize(axis), length), inverse);
+        (xform::sub(at, half), xform::add(at, half))
+    };
+    let mut out = vec![line(X, 0.1), line(Y, 0.1), line(Z, 0.1)];
+    let kind = &joint["joint"];
+    if matches!(kind["kind"].as_str(), Some("hinge" | "slider")) {
+        out.push(line(vector(&kind["axis"], Y), 0.75));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn size(lines: &[(V3, V3)]) -> V3 {
+        let points = || lines.iter().flat_map(|(a, b)| [a, b]);
+        [0, 1, 2].map(|i| {
+            let max = points().map(|p| p[i]).fold(f32::MIN, f32::max);
+            let min = points().map(|p| p[i]).fold(f32::MAX, f32::min);
+            ((max - min) * 1000.0).round() / 1000.0
+        })
+    }
+
+    #[test]
+    fn outlines_have_the_colliders_size() {
+        let x = Xform {
+            scale: [2.0, 3.0, 1.0],
+            ..Xform::default()
+        };
+        let outline = |collider: Value, mesh: Value| {
+            let mut node = Node::default();
+            if !mesh.is_null() {
+                node.components.insert("Mesh".into(), mesh);
+            }
+            collider_lines(&node, &collider, &x).map(|(lines, _)| size(&lines))
+        };
+        let none = Value::Null;
+        let shape = |s: Value| json!({ "shape": s });
+        assert_eq!(
+            outline(
+                shape(json!({"kind": "box", "size": [1, 2, 3]})),
+                none.clone()
+            ),
+            Some([2.0, 6.0, 3.0])
+        );
+        assert_eq!(
+            outline(shape(json!({"kind": "capsule"})), none.clone()),
+            Some([2.0, 6.0, 2.0])
+        );
+        assert_eq!(
+            outline(
+                shape(json!({"kind": "cylinder", "height": 2})),
+                none.clone()
+            ),
+            Some([2.0, 6.0, 2.0])
+        );
+        assert_eq!(outline(json!({}), json!({})), Some([2.0, 3.0, 1.0]));
+        assert_eq!(
+            outline(json!({}), json!({"shape": "sphere"})),
+            Some([3.0, 3.0, 3.0])
+        );
+        assert_eq!(
+            outline(json!({}), json!({"shape": {"model": "a.glb"}})),
+            None
+        );
+        assert_eq!(outline(json!({}), none), None);
+    }
+}

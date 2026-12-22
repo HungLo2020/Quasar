@@ -3524,6 +3524,7 @@ dependencies = [
  "quasar-sim",
  "quasar-spatial",
  "quasar-storage",
+ "quasar-systems",
  "quasar-test",
  "quasar-text",
  "quasar-tilemap",
@@ -3713,6 +3714,7 @@ dependencies = [
  "quasar-render-graph",
  "quasar-runtime",
  "quasar-scene",
+ "quasar-systems",
  "quasar-test",
  "quasar-text",
  "quasar-tilemap",
@@ -3859,17 +3861,23 @@ name = "quasar-render-graph"
 version = "0.2.45"
 dependencies = [
  "png 0.17.16",
+ "quasar-animation",
  "quasar-assets",
  "quasar-components",
  "quasar-ecs",
  "quasar-frame",
+ "quasar-input",
  "quasar-math",
  "quasar-reflect",
+ "quasar-render-2d",
  "quasar-render-3d",
  "quasar-runtime",
+ "quasar-systems",
  "quasar-text",
+ "quasar-ui",
  "serde",
  "serde_json",
+ "tempfile",
  "vulkanic-gal",
 ]
 
@@ -3958,6 +3966,27 @@ dependencies = [
 name = "quasar-storage"
 version = "0.2.45"
 dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "quasar-systems"
+version = "0.2.45"
+dependencies = [
+ "hound",
+ "quasar-assets",
+ "quasar-audio",
+ "quasar-components",
+ "quasar-ecs",
+ "quasar-input",
+ "quasar-math",
+ "quasar-physics",
+ "quasar-reflect",
+ "quasar-runtime",
+ "quasar-text",
+ "quasar-ui",
  "serde",
  "serde_json",
  "tempfile",

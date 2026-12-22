@@ -1,0 +1,27 @@
+# quasar-systems
+
+What makes the components of `quasar-components` work in a game on
+`quasar-runtime`. `quasar-physics`, `quasar-audio` and `quasar-ui` do the
+work and stay usable on their own, without entities; this crate joins them
+to a game's entities.
+
+| Feature | Adds |
+|---|---|
+| `physics-2d`, `physics-3d` | `physics::PhysicsPlugin`: `Body`, `Collider`, `Character`, `Joint` |
+| `sound`, `sound-device` | `sound::SoundPlugin`: `Sound`, heard on the computer's speakers with `sound-device` |
+| `ui` | `ui::UiPlugin`: `UiPanel`, `UiButton` and the rest. The standard renderer of `quasar-render-graph` adds and draws it. |
+
+None is on by default.
+
+## Using it
+
+```toml
+[dependencies]
+quasar-systems = { git = "https://github.com/HungLo2020/Quasar", features = ["physics-3d"] }
+```
+
+Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate the
+features are `physics-2d`, `physics-3d`, `sound` and `game-ui`
+(`quasar::systems`), and the names are in `quasar::prelude`.
+
+Guide: [Game components](../../docs/components.md). All crates: [docs/crates.md](../../docs/crates.md).

@@ -3,36 +3,56 @@
 //!
 //! * [`transform`]: `Transform` and `GlobalTransform` with deterministic
 //!   hierarchy propagation over `ChildOf`/`Children`.
+//! * [`motion`]: what ticks move is drawn smoothly between them.
 //! * [`sections`]: spatial-section membership with range queries that visit
 //!   sections in key order and entities in insertion order.
 //! * [`replication`]: tracking ranges and intervals, synched data with dirty
 //!   tracking, and per-entity viewer sets, as data for `quasar-replicate`.
 //! * [`save`]: save and load of registered components for persistent
 //!   entities, keyed by stable game IDs.
-//! * [`render`]: what entities look like (`Camera`, `Mesh`, `Sprite`,
+//! * [`render`]: what entities look like (`Camera`, `Mesh`, `Animation`, `Sprite`,
 //!   `Light`, `Text`), drawn by the standard render plugin in
 //!   `quasar-render-graph`.
+//! * [`physics`]: how entities move and collide (`Body`, `Collider`,
+//!   `Character`, `Joint`), acted on by the physics plugin in
+//!   `quasar-physics`.
+//! * [`sound`]: what the game sounds like (`Sound`), played by the sound
+//!   plugin in `quasar-audio`.
+//! * [`ui`]: what is on the screen in front of the game (`UiPanel`, `UiLabel`,
+//!   `UiButton` and others), run by the UI plugin in `quasar-ui`.
+//! * [`assets`]: where the game's asset files are.
 //!
 //! [`ComponentsPlugin`] registers the types and adds transform propagation
 //! and section updates.
 
+pub mod assets;
+pub mod motion;
+pub mod physics;
 pub mod render;
 pub mod replication;
 pub mod save;
 pub mod sections;
+pub mod sound;
 pub mod transform;
+pub mod ui;
 
-pub use render::{Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text};
+pub use assets::AssetRoot;
+pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
+pub use render::{
+    Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
+};
 pub use replication::{DataValue, Replicated, SynchedData, TrackedBy};
 pub use save::{Persistent, SavedEntity, load_entities, save_entities};
 pub use sections::{SectionKey, SectionMember, Sectioned, Sections};
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
 
+use quasar_ecs::prelude::*;
 use quasar_reflect::TypeRegistry;
-use quasar_runtime::{App, Frame, Plugin, PostTick};
+use quasar_runtime::{App, Extract, Plugin, PostTick, PreFrame, PreTick, TickEnd};
 
 /// Registers the shared components with the type registry, propagates
-/// transforms at the end of every tick and frame, and keeps
+/// transforms at the end of every tick and frame, draws movement smoothly
+/// between ticks ([`motion`]), and keeps
 /// [`Sectioned`] entities' section membership current after every tick.
 pub struct ComponentsPlugin {
     /// Section edge length in world units (for example 16).
@@ -50,7 +70,12 @@ impl Plugin for ComponentsPlugin {
         app.init_resource::<TypeRegistry>()
             .insert_resource(Sections::new(self.section_size))
             .add_systems(PostTick, (propagate_transforms, sections::update_sections))
-            .add_systems(Frame, propagate_transforms);
+            .init_resource::<SmoothMotion>()
+            .init_resource::<DrawnTransforms>()
+            .add_systems(PreTick, motion::before_tick)
+            .add_systems(TickEnd, motion::after_tick)
+            .add_systems(PreFrame, motion::frame_transforms)
+            .add_systems(Extract, motion::extract_transforms.in_set(MotionSystems));
         let mut registry = app.world_mut().resource_mut::<TypeRegistry>();
         registry
             .register_component::<Transform>()
@@ -62,6 +87,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Camera>()
             .register_component::<Mesh>()
             .with_default::<Mesh>()
+            .register_component::<Animation>()
+            .with_default::<Animation>()
             .register_component::<Sprite>()
             .with_default::<Sprite>()
             .register_component::<Light>()

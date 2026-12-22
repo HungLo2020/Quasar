@@ -21,6 +21,9 @@ made on.
   makes a project from the
   [project template](https://github.com/HungLo2020/Quasar/tree/main/templates/game).
   `cargo run` runs the game and `cargo editor` opens its editor
+- **Build a game:** [Game components](components.md) covers movement, shadows,
+  animated models, physics, sound and the on-screen UI, in the editor, in
+  scene files and from code
 - **See examples:** the [examples](examples.md) page lists every example
   game and demo and what it shows
 - **Pick crates:** the [crate directory](crates.md) says what each crate is for
@@ -30,7 +33,8 @@ made on.
 
 ## Guides by topic
 
-**Engine layer:** [decision record](engine-layer.md),
+**Engine layer:** [game components](components.md),
+[decision record](engine-layer.md),
 [reference fixtures](engine-fixtures.md), [world model](world.md),
 [scenes](scenes.md), [frame composer](render-graph.md),
 [networking](networking.md), [scripting](scripting.md),

@@ -18,6 +18,8 @@ features from any renderer, from one extracted snapshot.
   loaded from JSON and WGSL, run after the features.
 * `runtime` (feature): `Extract` systems fill `runtime::Extracted`,
   the `Render` schedule composes it inline or on the submit thread.
+* `standard` (feature): `StandardRenderPlugin` draws the scene components
+  with shadows, animated models and the on-screen UI, with no game code.
 
 ## Using it
 

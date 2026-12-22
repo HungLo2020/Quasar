@@ -1,0 +1,17 @@
+//! What makes `quasar-components` work in a game: the plugins that move
+//! bodies, play sounds and run the on-screen UI.
+//!
+//! The components are plain data; the crates that do the work
+//! (`quasar-physics`, `quasar-audio`, `quasar-ui`) know nothing of entities.
+//! This crate joins the two on `quasar-runtime`. Each part has a feature:
+//!
+//! - `physics-2d`, `physics-3d`: `physics::PhysicsPlugin`
+//! - `sound` (heard with `sound-device`): `sound::SoundPlugin`
+//! - `ui`: `ui::UiPlugin`, drawn by `quasar-render-graph`'s standard renderer
+
+#[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
+pub mod physics;
+#[cfg(feature = "sound")]
+pub mod sound;
+#[cfg(feature = "ui")]
+pub mod ui;

@@ -5,9 +5,10 @@ use quasar_math::{Affine3A, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Local translation, rotation and scale relative to the parent (or the
-/// world for roots). Adding it adds a [`GlobalTransform`].
+/// world for roots). Adding it adds a [`GlobalTransform`]
+/// and a [`Motion`](crate::Motion).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[require(GlobalTransform)]
+#[require(GlobalTransform, crate::motion::Motion)]
 #[serde(default)]
 pub struct Transform {
     /// Position.
@@ -36,6 +37,14 @@ impl Transform {
     pub fn from_xyz(x: f32, y: f32, z: f32) -> Self {
         Self {
             translation: Vec3::new(x, y, z),
+            ..Self::IDENTITY
+        }
+    }
+
+    /// A translation.
+    pub fn from_translation(translation: Vec3) -> Self {
+        Self {
+            translation,
             ..Self::IDENTITY
         }
     }

@@ -21,7 +21,8 @@
 //! Nothing here draws: the scene's `Camera`, `Mesh`, `Light` and `Text`
 //! components are drawn by Quasar's standard renderer, which the plugin
 //! adds (see [`render`]), so the game window and the editor's viewport show
-//! the same thing.
+//! the same thing. Physics and sound are plugins too: take out what the
+//! game does not use, here and in `Cargo.toml`, for a faster build.
 use quasar::prelude::*;
 use quasar::scene::{DirAssets, Scene};
 use std::path::Path;
@@ -43,11 +44,19 @@ impl Plugin for HelloGame {
         app.world_mut()
             .resource_mut::<TypeRegistry>()
             .with_default::<Transform>();
+        // The game moves on 60 times a second; drawing is as fast as the
+        // screen, and smooth in between.
+        app.set_clock(Clock::new(TICKS_PER_SECOND, 8));
         render::add_renderer(app, assets_dir());
+        // `Body`, `Collider`, `Character`... and `Sound`.
+        app.add_plugins((PhysicsPlugin::three_d(), SoundPlugin));
         components::register(app);
         systems::register(app);
     }
 }
+
+/// How often the game's systems in `FixedTick` run.
+pub const TICKS_PER_SECOND: f64 = 60.0;
 
 /// The folder with the game's `scenes` and `assets`: beside the program in
 /// a finished build, else the project's.

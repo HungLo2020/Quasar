@@ -29,6 +29,7 @@ games keep owning ordinary Cargo projects.
 | `quasar-reflect`, `quasar-scene`, `quasar-world` | Registration, scene documents, levels and streaming with voxel and brush backends | Phase 2 |
 | `quasar-render-graph` | Frame composer, extract step, submit thread | Phase 3 |
 | `quasar-replicate` | Transports, sessions, replication core, codecs, prediction | Phase 4 |
+| `quasar-systems` | Joins physics, sound and UI to a game's entities ([Game components](components.md)) | After phase 7 |
 | `quasar-script` | Interface for hosted script VMs | Phase 5 |
 | `quasar-editor` | Undoable scene commands shared by an editor shell on `quasar-ui`, a CLI and remote control | Phase 6 |
 | `quasar-memory` | Generational pools, epoch arenas, scratch vectors, memory budgets, counting allocator (a lower crate, usable alone) | Phase 7 |
@@ -45,7 +46,9 @@ world outside the ECS is only a migration step, not the end state.
 
 `Startup` runs once (ordered). Each frame runs `Input`, then
 `PreTick` / `FixedTick` / `PostTick` once per due tick, then `Frame`,
-`Extract` and `Render`. `Shutdown` runs once (ordered). The clock defaults
+`Extract` and `Render`. `PreFrame` runs just before the ticks. A message waits
+until a frame with a tick has seen it, so systems in ticks and in `Frame` both
+read every one. `Shutdown` runs once (ordered). The clock defaults
 to 20 Hz with a catch-up cap and supports freeze, single-step and sprint.
 
 Time past the catch-up cap follows the clock's `Backlog` policy: `Drop`

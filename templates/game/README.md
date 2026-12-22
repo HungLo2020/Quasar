@@ -20,9 +20,11 @@ A game made from Quasar's project template.
   nothing to install. It links the game library, so it knows the game's
   component types.
 * `quasar.toml` names the main scene and the asset folder.
-* The scene's `Camera`, `Mesh`, `Sprite`, `Light` and `Text` components are
-  drawn by Quasar's standard renderer (`game/src/render.rs`), in the game
-  and in the editor's viewport.
+* The scene is made of components: drawn ones (`Mesh`, `Light`,
+  `Animation`...), physics (`Body`, `Collider`, `Character`...), `Sound` and the
+  on-screen UI (`UiPanel`, `UiButton`...). The guide is
+  <https://hunglo2020.github.io/Quasar/components/>. `src/lib.rs` adds their
+  plugins; take out what the game does not use for a faster build.
 * The editor is never required. Scenes are plain JSON files under `scenes/`
   that the game loads itself, `quasar.toml` is plain settings, and the rest
   is Rust: change any of it by hand, with a script or with an AI agent.
