@@ -7,8 +7,15 @@ adapter selection and `WGPU_BACKEND`/`WGPU_ADAPTER_NAME`; `Gpu::request` accepts
 caller-created native instance and optional compatible surface. `Gpu::from_parts`
 adopts an existing native instance, adapter, device and queue, preserving any
 features requested by the application. Default setup requests only optional
-timestamp features beyond ordinary device functionality. No global device
+features beyond ordinary device functionality: timestamps, indirect draws and
+the pipeline cache, where the device has them. No global device
 lock exists. Multiple devices/instances can coexist.
+
+`gpu.load_pipeline_cache(directory)` gives the device's pipeline cache with the
+pipelines an earlier run left there, and `gpu.save_pipeline_cache(&cache,
+directory)` keeps them for the next, so the driver compiles each shader once per
+machine. Only Vulkan has one (`None` elsewhere). A damaged file, or one from
+another driver, is ignored. Use a directory in the user's own cache folder.
 
 `RenderTarget` contains native color/depth views, format and dimensions. Both
 renderers accept the same target and device. Prepare native command buffers,

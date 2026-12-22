@@ -31,7 +31,9 @@ quasar-config = { workspace = true, optional = true }
 quasar-diagnostics = { workspace = true, optional = true }
 
 [dev-dependencies]
+quasar-profile.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan"] }
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }
 quasar-animation = { workspace = true, features = ["model"] }
 quasar-assets = { workspace = true, features = ["gltf"] }
+tempfile.workspace = true

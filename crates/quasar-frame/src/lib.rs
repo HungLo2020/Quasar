@@ -1,5 +1,6 @@
 //! Optional native-wgpu setup, presentation and readback helpers.
 //! Renderers and applications can use the same upstream types without these helpers.
+mod pipeline_cache;
 use std::{
     fmt,
     future::Future,
@@ -91,7 +92,8 @@ impl Gpu {
         let optional = Features::TIMESTAMP_QUERY
             | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
             | Features::INDIRECT_FIRST_INSTANCE
-            | Features::MULTI_DRAW_INDIRECT_COUNT;
+            | Features::MULTI_DRAW_INDIRECT_COUNT
+            | Features::PIPELINE_CACHE;
         let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor {
             label: Some("Quasar shared device"),
             required_features: adapter.features() & optional,
