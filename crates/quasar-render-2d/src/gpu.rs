@@ -51,6 +51,7 @@ const FRAME_BYTES: u64 = 64;
 /// none after it. Record native render passes into `encoder`; load (do not
 /// clear) `target` to keep the 2D pixels under them.
 pub struct CustomPassContext<'a> {
+    pub gpu: &'a Gpu,
     pub pass: &'a CustomPass,
     pub encoder: &'a mut gpu::CommandEncoder,
     pub target: &'a RenderTarget,
@@ -77,6 +78,26 @@ impl CustomPassContext<'_> {
     /// recorded) to target pixels.
     pub fn local_to_target(&self) -> Transform2D {
         self.pass.transform.then(self.canvas_to_target())
+    }
+    /// The caller's local space to the screen, for passes that take a matrix.
+    #[cfg(feature = "lights")]
+    pub fn local_to_clip(&self) -> quasar_math::Mat4 {
+        let to = self.local_to_target();
+        let (x, y) = (
+            2.0 / self.target.width as f32,
+            -2.0 / self.target.height as f32,
+        );
+        quasar_math::Mat4::from_cols_array_2d(&[
+            [to.x[0] * x, to.x[1] * y, 0.0, 0.0],
+            [to.y[0] * x, to.y[1] * y, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [
+                to.translation[0] * x - 1.0,
+                to.translation[1] * y + 1.0,
+                0.5,
+                1.0,
+            ],
+        ])
     }
     /// The pass clip as a target scissor rectangle `(x, y, width, height)`,
     /// covering the pixels whose centres are inside the clip (the same
@@ -1148,6 +1169,7 @@ impl RenderState2D {
             }
             if let Some(custom) = canvas.passes.get(segment) {
                 record(CustomPassContext {
+                    gpu,
                     pass: custom,
                     encoder: &mut *encoder,
                     target,

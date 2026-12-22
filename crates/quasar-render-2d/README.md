@@ -186,6 +186,13 @@ masks and color-write suppression. `PixelState::discard_zero_alpha` drops only
 pixels whose alpha is exactly zero, as a shader's `if (color.a <= 0.0) discard;`
 does, where `alpha_min: 1` also drops alpha below half a level. See [retro rendering](../../docs/retro-rendering.md).
 
+Optional `lights` adds the module `lights`: `Lights2D` multiplies a picture with
+lamps, sharp shadows, and daylight and light that spread through tiles. In a
+canvas, call it in a custom pass between the world and what stays bright;
+`CustomPassContext` has the `gpu` and `local_to_clip()` for it. It is what the
+components `Lighting2d` and `Light2d` use. Guide:
+[Light without components](../../docs/tile-worlds.md#light-without-components).
+
 Optional `text` adds `GpuTextAtlas` and `quasar-text`; bitmap-only applications
 compile no font dependencies. Unchanged glyph atlas pages upload zero bytes.
 `release_targets` clears stencil caches; `release` clears renderer caches and

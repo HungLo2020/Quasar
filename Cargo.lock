@@ -4318,6 +4318,7 @@ dependencies = [
  "quasar-assets",
  "quasar-core",
  "quasar-frame",
+ "quasar-math",
  "quasar-pictures",
  "quasar-text",
  "tempfile",
@@ -4580,6 +4581,7 @@ version = "0.2.79"
 dependencies = [
  "png 0.17.16",
  "quasar-liquid",
+ "quasar-math",
  "quasar-render-2d",
  "serde",
  "serde_json",

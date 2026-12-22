@@ -64,7 +64,7 @@ wiki page that explains how to use it.
 |---|---|---|
 | [`vulkanic-gal`](https://github.com/HungLo2020/Quasar/tree/main/crates/vulkanic-gal) | Thin re-export of upstream wgpu, so games never import wgpu directly | [Architecture](architecture.md) |
 | [`quasar-frame`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-frame) | Recording transactions, target caching, acquire/present and offscreen renders | [Render submission](render-submission.md) |
-| [`quasar-render-2d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-2d) | Instanced quads, sprites, atlases, bitmap text, cameras and clipping | [Indexed 2D rendering](retro-rendering.md) |
+| [`quasar-render-2d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-2d) | Instanced quads, sprites, atlases, bitmap text, cameras, clipping, and light and shadows in 2D | [Indexed 2D rendering](retro-rendering.md), [2D light](tile-worlds.md#light-without-components) |
 | [`quasar-render-3d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-3d) | Meshes, lighting, materials, shadows, transparency, post effects, particles, record batches, models with your own shader | [3D lighting](lighting-3d.md) |
 | [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tilemap) | Versioned and Tiled maps, tile queries, tiles that pick their own edges, chunks of big worlds, atlases, animation and culled draw lists | [Big 2D worlds](tile-worlds.md), [Indexed 2D rendering](retro-rendering.md) |
 | [`quasar-text`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text) | Fonts, shaping, bidi, wrapping, caret/selection and glyph atlases | [Text](text.md) |

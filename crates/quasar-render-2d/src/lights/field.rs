@@ -1,13 +1,17 @@
-//! How light spreads through the tiles of a map, worked out on the CPU for
-//! the part of it that can be seen.
-use quasar_systems::tilemap::{Grid, SOLID};
-use quasar_tilemap::{CHUNK_SIZE, CLIMB, GID_MASK, PLATFORM, property};
+//! How light spreads through tiles, worked out on the CPU for the part of
+//! them that can be seen.
+use quasar_math::{Affine2, Affine3A, Mat4, Vec2, Vec3};
+use std::collections::BTreeMap;
 
 /// How many open tiles' worth of light a solid tile takes.
 const SOLID_COST: f32 = 3.5;
 const DIAGONAL: f32 = std::f32::consts::SQRT_2;
+/// Most tiles that are lit, along each side.
+pub(super) const MAX_TILES: i32 = 384;
+/// Tiles around the view whose light can shine into it.
+pub(super) const MARGIN: i32 = 24;
 
-/// Some of a map's tiles: left, top, and one past the right and bottom.
+/// Some of a world's tiles: left, top, and one past the right and bottom.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Region {
     pub least: [i32; 2],
@@ -15,6 +19,41 @@ pub struct Region {
 }
 
 impl Region {
+    /// The tiles that can be seen or whose light can. `to_clip` leads from
+    /// the world to the screen and `into` from the world into tiles, where
+    /// each tile is 1 wide and high. `None` if the camera doesn't look at them.
+    pub fn seen(to_clip: Mat4, into: Affine3A) -> Option<Self> {
+        let back = Mat4::from(into) * to_clip.inverse();
+        let mut least = Vec2::INFINITY;
+        let mut most = Vec2::NEG_INFINITY;
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            // Where the line of sight meets the plane of the map.
+            let near = back.project_point3(Vec3::new(x, y, 0.0));
+            let far = back.project_point3(Vec3::new(x, y, 1.0));
+            let part = near.z / (near.z - far.z);
+            let at = near + (far - near) * part;
+            if !at.is_finite() || !(0.0..=1.0).contains(&part) {
+                return None;
+            }
+            least = least.min(at.truncate());
+            most = most.max(at.truncate());
+        }
+        // In steps, so that not every move of the camera changes it.
+        let step = 8.0;
+        let ends = [0, 1].map(|i| {
+            let from = (least[i] / step).floor() * step;
+            let to = (most[i] / step).ceil() * step;
+            let from = (from.clamp(-1e9, 1e9) as i32).saturating_sub(MARGIN);
+            let to = (to.clamp(-1e9, 1e9) as i32).saturating_add(MARGIN);
+            let extra = (to - from - MAX_TILES).max(0) / 2;
+            [from + extra, to - extra]
+        });
+        Some(Self {
+            least: ends.map(|e| e[0]),
+            most: ends.map(|e| e[1]),
+        })
+    }
+
     pub fn size(&self) -> [usize; 2] {
         [0, 1].map(|i| (self.most[i] - self.least[i]).max(0) as usize)
     }
@@ -26,178 +65,113 @@ impl Region {
     }
 }
 
-/// What a kind of tile does to light.
+/// What a tile does to light. The default is an open place.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Kind {
-    /// What it gives off.
-    light: [f32; 3],
-    /// Keeps the sky out.
-    covers: bool,
-    /// Takes away much of the light that enters it.
-    solid: bool,
+pub struct TileLight {
+    /// What it gives off, as linear RGB.
+    pub light: [f32; 3],
+    /// Keeps the sky out, as a wall in the background does.
+    pub covers: bool,
+    /// Takes away much of the light that enters it, and throws shadows.
+    pub solid: bool,
 }
 
-/// `#rrggbb`, or `#aarrggbb` as Tiled writes it, as linear RGB.
-fn color(text: &str) -> Option<[f32; 3]> {
-    let hex = text.strip_prefix('#')?;
-    let hex = match hex.len() {
-        6 => hex,
-        8 => hex.get(2..)?,
-        _ => return None,
-    };
-    let number = u32::from_str_radix(hex, 16).ok()?;
-    Some([16, 8, 0].map(|shift| super::super::tilemap::linear((number >> shift) as u8)))
-}
-
-/// The tiles of a region as light sees them.
+/// A part of a world of tiles as light sees it.
+///
+/// A game reads its tiles into it with [`read`](Self::read), for the
+/// [`Region`] that can be seen, and only when that or a tile in it changed.
 #[derive(Default)]
-pub struct Cells {
-    /// The grid it was made from.
-    grid: Option<Grid>,
+pub struct LightTiles {
     region: Region,
-    /// By GID.
-    kinds: Vec<Kind>,
     /// What it takes to go into each place, in tiles.
     cost: Vec<f32>,
     /// Places that give off light, and how much.
     lit: Vec<(usize, [f32; 3])>,
     /// Places that nothing covers.
     open: Vec<bool>,
+    /// Daylight and the light of tiles, and what it was worked out for.
+    glow: Vec<[f32; 4]>,
+    glow_of: Option<([f32; 3], i32, f32)>,
 }
 
-impl Cells {
-    fn kinds_of(grid: &Grid) -> Vec<Kind> {
-        let count = grid.tilesets().last();
-        let mut kinds =
-            vec![Kind::default(); count.map_or(1, |s| s.first_gid + s.tile_count) as usize];
-        for set in grid.tilesets() {
-            for id in 0..set.tile_count {
-                let kind = &mut kinds[(set.first_gid + id) as usize];
-                kind.covers = true;
-                let Some(info) = set.tiles.get(&id) else {
-                    continue;
-                };
-                let get = |name| property(&info.properties, name);
-                let truth = |name| get(name).and_then(serde_json::Value::as_bool) == Some(true);
-                // One doesn't have to say that a ladder is no wall.
-                let thin = truth(PLATFORM) || truth(CLIMB);
-                let through = truth("see_through") || (thin && !truth(SOLID));
-                kind.covers = !through;
-                kind.solid = truth(SOLID) && !through;
-                let strength = get("light_strength").and_then(serde_json::Value::as_f64);
-                if let Some(light) = get("light").and_then(|v| color(v.as_str()?)) {
-                    let strength = strength.unwrap_or(1.0).max(0.0) as f32;
-                    kind.light = light.map(|v| v * strength);
-                }
-            }
+/// Takes the tiles of a [`LightTiles`].
+pub struct TileReader<'a> {
+    region: Region,
+    wide: usize,
+    cost: &'a mut [f32],
+    open: &'a mut [bool],
+    light: BTreeMap<usize, [f32; 3]>,
+}
+
+impl TileReader<'_> {
+    /// Adds the tile at `x`, `y` to what is there already: worlds can have
+    /// several layers. Tiles outside of the region are left out.
+    #[inline]
+    pub fn add(&mut self, x: i32, y: i32, tile: TileLight) {
+        let Region { least, most } = self.region;
+        if x < least[0] || y < least[1] || x >= most[0] || y >= most[1] {
+            return;
         }
-        kinds
+        let i = (y - least[1]) as usize * self.wide + (x - least[0]) as usize;
+        self.open[i] &= !tile.covers;
+        if tile.solid {
+            self.cost[i] = SOLID_COST;
+        }
+        if tile.light != [0.0; 3] {
+            let sum = self.light.entry(i).or_default();
+            *sum = [0, 1, 2].map(|c| sum[c].max(tile.light[c]));
+        }
+    }
+}
+
+impl LightTiles {
+    /// The part of the world that was read last.
+    pub fn region(&self) -> Region {
+        self.region
     }
 
-    /// Looks at the tiles again if they or the region changed; returns
-    /// whether that makes a difference to the light.
-    pub fn update(&mut self, grid: &Grid, region: Region) -> bool {
-        #[cfg(not(feature = "liquid"))]
-        let glows = false;
-        #[cfg(feature = "liquid")]
-        let lit = grid.liquid_rules().map_or_else(Vec::new, |rules| {
-            let kinds = rules.kinds.values();
-            kinds
-                .map(|kind| {
-                    let light = kind.light().map_or([0.0; 3], |c| {
-                        [0, 1, 2].map(|i| super::super::tilemap::linear(c[i]))
-                    });
-                    light.map(|v| v * kind.light_strength)
-                })
-                .collect()
-        });
-        #[cfg(feature = "liquid")]
-        let glows = lit.iter().any(|l| *l != [0.0; 3]);
-        let same = self.grid.as_ref().is_some_and(|g| {
-            g.same(grid) && (!glows || g.liquid_version() == grid.liquid_version())
-        });
-        if same && region == self.region {
-            return false;
-        }
-        // Which tiles there are only changes when the map is loaded again.
-        if self
-            .grid
-            .as_ref()
-            .is_none_or(|g| g.tilesets() != grid.tilesets())
-        {
-            self.kinds = Self::kinds_of(grid);
-        }
-        self.grid = Some(grid.clone());
+    /// Forgets the tiles and reads those of `region`: `tiles` adds each one
+    /// that isn't an open place. Returns whether that makes a difference to
+    /// the light.
+    pub fn read(&mut self, region: Region, tiles: impl FnOnce(&mut TileReader<'_>)) -> bool {
         let moved = std::mem::replace(&mut self.region, region) != region;
         let [wide, high] = region.size();
         let cost = std::mem::replace(&mut self.cost, vec![1.0; wide * high]);
         let open = std::mem::replace(&mut self.open, vec![true; wide * high]);
-        let mut light = std::collections::BTreeMap::<usize, [f32; 3]>::new();
-        let (left, top) = (
-            region.least[0].div_euclid(CHUNK_SIZE),
-            region.least[1].div_euclid(CHUNK_SIZE),
-        );
-        let (right, bottom) = (
-            (region.most[0] - 1).div_euclid(CHUNK_SIZE),
-            (region.most[1] - 1).div_euclid(CHUNK_SIZE),
-        );
-        for (index, layer) in grid.layers().iter().enumerate() {
-            // Far mountains and near leaves are not in the way.
-            if !layer.visible || layer.parallax != [1.0; 2] {
-                continue;
-            }
-            for at in (top..=bottom).flat_map(|y| (left..=right).map(move |x| (x, y))) {
-                let Some(chunk) = grid.chunk_tiles(index, at) else {
-                    continue;
-                };
-                let corner = [at.0 * CHUNK_SIZE, at.1 * CHUNK_SIZE];
-                let own = Region {
-                    least: corner,
-                    most: corner.map(|v| v + CHUNK_SIZE),
-                };
-                let part = region.overlap(&own);
-                for y in part.least[1]..part.most[1] {
-                    let row = ((y - corner[1]) * CHUNK_SIZE - corner[0]) as isize;
-                    let out = (y - region.least[1]) as usize * wide;
-                    for x in part.least[0]..part.most[0] {
-                        let gid = chunk[(row + x as isize) as usize] & GID_MASK;
-                        if gid == 0 {
-                            continue;
-                        }
-                        let kind = self.kinds.get(gid as usize).copied().unwrap_or_default();
-                        let i = out + (x - region.least[0]) as usize;
-                        self.open[i] &= !kind.covers;
-                        if kind.solid || (layer.solid && kind.covers) {
-                            self.cost[i] = SOLID_COST;
-                        }
-                        if kind.light != [0.0; 3] {
-                            let sum = light.entry(i).or_default();
-                            *sum = [0, 1, 2].map(|c| sum[c].max(kind.light[c]));
-                        }
-                    }
-                }
-            }
-        }
-        #[cfg(feature = "liquid")]
-        let all = (region.least[1]..region.most[1])
-            .flat_map(|y| (region.least[0]..region.most[0]).map(move |x| (x, y)));
-        #[cfg(feature = "liquid")]
-        for (i, (x, y)) in all.enumerate().filter(|_| glows) {
-            let liquid = grid.liquid(x, y);
-            let light_of = lit.get(usize::from(liquid.kind()).wrapping_sub(1));
-            if let Some(own) = light_of.filter(|l| **l != [0.0; 3]) {
-                let sum = light.entry(i).or_default();
-                let part = liquid.part().sqrt();
-                *sum = [0, 1, 2].map(|c| sum[c].max(own[c] * part));
-            }
-        }
-        let lit = std::mem::replace(&mut self.lit, light.into_iter().collect());
+        let mut reader = TileReader {
+            region,
+            wide,
+            cost: &mut self.cost,
+            open: &mut self.open,
+            light: BTreeMap::new(),
+        };
+        tiles(&mut reader);
+        let light = reader.light.into_iter().collect();
+        let lit = std::mem::replace(&mut self.lit, light);
         // Often only something moved that light doesn't care for.
-        moved || cost != self.cost || open != self.open || lit != self.lit
+        let changed = moved || cost != self.cost || open != self.open || lit != self.lit;
+        if changed {
+            self.glow_of = None;
+        }
+        changed
+    }
+
+    /// The light of the sky and of the tiles in every place, row by row. The
+    /// sky is seen down to the row `deepest`; what light is left after
+    /// `reach` open tiles is too little to see.
+    pub(super) fn glow(&mut self, sky: [f32; 3], deepest: i32, reach: f32) -> &[[f32; 4]] {
+        let glow_of = Some((sky, deepest, reach));
+        if self.glow_of != glow_of {
+            let mut glow = std::mem::take(&mut self.glow);
+            self.spread_glow(sky, deepest, reach, &mut glow);
+            self.glow = glow;
+            self.glow_of = glow_of;
+        }
+        &self.glow
     }
 
     /// Whether light can't pass a place.
-    pub fn stops(&self, x: i32, y: i32) -> bool {
+    pub(super) fn stops(&self, x: i32, y: i32) -> bool {
         let [wide, high] = self.region.size();
         let (x, y) = (x - self.region.least[0], y - self.region.least[1]);
         x >= 0
@@ -207,10 +181,7 @@ impl Cells {
             && self.cost[y as usize * wide + x as usize] > 1.0
     }
 
-    /// The light of the sky and of the tiles in every place. The sky is seen
-    /// down to the row `deepest`; what light is left after `reach` open
-    /// tiles is too little to see.
-    pub fn glow(&self, sky: [f32; 3], deepest: i32, reach: f32, out: &mut Vec<[f32; 4]>) {
+    fn spread_glow(&self, sky: [f32; 3], deepest: i32, reach: f32, out: &mut Vec<[f32; 4]>) {
         let [wide, high] = self.region.size();
         out.clear();
         out.resize(wide * high, [0.0; 4]);
@@ -249,7 +220,7 @@ impl Cells {
 
     /// Adds a light at `at` (in tiles) that goes around walls, as far as
     /// `range` tiles, to `out`, which is as large as the region.
-    pub fn spread(&self, at: [f32; 2], range: f32, light: [f32; 3], out: &mut [[f32; 4]]) {
+    pub(super) fn spread(&self, at: [f32; 2], range: f32, light: [f32; 3], out: &mut [[f32; 4]]) {
         let reach = range.ceil() as i32 + 1;
         let middle = at.map(|v| v.floor() as i32);
         let window = self.region.overlap(&Region {
@@ -322,7 +293,7 @@ impl Cells {
 }
 
 /// How much of a light is left at a part of its range.
-pub fn fade(part: f32) -> f32 {
+pub(super) fn fade(part: f32) -> f32 {
     let left = (1.0 - part * part).clamp(0.0, 1.0);
     if part.is_finite() { left * left } else { 0.0 }
 }
@@ -378,15 +349,15 @@ fn sweep(wide: usize, high: usize, mut step: impl FnMut(usize, usize, bool) -> b
 
 /// A box that throws a shadow, as a way from the world into it, where it
 /// goes from -0.5 to 0.5.
-pub type Blocker = quasar_math::Affine2;
+pub(super) type Blocker = Affine2;
 
 /// How far light gets from `at` in the direction `toward`, both in the
 /// world, before a tile or a box stops it.
-pub fn ray(
-    at: quasar_math::Vec2,
-    toward: quasar_math::Vec2,
+pub(super) fn ray(
+    at: Vec2,
+    toward: Vec2,
     range: f32,
-    tiles: Option<(&Cells, quasar_math::Affine2)>,
+    tiles: Option<(&LightTiles, Affine2)>,
     boxes: &[Blocker],
 ) -> f32 {
     let mut far = range;
@@ -446,69 +417,86 @@ pub fn ray(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quasar_math::{Affine2, Vec2};
-    use quasar_tilemap::Map;
+
+    const SOLID: TileLight = TileLight {
+        light: [0.0; 3],
+        covers: true,
+        solid: true,
+    };
+    const WALL: TileLight = TileLight {
+        solid: false,
+        ..SOLID
+    };
 
     /// `#` is a solid tile, `w` a wall behind, `*` lava, anything else is
     /// open.
-    fn cells(rows: &[&str]) -> Cells {
-        let (wide, high) = (rows[0].len(), rows.len());
-        let gids: Vec<u32> = rows
-            .iter()
-            .flat_map(|r| r.bytes())
-            .map(|b| match b {
-                b'#' => 1,
-                b'w' => 2,
-                b'*' => 3,
-                _ => 0,
-            })
-            .collect();
-        let map: Map = serde_json::from_value(serde_json::json!({
-            "quasar_version": 1, "tile_width": 8, "tile_height": 8, "width": wide, "height": high,
-            "tilesets": [{
-                "first_gid": 1, "name": "t", "image": "t.png", "image_width": 24,
-                "image_height": 8, "tile_width": 8, "tile_height": 8, "columns": 3,
-                "tile_count": 3,
-                "tiles": {
-                    "0": {"properties": [{"name": "solid", "type": "bool", "value": true}]},
-                    "2": {"properties": [
-                        {"name": "light", "type": "color", "value": "#ffff0000"},
-                        {"name": "light_strength", "type": "float", "value": 0.5}]}
-                }
-            }],
-            "layers": [{"id": 1, "name": "l", "content": {"kind": "tiles", "chunks":
-                [{"x": 0, "y": 0, "width": wide, "height": high, "cells": gids}]}}]
-        }))
-        .unwrap();
-        let mut cells = Cells::default();
+    fn cells(rows: &[&str]) -> LightTiles {
         let region = Region {
             least: [0, 0],
-            most: [wide as i32, high as i32],
+            most: [rows[0].len() as i32, rows.len() as i32],
         };
-        let grid = Grid::new(&map, SOLID).unwrap();
-        assert!(cells.update(&grid, region) && !cells.update(&grid, region));
-        cells
+        let mut tiles = LightTiles::default();
+        let read = |reader: &mut TileReader<'_>| {
+            for (y, row) in (0..).zip(rows) {
+                for (x, tile) in (0..).zip(row.bytes()) {
+                    let tile = match tile {
+                        b'#' => SOLID,
+                        b'w' => WALL,
+                        b'*' => TileLight {
+                            light: [0.5, 0.0, 0.0],
+                            ..WALL
+                        },
+                        _ => continue,
+                    };
+                    reader.add(x, y, tile);
+                }
+            }
+        };
+        assert!(tiles.read(region, read) && !tiles.read(region, read));
+        tiles
+    }
+
+    #[test]
+    fn layers_add_up_and_tiles_outside_are_left_out() {
+        let mut tiles = LightTiles::default();
+        let region = Region {
+            least: [-2, 5],
+            most: [0, 7],
+        };
+        let lamp = |light| TileLight {
+            light,
+            ..Default::default()
+        };
+        assert!(tiles.read(region, |r| {
+            r.add(-1, 5, WALL);
+            r.add(-1, 5, lamp([0.5, 0.0, 0.1]));
+            r.add(-1, 5, lamp([0.2, 0.3, 0.0]));
+            for (x, y) in [(-3, 5), (0, 5), (-1, 4), (-1, 7)] {
+                r.add(x, y, SOLID);
+            }
+        }));
+        assert_eq!(tiles.open, [true, false, true, true]);
+        assert_eq!(tiles.cost, [1.0; 4]);
+        assert_eq!(tiles.lit, [(1, [0.5, 0.3, 0.1])]);
     }
 
     #[test]
     fn daylight_falls_where_nothing_is_and_shines_a_little_way_in() {
-        let cells = cells(&["......", "###w##", "###w##", "###w##", "......"]);
-        let mut out = Vec::new();
-        cells.glow([1.0; 3], 100, 8.0, &mut out);
+        let mut cells = cells(&["......", "###w##", "###w##", "###w##", "......"]);
+        let out = cells.glow([1.0; 3], 100, 8.0).to_vec();
         let at = |x: usize, y: usize| out[y * 6 + x][0];
         assert_eq!((at(0, 0), at(5, 4)), (1.0, 1.0));
         assert!(at(3, 1) > at(3, 2) && at(3, 2) > 0.3, "{}", at(3, 2));
         assert!(at(0, 1) < at(3, 1) && at(0, 1) > 0.0);
         // Underground.
-        cells.glow([1.0; 3], 4, 8.0, &mut out);
+        let out = cells.glow([1.0; 3], 4, 8.0).to_vec();
         assert!(out[4 * 6][0] < 0.5);
     }
 
     #[test]
     fn tiles_can_give_light() {
-        let cells = cells(&["wwwww", "ww*ww", "wwwww"]);
-        let mut out = Vec::new();
-        cells.glow([1.0; 3], 100, 8.0, &mut out);
+        let mut cells = cells(&["wwwww", "ww*ww", "wwwww"]);
+        let out = cells.glow([1.0; 3], 100, 8.0).to_vec();
         assert_eq!(out[7][..3], [0.5, 0.0, 0.0]);
         assert!(out[6][0] > 0.3 && out[6][0] < 0.5 && out[5][0] < out[6][0]);
     }
@@ -594,17 +582,30 @@ mod tests {
             })
             .collect();
         let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-        let cells = cells(&rows);
-        let mut out = Vec::new();
+        let mut cells = cells(&rows);
         let start = std::time::Instant::now();
         for _ in 0..50 {
-            cells.glow([1.0; 3], 20, 16.0, &mut out);
+            cells.glow_of = None;
+            cells.glow([1.0; 3], 20, 16.0);
         }
+        let mut out = cells.glow.clone();
         println!("glow {:.3} ms", start.elapsed().as_secs_f64() * 20.0);
         let start = std::time::Instant::now();
         for i in 0..50 {
             cells.spread([90.5 + i as f32 * 0.1, 60.0], 12.0, [1.0; 3], &mut out);
         }
         println!("one torch {:.3} ms", start.elapsed().as_secs_f64() * 20.0);
+    }
+
+    #[test]
+    fn the_region_is_what_the_camera_sees_and_a_margin() {
+        let view = Mat4::from_translation(Vec3::new(-100.0, 50.0, -10.0));
+        let projection = quasar_math::orthographic(-20.0, 20.0, -10.0, 10.0, 0.0, 100.0);
+        let to_clip = projection.unwrap() * view;
+        // Tiles of 2 units, Y down.
+        let into = Affine3A::from_scale(Vec3::new(0.5, -0.5, 1.0));
+        let region = Region::seen(to_clip, into).unwrap();
+        assert_eq!(region.least, [40 - MARGIN, 16 - MARGIN]);
+        assert_eq!(region.most, [64 + MARGIN, 32 + MARGIN]);
     }
 }
