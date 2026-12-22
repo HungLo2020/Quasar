@@ -203,6 +203,13 @@ struct Part {
     children: BTreeMap<String, Part>,
 }
 
+/// The content was loaded, for the first time or again after a change (an
+/// event). A game that makes something of its own out of the records does it
+/// in an observer: `app.add_observer(|_: On<ContentLoaded>, content:
+/// Res<Content>| …)`. That has happened before anything else sees them.
+#[derive(Event, Clone, Copy, Debug)]
+pub struct ContentLoaded;
+
 /// The game's content (a resource).
 #[derive(Resource)]
 pub struct Content {
@@ -592,9 +599,15 @@ pub fn reload(world: &mut World) -> Result<(), String> {
     };
     content.problem = None;
     let old = std::mem::replace(&mut content.now, new.clone());
-    if old.kinds == new.kinds {
-        return Ok(());
+    if old.kinds != new.kinds {
+        change_all(world, &types, &old, &new);
     }
+    world.trigger(ContentLoaded);
+    Ok(())
+}
+
+/// Changes what is there already from the kinds as they were to what they are.
+fn change_all(world: &mut World, types: &TypeRegistry, old: &Loaded, new: &Loaded) {
     let mut all = world.query_filtered::<(Entity, &Kind), Allow<quasar_components::Resting>>();
     let all: Vec<_> = all.iter(world).map(|(e, k)| (e, k.clone())).collect();
     for (entity, kind) in all {
@@ -602,14 +615,13 @@ pub fn reload(world: &mut World) -> Result<(), String> {
         match (before, after) {
             (Some(before), Some(after)) if kind.is_whole() => {
                 if before != after && !is_copy(world, entity) {
-                    after.change(before, world, &types, entity);
+                    after.change(before, world, types, entity);
                 }
             }
             // There was no file with that name until now.
             _ => complete(world, entity),
         }
     }
-    Ok(())
 }
 
 /// Copies get everything from the one they are copies of.

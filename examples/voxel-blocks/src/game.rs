@@ -3,8 +3,8 @@
 //!
 //! `scenes/main.scene.json` holds the block world, the player, the camera
 //! and the light. The engine loads, lights, meshes and draws the blocks.
-use crate::content::Content;
-use crate::creatures::{self, Creature, Gate, Herd, JustCame, Settled, Traveller};
+use crate::content::{self, Content};
+use crate::creatures::{self, Gate, Herd, JustCame, Settled, Traveller};
 use crate::menu::{self, Screen};
 use crate::settings::Settings;
 use crate::showcase::FLOW_INTERVAL;
@@ -12,8 +12,8 @@ use crate::terrain::{Shape, Terrain};
 use crate::world::{self, EDGE, Player, Rules, Site, Steering, Water};
 use crate::{BlocksError, Result, hud};
 use quasar_components::{
-    AssetRoot, Camera, ComponentsPlugin, Elsewhere, InLevel, Light, Look, Mine, Origins,
-    Projection, Resting, ShaderPack, Transform, ViewedLevel,
+    AssetRoot, BehaviourSystems, Camera, ComponentsPlugin, Elsewhere, InLevel, Light, Look, Mine,
+    Origins, Projection, Resting, ShaderPack, Transform, ViewedLevel,
 };
 use quasar_ecs::query::Allow;
 use quasar_input::{Key, MouseButton};
@@ -23,6 +23,7 @@ use quasar_reflect::TypeRegistry;
 use quasar_render_graph::standard::{StandardRenderPlugin, VoxelDrawing};
 use quasar_runtime::prelude::*;
 use quasar_scene::Scene;
+use quasar_systems::content::{Content as Files, ContentLoaded, ContentPlugin};
 use quasar_systems::multiplayer::{
     Multiplayer, MultiplayerAppExt, MultiplayerPlugin, MultiplayerSettings, Replica, decides,
 };
@@ -33,13 +34,14 @@ use quasar_systems::voxel::{
 use quasar_voxel_world::live::VoxelSetup;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 /// The game as a plugin, for the window, the editor, servers and tests.
 #[derive(Clone)]
 pub struct VoxelBlocks {
     pub settings: Settings,
-    pub content: Arc<Content>,
+    /// The blocks. Another one when their files change.
+    pub content: Arc<RwLock<Arc<Content>>>,
     /// Whether anyone looks at it. A server doesn't draw.
     pub draws: bool,
     /// Whether the numbers and the hotbar are on the screen.
@@ -49,7 +51,7 @@ pub struct VoxelBlocks {
 impl VoxelBlocks {
     /// The game that the command line asks for.
     pub fn new(settings: Settings) -> Result<Self> {
-        let content = Arc::new(settings.content()?);
+        let content = Arc::new(RwLock::new(Arc::new(settings.content()?)));
         Ok(Self {
             settings,
             content,
@@ -119,7 +121,8 @@ impl VoxelBlocks {
             "mountains" => Shape::tall(),
             _ => Shape::classic(),
         };
-        world::setup(&self.content, shape, world.seed, self.settings.far_layered)
+        let content = self.content.read().expect("nobody fails with it").clone();
+        world::setup(&content, shape, world.seed, self.settings.far_layered)
     }
 }
 
@@ -140,6 +143,16 @@ impl Game {
     }
 }
 
+/// What the files say about the blocks now counts for new block worlds; the
+/// engine starts the old ones again if it is something else than before.
+fn take_content(_: On<ContentLoaded>, files: Res<Files>, game: Res<Game>) {
+    let mut now = game.0.content.write().expect("nobody fails with it");
+    match Content::from_engine(&files) {
+        Ok(new) => *now = Arc::new(new.like(&now)),
+        Err(e) => eprintln!("voxel-blocks: {e}"),
+    }
+}
+
 /// Shows a world that was opened from the menu as the command line asks.
 pub(crate) fn show_opened(world: &mut World) {
     let settings = world.resource::<Game>().0.settings.clone();
@@ -155,6 +168,13 @@ impl Plugin for VoxelBlocks {
             .add_plugins(ComponentsPlugin::default())
             .insert_resource(AssetRoot(folder.join("assets")))
             .add_plugins((VoxelPlugin, ScenesPlugin::new(folder.join("scenes"))));
+        let mut packs = ContentPlugin::new().with_folder(content::BASE).watched();
+        for pack in &self.settings.packs {
+            let pack = std::path::absolute(pack).unwrap_or_else(|_| pack.clone());
+            packs = packs.with_folder(pack);
+        }
+        app.add_plugins(packs).add_observer(take_content);
+        creatures::add(app);
         app.add_plugins(MultiplayerPlugin {
             settings: MultiplayerSettings {
                 // Of creatures, for example. Blocks see to it themselves.
@@ -198,16 +218,18 @@ impl Plugin for VoxelBlocks {
             .init_resource::<Day>()
             .init_resource::<Settled>()
             .insert_resource(Herd(self.settings.creatures.unwrap_or(0)))
+            .configure_sets(
+                FixedTick,
+                BehaviourSystems.run_if(in_state(Screen::Playing)),
+            )
             .add_systems(
                 FixedTick,
                 (
-                    steer,
-                    play,
-                    (creatures::wander, creatures::pass_gates)
-                        .chain()
+                    (steer, play).chain().before(BehaviourSystems),
+                    creatures::pass_gates
+                        .after(BehaviourSystems)
                         .run_if(decides),
                 )
-                    .chain()
                     .run_if(in_state(Screen::Playing)),
             )
             .add_systems(
@@ -251,7 +273,6 @@ impl Plugin for VoxelBlocks {
             .with_default::<Steering>()
             .register_component::<Gate>()
             .with_default::<Gate>()
-            .register_component::<Creature>()
             .register_component::<Traveller>()
             .register_component::<JustCame>();
     }

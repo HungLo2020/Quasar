@@ -1,9 +1,12 @@
 //! Engine gate 1: the voxel fixture's 20 Hz server tick on quasar-runtime
 //! replays bit-identically across runs and worker thread counts.
 
+use quasar_components::{Transform, Turn};
+use quasar_ecs::prelude::*;
 use quasar_runtime::determinism::state_hash;
 use quasar_runtime::prelude::*;
-use voxel_blocks::server::{Mob, Mobs, ServerSettings, run_ticks};
+use voxel_blocks::creatures::Breeds;
+use voxel_blocks::server::{ServerSettings, run_ticks};
 
 const TICKS: u64 = 400;
 
@@ -70,27 +73,17 @@ fn server_ticks_replay_across_runs_and_thread_counts() {
 }
 
 #[test]
-fn mobs_live_spawn_and_despawn_in_order() {
+fn mice_come_and_go() {
     let mut app = run_ticks(settings(2), TICKS);
     let world = app.world_mut();
-    let order: Vec<_> = world.resource::<EntityOrder<Mobs>>().iter().collect();
-    assert!(order.len() >= 5, "only {} mobs", order.len());
-    let ids: Vec<u32> = order
-        .iter()
-        .map(|&e| world.get::<NetworkId>(e).unwrap().0)
-        .collect();
-    // Insertion order is network-ID order (IDs are allocated at spawn).
-    assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
-    // Some mobs despawned along the way (IDs are never reused).
-    let issued = world.resource::<NetworkIds>().peek().0;
-    assert!(
-        issued as usize > ids.len() + 1,
-        "no despawns: {issued} issued"
-    );
-    // Every mob stands inside the world.
-    let mut mobs = world.query::<&Mob>();
-    for mob in mobs.iter(world) {
-        assert!((0.0..256.0).contains(&mob.position[1]), "{mob:?}");
+    let mut mice = world.query_filtered::<(&Turn, &Transform), With<Breeds>>();
+    let mice: Vec<_> = mice.iter(world).collect();
+    assert!(mice.len() >= 5, "only {} mice", mice.len());
+    // Turns are never given out again, so some are gone.
+    let last = mice.iter().map(|(turn, _)| turn.0).max().unwrap();
+    assert!(last as usize > mice.len() + 1, "all {last} still live");
+    for (_, at) in mice {
+        assert!((0.0..256.0).contains(&at.translation.y), "{at:?}");
     }
 }
 

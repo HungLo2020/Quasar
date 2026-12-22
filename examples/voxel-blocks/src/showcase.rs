@@ -5,7 +5,7 @@
 //! random variants and offsets (`VariantModels`), a biome map in a
 //! lower-resolution channel that tints the grass, and a custom vertex format
 //! that carries the coloured light to the GPU.
-use crate::content::{Content, tex};
+use crate::content::Content;
 use crate::world::{EDGE, Player, Site};
 use quasar_math::{IVec3, Vec3};
 use quasar_voxel::{AIR, EditBatch, Layer, Orientation, Snapshot};
@@ -66,23 +66,20 @@ pub struct ShowcaseModels<'a> {
 
 impl<'a> ShowcaseModels<'a> {
     pub fn new(content: &'a Content, biome: &'a Snapshot<u8>) -> Self {
-        let b = content.blocks;
-        let p = content.plants;
-        let variants = VariantModels::new(
+        let mut variants = VariantModels::new(
             CatalogModels {
                 catalog: &content.catalog,
                 library: &content.library,
             },
             &content.library,
             PLANT_SEED,
-        )
-        .variants(b.tuft, &[(3, p.tuft_short), (1, p.tuft_tall)])
-        .jitter(b.tuft, Vec3::new(0.3, 0.0, 0.3))
-        .variants(
-            b.flower,
-            &[(2, p.flower_red), (2, p.flower_yellow), (1, p.flower_blue)],
-        )
-        .jitter(b.flower, Vec3::new(0.25, 0.0, 0.25));
+        );
+        for plant in &content.plants {
+            let moves = Vec3::new(plant.moves, 0.0, plant.moves);
+            variants = variants
+                .variants(plant.block, &plant.looks)
+                .jitter(plant.block, moves);
+        }
         Self {
             variants,
             content,
@@ -111,9 +108,9 @@ impl ModelSource for ShowcaseModels<'_> {
         let local = position - self.biome.coord() * EDGE;
         let tint = grass_tint(self.biome.at(local.x, local.y, local.z));
         for q in &mut out[start..] {
-            if q.material == tex::GRASS_TOP {
+            if q.material == self.content.faces.grass_top {
                 // Grass tops take the biome's colour over a grey tile.
-                q.material = tex::GRASS_GREY;
+                q.material = self.content.faces.grass_grey;
                 q.tint = tint;
             } else if block == b.tuft {
                 q.tint = tint;
@@ -180,9 +177,9 @@ pub fn mesh_fluids(content: &Content, input: FluidSnapshots<'_>, out: &mut dyn M
     let styles = [
         None,
         Some(FluidStyle {
-            still: tex::WATER,
-            flowing: tex::WATER_FLOW,
-            side: tex::WATER,
+            still: content.faces.water,
+            flowing: content.faces.water_flow,
+            side: content.faces.water,
             layer: Layer::Translucent,
         }),
     ];

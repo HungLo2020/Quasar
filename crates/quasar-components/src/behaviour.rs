@@ -64,7 +64,9 @@
 //!   before began.
 //!
 //! All turns are taken in [`BehaviourSystems`], in `FixedTick`. A system that
-//! must come first is added with `.before(BehaviourSystems)`.
+//! must come first is added with `.before(BehaviourSystems)`. In a schedule that
+//! runs in the order things were added, the turns come where the first
+//! behaviour was added.
 use crate::level::Resting;
 use crate::multiplayer::Replica;
 use quasar_core::Rng;
@@ -385,6 +387,7 @@ fn types(app: &mut App) -> &mut TypeRegistry {
 fn add<C: Component>(app: &mut App, mut act: BoxedSystem<In<Entity>>, at: Option<usize>) {
     let world = app.world_mut();
     let name = short_name(std::any::type_name::<C>());
+    let component = world.register_component::<C>();
     if let Err(error) = world.try_register_required_components::<C, Turn>()
         && !matches!(
             error,
@@ -394,7 +397,8 @@ fn add<C: Component>(app: &mut App, mut act: BoxedSystem<In<Entity>>, at: Option
         panic!("add the behaviour {name} before anything has it: {error}");
     }
     act.initialize(world);
-    let component = world.register_component::<C>();
+    let is_first =
+        !world.contains_resource::<Behaviours>() || world.resource::<Behaviours>().steps.is_empty();
     let mut behaviours = world.get_resource_or_init::<Behaviours>();
     let at = at.unwrap_or(behaviours.steps.len());
     let step = Step {
@@ -408,6 +412,10 @@ fn add<C: Component>(app: &mut App, mut act: BoxedSystem<In<Entity>>, at: Option
     };
     behaviours.steps.insert(at, step);
     behaviours.known.clear();
+    if is_first {
+        app.init_resource::<Turns>().init_resource::<Queue>();
+        app.add_systems(FixedTick, run_once.in_set(BehaviourSystems));
+    }
 }
 
 /// Sets behaviours up.
@@ -425,12 +433,6 @@ pub(crate) fn add_to(app: &mut App) {
         .register_component::<Dice>()
         .with_default::<Dice>()
         .register_resource::<Turns>();
-    app.add_systems(
-        FixedTick,
-        run_once
-            .run_if(|all: Res<Behaviours>| !all.steps.is_empty())
-            .in_set(BehaviourSystems),
-    );
     #[cfg(feature = "tools")]
     tools::add(app);
 }

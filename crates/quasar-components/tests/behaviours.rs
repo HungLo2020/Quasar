@@ -307,3 +307,17 @@ fn a_behaviour_comes_from_a_file_by_name() {
         });
     assert_eq!(tick(&mut app), ["me eat"]);
 }
+
+#[test]
+fn in_an_ordered_schedule_the_turns_come_where_the_first_behaviour_was_added() {
+    let mut app = App::new();
+    app.set_schedule_mode(FixedTick, ScheduleMode::Ordered)
+        .add_plugins(ComponentsPlugin::default())
+        .init_resource::<Log>()
+        .add_systems(FixedTick, |mut log: ResMut<Log>| log.0.push("dawn".into()))
+        .add_behaviour::<Eat, _>(eat)
+        .add_systems(FixedTick, |mut log: ResMut<Log>| log.0.push("dusk".into()))
+        .add_behaviour::<Walk, _>(walk);
+    app.world_mut().spawn((name("cow"), Walk, Eat));
+    assert_eq!(tick(&mut app), ["dawn", "cow eat", "cow walk", "dusk"]);
+}

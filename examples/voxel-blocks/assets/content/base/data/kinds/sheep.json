@@ -1,0 +1,17 @@
+{
+  "components": {
+    "Transform": {"scale": [0.6, 0.7, 0.8]},
+    "Mesh": {"color": [0.85, 0.83, 0.78, 1]},
+    "Wanders": {"pace": 1.2, "turns": 200},
+    "Falls": null,
+    "Walks": null
+  },
+  "children": {
+    "head": {
+      "components": {
+        "Transform": {"translation": [0, 0.35, -0.6], "scale": [0.55, 0.5, 0.4]},
+        "Mesh": {"color": [0.3, 0.26, 0.24, 1]}
+      }
+    }
+  }
+}

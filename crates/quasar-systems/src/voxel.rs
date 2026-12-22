@@ -662,7 +662,9 @@ fn load(
         match made {
             Ok(mut new) => {
                 step(&mut new, world, at, viewers, wait);
-                entity.insert(new).remove::<VoxelProblem>();
+                // Taken away first, so that it counts as `Added`: what a game
+                // knows about it is about another world now.
+                entity.remove::<(Voxels, VoxelProblem)>().insert(new);
             }
             Err(e) => {
                 if problem.is_none_or(|p| p.0 != e) {

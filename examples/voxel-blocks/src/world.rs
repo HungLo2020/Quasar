@@ -656,6 +656,7 @@ pub fn setup(
         seed,
         block: ch.block,
         blocks: content.blocks,
+        faces: content.faces,
         shape,
         showcase: showcase.map(|s| ShowcaseTerrain {
             level: s.level,

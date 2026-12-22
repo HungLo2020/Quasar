@@ -17,6 +17,7 @@ desktop = [
   "quasar-runtime/desktop",
   "quasar-render-graph/window",
   "quasar-scene/tools",
+  "quasar-systems/content-tools",
   "quasar-systems/multiplayer-tools",
   "quasar-systems/save-tools",
   "quasar-systems/voxel-tools",
@@ -42,7 +43,7 @@ quasar-reflect.workspace = true
 quasar-render-graph = { workspace = true, features = ["saves", "standard", "voxel"] }
 quasar-scene = { workspace = true, features = ["ecs"] }
 quasar-storage.workspace = true
-quasar-systems = { workspace = true, features = ["multiplayer", "saves", "voxel"] }
+quasar-systems = { workspace = true, features = ["content", "multiplayer", "saves", "voxel"] }
 quasar-tools = { workspace = true, optional = true }
 quasar-voxel = { workspace = true, features = ["jobs"] }
 quasar-voxel-mesh = { workspace = true, features = ["jobs"] }
@@ -50,6 +51,7 @@ quasar-voxel-view.workspace = true
 quasar-voxel-world = { workspace = true, features = ["live"] }
 quasar-window = { workspace = true, optional = true }
 serde.workspace = true
+serde_json.workspace = true
 
 [[bin]]
 name = "voxel-blocks"
@@ -62,5 +64,4 @@ quasar-test.workspace = true
 tempfile.workspace = true
 quasar-editor = { workspace = true, features = ["voxel", "gui"] }
 quasar-render-voxel = { workspace = true, features = ["vulkan"] }
-serde_json.workspace = true
 quasar-ui.workspace = true
