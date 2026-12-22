@@ -1,0 +1,710 @@
+//! The program without its window: state, commands and interface.
+use crate::notes::Notes;
+use quasar_desktop::{Appearance, Pick, PickKind, PickRequest, Picker};
+use quasar_ui::menu::{Menu, MenuBar, MenuEvent, MenuItem};
+use quasar_ui::{
+    ActionId, Anchor, Color, Edges, Icon, Layer, LayoutItem, Length, NodeId, NodeStyle,
+    PanelLayout, Rect, StackDirection, TextMeasure, TextStyle, Theme, Tooltip, Ui, UiEvent,
+    UiInput, UiResult, UiText, UiValue, Vec2, Widget, WidgetColors,
+};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+const ROW: f32 = 30.0;
+/// What the start page offers: a name, an icon and the first text.
+const TEMPLATES: [(&str, &str, &str); 4] = [
+    ("Empty note", "file-new", ""),
+    ("Shopping list", "list", "Shopping\n\n- \n- \n- "),
+    ("Meeting", "user", "Meeting\n\nWho:\n\nWhat we decided:\n"),
+    ("Journal", "edit", "Today\n\n"),
+];
+
+/// Dark, light, or whatever the desktop uses.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    #[default]
+    Desktop,
+    Dark,
+    Light,
+}
+
+/// What is remembered between runs, apart from the notes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub look: Look,
+    pub text_size: f64,
+    pub settings_open: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            look: Look::Desktop,
+            text_size: 15.0,
+            settings_open: false,
+        }
+    }
+}
+
+/// What the program was asked to pick a file for.
+enum Asked {
+    Import,
+    Export,
+}
+
+pub struct App {
+    pub notes: Notes,
+    pub settings: Settings,
+    /// The open note; `None` shows the start page.
+    pub selected: Option<usize>,
+    /// The last thing that happened, at the bottom of the window.
+    pub status: String,
+    pub quit: bool,
+    pub picker: Picker,
+    appearance: Appearance,
+    pick: Option<(Asked, Pick)>,
+    /// Called from another thread when a picker is answered.
+    wake: Arc<dyn Fn() + Send + Sync>,
+    /// The window a picker belongs to (`GameWindow::portal_parent`).
+    pub window_name: Option<String>,
+    ui: Ui,
+    menu: MenuBar,
+    /// Give the note the keyboard: it was just opened, or a menu or button
+    /// has done its work.
+    to_editor: bool,
+    /// The interface no longer shows the state.
+    stale: bool,
+    /// Commands of the buttons in the interface; the action is the index.
+    commands: Vec<String>,
+    editor: Option<NodeId>,
+    text_size: Option<NodeId>,
+    look: Option<NodeId>,
+    settings_heading: Option<NodeId>,
+}
+
+impl App {
+    pub fn new(folder: impl Into<PathBuf>, settings: Settings) -> std::io::Result<Self> {
+        let notes = Notes::open(folder)?;
+        Ok(Self {
+            selected: (!notes.list.is_empty()).then_some(0),
+            notes,
+            settings,
+            status: String::new(),
+            quit: false,
+            picker: Picker::system(),
+            appearance: Appearance::default(),
+            pick: None,
+            wake: Arc::new(|| {}),
+            window_name: None,
+            ui: Ui::new(Theme::modern()),
+            menu: MenuBar::default(),
+            to_editor: true,
+            stale: true,
+            commands: Vec::new(),
+            editor: None,
+            text_size: None,
+            look: None,
+            settings_heading: None,
+        })
+    }
+
+    pub fn ui(&self) -> &Ui {
+        &self.ui
+    }
+    pub fn ui_mut(&mut self) -> &mut Ui {
+        &mut self.ui
+    }
+    pub fn set_wake(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.wake = Arc::new(wake);
+    }
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.stale |= self.appearance != appearance;
+        self.appearance = appearance;
+    }
+
+    /// Does one command, as the menu, a button, a shortcut or a script line
+    /// would. Returns whether there is such a command.
+    pub fn act(&mut self, command: &str) -> bool {
+        let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
+        let number = rest.trim().parse::<usize>().ok();
+        self.stale = true;
+        self.status.clear();
+        match (name, number) {
+            ("new", _) => {
+                let text = number.and_then(|i| TEMPLATES.get(i)).map_or("", |t| t.2);
+                self.selected = Some(self.notes.add(text));
+                self.to_editor = true;
+            }
+            ("select", Some(index)) if index < self.notes.list.len() => {
+                self.selected = Some(index);
+                self.to_editor = true;
+            }
+            ("start", _) => self.selected = None,
+            // Adds to the open note; `\n` breaks the line.
+            ("write", _) => {
+                let Some(note) = self.selected.and_then(|i| self.notes.list.get_mut(i)) else {
+                    return false;
+                };
+                note.text.push_str(&rest.replace("\\n", "\n"));
+                note.changed = true;
+            }
+            ("save", _) => self.save(),
+            ("delete", _) => {
+                let Some(index) = self.selected else {
+                    return true;
+                };
+                match self.notes.delete(index) {
+                    Ok(()) => self.status = "Note deleted".into(),
+                    Err(error) => self.status = format!("Could not delete the note: {error}"),
+                }
+                let left = self.notes.list.len();
+                self.selected = left.checked_sub(1).map(|last| index.min(last));
+            }
+            ("open", _) => {
+                let request = PickRequest::new(PickKind::OpenFile)
+                    .title("Open a text file")
+                    .filter("Text", &["txt", "md"]);
+                self.ask(Asked::Import, request);
+            }
+            ("export", _) => {
+                let request = PickRequest::new(PickKind::Save)
+                    .title("Save a copy")
+                    .filter("Text", &["txt"])
+                    .file_name("note.txt");
+                if self.selected.is_some() {
+                    self.ask(Asked::Export, request);
+                }
+            }
+            ("look", _) => {
+                self.settings.look = match rest {
+                    "dark" => Look::Dark,
+                    "light" => Look::Light,
+                    "desktop" => Look::Desktop,
+                    // Without a name: the other one.
+                    "" if self.dark() => Look::Light,
+                    "" => Look::Dark,
+                    _ => return false,
+                };
+            }
+            ("size", Some(size)) => self.settings.text_size = (size as f64).clamp(8.0, 40.0),
+            ("settings", _) => self.settings.settings_open = !self.settings.settings_open,
+            ("quit", _) => {
+                self.save();
+                self.quit = true;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn save(&mut self) {
+        self.status = match self.notes.save() {
+            Ok(0) => "Nothing to save".into(),
+            Ok(1) => "Saved 1 note".into(),
+            Ok(count) => format!("Saved {count} notes"),
+            Err(error) => format!("Could not save: {error}"),
+        };
+    }
+
+    fn ask(&mut self, asked: Asked, request: PickRequest) {
+        let wake = self.wake.clone();
+        let request = request.parent(self.window_name.clone());
+        self.pick = Some((asked, self.picker.ask(request, move || wake())));
+    }
+
+    /// Takes a picker's answer, if there is one.
+    pub fn answer(&mut self) {
+        let Some((_, pick)) = &mut self.pick else {
+            return;
+        };
+        let Some(answer) = pick.take() else {
+            return;
+        };
+        let Some((asked, _)) = self.pick.take() else {
+            return;
+        };
+        self.stale = true;
+        let file = match answer {
+            Ok(files) => files.into_iter().next(),
+            Err(error) => {
+                self.status = error.to_string();
+                return;
+            }
+        };
+        let Some(file) = file else {
+            return; // cancelled
+        };
+        let done = match asked {
+            Asked::Import => self.notes.import(&file).map(|index| {
+                self.selected = Some(index);
+                self.to_editor = true;
+            }),
+            Asked::Export => self.export(&file),
+        };
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        self.status = match (done, asked) {
+            (Ok(()), Asked::Import) => format!("Opened {name}"),
+            (Ok(()), Asked::Export) => format!("Saved a copy as {name}"),
+            (Err(error), _) => format!("{name}: {error}"),
+        };
+    }
+
+    fn export(&self, file: &Path) -> std::io::Result<()> {
+        let note = self.selected.and_then(|i| self.notes.list.get(i));
+        std::fs::write(file, note.map_or("", |note| &note.text))
+    }
+
+    /// One frame: takes the input and brings the interface up to date.
+    pub fn update(
+        &mut self,
+        input: &UiInput,
+        viewport: Rect,
+        scale: f32,
+        measure: &dyn TextMeasure,
+        seconds: f32,
+    ) {
+        self.answer();
+        if self.stale {
+            self.rebuild(viewport, scale, measure);
+        }
+        let frame = self
+            .ui
+            .update(input, viewport, scale, Edges::ZERO, measure, seconds);
+        for event in &frame.events {
+            self.event(event);
+        }
+        // Show at once what the events changed.
+        if self.stale {
+            self.rebuild(viewport, scale, measure);
+        }
+    }
+
+    fn event(&mut self, event: &UiEvent) {
+        match self.menu.handle(event) {
+            Some(MenuEvent::Chosen(command)) => {
+                self.act(&command);
+                self.to_editor = true;
+            }
+            Some(change) => {
+                self.stale = true;
+                self.to_editor = change == MenuEvent::Closed;
+            }
+            None => {}
+        }
+        match event {
+            UiEvent::Pressed(ActionId(index)) => {
+                if let Some(command) = self.commands.get(*index as usize).cloned() {
+                    self.act(&command);
+                    self.to_editor = true;
+                }
+            }
+            UiEvent::TextChanged { id, text } if Some(*id) == self.editor => {
+                if let Some(note) = self.selected.and_then(|i| self.notes.list.get_mut(i)) {
+                    note.text.clone_from(text);
+                    note.changed = true;
+                    // The note has the text now, so a rebuild may show it.
+                    self.ui.set_edited(*id, false);
+                    self.stale = true;
+                }
+            }
+            UiEvent::Changed { id, value } => {
+                if Some(*id) == self.text_size
+                    && let Some(size) = value.as_f64()
+                {
+                    self.settings.text_size = size;
+                    self.stale = true;
+                } else if Some(*id) == self.look
+                    && let UiValue::UInt(index) = value
+                {
+                    let looks = [Look::Desktop, Look::Dark, Look::Light];
+                    self.settings.look = looks[(*index as usize).min(2)];
+                    self.stale = true;
+                } else if Some(*id) == self.settings_heading {
+                    self.settings.settings_open = value.as_bool().unwrap_or(false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn dark(&self) -> bool {
+        match self.settings.look {
+            Look::Desktop => self.appearance.dark_or(true),
+            Look::Dark => true,
+            Look::Light => false,
+        }
+    }
+
+    pub fn theme(&self) -> Theme {
+        let accent = self.appearance.accent.map(|[r, g, b]| Color::rgb(r, g, b));
+        Theme::for_desktop(self.dark(), accent)
+    }
+
+    // ---- The interface ----
+
+    fn rebuild(&mut self, viewport: Rect, scale: f32, measure: &dyn TextMeasure) {
+        self.stale = false;
+        self.commands.clear();
+        let theme = self.theme();
+        let old = std::mem::replace(&mut self.ui, Ui::new(theme.clone()));
+        let built = self.build(&theme, &old);
+        debug_assert!(built.is_ok(), "{built:?}");
+        self.ui.layout(viewport, scale, Edges::ZERO, measure);
+        // Focus, the caret and scrolling go on where they were.
+        self.ui.carry_from(&old);
+        let mut old = old;
+        let clipboard = old.replace_clipboard(Box::<quasar_ui::MemoryClipboard>::default());
+        self.ui.set_clipboard(clipboard);
+        self.ui.set_caret_blink(Some(1.0));
+        if std::mem::take(&mut self.to_editor) && self.editor.is_some() {
+            self.ui.focus(self.editor);
+        }
+        self.ui.layout(viewport, scale, Edges::ZERO, measure);
+    }
+
+    fn build(&mut self, theme: &Theme, old: &Ui) -> UiResult<()> {
+        let root = self.ui.add_root(
+            stack(StackDirection::Vertical, 0.0, 0.0),
+            LayoutItem::fill(),
+            Layer::Normal,
+            false,
+        );
+        self.ui
+            .set_style(root, Some(NodeStyle::filled(theme.background)))?;
+        self.build_menu(root, old)?;
+        self.build_toolbar(root, theme)?;
+        let body = self.panel(
+            root,
+            stack(StackDirection::Horizontal, 0.0, 0.0),
+            LayoutItem::fill(),
+            None,
+        )?;
+        self.build_side(body, theme)?;
+        self.editor = None;
+        match self.selected.filter(|i| *i < self.notes.list.len()) {
+            Some(index) => self.build_editor(body, index)?,
+            None => self.build_start(body)?,
+        }
+        let status = self.panel(
+            root,
+            stack(StackDirection::Horizontal, 0.0, 6.0),
+            LayoutItem::size(Length::Fill, Length::fixed(26.0)),
+            Some(theme.panel),
+        )?;
+        let text = if self.status.is_empty() {
+            let unsaved = self.notes.list.iter().filter(|note| note.changed).count();
+            match unsaved {
+                0 => "All notes are saved".to_owned(),
+                1 => "1 note is not saved".to_owned(),
+                count => format!("{count} notes are not saved"),
+            }
+        } else {
+            self.status.clone()
+        };
+        let label = Widget::shortened_label(UiText::literal(text), TextStyle::Dim, 1);
+        self.ui
+            .add_child(status, label, LayoutItem::size(Length::Fill, Length::Auto))?;
+        Ok(())
+    }
+
+    fn panel(
+        &mut self,
+        parent: NodeId,
+        widget: Widget,
+        item: LayoutItem,
+        fill: Option<Color>,
+    ) -> UiResult<NodeId> {
+        let id = self.ui.add_child(parent, widget, item)?;
+        let style = fill.map_or_else(NodeStyle::transparent, NodeStyle::filled);
+        self.ui.set_style(id, Some(style))?;
+        Ok(id)
+    }
+
+    fn action(&mut self, command: impl Into<String>) -> Option<ActionId> {
+        self.commands.push(command.into());
+        Some(ActionId::new(self.commands.len() as u64 - 1))
+    }
+
+    fn build_menu(&mut self, root: NodeId, old: &Ui) -> UiResult<()> {
+        let open = self.selected.is_some();
+        let look = self.settings.look;
+        self.menu.menus = vec![
+            Menu::new(
+                "File",
+                vec![
+                    MenuItem::new("New note", "new")
+                        .icon("file-new")
+                        .shortcut("Ctrl+N"),
+                    MenuItem::new("Open a file…", "open")
+                        .icon("open")
+                        .shortcut("Ctrl+O"),
+                    MenuItem::new("Save all", "save")
+                        .icon("save")
+                        .shortcut("Ctrl+S"),
+                    MenuItem::new("Save a copy…", "export").enabled(open),
+                    MenuItem::new("Delete note", "delete")
+                        .icon("delete")
+                        .enabled(open)
+                        .separated(),
+                    MenuItem::new("Quit", "quit")
+                        .icon("close")
+                        .shortcut("Ctrl+Q")
+                        .separated(),
+                ],
+            ),
+            Menu::new(
+                "View",
+                vec![
+                    MenuItem::new("Start page", "start").icon("home"),
+                    MenuItem::new("Like the desktop", "look desktop")
+                        .checked(look == Look::Desktop)
+                        .separated(),
+                    MenuItem::new("Dark", "look dark").checked(look == Look::Dark),
+                    MenuItem::new("Light", "look light").checked(look == Look::Light),
+                ],
+            ),
+        ];
+        let theme = self.ui.theme().clone();
+        let bar = self.panel(
+            root,
+            stack(StackDirection::Horizontal, 2.0, 0.0),
+            LayoutItem::size(Length::Fill, Length::fixed(ROW)),
+            Some(theme.panel),
+        )?;
+        let title = |id| old.layout_entries().iter().find(|e| e.id == id);
+        let scale = old.scale();
+        let title = |id| {
+            // The menu wants logical units.
+            title(id).map(|entry| {
+                let r = entry.rect;
+                Rect::new(r.x / scale, r.y / scale, r.width / scale, r.height / scale)
+            })
+        };
+        self.menu.build(&mut self.ui, bar, ROW, Some(&title))
+    }
+
+    fn build_toolbar(&mut self, root: NodeId, theme: &Theme) -> UiResult<()> {
+        let bar = self.panel(
+            root,
+            stack(StackDirection::Horizontal, 6.0, 6.0),
+            LayoutItem::size(Length::Fill, Length::fixed(48.0)),
+            Some(theme.panel),
+        )?;
+        let open = self.selected.is_some();
+        for (text, icon, command, enabled) in [
+            ("New", "file-new", "new", true),
+            ("Open", "open", "open", true),
+            ("Save", "save", "save", true),
+        ] {
+            self.icon_button(bar, text, icon, command, enabled)?;
+        }
+        let fill = LayoutItem::size(Length::Fill, Length::Auto);
+        self.ui.add_child(bar, Widget::Spacer, fill)?;
+        let look = if self.dark() { "sun" } else { "moon" };
+        let delete = self.icon_button(bar, "", "delete", "delete", open)?;
+        let look = self.icon_button(bar, "", look, "look", true)?;
+        for (id, name) in [
+            (delete, "Delete this note"),
+            (look, "Switch dark and light"),
+        ] {
+            self.ui.set_access_name(id, Some(name.into()))?;
+            self.ui.set_tooltip(id, Some(Tooltip::text(name)))?;
+        }
+        Ok(())
+    }
+
+    fn icon_button(
+        &mut self,
+        parent: NodeId,
+        text: &str,
+        icon: &str,
+        command: &str,
+        enabled: bool,
+    ) -> UiResult<NodeId> {
+        let action = self.action(command);
+        let button = Widget::Button {
+            text: UiText::literal(text),
+            action,
+        };
+        let id = self.ui.add_child(parent, button, LayoutItem::auto())?;
+        self.ui.set_key(id, Some(format!("tool {command}")))?;
+        self.ui.set_icon(id, Some(Icon::new(icon)))?;
+        self.ui
+            .set_style(id, Some(NodeStyle::transparent().with_radius(5.0)))?;
+        self.ui.set_enabled(id, enabled)?;
+        Ok(id)
+    }
+
+    fn build_side(&mut self, body: NodeId, theme: &Theme) -> UiResult<()> {
+        let side = self.panel(
+            body,
+            stack(StackDirection::Vertical, 6.0, 8.0),
+            LayoutItem::size(Length::fixed(230.0), Length::Fill),
+            Some(theme.panel_alt),
+        )?;
+        let mut list = stack(StackDirection::Vertical, 2.0, 0.0);
+        if let Widget::Panel {
+            clip, scrollable, ..
+        } = &mut list
+        {
+            (*clip, *scrollable) = (true, true);
+        }
+        let list = self.panel(side, list, LayoutItem::fill(), None)?;
+        self.ui.set_key(list, Some("notes".into()))?;
+        for index in 0..self.notes.list.len() {
+            self.build_row(list, index, theme)?;
+        }
+        let (heading, content) = self.ui.add_section(
+            side,
+            UiText::literal("Settings"),
+            self.settings.settings_open,
+            stack(StackDirection::Vertical, 6.0, 4.0),
+            LayoutItem::size(Length::Fill, Length::Auto),
+        )?;
+        self.ui.set_key(heading, Some("settings".into()))?;
+        self.ui.set_style(content, Some(NodeStyle::transparent()))?;
+        self.settings_heading = Some(heading);
+        let wide = LayoutItem::size(Length::Fill, Length::Auto);
+        let size = Widget::NumberInput {
+            label: UiText::literal("Text size"),
+            value: self.settings.text_size,
+            min: 8.0,
+            max: 40.0,
+            step: 1.0,
+            decimals: 0,
+            action: None,
+        };
+        let size = self.ui.add_child(content, size, wide)?;
+        self.ui.set_key(size, Some("text size".into()))?;
+        self.text_size = Some(size);
+        let look = Widget::Select {
+            label: UiText::literal("Look"),
+            options: ["Desktop", "Dark", "Light"].map(UiText::literal).into(),
+            selected: self.settings.look as usize,
+            action: None,
+        };
+        let look = self.ui.add_child(content, look, wide)?;
+        self.ui.set_key(look, Some("look".into()))?;
+        self.look = Some(look);
+        Ok(())
+    }
+
+    /// One note in the list: a flat button under an icon and a title that is
+    /// cut to the room there is.
+    fn build_row(&mut self, list: NodeId, index: usize, theme: &Theme) -> UiResult<()> {
+        let note = &self.notes.list[index];
+        let title = note.title().to_owned();
+        let icon = if note.changed { "edit" } else { "file" };
+        let row = LayoutItem::size(Length::Fill, Length::fixed(ROW));
+        let row = self.panel(list, absolute(), row, None)?;
+        let action = self.action(format!("select {index}"));
+        let button = Widget::Button {
+            text: UiText::literal(title.clone()),
+            action,
+        };
+        let button = self.ui.add_child(row, button, LayoutItem::fill())?;
+        self.ui.set_key(button, Some(format!("note {index}")))?;
+        let clear = Color::TRANSPARENT;
+        let selected = self.selected == Some(index);
+        self.ui.set_colors(
+            button,
+            Some(WidgetColors {
+                // Its text is for screen readers; the label below is seen.
+                text: Some(clear),
+                background: Some(if selected { theme.selection } else { clear }),
+                hover: Some(if selected {
+                    theme.selection
+                } else {
+                    theme.button_hover
+                }),
+                active: Some(theme.button_active),
+                ..Default::default()
+            }),
+        )?;
+        let label = Widget::shortened_label(UiText::literal(title), TextStyle::Body, 1);
+        let mut item =
+            LayoutItem::size(Length::fixed(198.0), Length::Auto).with_anchor(Anchor::Left);
+        item.offset = Vec2::new(8.0, 0.0);
+        let label = self.ui.add_child(row, label, item)?;
+        self.ui.set_icon(label, Some(Icon::new(icon)))
+    }
+
+    fn build_editor(&mut self, body: NodeId, index: usize) -> UiResult<()> {
+        let text = self.notes.list[index].text.clone();
+        let end = text.chars().count();
+        let area = Widget::TextArea {
+            text,
+            placeholder: UiText::literal("Write something…"),
+            cursor: end,
+            anchor: end,
+            max_len: 1_000_000,
+            rows: 10,
+            action: None,
+        };
+        let mut item = LayoutItem::fill();
+        item.margin = Edges::all(10.0);
+        let editor = self.ui.add_child(body, area, item)?;
+        self.ui.set_key(editor, Some(format!("editor {index}")))?;
+        self.ui
+            .set_text_size(editor, Some(self.settings.text_size as f32))?;
+        self.ui.set_access_name(editor, Some("Note".into()))?;
+        self.editor = Some(editor);
+        Ok(())
+    }
+
+    fn build_start(&mut self, body: NodeId) -> UiResult<()> {
+        let page = self.panel(
+            body,
+            stack(StackDirection::Vertical, 14.0, 24.0),
+            LayoutItem::fill(),
+            None,
+        )?;
+        let title = Widget::label(UiText::literal("Start a note"), TextStyle::Heading);
+        self.ui.add_child(page, title, LayoutItem::auto())?;
+        let grid = Widget::Panel {
+            layout: PanelLayout::AutoGrid {
+                min_width: 170.0,
+                gap: 12.0,
+            },
+            padding: Edges::ZERO,
+            clip: false,
+            scrollable: false,
+        };
+        let wide = LayoutItem::size(Length::Fill, Length::Auto);
+        let grid = self.panel(page, grid, wide, None)?;
+        for (index, (name, icon, _)) in TEMPLATES.iter().enumerate() {
+            let action = self.action(format!("new {index}"));
+            let card = Widget::Button {
+                text: UiText::literal(*name),
+                action,
+            };
+            let item = LayoutItem::size(Length::Fill, Length::fixed(84.0));
+            let card = self.ui.add_child(grid, card, item)?;
+            self.ui
+                .set_style(card, Some(NodeStyle::transparent().with_radius(8.0)))?;
+            self.ui.set_icon(card, Some(Icon::new(*icon).sized(20.0)))?;
+        }
+        Ok(())
+    }
+}
+
+fn stack(direction: StackDirection, gap: f32, padding: f32) -> Widget {
+    Widget::Panel {
+        layout: PanelLayout::Stack { direction, gap },
+        padding: Edges::all(padding),
+        clip: false,
+        scrollable: false,
+    }
+}
+
+fn absolute() -> Widget {
+    Widget::Panel {
+        layout: PanelLayout::Absolute,
+        padding: Edges::ZERO,
+        clip: true,
+        scrollable: false,
+    }
+}

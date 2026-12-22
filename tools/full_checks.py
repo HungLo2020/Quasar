@@ -165,6 +165,8 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     dbus-run-session --config-file crates/quasar-desktop/tests/bus.conf -- env QUASAR_DBUS_TESTS=1 cargo test --locked -p quasar-desktop --test portal
                     cargo clippy --locked -p quasar-desktop --all-targets -- -D warnings
                     cargo test --locked -p quasar-icons
+                    cargo test --locked -p desktop-notes --no-default-features
+                    cargo clippy --locked -p desktop-notes --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-icons --all-targets -- -D warnings
                     cargo test --locked -p quasar-sim --features serde --test rng
                     cargo test --locked -p quasar-frame --features png --test image

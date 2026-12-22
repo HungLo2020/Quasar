@@ -328,7 +328,10 @@ impl Ui {
                 };
                 let text = self.resolve_text(text);
                 let rect = self.paint_label_icon(out, node, rect, text, paint.color(*style));
-                let mut line_height = size;
+                let mut line_height = match node.icon {
+                    Some(_) => measure.measure_style("M", *style, size).y,
+                    None => size,
+                };
                 let lines = match wrap {
                     crate::LabelWrap::None => text.split('\n').map(str::to_owned).collect(),
                     crate::LabelWrap::Word => {
@@ -373,8 +376,14 @@ impl Ui {
                 } else {
                     theme.disabled
                 };
-                let width = measure.measure_style(text, TextStyle::Body, font).x;
-                let text_rect = self.paint_button_icon(out, node, rect, text, width, color);
+                let mut text_rect = rect;
+                if node.icon.is_some() {
+                    let line = measure.measure_style(text, TextStyle::Body, font);
+                    text_rect = self.paint_button_icon(out, node, rect, text, line.x, color);
+                    // Centre the whole line beside the icon, not only its
+                    // font size.
+                    text_rect.y -= (line.y - font).max(0.0) * 0.5;
+                }
                 self.centered_text(out, measure, text_rect, text, font, TextStyle::Body, color);
                 if sprite.is_none() && node.state.focus_t > 0.01 {
                     focus(

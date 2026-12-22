@@ -17,6 +17,10 @@ A run may give `"command"` (a program and its arguments, from the
 repository root) instead of `args` to measure something other than the
 fixture binary, such as a build (`tools/editor_relink.py`).
 
+A run with `"display": true` opens a window: it runs on the current display,
+or under `xvfb-run` without one, and only when every kind of metric is
+checked. `"env"` sets environment variables for a run.
+
 Metrics come from `key=value` numbers the fixture prints (the last value of
 a key wins; `QUASAR_MEMORY_REPORT=1` makes fixtures print `heap_peak_mb`),
 plus `rss_peak_mb` (the process's peak resident set) and `wall_s`. A metric
@@ -88,14 +92,16 @@ def compare(budgets: dict[str, float], metrics: dict[str, float], kind: str) -> 
     return rows
 
 
-def run_binary(binary: Path, args: list[str]) -> tuple[int, str, dict[str, float]]:
-    """Runs a fixture; returns its exit code, output and metrics."""
-    return run_command([str(binary), *args])
+def on_a_display(argv: list[str]) -> list[str]:
+    """The command with a virtual display, if there is no real one."""
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return argv
+    return ["xvfb-run", "-a", *argv]
 
 
-def run_command(argv: list[str]) -> tuple[int, str, dict[str, float]]:
+def run_command(argv: list[str], extra_env: dict[str, str]) -> tuple[int, str, dict[str, float]]:
     """Runs a program; returns its exit code, output and metrics."""
-    env = dict(os.environ, QUASAR_MEMORY_REPORT="1")
+    env = dict(os.environ, QUASAR_MEMORY_REPORT="1", **extra_env)
     started = time.monotonic()
     process = subprocess.Popen(
         argv,
@@ -172,7 +178,8 @@ def main() -> int:
         # fixture with none is not built).
         runs = [
             r for r in spec["runs"]
-            if args.kind == "all" or any(kind_of(m) == args.kind for m in r["budgets"])
+            if args.kind == "all"
+            or not r.get("display") and any(kind_of(m) == args.kind for m in r["budgets"])
         ]
         if not runs:
             continue
@@ -184,10 +191,10 @@ def main() -> int:
         outputs: dict[str, str] = {}
         for run in runs:
             print(f"== {package}: {run['name']}", flush=True)
-            if "command" in run:
-                code, stdout, metrics = run_command(run["command"])
-            else:
-                code, stdout, metrics = run_binary(binary, run["args"])
+            argv = run["command"] if "command" in run else [str(binary), *run["args"]]
+            if run.get("display"):
+                argv = on_a_display(argv)
+            code, stdout, metrics = run_command(argv, run.get("env", {}))
             if code != 0:
                 print(stdout)
                 print(f"FAILED: {package} {run['name']} exited with {code}")

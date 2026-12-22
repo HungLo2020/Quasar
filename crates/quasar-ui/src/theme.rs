@@ -186,6 +186,7 @@ impl Theme {
             background: theme.background.with_alpha(255),
             panel: theme.panel.with_alpha(255),
             panel_alt: theme.panel_alt.with_alpha(255),
+            focus: theme.accent,
             ..theme
         };
         match accent {

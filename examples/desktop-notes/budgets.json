@@ -1,0 +1,32 @@
+{
+  "package": "desktop-notes",
+  "runs": [
+    {
+      "name": "start page, untouched (Vulkan)",
+      "args": ["--folder", "target/budget-notes", "--measure", "3"],
+      "env": { "WGPU_BACKEND": "vulkan" },
+      "display": true,
+      "budgets": {
+        "startup_ms": 1500,
+        "idle_frames": 4,
+        "idle_pictures": 0,
+        "idle_cpu_percent": 1.0,
+        "idle_rss_mb": 220,
+        "program_mb": 30
+      }
+    },
+    {
+      "name": "open note with a blinking caret (OpenGL)",
+      "args": ["--folder", "target/budget-notes", "--do", "new 1", "--measure", "3"],
+      "env": { "WGPU_BACKEND": "gl" },
+      "display": true,
+      "budgets": {
+        "startup_ms": 1500,
+        "idle_frames": 20,
+        "idle_pictures": 7,
+        "idle_cpu_percent": 12.0,
+        "idle_rss_mb": 220
+      }
+    }
+  ]
+}

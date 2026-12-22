@@ -3,6 +3,10 @@
 A launcher, an editor or another tool can use Quasar the way a game does, and
 fit in with the desktop it runs on. Each part below is its own crate or
 setting; take the ones you need.
+[Desktop Notes](https://github.com/HungLo2020/Quasar/tree/main/examples/desktop-notes)
+is a small program that uses all of them.
+
+![Desktop Notes: a menu, buttons with icons, a list of notes, settings and the open note](assets/desktop-notes.png)
 
 | You want | Use |
 |---|---|
@@ -145,6 +149,48 @@ yourself if it is missing.
 - `QUASAR_PICKER_ANSWERS=answers.txt` does it for a finished program: one line
   for each question, tabs between several paths, an empty line to cancel. Lines
   can be added while the program runs.
+
+## Drawing only when needed
+
+`AppConfig::for_program` draws when you ask, so ask when the picture changed and
+sleep until the next change that needs no input, such as the caret's blink:
+
+```rust
+let picture = ui.paint_list(&measure);
+if picture != self.shown {
+    self.shown = picture;
+    context.request_redraw();
+}
+if let Some(seconds) = ui.next_change() {
+    context.wake_after(Duration::from_secs_f32(seconds.max(1.0 / 60.0)));
+}
+```
+
+Give `Ui::update` all of `context.elapsed`, also after a long sleep, or the caret
+blinks too slowly.
+
+## Weak or missing graphics drivers
+
+A window needs Vulkan or OpenGL on Linux, Direct3D 12 on Windows and Metal on
+macOS. Mesa's software drawing is enough for a program like this. With nothing
+at all, `FrameSurface::for_window` fails with a message that says what to
+install; print it or put it in your own error dialog.
+
+## What it costs
+
+Desktop Notes, release build, on Linux with software drawing only (no graphics
+card, 22 December 2026):
+
+| | Untouched window | Open note, caret blinking |
+|---|---:|---:|
+| Start to first picture | 0.13 to 0.3 s | 0.2 to 0.5 s |
+| CPU while idle (one core) | 0% | 3 to 6% |
+| Memory | 128 to 149 MB | 129 to 155 MB |
+
+About 55 MB of the memory is the program itself; most of the rest is Mesa's
+software driver, which a computer with a graphics card does not load. The program
+file is 23 MB. `examples/desktop-notes/budgets.json` keeps limits on all of
+these, and the full checks measure them.
 
 ## What has been tested
 
