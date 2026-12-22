@@ -1685,6 +1685,7 @@ fn apply(target: &mut RigidBody, body: &Body) {
         target.set_locked_axes(axes, true);
     }
     target.enable_ccd(body.fast);
+    target.set_additional_solver_iterations(usize::from(body.joint_steps));
 }
 
 /// Moves an entity to a place in the world, keeping its scale.

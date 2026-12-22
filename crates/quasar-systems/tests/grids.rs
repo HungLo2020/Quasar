@@ -423,3 +423,68 @@ fn ships_collide_with_each_other() {
     let speeds = [one, other].map(|e| game.get::<Velocity>(e).linear.x);
     assert!((speeds[0] + speeds[1] - 8.0).abs() < 0.1, "{speeds:?}");
 }
+
+/// An arm of grids, each tied to the one before it and the first to the
+/// spot it is at. Returns how far its end sank within 10 seconds.
+fn sag(joint_steps: u8) -> f32 {
+    let mut game = space();
+    let mut above = None;
+    for i in 0..8 {
+        let at = if i == 0 {
+            Vec3::Y * 100.0
+        } else {
+            Vec3::X * 6.0
+        };
+        let part = game.ship(IVec3::new(6, 1, 1), Transform::from_translation(at));
+        let joint = Joint {
+            anchor: [0.0, 0.5, 0.5],
+            ..Joint::default()
+        };
+        let mut entity = game.app.world_mut().entity_mut(part);
+        entity.insert((
+            joint,
+            Body {
+                joint_steps,
+                ..Body::default()
+            },
+        ));
+        if let Some(above) = above {
+            entity.insert(ChildOf(above));
+        }
+        above = Some(part);
+    }
+    game.app.run_ticks(200);
+    let end = game.get::<GlobalTransform>(above.unwrap()).translation();
+    (end - Vec3::new(42.0, 100.0, 0.0)).length()
+}
+
+#[test]
+fn joints_tie_grids_and_more_steps_keep_a_long_arm_up() {
+    let (few, many) = (sag(0), sag(16));
+    assert!(few < 4.0, "{few}");
+    assert!(many < 0.3, "{many}");
+}
+
+#[test]
+fn a_door_of_blocks_turns_on_the_ship_it_is_tied_to() {
+    let mut game = no_gravity();
+    let ship = game.ship(IVec3::new(8, 4, 8), Transform::IDENTITY);
+    let door = game.ship(IVec3::new(1, 3, 3), Transform::from_xyz(8.0, 0.0, 0.0));
+    game.app.world_mut().entity_mut(door).insert((
+        ChildOf(ship),
+        Joint {
+            joint: JointKind::Hinge {
+                axis: [0.0, 1.0, 0.0],
+                limits: [0.0, 90.0],
+            },
+            motor_speed: 90.0,
+            motor_force: 1000.0,
+            ..Joint::default()
+        },
+    ));
+    game.app.run_ticks(60);
+    let turned = game.get::<Transform>(door);
+    let angle = turned.rotation.to_axis_angle();
+    assert!((angle.1.to_degrees() - 90.0).abs() < 3.0, "{angle:?}");
+    near(turned.translation, Vec3::new(8.0, 0.0, 0.0), 0.05);
+}

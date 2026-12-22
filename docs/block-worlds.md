@@ -237,6 +237,14 @@ does. An edit builds the colliders and pictures of the chunks it changed again,
 and of no others. All worlds and grids with the same block file are drawn
 together, and moving one sends the graphics card one matrix.
 
+**Doors, cranes and rotors.** A grid under another one in the scene, with a
+`Body` and a [`Joint`](components.md#physics) of its own, is tied to it, and a
+grid without one above it is tied to the spot where it is. Heavy things at the
+end of light ones are what joints are worst at: make the arm heavy enough
+(`density`), use few long parts, and set `joint_steps` on one of the bodies.
+Eight equal parts of six blocks sag by 1.6 blocks at the end, and by 0.2 with 8
+steps.
+
 **Far away.** Give it a `WorldPosition` and the game a `MovingOrigin`
 ([guide](whole-games.md#very-far-away)), and it is as steady there as at home.
 

@@ -64,6 +64,11 @@ pub struct Body {
     pub lock_turn: [bool; 3],
     /// Never passes through thin things however fast it goes (bullets).
     pub fast: bool,
+    /// Works out its [`Joint`]s this many times more in every tick, and those
+    /// of all it touches or is tied to. 0 is enough for doors and wheels. A
+    /// crane of many parts sags without: 8 to 32 on one part hold it, and
+    /// take longer only there.
+    pub joint_steps: u8,
 }
 
 impl Default for Body {
@@ -77,6 +82,7 @@ impl Default for Body {
             lock_move: [false; 3],
             lock_turn: [false; 3],
             fast: false,
+            joint_steps: 0,
         }
     }
 }
