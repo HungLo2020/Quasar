@@ -1,9 +1,9 @@
-//! Optional Basalt-compatible settings adapter.
+//! Optional settings file.
 //!
 //! Enable the `settings` feature to persist master/bus volumes, mute state and a
 //! preferred device name as schema-versioned JSON. The file path is supplied by
 //! the caller, typically from `quasar-storage::GamePaths`, so this module does
-//! not hardcode a game directory or depend on Basalt being present.
+//! not hardcode a game directory.
 //!
 //! The adapter intentionally does not know game sound names, alias tables or
 //! event mappings. It only writes the reusable mixer/device settings that
@@ -173,7 +173,7 @@ impl AudioSettings {
         }
         settings
     }
-    /// Path helper for callers that already resolved a Basalt configuration
+    /// Path helper for callers that already resolved a configuration
     /// directory. The returned path is not created until [`Self::save`].
     pub fn config_path(config_dir: impl AsRef<Path>) -> PathBuf {
         config_dir.as_ref().join("audio.json")

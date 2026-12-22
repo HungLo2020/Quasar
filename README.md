@@ -30,7 +30,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-core` | Fixed-step timing, shared viewport/scaling math and a seeded, splittable deterministic `Rng` | None |
 | `quasar-math` | Shared glam re-export (Vec/Quat/Mat4) with documented right-handed, Y-up, `[0,1]`-depth conventions plus look-at, projection, project/unproject/picking-ray, angle and model-forward (`yaw_rotation_for`, glTF +Z) helpers | None |
 | `quasar-config` | Typed TOML/JSON settings, env/CLI precedence, validation, migrations, common arguments and validated content tables with cross-table references and reload-safe registries | Optional quasar-storage |
-| `quasar-storage` | Basalt v1 paths, standard per-user program folders, atomic JSON persistence, save slots and safe saving of the user's files | None |
+| `quasar-storage` | Folders of a portable game, standard per-user program folders, atomic JSON persistence, save slots and safe saving of the user's files | None |
 | `quasar-desktop` | Dark/light, accent colour and fonts from the desktop, its own file pickers, and one running copy | None |
 | `quasar-pictures` | Many pictures from files, loaded and shrunk in the background within a memory limit | quasar-jobs |
 | `quasar-document` | A text editor without a window: text, undo, cursors, commands, search, folding, wrapping and encodings | None |
@@ -39,7 +39,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-terminal` | A shell or program in a terminal, as cells to draw and text to read | quasar-process |
 | `quasar-process` | Runs other programs: found safely, with live output, a time limit and cancelling, and stopped with everything they started | None |
 | `quasar-icons` | Named SVG icons, built in or a program's own, drawn at any pixel size | None |
-| `quasar-assets` | Validated virtual paths, mounts, stacked packs and mods (folders, zip files, hide rules), typed loaders (several named configurations per type), dependency graphs, schema checks, bounded cache, async worker, hot reload and glTF models with vertex colours and an opt-in node hierarchy, skins and animation channels | Optional quasar-storage (Basalt mounts), diagnostics and notify |
+| `quasar-assets` | Validated virtual paths, mounts, stacked packs and mods (folders, zip files, hide rules), typed loaders (several named configurations per type), dependency graphs, schema checks, bounded cache, async worker, hot reload and glTF models with vertex colours and an opt-in node hierarchy, skins and animation channels | Optional quasar-storage (mounts from the game's folders), diagnostics and notify |
 | `quasar-diagnostics` | Explicit structured logs, spans, counters, bounded failure diagnostics and optional CPU frame timing | None |
 | `quasar-app` | Optional Cargo-native winit/headless lifecycle runner with explicit frame/fixed-tick/input/render phases and suspend/resume hooks | quasar-core, quasar-input, optional quasar-window |
 | `quasar-jobs` | Optional bounded worker pool with progress reports, cancellation, dependencies, priorities, manual deterministic mode and metrics | None |
@@ -320,7 +320,7 @@ cargo run -p pong -- --bindings /tmp/pong-controls.json
 ```
 
 Normal desktop runs load `data/config/shared/controls.json`, honoring
-`BASALT_SHARED_CONFIG_DIR`. Missing controls initialize with defaults; invalid
+`GAME_SHARED_CONFIG_DIR`. Missing controls initialize with defaults; invalid
 or unsupported saved files are preserved while defaults are used. Explicit
 presets fail on errors and apply only to that run. `--no-save` skips stored
 controls; explicit presets are still honored. HUD hints show the first binding
@@ -377,7 +377,7 @@ success alone does not establish native graphics correctness.
 
 Every example and what it shows is listed in [docs/examples.md](docs/examples.md).
 [Pong](examples/pong/README.md), the default package, documents headless runs,
-input recording and replay, and Basalt packaging.
+input recording and replay, and packaging.
 
 See [architecture and extension guidance](docs/architecture.md) and
 [VulkanicGAL provenance](crates/vulkanic-gal/UPSTREAM.md).

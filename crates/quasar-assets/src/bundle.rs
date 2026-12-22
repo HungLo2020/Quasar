@@ -1,6 +1,6 @@
 //! Cooked asset bundles: a deterministic packed format with chunked random
 //! access, checksums, size limits and optional LZ4 compression, plus
-//! manifests for bundles kept outside Git (external stores, Basalt apps).
+//! manifests for bundles kept outside Git (external stores, finished games).
 //!
 //! # Format (version 1, little-endian)
 //!

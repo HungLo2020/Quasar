@@ -54,7 +54,7 @@ Tilequest/
   app/assets/tilesets/island.tsj
 ```
 
-Assets resolve from Basalt's executable-relative `app/assets`, independently of
+Assets resolve from the executable-relative `app/assets`, independently of
 the launch directory. Development runs fall back to this example's assets. Use
 `--map FILE` to select another compatible map. The verifier copies the executable
 and assets to a temporary package, launches it elsewhere, and compares pixels and

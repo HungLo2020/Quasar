@@ -3,7 +3,7 @@
 //! output.
 //!
 //! The crate has no dependency on the renderers, windowing, VulkanicGAL, an ECS,
-//! a scene graph, Basalt, or an application loop. `Mixer` is deterministic and
+//! a scene graph or an application loop. `Mixer` is deterministic and
 //! device-free; `AudioEngine` plays in real time through the system's sound
 //! server or CPAL (feature `native`), or silently without a device.
 //!

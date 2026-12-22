@@ -155,13 +155,14 @@ impl FileSource {
     pub fn root(&self) -> &Path {
         &self.root
     }
-    /// Convenience for Basalt/Cargo projects: mount a directory such as
+    /// Mounts a directory such as
     /// `paths.app.join("assets")` or `CARGO_MANIFEST_DIR/assets`.
     pub fn from_directory(root: impl AsRef<Path>) -> Result<Self, AssetError> {
         Self::new(root)
     }
+    /// `relative` in the `app` folder of a finished game, or else in the root.
     #[cfg(feature = "storage")]
-    pub fn from_basalt(
+    pub fn from_game_paths(
         paths: &quasar_storage::GamePaths,
         relative: impl AsRef<Path>,
     ) -> Result<Self, AssetError> {

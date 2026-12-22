@@ -35,8 +35,8 @@ extensions are errors, never guessed. Loading never overwrites or converts an
 existing file. With the optional `storage` feature, `save_file_typed` explicitly
 serializes a caller-owned value and atomically replaces a TOML or JSON file.
 It does not preserve comments or automatically persist merged overrides; callers
-must protect invalid or newer files themselves. The optional `storage` feature loads a shared Basalt config
-through `GamePaths`.
+must protect invalid or newer files themselves. The optional `storage` feature loads a config that
+several games share through `GamePaths`.
 
 `load_file_typed::<T>` provides strongly typed Serde loading. `TypedConfig::<T>`
 loads through the precedence-aware map and deserializes the merged scalar
@@ -69,7 +69,7 @@ screenshots and benchmarks. Existing JSON files are never converted.
 - Resolution parsing, validation, conflict/error reporting and env overrides.
 - Non-destructive malformed-file handling and isolated config paths.
 - Consecutive migration with unknown-key preservation and newer-schema rejection.
-- Optional Basalt/storage adapter and no mandatory TOML/Clap/Qt/ECS/runner.
+- Optional storage adapter and no mandatory TOML/Clap/Qt/ECS/runner.
 - Headless server and GUI-style examples.
 - No centralized mutable global configuration.
 

@@ -245,8 +245,8 @@ values still in use. `Asset::dependencies` records graph edges used for
 `FileSource` canonicalizes and confines reads to its root (including symlinks),
 while `MemorySource` covers embedded/generated content and tests. Budgets limit
 entries and bytes and evict only unreferenced, non-dependency values. The core
-has no required dependencies; optional features add serde paths/IDs and Basalt
-path helpers. Asset files need not be in Git and no editor or build tool is
+has no required dependencies; optional features add serde paths/IDs and mounts
+from the game's folders. Asset files need not be in Git and no editor or build tool is
 involved. Optional `async`/`hot-reload` features add a bounded serial worker and
 `notify` watcher; typed reloads are explicit, cache revisions expose conflicts,
 and old `Handle` values remain valid. See [asset management](asset-management.md)
@@ -335,13 +335,14 @@ models support listener transforms, inverse/linear/exponential attenuation,
 stereo pan with a choice of pan law, unspatialized stereo sources, per-channel
 gains and a binaural render hook from a game-supplied `SpatialModel`, and
 point, linear or cubic resampling. `AudioSettings` is an optional
-schema-versioned adapter for Basalt-resolved paths; it does not hardcode a game
+schema-versioned adapter for the path it is given; it does not hardcode a game
 directory or own game-specific sound names.
 
-## Persistence and Basalt
+## Where files are kept
 
-`quasar-storage` resolves each Basalt location from its environment override.
-Without overrides, packaged `app/bin/<executable>` resolves its install root
+`GamePaths` of `quasar-storage` holds the folders of a portable game. A launcher
+can set `GAME_DIR`, `GAME_APP_DIR`, `GAME_SAVE_DIR`, `GAME_CONFIG_DIR`,
+`GAME_SHARED_CONFIG_DIR` and `GAME_CACHE_DIR`. Without them, packaged `app/bin/<executable>` resolves its install root
 from the executable rather than the current working directory. Applications
 can provide a development root; otherwise the executable directory is used.
 Only requested writes create directories.
@@ -368,7 +369,7 @@ initialization and never replace saved controls.
 
 Shader/pipeline cache behavior belongs to upstream wgpu and drivers. Quasar does
 not implement a Shaderc/SPIR-V disk cache or choose a hidden cache directory.
-Explicit application caches can use Basalt-resolved locations.
+Explicit application caches can use `GamePaths::cache`.
 
 ## Math types across crates
 

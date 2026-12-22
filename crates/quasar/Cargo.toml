@@ -127,7 +127,7 @@ memory = ["dep:quasar-memory"]
 editor = ["dep:quasar-editor", "quasar-editor/tools", "scene", "tools", "ui"]
 # The windowed editor (for a project's editor binary).
 editor-gui = ["editor", "quasar-editor/gui"]
-# The editor's domain tools: tile map, voxel structure, brush map and
+# The editor's domain tools: tile map, voxel structure and
 # animation timeline plugins.
 editor-tools = ["editor", "quasar-editor/domain-tools"]
 test = ["dep:quasar-test"]

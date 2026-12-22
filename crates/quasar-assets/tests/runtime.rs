@@ -336,12 +336,12 @@ fn memory_source_can_be_replaced_and_serde_paths_round_trip() {
 
 #[cfg(feature = "storage")]
 #[test]
-fn basalt_paths_can_be_mounted_without_a_build_tool() {
+fn game_paths_can_be_mounted_without_a_build_tool() {
     use quasar_storage::GamePaths;
     let directory = tempfile::tempdir().unwrap();
     let app = directory.path().join("app");
     std::fs::create_dir_all(app.join("assets")).unwrap();
-    std::fs::write(app.join("assets/data.txt"), b"basalt").unwrap();
+    std::fs::write(app.join("assets/data.txt"), b"packed").unwrap();
     let paths = GamePaths {
         root: directory.path().to_path_buf(),
         app,
@@ -351,8 +351,8 @@ fn basalt_paths_can_be_mounted_without_a_build_tool() {
         cache: directory.path().join("data/cache"),
     };
     let mut server = AssetServer::new();
-    server.mount_basalt("", &paths, "assets").unwrap();
-    assert_eq!(server.read("data.txt").unwrap(), b"basalt");
-    let source = FileSource::from_basalt(&paths, "assets").unwrap();
+    server.mount_game_paths("", &paths, "assets").unwrap();
+    assert_eq!(server.read("data.txt").unwrap(), b"packed");
+    let source = FileSource::from_game_paths(&paths, "assets").unwrap();
     assert!(source.exists(&AssetPath::parse("data.txt").unwrap()));
 }

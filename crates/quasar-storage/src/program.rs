@@ -4,8 +4,8 @@ use std::io;
 use std::path::PathBuf;
 
 /// Where an installed desktop program keeps its files: the user's standard
-/// folders, each with a folder for the program inside. Games in the Basalt
-/// layout use [`GamePaths`](crate::GamePaths) instead.
+/// folders, each with a folder for the program inside. Portable
+/// games use [`GamePaths`](crate::GamePaths) instead.
 ///
 /// | | Linux | macOS | Windows |
 /// |---|---|---|---|
@@ -31,7 +31,7 @@ pub struct ProgramPaths {
 
 impl ProgramPaths {
     /// The folders for the program called `name`, one plain folder name such
-    /// as `basalt`.
+    /// as `notes`.
     pub fn discover(name: &str) -> io::Result<Self> {
         Self::resolve(name, Platform::CURRENT, |key| std::env::var_os(key))
     }

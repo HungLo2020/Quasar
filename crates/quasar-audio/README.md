@@ -9,7 +9,7 @@ everywhere) or to nobody.
 The crate depends only on `crossbeam-channel`, `hound`, `lewton`, and optionally
 `cpal` and, on Linux and FreeBSD, `libloading` (and `serde`/`quasar-storage` for the `settings` adapter). It has no
 dependency on VulkanicGAL, the renderers, `quasar-window`, Qt/KDE, an ECS, a
-scene graph, Basalt, or a Quasar application loop.
+scene graph or a Quasar application loop.
 
 ```toml
 [dependencies]
@@ -21,7 +21,7 @@ quasar-audio = { path = "../Quasar/crates/quasar-audio" }
 # More formats:
 # quasar-audio = { path = "../Quasar/crates/quasar-audio", features = ["mp3", "flac", "aac"] }
 
-# Optional schema-versioned Basalt-path settings adapter:
+# Optional schema-versioned settings file:
 # quasar-audio = { path = "...", features = ["settings"] }
 ```
 

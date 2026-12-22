@@ -2,7 +2,7 @@
 
 Quasar's first consumer and the workspace's default package: a 2D game on
 `quasar-app`, `quasar-render-2d` draw lists, `quasar-input` rebindable
-controls and Basalt v1 storage, with a headless CLI, input recording and
+controls and portable storage, with a headless CLI, input recording and
 replay, and packaging.
 
 ```sh
@@ -54,7 +54,7 @@ python3 tools/package_pong.py --binary target/debug/pong
 The ZIP contains only `app/bin/pong`, box art, and runtime notes. Normal play
 writes `data/config/display.json`, `data/config/shared/controls.json`, and
 `data/save/records.json`, relative to the
-installation, and honors Basalt directory overrides. Checkout runs use this
+installation, and honors the `GAME_*_DIR` folders a launcher sets. Checkout runs use this
 repository's `data/` directory. Missing data initializes automatically; corrupt
 or unsupported files are preserved. `--no-save` skips these settings and records;
 headless execution never loads or writes them. Explicit CLI output paths are

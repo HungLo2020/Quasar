@@ -271,6 +271,3 @@ over localhost UDP (or between machines with `--local`, `--bind`,
 `--peer`). The crate tests cover lockstep and rollback over a 20%-loss,
 reordering, duplicating link, prediction limits, desync reporting, timeouts,
 malformed packets and real UDP sockets.
-
-Distributing a networked game through Basalt needs a Basalt rule that
-allows network access; that lives in Basalt, not in Quasar.

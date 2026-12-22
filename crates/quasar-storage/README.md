@@ -1,10 +1,11 @@
 # quasar-storage
 
-Basalt v1 portable data locations, the standard per-user folders of a desktop
+Folders of a portable game, the standard per-user folders of a desktop
 program, atomic JSON persistence, and safe saving of the user's files.
 
-- `GamePaths`: portable game folders, resolved from the launcher's
-  environment or the executable.
+- `GamePaths`: the folders of a portable game, beside its executable. A launcher
+  can choose others with `GAME_DIR`, `GAME_APP_DIR`, `GAME_SAVE_DIR`,
+  `GAME_CONFIG_DIR`, `GAME_SHARED_CONFIG_DIR` and `GAME_CACHE_DIR`.
 - `ProgramPaths::discover("notes")`: where an installed desktop program keeps
   its settings (`config`), files (`data`), remembered state (`state`) and
   `cache`: the XDG folders on Linux, `Library` on macOS, `AppData` on Windows.

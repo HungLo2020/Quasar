@@ -268,7 +268,7 @@ fn common_env_rejects_invalid_values() {
 
 #[cfg(feature = "storage")]
 #[test]
-fn optional_basalt_shared_config_loads_without_writing() {
+fn optional_shared_config_loads_without_writing() {
     let directory = tempfile::tempdir().unwrap();
     let paths = quasar_storage::GamePaths {
         root: directory.path().to_path_buf(),
@@ -282,9 +282,7 @@ fn optional_basalt_shared_config_loads_without_writing() {
     let path = paths.shared_config.join("starfall.json");
     fs::write(&path, r#"{"game":{"speed":1.5}}"#).unwrap();
     let mut config = Config::new();
-    config
-        .load_json_basalt_shared(&paths, "starfall.json")
-        .unwrap();
+    config.load_json_shared(&paths, "starfall.json").unwrap();
     assert_eq!(config.get_f64("game.speed").unwrap(), 1.5);
     assert_eq!(
         fs::read_to_string(path).unwrap(),

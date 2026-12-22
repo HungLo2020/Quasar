@@ -616,8 +616,9 @@ impl Config {
         }
         serde_json::Value::Object(root)
     }
+    /// Loads `name` from `GamePaths::shared_config`, if it is there.
     #[cfg(feature = "storage")]
-    pub fn load_json_basalt_shared(
+    pub fn load_json_shared(
         &mut self,
         paths: &quasar_storage::GamePaths,
         name: impl AsRef<Path>,

@@ -67,7 +67,7 @@ println!("{}", text.0);
   invalid path, not mounted, not found, I/O, schema, loader, budget, dependency,
   busy, configuration, duplicate mount, wrong type and unsupported.
 
-## Cargo and Basalt
+## In a checkout and in a finished game
 
 The core has no required dependencies and does not read environment variables.
 Use any directory:
@@ -77,13 +77,13 @@ server.mount_file("", "assets")?;                     // Cargo checkout
 server.mount_file("textures", "assets/textures")?;   // nested mount
 ```
 
-With the optional `storage` feature, `FileSource::from_basalt` and
-`AssetServer::mount_basalt` resolve `app/<relative>` first and fall back to the
-Basalt game root. This works with `quasar-storage::GamePaths` and does not imply
+With the optional `storage` feature, `FileSource::from_game_paths` and
+`AssetServer::mount_game_paths` resolve `app/<relative>` first and fall back to the
+game's root folder. This works with `quasar-storage::GamePaths` and does not imply
 a packaged build step.
 
 ```rust
-server.mount_basalt("", &paths, "assets")?;
+server.mount_game_paths("", &paths, "assets")?;
 ```
 
 ## Async loading and hot reload
@@ -122,7 +122,7 @@ queue is bounded and reports dropped events. See
 ## Features and limits
 
 - `serde` makes `AssetPath` and `AssetId` serializable.
-- `storage` adds the optional Basalt path helper.
+- `storage` adds `mount_game_paths` for the folders of a finished game.
 - `diagnostics` attaches explicit load/cache/invalidation hooks.
 - `zip` adds `ZipSource`; `bundle` adds cooked bundles.
 - `async` adds the background worker; `hot-reload` adds `notify`-based watching.
@@ -148,7 +148,7 @@ cargo clippy -p quasar-assets --all-targets --features serde,storage -- -D warni
 Headless tests cover path rejection, longest-prefix mounts, symlink escape
 rejection, typed cache hits, eviction, live handles after cache clear, dependency
 ordering/cycles, unload restrictions, schema mismatch, missing sources/loaders,
-memory/file sources and Basalt mounts.
+memory/file sources and mounts from the game's folders.
 
 ## Optional 3D model assets
 
