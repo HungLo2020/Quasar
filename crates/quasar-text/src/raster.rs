@@ -216,6 +216,9 @@ pub struct GlyphAtlas {
     entries: HashMap<GlyphKey, AtlasEntry>,
     rasterized: u64,
     cache_hits: u64,
+    /// Counts page changes, also over `clear`, so versions never repeat.
+    changes: u64,
+    full: bool,
 }
 
 impl GlyphAtlas {
@@ -227,6 +230,8 @@ impl GlyphAtlas {
             entries: HashMap::new(),
             rasterized: 0,
             cache_hits: 0,
+            changes: 0,
+            full: false,
         })
     }
 
@@ -275,6 +280,13 @@ impl GlyphAtlas {
     pub fn clear(&mut self) {
         self.pages.clear();
         self.entries.clear();
+        self.full = false;
+    }
+
+    /// Whether a glyph found no room since the last [`Self::clear`]: clear
+    /// the atlas and warm it with what shows now.
+    pub fn is_full(&self) -> bool {
+        self.full
     }
 
     /// Inserts a rasterized glyph, returning its existing entry when unchanged.
@@ -311,7 +323,8 @@ impl GlyphAtlas {
                     let y = page.shelf_y;
                     page.shelf_x += width;
                     page.shelf_height = page.shelf_height.max(height);
-                    page.version += 1;
+                    self.changes += 1;
+                    page.version = self.changes;
                     page.dirty = true;
                     write_glyph(page, glyph, x + padding, y + padding);
                     return Ok((
@@ -330,6 +343,7 @@ impl GlyphAtlas {
                 }
             }
             if self.pages.len() >= self.config.max_pages {
+                self.full = true;
                 return Err(TextError::AtlasFull);
             }
             self.pages.push(AtlasPage::new(self.config));
@@ -440,26 +454,9 @@ impl GlyphCache {
     ) -> TextFrame {
         let mut frame = TextFrame::default();
         for glyph in layout.glyphs() {
-            let Some(entry) = self.ensure(engine, glyph) else {
-                continue;
-            };
-            let tint = if entry.color { [255; 4] } else { color };
-            frame.quads.push(TextQuad {
-                page: entry.page,
-                source: [
-                    entry.x as f32,
-                    entry.y as f32,
-                    entry.width as f32,
-                    entry.height as f32,
-                ],
-                destination: [
-                    glyph.x + entry.left as f32,
-                    glyph.baseline - entry.top as f32,
-                    entry.width as f32,
-                    entry.height as f32,
-                ],
-                color: tint,
-            });
+            let entry = self.ensure(engine, glyph);
+            let at = [glyph.x, glyph.baseline];
+            frame.quads.extend(entry.map(|e| entry_quad(&e, at, color)));
         }
         frame.pages_dirty = self
             .atlas
@@ -478,6 +475,25 @@ impl GlyphCache {
         frame
     }
 
+    /// The quad of one glyph, for text in several colours; `None` for a
+    /// glyph without ink. It is on whole pixels, with the part of a pixel in
+    /// `glyph.x` in the picture itself: sample it with the nearest filter
+    /// for the sharpest text. A glyph with colours of its own keeps them.
+    pub fn quad(
+        &mut self,
+        engine: &mut TextEngine,
+        glyph: &Glyph,
+        color: [u8; 4],
+    ) -> Option<TextQuad> {
+        let (_, _, x, _) = GlyphKey::from_glyph(glyph);
+        let entry = self.ensure(engine, glyph)?;
+        Some(entry_quad(
+            &entry,
+            [x as f32, glyph.baseline.round()],
+            color,
+        ))
+    }
+
     fn ensure(&mut self, engine: &mut TextEngine, glyph: &Glyph) -> Option<AtlasEntry> {
         let (key, _, _, _) = GlyphKey::from_glyph(glyph);
         if let Some(entry) = self.atlas.entries.get(&key) {
@@ -486,5 +502,20 @@ impl GlyphCache {
         }
         let raster = self.rasterizer.rasterize(engine, glyph)?;
         self.atlas.insert(raster).ok()
+    }
+}
+
+fn entry_quad(entry: &AtlasEntry, [x, baseline]: [f32; 2], color: [u8; 4]) -> TextQuad {
+    let size = [entry.width as f32, entry.height as f32];
+    TextQuad {
+        page: entry.page,
+        source: [entry.x as f32, entry.y as f32, size[0], size[1]],
+        destination: [
+            x + entry.left as f32,
+            baseline - entry.top as f32,
+            size[0],
+            size[1],
+        ],
+        color: if entry.color { [255; 4] } else { color },
     }
 }

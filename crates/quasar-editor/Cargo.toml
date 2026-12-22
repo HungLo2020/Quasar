@@ -34,7 +34,8 @@ gui = [
     "quasar-runtime/desktop",
     "dep:quasar-assets",
     "quasar-assets/hot-reload",
-    "dep:quasar-text",
+    "quasar-text/system-fonts",
+    "quasar-text-view/render-2d",
     "quasar-ui/text-render2d",
     "dep:quasar-app",
     "quasar-app/desktop",
@@ -79,7 +80,8 @@ quasar-runtime = { workspace = true, optional = true }
 quasar-ecs = { workspace = true, optional = true }
 quasar-systems = { workspace = true, optional = true }
 quasar-app = { workspace = true, optional = true }
-quasar-text = { workspace = true, optional = true }
+quasar-text.workspace = true
+quasar-text-view = { workspace = true, features = ["ui"] }
 quasar-assets = { workspace = true, optional = true }
 quasar-window = { workspace = true, optional = true }
 quasar-input.workspace = true

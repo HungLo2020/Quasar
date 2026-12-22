@@ -100,6 +100,7 @@ impl UiTextStyles {
             italic: face.italic,
             align: quasar_text::TextAlign::Start,
             wrap: quasar_text::TextWrap::None,
+            ..TextFormat::default()
         }
     }
 }

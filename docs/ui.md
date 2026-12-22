@@ -296,7 +296,8 @@ press amounts can animate; `focus_t` switches immediately between 0 and 1. Focus
 is drawn with a distinct border, so keyboard users get visible focus equivalent to
 mouse hover. Text is always literal or localized; no widget conveys state by
 colour alone. `Ui::access_tree` describes the interface for screen readers
-(roles, names, values, states, bounds), screen-reader requests arrive in
+(roles, names, values, states, bounds; `Ui::set_access_text` for a custom cell
+that draws text), screen-reader requests arrive in
 `UiInput::access`, and feature `accesskit` (on `quasar-ui`, `quasar-window` and
 `quasar-app`) connects it to the platform through AccessKit; see the
 [crate README](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-ui/README.md).

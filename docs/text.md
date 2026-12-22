@@ -137,7 +137,12 @@ let layout = engine.layout("Hello, नमस्ते", &TextStyle::new(20.0), S
 
 Multiple paragraphs are separated by `\n`; `TextWrap::{None, Word, Glyph,
 WordOrGlyph}` and `TextAlign::{Start, Center, End, Justify}` are per-layout
-attributes. The cache key includes all of them.
+attributes. The cache key includes all of them. So are `tab_width` (in spaces) and
+`cell`, which puts every character of a monospace font on a grid of that width.
+
+To show a whole document, use
+[`quasar-text-view`](text-editors.md#showing-the-text): it lays out only what is
+on screen.
 
 `quasar-ui` extends its existing `TextMeasure` trait rather than replacing it:
 

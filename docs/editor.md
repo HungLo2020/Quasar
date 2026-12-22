@@ -126,9 +126,11 @@ program.
   (`✗ message (file:line)`, this project's files only); opening a file
   brings the Code tab forward; syntax
   colours for Rust, TOML, JSON, WGSL and Markdown; multiple cursors
-  (Ctrl+D, Alt+click), find and replace, go to line (Ctrl+G), bracket
+  (Ctrl+D, Alt+click), find and replace, go to line (Ctrl+G), folding (the
+  marks beside the line numbers, Ctrl+Shift+[ and ]), word wrap (Alt+Z), bracket
   matching, auto-indent and pairs, comment toggling (Ctrl+/), line moves and
-  grouped undo. A file that another program changes is read again; if it has
+  grouped undo. Text in any script, input methods and screen readers work, and
+  files open up to 256 MB. A file that another program changes is read again; if it has
   unsaved edits, saving stops and asks whether to keep yours or take the
   file's (`code.save force=true`, `code.reload`).
 - **rust-analyzer**, when it is installed (`rustup component add

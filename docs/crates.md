@@ -71,6 +71,7 @@ wiki page that explains how to use it.
 | [`quasar-render-3d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-3d) | Meshes, lighting, materials, shadows, transparency, post effects, particles, record batches | [3D lighting](lighting-3d.md) |
 | [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tilemap) | Versioned and Tiled maps, tile queries, atlases, animation and culled draw lists | [Indexed 2D rendering](retro-rendering.md) |
 | [`quasar-text`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text) | Fonts, shaping, bidi, wrapping, caret/selection and glyph atlases | [Text](text.md) |
+| [`quasar-text-view`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text-view) | What a text editor shows: huge files, any font and script, wrapping, folding, several cursors, input methods | [Text editors](text-editors.md#showing-the-text) |
 | [`quasar-ui`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ui) | Retained menus and HUDs: layout, focus, themes, localisation, controls screen | [UI](ui.md) |
 | [`quasar-icons`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-icons) | Named SVG icons, built in or a program's own, drawn at any pixel size | [Desktop programs](desktop-programs.md#icons) |
 

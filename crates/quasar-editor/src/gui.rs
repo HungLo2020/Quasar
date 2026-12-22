@@ -27,7 +27,7 @@ const MARKER: Color = Color([120, 200, 255, 255]);
 const SELECTED: Color = Color([255, 200, 80, 255]);
 const LABEL: Color = Color([210, 220, 235, 255]);
 /// Pixel size of the code editor's and terminal's font.
-const MONO_SIZE: f32 = 13.0;
+const MONO_SIZE: f32 = crate::code::fonts::SIZE;
 
 /// World positions (x, z) of nodes with a `Transform.translation`,
 /// including their parents' translations.
@@ -605,6 +605,8 @@ pub struct WorkbenchView {
     scene_error: Option<String>,
     /// Monospace glyphs for the code editor and terminal.
     mono: Option<crate::mono::MonoFont>,
+    /// Draws the code.
+    code: quasar_text_view::TextViewPainter,
 }
 
 /// Longest side of a thumbnail texture.
@@ -653,6 +655,8 @@ impl WorkbenchView {
             pointer: None,
             scene_error: None,
             mono: None,
+            code: quasar_text_view::TextViewPainter::new(crate::code::fonts::shared())
+                .map_err(|e| quasar_frame::error(e.to_string()))?,
         })
     }
 
@@ -931,6 +935,11 @@ impl WorkbenchView {
                     .map(|e| e.rect)
             })
         };
+        let view_paint = rect_of(code_node)
+            .map(|r| bench.code().paint_view(editor, r))
+            .unwrap_or_default();
+        self.code
+            .prepare(&mut self.state, gpu, &mut self.textures, &[&view_paint])?;
         let code_paint = rect_of(code_node)
             .map(|r| bench.code().paint_code(editor, r))
             .unwrap_or_default();
@@ -946,12 +955,14 @@ impl WorkbenchView {
             .map_err(|e| quasar_frame::error(e.to_string()))?;
         canvas.clear = BACKGROUND;
         let painter = &mut self.painter;
+        let code = &mut self.code;
         let (images, textures) = (&mut self.images, &mut self.textures);
         self.ui.draw_with(&mut canvas, ui, |canvas, command| {
             if let PaintCommand::Custom { kind, .. } = command
                 && (*kind == crate::code_panel::CODE_KIND || *kind == crate::code_panel::TERM_KIND)
             {
                 let paint = if *kind == crate::code_panel::CODE_KIND {
+                    code.draw(canvas, &view_paint);
                     &code_paint
                 } else {
                     &term_paint
@@ -1482,6 +1493,7 @@ impl WorkbenchApp {
                 quit |= self.bench.shortcut(editor, &chord).quit;
             }
             window.set_cursor_shape(cursor_shape(self.bench.float_cursor(id)));
+            window.set_ime_area(self.bench.ime_area(editor, Some(id)));
             let key = (format!("{input:?}"), self.bench.paint_key(editor));
             let f = self.floats.get_mut(&id).expect("listed above");
             if key != f.drawn {
@@ -1708,6 +1720,7 @@ impl Application for WorkbenchApp {
             if let Some(reader) = reader {
                 if reader.is_active() {
                     let full = reader.take_full_tree_request();
+                    self.bench.update_access_text(&editor);
                     if let Some(update) = self.access.update(self.bench.ui(), "Quasar Editor", full)
                     {
                         reader.update(|| update);
@@ -1718,6 +1731,7 @@ impl Application for WorkbenchApp {
             }
             if let Some(window) = context.window {
                 window.set_cursor_shape(cursor_shape(self.bench.cursor(&editor)));
+                window.set_ime_area(self.bench.ime_area(&editor, None));
             }
             quit |= self.update_floats(context, &mut editor);
             let draw = self.gate.should_draw(&self.bench, &editor, &input);

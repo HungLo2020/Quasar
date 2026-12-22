@@ -171,6 +171,10 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo clippy --locked -p quasar-pictures --all-targets --all-features -- -D warnings
                     cargo test --locked -p quasar-document -p quasar-syntax -p quasar-process -p quasar-lsp -p quasar-terminal
                     cargo test --locked -p quasar-syntax --all-features
+                    cargo test --locked -p quasar-text-view
+                    cargo test --locked -p quasar-text-view --all-features
+                    cargo clippy --locked -p quasar-text-view --all-targets --all-features -- -D warnings
+                    cargo run --release --locked -p quasar-text-view --example large_file -- --check
                     cargo test --locked -p quasar-lsp --test rust_analyzer -- --ignored
                     cargo clippy --locked -p quasar-document -p quasar-syntax -p quasar-process -p quasar-lsp -p quasar-terminal --all-targets -- -D warnings
                     cargo clippy --locked -p quasar-syntax --all-targets --all-features -- -D warnings
@@ -651,7 +655,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ),
             named(
                 "Check the umbrella crate's features one at a time",
-                "for f in core math input window app jobs sim config storage desktop-services icons pictures jpeg webp gif bmp document syntax syntax-grammars lsp terminal process assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text system-fonts ui game-ui audio mp3 flac aac sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
+                "for f in core math input window app jobs sim config storage desktop-services icons pictures jpeg webp gif bmp document syntax syntax-grammars lsp terminal process assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text system-fonts text-view text-view,ui,render-2d ui game-ui audio mp3 flac aac sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
             ),
             named(
                 "Run the engine fixture gates",

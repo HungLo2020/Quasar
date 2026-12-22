@@ -69,7 +69,10 @@ pub mod viewport;
 pub mod viewport_target;
 mod widget;
 
-pub use access::{AccessNode, AccessRange, AccessRequest, AccessRole, AccessTree, AccessUpdate};
+pub use access::{
+    AccessNode, AccessRange, AccessRequest, AccessRole, AccessTextArea, AccessTextPlace,
+    AccessTextRun, AccessTree, AccessUpdate,
+};
 pub use events::{UiInputEvent, UiKey};
 pub use icon::{Icon, IconImage};
 pub use interact::DRAG_THRESHOLD;

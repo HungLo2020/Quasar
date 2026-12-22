@@ -538,6 +538,7 @@ pub struct GameWindow {
     capture: std::cell::Cell<CursorCapture>,
     /// The pointer shape last set (so setting the same one is free).
     cursor_shape: std::cell::Cell<CursorShape>,
+    ime_area: std::cell::Cell<Option<[f32; 4]>>,
     fullscreen_mode: std::cell::Cell<FullscreenMode>,
     windowed_geometry: std::cell::Cell<Option<WindowedGeometry>>,
     /// X11: the connection that reads the keymap and reports XKB group
@@ -722,6 +723,7 @@ impl GameWindow {
             platform,
             capture: std::cell::Cell::new(CursorCapture::None),
             cursor_shape: std::cell::Cell::new(CursorShape::Default),
+            ime_area: std::cell::Cell::new(None),
             fullscreen_mode: std::cell::Cell::new(fullscreen_mode),
             windowed_geometry: std::cell::Cell::new(None),
             #[cfg(all(target_os = "linux", feature = "x11"))]
@@ -1154,6 +1156,28 @@ impl GameWindow {
     /// The pointer shape last set with [`Self::set_cursor_shape`].
     pub fn cursor_shape(&self) -> CursorShape {
         self.cursor_shape.get()
+    }
+
+    /// Says where text is being typed, as `[x, y, width, height]` in
+    /// physical pixels, or `None` when nowhere. While it is set, input
+    /// methods (for Chinese, Japanese, dead keys and more) work, with their
+    /// window beside that place. What is being composed is in the input's
+    /// `preedit`, and finished text comes like typed text. Call it every
+    /// frame; the same place again costs nothing.
+    pub fn set_ime_area(&self, area: Option<[f32; 4]>) {
+        let before = self.ime_area.replace(area);
+        if before == area {
+            return;
+        }
+        if before.is_some() != area.is_some() {
+            self.window.set_ime_allowed(area.is_some());
+        }
+        if let Some([x, y, width, height]) = area {
+            self.window.set_ime_cursor_area(
+                winit::dpi::PhysicalPosition::new(x, y),
+                winit::dpi::PhysicalSize::new(width.max(1.0), height.max(1.0)),
+            );
+        }
     }
 
     /// The active cursor capture mode.

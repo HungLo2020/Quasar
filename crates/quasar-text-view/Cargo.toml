@@ -1,0 +1,27 @@
+[package]
+name = "quasar-text-view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A view of a large text document: any font and script, word wrap, folding, line numbers, several cursors, smooth scrolling and input methods."
+
+[features]
+default = []
+# Pointer events and screen-reader text for a `quasar-ui` cell.
+ui = ["dep:quasar-ui"]
+# `TextViewPainter`: draws a view on a `quasar-render-2d` canvas.
+render-2d = ["dep:quasar-render-2d", "dep:quasar-frame"]
+
+[dependencies]
+quasar-document.workspace = true
+quasar-text.workspace = true
+quasar-ui = { workspace = true, optional = true }
+quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "text"] }
+quasar-frame = { workspace = true, optional = true }
+unicode-segmentation = "1"
+
+[[example]]
+name = "large_file"
+path = "examples/large_file.rs"

@@ -3,7 +3,7 @@
 use quasar_ui::{
     AccessRequest, AccessRole, ActionId, Edges, Layer, LayoutItem, Length, MonospaceMeasure,
     PanelLayout, Rect, StackDirection, Tooltip, Ui, UiEvent, UiFrame, UiInput, UiText, UiValue,
-    Widget,
+    Vec2, Widget,
 };
 
 const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 400.0);
@@ -297,4 +297,87 @@ fn ok_kit(update: &accesskit::TreeUpdate, label: &str) -> u64 {
         .unwrap()
         .0
         .0
+}
+
+/// A custom cell that draws two rows of text.
+fn text_cell() -> (Ui, quasar_ui::NodeId, quasar_ui::AccessTextArea) {
+    use quasar_ui::{AccessTextArea, AccessTextPlace, AccessTextRun};
+    let mut ui = Ui::new(quasar_ui::Theme::modern());
+    let widget = Widget::Custom {
+        kind: 7,
+        size: Vec2::new(200.0, 100.0),
+        focusable: true,
+    };
+    let cell = ui.add_root(widget, LayoutItem::default(), Layer::Hud, false);
+    let run = |text: &str, y: f32| AccessTextRun {
+        text: text.into(),
+        bounds: Rect::new(0.0, y, 8.0 * text.len() as f32, 16.0),
+        lengths: vec![1; text.len()],
+        positions: (0..text.len()).map(|i| 8.0 * i as f32).collect(),
+        widths: vec![8.0; text.len()],
+        words: vec![0],
+        ..AccessTextRun::default()
+    };
+    let at = |run, character| AccessTextPlace { run, character };
+    let area = AccessTextArea {
+        runs: vec![run("one\n", 0.0), run("two", 16.0)],
+        selection: Some((at(0, 1), at(1, 2))),
+    };
+    ui.set_access_text(cell, Some(area.clone())).unwrap();
+    frame(&mut ui, Vec::new());
+    (ui, cell, area)
+}
+
+#[test]
+fn a_custom_cell_gives_its_text_and_hears_of_selections() {
+    let (mut ui, cell, area) = text_cell();
+    let tree = ui.access_tree();
+    let node = &tree.nodes[&cell];
+    assert_eq!(node.text.as_deref(), Some(&area));
+    assert_eq!(area.text(), "one\ntwo");
+    let (anchor, focus) = area.selection.unwrap();
+    let out = frame(
+        &mut ui,
+        vec![AccessRequest::SelectText(cell, focus, anchor)],
+    );
+    let heard = out.events.iter().any(|e| {
+        matches!(e, UiEvent::TextSelected { anchor: a, focus: f, .. } if (*a, *f) == (focus, anchor))
+    });
+    assert!(heard, "{:?}", out.events);
+}
+
+#[cfg(feature = "accesskit")]
+#[test]
+fn accesskit_reads_the_rows_of_a_custom_cell() {
+    use quasar_ui::access::AccessBridge;
+    let (ui, cell, area) = text_cell();
+    let mut bridge = AccessBridge::default();
+    let full = bridge.update(&ui, "Notes", false).unwrap();
+    let runs: Vec<_> = full
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == accesskit::Role::TextRun)
+        .collect();
+    let texts: Vec<_> = runs.iter().filter_map(|(_, n)| n.value()).collect();
+    assert_eq!(texts, ["one\n", "two"]);
+    let (id, parent) = full
+        .nodes
+        .iter()
+        .find(|(_, n)| n.children().contains(&runs[0].0))
+        .unwrap();
+    let selection = *parent.text_selection().unwrap();
+    assert_eq!(selection.focus.node, runs[1].0);
+    assert_eq!(selection.focus.character_index, 2);
+    // The reader selects the same text back.
+    let requests = bridge.requests(&[accesskit::ActionRequest {
+        action: accesskit::Action::SetTextSelection,
+        target_tree: accesskit::TreeId::ROOT,
+        target_node: *id,
+        data: Some(accesskit::ActionData::SetTextSelection(selection)),
+    }]);
+    let (anchor, focus) = area.selection.unwrap();
+    assert_eq!(
+        requests,
+        vec![AccessRequest::SelectText(cell, anchor, focus)]
+    );
 }

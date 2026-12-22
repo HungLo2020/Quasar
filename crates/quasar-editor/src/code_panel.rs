@@ -1,24 +1,28 @@
 //! The workbench's **Code** and **Terminal** panels: their widgets (file
 //! tabs, the file tree, search and problem lists, the find bar), keyboard
-//! and pointer handling, and what their text areas draw ([`CellPaint`],
-//! monospace cells the window draws with an embedded DejaVu Sans Mono).
+//! and pointer handling, and what their text areas draw. Code is a
+//! `quasar-text-view`; the terminal, pop-ups and the status row are
+//! [`CellPaint`], monospace cells the window draws with an embedded DejaVu
+//! Sans Mono.
 //!
 //! File-level operations (open, save, close, find, format, go to
 //! definition) are editor actions, logged like every other action; typing
 //! goes straight to the open file's buffer, as typing in a text field does.
 use crate::ActionRequest;
 use crate::Editor;
-use crate::code::view::ViewCommand;
+use crate::code::view::{CodeEditor, ViewCommand};
 use crate::code::workspace::{CodeWorkspace, SidePane, workspace};
 use crate::keys::KeyPress;
-use quasar_document::{Motion, Pos, TextCommand, grapheme_width};
+use quasar_document::{Motion, Pos, TextCommand};
 use quasar_lsp::Severity;
 use quasar_syntax::Token;
+use quasar_text_view::{Decorations, Paint, ViewColors};
 use quasar_ui::{
     ActionId, Edges, LayoutItem, Length, NodeId, PanelLayout, StackDirection, TextStyle, Ui,
     UiEvent, UiText, UiValue, Vec2, Widget, WidgetColors,
 };
 use serde_json::json;
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -135,6 +139,8 @@ pub struct CodePanels {
     rest: Option<([f32; 2], Instant, bool)>,
     /// The open hover came from the pointer resting (not Ctrl+K).
     pointer_hover: bool,
+    /// What the input method had last frame.
+    composing: (String, usize),
     /// The side list's width last build (with the gap).
     side_width: f32,
     pub clipboard: Option<SharedClipboard>,
@@ -156,6 +162,7 @@ impl Default for CodePanels {
             want_field: None,
             rest: None,
             pointer_hover: false,
+            composing: (String::new(), 0),
             side_width: SIDE_WIDTH + 3.0,
             clipboard: None,
             code_rect: None,
@@ -238,6 +245,21 @@ pub struct CodeColors {
 }
 
 impl CodeColors {
+    /// The colours of the code view itself.
+    pub fn view(&self) -> ViewColors {
+        ViewColors {
+            background: self.background,
+            text: self.text,
+            gutter: self.gutter,
+            line_number: self.line_number,
+            current_number: self.text,
+            current_line: self.current_line,
+            selection: self.selection,
+            cursor: self.cursor,
+            scroll_handle: [128, 134, 150, 110],
+        }
+    }
+
     pub fn for_theme(name: &str) -> Self {
         if name == "light" {
             Self {
@@ -421,8 +443,11 @@ impl CodePanels {
                 for s in f.selections() {
                     (s.anchor, s.head).hash(&mut h);
                 }
-                f.scroll_line.to_bits().hash(&mut h);
-                f.scroll_col.to_bits().hash(&mut h);
+                let (line, left) = f.view().scroll_position();
+                (line.to_bits(), left.to_bits()).hash(&mut h);
+                f.view().size().map(f32::to_bits).hash(&mut h);
+                f.view().preedit().hash(&mut h);
+                f.view().folds().hidden().hash(&mut h);
             }
             ws.lsp.as_ref().map(|l| l.client.status()).hash(&mut h);
             ws.build_status.hash(&mut h);
@@ -1164,19 +1189,9 @@ impl CodePanels {
         };
     }
 
-    /// Code-area coordinates of a window point: (line, col).
-    fn code_cell(&self, editor: &mut Editor, p: Vec2) -> Option<(usize, usize)> {
-        let rect = self.code_rect?;
-        let (cw, ch) = self.cell;
-        let ws = workspace(editor);
-        let f = ws.active_file()?;
-        let gutter = gutter_cols(f.document().line_count()) as f32 * cw;
-        let line = (f.scroll_line.floor() + ((p.y - rect.y) / ch).floor()).max(0.0) as usize;
-        let line = line.min(f.document().line_count() - 1);
-        let x = ((p.x - rect.x - gutter) / cw + f.scroll_col)
-            .round()
-            .max(0.0) as usize;
-        Some((line, f.col_at(line, x)))
+    /// The size of the text in the code area: all but the status row.
+    fn view_size(&self, rect: quasar_ui::Rect) -> [f32; 2] {
+        [rect.width, (rect.height - self.cell.1).max(self.cell.1)]
     }
 
     #[cfg(feature = "terminal")]
@@ -1195,9 +1210,20 @@ impl CodePanels {
         use quasar_terminal::{Pointer, PointerKind};
         use quasar_ui::viewport::{ViewportEvent, viewport_events};
         if let Some(node) = self.parts.code {
-            let origin = node_rect(ui, node)
-                .map(|r| Vec2::new(r.x, r.y))
-                .unwrap_or(Vec2::ZERO);
+            for e in events {
+                // A screen reader moved the cursor.
+                if let UiEvent::TextSelected { id, anchor, focus } = e
+                    && *id == node
+                {
+                    self.focus = KeyFocus::Code;
+                    let ws = workspace(editor);
+                    if let Some(f) = ws.active_file_mut() {
+                        f.select_places(*anchor, *focus);
+                    }
+                    ws.touch();
+                }
+            }
+            let bottom = node_rect(ui, node).map_or(f32::MAX, |r| self.view_size(r)[1]);
             for e in viewport_events(events, node) {
                 match e {
                     ViewportEvent::Pressed {
@@ -1207,29 +1233,20 @@ impl CodePanels {
                         clicks,
                     } => {
                         self.focus = KeyFocus::Code;
-                        let p = origin + position;
-                        let Some((line, col)) = self.code_cell(editor, p) else {
-                            continue;
-                        };
                         let ws = workspace(editor);
                         ws.completion = None;
                         ws.hover = None;
-                        if let Some(i) = ws.active {
-                            ws.edit(
-                                i,
-                                TextCommand::Click {
-                                    line,
-                                    col,
-                                    clicks,
-                                    extend: modifiers.shift,
-                                    add: modifiers.alt,
-                                },
-                            );
-                            if (modifiers.control || modifiers.super_key) && clicks == 1 {
-                                crate::code::lsp::ensure(ws);
-                                if let Some(lsp) = ws.lsp.as_mut() {
-                                    lsp.definition(&ws.files[i]);
-                                }
+                        ws.touch();
+                        let Some(i) = ws.active.filter(|_| position.y < bottom) else {
+                            continue;
+                        };
+                        let point = [position.x, position.y];
+                        let f = &mut ws.files[i];
+                        f.press(point, clicks, modifiers.shift, modifiers.alt);
+                        if (modifiers.control || modifiers.super_key) && clicks == 1 {
+                            crate::code::lsp::ensure(ws);
+                            if let Some(lsp) = ws.lsp.as_mut() {
+                                lsp.definition(&ws.files[i]);
                             }
                         }
                     }
@@ -1238,30 +1255,34 @@ impl CodePanels {
                         position,
                         ..
                     } => {
-                        let p = origin + position;
-                        // Dragging past the edge scrolls.
-                        let Some((line, col)) = self.code_cell(editor, p) else {
-                            continue;
-                        };
                         let ws = workspace(editor);
-                        if let Some(i) = ws.active {
-                            ws.edit(i, TextCommand::Drag { line, col });
+                        if let Some(f) = ws.active_file_mut() {
+                            f.drag([position.x, position.y]);
+                        }
+                        ws.touch();
+                    }
+                    ViewportEvent::Released {
+                        button: quasar_ui::PointerButton::Primary,
+                        ..
+                    } => {
+                        if let Some(f) = workspace(editor).active_file_mut() {
+                            f.release();
                         }
                     }
                     ViewportEvent::Scrolled {
                         delta, modifiers, ..
                     } => {
                         let ws = workspace(editor);
-                        if let Some(i) = ws.active {
-                            let (lines, cols) = if modifiers.shift {
-                                (0.0, -delta.y * 6.0)
-                            } else {
-                                (-delta.y * 3.0, -delta.x * 6.0)
-                            };
-                            ws.files[i].run(ViewCommand::Scroll { lines, cols });
-                            ws.hover = None;
-                            ws.touch();
+                        let (cols, lines) = if modifiers.shift {
+                            (-delta.y * 6.0, 0.0)
+                        } else {
+                            (-delta.x * 6.0, -delta.y * 3.0)
+                        };
+                        if let Some(f) = ws.active_file_mut() {
+                            f.glide_by([cols * self.cell.0, lines * self.cell.1]);
                         }
+                        ws.hover = None;
+                        ws.touch();
                     }
                     _ => {}
                 }
@@ -1385,23 +1406,36 @@ impl CodePanels {
     }
 
     /// Per-frame upkeep: sizes, background work, hover after the pointer
-    /// rests. `code`/`term` are the text areas' rects this frame.
-    pub fn update(&mut self, editor: &mut Editor, ui: &Ui, pointer: Option<Vec2>) {
+    /// rests. `composing` is what an input method has so far and its cursor.
+    pub fn update(
+        &mut self,
+        editor: &mut Editor,
+        ui: &Ui,
+        pointer: Option<Vec2>,
+        composing: (&str, usize),
+        dt: f32,
+    ) {
         self.code_rect = self.parts.code.and_then(|n| node_rect(ui, n));
         self.term_rect = self.parts.term.and_then(|n| node_rect(ui, n));
-        let (cw, ch) = self.cell;
         let ws = workspace(editor);
         ws.poll();
         if !ws.files.is_empty() {
             crate::code::lsp::ensure(ws);
         }
+        let wrap = ws.wrap;
         if let Some(rect) = self.code_rect
             && let Some(f) = ws.active_file_mut()
         {
-            let gutter = gutter_cols(f.document().line_count()) as f32 * cw;
-            let lines = ((rect.height / ch).floor() as usize).saturating_sub(1);
-            let cols = ((rect.width - gutter) / cw).floor() as usize;
-            f.set_view(lines.max(1), cols.max(4));
+            f.update_view(self.view_size(rect), wrap, dt);
+            let composing = if self.focus == KeyFocus::Code && ui.focused_text().is_none() {
+                composing
+            } else {
+                ("", 0)
+            };
+            if (self.composing.0.as_str(), self.composing.1) != composing {
+                f.compose(composing.0, composing.1);
+                self.composing = (composing.0.to_owned(), composing.1);
+            }
         }
         // Hover after the pointer rests on code for 0.6 s (in the window
         // that shows the code: another window leaves it alone).
@@ -1413,29 +1447,26 @@ impl CodePanels {
                     Some((at, since, asked)) if *at == key => {
                         if !*asked && since.elapsed() > Duration::from_millis(600) {
                             *asked = true;
-                            if let Some((line, col)) = self.code_cell(editor, p) {
-                                let ws = workspace(editor);
-                                let at = Pos::new(line, col);
+                            let ws = workspace(editor);
+                            let hit = ws.active_file().and_then(|f| {
+                                let hit = f.view().hit(f.text_editor(), [p.x - r.x, p.y - r.y]);
+                                hit.on_text.then(|| f.document().pos(hit.offset))
+                            });
+                            // Only over the text, not past the line's end.
+                            if let Some(at) = hit {
                                 // Over an error or warning, show its message
                                 // (what the person wants to read there).
-                                let problem = ws.active.and_then(|i| {
-                                    let f = &ws.files[i];
-                                    (col < f.document().line_len(line).max(1))
-                                        .then(|| diagnostics_at(&f.diagnostics, at))
-                                        .flatten()
-                                });
+                                let problem = ws
+                                    .active_file()
+                                    .and_then(|f| diagnostics_at(&f.diagnostics, at));
                                 if ws.completion_shown() > 0 {
                                 } else if let Some(text) = problem {
                                     ws.hover = Some(crate::code::workspace::HoverInfo { at, text });
                                     ws.touch();
                                     self.pointer_hover = true;
                                 } else if let (Some(i), Some(lsp)) = (ws.active, ws.lsp.as_mut()) {
-                                    let file = &ws.files[i];
-                                    // Only over words, not past the line's end.
-                                    if col < file.document().line_len(line) {
-                                        lsp.hover(file, at);
-                                        self.pointer_hover = true;
-                                    }
+                                    lsp.hover(&ws.files[i], at);
+                                    self.pointer_hover = true;
                                 }
                             }
                         }
@@ -1468,6 +1499,7 @@ impl CodePanels {
             if let Some(rect) = self.term_rect
                 && let Some(t) = terms.active_mut()
             {
+                let (cw, ch) = self.cell;
                 let cols = ((rect.width - 12.0) / cw).floor().max(10.0) as usize;
                 let lines = ((rect.height - 8.0) / ch).floor().max(3.0) as usize;
                 t.resize(cols, lines);
@@ -1832,20 +1864,120 @@ impl CodePanels {
                 perform(editor, req("code.format", json!({"path": path})))
             }
             "ctrl+b" => perform(editor, req("build.check", json!({}))),
+            "ctrl+shift+[" | "ctrl+shift+]" => {
+                ws.edit(i, ViewCommand::ToggleFold { line: None });
+            }
+            "alt+z" => {
+                let wrap = !ws.wrap;
+                perform(editor, req("code.panel", json!({"wrap": wrap})));
+            }
             _ => {}
         }
     }
 
-    /// What the code area draws.
-    pub fn paint_code(&self, editor: &Editor, rect: quasar_ui::Rect) -> Vec<CellPaint> {
+    /// The code itself, to draw under [`Self::paint_code`].
+    pub fn paint_view(&self, editor: &Editor, rect: quasar_ui::Rect) -> Vec<Paint> {
         let theme = editor.state().theme.as_str();
         let c = CodeColors::for_theme(theme);
         let light = theme == "light";
+        let Some(ws) = editor.extension::<CodeWorkspace>() else {
+            return Vec::new();
+        };
+        let Some(f) = ws.active_file() else {
+            return Vec::new();
+        };
+        let d = f.document();
+        let mut colors = c.view();
+        if self.focus != KeyFocus::Code {
+            colors.cursor = c.dim;
+        }
+        let spans = |line: usize| {
+            let spans = f.highlights().line(line).unwrap_or_default();
+            spans
+                .iter()
+                .map(|s| (s.start as usize..s.end as usize, c.token(s.token, light)))
+                .collect()
+        };
+        let mut view = Cow::Borrowed(f.view());
+        let size = self.view_size(rect);
+        if view.size() != size {
+            // A picture of the editor, in which no frame has run.
+            let view = view.to_mut();
+            view.set_size(size);
+            view.update(f.text_editor(), 0.0);
+        }
+        let shown = view.shown(d);
+        let bytes = d.line_start(*shown.start())..d.line_start(*shown.end() + 1);
+        let found = if ws.find_open {
+            f.find_matches_in(bytes)
+        } else {
+            Vec::new()
+        };
+        let brackets = f.matching_bracket();
+        let brackets = brackets.into_iter().flat_map(|(a, b)| [a, b]);
+        // The worst first: a line has one mark.
+        let mut problems: Vec<_> = f
+            .diagnostics
+            .iter()
+            .filter(|p| p.end.line >= *shown.start() && p.start.line <= *shown.end())
+            .map(|p| match p.severity {
+                Severity::Error => (0, p, c.error),
+                Severity::Warning => (1, p, c.warning),
+                _ => (2, p, c.info),
+            })
+            .collect();
+        problems.sort_by_key(|(rank, ..)| *rank);
+        let with = Decorations {
+            text: Some(&spans),
+            under: found.into_iter().map(|r| (r, c.find)).collect(),
+            over: brackets.map(|at| (at..at + 1, c.bracket)).collect(),
+            underlines: problems
+                .iter()
+                .rev()
+                .map(|(_, p, color)| (d.offset(p.start)..d.offset(p.end), *color))
+                .collect(),
+            marks: problems
+                .iter()
+                .map(|(_, p, color)| (p.start.line, *color))
+                .collect(),
+            hide_cursors: false,
+        };
+        view.paint(f.text_editor(), [rect.x, rect.y], &colors, &with)
+    }
+
+    /// Where a place in the file is in the window, when it shows: the left
+    /// and top of its character.
+    fn place(&self, f: &CodeEditor, rect: quasar_ui::Rect, at: usize) -> Option<(f32, f32)> {
+        let [x, y, w, _] = f.view().caret_rect(f.text_editor(), at)?;
+        Some((rect.x + x + w / 2.0, rect.y + y))
+    }
+
+    /// Where an input method's window belongs, in the window.
+    pub fn ime_area(&self, editor: &Editor, rect: quasar_ui::Rect) -> Option<[f32; 4]> {
+        if self.focus != KeyFocus::Code {
+            return None;
+        }
+        let f = editor.extension::<CodeWorkspace>()?.active_file()?;
+        let [x, y, w, h] = f.view().ime_area(f.text_editor());
+        Some([rect.x + x, rect.y + y, w, h])
+    }
+
+    /// The code that shows, for a screen reader.
+    pub fn access_text(
+        &self,
+        editor: &Editor,
+        rect: quasar_ui::Rect,
+    ) -> Option<quasar_ui::AccessTextArea> {
+        let f = editor.extension::<CodeWorkspace>()?.active_file()?;
+        Some(f.view().access_text(f.text_editor(), [rect.x, rect.y]))
+    }
+
+    /// What the code area draws over the code: pop-ups and the status row.
+    pub fn paint_code(&self, editor: &Editor, rect: quasar_ui::Rect) -> Vec<CellPaint> {
+        let theme = editor.state().theme.as_str();
+        let c = CodeColors::for_theme(theme);
         let (cw, ch) = self.cell;
-        let mut out = vec![CellPaint::Rect {
-            rect: [rect.x, rect.y, rect.width, rect.height],
-            color: c.background,
-        }];
+        let mut out = Vec::new();
         let text = |out: &mut Vec<CellPaint>, x: f32, y: f32, s: String, color: [u8; 4]| {
             if !s.is_empty() {
                 out.push(CellPaint::Text {
@@ -1861,6 +1993,10 @@ impl CodePanels {
         };
         let status_y = rect.y + rect.height - ch;
         let Some(f) = ws.active_file() else {
+            out.push(CellPaint::Rect {
+                rect: [rect.x, rect.y, rect.width, rect.height],
+                color: c.background,
+            });
             let hint = [
                 "No file open.",
                 "",
@@ -1879,213 +2015,20 @@ impl CodePanels {
             self.paint_status(&mut out, ws, rect, &c);
             return out;
         };
-        let lines = f.document().line_count();
-        let gcols = gutter_cols(lines);
-        let gutter = gcols as f32 * cw;
-        out.push(CellPaint::Rect {
-            rect: [rect.x, rect.y, gutter, rect.height - ch],
-            color: c.gutter,
-        });
-        let first = f.scroll_line.floor() as usize;
-        let rows = ((rect.height - ch) / ch).ceil() as usize;
-        let last = (first + rows).min(lines);
-        let x0 = rect.x + gutter - f.scroll_col * cw;
-        let focused = self.focus == KeyFocus::Code;
-        let primary = f.cursor();
-        let y_of = |l: usize| rect.y + (l - first) as f32 * ch;
-        let col_x = |l: usize, col: usize| x0 + f.display_col(Pos::new(l, col)) as f32 * cw;
-        // Current line.
-        if primary.line >= first && primary.line < last && f.primary().is_empty() {
-            out.push(CellPaint::Rect {
-                rect: [rect.x + gutter, y_of(primary.line), rect.width - gutter, ch],
-                color: c.current_line,
-            });
-        }
-        // Find matches on screen.
-        if ws.find_open {
-            let shown = f.document().line_start(first)..f.document().line_start(last);
-            for m in f.find_matches_in(shown) {
-                let (a, b) = (f.document().pos(m.start), f.document().pos(m.end));
-                if a.line >= first && a.line < last && a.line == b.line {
-                    out.push(CellPaint::Rect {
-                        rect: [
-                            col_x(a.line, a.col),
-                            y_of(a.line),
-                            (col_x(a.line, b.col) - col_x(a.line, a.col)).max(2.0),
-                            ch,
-                        ],
-                        color: c.find,
-                    });
-                }
-            }
-        }
-        // Selections.
-        for s in f.selections() {
-            if s.is_empty() {
-                continue;
-            }
-            let r = s.range();
-            let (a, b) = (f.document().pos(r.start), f.document().pos(r.end));
-            for l in a.line.max(first)..=b.line.min(last.saturating_sub(1)) {
-                if l < first || l >= last {
-                    continue;
-                }
-                let from = if l == a.line { col_x(l, a.col) } else { x0 };
-                let to = if l == b.line {
-                    col_x(l, b.col)
-                } else {
-                    col_x(l, f.document().line_len(l)) + cw * 0.5
-                };
-                out.push(CellPaint::Rect {
-                    rect: [
-                        from.max(rect.x + gutter),
-                        y_of(l),
-                        (to - from.max(rect.x + gutter)).max(0.0),
-                        ch,
-                    ],
-                    color: c.selection,
-                });
-            }
-        }
-        // Matching brackets.
-        if let Some((a, b)) = f.matching_bracket() {
-            for o in [a, b] {
-                let p = f.document().pos(o);
-                if p.line >= first && p.line < last {
-                    out.push(CellPaint::Rect {
-                        rect: [col_x(p.line, p.col), y_of(p.line), cw, ch],
-                        color: c.bracket,
-                    });
-                }
-            }
-        }
-        // Text.
-        let max_cols = ((rect.width - gutter) / cw).ceil() as usize + 1;
-        let skip = f.scroll_col.floor() as usize;
-        for l in first..last {
-            let y = y_of(l);
-            let line = f.document().line(l);
-            // One entry per screen column, with the byte its character
-            // starts at; a tab or a wide character leaves blanks after it.
-            let mut cols: Vec<(char, usize)> = Vec::new();
-            for (at, chr) in line.char_indices() {
-                if cols.len() >= skip + max_cols {
-                    break;
-                }
-                let width = grapheme_width(chr.encode_utf8(&mut [0; 4]), cols.len(), f.tab_width());
-                if width > 0 {
-                    cols.push((if chr == '\t' { ' ' } else { chr }, at));
-                    cols.extend(std::iter::repeat_n((' ', at), width - 1));
-                }
-            }
-            let spans = f.highlights().line(l).unwrap_or_default();
-            let token_at = |byte: usize| {
-                let i = spans.partition_point(|s| s.end as usize <= byte);
-                spans
-                    .get(i)
-                    .filter(|s| s.start as usize <= byte)
-                    .map_or(Token::Plain, |s| s.token)
-            };
-            let mut run = String::new();
-            let mut run_color = c.text;
-            let mut run_x = x0 + skip as f32 * cw;
-            for (k, (chr, src)) in cols.iter().enumerate().skip(skip).take(max_cols) {
-                let color = c.token(token_at(*src), light);
-                if color != run_color && !run.is_empty() {
-                    text(&mut out, run_x, y, std::mem::take(&mut run), run_color);
-                    run_x = x0 + k as f32 * cw;
-                }
-                if run.is_empty() {
-                    run_x = x0 + k as f32 * cw;
-                }
-                run_color = color;
-                run.push(*chr);
-            }
-            text(&mut out, run_x, y, run, run_color);
-        }
-        // Diagnostics: underline and a gutter mark.
-        for d in &f.diagnostics {
-            let color = match d.severity {
-                Severity::Error => c.error,
-                Severity::Warning => c.warning,
-                _ => c.info,
-            };
-            for l in d.start.line.max(first)..=d.end.line.min(last.saturating_sub(1)) {
-                if l >= last {
-                    break;
-                }
-                let from = if l == d.start.line {
-                    col_x(l, d.start.col)
-                } else {
-                    x0
-                };
-                let mut to = if l == d.end.line {
-                    col_x(l, d.end.col)
-                } else {
-                    col_x(l, f.document().line_len(l))
-                };
-                if to <= from {
-                    to = from + cw;
-                }
-                out.push(CellPaint::Rect {
-                    rect: [
-                        from.max(rect.x + gutter),
-                        y_of(l) + ch - 2.0,
-                        to - from.max(rect.x + gutter),
-                        2.0,
-                    ],
-                    color,
-                });
-            }
-            if d.start.line >= first && d.start.line < last {
-                out.push(CellPaint::Rect {
-                    rect: [rect.x + 2.0, y_of(d.start.line) + ch * 0.3, 4.0, ch * 0.4],
-                    color,
-                });
-            }
-        }
-        // Line numbers.
-        for l in first..last {
-            let n = format!("{:>w$}", l + 1, w = gcols - 2);
-            let color = if l == primary.line {
-                c.text
-            } else {
-                c.line_number
-            };
-            text(&mut out, rect.x + cw, y_of(l), n, color);
-        }
-        // Cursors.
-        for s in f.selections() {
-            let p = f.document().pos(s.head);
-            if p.line >= first && p.line < last {
-                let x = col_x(p.line, p.col);
-                if x >= rect.x + gutter - 1.0 {
-                    let color = if focused { c.cursor } else { c.dim };
-                    out.push(CellPaint::Rect {
-                        rect: [x - 1.0, y_of(p.line), 2.0, ch],
-                        color,
-                    });
-                }
-            }
-        }
         // Hover and completion popups.
         if let Some(h) = &ws.hover
             && ws.completion_shown() == 0
-            && h.at.line >= first
-            && h.at.line < last
+            && let Some((left, top)) = self.place(f, rect, f.document().offset(h.at))
         {
             let wrapped: Vec<String> = h.text.lines().flat_map(|l| wrap(l, 80)).take(14).collect();
             let width =
                 wrapped.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * cw + 12.0;
             let height = wrapped.len() as f32 * ch + 8.0;
-            let x = col_x(h.at.line, h.at.col)
-                .min(rect.x + rect.width - width)
-                .max(rect.x);
-            let below = y_of(h.at.line) + ch;
-            let y = if y_of(h.at.line) - height >= rect.y {
-                y_of(h.at.line) - height
+            let x = left.min(rect.x + rect.width - width).max(rect.x);
+            let y = if top - height >= rect.y {
+                top - height
             } else {
-                below
+                top + ch
             };
             // A thin border keeps the popup apart from the code under it.
             out.push(CellPaint::Rect {
@@ -2104,7 +2047,8 @@ impl CodePanels {
             let head = f.primary().head;
             let typed = f.document().slice(comp.start.min(head)..head);
             let items = comp.filtered(&typed);
-            if !items.is_empty() {
+            let place = self.place(f, rect, comp.start.min(head));
+            if let Some((left, line_top)) = place.filter(|_| !items.is_empty()) {
                 let shown = items.len().min(10);
                 let top = comp
                     .selected
@@ -2117,13 +2061,10 @@ impl CodePanels {
                     .unwrap_or(4)
                     .min(40);
                 let width = (label_w + 34) as f32 * cw;
-                let at = f.document().pos(comp.start.min(head));
-                let x = col_x(at.line, at.col)
-                    .min(rect.x + rect.width - width)
-                    .max(rect.x);
-                let mut y = y_of(at.line.max(first)) + ch;
+                let x = left.min(rect.x + rect.width - width).max(rect.x);
+                let mut y = line_top + ch;
                 if y + shown as f32 * ch > status_y {
-                    y = y_of(at.line.max(first)) - shown as f32 * ch;
+                    y = line_top - shown as f32 * ch;
                 }
                 out.push(CellPaint::Rect {
                     rect: [x - 1.0, y - 1.0, width + 2.0, shown as f32 * ch + 2.0],
@@ -2365,11 +2306,6 @@ impl CodePanels {
     }
 }
 
-/// Columns of the gutter for `lines` lines (digits, a mark and padding).
-pub fn gutter_cols(lines: usize) -> usize {
-    lines.max(1).to_string().len().max(3) + 3
-}
-
 /// Wraps a line at `width` characters, at spaces where it can.
 fn wrap(line: &str, width: usize) -> Vec<String> {
     if line.chars().count() <= width {
@@ -2449,9 +2385,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wraps_and_gutters() {
+    fn wraps_long_messages() {
         assert_eq!(wrap("aaa bbb ccc", 7), vec!["aaa bbb", "ccc"]);
-        assert_eq!(gutter_cols(5), 6);
-        assert_eq!(gutter_cols(12345), 8);
     }
 }

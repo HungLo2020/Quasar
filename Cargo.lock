@@ -3871,6 +3871,7 @@ dependencies = [
  "quasar-terminal",
  "quasar-test",
  "quasar-text",
+ "quasar-text-view",
  "quasar-tilemap",
  "quasar-tools",
  "quasar-ui",
@@ -4094,6 +4095,7 @@ dependencies = [
  "quasar-terminal",
  "quasar-test",
  "quasar-text",
+ "quasar-text-view",
  "quasar-tilemap",
  "quasar-tools",
  "quasar-ui",
@@ -4458,6 +4460,18 @@ dependencies = [
  "proptest",
  "serde",
  "unicode-script",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "quasar-text-view"
+version = "0.2.56"
+dependencies = [
+ "quasar-document",
+ "quasar-frame",
+ "quasar-render-2d",
+ "quasar-text",
+ "quasar-ui",
  "unicode-segmentation",
 ]
 

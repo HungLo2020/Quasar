@@ -97,6 +97,8 @@ impl TextLayout {
             TextWrap::Glyph => Wrap::Glyph,
             TextWrap::WordOrGlyph => Wrap::WordOrGlyph,
         });
+        buffer.set_tab_width(style.tab_width.max(1));
+        buffer.set_monospace_width(style.cell);
         let attrs = Attrs::new()
             .family(match style.family.as_deref() {
                 Some(family) => Family::Name(family),

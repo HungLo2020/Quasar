@@ -20,7 +20,10 @@ pub const SKIP_DIRS: &[&str] = &[
 ];
 
 /// Files larger than this are not opened (bytes).
-pub const MAX_FILE: u64 = 16 << 20;
+pub const MAX_FILE: u64 = 256 << 20;
+/// Files larger than this are only opened: project search and the language
+/// server pass them over.
+pub const MAX_CODE: u64 = 16 << 20;
 
 /// One project-wide search hit.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -126,6 +129,8 @@ pub struct CodeWorkspace {
     /// Whether the find bar is open (and its replace row).
     pub find_open: bool,
     pub goto_open: bool,
+    /// Breaks long lines at the panel's width.
+    pub wrap: bool,
     /// The language server, when one runs.
     pub lsp: Option<LanguageServer>,
     /// Why there is no language server (shown in the status line).
@@ -170,6 +175,7 @@ impl CodeWorkspace {
             hover: None,
             find_open: false,
             goto_open: false,
+            wrap: false,
             lsp: None,
             lsp_status: String::new(),
             revision: 0,
@@ -516,7 +522,7 @@ impl CodeWorkspace {
             let text = match self.index_of(&full) {
                 Some(i) => self.files[i].text(),
                 None => {
-                    if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0) > MAX_FILE {
+                    if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0) > MAX_CODE {
                         continue;
                     }
                     match std::fs::read(&full) {
@@ -988,12 +994,13 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
     add(
         info(
             "code.panel",
-            "Shows a list beside the code: files, search, problems or hidden; opens or closes the find bar",
+            "Shows a list beside the code: files, search, problems or hidden; opens or closes the find bar; wraps long lines",
             json!({"type": "object", "properties": {
                 "side": {"enum": ["files", "search", "problems", "hidden"]},
                 "find": {"type": "boolean"},
                 "replace": {"type": "boolean"},
                 "goto": {"type": "boolean"},
+                "wrap": {"type": "boolean", "description": "Breaks long lines at the panel's width"},
                 "toggle_folder": {"type": "string"},
                 "activate": {"type": "integer", "description": "Switches to the open file at this tab index"}
             }}),
@@ -1019,6 +1026,9 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
             if let Some(g) = args.get("goto").and_then(Value::as_bool) {
                 ws.goto_open = g;
                 ws.find_open = false;
+            }
+            if let Some(wrap) = args.get("wrap").and_then(Value::as_bool) {
+                ws.wrap = wrap;
             }
             if let Some(dir) = args.get("toggle_folder").and_then(Value::as_str)
                 && !ws.expanded.remove(dir)

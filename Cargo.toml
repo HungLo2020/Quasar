@@ -61,6 +61,7 @@ quasar-icons = { path = "crates/quasar-icons" }
 quasar-pictures = { path = "crates/quasar-pictures" }
 quasar-storage = { path = "crates/quasar-storage" }
 quasar-document = { path = "crates/quasar-document" }
+quasar-text-view = { path = "crates/quasar-text-view" }
 quasar-syntax = { path = "crates/quasar-syntax" }
 quasar-process = { path = "crates/quasar-process" }
 quasar-lsp = { path = "crates/quasar-lsp" }

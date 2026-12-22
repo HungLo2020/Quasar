@@ -113,6 +113,52 @@ pub struct AccessNode {
     pub selected: Option<usize>,
     /// A text field's caret and selection anchor (character indices).
     pub caret: Option<(usize, usize)>,
+    /// The rows of a text cell ([`crate::Ui::set_access_text`]).
+    pub text: Option<std::sync::Arc<AccessTextArea>>,
+}
+
+/// Text a [`crate::Widget::Custom`] cell shows, for screen readers: what a
+/// large text view has on screen, and the cursor's row wherever it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccessTextArea {
+    pub runs: Vec<AccessTextRun>,
+    /// The selection's fixed end and its cursor.
+    pub selection: Option<(AccessTextPlace, AccessTextPlace)>,
+}
+
+impl AccessTextArea {
+    /// The text of every run.
+    pub fn text(&self) -> String {
+        self.runs.iter().map(|r| r.text.as_str()).collect()
+    }
+}
+
+/// A row of text or a part of one, with at most 255 characters: letters
+/// with their accents, as the cursor steps over them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccessTextRun {
+    /// With the line break, which is one character, where a line ends.
+    pub text: String,
+    /// In physical pixels of the window.
+    pub bounds: Rect,
+    /// On the same row as the run before it.
+    pub continues: bool,
+    pub rtl: bool,
+    /// Bytes in each character.
+    pub lengths: Vec<u8>,
+    /// Where each character starts and how wide it is, from the side the
+    /// text starts at.
+    pub positions: Vec<f32>,
+    pub widths: Vec<f32>,
+    /// The characters that start a word.
+    pub words: Vec<u8>,
+}
+
+/// A place between two characters of an [`AccessTextArea`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AccessTextPlace {
+    pub run: usize,
+    pub character: usize,
 }
 
 impl AccessNode {
@@ -269,6 +315,9 @@ pub enum AccessRequest {
     /// One step up (a slider's step, the next choice).
     Increment(NodeId),
     Decrement(NodeId),
+    /// Selects text in a cell with [`crate::Ui::set_access_text`]: from the
+    /// fixed end to the cursor.
+    SelectText(NodeId, AccessTextPlace, AccessTextPlace),
 }
 
 impl AccessRequest {
@@ -278,7 +327,8 @@ impl AccessRequest {
             | Self::Click(id)
             | Self::SetValue(id, _)
             | Self::Increment(id)
-            | Self::Decrement(id) => *id,
+            | Self::Decrement(id)
+            | Self::SelectText(id, ..) => *id,
         }
     }
 }
@@ -288,6 +338,7 @@ impl AccessRequest {
 pub(crate) struct AccessText {
     pub name: Option<String>,
     pub description: Option<String>,
+    pub text: Option<std::sync::Arc<AccessTextArea>>,
 }
 
 impl crate::Ui {
@@ -312,6 +363,25 @@ impl crate::Ui {
             return Err(crate::UiError::UnknownNode);
         }
         self.access.entry(id).or_default().description = description;
+        Ok(())
+    }
+
+    /// Gives a [`Widget::Custom`] cell that draws text the text itself, so
+    /// that a screen reader reads it and follows its cursor. Set it each
+    /// time what shows changes. Selecting text from the reader comes back as
+    /// [`crate::UiEvent::TextSelected`].
+    pub fn set_access_text(
+        &mut self,
+        id: NodeId,
+        text: Option<AccessTextArea>,
+    ) -> crate::UiResult<()> {
+        if !self.nodes.contains_key(&id) {
+            return Err(crate::UiError::UnknownNode);
+        }
+        let own = self.access.entry(id).or_default();
+        if own.text.as_deref() != text.as_ref() {
+            own.text = text.map(std::sync::Arc::new);
+        }
         Ok(())
     }
 
@@ -391,6 +461,7 @@ impl crate::Ui {
             options: Vec::new(),
             selected: None,
             caret: None,
+            text: None,
         };
         match &node.widget {
             Widget::Panel { scrollable, .. } => {
@@ -543,7 +614,14 @@ impl crate::Ui {
                 a.name = t(label);
                 a.value = Some(value.clone());
             }
-            Widget::Custom { .. } => a.role = AccessRole::Custom,
+            Widget::Custom { .. } => {
+                a.text = text.and_then(|t| t.text.clone());
+                a.role = if a.text.is_some() {
+                    AccessRole::TextArea
+                } else {
+                    AccessRole::Custom
+                };
+            }
             Widget::VirtualList { rows, selected, .. } => {
                 a.role = AccessRole::List;
                 a.selected = *selected;
@@ -583,7 +661,10 @@ impl crate::Ui {
 #[cfg(feature = "accesskit")]
 mod kit {
     use super::*;
-    use accesskit::{Action, Node, NodeId as KitId, Role, Toggled, TreeId, TreeInfo, TreeUpdate};
+    use accesskit::{
+        Action, Node, NodeId as KitId, Role, TextDirection, TextPosition, TextSelection, Toggled,
+        TreeId, TreeInfo, TreeUpdate,
+    };
 
     /// The window's root node in AccessKit trees ([`NodeId`]s start at 1).
     pub const ROOT: KitId = KitId(0);
@@ -620,12 +701,7 @@ mod kit {
         if let Some(d) = &a.description {
             n.set_description(d.clone());
         }
-        n.set_bounds(accesskit::Rect {
-            x0: f64::from(a.bounds.x),
-            y0: f64::from(a.bounds.y),
-            x1: f64::from(a.bounds.x + a.bounds.width),
-            y1: f64::from(a.bounds.y + a.bounds.height),
-        });
+        n.set_bounds(bounds(a.bounds));
         n.set_children(a.children.iter().map(|c| KitId(c.0)).collect::<Vec<_>>());
         if a.disabled {
             n.set_disabled();
@@ -653,14 +729,81 @@ mod kit {
         if a.clickable() {
             n.add_action(Action::Click);
         }
-        if a.editable() {
+        if a.text.is_some() {
+            n.add_action(Action::SetTextSelection);
+        } else if a.editable() {
             n.add_action(Action::SetValue);
         }
         if matches!(a.role, AccessRole::Slider | AccessRole::SpinButton) && !a.disabled {
             n.add_action(Action::Increment);
             n.add_action(Action::Decrement);
         }
+        if let Some(text) = &a.text {
+            let runs = (0..text.runs.len()).map(|i| run_id(a.id, i));
+            n.set_children(runs.collect::<Vec<_>>());
+            let place = |p: AccessTextPlace| TextPosition {
+                node: run_id(a.id, p.run),
+                character_index: p.character,
+            };
+            if let Some((anchor, focus)) = text.selection {
+                n.set_text_selection(TextSelection {
+                    anchor: place(anchor),
+                    focus: place(focus),
+                });
+            }
+        }
         n
+    }
+
+    /// Runs of text are nodes too. The top bit keeps their ids apart from
+    /// widgets', which count up from one.
+    fn run_id(cell: NodeId, run: usize) -> KitId {
+        KitId(1 << 63 | (cell.0 & 0xFFFF_FFFF) << 24 | (run as u64 & 0xFF_FFFF))
+    }
+
+    fn run_of(id: KitId) -> Option<(NodeId, usize)> {
+        (id.0 >> 63 == 1).then_some((
+            NodeId(id.0 >> 24 & 0xFFFF_FFFF),
+            (id.0 & 0xFF_FFFF) as usize,
+        ))
+    }
+
+    /// A widget's node, and those of its text.
+    fn nodes(a: &AccessNode) -> impl Iterator<Item = (KitId, Node)> + '_ {
+        let runs = a.text.iter().flat_map(move |text| {
+            let row = move |(i, r): (usize, &AccessTextRun)| {
+                let mut n = Node::new(Role::TextRun);
+                n.set_value(r.text.clone());
+                n.set_bounds(bounds(r.bounds));
+                n.set_text_direction(if r.rtl {
+                    TextDirection::RightToLeft
+                } else {
+                    TextDirection::LeftToRight
+                });
+                n.set_character_lengths(r.lengths.clone());
+                n.set_character_positions(r.positions.clone());
+                n.set_character_widths(r.widths.clone());
+                n.set_word_starts(r.words.clone());
+                if r.continues && i > 0 {
+                    n.set_previous_on_line(run_id(a.id, i - 1));
+                }
+                if text.runs.get(i + 1).is_some_and(|next| next.continues) {
+                    n.set_next_on_line(run_id(a.id, i + 1));
+                }
+                (run_id(a.id, i), n)
+            };
+            text.runs.iter().enumerate().map(row)
+        });
+        std::iter::once((KitId(a.id.0), node(a))).chain(runs)
+    }
+
+    fn bounds(r: Rect) -> accesskit::Rect {
+        accesskit::Rect {
+            x0: f64::from(r.x),
+            y0: f64::from(r.y),
+            x1: f64::from(r.x + r.width),
+            y1: f64::from(r.y + r.height),
+        }
     }
 
     fn root(roots: &[NodeId], title: &str) -> Node {
@@ -675,7 +818,7 @@ mod kit {
         /// labelled `title` (the first update a bridge sends).
         pub fn to_accesskit(&self, title: &str) -> TreeUpdate {
             let mut nodes = vec![(ROOT, root(&self.roots, title))];
-            nodes.extend(self.nodes.values().map(|a| (KitId(a.id.0), node(a))));
+            nodes.extend(self.nodes.values().flat_map(self::nodes));
             TreeUpdate {
                 nodes,
                 tree: Some(TreeInfo {
@@ -695,7 +838,7 @@ mod kit {
             if changes.roots_changed {
                 nodes.push((ROOT, root(&self.roots, title)));
             }
-            nodes.extend(changes.nodes.iter().map(|a| (KitId(a.id.0), node(a))));
+            nodes.extend(changes.nodes.iter().flat_map(self::nodes));
             TreeUpdate {
                 nodes,
                 tree: None,
@@ -758,7 +901,8 @@ mod kit {
             request: &accesskit::ActionRequest,
             tree: &AccessTree,
         ) -> Option<Self> {
-            let id = NodeId(request.target_node.0);
+            // Asked of a run of text, it is meant for the cell.
+            let id = run_of(request.target_node).map_or(NodeId(request.target_node.0), |r| r.0);
             let node = tree.get(id)?;
             Some(match request.action {
                 Action::Focus => Self::Focus(id),
@@ -782,6 +926,17 @@ mod kit {
                         _ => return None,
                     };
                     Self::SetValue(id, value)
+                }
+                Action::SetTextSelection => {
+                    let Some(accesskit::ActionData::SetTextSelection(s)) = &request.data else {
+                        return None;
+                    };
+                    let place = |p: &TextPosition| {
+                        let (cell, run) = run_of(p.node)?;
+                        let character = p.character_index;
+                        (cell == id).then_some(AccessTextPlace { run, character })
+                    };
+                    Self::SelectText(id, place(&s.anchor)?, place(&s.focus)?)
                 }
                 _ => return None,
             })

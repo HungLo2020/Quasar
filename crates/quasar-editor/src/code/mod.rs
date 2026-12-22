@@ -4,10 +4,11 @@
 //! [`CodeCommand`], so the window, the console and agents edit code the same
 //! way.
 //!
-//! The text itself, its colours and the language server's protocol come from
-//! `quasar-document`, `quasar-syntax` and `quasar-lsp`, which any
-//! application can use without the editor.
+//! The text itself, its colours, how it is laid out and the language server's
+//! protocol come from `quasar-document`, `quasar-syntax`, `quasar-text-view`
+//! and `quasar-lsp`, which any application can use without the editor.
 pub mod build;
+pub mod fonts;
 pub mod generate;
 pub mod lsp;
 pub mod view;

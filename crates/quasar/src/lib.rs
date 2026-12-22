@@ -110,6 +110,8 @@ pub use quasar_terminal as terminal;
 pub use quasar_test as test;
 #[cfg(feature = "text")]
 pub use quasar_text as text;
+#[cfg(feature = "text-view")]
+pub use quasar_text_view as text_view;
 #[cfg(feature = "tilemap")]
 pub use quasar_tilemap as tilemap;
 #[cfg(feature = "tools")]

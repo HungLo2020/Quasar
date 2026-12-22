@@ -217,8 +217,10 @@ localized text; no widget depends on colour alone to convey state.
 visible widget with its role (button, checkbox, slider, text input, list,
 dialog, ...), name, value, state and bounds. `Ui::set_access_name` and
 `set_access_description` override what is read out; tooltips are the default
-description. Requests from a screen reader (`AccessRequest::Focus`, `Click`,
-`SetValue`, `Increment`, `Decrement`) go in `UiInput::access` and act like the
+description. A `Widget::Custom` cell that draws text gives its text, rows and
+selection with `set_access_text`; selecting there arrives as
+`UiEvent::TextSelected`. Requests from a screen reader (`AccessRequest::Focus`,
+`Click`, `SetValue`, `Increment`, `Decrement`, `SelectText`) go in `UiInput::access` and act like the
 same input from a person, respecting modals and disabled widgets. Feature
 `accesskit` adds `AccessBridge`, which turns the tree into AccessKit updates
 (only what changed after the first) and AccessKit actions back into requests;

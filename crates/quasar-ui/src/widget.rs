@@ -1110,6 +1110,13 @@ pub enum UiEvent {
     Activated {
         id: NodeId,
     },
+    /// A screen reader selected text in a cell with
+    /// [`crate::Ui::set_access_text`], or moved its cursor.
+    TextSelected {
+        id: NodeId,
+        anchor: crate::AccessTextPlace,
+        focus: crate::AccessTextPlace,
+    },
     /// The pointer moved far enough with a button held on a drag source.
     DragStarted {
         source: NodeId,

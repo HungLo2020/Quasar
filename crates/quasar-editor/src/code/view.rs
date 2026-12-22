@@ -9,6 +9,8 @@ use quasar_document::{
 use quasar_lsp::Severity;
 use quasar_storage::{FileChange, FileWatch, SaveOptions, SaveProblem};
 use quasar_syntax::{Highlights, Language};
+use quasar_text_view::{TextView, ViewOptions};
+use quasar_ui::AccessTextPlace;
 use serde::{Deserialize, Serialize, de::Error};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -32,6 +34,18 @@ pub enum ViewCommand {
         #[serde(default)]
         cols: f32,
     },
+    /// Folds the region at a line (the cursor's without one), or unfolds
+    /// it.
+    ToggleFold {
+        #[serde(default)]
+        line: Option<usize>,
+    },
+    FoldAll,
+    UnfoldAll,
+}
+
+impl ViewCommand {
+    const OPS: [&str; 4] = ["scroll", "toggle_fold", "fold_all", "unfold_all"];
 }
 
 impl From<TextCommand> for CodeCommand {
@@ -50,7 +64,8 @@ impl<'de> Deserialize<'de> for CodeCommand {
     // By hand, so that a mistake is named instead of "no variant matched".
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = serde_json::Value::deserialize(d)?;
-        if v["op"] == "scroll" {
+        let op = v["op"].as_str().unwrap_or_default();
+        if ViewCommand::OPS.contains(&op) {
             serde_json::from_value(v).map(Self::View)
         } else {
             serde_json::from_value(v).map(Self::Text)
@@ -79,12 +94,8 @@ pub struct CodeEditor {
     /// and the scroll position in step.
     editor: TextEditor,
     highlights: Highlights,
-    /// First line shown (fractional while scrolling smoothly).
-    pub scroll_line: f32,
-    pub scroll_col: f32,
-    /// Lines and columns that fit in the panel.
-    view_lines: usize,
-    view_cols: usize,
+    /// What shows of the text, and where.
+    view: TextView,
     pub diagnostics: Vec<Diagnostic>,
     pub find: FindState,
     /// Whether the find bar shows the replace field.
@@ -110,17 +121,14 @@ impl CodeEditor {
             highlights: Highlights::new(language),
             path,
             editor,
-            scroll_line: 0.0,
-            scroll_col: 0.0,
-            view_lines: 0,
-            view_cols: 0,
+            view: super::fonts::view(),
             diagnostics: Vec::new(),
             find: FindState::default(),
             replacing: false,
             disk: None,
             conflict: false,
         };
-        e.set_view(40, 120);
+        e.refresh();
         e
     }
 
@@ -195,9 +203,7 @@ impl CodeEditor {
         self.path = path;
         self.disk = FileWatch::new(&self.path).ok();
         if language != self.language() {
-            let page = self.editor.options.page;
             self.editor.options = language.editor_options();
-            self.editor.options.page = page;
             self.highlights.set_language(language);
             self.refresh();
         }
@@ -266,22 +272,9 @@ impl CodeEditor {
         matching_bracket(self.document(), self.primary().head, &quoted)
     }
 
-    /// Columns between tab stops.
-    pub fn tab_width(&self) -> usize {
-        self.editor.options.tab_width
-    }
-
-    /// The screen column of `p`.
-    pub fn display_col(&self, p: Pos) -> usize {
-        let d = self.document();
-        d.display_col(d.offset(p), self.tab_width())
-    }
-
-    /// The column of screen column `x` on `line`.
-    pub fn col_at(&self, line: usize, x: usize) -> usize {
-        let d = self.document();
-        d.pos(d.offset_at_display_col(line, x, self.tab_width()))
-            .col
+    /// The text and its cursors, to draw with [`Self::view`].
+    pub fn text_editor(&self) -> &TextEditor {
+        &self.editor
     }
 
     // ----- Editing -----
@@ -290,23 +283,29 @@ impl CodeEditor {
     pub fn run(&mut self, command: impl Into<CodeCommand>) -> bool {
         let command = match command.into() {
             CodeCommand::Text(command) => command,
-            CodeCommand::View(ViewCommand::Scroll { lines, cols }) => {
-                self.scroll_line += lines;
-                self.scroll_col += cols;
+            CodeCommand::View(command) => {
+                match command {
+                    ViewCommand::Scroll { lines, cols } => {
+                        let (width, height) = super::fonts::CELL;
+                        self.view
+                            .scroll_by(&self.editor, [cols * width, lines * height]);
+                    }
+                    ViewCommand::ToggleFold { line } => {
+                        let line = line.unwrap_or_else(|| self.cursor().line);
+                        self.view.toggle_fold(&mut self.editor, line);
+                    }
+                    ViewCommand::FoldAll => self.view.fold_all(&mut self.editor),
+                    ViewCommand::UnfoldAll => self.view.unfold_all(&self.editor),
+                }
                 self.refresh();
                 return false;
             }
         };
-        let center = matches!(command, TextCommand::GoToLine { .. });
         let text = self.document().rope().clone();
-        let changed = self
-            .editor
-            .run_with(command, &quoted(&text, &self.highlights));
-        if center {
-            self.center();
-        } else {
-            self.reveal();
-        }
+        let changed =
+            self.view
+                .run_with(&mut self.editor, command, &quoted(&text, &self.highlights));
+        self.refresh();
         changed
     }
 
@@ -424,51 +423,82 @@ impl CodeEditor {
 
     // ----- The view -----
 
-    /// How many lines and columns fit in the panel.
-    pub fn set_view(&mut self, lines: usize, cols: usize) {
-        if (lines, cols) != (self.view_lines, self.view_cols) {
-            (self.view_lines, self.view_cols) = (lines, cols);
-            self.editor.options.page = lines.max(2) - 1;
-            self.refresh();
+    pub fn view(&self) -> &TextView {
+        &self.view
+    }
+
+    /// Once a frame: the area's size in pixels, and `dt` seconds on for
+    /// smooth scrolling. `wrap` breaks long lines at the area's width.
+    pub fn update_view(&mut self, size: [f32; 2], wrap: bool, dt: f32) {
+        let options = *self.view.options();
+        if options.wrap != wrap {
+            let options = ViewOptions { wrap, ..options };
+            self.view.set_options(options);
         }
+        if self.view.size() != size {
+            let shown = self.view.caret_rect(&self.editor, self.primary().head);
+            self.view.set_size(size);
+            // A cursor that showed still does in a smaller area.
+            if shown.is_some() {
+                self.view.reveal(&self.editor);
+            }
+        }
+        self.view.update(&self.editor, dt);
+        self.refresh();
+    }
+
+    /// Scrolls smoothly by pixels to the right and down.
+    pub fn glide_by(&mut self, by: [f32; 2]) {
+        self.view.glide_by(by);
+    }
+
+    /// The main button went down in the area, at a point from its top left
+    /// corner. As in [`TextView::press`].
+    pub fn press(&mut self, point: [f32; 2], clicks: u32, extend: bool, add: bool) {
+        self.view
+            .press(&mut self.editor, point, clicks, extend, add);
+        self.refresh();
+    }
+
+    pub fn drag(&mut self, point: [f32; 2]) {
+        self.view.drag(&mut self.editor, point);
+        self.refresh();
+    }
+
+    pub fn release(&mut self) {
+        self.view.release();
+    }
+
+    /// Shows what an input method is composing ([`TextView::set_preedit`]).
+    pub fn compose(&mut self, text: &str, cursor: usize) {
+        self.view.set_preedit(&mut self.editor, text, cursor);
+        self.refresh();
+    }
+
+    /// Selects what a screen reader asked for.
+    pub fn select_places(&mut self, anchor: AccessTextPlace, focus: AccessTextPlace) {
+        self.view.select_places(&mut self.editor, anchor, focus);
+        self.refresh();
     }
 
     /// Makes sure the primary cursor is on screen.
     pub fn reveal(&mut self) {
-        let p = self.cursor();
-        let lines = self.view_lines.max(1) as f32;
-        if (p.line as f32) < self.scroll_line {
-            self.scroll_line = p.line as f32;
-        } else if p.line as f32 >= self.scroll_line + lines - 1.0 {
-            self.scroll_line = p.line as f32 - lines + 2.0;
-        }
-        let cols = self.view_cols.max(8) as f32;
-        let col = self.display_col(p) as f32;
-        if col < self.scroll_col {
-            self.scroll_col = (col - 4.0).max(0.0);
-        } else if col >= self.scroll_col + cols - 2.0 {
-            self.scroll_col = col - cols + 6.0;
-        }
+        self.view.reveal(&self.editor);
         self.refresh();
     }
 
     /// Puts the primary cursor's line near the middle of the view.
     pub fn center(&mut self) {
-        let p = self.cursor();
-        self.scroll_line = p.line as f32 - (self.view_lines as f32 / 3.0).floor();
-        self.reveal();
+        self.view.center(&self.editor, true);
+        self.refresh();
     }
 
-    /// Keeps the scroll position in the file and colours what it shows.
+    /// Follows the text and colours what shows.
     fn refresh(&mut self) {
-        let lines = self.document().line_count();
-        self.scroll_line = self.scroll_line.clamp(0.0, (lines - 1) as f32);
-        self.scroll_col = self.scroll_col.max(0.0);
-        let first = self.scroll_line as usize;
-        // The panel draws up to two lines more than fit.
-        let shown = first..(first + self.view_lines + 3).min(lines);
+        self.view.sync(&self.editor);
+        let document = self.editor.document();
         self.highlights
-            .update(self.editor.document(), std::slice::from_ref(&shown));
+            .update(document, &self.view.shown_ranges(document));
     }
 }
 
