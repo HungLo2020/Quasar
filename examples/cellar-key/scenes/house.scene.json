@@ -1,0 +1,259 @@
+{
+  "format": 1,
+  "name": "house",
+  "nodes": [
+    {
+      "id": "floor",
+      "components": {
+        "Transform": {"translation": [0, -0.25, 0], "scale": [10, 0.5, 8]},
+        "Mesh": {"color": [0.55, 0.38, 0.24, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "back",
+      "components": {
+        "Transform": {"translation": [0, 0.75, -4.25], "scale": [11, 1.5, 0.5]},
+        "Mesh": {"color": [0.7, 0.62, 0.52, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "left",
+      "components": {
+        "Transform": {"translation": [-5.25, 0.75, 0], "scale": [0.5, 1.5, 8]},
+        "Mesh": {"color": [0.7, 0.62, 0.52, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "right",
+      "components": {
+        "Transform": {"translation": [5.25, 0.75, 0], "scale": [0.5, 1.5, 8]},
+        "Mesh": {"color": [0.7, 0.62, 0.52, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "front-left",
+      "components": {
+        "Transform": {"translation": [-3.25, 0.4, 4.25], "scale": [4.5, 0.8, 0.5]},
+        "Mesh": {"color": [0.7, 0.62, 0.52, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "front-right",
+      "components": {
+        "Transform": {"translation": [3.25, 0.4, 4.25], "scale": [4.5, 0.8, 0.5]},
+        "Mesh": {"color": [0.7, 0.62, 0.52, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "sun",
+      "components": {
+        "Transform": {"translation": [0, 10, 0], "rotation": [-0.42, 0.36, 0.18, 0.81]},
+        "Light": {"intensity": 1.1}
+      }
+    },
+    {
+      "id": "player",
+      "name": "player",
+      "components": {
+        "Transform": {"translation": [2, 0.6, 2]},
+        "Collider": {"shape": {"kind": "capsule", "radius": 0.3, "height": 1.1}},
+        "Character": {},
+        "Player": {"speed": 4},
+        "Persistent": null,
+        "Keep": null
+      }
+    },
+    {
+      "id": "coat",
+      "parent": "player",
+      "components": {
+        "Transform": {"translation": [0, -0.05, 0], "scale": [0.6, 1.0, 0.6]},
+        "Mesh": {"shape": "cylinder", "color": [0.2, 0.45, 0.75, 1]}
+      }
+    },
+    {
+      "id": "head",
+      "parent": "player",
+      "components": {
+        "Transform": {"translation": [0, 0.6, 0], "scale": [0.45, 0.45, 0.45]},
+        "Mesh": {"shape": "sphere", "color": [0.95, 0.8, 0.65, 1]}
+      }
+    },
+    {
+      "id": "eyes",
+      "parent": "player",
+      "components": {
+        "Transform": {"translation": [0, 8, 7], "rotation": [-0.4226, 0, 0, 0.9063]},
+        "Camera": {"clear_color": [0.1, 0.1, 0.14, 1], "ambient": [0.4, 0.4, 0.45]}
+      }
+    },
+    {
+      "id": "table",
+      "components": {
+        "Transform": {"translation": [2.5, 0.4, -2], "scale": [2, 0.8, 1.2]},
+        "Mesh": {"color": [0.45, 0.3, 0.18, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "stairs-down",
+      "components": {
+        "Transform": {"translation": [-3.5, 0.5, -3.2]},
+        "Collider": {"shape": {"kind": "box", "size": [1.4, 1, 0.8]}, "trigger": true},
+        "Doorway": {"to": "cellar", "out": [0, 0, 1.2]}
+      }
+    },
+    {
+      "id": "hole",
+      "components": {
+        "Transform": {"translation": [-3.5, 0.01, -3.2], "scale": [1.4, 0.02, 1.2]},
+        "Mesh": {"color": [0.03, 0.03, 0.05, 1]}
+      }
+    },
+    {
+      "id": "front-door",
+      "components": {
+        "Transform": {"translation": [0, 0.5, 4.4]},
+        "Collider": {"shape": {"kind": "box", "size": [1.6, 1, 0.5]}, "trigger": true},
+        "Exit": {"scene": "garden", "keys": 1}
+      }
+    },
+    {
+      "id": "door",
+      "components": {
+        "Transform": {"translation": [0, 0.6, 4.65], "scale": [2, 1.2, 0.2]},
+        "Mesh": {"color": [0.6, 0.2, 0.15, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "cat",
+      "name": "cat",
+      "components": {
+        "Transform": {"translation": [-1, 0.3, 1]},
+        "Collider": {"shape": {"kind": "capsule", "radius": 0.2, "height": 0.5}},
+        "Character": {},
+        "Cat": {"speed": 2},
+        "Persistent": null
+      }
+    },
+    {
+      "id": "fur",
+      "parent": "cat",
+      "components": {
+        "Transform": {"translation": [0, -0.02, 0], "scale": [0.35, 0.35, 0.5]},
+        "Mesh": {"shape": "sphere", "color": [0.9, 0.55, 0.2, 1]}
+      }
+    },
+    {
+      "id": "cellar",
+      "components": {
+        "Level": {"name": "cellar"}
+      }
+    },
+    {
+      "id": "cellar-floor",
+      "parent": "cellar",
+      "components": {
+        "Transform": {"translation": [0, -0.25, 0], "scale": [10, 0.5, 8]},
+        "Mesh": {"color": [0.42, 0.42, 0.47, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "cellar-back",
+      "parent": "cellar",
+      "components": {
+        "Transform": {"translation": [0, 0.75, -4.25], "scale": [11, 1.5, 0.5]},
+        "Mesh": {"color": [0.3, 0.3, 0.36, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "cellar-left",
+      "parent": "cellar",
+      "components": {
+        "Transform": {"translation": [-5.25, 0.75, 0], "scale": [0.5, 1.5, 8]},
+        "Mesh": {"color": [0.3, 0.3, 0.36, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "cellar-right",
+      "parent": "cellar",
+      "components": {
+        "Transform": {"translation": [5.25, 0.75, 0], "scale": [0.5, 1.5, 8]},
+        "Mesh": {"color": [0.3, 0.3, 0.36, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "cellar-front",
+      "parent": "cellar",
+      "components": {
+        "Transform": {"translation": [0, 0.4, 4.25], "scale": [11, 0.8, 0.5]},
+        "Mesh": {"color": [0.3, 0.3, 0.36, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "cellar-lamp",
+      "parent": "cellar",
+      "components": {
+        "Transform": {"translation": [2, 2.5, 0]},
+        "Light": {"kind": "point", "color": [1, 0.75, 0.45], "intensity": 1.6, "range": 12}
+      }
+    },
+    {
+      "id": "cellar-air",
+      "parent": "cellar",
+      "components": {
+        "Look": {"fog": {"color": [0.02, 0.02, 0.04], "start": 8, "end": 26}}
+      }
+    },
+    {
+      "id": "stairs-up",
+      "parent": "cellar",
+      "components": {
+        "Transform": {"translation": [-3.5, 0.5, -3.2]},
+        "Collider": {"shape": {"kind": "box", "size": [1.4, 1, 0.8]}, "trigger": true},
+        "Doorway": {"to": "", "out": [0, 0, 1.2]}
+      }
+    },
+    {
+      "id": "steps",
+      "parent": "cellar",
+      "components": {
+        "Transform": {"translation": [-3.5, 0.01, -3.2], "scale": [1.4, 0.02, 1.2]},
+        "Mesh": {"color": [0.8, 0.75, 0.6, 1], "emissive": [0.25, 0.22, 0.15]}
+      }
+    },
+    {
+      "id": "barrel",
+      "parent": "cellar",
+      "components": {
+        "Transform": {"translation": [3.8, 0.6, -2.6], "scale": [1, 1.2, 1]},
+        "Mesh": {"color": [0.4, 0.26, 0.15, 1], "shape": "cylinder"},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "key",
+      "name": "key",
+      "parent": "cellar",
+      "components": {
+        "Transform": {"translation": [3.5, 0.4, 1.5], "scale": [0.4, 0.4, 0.15]},
+        "Mesh": {"color": [1, 0.85, 0.2, 1], "emissive": [0.4, 0.3, 0]},
+        "Collider": {"shape": {"kind": "box", "size": [2, 2, 4]}, "trigger": true},
+        "KeyItem": {},
+        "Persistent": null
+      }
+    }
+  ]
+}

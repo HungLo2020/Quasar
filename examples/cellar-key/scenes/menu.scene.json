@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "name": "menu",
+  "nodes": [
+    {
+      "id": "panel",
+      "components": {
+        "UiPlace": {"anchor": "center", "size": [340, 0], "order": 0},
+        "UiPanel": {"align": "stretch", "padding": 24, "gap": 12, "menu": true}
+      }
+    },
+    {
+      "id": "title",
+      "parent": "panel",
+      "components": {
+        "UiLabel": {"text": "Cellar Key", "size": 32, "align": "center"}
+      }
+    },
+    {
+      "id": "new",
+      "parent": "panel",
+      "components": {
+        "UiButton": {"text": "New game", "action": "new"}
+      }
+    },
+    {
+      "id": "load",
+      "parent": "panel",
+      "components": {
+        "UiButton": {"text": "Load game", "action": "load"}
+      }
+    },
+    {
+      "id": "quit",
+      "parent": "panel",
+      "components": {
+        "UiButton": {"text": "Quit", "action": "quit"}
+      }
+    }
+  ]
+}

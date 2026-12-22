@@ -1,0 +1,135 @@
+{
+  "format": 1,
+  "name": "garden",
+  "nodes": [
+    {
+      "id": "grass",
+      "components": {
+        "Transform": {"translation": [0, -0.25, 0], "scale": [16, 0.5, 12]},
+        "Mesh": {"color": [0.35, 0.55, 0.28, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "fence-back",
+      "components": {
+        "Transform": {"translation": [0, 0.4, -6], "scale": [16, 0.8, 0.2]},
+        "Mesh": {"color": [0.55, 0.38, 0.24, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "fence-left",
+      "components": {
+        "Transform": {"translation": [-8, 0.4, 0], "scale": [0.2, 0.8, 12]},
+        "Mesh": {"color": [0.55, 0.38, 0.24, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "fence-front",
+      "components": {
+        "Transform": {"translation": [0, 0.4, 6], "scale": [16, 0.8, 0.2]},
+        "Mesh": {"color": [0.55, 0.38, 0.24, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "fence-right-1",
+      "components": {
+        "Transform": {"translation": [8, 0.4, -3.5], "scale": [0.2, 0.8, 5]},
+        "Mesh": {"color": [0.55, 0.38, 0.24, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "fence-right-2",
+      "components": {
+        "Transform": {"translation": [8, 0.4, 3.5], "scale": [0.2, 0.8, 5]},
+        "Mesh": {"color": [0.55, 0.38, 0.24, 1]},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "sun",
+      "components": {
+        "Transform": {"translation": [0, 10, 0], "rotation": [-0.42, 0.36, 0.18, 0.81]},
+        "Light": {"intensity": 1.1}
+      }
+    },
+    {
+      "id": "entrance",
+      "components": {
+        "Transform": {"translation": [-6, 0.6, 0]}
+      }
+    },
+    {
+      "id": "gate",
+      "components": {
+        "Transform": {"translation": [8.2, 0.5, 0]},
+        "Collider": {"shape": {"kind": "box", "size": [0.8, 1, 2]}, "trigger": true},
+        "Exit": {}
+      }
+    },
+    {
+      "id": "trunk-1",
+      "components": {
+        "Transform": {"translation": [-3, 0.6, -3.5], "scale": [0.3, 1.2, 0.3]},
+        "Mesh": {"color": [0.4, 0.28, 0.18, 1], "shape": "cylinder"},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-1",
+      "components": {
+        "Transform": {"translation": [-3, 1.7, -3.5], "scale": [1.6, 1.6, 1.6]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.45, 0.2, 1]}
+      }
+    },
+    {
+      "id": "trunk-2",
+      "components": {
+        "Transform": {"translation": [0.5, 0.6, 2.5], "scale": [0.3, 1.2, 0.3]},
+        "Mesh": {"color": [0.4, 0.28, 0.18, 1], "shape": "cylinder"},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-2",
+      "components": {
+        "Transform": {"translation": [0.5, 1.7, 2.5], "scale": [1.6, 1.6, 1.6]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.45, 0.2, 1]}
+      }
+    },
+    {
+      "id": "trunk-3",
+      "components": {
+        "Transform": {"translation": [3.5, 0.6, -2], "scale": [0.3, 1.2, 0.3]},
+        "Mesh": {"color": [0.4, 0.28, 0.18, 1], "shape": "cylinder"},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-3",
+      "components": {
+        "Transform": {"translation": [3.5, 1.7, -2], "scale": [1.6, 1.6, 1.6]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.45, 0.2, 1]}
+      }
+    },
+    {
+      "id": "trunk-4",
+      "components": {
+        "Transform": {"translation": [5, 0.6, 3.8], "scale": [0.3, 1.2, 0.3]},
+        "Mesh": {"color": [0.4, 0.28, 0.18, 1], "shape": "cylinder"},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "crown-4",
+      "components": {
+        "Transform": {"translation": [5, 1.7, 3.8], "scale": [1.6, 1.6, 1.6]},
+        "Mesh": {"shape": "sphere", "color": [0.2, 0.45, 0.2, 1]}
+      }
+    }
+  ]
+}

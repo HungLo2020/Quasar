@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "name": "hud",
+  "nodes": [
+    {
+      "id": "panel",
+      "components": {
+        "UiPlace": {"anchor": "top_left", "margin": 12},
+        "UiPanel": {"padding": 10, "gap": 4}
+      }
+    },
+    {
+      "id": "keys",
+      "name": "keys",
+      "parent": "panel",
+      "components": {
+        "UiLabel": {"text": "Keys: 0", "size": 22}
+      }
+    },
+    {
+      "id": "help",
+      "parent": "panel",
+      "components": {
+        "UiLabel": {"text": "WASD or arrows walk, Escape pauses", "size": 14}
+      }
+    }
+  ]
+}

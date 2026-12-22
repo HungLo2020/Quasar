@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "name": "won",
+  "nodes": [
+    {
+      "id": "panel",
+      "components": {
+        "UiPlace": {"anchor": "center", "size": [340, 0], "order": 10},
+        "UiPanel": {"align": "stretch", "padding": 24, "gap": 12, "menu": true}
+      }
+    },
+    {
+      "id": "title",
+      "parent": "panel",
+      "components": {
+        "UiLabel": {"text": "You are out!", "size": 32, "align": "center"}
+      }
+    },
+    {
+      "id": "menu",
+      "parent": "panel",
+      "components": {
+        "UiButton": {"text": "Back to the menu", "action": "menu"}
+      }
+    }
+  ]
+}

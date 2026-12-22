@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "name": "loading",
+  "nodes": [
+    {
+      "id": "panel",
+      "components": {
+        "UiPlace": {"anchor": "center"},
+        "UiPanel": {"align": "center", "padding": 24, "gap": 12}
+      }
+    },
+    {
+      "id": "words",
+      "parent": "panel",
+      "components": {
+        "UiLabel": {"text": "On the way...", "size": 24}
+      }
+    },
+    {
+      "id": "bar",
+      "parent": "panel",
+      "components": {
+        "UiPlace": {"size": [300, 14]},
+        "UiBar": {"value": 0, "max": 1}
+      }
+    }
+  ]
+}

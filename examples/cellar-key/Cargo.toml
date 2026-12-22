@@ -1,0 +1,15 @@
+[package]
+name = "cellar-key"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A tiny complete game: menu, loading screen, pause, two scenes, a cellar that is a level of its own, and saved games"
+
+[dependencies]
+quasar = { path = "../../crates/quasar", default-features = false, features = ["desktop", "multi_threaded", "components", "math", "scene", "input", "physics", "saves", "render", "png", "vulkan"] }
+serde.workspace = true
+
+[dev-dependencies]
+quasar = { path = "../../crates/quasar", default-features = false, features = ["test"] }
