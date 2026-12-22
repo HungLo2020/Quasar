@@ -34,3 +34,20 @@ fn array(value: Vector) -> [f32; DIM] {
 }
 
 include!("world.rs");
+
+/// In 2D nothing turns around the way up.
+#[cfg(feature = "dynamics")]
+fn turned(_: rapier::math::Rotation, _: Vector) -> f32 {
+    0.0
+}
+
+#[cfg(feature = "dynamics")]
+mod large {
+    include!("large.rs");
+}
+#[cfg(feature = "dynamics")]
+mod walk {
+    include!("walk.rs");
+}
+#[cfg(feature = "dynamics")]
+pub use walk::{WalkLiquid, WalkState, Walked, Walker};

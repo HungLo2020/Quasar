@@ -96,6 +96,8 @@ velocity, jump eligibility and camera eye height remain game rules. Filters
 apply to overlaps, movement and clearance; exclude sensors explicitly when
 using them as nonblocking triggers. The reusable wrapper does not create a
 character collider in the world, avoiding self hits and mandatory dynamics.
+In a `PhysicsWorld`, [`walk`](physics.md#walking-characters) does all of this
+and also gravity, jumps, steps, ladders and moving ground.
 
 ## Nightwatch ownership and consistency
 

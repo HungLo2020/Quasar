@@ -14,18 +14,15 @@ use quasar_components::render::{Mesh, Shape, Sprite};
 use quasar_components::{GlobalTransform, InLevel, Sitting, Transform};
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
-use rapier::control::{
-    CharacterCollision, CharacterLength, KinematicCharacterController,
-};
 use rapier::dynamics::{
     CoefficientCombineRule, GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, LockedAxes, RigidBody,
-    RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, RopeJointBuilder, SpringJointBuilder,
+    RigidBodyBuilder, RigidBodyHandle, RigidBodyType, RopeJointBuilder, SpringJointBuilder,
 };
 use rapier::geometry::{
     ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
     InteractionTestMode, SharedShape,
 };
-use rapier::pipeline::{ActiveHooks, QueryFilter, QueryFilterFlags, QueryPipeline};
+use rapier::pipeline::{ActiveHooks, QueryFilter, QueryFilterFlags};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
@@ -136,8 +133,6 @@ pub(super) struct Simulation {
     posts: BTreeSet<Entity>,
     /// Holds joints to the world.
     anchor: Option<RigidBodyHandle>,
-    /// No bodies at all, for [`Self::step_walk`].
-    nothing: RigidBodySet,
     layers: Vec<String>,
     hulls: Hulls,
     /// Entities whose collider could not be made, with why.
@@ -284,7 +279,17 @@ impl Simulation {
                 }
             }
             for walk in &mut walks {
-                self.step_walk(walk, gravity, h, &mut touched);
+                let ladder = |c: &rapier::geometry::Collider| is_ladder(c.user_data);
+                let Some(walked) =
+                    self.world.walk(walk.collider, &walk.walker, &mut walk.state, ladder)
+                else {
+                    continue;
+                };
+                walk.moved += walked.moved;
+                walk.turned += walked.turned;
+                let raw = self.world.raw();
+                let pairs = walked.touched.into_iter();
+                touched.extend(pairs.filter_map(|other| pair(raw, walk.collider, other)));
             }
             self.vehicles.step(self.world.raw_mut(), h);
             self.world.step_fixed();
@@ -296,10 +301,12 @@ impl Simulation {
         for walk in walks {
             if let Some(mut state) = world.get_mut::<CharacterState>(walk.entity) {
                 state.set_if_neq(CharacterState {
-                    on_ground: walk.on_ground,
-                    climbing: walk.climbing,
+                    on_ground: walk.state.on_ground,
+                    climbing: walk.state.climbing,
                     velocity: vec3(walk.moved) / dt,
-                    rise: walk.rise,
+                    carried: vec3(walk.state.carried),
+                    turned: walk.turned.to_degrees(),
+                    rise: walk.state.rise,
                 });
             }
             if walk.jumped
@@ -1161,235 +1168,39 @@ impl Simulation {
     }
 
     fn walk(&self, world: &World, e: Entity) -> Option<Walk> {
-        let character = *world.get::<Character>(e)?;
+        let character = world.get::<Character>(e)?;
         let state = world.get::<CharacterState>(e).copied().unwrap_or_default();
-        let entry = self.colliders.get(&e)?;
+        let soaked = in_liquid(world, e);
         Some(Walk {
             entity: e,
-            body: self.bodies.get(&e)?.handle,
-            collider: entry.handle,
-            on_ground: state.on_ground,
-            climbing: state.climbing,
-            rise: state.rise,
-            moved: Vector::ZERO,
-            jumped: character.jump > 0.0,
-            jump: character.jump,
-            character,
-            in_liquid: in_liquid(world, e),
-        })
-    }
-
-    /// Moves a character for one step of `h` seconds.
-    fn step_walk(&mut self, walk: &mut Walk, gravity: Vec3, h: f32, touched: &mut Vec<Pair>) {
-        let raw = self.world.raw_mut();
-        let (Some(body), Some(collider)) =
-            (raw.bodies.get(walk.body), raw.colliders.get(walk.collider))
-        else {
-            return;
-        };
-        let character = walk.character;
-        let pull = vector(gravity) * character.gravity;
-        let up = (-pull).try_normalize().unwrap_or(Vector::Y);
-        let falls = pull != Vector::ZERO;
-        let mut wish = if character.walk.is_finite() {
-            vector(character.walk)
-        } else {
-            Vector::ZERO
-        };
-        if falls {
-            wish -= up * wish.dot(up);
-            let soaked = walk.in_liquid;
-            if character.swim != 0.0 && soaked.depth > 0.3 {
-                // Its own strength holds it; at the surface it stops.
-                let near = ((soaked.depth - 0.7) / 0.2).clamp(0.0, 1.0);
-                let part = if character.swim > 0.0 { near } else { 1.0 };
-                let wanted = character.swim * part;
-                walk.rise += (wanted - walk.rise) * (8.0 * h).min(1.0);
-            } else {
-                walk.rise -= pull.length() * (1.0 - soaked.lift) * h;
-                walk.rise /= 1.0 + soaked.drag * h;
-            }
-        } else {
-            walk.rise = 0.0;
-        }
-        // Wading is slower than walking.
-        wish /= 1.0 + walk.in_liquid.drag * 0.25;
-        if walk.in_liquid.flow != Vec3::ZERO {
-            let flow = vector(walk.in_liquid.flow);
-            wish += (flow - up * flow.dot(up)) * walk.in_liquid.depth;
-        }
-        let jumping = walk.jump > 0.0;
-        if jumping {
-            walk.rise = walk.jump;
-            walk.jump = 0.0;
-            walk.on_ground = false;
-        }
-        let start = *body.position();
-        let shape = collider.shared_shape().clone();
-        let offset = collider
-            .position_wrt_parent()
-            .copied()
-            .unwrap_or(Pose::IDENTITY);
-        let size = shape.compute_local_aabb().extents().min_element();
-        let climb = if character.climb.is_finite() {
-            character.climb
-        } else {
-            0.0
-        };
-        // Standing still on the ground is not hanging on.
-        let hangs = walk.climbing && !walk.on_ground && !character.drop;
-        let holds = climb != 0.0 || hangs;
-        walk.climbing =
-            falls && !jumping && holds && at_ladder(raw, &(start * offset), shape.as_ref(), up);
-        if walk.climbing {
-            walk.rise = climb;
-            walk.on_ground = false;
-        }
-        let rising = walk.rise > 0.0;
-        let drops = character.drop || climb < 0.0;
-        if drops && walk.on_ground {
-            // Off the platform, if it is on one.
-            walk.on_ground = false;
-        }
-        let solid = |_: ColliderHandle, other: &rapier::geometry::Collider| {
-            if !other.active_hooks().contains(ONE_WAY) {
-                return true;
-            }
-            let own = other.position();
-            if drops && (own.rotation * Vector::Y).dot(up) > 0.5 {
-                return false;
-            }
-            // Only what it is above now.
-            let feet = shape.compute_aabb(&(own.inverse() * start * offset)).mins.y;
-            feet >= other.shape().compute_local_aabb().maxs.y - size * 0.01 - 1e-3
-        };
-        let filter = QueryFilter {
-            flags: QueryFilterFlags::EXCLUDE_SENSORS,
-            groups: Some(collider.collision_groups()),
-            exclude_rigid_body: Some(walk.body),
-            predicate: Some(&solid),
-            ..Default::default()
-        };
-        // Rapier would carry the character along with what moves under it, a
-        // step late; it is carried below instead, so Rapier sees no bodies.
-        let queries = QueryPipeline {
-            bodies: &self.nothing,
-            dispatcher: &Nearby,
-            ..raw.query_pipeline_with_filter(filter)
-        };
-        let step = character.step_height.max(0.0);
-        let slope = character.max_slope.clamp(0.0, 90.0).to_radians();
-        let controller = KinematicCharacterController {
-            up,
-            offset: CharacterLength::Absolute((size * 0.02).clamp(1e-4, 0.02)),
-            // See `step_up`.
-            autostep: None,
-            max_slope_climb_angle: slope,
-            min_slope_slide_angle: slope,
-            snap_to_ground: (falls && walk.on_ground && !rising)
-                .then_some(CharacterLength::Absolute(step.max(size * 0.1))),
-            ..Default::default()
-        };
-        // The ground it stands on may move along.
-        let mut carried = Vector::ZERO;
-        if walk.on_ground {
-            let below = queries.cast_shape(
-                &(start * offset),
-                -up,
-                shape.as_ref(),
-                rapier::parry::query::ShapeCastOptions {
-                    max_time_of_impact: size * 0.1,
-                    stop_at_penetration: true,
-                    ..Default::default()
+            collider: self.colliders.get(&e)?.handle,
+            walker: Walker {
+                walk: vector(character.walk),
+                drop: character.drop,
+                climb: character.climb,
+                swim: character.swim,
+                gravity: character.gravity,
+                max_slope: character.max_slope,
+                step_height: character.step_height,
+                mass: character.mass,
+                liquid: WalkLiquid {
+                    lift: soaked.lift,
+                    drag: soaked.drag,
+                    depth: soaked.depth,
+                    flow: vector(soaked.flow),
                 },
-            );
-            if let Some((ground, _)) = below {
-                touched.extend(pair(raw, walk.collider, ground));
-                let ground = raw
-                    .colliders
-                    .get(ground)
-                    .and_then(|c| raw.bodies.get(c.parent()?));
-                if let Some(ground) = ground.filter(|g| g.is_kinematic()) {
-                    let moved = *ground.next_position() * ground.position().inverse();
-                    carried = moved * start.translation - start.translation;
-                }
-            }
-        }
-        let mut hits: Vec<CharacterCollision> = Vec::new();
-        // Without a wish, Rapier only moves it out of what it is stuck in.
-        let freed = controller.move_shape(
-            h,
-            &queries,
-            shape.as_ref(),
-            &(start * offset),
-            Vector::ZERO,
-            |hit| hits.push(hit),
-        );
-        let free = Pose::from_translation(freed.translation) * start;
-        let mut go = |from: Vector, by: Vector| {
-            let from = Pose::from_translation(carried + from) * free * offset;
-            controller.move_shape(h, &queries, shape.as_ref(), &from, by, |hit| hits.push(hit))
-        };
-        // In the air it goes up or down first and then to the side, or it
-        // would hang on to a wall that it presses against. On the ground it
-        // is kept down by snapping, not by falling into it.
-        let mut own = freed.translation;
-        let mut lands = false;
-        if !walk.on_ground {
-            let moved = go(Vector::ZERO, up * (walk.rise * h));
-            own += moved.translation;
-            let far = moved.translation.dot(up);
-            // Something it only scrapes past does not hold it.
-            lands = moved.grounded && far > (walk.rise * h * 0.5).min(-1e-4);
-            if rising && far < walk.rise * h * 0.5 {
-                // Bumped its head.
-                walk.rise = 0.0;
-            }
-        }
-        if walk.on_ground || wish != Vector::ZERO {
-            let moved = go(own - freed.translation, wish * h);
-            let ahead = moved.translation.dot(wish.normalize_or_zero());
-            let stuck = walk.on_ground && !rising && ahead < wish.length() * h * 0.9;
-            let climbed = if stuck && step > 0.0 {
-                let from = Pose::from_translation(carried + own - freed.translation) * free * offset;
-                step_up(&queries, shape.as_ref(), &from, up, wish * h, step, slope, size)
-            } else {
-                None
-            };
-            own += climbed.unwrap_or(moved.translation);
-            lands |= walk.on_ground && (moved.grounded || climbed.is_some());
-        }
-        walk.moved += own;
-        walk.on_ground = falls && lands && !rising;
-        if walk.on_ground {
-            walk.rise = 0.0;
-            walk.climbing = false;
-        }
-        for hit in &hits {
-            if let Some(pair) = pair(raw, walk.collider, hit.handle) {
-                touched.push(pair);
-            }
-        }
-        if character.mass > 0.0 {
-            let mut queries = raw.broad_phase.as_query_pipeline_mut(
-                raw.narrow_phase.query_dispatcher(),
-                &mut raw.bodies,
-                &mut raw.colliders,
-                filter,
-            );
-            controller.solve_character_collision_impulses(
-                h,
-                &mut queries,
-                shape.as_ref(),
-                character.mass,
-                &hits,
-            );
-        }
-        if let Some(body) = raw.bodies.get_mut(walk.body) {
-            body.set_next_kinematic_position(
-                Pose::from_translation(carried + own) * start,
-            );
-        }
+            },
+            state: WalkState {
+                on_ground: state.on_ground,
+                climbing: state.climbing,
+                rise: state.rise,
+                jump: character.jump,
+                carried: vector(state.carried),
+            },
+            moved: Vector::ZERO,
+            turned: 0.0,
+            jumped: character.jump > 0.0,
+        })
     }
 
     /// Writes where the bodies ended up back to their entities, parents
@@ -1560,89 +1371,15 @@ impl Simulation {
     }
 }
 
-/// The way onto a step of at most `height` that stops a character from going
-/// `ahead`. Rapier has this too, but leaves round shapes hanging on the
-/// edge, where they slide off again.
-#[allow(clippy::too_many_arguments)]
-fn step_up(
-    queries: &QueryPipeline,
-    shape: &dyn rapier::geometry::Shape,
-    from: &Pose,
-    up: Vector,
-    ahead: Vector,
-    height: f32,
-    slope: f32,
-    size: f32,
-) -> Option<Vector> {
-    let gap = (size * 0.02).clamp(1e-4, 0.02);
-    let cast = |at: Vector, way: Vector, distance: f32| {
-        let filter = QueryFilter {
-            flags: queries.filter.flags | QueryFilterFlags::EXCLUDE_DYNAMIC,
-            ..queries.filter
-        };
-        QueryPipeline { filter, ..*queries }.cast_shape(
-            &(Pose::from_translation(at) * *from),
-            way,
-            shape,
-            rapier::parry::query::ShapeCastOptions {
-                max_time_of_impact: distance,
-                target_distance: gap,
-                stop_at_penetration: false,
-                compute_impact_geometry_on_penetration: true,
-            },
-        )
-    };
-    let distance = ahead.length();
-    let way = ahead.try_normalize()?;
-    // Far enough to stand on it.
-    let onto = distance.max(size * 0.3);
-    let lift = cast(Vector::ZERO, up, height).map_or(height, |(_, hit)| hit.time_of_impact);
-    let above = up * lift;
-    if let Some((_, hit)) = cast(above, way, onto)
-        && hit.time_of_impact < onto
-    {
-        return None;
-    }
-    let (_, hit) = cast(above + way * onto, -up, lift)?;
-    let rise = lift - hit.time_of_impact;
-    let level = hit.normal1.dot(up) >= slope.cos() - 1e-4;
-    (level && rise > gap).then_some(up * rise + way * onto)
-}
-
 /// A character on its way through a tick.
 struct Walk {
     entity: Entity,
-    body: RigidBodyHandle,
     collider: ColliderHandle,
-    character: Character,
-    /// How much of its weight a liquid takes, and how much that slows it.
-    in_liquid: Soaked,
-    on_ground: bool,
-    climbing: bool,
-    rise: f32,
+    walker: Walker,
+    state: WalkState,
     moved: Vector,
-    jump: f32,
+    turned: f32,
     jumped: bool,
-}
-
-/// Whether a character's feet or its middle are at something to climb.
-fn at_ladder(
-    raw: &rapier::pipeline::PhysicsWorld,
-    at: &Pose,
-    shape: &dyn rapier::geometry::Shape,
-    up: Vector,
-) -> bool {
-    let ladder =
-        |_: ColliderHandle, c: &rapier::geometry::Collider| c.is_sensor() && is_ladder(c.user_data);
-    let queries = raw.query_pipeline_with_filter(QueryFilter {
-        predicate: Some(&ladder),
-        ..Default::default()
-    });
-    let tall = shape.compute_aabb(at).half_extents().dot(up.abs());
-    let middle = at.translation;
-    [middle - up * tall, middle]
-        .into_iter()
-        .any(|p| queries.intersect_point(p).next().is_some())
 }
 
 fn vec3_turn(radians: AngVector) -> Vec3 {
@@ -1685,6 +1422,7 @@ fn apply(target: &mut RigidBody, body: &Body) {
         target.set_locked_axes(axes, true);
     }
     target.enable_ccd(body.fast);
+    target.set_additional_solver_iterations(usize::from(body.joint_steps));
 }
 
 /// Moves an entity to a place in the world, keeping its scale.

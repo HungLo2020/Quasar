@@ -28,7 +28,7 @@ cargo run -p physics-playground -- --benchmark --benchmark-frames 120 --benchmar
 
 - Rapier 3D gravity, dynamic blocks/balls, restitution, friction, damping and
   sleeping.
-- A kinematic capsule player driven by Rapier's `KinematicCharacterController`,
+- A kinematic capsule player moved by `PhysicsWorld::walk`,
   including slope/step handling, jumping and impulse transfer to blocks.
 - Collision groups for world/player/prop/trigger layers, a sensor trigger zone
   and collision-event counting.

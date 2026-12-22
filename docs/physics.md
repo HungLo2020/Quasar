@@ -180,12 +180,45 @@ A game made of Quasar's components needs none of this: a `VoxelWorld` with
 `whole` and a `Body` is such a ship. See
 [Ships and other things made of blocks](block-worlds.md#ships-and-other-things-made-of-blocks).
 
-### 3D FPS character
+### Walking characters
 
-Use Rapier's `KinematicCharacterController` through `Deref`, with a capsule
-collider and a filtered query pipeline. Rapier supplies slope/step/snap behavior
-and optional collision impulses. The 3D playground demonstrates walking,
-jumping, pushing dynamic boxes and raycast interaction.
+`PhysicsWorld::walk` moves a character for one fixed step, in 2D and in 3D. It
+is what the `Character` component uses. The character is a collider, usually a
+capsule, on a body of the kind `kinematic_position_based`:
+
+```rust
+use quasar_physics::dim3::{PhysicsWorld, WalkState, Walker};
+use quasar_physics::rapier3d::prelude::*;
+
+let mut world = PhysicsWorld::default();
+world.insert_collider(ColliderBuilder::cuboid(10.0, 0.5, 10.0), None);
+let start = Vector::new(0.0, 1.5, 0.0);
+let body = world.insert_body(RigidBodyBuilder::kinematic_position_based().translation(start));
+let player = world.insert_collider(ColliderBuilder::capsule_y(0.5, 0.4), Some(body));
+
+let mut walker = Walker::default();
+let mut state = WalkState::default();
+// Each fixed step:
+walker.walk = Vector::new(3.0, 0.0, 0.0);
+if state.on_ground {
+    state.jump = 5.0;
+}
+world.walk(player, &walker, &mut state, |_| false);
+world.step_fixed();
+```
+
+`Walker` says where it wants to go and what it can do: the steepest slope, the
+highest step, and how heavy it is when it pushes things. It rides on moving
+bodies, dynamic ones too, keeps their speed when it jumps or walks off
+(`WalkState::carried`), lands on `ONE_WAY` colliders from above, climbs, and swims in
+the `WalkLiquid` that you give it. The last argument says which sensors are
+ladders. `WalkState` is what it keeps from one step to the next. `walk` returns
+how far it went by itself and what it touched.
+
+The 3D playground demonstrates walking, jumping, pushing dynamic boxes and
+raycast interaction. In a `CollisionWorld`, which has no bodies, use
+[`CapsuleController3`](collision-3d.md); Rapier's own
+`KinematicCharacterController` stays reachable too.
 
 ## Reference demos
 

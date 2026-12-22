@@ -6,7 +6,7 @@
 //! - `dim2::CollisionWorld` / `dim3::CollisionWorld` expose collider-only
 //!   overlap, ray and shape queries and never integrate bodies by themselves.
 //! - `dim2::PhysicsWorld` / `dim3::PhysicsWorld` add fixed-step dynamics,
-//!   joints, character-controller-ready raw access, collision events and
+//!   joints, walking characters, collision events and
 //!   optional `quasar-spatial` index construction.
 //!
 //! Both wrappers [`std::ops::Deref`] to Rapier's `PhysicsWorld`, so every
