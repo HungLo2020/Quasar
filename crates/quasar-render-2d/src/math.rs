@@ -49,6 +49,19 @@ impl Color {
     pub const WHITE: Self = Self([255; 4]);
     pub const BLACK: Self = Self([0, 0, 0, 255]);
     pub const TRANSPARENT: Self = Self([0; 4]);
+
+    /// Red, green and blue as amounts of light from 0 to 1 (sRGB to linear).
+    pub fn linear(self) -> [f32; 3] {
+        let [r, g, b, _] = self.0;
+        [r, g, b].map(|c| {
+            let c = f32::from(c) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    }
 }
 impl From<[u8; 4]> for Color {
     fn from(value: [u8; 4]) -> Self {

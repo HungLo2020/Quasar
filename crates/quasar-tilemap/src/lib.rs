@@ -4,6 +4,8 @@ mod chunk;
 mod format;
 mod grid;
 mod io;
+#[cfg(feature = "lights")]
+mod lights;
 #[cfg(feature = "liquid")]
 mod liquid;
 #[cfg(not(feature = "liquid"))]
@@ -18,6 +20,8 @@ pub use chunk::TileChunk;
 pub use format::*;
 pub use grid::{CHUNK_SIZE, CLIMB, Grid, GridChanges, GridChunk, GridLayer, PLATFORM};
 pub use io::{AssetRoot, load, load_from, parse, to_tiled_json, write_bundle};
+#[cfg(feature = "lights")]
+pub use lights::GridLight;
 pub use liquid::LIQUIDS;
 #[cfg(feature = "liquid")]
 pub use liquid::LiquidChunk;

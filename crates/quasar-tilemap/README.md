@@ -28,7 +28,8 @@ A `Grid` can also be a part of a world too big for memory: `open` it, then
 `insert_chunk` and `remove_chunk`. A `TileChunk` is what a generator fills in, and
 it is saved as readable JSON. `TileRules` (map property `autotile`) let tiles pick
 their own edges and corners, and `LiquidRules` (map property `liquids`) let water
-flow, with `quasar-liquid`. Guide: [Big 2D worlds](../../docs/tile-worlds.md).
+flow, with `quasar-liquid`. With the feature `lights`, `GridLight` tells
+`quasar_render_2d::lights` which tiles stop light and which give it. Guide: [Big 2D worlds](../../docs/tile-worlds.md).
 
 ## Data contract
 

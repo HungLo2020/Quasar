@@ -62,7 +62,8 @@ library, not a pattern to follow.
 | `quasar-nav` | `Agent`, `AgentState` | Navigation meshes, flow fields | |
 | `quasar-animation` | `Animation`, `AnimationState` | State machines, blending by a value | |
 | `quasar-audio` | `Sound`, `SoundState`, `SoundListener` | Limiter, headphone sound, random variation | |
-| `quasar-render-3d` | `Mesh`, `Material`, `Light`, `Lighting3d`, `BouncedLight`, `ReflectionProbe`, `Look`, `ShaderPack`, `Sprite`, `Text`, `Camera` | Decals, volumetric fog, thousands of copies of a prop | `Particles`: a second simulation, on the processor. `Lighting2d`, `Light2d`, `BlocksLight` |
+| `quasar-render-3d` | `Mesh`, `Material`, `Light`, `Lighting3d`, `BouncedLight`, `ReflectionProbe`, `Look`, `ShaderPack`, `Sprite`, `Text`, `Camera` | Decals, volumetric fog, thousands of copies of a prop | `Particles`: a second simulation, on the processor. |
+| `quasar-render-2d` | `Lighting2d`, `Light2d`, `BlocksLight` | Canvas, palettes, masks | |
 | `quasar-terrain` | `Terrain`, `Foliage`, `LoosePlant` | | |
 | `quasar-tilemap` | `TileMap`, `TileWorld`, `TileViewer` | | |
 | `quasar-liquid` | `InLiquid`, `Floats`; liquid tiles | Liquid in blocks | `Water`: waves and rivers |
@@ -79,7 +80,7 @@ These components are the entity side itself and have no library under them: `Tra
 These crates are tools that code calls, with nothing to put on an entity: `quasar-app`, `quasar-config`,
 `quasar-core`, `quasar-desktop`, `quasar-diagnostics`, `quasar-document`, `quasar-frame`,
 `quasar-icons`, `quasar-input`, `quasar-jobs`, `quasar-lsp`, `quasar-math`, `quasar-memory`,
-`quasar-pictures`, `quasar-process`, `quasar-profile`, `quasar-render-2d`, `quasar-sim`,
+`quasar-pictures`, `quasar-process`, `quasar-profile`, `quasar-sim`,
 `quasar-spatial`, `quasar-syntax`, `quasar-terminal`, `quasar-text`, `quasar-text-view`,
 `quasar-window` and `vulkanic-gal`.
 
