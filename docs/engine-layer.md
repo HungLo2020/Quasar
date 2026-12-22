@@ -164,8 +164,8 @@ allocator, peak RSS, wall time). `python3 tools/check_budgets.py` runs
 them and fails on any metric over budget or missing; it also checks that
 Voxel Blocks on 32 worker threads produces the same world hash as on the
 default count. `tools/full_checks.py` runs every budget (and checks that a
-shrunken budget fails); CI runs the memory budgets, except for runs that open
-a window (`"display": true`).
+shrunken budget fails); the Check workflow runs the memory budgets on pull
+requests, except for runs that open a window (`"display": true`).
 
 Migration epics: MattMC #117, Black Ops #118. A game moves a subsystem only
 after the matching fixture gate passes, behind a switch with verify mode.

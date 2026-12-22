@@ -131,8 +131,8 @@ stop and investigate instead of hand-editing the lockfile.
 The release gate is the **Full checks** workflow on GitHub Actions
 (`.github/workflows/full-checks.yml`): every section of `tools/full_checks.py`
 (feature matrix, optional-feature tests, native X11, GPU on Mesa's software
-Vulkan and GL, demos, benchmarks and budgets, docs) in parallel cached jobs,
-on every push to main. Do not run `tools/full_checks.py` locally for a release;
+Vulkan and GL, demos, benchmarks and budgets, docs) in parallel cached jobs, on
+every commit once. Do not run `tools/full_checks.py` locally for a release;
 run only the quick checks that catch a bad release commit before it is pushed:
 
 ```bash
@@ -143,7 +143,7 @@ python3 tools/release.py self-test
 
 (`cargo check` already ran in step 3b.) To reproduce a CI failure locally, run
 the failing job's command, for example
-`python3 tools/full_checks.py -s desktop --shard 2/4 --keep-going`.
+`python3 tools/full_checks.py -s desktop --shard 2/3 --keep-going`.
 Check `git status` afterwards and leave ignored artifacts such as `target/`,
 `dist/`, and `data/` out of the commit.
 
@@ -173,8 +173,8 @@ done
 ```
 
 When both have passed on it, push the same commit to `main` (if `main` moved,
-merge it and check again). Full checks sees that the commit passed and goes
-straight to the tag. Push nothing else to `main` until the tag is there.
+merge it and check again). Both workflows see that the commit passed, and
+it is tagged within a few minutes. Push nothing else to `main` until the tag is there.
 
 ```bash
 git push origin HEAD:main

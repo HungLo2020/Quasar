@@ -60,7 +60,7 @@ same device/driver and compare distributions, not absolute numbers across hosts.
 - The Check workflow runs formatting and the ordinary workspace tests on Linux,
   plus selected compile checks on Windows/macOS. The Full checks workflow runs
   the ignored GPU tests and the native rendering/benchmark matrix on Mesa's
-  software Vulkan and GL on every push to `main` ([checks and
+  software Vulkan and GL for every commit on `main` ([checks and
   releases](releasing.md)); they also run locally through
   `tools/full_checks.py` or individual test commands. Software rendering proves
   correctness, not GPU performance.

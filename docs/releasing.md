@@ -1,10 +1,10 @@
 # Checks and releases
 
-Every push to `main` runs three GitHub Actions workflows:
+Three GitHub Actions workflows check every commit on `main`:
 
 | Workflow | File | What it runs | Time |
 |---|---|---|---|
-| Check | `.github/workflows/ci.yml` | fmt, changelog check, workspace clippy and tests, memory budgets on Linux; compile checks on Windows and macOS | about 12 minutes |
+| Check | `.github/workflows/ci.yml` | fmt, changelog check, workspace clippy and tests on Linux; compile checks on Windows and macOS; memory budgets on pull requests (Full checks has them otherwise) | about 12 minutes |
 | Full checks | `.github/workflows/full-checks.yml` | every section of `tools/full_checks.py` in parallel jobs, then the release job | about 10 minutes (17 when its build caches are cold), release job included |
 | Wiki Pages | `.github/workflows/wiki-pages.yml` | builds and publishes this wiki (only when `docs/` changes) | about 1 minute |
 
@@ -12,30 +12,47 @@ Every push to `main` runs three GitHub Actions workflows:
 optional-feature tests, native X11 window tests under Xvfb, GPU tests and
 demos on Mesa's software Vulkan (lavapipe) and GL (llvmpipe), the voxel and
 engine benchmarks and frame/memory budgets, the editor's GUI and golden-image
-tests, and the wiki build. It runs on every push, not just before releases,
-so a broken step shows up on the commit that broke it.
+tests, and the wiki build. Every commit gets it, not just releases, so a
+broken step shows up on the commit that broke it.
+
+A commit that passed Check or Full checks on its branch is not checked by that
+workflow again when it is pushed to `main`: the **Plan** job finds the earlier
+run on the very same commit and the rest is skipped. A pull request's runs
+don't count for this. Runs started by hand always check everything, and so does
+the daily run of Full checks on `main`, which also refreshes the build caches
+and never releases.
 
 ## How the full checks are split
 
-`tools/full_checks.py` lists the steps by section. The workflow runs 13 jobs
-side by side, one per section or per shard of a large section:
+`tools/full_checks.py` lists the steps by section. The workflow runs 15 jobs
+side by side, one for each part of a large section and one for the small ones:
 
 | Job | Command |
 |---|---|
-| headless 1/2, 2/2 | `python3 tools/full_checks.py -s headless --shard K/2` |
-| desktop 1/4 to 4/4 | `python3 tools/full_checks.py -s desktop --shard K/4` |
-| retro-2d | `python3 tools/full_checks.py -s retro-2d` |
-| gpu-composition 1/2, 2/2 | `python3 tools/full_checks.py -s gpu-composition --shard K/2` |
-| voxel | `python3 tools/full_checks.py -s voxel` |
-| engine 1/2, 2/2 | `python3 tools/full_checks.py -s engine --shard K/2` |
-| audio-native and wiki | `python3 tools/full_checks.py -s audio-native -s wiki` |
+| headless, audio, 2D and wiki | `python3 tools/full_checks.py -s headless -s audio-native -s retro-2d -s wiki` |
+| desktop 1/3 to 3/3 | `python3 tools/full_checks.py -s desktop --shard K/3` |
+| gpu-composition | `python3 tools/full_checks.py -s gpu-composition` |
+| voxel 1/2, 2/2 | `python3 tools/full_checks.py -s voxel --shard K/2` |
+| engine 1/4 to 4/4 | `python3 tools/full_checks.py -s engine --shard K/4` |
+| budgets 1/4 to 4/4 | `python3 tools/full_checks.py -s budgets --shard K/4` |
 
-`--shard K/N` runs steps K, K+N, K+2N and so on of each section, so a new
-step lands in some job without editing the workflow. Each step builds what it
-needs, so a shard runs on its own. Jobs cache their dependency builds
-(`Swatinem/rust-cache`, one cache per job, saved from `main`), build without
-debug info, and run with `--keep-going`, so one run reports every failing
-step. To reproduce a failing job locally, run its command from the table.
+`--shard K/N` runs part K of N equally long parts. Each step says about how many
+minutes it takes on GitHub's machines (`minutes`), so give a new long step its
+number, and split a step that takes more than about six minutes. A new example
+with a `budgets.json` gets a step by itself. `python3 tools/full_checks.py
+--self-test`, which Check runs, fails if the workflow's jobs leave out a step or
+run one twice.
+
+Each step builds what it needs, so a part runs on its own. Jobs cache their
+dependency builds (`Swatinem/rust-cache`, saved from `main` only), build without
+debug info, and run with `--keep-going`, so one run reports every failing step.
+GitHub keeps 10 GB of caches for the repository, so jobs that build much the
+same share one. To reproduce a failing job locally, run its command from the
+table.
+
+Programs that ship are measured as they ship, with link-time optimisation. The
+voxel examples' own tests are optimised but built without it, because it is done
+again for every test program and took 16 to 26 minutes.
 
 Locally on a small disk, `--clean-below GB` runs `cargo clean` before a step
 when less than that much disk is free (the jobs use `--clean-below 6`).
@@ -77,8 +94,8 @@ the tag is left to do once it is on `main`:
    push the same commit to `main`.
 3. Full checks runs. Its **Plan** job sees a release commit whose `vX.Y.Z`
    tag does not exist yet. If Full checks passed on this very commit before,
-   the check jobs are skipped; otherwise they run now. When they pass, the **Tag and
-   publish** job waits for the commit's other workflows (Check, Wiki Pages)
+   the check jobs are skipped; otherwise they run now. When they have passed, the
+   **Tag and publish** job waits for the commit's other workflows (Check, Wiki Pages)
    to pass, then creates the `vX.Y.Z` tag on that commit and the GitHub
    release page, with the changelog section (`python3 tools/changelog.py notes
    X.Y.Z`) as its notes, marked latest (unless a newer release is out already).
@@ -98,6 +115,6 @@ version's tag is missing, tagged and published. Ticking **dry_run** instead
 runs the whole release path, waiting included, and prints the notes it would
 publish without creating anything.
 
-`tools/release.py` holds the release job's logic (`plan`, `wait`, `publish`,
-`self-test`). Tags and release pages created by the workflow's token start
+`tools/release.py` holds the logic of the Plan and release jobs (`plan`, `checked`, `wait`,
+`publish`, `self-test`). Tags and release pages created by the workflow's token start
 no further workflow runs.
