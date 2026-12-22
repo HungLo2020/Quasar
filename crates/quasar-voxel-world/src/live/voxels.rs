@@ -1125,6 +1125,12 @@ impl Voxels {
         self.mesh_step(eye, self.config.wait, true);
     }
 
+    /// [`mesh`](Self::mesh) until everything loaded has its geometry,
+    /// waiting for it.
+    pub fn mesh_all(&mut self, eye: Vec3) {
+        while self.mesh_step(eye, true, false) > 0 {}
+    }
+
     /// Returns how many chunks are left.
     fn mesh_step(&mut self, eye: Vec3, wait: bool, limit: bool) -> usize {
         let (drawn, fresh) = self.feed.attend();

@@ -124,7 +124,7 @@ impl Graphics {
     }
 
     /// A renderer with explicit limits; `showcase` draws quads in the
-    /// showcase's vertex format (coloured light, [`showcase::vertex_format`]).
+    /// showcase's vertex format (coloured light, `colored_light_format`).
     pub fn with_options(
         gal: &Gpu,
         config: VoxelRendererConfig,
@@ -135,7 +135,7 @@ impl Graphics {
                 gal,
                 materials(gal)?,
                 config,
-                showcase::vertex_format(),
+                quasar_render_voxel::colored_light_format(),
             )?
         } else {
             VoxelRenderer::new(gal, materials(gal)?, config)?

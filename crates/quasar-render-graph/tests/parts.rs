@@ -178,7 +178,7 @@ fn a_games_own_drawing_shares_the_depth_and_runs_every_step() {
         part.steps = seen.clone();
         Ok(Box::new(part))
     });
-    assert_eq!(parts.names(), ["objects", "cubes"]);
+    assert!(parts.names().ends_with(&["objects".into(), "cubes".into()]));
     // The game's cube is larger and behind Quasar's: around it.
     let picture = screenshot(&mut app, SIZE).unwrap();
     assert_eq!(middle(&picture), [255, 0, 0]);

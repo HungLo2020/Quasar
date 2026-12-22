@@ -195,6 +195,12 @@ pub trait StandardPart: Any {
         Ok(None)
     }
 
+    /// Whether something it should draw is still on its way.
+    /// [`screenshot`](super::screenshot) waits until nothing is.
+    fn is_loading(&self) -> bool {
+        false
+    }
+
     /// What it could not draw and why, for people.
     fn problems(&self) -> &[String] {
         &[]
@@ -433,6 +439,10 @@ impl RenderFeature for StandardFeature {
 
     fn problems(&self) -> &[String] {
         &self.problems
+    }
+
+    fn is_loading(&self) -> bool {
+        self.parts.iter().any(|b| b.enabled && b.part.is_loading())
     }
 
     fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {

@@ -170,7 +170,10 @@ fn a_tool_can_look_without_running_it() {
     game.app.world_mut().spawn(Camera::default());
     let world = game.app.world_mut().spawn(hills()).id();
     game.app
-        .insert_resource(PreviewEye([1000.0, 0.0, 0.0]))
+        .insert_resource(PreviewEye {
+            position: [1000.0, 0.0, 0.0],
+            wait: false,
+        })
         .world_mut()
         .run_schedule(Extract);
     let start = std::time::Instant::now();

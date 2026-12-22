@@ -4,7 +4,7 @@ use quasar_math::{IVec3, Vec2, Vec3};
 use quasar_voxel::{AIR, EditBatch, Orientation};
 use quasar_voxel_mesh::{FineShade, Quad};
 use voxel_blocks::content::Content;
-use voxel_blocks::showcase::{self, FALLING, SOURCE};
+use voxel_blocks::showcase::{FALLING, SOURCE};
 use voxel_blocks::world::{BlockWorld, Input};
 
 fn showcase_world(seed: u64, radius: i32) -> BlockWorld {
@@ -248,7 +248,7 @@ fn removing_the_spring_drains_the_water() {
 
 #[test]
 fn the_vertex_format_packs_fine_coloured_light_per_corner() {
-    let format = showcase::vertex_format();
+    let format = quasar_render_voxel::colored_light_format();
     assert_eq!(format.words_per_quad, 24);
     let quad = |flipped| Quad {
         positions: [Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y],

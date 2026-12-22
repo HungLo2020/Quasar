@@ -291,14 +291,14 @@ type Watchers<'w, 's> = (
 );
 
 fn watching((eye, viewers, cameras): &Watchers) -> Viewers {
-    if let Some(eye) = eye {
-        return vec![(Vec3::from_array(eye.0), None, 0)];
-    }
     let place = |at: &GlobalTransform| Vec3::from(at.0.translation);
     let mut list: Viewers = viewers
         .iter()
         .map(|(v, at)| (place(at), None, v.distance))
         .collect();
+    if let Some(eye) = eye {
+        list.push((Vec3::from_array(eye.position), None, 0));
+    }
     if list.is_empty() {
         let active = cameras.iter().filter(|(c, _)| c.active);
         let first = active.min_by_key(|(c, _)| c.order);
@@ -322,6 +322,13 @@ type Found<'a> = (
     Option<&'a VoxelProblem>,
 );
 
+/// What tells a game in real time from one that is stepped.
+type Pace<'w> = (
+    Option<Res<'w, TimeSource>>,
+    Option<Res<'w, WindowState>>,
+    Option<Res<'w, TickDeadline>>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn load(
     mut commands: Commands,
@@ -332,11 +339,7 @@ fn load(
     terrains: Res<VoxelTerrains>,
     pool: Option<Res<EngineJobs>>,
     loading: Res<VoxelLoading>,
-    (time, window, server): (
-        Option<Res<TimeSource>>,
-        Option<Res<WindowState>>,
-        Option<Res<TickDeadline>>,
-    ),
+    (time, window, server): Pace,
 ) {
     for entity in &gone {
         commands
@@ -346,13 +349,11 @@ fn load(
     if worlds.is_empty() {
         return;
     }
-    let wait = match *loading {
-        VoxelLoading::Automatic => {
-            let real = matches!(time.as_deref(), Some(TimeSource::Real));
-            watchers.0.is_none() && !(real && (window.is_some() || server.is_some()))
-        }
-        VoxelLoading::Background => false,
-        VoxelLoading::Wait => true,
+    let real = matches!(time.as_deref(), Some(TimeSource::Real));
+    let wait = match (&watchers.0, *loading) {
+        (Some(eye), _) => eye.wait,
+        (_, VoxelLoading::Automatic) => !(real && (window.is_some() || server.is_some())),
+        (_, loading) => loading == VoxelLoading::Wait,
     };
     let viewers = watching(&watchers);
     for (entity, world, at, voxels, started, problem) in &mut worlds {
@@ -450,10 +451,18 @@ fn mesh(mut worlds: Query<(&mut Voxels, &GlobalTransform)>, watchers: Watchers) 
     if worlds.is_empty() {
         return;
     }
-    let viewers = watching(&watchers);
-    let eye = viewers.first().map_or(Vec3::ZERO, |v| v.0);
+    let preview = watchers.0.as_deref();
+    let eye = match preview {
+        Some(eye) => Vec3::from_array(eye.position),
+        None => watching(&watchers).first().map_or(Vec3::ZERO, |v| v.0),
+    };
     for (mut voxels, at) in &mut worlds {
-        voxels.mesh(inverse(at).transform_point3(eye));
+        let eye = inverse(at).transform_point3(eye);
+        if preview.is_some_and(|p| p.wait) {
+            voxels.mesh_all(eye);
+        } else {
+            voxels.mesh(eye);
+        }
     }
 }
 

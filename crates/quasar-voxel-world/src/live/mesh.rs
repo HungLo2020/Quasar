@@ -113,6 +113,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct MeshFeed(Arc<Mutex<Vec<Weak<Mutex<Queue>>>>>);
 
 impl MeshFeed {
+    /// Whether both are the feed of the same world.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// A new reader. The world sends it every chunk, then what changes.
     pub fn subscribe(&self) -> MeshReader {
         let queue = Arc::new(Mutex::new(Queue {
