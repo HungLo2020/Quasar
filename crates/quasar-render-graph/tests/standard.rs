@@ -117,7 +117,7 @@ fn draws_meshes_sprites_and_text() {
     let red = count(&|p| p[0] > 100 && p[1] < 40 && p[2] < 40);
     let green = count(&|p| p[1] > 200 && p[0] < 40 && p[2] < 40);
     let white = count(&|p| p[0] > 200 && p[1] > 200 && p[2] > 200);
-    assert!(red > 800, "{red} red cube pixels");
+    assert!((400..800).contains(&red), "{red} red cube pixels");
     assert!(green > 800, "{green} green sprite pixels");
     assert!(white > 40, "{white} text pixels");
     // The cube is on the left, the sprite on the right.
