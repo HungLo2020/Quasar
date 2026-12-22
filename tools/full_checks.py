@@ -583,9 +583,10 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             named(
                 "Test the voxel renderer on native wgpu Vulkan",
                 """
-                    cargo test --locked -p quasar-render-3d --features glsl --test records -- --ignored --test-threads=1
+                    cargo test --locked -p quasar-render-3d --features glsl --test records --test models -- --ignored --test-threads=1
                     cargo test --locked -p quasar-render-voxel --test render -- --ignored --test-threads=1
                     cargo test --locked -p quasar-render-voxel --features glsl,spirv --test pass -- --ignored --test-threads=1
+                    cargo run --locked --release -p quasar-render-3d --example model_benchmark -- --check
                     cargo run --locked --release -p quasar-render-voxel --example render_benchmark -- --check
                     cargo run --locked --release -p quasar-render-voxel --example pass_benchmark -- --check
                 """,
