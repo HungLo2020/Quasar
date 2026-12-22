@@ -46,6 +46,7 @@ pub mod access;
 pub mod console;
 pub mod dock;
 mod events;
+mod icon;
 mod interact;
 mod line;
 mod locale;
@@ -69,6 +70,7 @@ mod widget;
 
 pub use access::{AccessNode, AccessRange, AccessRequest, AccessRole, AccessTree, AccessUpdate};
 pub use events::{UiInputEvent, UiKey};
+pub use icon::{Icon, IconImage};
 pub use interact::DRAG_THRESHOLD;
 pub use line::{
     CharFilter, DOUBLE_CLICK_SECONDS, LineEdit, LineEditor, LineRules, PastePolicy, WordModifier,

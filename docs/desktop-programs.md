@@ -12,6 +12,7 @@ setting; take the ones you need.
 | Forms, lists and long text boxes | [`quasar-ui` widgets](ui.md#widgets) |
 | Dark or light like the desktop | [`quasar_desktop::Appearance`](#dark-light-and-the-accent-colour) |
 | Fonts the person has installed | [`quasar_text::SystemFonts`](#installed-fonts) |
+| Icons on buttons and menus | [`quasar-icons`](#icons) |
 | The desktop's file picker | [`quasar_desktop::Picker`](#file-pickers) |
 
 ## Dark, light and the accent colour
@@ -70,6 +71,43 @@ The default family is the desktop's own unless you set one.
 fixed-width families marked, for a font menu. Font files are opened only when
 used. Scanning takes some milliseconds, so keep the `SystemFonts` rather than
 scan again.
+
+## Icons
+
+An icon has a name. Put one before the text of a button or label, on its own in
+a button without text, or on a menu item:
+
+```rust
+ui.set_icon(save_button, Some(Icon::new("save")))?;
+ui.set_icon(play_button, Some(Icon::new("play").sized(24.0)))?;
+ui.set_access_name(play_button, Some("Play".into()))?; // no text to read out
+MenuItem::new("Open…", "open").icon("open").shortcut("Ctrl+O");
+```
+
+An icon has the colour of the text beside it, also when disabled;
+`Icon::tinted` picks another. Turn on `quasar-ui`'s `icons` feature and prepare
+them where you prepare text:
+
+```rust
+let mut icons = IconSet::builtin();
+icons.add_svg("my-app", include_bytes!("my-app.svg"))?;
+
+// Each frame, after Ui::update:
+renderer.prepare_icons(&mut state, gpu, &mut textures, &ui, &mut icons)?;
+```
+
+They are drawn from the SVG for the window's scale, so they are sharp on every
+screen. The [built-in names](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-icons/icons)
+cover the usual toolbar and menu commands. For a picture in its own colours, use
+`.tinted(Color::WHITE)`. The window's own icon can come from the same set:
+
+```rust
+let picture = icons.render("my-app", 64).unwrap();
+config.icon = Some(WindowIcon::from_rgba(picture.size, picture.size, picture.rgba.clone())?);
+```
+
+A game with its own renderer asks `Ui::icons()` which pictures to draw and finds
+them as `PaintCommand::Sprite` images.
 
 ## File pickers
 

@@ -57,6 +57,7 @@ quasar-voxel-mesh = { path = "crates/quasar-voxel-mesh", default-features = fals
 quasar-voxel-view = { path = "crates/quasar-voxel-view", default-features = false }
 quasar-render-voxel = { path = "crates/quasar-render-voxel", default-features = false }
 quasar-diagnostics = { path = "crates/quasar-diagnostics", default-features = false }
+quasar-icons = { path = "crates/quasar-icons" }
 quasar-storage = { path = "crates/quasar-storage" }
 quasar-desktop = { path = "crates/quasar-desktop" }
 vulkanic-gal = { path = "crates/vulkanic-gal", default-features = false }

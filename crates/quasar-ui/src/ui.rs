@@ -74,6 +74,8 @@ pub struct UiNode {
     /// Body text size in logical units, instead of the theme's
     /// ([`Ui::set_text_size`]).
     pub text_size: Option<f32>,
+    /// Drawn before the text ([`Ui::set_icon`]).
+    pub icon: Option<crate::Icon>,
     /// The size its contents need, in logical units, instead of what the
     /// widget works out ([`Ui::set_content_size`]).
     pub needs: Option<Vec2>,
@@ -119,6 +121,7 @@ impl UiNode {
             paint_overflow: false,
             hover_pass_through: false,
             text_size: None,
+            icon: None,
             needs: None,
             area: Default::default(),
         }
@@ -3523,7 +3526,8 @@ impl LayoutPass<'_> {
             } => {
                 let size = self.ui.text_size(node, *style) * self.scale;
                 let text = self.ui.resolve_text(text);
-                match wrap {
+                let icon = self.ui.icon_room(node, text);
+                let text_size = match wrap {
                     LabelWrap::None => self.measure.measure_style(text, *style, size),
                     LabelWrap::Word => {
                         let limit = label_wrap_limit(
@@ -3531,7 +3535,7 @@ impl LayoutPass<'_> {
                             *max_width,
                             available_width,
                             self.scale,
-                        );
+                        ) - icon.x;
                         self.measure.measure_wrapped(text, *style, size, limit)
                     }
                     LabelWrap::Shorten { lines } => {
@@ -3540,7 +3544,7 @@ impl LayoutPass<'_> {
                             *max_width,
                             available_width,
                             self.scale,
-                        );
+                        ) - icon.x;
                         let shown =
                             crate::shorten_lines(self.measure, text, *style, size, limit, *lines);
                         shown.iter().fold(Vec2::ZERO, |sum, line| {
@@ -3548,7 +3552,8 @@ impl LayoutPass<'_> {
                             Vec2::new(sum.x.max(line.x), sum.y + line.y)
                         })
                     }
-                }
+                };
+                Vec2::new(text_size.x + icon.x, text_size.y.max(icon.y))
             }
             Widget::RichText {
                 wrap, max_width, ..
@@ -3564,14 +3569,20 @@ impl LayoutPass<'_> {
                     .size
             }
             Widget::Button { text, .. } => {
-                let text_size = self.measure.measure_style(
-                    self.ui.resolve_text(text),
-                    crate::TextStyle::Body,
-                    font,
-                );
+                let text = self.ui.resolve_text(text);
+                let text_size = self
+                    .measure
+                    .measure_style(text, crate::TextStyle::Body, font);
+                let icon = self.ui.icon_room(node, text);
+                // A button with only an icon is square.
+                let sides = if text.is_empty() && node.icon.is_some() {
+                    font
+                } else {
+                    font * 2.0
+                };
                 Vec2::new(
-                    text_size.x + font * 2.0,
-                    (text_size.y + font).max(self.ui.theme.row_height * self.scale),
+                    text_size.x + icon.x + sides,
+                    (text_size.y.max(icon.y) + font).max(self.ui.theme.row_height * self.scale),
                 )
             }
             Widget::Slider { label, .. } => {

@@ -327,11 +327,12 @@ impl Ui {
                     TextStyle::Small | TextStyle::Dim => small,
                 };
                 let text = self.resolve_text(text);
+                let rect = self.paint_label_icon(out, node, rect, text, paint.color(*style));
                 let mut line_height = size;
                 let lines = match wrap {
                     crate::LabelWrap::None => text.split('\n').map(str::to_owned).collect(),
                     crate::LabelWrap::Word => {
-                        measure.wrap_lines(text, *style, size, entry.rect.width + 0.5)
+                        measure.wrap_lines(text, *style, size, rect.width + 0.5)
                     }
                     crate::LabelWrap::Shorten { lines } => {
                         line_height = measure.measure_style("M", *style, size).y;
@@ -339,11 +340,11 @@ impl Ui {
                     }
                 };
                 let total = line_height * lines.len() as f32;
-                let top = entry.rect.y + (entry.rect.height - total).max(0.0) * 0.5;
+                let top = rect.y + (rect.height - total).max(0.0) * 0.5;
                 for (index, line) in lines.iter().enumerate() {
                     self.text(
                         out,
-                        entry.rect.x,
+                        rect.x,
                         top + index as f32 * line_height,
                         line,
                         size,
@@ -366,19 +367,15 @@ impl Ui {
                     };
                     fill_rounded(out, rect, fill, paint.radius * scale);
                 }
-                self.centered_text(
-                    out,
-                    measure,
-                    rect,
-                    self.resolve_text(text),
-                    font,
-                    TextStyle::Body,
-                    if node.enabled {
-                        paint.text
-                    } else {
-                        theme.disabled
-                    },
-                );
+                let text = self.resolve_text(text);
+                let color = if node.enabled {
+                    paint.text
+                } else {
+                    theme.disabled
+                };
+                let width = measure.measure_style(text, TextStyle::Body, font).x;
+                let text_rect = self.paint_button_icon(out, node, rect, text, width, color);
+                self.centered_text(out, measure, text_rect, text, font, TextStyle::Body, color);
                 if sprite.is_none() && node.state.focus_t > 0.01 {
                     focus(
                         out,

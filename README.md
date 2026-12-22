@@ -32,6 +32,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-config` | Typed TOML/JSON settings, env/CLI precedence, validation, migrations, common arguments and validated content tables with cross-table references and reload-safe registries | Optional quasar-storage |
 | `quasar-storage` | Basalt v1 paths, standard per-user program folders and atomic JSON persistence | None |
 | `quasar-desktop` | Dark/light, accent colour and fonts from the desktop, and its own file pickers | None |
+| `quasar-icons` | Named SVG icons, built in or a program's own, drawn at any pixel size | None |
 | `quasar-assets` | Validated virtual paths, mounts, typed loaders (several named configurations per type), dependency graphs, schema checks, bounded cache, async worker, hot reload and glTF models with vertex colours and an opt-in node hierarchy, skins and animation channels | Optional quasar-storage (Basalt mounts), diagnostics and notify |
 | `quasar-diagnostics` | Explicit structured logs, spans, counters, bounded failure diagnostics and optional CPU frame timing | None |
 | `quasar-app` | Optional Cargo-native winit/headless lifecycle runner with explicit frame/fixed-tick/input/render phases and suspend/resume hooks | quasar-core, quasar-input, optional quasar-window |

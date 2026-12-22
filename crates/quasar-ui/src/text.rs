@@ -827,6 +827,26 @@ mod gpu {
             }
         }
 
+        /// Exactly the runs that will be painted.
+        fn painted_texts(
+            &self,
+            ui: &Ui,
+            node: &UiNode,
+            entry: &LayoutEntry,
+        ) -> Vec<(String, TextStyle, f32)> {
+            let mut commands = Vec::new();
+            ui.paint_widget(node, entry, &self.measure, &mut commands);
+            commands
+                .into_iter()
+                .filter_map(|command| match command {
+                    crate::PaintCommand::Text {
+                        text, size, style, ..
+                    } => Some((text, style, size)),
+                    _ => None,
+                })
+                .collect()
+        }
+
         fn texts(
             &self,
             ui: &Ui,
@@ -837,26 +857,16 @@ mod gpu {
             let font = ui.text_size(node, TextStyle::Body) * scale;
             let small = ui.text_size(node, TextStyle::Small) * scale;
             match &node.widget {
+                Widget::Label { .. } | Widget::Button { .. } if node.icon.is_some() => {
+                    self.painted_texts(ui, node, entry)
+                }
                 Widget::Label {
                     wrap: crate::LabelWrap::Shorten { .. },
                     ..
                 }
                 | Widget::NumberInput { .. }
                 | Widget::TextArea { .. }
-                | Widget::Section { .. } => {
-                    // Exactly the runs that will be painted.
-                    let mut commands = Vec::new();
-                    ui.paint_widget(node, entry, &self.measure, &mut commands);
-                    commands
-                        .into_iter()
-                        .filter_map(|command| match command {
-                            crate::PaintCommand::Text {
-                                text, size, style, ..
-                            } => Some((text, style, size)),
-                            _ => None,
-                        })
-                        .collect()
-                }
+                | Widget::Section { .. } => self.painted_texts(ui, node, entry),
                 Widget::Label { text, style, .. } => vec![(
                     ui.resolve_text(text).to_owned(),
                     *style,

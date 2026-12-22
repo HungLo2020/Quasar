@@ -39,6 +39,7 @@ cargo test -p quasar-ui --features input,config
 | `serde` | no | `serde` | `Theme` serialization. |
 | `text` | no | `quasar-text` | `ShapedTextMeasure`, `UiTextStyles`, shaped caret/hit and grapheme editing. |
 | `text-render2d` | no | `text` + `quasar-render-2d/text` | `TextRenderer` for widget text, selection, carets and IME preedit. |
+| `icons` | no | `quasar-icons`, `render2d` | Named icons on buttons, labels and menu items (`Ui::set_icon`, `UiRenderer::prepare_icons`). |
 
 The core crate has no graphics, window or ECS dependency. Every optional
 adapter is additive and can be omitted.

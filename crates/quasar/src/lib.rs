@@ -52,6 +52,8 @@ pub use quasar_diagnostics as diagnostics;
 pub use quasar_editor as editor;
 #[cfg(feature = "frame")]
 pub use quasar_frame as frame;
+#[cfg(feature = "icons")]
+pub use quasar_icons as icons;
 #[cfg(feature = "input")]
 pub use quasar_input as input;
 #[cfg(feature = "jobs")]

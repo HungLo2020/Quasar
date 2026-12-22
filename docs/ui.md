@@ -333,6 +333,7 @@ shared 2D canvas between the game pass and presentation.
 | `serde` | no | `Theme` serialization |
 | `text` | no | `ShapedTextMeasure`, `UiTextStyles` |
 | `text-render2d` | no | `TextRenderer` GPU widget text |
+| `icons` | no | Named icons on buttons, labels and menu items ([guide](desktop-programs.md#icons)) |
 
 Core has no graphics, window or ECS dependency. Text features are additive;
 the default `UiRenderer` and every existing widget API remain bitmap-backed. Every adapter is optional and

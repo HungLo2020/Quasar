@@ -66,6 +66,7 @@ wiki page that explains how to use it.
 | [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tilemap) | Versioned and Tiled maps, tile queries, atlases, animation and culled draw lists | [Indexed 2D rendering](retro-rendering.md) |
 | [`quasar-text`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text) | Fonts, shaping, bidi, wrapping, caret/selection and glyph atlases | [Text](text.md) |
 | [`quasar-ui`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ui) | Retained menus and HUDs: layout, focus, themes, localisation, controls screen | [UI](ui.md) |
+| [`quasar-icons`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-icons) | Named SVG icons, built in or a program's own, drawn at any pixel size | [Desktop programs](desktop-programs.md#icons) |
 
 ## Gameplay systems
 

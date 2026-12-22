@@ -22,6 +22,11 @@ pub struct UiRenderer {
     textures: BTreeMap<u64, TextureId>,
     commands: Vec<PaintCommand>,
     clips: Vec<Rect>,
+    #[cfg(feature = "icons")]
+    pub(crate) icons: crate::icon::IconTextures,
+    /// The interface scale the icons were drawn for.
+    #[cfg(feature = "icons")]
+    pub(crate) icon_scale: f32,
     #[cfg(feature = "text-render2d")]
     text: Option<crate::TextRenderer>,
 }
@@ -103,6 +108,7 @@ impl UiRenderer {
             commands.clear();
             #[cfg(feature = "text-render2d")]
             let shaped = !matches!(node.widget, crate::Widget::RichText { .. })
+                && node.icon.is_none()
                 && !ui.node_uses_sprites(node)
                 && self.text.as_mut().is_some_and(|text| {
                     let paint = crate::widget::Paint::new(
