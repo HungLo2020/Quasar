@@ -131,7 +131,8 @@ pub mod prelude {
     };
     #[cfg(feature = "components")]
     pub use quasar_components::{
-        AssetRoot, ComponentsPlugin, GlobalTransform, Motion, Sectioned, SmoothMotion, Transform,
+        AssetRoot, ComponentsPlugin, DrawnTransforms, GlobalTransform, Motion, Sectioned,
+        SmoothMotion, Transform,
     };
     #[cfg(feature = "input")]
     pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};

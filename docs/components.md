@@ -130,8 +130,7 @@ fn collect(mut touches: MessageReader<Touch>, coins: Query<&Coin>, mut commands:
 `Touching` on an entity lists what touches it now. The `Physics` resource
 answers questions: `cast_ray`, `within`. `PhysicsSettings` has the gravity.
 2D works the same with `PhysicsPlugin::two_d()`: everything stays in the XY
-plane. More about the engine
-underneath: [Physics](physics.md).
+plane. More about the engine underneath: [Physics](physics.md).
 
 ## Sound
 
