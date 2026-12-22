@@ -362,6 +362,9 @@ pub fn upload_rgba8(
 #[derive(Debug, Clone)]
 pub struct RenderTarget {
     pub color: TextureView,
+    /// `Depth32Float`. The depth of [`OffscreenTarget`] and
+    /// [`FrameSurface`] can also be sampled, by passes that don't draw
+    /// into it at the same time.
     pub depth: Option<TextureView>,
     pub format: TextureFormat,
     pub width: u32,
@@ -602,7 +605,7 @@ impl OffscreenTarget {
             width,
             height,
             TextureFormat::Depth32Float,
-            TextureUsages::RENDER_ATTACHMENT,
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
         )?;
         let mut target = RenderTarget::from_texture(&texture);
         target.depth = Some(depth.create_view(&Default::default()));
@@ -955,7 +958,7 @@ impl FrameSurface {
             self.size.0,
             self.size.1,
             TextureFormat::Depth32Float,
-            TextureUsages::RENDER_ATTACHMENT,
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
         )?);
         self.dirty = false;
         Ok(())

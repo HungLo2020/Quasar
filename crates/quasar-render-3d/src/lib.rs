@@ -81,6 +81,8 @@ pub enum MeshFacePolicy {
     SingleSided,
     DoubleSided,
 }
+/// Geometry on the GPU. Clones share the same buffers.
+#[derive(Clone)]
 pub struct Mesh {
     vertices: Option<Buffer>,
     indices: Option<Buffer>,
