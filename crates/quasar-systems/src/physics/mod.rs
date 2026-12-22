@@ -61,7 +61,7 @@ mod vehicles;
 
 pub use quasar_components::physics::*;
 
-use crate::global;
+pub(crate) use crate::global;
 use quasar_components::level::running_levels;
 use quasar_components::vehicle::{ChaseCamera, Seat, Vehicle, Wheel};
 use quasar_components::{
@@ -75,6 +75,9 @@ use quasar_runtime::{App, Clock, Plugin, PostTick};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+/// Finds the body that an entity is part of, and whose it is.
+type BodyOf<'a, H> = &'a dyn Fn(&World, Entity) -> Option<(Entity, H)>;
 
 #[cfg(not(any(feature = "physics-2d", feature = "physics-3d")))]
 compile_error!("the `components` feature needs `dim2` or `dim3`");

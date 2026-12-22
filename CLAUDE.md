@@ -5,6 +5,9 @@
   top-level README in the same commit, and adds an entry under `## Unreleased`
   in the newest page of `docs/changelog/changelog/`. Rules for wiki pages:
   [docs/wiki.md](docs/wiki.md). Check with `python3 tools/run_wiki.py check`.
+- Check work on its branch before it goes to `main` (Check and Full checks,
+  started by hand), and push nothing between a release commit and its tag:
+  [docs/releasing.md](docs/releasing.md).
 - Never cut a release (version bump, tag, the `update-and-push` skill) unless
   the project owner has said to.
 - Stress-test voxel work with the existing `examples/voxel-blocks`

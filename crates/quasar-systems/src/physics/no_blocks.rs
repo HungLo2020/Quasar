@@ -1,6 +1,6 @@
 //! What [`super::blocks`] and [`super::lands`] are where there are none: in 2D,
 //! and without the features `voxel` and `terrain`.
-use super::RayHit;
+use super::{BodyOf, RayHit};
 use quasar_components::InLevel;
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
@@ -56,7 +56,7 @@ impl Blocks {
         _: &mut S,
         _: &T,
         _: &[M],
-        _: &dyn Fn(&World, Entity) -> Option<(Entity, H)>,
+        _: BodyOf<H>,
     ) -> Followed {
         Followed::default()
     }

@@ -7,7 +7,7 @@
 //! What rests costs nothing: who needs which chunks is only worked out for
 //! what is awake, and only changed chunks are made again.
 use super::near::{Mover, Style};
-use super::{Place, RayHit, close};
+use super::{BodyOf, Place, RayHit, close};
 use quasar_components::voxel::VoxelWorld;
 use quasar_components::{GlobalTransform, InLevel};
 use quasar_ecs::prelude::*;
@@ -824,7 +824,7 @@ impl Blocks {
         sim: &mut PhysicsWorld,
         style: &Style,
         movers: &[Mover],
-        body_of: &dyn Fn(&World, Entity) -> Option<(Entity, RigidBodyHandle)>,
+        body_of: BodyOf<RigidBodyHandle>,
     ) -> Followed {
         let mut found = Followed::default();
         if world.contains_resource::<VoxelTerrains>() {
@@ -1012,7 +1012,8 @@ impl Blocks {
         }
         properties.set_mass(properties.mass() * share, true);
         if extra > 0.0 {
-            properties += SharedShape::ball(0.5).mass_properties(extra / 0.523_6);
+            properties +=
+                SharedShape::ball(0.5).mass_properties(extra / std::f32::consts::FRAC_PI_6);
         }
         let before = body.center_of_mass();
         body.set_additional_mass_properties(properties, false);

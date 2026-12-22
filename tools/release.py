@@ -79,6 +79,30 @@ def remote_tag_sha(tag: str) -> str | None:
     return ref["object"]["sha"] if ref else None
 
 
+def latest_runs(runs: list[dict]) -> list[dict]:
+    """The newest run of each workflow: an earlier one that failed or was
+    cancelled on the same commit says nothing any more."""
+    newest: dict[str, dict] = {}
+    for run in runs:
+        name = run["name"]
+        if name not in newest or run["id"] > newest[name]["id"]:
+            newest[name] = run
+    return list(newest.values())
+
+
+def passed_before(runs: list[dict], own_run: str) -> bool:
+    """Whether Full checks already passed on the very same commit, on the
+    branch it was checked on. Runs that a pull request started don't count:
+    its author decides what they do."""
+    return any(
+        run["path"].split("@")[0] == ".github/workflows/full-checks.yml"
+        and run["event"] in ("push", "workflow_dispatch")
+        and run["conclusion"] == "success"
+        and str(run["id"]) != own_run
+        for run in runs
+    )
+
+
 def plan(_: argparse.Namespace) -> int:
     version = workspace_version((ROOT / "Cargo.toml").read_text())
     tag = f"v{version}"
@@ -98,11 +122,15 @@ def plan(_: argparse.Namespace) -> int:
         release, why = True, f"release commit: {subject!r}"
     else:
         release, why = False, f"not a release commit ({subject!r})"
-    print(f"version {version}; release: {str(release).lower()} ({why})")
+    checked = False
+    if release and not dry_run and not forced:
+        data = gh_api(f"repos/{REPO}/actions/runs?head_sha={git('rev-parse', 'HEAD')}&per_page=100") or {}
+        checked = passed_before(data.get("workflow_runs", []), os.environ.get("GITHUB_RUN_ID", ""))
+    print(f"version {version}; release: {str(release).lower()} ({why}); checked before: {str(checked).lower()}")
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a", encoding="utf-8") as handle:
-            handle.write(f"version={version}\nrelease={str(release).lower()}\n")
+            handle.write(f"version={version}\nrelease={str(release).lower()}\nchecked={str(checked).lower()}\n")
     return 0
 
 
@@ -117,6 +145,7 @@ def wait(args: argparse.Namespace) -> int:
             for run in data.get("workflow_runs", [])
             if str(run["id"]) != str(args.exclude_run) and run["name"] != own_workflow
         ]
+        runs = latest_runs(runs)
         pending = [run for run in runs if run["status"] != "completed"]
         if pending:
             complete_since = None
@@ -200,6 +229,18 @@ def self_test(_: argparse.Namespace) -> int:
     assert is_newest("0.2.34", None)
     assert is_newest("0.2.100", "v0.2.99")
     assert not is_newest("0.2.46", "v0.2.47")
+    old, new = ({"id": i, "name": "Check", "conclusion": c} for i, c in ((1, "cancelled"), (2, "success")))
+    assert latest_runs([new, old]) == latest_runs([old, new]) == [new]
+    run = {
+        "id": 7,
+        "path": ".github/workflows/full-checks.yml",
+        "event": "workflow_dispatch",
+        "conclusion": "success",
+    }
+    assert passed_before([run], "8")
+    assert not passed_before([run], "7")
+    for other in ({"event": "pull_request"}, {"conclusion": "failure"}, {"path": ".github/workflows/ci.yml"}):
+        assert not passed_before([run | other], "8")
     print("release.py self-test passed")
     return 0
 

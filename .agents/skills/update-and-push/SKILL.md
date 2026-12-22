@@ -161,10 +161,23 @@ contain the version bump, `Cargo.lock`, the release references and the
 changelog section. Do not amend a commit that is already pushed unless the
 user explicitly asks.
 
-### 6. Push
+### 6. Check on a branch, then push
+
+Push the commit to a branch and start both workflows there:
 
 ```bash
-git push origin HEAD
+git push origin HEAD:BRANCH
+for w in ci.yml full-checks.yml; do
+  gh api -X POST "repos/HungLo2020/Quasar/actions/workflows/$w/dispatches" -f ref=BRANCH
+done
+```
+
+When both have passed on it, push the same commit to `main` (if `main` moved,
+merge it and check again). Full checks sees that the commit passed and goes
+straight to the tag. Push nothing else to `main` until the tag is there.
+
+```bash
+git push origin HEAD:main
 git rev-parse HEAD
 ```
 
