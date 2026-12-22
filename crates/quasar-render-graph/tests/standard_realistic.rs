@@ -1,7 +1,9 @@
 //! Scenes with `Lighting3d`: materials and light as in the real world.
 #![cfg(feature = "standard")]
 use quasar_components::render::{Camera, Light, LightKind, Mesh, Shape, Sprite, Text};
-use quasar_components::{AssetRoot, BouncedLight, Lighting3d, Material, Sky, ToneCurve, Transform};
+use quasar_components::{
+    AssetRoot, BouncedLight, Lighting3d, Material, ReflectionProbe, Sky, ToneCurve, Transform,
+};
 use quasar_math::{Quat, Vec3};
 use quasar_render_graph::standard::{StandardRenderPlugin, screenshot};
 use quasar_runtime::prelude::*;
@@ -477,4 +479,48 @@ fn light_bounces_off_walls() {
         let open = picture(&mut app, &format!("bounce-{name}-open"));
         assert!(bright(&open, (80, 60)) > 60, "{name}");
     }
+}
+
+/// A mirror ball in the room of [`lit_room`].
+fn mirrored(probes: &[(ReflectionProbe, Vec3)]) -> App {
+    let mut app = lit_room(None);
+    let w = app.world_mut();
+    w.spawn((
+        Mesh {
+            shape: Shape::Sphere,
+            ..Default::default()
+        },
+        Material::metal(0.0),
+        Transform::from_xyz(0.0, 1.0, 0.0).with_scale(Vec3::splat(1.6)),
+    ));
+    for (probe, at) in probes {
+        w.spawn((*probe, Transform::from_translation(*at)));
+    }
+    app
+}
+
+#[test]
+fn a_mirror_in_a_room_shows_the_room() {
+    let room = ReflectionProbe {
+        size: [6.0, 3.0, 8.0],
+        blend: 0.0,
+        ..Default::default()
+    };
+    // On the left and right side of the ball, where it shows the walls.
+    let (left, right) = ((65, 71), (96, 71));
+    let sky = picture(&mut mirrored(&[]), "mirror-none");
+    for at in [left, right] {
+        let [r, g, b] = pixel(&sky, at.0, at.1);
+        assert!((r - g).abs() < 6 && (g - b).abs() < 6, "{r} {g} {b}");
+    }
+    let mut app = mirrored(&[(room, Vec3::new(0.0, 1.5, 0.0))]);
+    let shown = picture(&mut app, "mirror-room");
+    let [r, g, _] = pixel(&shown, left.0, left.1);
+    assert!(r > g + 40, "the red wall on the left: {r} {g}");
+    let [r, g, _] = pixel(&shown, right.0, right.1);
+    assert!(g > r + 40, "the green wall on the right: {r} {g}");
+    // In front of a probe's room there is the sky again.
+    let away = mirrored(&[(room, Vec3::new(0.0, 1.5, 30.0))]);
+    let away = picture(&mut { away }, "mirror-away");
+    assert_eq!(pixel(&away, left.0, left.1), pixel(&sky, left.0, left.1));
 }

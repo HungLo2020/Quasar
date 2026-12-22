@@ -193,6 +193,50 @@ impl Default for BouncedLight {
     }
 }
 
+/// Mirrors a room in the smooth things in it, in a scene with a
+/// [`Lighting3d`]. Without one, they mirror the sky, also indoors.
+///
+/// Put it in the middle of a room, with [`size`](Self::size) reaching to the
+/// walls. It takes a picture all around from where it is, a side in each frame.
+/// Where several overlap, the smaller one wins: one for the hall and one for
+/// the alcove in it.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
+#[serde(default)]
+pub struct ReflectionProbe {
+    /// How large the room is, in units. It turns and grows with the entity.
+    pub size: [f32; 3],
+    /// How far inside the walls it turns into what is outside of it, in units.
+    pub blend: f32,
+    /// How much it replaces the sky, from 0 to 1.
+    pub strength: f32,
+    pub refresh: ReflectionRefresh,
+}
+
+impl Default for ReflectionProbe {
+    fn default() -> Self {
+        Self {
+            size: [10.0, 4.0, 10.0],
+            blend: 0.5,
+            strength: 1.0,
+            refresh: ReflectionRefresh::Changes,
+        }
+    }
+}
+
+/// When a [`ReflectionProbe`] takes its picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReflectionRefresh {
+    /// When the scene opens, and when the probe itself moves.
+    Once,
+    /// Also when lights change, or meshes in the room.
+    #[default]
+    Changes,
+    /// All the time, for what else moves: characters, block worlds.
+    Always,
+}
+
 impl Default for Lighting3d {
     fn default() -> Self {
         Self {

@@ -8,6 +8,7 @@
 //!
 //! Parts are registered in [`StandardParts`], which is also how a game
 //! replaces one of Quasar's parts or turns it off.
+use super::probes::{Probes, ROOMS};
 use super::surroundings::Around;
 use super::{StandardFrame, light_of, lighting_of, shadows};
 use super::{bounced, occlusion};
@@ -40,6 +41,10 @@ pub enum Step {
     /// when there are any and something casts shadows, and once more for
     /// those that parts brought ([`StandardPart::shadow_maps`]).
     Shadows,
+    /// What is solid and the sky, into a small picture for things to mirror
+    /// ([`ReflectionProbe`](quasar_components::ReflectionProbe)), with a view
+    /// and a target of its own. Runs only while one is taken.
+    Reflections,
     /// Everything solid. Colour and depth start out cleared.
     Solid,
     /// Over what is solid, using its depth: fog, marks on surfaces.
@@ -424,6 +429,7 @@ pub struct StandardFeature {
     own_shadows: Vec<shadows::OwnMap>,
     around: Around,
     bounced: bounced::Bounced,
+    probes: Probes,
     /// For targets that come without a depth.
     depth: Option<vulkanic_gal::Texture>,
     problems: Vec<String>,
@@ -438,6 +444,7 @@ impl StandardFeature {
             own_shadows: Vec::new(),
             around: Around::default(),
             bounced: Default::default(),
+            probes: Default::default(),
             depth: None,
             problems: Vec::new(),
         }
@@ -529,7 +536,9 @@ impl RenderFeature for StandardFeature {
     }
 
     fn is_loading(&self) -> bool {
-        self.parts.iter().any(|b| b.enabled && b.part.is_loading()) || self.bounced.is_loading()
+        self.parts.iter().any(|b| b.enabled && b.part.is_loading())
+            || self.bounced.is_loading()
+            || self.probes.is_loading()
     }
 
     fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {
@@ -606,7 +615,12 @@ impl RenderFeature for StandardFeature {
             && occlusion::settings(ctx.snapshot).is_some()
             && AmbientOcclusion::fits(&scene);
         let around = &mut self.around;
-        let (around, work) = around.update(gpu, lit, sky, view.ambient, shade, ctx.frame)?;
+        let rooms = if Probes::wanted(ctx.snapshot) {
+            ROOMS as u32
+        } else {
+            0
+        };
+        let (around, work) = around.update(gpu, lit, sky, view.ambient, shade, rooms, ctx.frame)?;
         indirect = around;
         let changed = work.is_some();
         commands.extend(work);
@@ -619,6 +633,7 @@ impl RenderFeature for StandardFeature {
         };
         if let Some(indirect) = &mut indirect {
             indirect.bounced = light;
+            indirect.rooms = self.probes.rooms(ctx.snapshot, view.eye);
         }
         commands.extend(work);
 
@@ -666,6 +681,67 @@ impl RenderFeature for StandardFeature {
             let [r, g, b, a] = color;
             let [r, g, b] = chosen_light([r, g, b]);
             color = [r, g, b, a];
+        }
+
+        // One side of a picture for what mirrors.
+        let loading = parts.iter().any(|p| p.is_loading());
+        let settled = self.bounced.is_settled();
+        let probes = &mut self.probes;
+        if let Some(side) = probes.next(gpu, frame, &view, &lights, settled, loading)? {
+            let plain = indirect.clone().map(|indirect| IndirectLight {
+                rooms: Vec::new(),
+                ambient_alpha: false,
+                ..indirect
+            });
+            macro_rules! side {
+                ($shadows:expr, $maps:expr) => {
+                    &mut StepContext {
+                        gpu,
+                        snapshot: ctx.snapshot,
+                        frame: ctx.frame,
+                        view: &side.view,
+                        lights: &lights,
+                        shadows: $shadows,
+                        shadow_maps: $maps,
+                        normals: None,
+                        indirect: plain.as_ref(),
+                        target: &side.target,
+                        output: &side.target,
+                        commands: &mut commands,
+                        stats: &mut stats,
+                    }
+                };
+            }
+            let casters: Vec<ShadowCaster<'_>> =
+                parts.iter().flat_map(|p| p.shadow_casters()).collect();
+            let plan = if casters.is_empty() && !parts.iter().any(|p| p.casts_shadows()) {
+                Vec::new()
+            } else {
+                shadows::plan(&items, &side.view)
+            };
+            let mut binding = None;
+            if !plan.is_empty() {
+                let prepared = probes.shadows.prepare(gpu, &plan, &casters)?;
+                binding = Some(prepared.binding().clone());
+                commands.push(prepared.commands);
+                drop(casters);
+                let maps = probes.shadows.maps(&plan);
+                for part in parts.iter_mut().filter(|p| p.casts_shadows()) {
+                    part.draw(Step::Shadows, side!(None, &maps))?;
+                }
+            } else {
+                drop(casters);
+            }
+            commands.push(clear(gpu, &side.target, color));
+            for part in &mut parts {
+                part.draw(Step::Reflections, side!(binding.as_ref(), &[]))?;
+            }
+            if let Some(renderer) = self.around.renderer() {
+                commands.extend(probes.drawn(gpu, renderer)?);
+            }
+            // Parts draw again below, with what they write into the same
+            // buffers before the work is done.
+            gpu.queue.submit(commands.drain(..));
         }
         commands.push(clear(gpu, &scene, color));
         for part in &mut parts {
@@ -722,6 +798,7 @@ impl RenderFeature for StandardFeature {
         for mut map in self.own_shadows.drain(..) {
             map.release(gpu)?;
         }
+        self.probes.release(gpu)?;
         self.shadows.release(gpu)
     }
 }

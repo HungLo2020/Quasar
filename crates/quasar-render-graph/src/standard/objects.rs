@@ -159,9 +159,17 @@ pub(super) struct Placed {
     pub model: Mat4,
     pub material: SurfaceMaterial,
     pub casts_shadow: bool,
+    /// A ball or the like that nobody sees from inside.
+    pub closed: bool,
 }
 
 impl Placed {
+    /// Whether `at` is inside of it, and it is closed.
+    fn encloses(&self, at: Vec3) -> bool {
+        let inside = self.model.to_glam().inverse().transform_point3(at);
+        self.closed && inside.abs().cmplt(Vec3::splat(0.5)).all()
+    }
+
     pub fn draw(&self) -> SurfaceDraw3D<'_> {
         SurfaceDraw3D {
             mesh: &self.mesh,
@@ -780,6 +788,7 @@ impl Objects {
                             model: d.model,
                             material,
                             casts_shadow: m.mesh.shadows,
+                            closed: false,
                         });
                     }
                 }
@@ -843,6 +852,7 @@ impl Objects {
                         model: world,
                         material,
                         casts_shadow: m.mesh.shadows && !m.mesh.unlit,
+                        closed: !matches!(shape, Shape::Plane | Shape::Quad),
                     });
                 }
             }
@@ -878,6 +888,7 @@ impl Objects {
                     ..Material::textured(image)
                 }),
                 casts_shadow: false,
+                closed: false,
             };
             (at, placed)
         };
@@ -964,8 +975,11 @@ impl StandardPart for Objects {
                 }
                 Ok(())
             }
-            Step::Solid => {
-                let draws: Vec<_> = self.solid.iter().map(Placed::draw).collect();
+            Step::Solid | Step::Reflections => {
+                // What a probe stands in would hide the room from it.
+                let hides = |p: &&Placed| step == Step::Reflections && p.encloses(ctx.view.eye);
+                let shown = self.solid.iter().filter(|p| !hides(p));
+                let draws: Vec<_> = shown.map(Placed::draw).collect();
                 draw(&mut self.surface, &draws, ctx)
             }
             _ => Ok(()),

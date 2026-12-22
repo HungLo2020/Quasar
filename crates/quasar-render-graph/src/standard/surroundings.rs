@@ -31,9 +31,15 @@ fn jumps(a: [f32; 3], b: [f32; 3]) -> bool {
 }
 
 impl Around {
+    pub fn renderer(&self) -> Option<&SurroundingsRenderer> {
+        self.renderer.as_ref()
+    }
+
     /// The light from all around in this frame, and the work that makes it.
     /// `ambient` is how it looks on a screen; `shade` asks solid things for
-    /// what ambient occlusion needs.
+    /// what ambient occlusion needs, and `rooms` is for how many pictures of
+    /// rooms there has to be space.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         gpu: &Gpu,
@@ -41,16 +47,18 @@ impl Around {
         sky: Option<SceneSky>,
         ambient: [f32; 3],
         shade: bool,
+        rooms: u32,
         frame: u64,
     ) -> GraphicsResult<(Option<IndirectLight>, Option<CommandBuffer>)> {
         let Some(lighting) = lighting else {
             *self = Self::default();
             return Ok((None, None));
         };
-        let renderer = match &mut self.renderer {
-            Some(renderer) => renderer,
-            None => self.renderer.insert(SurroundingsRenderer::new(gpu, 0)?),
-        };
+        if self.renderer.as_ref().is_none_or(|r| r.rooms() < rooms) {
+            self.renderer = Some(SurroundingsRenderer::new(gpu, rooms)?);
+            self.made = None;
+        }
+        let renderer = self.renderer.as_ref().expect("just made");
         let now = Made {
             scene: sky.map(|s| (s.scene, s.picture)),
             ambient: chosen_light(ambient),

@@ -29,7 +29,7 @@ use quasar_components::render::{
 };
 use quasar_components::{
     BouncedLight, DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material, MotionSystems,
-    Preloads, SmoothMotion, ViewedLevel,
+    Preloads, ReflectionProbe, SmoothMotion, ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -50,6 +50,7 @@ mod objects;
 mod occlusion;
 mod pack;
 mod particles;
+mod probes;
 mod shadows;
 mod sky;
 mod sprites;
@@ -68,6 +69,7 @@ pub use looks::{LookFrame, extract_looks};
 pub use models::{Models, SceneModel};
 pub use pack::{PackFrame, extract_pack};
 pub use particles::{ParticleFrame, ParticleItem, extract_particles};
+pub use probes::ProbeItem;
 pub use sky::{SkyFrame, extract_sky};
 pub use steps::{
     SceneSky, SceneView, SeeThrough, ShadowMap, StandardFeature, StandardPart, StandardParts, Step,
@@ -140,6 +142,8 @@ pub struct StandardFrame {
     pub lighting: Option<Lighting3d>,
     /// How light bounces in it, and where that component is.
     pub bounced: Option<(BouncedLight, Vec3)>,
+    /// The rooms that are mirrored in what is in them.
+    pub probes: Vec<ProbeItem>,
 }
 
 fn cols(g: &GlobalTransform) -> [[f32; 4]; 4] {
@@ -183,6 +187,7 @@ pub fn extract_standard(
     texts: Query<(Entity, &Text, &GlobalTransform, &InLevel), Shown>,
     lighting: Query<(Entity, &Lighting3d, &InLevel)>,
     bounced: Query<(Entity, &BouncedLight, &GlobalTransform, &InLevel)>,
+    probes: Query<(Entity, &ReflectionProbe, &GlobalTransform, &InLevel)>,
     root: Res<AssetRoot>,
     mut sheets: ResMut<SpriteSheets>,
     sky: Res<SkyNow>,
@@ -279,8 +284,14 @@ pub fn extract_standard(
             .filter(|(.., level)| here(level))
             .min_by_key(|(e, ..)| *e)
             .map(|(e, l, g, _)| (*l, Vec3::from(at(e, g).0.translation))),
+        probes: probes
+            .iter()
+            .filter(|(.., level)| here(level))
+            .map(|(e, p, g, _)| ProbeItem::new(e, p, at(e, g).0))
+            .collect(),
     };
     // Query order is archetype order; draw in a stable order.
+    frame.probes.sort_by_key(|p| p.entity);
     frame.meshes.sort_by(|a, b| order(&a.world, &b.world));
     frame.sprites.sort_by(|a, b| order(&a.world, &b.world));
     frame.texts.sort_by(|a, b| order(&a.world, &b.world));

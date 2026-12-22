@@ -357,7 +357,7 @@ impl StandardPart for Terrains {
                 }
                 Ok(())
             }
-            Step::Solid => {
+            Step::Solid | Step::Reflections => {
                 let mut sum = TerrainStats::default();
                 for one in &mut self.terrains {
                     let drawn = one.renderer.draw(

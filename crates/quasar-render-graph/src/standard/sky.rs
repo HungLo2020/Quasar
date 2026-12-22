@@ -177,7 +177,7 @@ impl StandardPart for SkyPart {
         };
         match step {
             Step::Prepare => self.read(ctx.gpu, &sky.picture),
-            Step::AfterSolid if ctx.target.depth.is_some() => {
+            Step::AfterSolid | Step::Reflections if ctx.target.depth.is_some() => {
                 let scene = scene_of(sky, ctx.fog().as_ref(), ctx.realistic().is_some());
                 let commands = self.renderer.draw(
                     ctx.gpu,

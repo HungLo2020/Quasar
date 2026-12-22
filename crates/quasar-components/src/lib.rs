@@ -41,7 +41,7 @@
 //!   `Weather`), run by `quasar-systems`.
 //! * [`water`]: seas, lakes and rivers (`Water`), run by `quasar-systems`.
 //! * [`material`]: what things are made of (`Material`) and realistic light
-//!   (`Lighting3d`, `BouncedLight`), drawn by the standard render plugin.
+//!   (`Lighting3d`, `BouncedLight`, `ReflectionProbe`), drawn by the standard render plugin.
 //! * [`look`]: fog, bloom and colors (`Look`), drawn by the standard render
 //!   plugin.
 //! * [`navigation`]: what finds its own way (`Agent`), moved by
@@ -98,7 +98,9 @@ pub use level::{InLevel, KeepsAwake, Level, LevelCommands, Levels, Resting, View
 pub use light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
 pub use liquid::{Floats, InLiquid, LiquidTouched};
 pub use look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
-pub use material::{BouncedLight, Lighting3d, Material, MaterialFile};
+pub use material::{
+    BouncedLight, Lighting3d, Material, MaterialFile, ReflectionProbe, ReflectionRefresh,
+};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use multiplayer::{EachPlayer, Elsewhere, Mine, Owner, PlayerId, SeenByOthers, Shared};
 pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
@@ -190,6 +192,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Lighting3d>()
             .register_component::<BouncedLight>()
             .with_default::<BouncedLight>()
+            .register_component::<ReflectionProbe>()
+            .with_default::<ReflectionProbe>()
             .register_component::<Animation>()
             .with_default::<Animation>()
             .register_component::<Sprite>()

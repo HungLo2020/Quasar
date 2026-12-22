@@ -259,6 +259,7 @@ impl TileMaps {
                             model: Mat4::from_glam(model),
                             material: unlit(material),
                             casts_shadow: false,
+                            closed: false,
                         };
                         self.shown.push((at, placed));
                     }
@@ -367,6 +368,7 @@ impl TileMaps {
                     model: Mat4::from_glam(model),
                     material: unlit(material),
                     casts_shadow: false,
+                    closed: false,
                 };
                 self.shown.push((order, placed));
             }

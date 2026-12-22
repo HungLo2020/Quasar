@@ -172,6 +172,7 @@ impl StandardPart for Sprites {
                     ..Material::textured(&picture.view)
                 }),
                 casts_shadow: false,
+                closed: false,
             });
         }
         let draws: Vec<_> = self.meshes[first..].iter().map(Placed::draw).collect();

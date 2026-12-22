@@ -124,6 +124,11 @@ impl Bounced {
         Ok((renderer.binding(light.strength.min(1.0)), work))
     }
 
+    /// Whether the light changes no more, as far as one can see.
+    pub fn is_settled(&self) -> bool {
+        !self.is_loading()
+    }
+
     pub fn is_loading(&self) -> bool {
         self.renderer.as_ref().is_some_and(|r| !r.is_ready())
     }

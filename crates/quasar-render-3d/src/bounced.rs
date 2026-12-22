@@ -718,7 +718,11 @@ impl BouncedLightRenderer {
 
     /// Whether every point has looked around often enough for a good picture.
     pub fn is_ready(&self) -> bool {
-        let good = |f: &Field| f.points.iter().all(|p| p.looked >= GOOD);
+        let good = |f: &Field| {
+            // While things keep changing they never get further than this.
+            let enough = if f.least == STEADY { DOUBT } else { GOOD };
+            f.points.iter().all(|p| p.looked >= enough)
+        };
         self.field.as_ref().is_some_and(good)
     }
 
