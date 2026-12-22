@@ -98,6 +98,10 @@ pub struct Theme {
     /// Inner padding, in logical units, between a control's focus outline
     /// and its contents (slider label and track).
     pub control_inset: f32,
+    /// How wide the scroll bars of panels and lists are that hold more than
+    /// fits, in logical units. 0, as in the built-in themes, for none.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub scroll_bar: f32,
     /// Sprite backgrounds per widget kind (nine-slice or tiled atlas
     /// sprites, one per state). Empty styles keep the flat colours above.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -143,6 +147,7 @@ impl Theme {
             transition_rate: 18.0,
             modal_outline: true,
             control_inset: 3.0,
+            scroll_bar: 0.0,
             sprites: crate::ThemeSprites::default(),
             text_selection: SelectionStyle::default(),
             caret: None,
@@ -180,6 +185,7 @@ impl Theme {
             transition_rate: 14.0,
             modal_outline: true,
             control_inset: 4.0,
+            scroll_bar: 0.0,
             sprites: crate::ThemeSprites::default(),
             text_selection: SelectionStyle::default(),
             caret: None,

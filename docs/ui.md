@@ -114,6 +114,10 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
   `Ui::set_paint_overflow(id, true)` lets one node paint past its own rect,
   clipped only by its parent (focus rings, shadows, glows, badges, selection
   frames that overlap the row above); its hit area stays its own rect.
+- With `Theme::scroll_bar` above 0 (its width; the built-in themes have 0)
+  panels, lists and virtual lists that hold more than fits show a scroll bar
+  over their right edge, to drag or to click beside. `Ui::scroll_bar_at` tells
+  whether a point is on one.
 - Panels with `scrollable` clamp `scroll` to the content extent and report
   `content_size`, measured without the current scroll, so the range is the
   same wherever the panel is scrolled; scrolling never grows unbounded memory.

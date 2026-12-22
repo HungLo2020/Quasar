@@ -265,6 +265,32 @@ fn a_game_that_paints_nodes_itself_gets_their_transform_mask_and_clip() {
     assert_eq!(mask.map(|m| (m.mask.image, m.matrix)), Some((8, matrix)));
 }
 
+#[test]
+fn a_scroll_bar_does_not_turn_with_what_it_scrolls() {
+    let mut theme = Theme::modern();
+    theme.scroll_bar = 10.0;
+    let mut ui = Ui::new(theme);
+    let scrolls = Widget::Panel {
+        layout: PanelLayout::Absolute,
+        padding: Edges::ZERO,
+        clip: true,
+        scrollable: true,
+    };
+    let list = ui.add_root(scrolls, LayoutItem::fill(), Layer::Normal, false);
+    let tall = ui
+        .add_child(list, panel(false), at(0.0, 0.0, 50.0, 400.0))
+        .unwrap();
+    ui.set_paint_transform(tall, Some(PaintTransform::turned(0.5)))
+        .unwrap();
+    settle(&mut ui);
+    let paint = ui.paint_list(&MonospaceMeasure);
+    let turned = |c: &PaintCommand| matches!(c, PaintCommand::PopTransform);
+    let bar = |c: &PaintCommand| matches!(c, PaintCommand::Rect { rect, .. } if rect.x > 90.0);
+    let (turned, bar) = (paint.iter().position(turned), paint.iter().position(bar));
+    assert!(turned.is_some() && turned < bar, "{turned:?} {bar:?}");
+    balanced(&paint);
+}
+
 fn text_field(theme: Theme) -> Ui {
     let mut ui = Ui::new(theme);
     let field = ui.add_root(

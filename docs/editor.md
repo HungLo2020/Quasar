@@ -312,7 +312,7 @@ toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
 | Scene | the nodes as a tree with a filter, and **Add** for new things (see [The scene tree](#the-scene-tree) below) |
 | Viewport | the scene as the game draws it, with a grid, gizmos and icons for what can't be seen (see [The viewport](#the-viewport) below) |
 | Inspector | the selected node's components with a field for each value (see [The inspector](#the-inspector)) |
-| Assets | the asset folder as tiles with thumbnails of pictures: double-click a folder to enter it, or a model, picture or scene to add it to the scene; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and Find uses (see Assets below) |
+| Assets | the asset folder as tiles that show what pictures, models, prefabs, materials, sprite sheets and tile maps look like: double-click a folder to enter it, or a model, picture or scene to add it to the scene; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and Find uses (see Assets below) |
 | Console | the action log (follows new lines; long arguments shortened; panel moves and tab switches left out), and a line that runs typed actions (`camera.zoom factor=0.5` or JSON) |
 | History | the undo stack with Undo / Redo |
 | Profiler | window frame times, how many frames drew, and the latest actions with their times |
@@ -699,6 +699,11 @@ agent alike:
 | `asset.sheet {path, width, height, margin?, spacing?}` | makes a sprite sheet of a picture: writes a `.sprites.json` beside it, with the size of a frame and one clip of all frames |
 | `asset.rename {from, to}` | renames a file or folder on disk and rewrites every reference to it: other scene files are rewritten on disk, and the open scene changes as one undoable edit. It refuses a missing source, an existing target and a folder moved into itself |
 | `asset.delete {path}` | moves a file out of the asset folder to `.quasar/trash` and says how many places still use it |
+
+The game's own renderer draws the tiles of models, prefabs, materials, sprite
+sheets and tile maps, one after the other, while the editor goes on. A scene
+with a camera, or with more than 200 nodes, is a level and keeps a plain tile,
+and so does what the game can't draw.
 
 Right-click a tile for what can be done with it: edit, add to the scene, cut a picture
 into frames, listen to a sound, rename, find uses, delete. The menu also makes new tile maps

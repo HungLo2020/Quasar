@@ -103,8 +103,14 @@ impl UiRenderer {
     ) {
         let mut commands = std::mem::take(&mut self.commands);
         self.start();
+        let bars = ui.scroll_bars();
         let mut scopes = PaintScopes::default();
-        for entry in ui.layout_entries() {
+        for (index, entry) in ui.layout_entries().iter().enumerate() {
+            commands.clear();
+            for (_, bar) in bars.iter().filter(|(last, _)| last + 1 == index) {
+                scopes.paint_bar(ui, bar, &mut commands);
+            }
+            self.replay(canvas, &commands, &mut slot);
             let Some(node) = ui.node(entry.id).filter(|node| node.visible) else {
                 continue;
             };
@@ -146,6 +152,10 @@ impl UiRenderer {
             self.replay(canvas, &commands, &mut slot);
         }
         commands.clear();
+        let nodes = ui.layout_entries().len();
+        for (_, bar) in bars.iter().filter(|(last, _)| last + 1 == nodes) {
+            scopes.paint_bar(ui, bar, &mut commands);
+        }
         scopes.close_all(&mut |command| commands.push(command));
         self.replay(canvas, &commands, &mut slot);
         canvas.set_clip(None);

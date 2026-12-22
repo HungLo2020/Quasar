@@ -659,8 +659,28 @@ impl ActionRequest {
 
 impl From<EditorAction> for ActionRequest {
     fn from(action: EditorAction) -> Self {
-        serde_json::from_value(serde_json::to_value(action).expect("actions serialize"))
-            .expect("an action is a request")
+        let mut value = serde_json::to_value(action).expect("actions serialize");
+        shorten(&mut value);
+        serde_json::from_value(value).expect("an action is a request")
+    }
+}
+
+/// Writes numbers that are `f32`s as short as those are: 2.2 and not
+/// 2.200000047683716, which people read in the console and copy to scripts.
+fn shorten(value: &mut Value) {
+    match value {
+        Value::Array(all) => all.iter_mut().for_each(shorten),
+        Value::Object(all) => all.values_mut().for_each(shorten),
+        Value::Number(n) if n.is_f64() => {
+            let long = n.as_f64().unwrap_or_default();
+            let short = long as f32;
+            if f64::from(short) == long
+                && let Ok(same) = short.to_string().parse::<f64>()
+            {
+                *value = json!(same);
+            }
+        }
+        _ => {}
     }
 }
 

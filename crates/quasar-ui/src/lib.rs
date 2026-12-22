@@ -59,6 +59,7 @@ mod paint_scope;
 mod picture;
 mod pointer;
 pub mod property;
+mod scroll_bar;
 mod section;
 mod shorten;
 mod sprite;

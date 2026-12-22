@@ -251,6 +251,7 @@ pub fn editor_theme() -> Theme {
     t.focus = t.accent;
     t.focus_width = 1.0;
     t.control_inset = 3.0;
+    t.scroll_bar = 8.0;
     t
 }
 
@@ -302,10 +303,32 @@ pub(crate) fn scene_name(editor: &Editor) -> String {
 }
 
 /// The status line after an action worked, and answered `done`.
-fn done_text(action: &str, done: &Value) -> String {
+fn done_text(editor: &Editor, action: &str, done: &Value) -> String {
     let path = done["path"].as_str().unwrap_or_default();
-
+    // What an action on nodes was done to: they are selected.
+    let nodes = match editor.state().selection.as_slice() {
+        [] => "nothing".to_owned(),
+        [one] => one.clone(),
+        more => format!("{} nodes", more.len()),
+    };
     match action {
+        "select" => format!("Selected {nodes}"),
+        "transform.translate" | "node.drop" | "node.to_camera" => format!("Moved {nodes}"),
+        "transform.rotate" => format!("Turned {nodes}"),
+        "transform.scale" => format!("Scaled {nodes}"),
+        "node.add" | "node.create" | "asset.instance" => format!("Added {nodes}"),
+        "node.duplicate" => format!("Copied as {nodes}"),
+        "node.copy" => format!("Copied {nodes}"),
+        "node.paste" => format!("Pasted {nodes}"),
+        "node.delete" => "Deleted: Ctrl+Z brings it back".into(),
+        "node.rename" => format!("Renamed to {nodes}"),
+        "node.reparent" => format!("Moved {nodes} in the tree"),
+        "node.hide" => "Hidden or shown in the view; the game is as before".into(),
+        "node.lock" => "Locked or unlocked for clicks in the view".into(),
+        "edit" => match editor.session().history().last() {
+            Some(change) => change.summary(),
+            None => "Changed".into(),
+        },
         "play" => "Playing on a copy of the scene: Stop (F8) puts it back".into(),
         "pause" => "Paused: F5 goes on, F7 runs one tick".into(),
         "step" => "Stepped one tick".into(),
@@ -324,7 +347,8 @@ fn done_text(action: &str, done: &Value) -> String {
         "project.main_scene" => "The game starts with this scene now".into(),
         "undo" => "Undone".into(),
         "redo" => "Redone".into(),
-        _ => format!("{action}: done"),
+        // The window shows what these did.
+        _ => "ready".into(),
     }
 }
 
@@ -1265,7 +1289,20 @@ impl Workbench {
     pub fn thumbnails(&self, editor: &Editor) -> Vec<(u64, std::path::PathBuf)> {
         self.thumbs
             .iter()
+            .filter(|(path, _)| crate::assets::is_picture(path))
             .map(|(path, id)| (*id, editor.assets_root().join(path)))
+            .collect()
+    }
+
+    /// Image IDs and asset paths of the models, prefabs and other things
+    /// that the asset panel shows a picture of when the host has drawn one
+    /// ([`crate::asset_pictures`]).
+    #[cfg(feature = "gui")]
+    pub fn drawn_thumbnails(&self) -> Vec<(u64, String)> {
+        let drawn = |path: &String| crate::asset_pictures::is_drawn(path);
+        let all = self.asset_items.iter().filter(|i| !i.folder);
+        all.filter(|i| drawn(&i.path))
+            .filter_map(|i| Some((*self.thumbs.get(&i.path)?, i.path.clone())))
             .collect()
     }
 
@@ -1808,7 +1845,7 @@ impl Workbench {
         match &result {
             // Moving panels is not news worth the status line.
             Ok(_) if request.action == "layout.set" => {}
-            Ok(done) => self.status = done_text(&request.action, done),
+            Ok(done) => self.status = done_text(editor, &request.action, done),
             Err(e) => self.status = format!("{}: {e}", request.action),
         }
         if let Ok(done) = &result {
@@ -2274,7 +2311,7 @@ impl Workbench {
         match &result {
             Ok(done) => {
                 self.form = None;
-                self.status = done_text(&request.action, done);
+                self.status = done_text(editor, &request.action, done);
                 then = self.after_save.take();
             }
             Err(e) => {
@@ -5151,7 +5188,11 @@ fn scroll_panel(ui: &mut Ui, parent: NodeId, key: &str) -> NodeId {
             direction: StackDirection::Vertical,
             gap: 3.0,
         },
-        padding: Edges::ZERO,
+        // Beside the scroll bar.
+        padding: Edges {
+            right: 10.0,
+            ..Edges::ZERO
+        },
         clip: true,
         scrollable: true,
     };
@@ -5251,7 +5292,7 @@ fn build_panel(
                 folded: s.folded,
                 link_scale: s.link_scale,
                 row,
-                width: s.width - 12.0,
+                width: s.width - 22.0,
             };
             // Another node is shown from its top.
             let key = format!("scroll:{INSPECTOR}:{}", state.primary().unwrap_or(""));
@@ -5347,10 +5388,12 @@ fn build_panel(
                     }),
                 );
                 let name = item.path.rsplit('/').next().unwrap_or(&item.path);
-                let image = crate::assets::is_picture(name);
-                if image {
+                let mut image = || {
                     let next = THUMB_BASE + s.thumbs.len() as u64;
-                    let id = *s.thumbs.entry(item.path.clone()).or_insert(next);
+                    *s.thumbs.entry(item.path.clone()).or_insert(next)
+                };
+                if crate::assets::is_picture(name) {
+                    let id = image();
                     // In its own proportions, in the middle.
                     let room = (TILE.0 - 8.0, 64.0);
                     let file = browser.root().join(&item.path);
@@ -5383,12 +5426,17 @@ fn build_panel(
                     } else {
                         (badge_of(name), Color::rgb(80, 88, 104))
                     };
-                    let node = add(
-                        ui,
-                        tile,
-                        label(&badge, TextStyle::Body),
-                        fixed(TILE.0 - 8.0, 64.0),
-                    );
+                    let place = fixed(TILE.0 - 8.0, 64.0);
+                    #[cfg(feature = "gui")]
+                    let drawn = !item.folder && crate::asset_pictures::is_drawn(name);
+                    #[cfg(not(feature = "gui"))]
+                    let drawn = false;
+                    let holder = if drawn {
+                        add(ui, tile, layers(), place)
+                    } else {
+                        tile
+                    };
+                    let node = add(ui, holder, label(&badge, TextStyle::Body), place);
                     let _ = ui.set_style(
                         node,
                         Some(NodeStyle {
@@ -5398,6 +5446,16 @@ fn build_panel(
                             ..NodeStyle::default()
                         }),
                     );
+                    // Covers the name of its kind once it is there.
+                    if drawn {
+                        let picture = Widget::Image {
+                            image: image(),
+                            source: None,
+                            size: Vec2::new(TILE.0 - 8.0, 64.0),
+                            tint: Color::WHITE,
+                        };
+                        add(ui, holder, picture, place);
+                    }
                 }
                 add(
                     ui,
@@ -6043,6 +6101,16 @@ fn add(ui: &mut Ui, parent: NodeId, widget: Widget, item: LayoutItem) -> NodeId 
 
 fn fixed(w: f32, h: f32) -> LayoutItem {
     LayoutItem::size(Length::Fixed(w), Length::Fixed(h))
+}
+
+/// Its children lie on top of each other.
+fn layers() -> Widget {
+    Widget::Panel {
+        layout: PanelLayout::Absolute,
+        padding: Edges::ZERO,
+        clip: true,
+        scrollable: false,
+    }
 }
 
 fn hstack(gap: f32, padding: Edges) -> Widget {

@@ -3,6 +3,7 @@
 //! [`Ui::set_mask`]), and how it combines with what is under it ([`Blend`]).
 use crate::math::{Rect, Vec2};
 use crate::paint::PaintCommand;
+use crate::scroll_bar::Bar;
 use crate::widget::{LayoutEntry, NodeId, Widget};
 use crate::{Ui, UiError, UiNode, UiResult};
 use std::collections::BTreeMap;
@@ -403,6 +404,28 @@ impl PaintScopes {
             } else {
                 Some(own)
             },
+        }
+    }
+
+    /// Paints the scroll bar of a node over what is in it: turned and masked
+    /// like the node, whatever its children are.
+    pub fn paint_bar(&mut self, ui: &Ui, bar: &Bar, out: &mut Vec<PaintCommand>) {
+        let Some(node) = ui.node(bar.node) else {
+            return;
+        };
+        while let Some(last) = self.open.last()
+            && !ui.is_within(node, last.node)
+        {
+            self.close(&mut |command| out.push(command));
+        }
+        let first = out.len();
+        ui.paint_scroll_bar(bar, out);
+        if let Some(turned) = self.open.iter().rev().find_map(|open| open.turned) {
+            for command in &mut out[first..] {
+                if let PaintCommand::PushClip(rect) = command {
+                    *rect = turned.place(Some(*rect));
+                }
+            }
         }
     }
 

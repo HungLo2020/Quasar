@@ -181,8 +181,12 @@ impl Ui {
             Some(grid) => grid,
             None => measure,
         };
+        let bars = self.scroll_bars();
         let mut scopes = PaintScopes::default();
-        for entry in &self.layout {
+        for (index, entry) in self.layout.iter().enumerate() {
+            for (_, bar) in bars.iter().filter(|(last, _)| last + 1 == index) {
+                scopes.paint_bar(self, bar, out);
+            }
             let Some(node) = self.nodes.get(&entry.id).filter(|node| node.visible) else {
                 continue;
             };
@@ -205,6 +209,12 @@ impl Ui {
                 out.push(PaintCommand::PopBlend);
             }
             out.push(PaintCommand::PopClip);
+        }
+        for (_, bar) in bars
+            .iter()
+            .filter(|(last, _)| last + 1 == self.layout.len())
+        {
+            scopes.paint_bar(self, bar, out);
         }
         scopes.close_all(&mut |command| out.push(command));
         self.paint_overlays(measure, out);
