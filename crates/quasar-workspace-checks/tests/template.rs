@@ -57,3 +57,16 @@ fn template_never_lets_the_game_depend_on_the_editor() {
     let example = fs::read_to_string(root().join("examples/editor-hello/game/Cargo.toml")).unwrap();
     assert!(!example.contains("editor-gui") && !example.contains("\"editor\""));
 }
+
+#[test]
+fn the_2d_template_runs_like_the_other_one() {
+    let read = |path: &str| fs::read_to_string(root().join("templates").join(path)).unwrap();
+    for file in ["game/src/main.rs", "game/src/render.rs"] {
+        assert_eq!(
+            read(&format!("game2d/{file}")),
+            read(&format!("game/{file}")),
+            "templates/game2d/{file} differs from templates/game/{file}; copy it over"
+        );
+    }
+    assert!(!read("game2d/game/Cargo.toml").contains("editor"));
+}

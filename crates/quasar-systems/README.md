@@ -24,7 +24,7 @@ to a game's entities.
 | `scenes` | `scenes::ScenesPlugin`: `Scenes`, which goes from one scene file to the next, loading in the background, and `LoadingState` |
 | `saves` | `saves::SavesPlugin`: `Saves`, save slots with everything that is `Persistent`, and `Sleepers`, what sleeps while its part of the world is unloaded |
 | `multiplayer` | `multiplayer::MultiplayerPlugin`: `Multiplayer`, which hosts and joins; what is `Shared` is seen by all, and there is one of `EachPlayer` for everyone. `multiplayer::friends`: join by name through a store |
-| `content` | `content::ContentPlugin`: `Content`, blocks, creatures (`Kind`) and other lists from the files of packs, read again when they change |
+| `content` | `content::ContentPlugin`: `Content`, objects (`Kind`), blocks and other lists from the files of packs, read again when they change |
 | `check` | `check::SideBySide` and `check::CheckPlugin`: compare a game with another version of it, or with a recording, after every tick |
 | `scene-tools`, `content-tools`, `save-tools`, `multiplayer-tools` | the same for the editor and remote control |
 | `ui` | `ui::UiPlugin`: `UiPanel`, `UiButton` and the rest, and `UiSlots`, which move the items of an `Inventory`. The standard renderer of `quasar-render-graph` adds and draws it. |
@@ -42,4 +42,4 @@ Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate the
 features are `physics-2d`, `physics-3d`, `navigation`, `tilemap`, `voxel-world`, `terrain`, `sky`, `water`, `values`, `machines`, `sound`, `scene`, `saves`, `multiplayer`, `content`, `check` and `game-ui`
 (`quasar::systems`), and the names are in `quasar::prelude`.
 
-Guides: [Game components](../../docs/components.md), [Menus, scenes, levels and saves](../../docs/whole-games.md), [Playing together](../../docs/multiplayer.md), [Blocks and creatures in files](../../docs/content.md), [Swap a part, keep the game exact](../../docs/exact-games.md), [Big 2D worlds](../../docs/tile-worlds.md), [Outdoor worlds](../../docs/outdoor-worlds.md), [Vehicles](../../docs/vehicles.md), [Machines](../../docs/machines.md). All crates: [docs/crates.md](../../docs/crates.md).
+Guides: [Game components](../../docs/components.md), [Menus, scenes, levels and saves](../../docs/whole-games.md), [Playing together](../../docs/multiplayer.md), [Content in files](../../docs/content.md), [Swap a part, keep the game exact](../../docs/exact-games.md), [Big 2D worlds](../../docs/tile-worlds.md), [Outdoor worlds](../../docs/outdoor-worlds.md), [Vehicles](../../docs/vehicles.md), [Machines](../../docs/machines.md). All crates: [docs/crates.md](../../docs/crates.md).

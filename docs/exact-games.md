@@ -18,8 +18,8 @@ after every tick and names the first thing that is different, down to one block.
 | Files of a saved game | `SavesPlugin::with_format` with your `SaveFormat` |
 | What goes over the network | `MultiplayerPlugin::format` with your `NetFormat` |
 | How long a tick is, and when they happen | `App::set_clock`, or a `FramePlanner` for a rule of your own |
-| The order in which creatures act | `add_behaviour` and `Behaviours::set_order` ([behaviours](behaviours.md)) |
-| Blocks and creatures | files ([content](content.md)) |
+| The order in which objects act | `add_behaviour` and `Behaviours::set_order` ([behaviours](behaviours.md)) |
+| Objects and blocks | files ([content](content.md)) |
 | How things look | a [shader pack](render-graph.md) |
 
 Light, geometry and far ground are the same for all block worlds of a game if you say it

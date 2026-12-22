@@ -141,6 +141,7 @@ pub struct Editor {
     schema: SharedSchema,
     assets_root: PathBuf,
     project_root: Option<PathBuf>,
+    pictures: crate::project::Pictures,
     log: Vec<LogEntry>,
     log_file: Option<PathBuf>,
     plugin_actions: BTreeMap<String, (ActionInfo, ActionHandler)>,
@@ -200,6 +201,7 @@ impl Editor {
             schema,
             assets_root,
             project_root: None,
+            pictures: Default::default(),
             log: Vec::new(),
             log_file: None,
             plugin_actions: BTreeMap::new(),
@@ -237,6 +239,17 @@ impl Editor {
             None => self.assets_root.join(".quasar-recovery"),
         }));
         self.project_root = root;
+    }
+
+    /// How big and how sharp pictures are when they are added to a scene.
+    pub fn pictures(&self) -> crate::project::Pictures {
+        self.pictures
+    }
+
+    /// Sets [`pictures`](Self::pictures); a project's come from its
+    /// `quasar.toml`.
+    pub fn set_pictures(&mut self, pictures: crate::project::Pictures) {
+        self.pictures = pictures;
     }
 
     /// Sets where recovery copies go (`None` turns autosave off).
@@ -1334,10 +1347,25 @@ impl Editor {
                     )
                 })?;
                 let mut plays = false;
+                let sprite = |w, h| {
+                    let size = self.pictures.size(w, h);
+                    let mut fields = json!({"image": path, "size": size});
+                    if self.pictures.pixel_art {
+                        fields["smooth"] = json!(false);
+                    }
+                    fields
+                };
                 let content = match kind {
                     Placeable::Scene => None,
                     Placeable::Model => Some(("Mesh", json!({"shape": {"model": path}}))),
-                    Placeable::TileMap => Some(("TileMap", json!({"map": path}))),
+                    Placeable::TileMap => {
+                        let mut fields = json!({"map": path});
+                        let tile = crate::assets::tile_width(&self.assets_root.join(&path));
+                        if let (Some(tile), Some(_)) = (tile, self.pictures.pixels_per_unit) {
+                            fields["tile_size"] = json!(self.pictures.size(tile, tile)[0]);
+                        }
+                        Some(("TileMap", fields))
+                    }
                     Placeable::Particles => Some(("Particles", json!({"file": path}))),
                     Placeable::Sheet => {
                         let file = self.assets_root.join(&path);
@@ -1345,23 +1373,22 @@ impl Editor {
                             .ok()
                             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
                             .map(|sheet| sheet["frame"].clone());
-                        let side = |i: usize| frame.as_ref().and_then(|f| f[i].as_f64());
-                        let shape = match (side(0), side(1)) {
-                            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => w / h,
-                            _ => 1.0,
+                        let side = |i: usize| {
+                            frame
+                                .as_ref()
+                                .and_then(|f| f[i].as_u64())
+                                .and_then(|n| u32::try_from(n).ok())
                         };
-                        let width = (shape * 1000.0).round() / 1000.0;
+                        let (w, h) = (side(0).unwrap_or(1), side(1).unwrap_or(1));
                         if crate::assets::clips(&file).is_ok_and(|c| !c.is_empty()) {
                             plays = self.schema.known("Animation");
                         }
-                        Some(("Sprite", json!({"image": path, "size": [width, 1.0]})))
+                        Some(("Sprite", sprite(w, h)))
                     }
                     Placeable::Picture => {
-                        // One unit tall, as wide as the picture's shape asks.
                         let (w, h) = crate::assets::picture_size(&self.assets_root.join(&path))
                             .unwrap_or((1, 1));
-                        let width = (f64::from(w) / f64::from(h) * 1000.0).round() / 1000.0;
-                        Some(("Sprite", json!({"image": path, "size": [width, 1.0]})))
+                        Some(("Sprite", sprite(w, h)))
                     }
                 };
                 let content = match content {

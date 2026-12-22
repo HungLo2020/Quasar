@@ -1,0 +1,14 @@
+# The project file the editor looks for (in this folder or above).
+name = "mygame"
+main_scene = "scenes/main.scene.json"
+assets = "assets"
+# How many pixels of a picture are one unit in the world, and keep pixels
+# sharp: what the editor gives sprites that you add.
+pixels_per_unit = 16
+pixel_art = true
+# Play as a separate process (Play menu, or the `play` action with
+# process=true): the editor fills in {scene} and {addr}.
+play_command = ["cargo", "run", "-p", "mygame", "--", "--scene", "{scene}", "--remote", "{addr}"]
+# Restart separate-process play with the rebuilt game when its code changes
+# (hot reload of game code; the editor and the edited scene stay open).
+play_watch = ["game/src"]
