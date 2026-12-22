@@ -60,6 +60,7 @@ quasar-diagnostics = { path = "crates/quasar-diagnostics", default-features = fa
 quasar-icons = { path = "crates/quasar-icons" }
 quasar-pictures = { path = "crates/quasar-pictures" }
 quasar-storage = { path = "crates/quasar-storage" }
+quasar-document = { path = "crates/quasar-document" }
 quasar-desktop = { path = "crates/quasar-desktop" }
 vulkanic-gal = { path = "crates/vulkanic-gal", default-features = false }
 winit = "0.30.13"
@@ -71,6 +72,7 @@ serde_json = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 png = "0.17"
 tempfile = "3.27"
+ropey = { version = "1.6", default-features = false, features = ["simd"] }
 alacritty_terminal = { version = "0.26", default-features = false }
 
 [profile.release]
