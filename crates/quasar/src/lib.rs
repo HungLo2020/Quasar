@@ -116,6 +116,10 @@ pub use vulkanic_gal as gal;
 /// The runtime prelude (which includes the ECS prelude), plus the tools and
 /// test harness when enabled.
 pub mod prelude {
+    #[cfg(feature = "sound")]
+    pub use quasar_audio::ecs::{
+        Sound, SoundListener, SoundPlugin, SoundSettings, SoundState, Sounds,
+    };
     #[cfg(feature = "render")]
     pub use quasar_components::render::{
         Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,

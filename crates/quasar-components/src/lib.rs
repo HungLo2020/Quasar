@@ -16,6 +16,8 @@
 //! * [`physics`]: how entities move and collide (`Body`, `Collider`,
 //!   `Character`, `Joint`), acted on by the physics plugin in
 //!   `quasar-physics`.
+//! * [`sound`]: what the game sounds like (`Sound`), played by the sound
+//!   plugin in `quasar-audio`.
 //! * [`assets`]: where the game's asset files are.
 //!
 //! [`ComponentsPlugin`] registers the types and adds transform propagation
@@ -28,6 +30,7 @@ pub mod render;
 pub mod replication;
 pub mod save;
 pub mod sections;
+pub mod sound;
 pub mod transform;
 
 pub use assets::AssetRoot;

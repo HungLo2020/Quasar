@@ -4509,6 +4509,8 @@ const BUILT_IN_COMPONENTS: &[&str] = &[
     "Collider",
     "Character",
     "Joint",
+    "Sound",
+    "SoundListener",
 ];
 
 /// Inspector rows for a component value. Paths are field addresses

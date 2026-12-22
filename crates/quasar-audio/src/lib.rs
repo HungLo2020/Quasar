@@ -27,6 +27,8 @@
 #![warn(missing_docs)]
 
 mod decode;
+#[cfg(feature = "components")]
+pub mod ecs;
 mod error;
 mod hrtf;
 mod layout;
