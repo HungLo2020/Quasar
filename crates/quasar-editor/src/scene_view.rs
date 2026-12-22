@@ -18,7 +18,7 @@ use crate::view::ViewCamera;
 use crate::xform::Xform;
 use quasar_components::render::PreviewEye;
 use quasar_components::ui::UiPlace;
-use quasar_components::{GlobalTransform, Transform};
+use quasar_components::{GlobalTransform, InLevel, Transform, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::{Affine3A, Mat4, Quat, Vec3};
@@ -387,6 +387,11 @@ impl GameViewport {
             position: frame.view.eye,
             wait: frame.wait,
         });
+        // Not that of the scene's own camera.
+        let level = frame.editor.state().level.as_ref();
+        let level = level.and_then(|id| self.entities.get(id));
+        world.get_resource_or_init::<ViewedLevel>().instead =
+            Some(level.map_or(InLevel::MAIN, |e| InLevel::new(*e)));
         world.resource_mut::<Extracted>().0 = Default::default();
         #[cfg(feature = "voxel")]
         let lent = crate::tools::voxel::world::Lent::to(frame.editor, world, &self.entities);

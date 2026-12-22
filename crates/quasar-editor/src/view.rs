@@ -349,10 +349,52 @@ pub fn ground_grid(editor: &Editor, view: &ViewCamera) -> Vec<ViewPaint> {
     view.grid()
 }
 
-/// Nodes the viewport shows: those with a `Transform`, by world transform.
-pub fn shown(scene: &Scene, hidden: &[String]) -> BTreeMap<String, Xform> {
+/// The levels of a scene, by the nodes that have the `Level` component, with
+/// their names.
+pub fn levels(scene: &Scene) -> Vec<(&str, &str)> {
+    let nodes = scene.nodes.iter();
+    let all = nodes.filter_map(|n| Some((n, n.components.get(LEVEL)?)));
+    all.map(|(n, level)| {
+        let name = level["name"].as_str().filter(|n| !n.is_empty());
+        (n.id.as_str(), name.unwrap_or(&n.id))
+    })
+    .collect()
+}
+
+const LEVEL: &str = "Level";
+
+/// The node of the level that a node is in; none is the main one.
+pub fn level_of(scene: &Scene, id: &str) -> Option<String> {
+    let index = xform::node_index(scene);
+    find_level(|id| index.get(id).copied(), id, scene.nodes.len()).map(str::to_owned)
+}
+
+/// Takes at most `most` steps up, should the nodes go round in a circle.
+fn find_level<'a>(
+    node: impl Fn(&str) -> Option<&'a quasar_scene::Node>,
+    id: &str,
+    most: usize,
+) -> Option<&'a str> {
+    let mut next = node(id);
+    for _ in 0..most {
+        let node_now = next?;
+        if node_now.components.contains_key(LEVEL) {
+            return Some(&node_now.id);
+        }
+        next = node(node_now.parent.as_deref()?);
+    }
+    None
+}
+
+/// Nodes the viewport shows: those with a `Transform` in the level at hand,
+/// by world transform.
+pub fn shown(scene: &Scene, hidden: &[String], level: Option<&str>) -> BTreeMap<String, Xform> {
     let mut world = xform::world_transforms(scene);
     let index = xform::node_index(scene);
+    if !levels(scene).is_empty() {
+        let node = |id: &str| index.get(id).copied();
+        world.retain(|id, _| find_level(node, id, scene.nodes.len()) == level);
+    }
     world.retain(|id, _| {
         !hidden.iter().any(|h| h == id)
             && index

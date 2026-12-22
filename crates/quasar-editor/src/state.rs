@@ -35,6 +35,10 @@ pub struct EditorState {
     /// (`view.ui`).
     #[serde(default)]
     pub hide_ui: bool,
+    /// The node of the level that the viewport shows (`view.level`); none is
+    /// the main one.
+    #[serde(default)]
+    pub level: Option<String>,
     /// Nodes that can't be picked in the viewport.
     pub locked: Vec<String>,
     /// The plugin document tools edit (`doc.open`), relative to the asset
@@ -65,6 +69,7 @@ impl EditorState {
         self.selection.retain(|id| exists(id));
         self.hidden.retain(|id| exists(id));
         self.locked.retain(|id| exists(id));
+        self.level = self.level.take().filter(|id| exists(id));
     }
 }
 

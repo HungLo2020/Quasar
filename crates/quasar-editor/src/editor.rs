@@ -60,6 +60,20 @@ pub trait PlayHost: Send {
         let _ = args;
         Err(format!("this game does not answer '{name}'"))
     }
+    /// The states of the running game, by kind.
+    fn states(&mut self) -> Vec<PlayStates> {
+        Vec::new()
+    }
+    /// Changes a state of the running game, by name.
+    fn change_state(&mut self, name: &str, how: StateChange) -> Result<(), String> {
+        let _ = how;
+        Err(format!("this game has no state '{name}'"))
+    }
+    /// The name of the level to show in the running game's frames instead of
+    /// that of its camera; an empty one is the main level.
+    fn show_level(&mut self, level: Option<&str>) {
+        let _ = level;
+    }
     /// Player input for the game's next frame.
     fn input(&mut self, commands: &[InputCommand]) -> Result<(), String> {
         let _ = commands;
@@ -84,6 +98,28 @@ pub trait PlayHost: Send {
     fn set_windowed(&mut self, windowed: bool) {
         let _ = windowed;
     }
+}
+
+/// One kind of state of a running game.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayStates {
+    /// The name of its type, such as `Screen`.
+    pub kind: String,
+    /// The states the game is in, the lowest first.
+    pub now: Vec<String>,
+    /// All it could be in.
+    pub all: Vec<String>,
+}
+
+/// How [`PlayHost::change_state`] changes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateChange {
+    /// It is the only one from now on.
+    Set,
+    /// It comes on top of the others.
+    Push,
+    /// It ends, with all on top of it.
+    Leave,
 }
 
 /// One performed action, as recorded in the history log.
@@ -119,6 +155,7 @@ pub struct Editor {
     /// Why the last play ended by itself, if it did.
     play_error: Option<String>,
     play_starting: bool,
+    play_states: Vec<PlayStates>,
     /// Block worlds with unsaved changes, as the running game has them.
     #[cfg(feature = "voxel")]
     play_copies: Option<crate::tools::voxel::world::PlayCopies>,
@@ -174,6 +211,7 @@ impl Editor {
             process_play: None,
             play_error: None,
             play_starting: false,
+            play_states: Vec::new(),
             #[cfg(feature = "voxel")]
             play_copies: None,
             windowed: false,
@@ -655,6 +693,7 @@ impl Editor {
         }
         self.state.play = self.state.play.stopped();
         self.live = None;
+        self.play_states.clear();
         self.scene_epoch += 1;
         self.revision += 1;
         self.log.push(LogEntry {
@@ -672,6 +711,11 @@ impl Editor {
     /// when it was stopped, or since play was started again.
     pub fn play_error(&self) -> Option<&str> {
         self.play_error.as_deref()
+    }
+
+    /// The states of the running game, by kind.
+    pub fn play_states(&self) -> &[PlayStates] {
+        &self.play_states
     }
 
     /// Whether play was started but the game is still being built or
@@ -716,9 +760,32 @@ impl Editor {
             (PlayMode::Stopped, _) | (_, None) => None,
             (_, Some(play)) => play.capture().ok(),
         };
+        self.play_states = match (self.state.play.mode, self.play_host()) {
+            (PlayMode::Stopped, _) | (_, None) => Vec::new(),
+            (_, Some(play)) => play.states(),
+        };
+        self.show_play_level();
         #[cfg(feature = "voxel")]
         if let (Some(copies), Some(live)) = (&self.play_copies, &mut self.live) {
             copies.restore(live);
+        }
+    }
+
+    /// Tells the running game which level the scene view looks at.
+    fn show_play_level(&mut self) {
+        let play = self.state.play;
+        if play.mode == PlayMode::Stopped {
+            return;
+        }
+        let level = (play.view == PlayView::Scene).then(|| {
+            let scene = self.live.as_ref().unwrap_or(self.session.scene());
+            let levels = crate::view::levels(scene).into_iter();
+            let shown = self.state.level.as_deref();
+            let mut shown = levels.filter(|(id, _)| Some(*id) == shown);
+            shown.next().map_or(String::new(), |(_, name)| name.into())
+        });
+        if let Some(host) = self.play_host() {
+            host.show_level(level.as_deref());
         }
     }
 
@@ -731,6 +798,7 @@ impl Editor {
     /// changes nothing.
     pub fn perform(&mut self, request: ActionRequest) -> Result<Value, String> {
         let started = std::time::Instant::now();
+        let selected = self.state.primary().map(str::to_owned);
         let result = match request.builtin() {
             Ok(Some(action)) => self.builtin(action),
             Ok(None) => match self.plugin_actions.get(&request.action) {
@@ -744,6 +812,15 @@ impl Editor {
         };
         let scene = self.session.scene();
         self.state.retain_nodes(|id| scene.node(id).is_some());
+        // What is selected can be seen.
+        if let Some(id) = self
+            .state
+            .primary()
+            .filter(|id| Some(*id) != selected.as_deref())
+        {
+            self.state.level = crate::view::level_of(scene, id);
+            self.show_play_level();
+        }
         self.stats
             .record_action(&request.action, started.elapsed().as_micros() as u64);
         let entry = LogEntry {
@@ -1529,6 +1606,23 @@ impl Editor {
                 self.state.hide_ui = !shown;
                 self.bump()
             }
+            A::ViewLevel { level } => {
+                let scene = self.scene();
+                if level.is_empty() {
+                    self.state.level = None;
+                } else if crate::view::level_of(scene, &level).as_ref() == Some(&level) {
+                    self.state.level = Some(level);
+                } else {
+                    let all = crate::view::levels(scene).into_iter();
+                    let all: Vec<&str> = all.map(|(id, _)| id).collect();
+                    return Err(format!(
+                        "'{level}' is no level; there is {}",
+                        all.join(", ")
+                    ));
+                }
+                self.show_play_level();
+                self.bump()
+            }
             A::GizmoSet { mode, space, snap } => {
                 let g = &mut self.state.gizmo;
                 if let Some(m) = mode {
@@ -1723,6 +1817,7 @@ impl Editor {
                 host.stop();
                 self.state.play = self.state.play.stopped();
                 self.live = None;
+                self.play_states.clear();
                 self.scene_epoch += 1;
                 self.revision += 1;
                 #[cfg(feature = "voxel")]
@@ -1741,6 +1836,7 @@ impl Editor {
             }
             A::PlayView { view } => {
                 self.state.play.view = view;
+                self.show_play_level();
                 self.bump()
             }
             A::PlayFocus { focused } => {
@@ -1749,6 +1845,27 @@ impl Editor {
                 }
                 self.state.play.focused = focused;
                 self.bump()
+            }
+            A::PlayState { set, push, leave } => {
+                if self.state.play.mode == PlayMode::Stopped {
+                    return Err("not playing".into());
+                }
+                let asked = [
+                    (set, StateChange::Set),
+                    (push, StateChange::Push),
+                    (leave, StateChange::Leave),
+                ];
+                let mut asked = asked.into_iter().filter_map(|(n, how)| Some((n?, how)));
+                let first = asked.next();
+                if asked.next().is_some() {
+                    return Err("one of set, push and leave at a time".into());
+                }
+                if let Some((name, how)) = first {
+                    self.play_host_mut()?.change_state(&name, how)?;
+                }
+                self.refresh_live();
+                self.revision += 1;
+                Ok(json!(self.play_states))
             }
             A::PlayInput { events } => {
                 if self.state.play.mode == PlayMode::Stopped {
@@ -1802,6 +1919,7 @@ impl Editor {
         self.check_scene_recovery();
         self.state.selection.clear();
         self.state.hidden.clear();
+        self.state.level = None;
         self.state.locked.clear();
     }
 
@@ -1820,6 +1938,9 @@ impl Editor {
             o.insert("dirty".into(), Value::Bool(self.session.is_dirty()));
             if self.play_starting() {
                 o.insert("play_starting".into(), Value::Bool(true));
+            }
+            if !self.play_states.is_empty() {
+                o.insert("play_states".into(), json!(self.play_states));
             }
             if let Some(why) = &self.play_error {
                 o.insert("play_error".into(), json!(why));

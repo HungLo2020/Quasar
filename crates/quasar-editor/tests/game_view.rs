@@ -412,3 +412,80 @@ fn playing_shows_the_running_game() {
     view.release(&gpu).unwrap();
     gpu.wait().unwrap();
 }
+
+/// Selecting a node shows the level it is in, while editing and in the scene
+/// view of a running game.
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn the_level_of_what_is_selected_is_shown() {
+    use quasar_components::{Levels, ViewedLevel};
+    use quasar_editor::play::{GamePlay, PlayFrame};
+    let test = TestGame {
+        log: Log::default(),
+    };
+    let seen: Arc<Mutex<String>> = Arc::default();
+    let note = seen.clone();
+    let make: quasar_editor::play::AppFactory = Arc::new(move || {
+        let note = note.clone();
+        let mut app = App::new();
+        app.add_plugins(test.clone()).add_systems(
+            Extract,
+            move |levels: Levels, viewed: Res<ViewedLevel>| {
+                *note.lock().unwrap() = levels.name(viewed.level()).to_owned();
+            },
+        );
+        app
+    });
+    let mut editor = editor(&make);
+    let act = |e: &mut Editor, action: &str, args| {
+        e.perform(ActionRequest::new(action, args)).unwrap();
+    };
+    for (id, parent, components) in [
+        (
+            "cave",
+            None,
+            json!({"Transform": {}, "Level": {"name": "The cave", "rests": true}}),
+        ),
+        ("bat", Some("cave"), json!({"Transform": {}})),
+    ] {
+        let node = json!({"id": id, "parent": parent, "components": components});
+        act(&mut editor, "node.create", node);
+    }
+    let shared = PlayFrame::default();
+    let play = GamePlay::new(make.clone(), ".").with_frame(shared.clone());
+    editor.set_play_host(Some(Box::new(play)));
+    let gpu = Gpu::headless().unwrap();
+    let mut view = WorkbenchView::new(&gpu, None).unwrap();
+    let factory = GameViewport::factory(make, ".".into(), Some(shared));
+    view.set_content(&gpu, &ViewportContent::renderer(factory))
+        .unwrap();
+    let mut bench = Workbench::default();
+    let mut shown = |editor: &Editor| {
+        frame(&gpu, &mut view, &mut bench, editor, (640, 480));
+        assert_eq!(view.scene_error(), None);
+        seen.lock().unwrap().clone()
+    };
+    act(&mut editor, "select", json!({"ids": ["base"]}));
+    assert_eq!(shown(&editor), "");
+    act(&mut editor, "select", json!({"ids": ["bat"]}));
+    assert_eq!(editor.state().level.as_deref(), Some("cave"));
+    assert_eq!(shown(&editor), "The cave");
+    // Nothing selected: it stays, until another is asked for.
+    act(&mut editor, "select.none", json!({}));
+    assert_eq!(shown(&editor), "The cave");
+    act(&mut editor, "view.level", json!({}));
+    assert_eq!(shown(&editor), "");
+    let wrong = ActionRequest::new("view.level", json!({"level": "bat"}));
+    assert!(editor.perform(wrong).unwrap_err().contains("cave"));
+
+    act(&mut editor, "play", json!({}));
+    act(&mut editor, "view.level", json!({"level": "cave"}));
+    editor.advance(0.1).unwrap();
+    assert_eq!(shown(&editor), "", "the game's own camera");
+    act(&mut editor, "play.view", json!({"view": "scene"}));
+    assert_eq!(shown(&editor), "The cave");
+    act(&mut editor, "play.view", json!({"view": "game"}));
+    assert_eq!(shown(&editor), "");
+    view.release(&gpu).unwrap();
+    gpu.wait().unwrap();
+}

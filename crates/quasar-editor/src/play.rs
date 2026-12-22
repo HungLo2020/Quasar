@@ -13,7 +13,8 @@
 //! viewport (and the `play.input` action) feeds, a `WindowSize` of the
 //! viewport's size, and window requests such as mouse capture. A system
 //! that panics ends play with its message; the editor goes on.
-use crate::editor::PlayHost;
+use crate::editor::{PlayHost, PlayStates, StateChange};
+use quasar_components::level::{InLevel, Level, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_input::InputCommand;
 use quasar_runtime::{
@@ -128,6 +129,14 @@ impl GamePlay {
         }
     }
 
+    /// Handles a line of remote control.
+    fn call(&mut self, mut request: Value) -> Result<Value, String> {
+        request["id"] = 0.into();
+        let request = request.to_string();
+        let answer = self.with_app(|app| RemoteControl::handle_now(app.world_mut(), &request))?;
+        result_of(&answer)
+    }
+
     fn window_state(&self) -> (quasar_runtime::WindowSize, bool) {
         let size = quasar_runtime::WindowSize {
             width: self.size.0,
@@ -188,6 +197,16 @@ impl GamePlay {
             }
         })
     }
+}
+
+/// The line of remote control that changes a state.
+fn state_request(name: &str, how: StateChange) -> Value {
+    let how = match how {
+        StateChange::Set => "set",
+        StateChange::Push => "push",
+        StateChange::Leave => "leave",
+    };
+    serde_json::json!({"cmd": "state", how: name})
 }
 
 impl PlayHost for GamePlay {
@@ -259,10 +278,36 @@ impl PlayHost for GamePlay {
     }
 
     fn query(&mut self, name: &str, args: &Value) -> Result<Value, String> {
-        let request = serde_json::json!({"id": 0, "cmd": "query", "name": name, "args": args});
-        let answer =
-            self.with_app(|app| RemoteControl::handle_now(app.world_mut(), &request.to_string()))?;
-        result_of(&answer)
+        self.call(serde_json::json!({"cmd": "query", "name": name, "args": args}))
+    }
+
+    fn states(&mut self) -> Vec<PlayStates> {
+        let states = self.call(serde_json::json!({"cmd": "states"})).ok();
+        let states = states.and_then(|v| serde_json::from_value(v).ok());
+        states.unwrap_or_default()
+    }
+
+    fn change_state(&mut self, name: &str, how: StateChange) -> Result<(), String> {
+        self.call(state_request(name, how))?;
+        // Also while the game is paused, when it has no frames.
+        self.frame(Duration::ZERO)
+    }
+
+    fn show_level(&mut self, level: Option<&str>) {
+        let Ok(app) = self.running() else { return };
+        let world = app.world_mut();
+        let mut all = world.query::<(Entity, &Level)>();
+        let found = level.map(|name| {
+            let found = all.iter(world).find(|(_, l)| l.name == name);
+            found.map_or(InLevel::MAIN, |(e, _)| InLevel::new(e))
+        });
+        if let Some(mut viewed) = world.get_resource_mut::<ViewedLevel>()
+            && viewed.instead != found
+        {
+            viewed.instead = found;
+            // Its picture, also while the game is paused.
+            let _ = self.frame(Duration::ZERO);
+        }
     }
 
     fn stop(&mut self) {
@@ -675,6 +720,17 @@ impl PlayHost for ProcessPlay {
 
     fn query(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         self.conn()?.query(name, args.clone())
+    }
+
+    fn states(&mut self) -> Vec<PlayStates> {
+        let conn = self.conn().ok();
+        let states = conn.and_then(|c| c.call(serde_json::json!({"cmd": "states"})).ok());
+        let states = states.and_then(|v| serde_json::from_value(v).ok());
+        states.unwrap_or_default()
+    }
+
+    fn change_state(&mut self, name: &str, how: StateChange) -> Result<(), String> {
+        self.conn()?.call(state_request(name, how)).map(|_| ())
     }
 
     fn capture(&mut self) -> Result<Scene, String> {

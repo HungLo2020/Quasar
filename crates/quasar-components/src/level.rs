@@ -146,7 +146,8 @@ pub struct Rests;
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ViewedLevel {
     level: InLevel,
-    /// Shows this one whatever the camera is in, for tools.
+    /// Shows this one whatever the camera is in, for tools. It doesn't rest
+    /// meanwhile.
     pub instead: Option<InLevel>,
 }
 
@@ -373,6 +374,7 @@ type AnyViewer = (Has<VoxelViewer>, Has<TileViewer>);
 fn rest(
     levels: Query<(Entity, &Level, Has<Rests>)>,
     awake: Query<(&InLevel, Option<&Camera>, Has<KeepsAwake>, AnyViewer), (Awake, Allow<Resting>)>,
+    viewed: Option<Res<ViewedLevel>>,
     children: Query<&Children, Allow<Resting>>,
     mut places: Query<Option<&mut GlobalTransform>, Allow<Resting>>,
     mut commands: Commands,
@@ -384,7 +386,8 @@ fn rest(
                 *at == place && (blocks || tiles || keeps || camera.is_some_and(|c| c.active))
             })
         };
-        let should = level.rests && !visited();
+        let watched = viewed.as_ref().is_some_and(|v| v.instead == Some(place));
+        let should = level.rests && !watched && !visited();
         if should == rests {
             continue;
         }

@@ -131,6 +131,13 @@ pub enum EditorAction {
     ViewMode { mode: ViewMode },
     #[serde(rename = "view.ui")]
     ViewUi { shown: bool },
+    /// Shows another level of the scene.
+    #[serde(rename = "view.level")]
+    ViewLevel {
+        /// The node with the `Level`; empty for the main one.
+        #[serde(default)]
+        level: String,
+    },
     #[serde(rename = "gizmo.set")]
     GizmoSet {
         #[serde(default)]
@@ -246,6 +253,16 @@ pub enum EditorAction {
     PlayFocus {
         #[serde(default = "yes")]
         focused: bool,
+    },
+    /// Changes the running game's state, by name: one of the three.
+    #[serde(rename = "play.state")]
+    PlayState {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        push: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leave: Option<String>,
     },
     /// Plays the running game: input lines such as `press KeyD`.
     #[serde(rename = "play.input")]
@@ -766,6 +783,12 @@ pub fn catalog() -> Vec<ActionInfo> {
             false,
         ),
         info(
+            "view.level",
+            "Shows another level of the scene in the viewport: the node with the `Level` component, or nothing for the main level. Selecting a node shows the level it is in by itself.",
+            object(json!({"level": {"type": "string"}}), &[]),
+            false,
+        ),
+        info(
             "gizmo.set",
             "Changes the gizmo's mode, space or snapping.",
             object(
@@ -926,6 +949,15 @@ pub fn catalog() -> Vec<ActionInfo> {
             "play.focus",
             "Gives the editor window's keyboard and mouse to the running game, or (false) takes them back.",
             object(json!({"focused": {"type": "boolean"}}), &[]),
+            false,
+        ),
+        info(
+            "play.state",
+            "Changes the running game's state by name, such as `Paused` or `Screen::Paused`: `set` it instead of all others, `push` it on top of them, or `leave` it with all on top of it. Answers with the states the game has and is in, which `editor.state` also gives as `play_states`; without an argument it only answers.",
+            object(
+                json!({"set": {"type": "string"}, "push": {"type": "string"}, "leave": {"type": "string"}}),
+                &[],
+            ),
             false,
         ),
         info(

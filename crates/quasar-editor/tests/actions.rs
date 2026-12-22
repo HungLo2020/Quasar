@@ -162,6 +162,14 @@ fn samples() -> Vec<EditorAction> {
         A::PlayView {
             view: quasar_editor::PlayView::Scene,
         },
+        A::PlayState {
+            set: None,
+            push: Some("Screen::Paused".into()),
+            leave: None,
+        },
+        A::ViewLevel {
+            level: "cave".into(),
+        },
         A::PlayFocus { focused: true },
         A::PlayInput {
             events: vec![quasar_input::InputCommand::CursorLeave],

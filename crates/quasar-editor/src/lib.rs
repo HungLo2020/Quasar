@@ -85,7 +85,7 @@ pub use action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog};
 pub use assets::{AssetBrowser, AssetEntry, Placeable};
 pub use command::{EditCommand, EditError, EditSession};
 pub use docs::{Document, DocumentKind};
-pub use editor::{Editor, LogEntry, PlayHost, SharedSchema};
+pub use editor::{Editor, LogEntry, PlayHost, PlayStates, SharedSchema, StateChange};
 pub use inspect::{
     ComponentView, FieldKind, FieldView, HierarchyRow, display_value, hierarchy, inspect,
     parse_input,

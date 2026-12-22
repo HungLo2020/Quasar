@@ -319,3 +319,95 @@ fn the_window_input_is_translated_to_the_viewport() {
     state.cursor_moved(90.0, 120.0);
     assert_eq!(lines(&state), ["cursorleave"]);
 }
+
+#[derive(States, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Screen {
+    Menu,
+    Playing,
+    Paused,
+}
+
+fn game_with_states() -> Editor {
+    let mut editor = editor();
+    let make: AppFactory = Arc::new(|| {
+        let mut app = App::new();
+        app.add_plugins(ComponentsPlugin::default())
+            .init_state(Screen::Menu)
+            .pause_in(Screen::Paused)
+            .add_systems(FixedTick, player.run_if(in_state(Screen::Playing)));
+        app
+    });
+    editor.set_play_host(Some(Box::new(GamePlay::new(make, "."))));
+    editor
+}
+
+#[test]
+fn states_are_seen_and_changed_by_name() {
+    let mut e = game_with_states();
+    let ask = |e: &mut Editor, args: Value| e.perform(ActionRequest::new("play.state", args));
+    assert!(ask(&mut e, json!({})).is_err());
+    act(&mut e, "play", json!({}));
+    let all = json!(["Menu", "Playing", "Paused"]);
+    assert_eq!(
+        e.state_json()["play_states"],
+        json!([{"kind": "Screen", "now": ["Menu"], "all": all}])
+    );
+    let now = |v: Result<Value, String>| v.unwrap()[0]["now"].clone();
+    assert_eq!(
+        now(ask(&mut e, json!({"set": "Playing"}))),
+        json!(["Playing"])
+    );
+    act(&mut e, "play.input", json!({"events": ["press D"]}));
+    e.advance(0.2).unwrap();
+    assert!(hero(&e)[0] > 0.0);
+    // Also while the editor holds the game.
+    act(&mut e, "pause", json!({}));
+    let pushed = ask(&mut e, json!({"push": "Screen::Paused"}));
+    assert_eq!(now(pushed), json!(["Playing", "Paused"]));
+    assert_eq!(
+        now(ask(&mut e, json!({"leave": "Paused"}))),
+        json!(["Playing"])
+    );
+    let wrong = ask(&mut e, json!({"set": "Sleeping"})).unwrap_err();
+    assert!(wrong.contains("Screen::Menu"), "{wrong}");
+    assert!(ask(&mut e, json!({"set": "Menu", "leave": "Playing"})).is_err());
+    act(&mut e, "stop", json!({}));
+    assert!(e.play_states().is_empty());
+}
+
+#[test]
+fn the_toolbar_has_a_menu_of_the_states() {
+    let mut p = Person {
+        bench: Workbench::default(),
+        editor: game_with_states(),
+        screen: Rect::new(0.0, 0.0, 1600.0, 960.0),
+    };
+    p.frame(UiInput::default());
+    assert!(p.bench.part("button:State").is_none());
+    p.click("button:Play");
+    let choose = |p: &mut Person, item: &str| {
+        p.click("button:State");
+        let at = p.bench.menu_item_point(item).unwrap();
+        let at = UiInput {
+            pointer: Some(at),
+            ..UiInput::default()
+        };
+        p.frame(at.clone());
+        for (down, pressed, released) in [(true, true, false), (false, false, true)] {
+            let button = ButtonState {
+                down,
+                pressed,
+                released,
+            };
+            p.frame(at.clone().with_button(PointerButton::Primary, button));
+        }
+        p.frame(at);
+        p.editor.play_states()[0].now.clone()
+    };
+    assert_eq!(choose(&mut p, "Playing"), ["Playing"]);
+    assert_eq!(choose(&mut p, "On top: Paused"), ["Playing", "Paused"]);
+    assert_eq!(choose(&mut p, "On top: Paused"), ["Playing"]);
+    p.click("button:Stop");
+    p.frame(UiInput::default());
+    assert!(p.bench.part("button:State").is_none());
+}

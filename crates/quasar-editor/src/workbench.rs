@@ -18,7 +18,7 @@ use crate::plugin::PanelItem;
 use crate::state::{CameraState, GizmoMode, GizmoSpace, PlayMode, PlayState, PlayView, ViewMode};
 use crate::view::{self, GizmoDrag, GizmoHandle, ViewCamera, ViewPaint};
 use crate::xform::{self, Xform};
-use crate::{AssetBrowser, EditCommand, Editor, Placeable};
+use crate::{AssetBrowser, EditCommand, Editor, Placeable, PlayStates};
 use quasar_ui::CursorHint;
 use quasar_ui::dock::{DockArea, DockAreaEvent, DockAxis, DockFrame, DockLayout, DockNode};
 use quasar_ui::menu::{ContextMenu, Menu, MenuBar, MenuEvent, MenuItem};
@@ -315,6 +315,8 @@ enum Command {
     AddNode,
     /// Opens the list of components the selected node can add.
     AddComponent,
+    /// Opens the menu of the running game's states.
+    PlayStates,
     AddComponentNamed(String),
     RemoveComponent(String),
     Instance,
@@ -568,7 +570,7 @@ pub struct FloatWindow {
     pub rect: Option<[f32; 4]>,
 }
 
-type WorldKey = ((u64, u64), Vec<String>);
+type WorldKey = ((u64, u64), Vec<String>, Option<String>);
 type SharedWorld = std::sync::Arc<BTreeMap<String, Xform>>;
 
 impl Default for Workbench {
@@ -1219,7 +1221,12 @@ impl Workbench {
     /// The shown nodes' world transforms, computed once per scene change
     /// (hover, picking and drawing all ask for them every frame).
     fn shown(&self, editor: &Editor) -> std::sync::Arc<BTreeMap<String, Xform>> {
-        let key = (editor.scene_key(), editor.state().hidden.clone());
+        let state = editor.state();
+        let key = (
+            editor.scene_key(),
+            state.hidden.clone(),
+            state.level.clone(),
+        );
         let mut cache = self.world_cache.borrow_mut();
         if let Some((k, world)) = cache.as_ref()
             && *k == key
@@ -1227,7 +1234,7 @@ impl Workbench {
             return world.clone();
         }
         let scene = editor.live_scene().unwrap_or(editor.scene());
-        let world = std::sync::Arc::new(view::shown(scene, &editor.state().hidden));
+        let world = std::sync::Arc::new(view::shown(scene, &state.hidden, state.level.as_deref()));
         *cache = Some((key, world.clone()));
         world
     }
@@ -2618,6 +2625,54 @@ impl Workbench {
                 ));
                 self.open_menu_near(items, anchor);
             }
+            Command::PlayStates => {
+                let states = editor.play_states();
+                let Some(anchor) = self.part("button:State").filter(|_| !states.is_empty()) else {
+                    return;
+                };
+                let name = |s: &PlayStates, state: &str| match states.len() {
+                    1 => state.to_owned(),
+                    _ => format!("{}::{state}", s.kind),
+                };
+                let mut items = Vec::new();
+                for s in states {
+                    for (i, state) in s.all.iter().enumerate() {
+                        let only = s.now.len() == 1 && s.now[0] == *state;
+                        let name = name(s, state);
+                        let action = act_text(EditorAction::PlayState {
+                            set: Some(name.clone()),
+                            push: None,
+                            leave: None,
+                        });
+                        let item = MenuItem::new(name, action).checked(only);
+                        items.push(if i == 0 && !items.is_empty() {
+                            item.separated()
+                        } else {
+                            item
+                        });
+                    }
+                }
+                // On top of the one below, as a pause is.
+                let mut first = true;
+                for s in states {
+                    for state in s.all.iter().filter(|a| s.now.first() != Some(a)) {
+                        let there = s.now.contains(state);
+                        let name = name(s, state);
+                        let action = act_text(EditorAction::PlayState {
+                            set: None,
+                            push: (!there).then(|| name.clone()),
+                            leave: there.then(|| name.clone()),
+                        });
+                        let item = MenuItem::new(format!("On top: {name}"), action).checked(there);
+                        items.push(if std::mem::take(&mut first) {
+                            item.separated()
+                        } else {
+                            item
+                        });
+                    }
+                }
+                self.open_menu_near(items, anchor);
+            }
             Command::AddComponentNamed(component) => {
                 let Some(id) = editor.state().primary().map(str::to_owned) else {
                     return;
@@ -2977,9 +3032,19 @@ impl Workbench {
                     (p, open)
                 })
                 .collect();
+            let scene = editor.live_scene().unwrap_or(editor.scene());
+            let mut levels: Vec<(String, String, bool)> = Vec::new();
+            for (id, name) in view::levels(scene) {
+                if levels.is_empty() {
+                    levels.push((String::new(), "main".into(), state.level.is_none()));
+                }
+                let shown = state.level.as_deref() == Some(id);
+                levels.push((id.to_owned(), name.to_owned(), shown));
+            }
             self.menubar.menus = menus(
                 state.camera.mode,
                 !state.hide_ui,
+                &levels,
                 &panel_items,
                 self.dock.maximized().is_some(),
                 !self.dock.floating().is_empty(),
@@ -3166,6 +3231,22 @@ impl Workbench {
                 false,
                 act(EditorAction::Stop { keep: false }),
             );
+            let states = editor.play_states();
+            if !states.is_empty() {
+                let now: Vec<String> = states.iter().map(|s| s.now.join(" + ")).collect();
+                let text = format!("State: {}  ▾", now.join(", "));
+                let held = group(ui);
+                let open = cmd(&mut parts, Command::PlayStates);
+                let width = measure.measure_style(&text, TextStyle::Body, font).x + 24.0;
+                let node = add(
+                    ui,
+                    held,
+                    button(&text, open),
+                    LayoutItem::size(Length::Fixed(width), Length::Fill),
+                );
+                let _ = ui.set_style(node, Some(NodeStyle::transparent().with_radius(4.0)));
+                parts.named.push(("button:State".into(), node));
+            }
             if play != PlayMode::Stopped && !state.play.process {
                 let shown = group(ui);
                 for (label, view) in [
@@ -3623,11 +3704,19 @@ fn edge_cursor(edges: crate::ui_view::UiEdges) -> CursorHint {
 fn menus(
     view: ViewMode,
     ui: bool,
+    levels: &[(String, String, bool)],
     panels: &[(String, bool)],
     maximized: bool,
     floating: bool,
 ) -> Vec<Menu> {
     let a = act_text;
+    // The level that is shown, if there are several.
+    let levels = levels.iter().enumerate().map(|(i, (id, name, shown))| {
+        let action = a(EditorAction::ViewLevel { level: id.clone() });
+        let item = MenuItem::new(format!("Level: {name}"), action).checked(*shown);
+        if i == 0 { item.separated() } else { item }
+    });
+    let levels: Vec<MenuItem> = levels.collect();
     let mut window = vec![
         MenuItem::new("Maximize panel", "ui:maximize")
             .shortcut("Ctrl+M")
@@ -3678,53 +3767,57 @@ fn menus(
         ),
         Menu::new(
             "View",
-            vec![
-                MenuItem::new(
-                    "2D",
-                    a(EditorAction::ViewMode {
-                        mode: ViewMode::TwoD,
-                    }),
-                )
-                .checked(view == ViewMode::TwoD),
-                MenuItem::new(
-                    "3D",
-                    a(EditorAction::ViewMode {
-                        mode: ViewMode::ThreeD,
-                    }),
-                )
-                .checked(view == ViewMode::ThreeD),
-                MenuItem::new("Game UI", a(EditorAction::ViewUi { shown: !ui }))
-                    .checked(ui)
+            [
+                vec![
+                    MenuItem::new(
+                        "2D",
+                        a(EditorAction::ViewMode {
+                            mode: ViewMode::TwoD,
+                        }),
+                    )
+                    .checked(view == ViewMode::TwoD),
+                    MenuItem::new(
+                        "3D",
+                        a(EditorAction::ViewMode {
+                            mode: ViewMode::ThreeD,
+                        }),
+                    )
+                    .checked(view == ViewMode::ThreeD),
+                    MenuItem::new("Game UI", a(EditorAction::ViewUi { shown: !ui }))
+                        .checked(ui)
+                        .separated(),
+                    MenuItem::new(
+                        "Focus selection",
+                        a(EditorAction::CameraFocus { ids: None }),
+                    )
+                    .shortcut("F")
                     .separated(),
-                MenuItem::new(
-                    "Focus selection",
-                    a(EditorAction::CameraFocus { ids: None }),
-                )
-                .shortcut("F")
-                .separated(),
-                MenuItem::new("Command palette", "ui:palette")
-                    .shortcut("Ctrl+Shift+P")
+                    MenuItem::new("Command palette", "ui:palette")
+                        .shortcut("Ctrl+Shift+P")
+                        .separated(),
+                    MenuItem::new(
+                        "Dark theme",
+                        a(EditorAction::ThemeSet {
+                            name: "dark".into(),
+                        }),
+                    )
                     .separated(),
-                MenuItem::new(
-                    "Dark theme",
-                    a(EditorAction::ThemeSet {
-                        name: "dark".into(),
-                    }),
-                )
-                .separated(),
-                MenuItem::new(
-                    "Light theme",
-                    a(EditorAction::ThemeSet {
-                        name: "light".into(),
-                    }),
-                ),
-                MenuItem::new(
-                    "Midnight theme",
-                    a(EditorAction::ThemeSet {
-                        name: "midnight".into(),
-                    }),
-                ),
-            ],
+                    MenuItem::new(
+                        "Light theme",
+                        a(EditorAction::ThemeSet {
+                            name: "light".into(),
+                        }),
+                    ),
+                    MenuItem::new(
+                        "Midnight theme",
+                        a(EditorAction::ThemeSet {
+                            name: "midnight".into(),
+                        }),
+                    ),
+                ],
+                levels,
+            ]
+            .concat(),
         ),
         Menu::new(
             "Code",
@@ -5161,7 +5254,7 @@ mod tests {
         crate::reload::install(&mut editor).unwrap();
         let known: Vec<String> = editor.actions().into_iter().map(|a| a.name).collect();
         let panels = [("Scene".to_owned(), true)];
-        for menu in menus(ViewMode::ThreeD, true, &panels, false, true) {
+        for menu in menus(ViewMode::ThreeD, true, &[], &panels, false, true) {
             for item in menu.items {
                 let command = Command::from_text(&item.command)
                     .unwrap_or_else(|| panic!("{}: {}", item.label, item.command));
