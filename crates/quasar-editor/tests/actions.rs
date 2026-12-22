@@ -93,6 +93,23 @@ fn samples() -> Vec<EditorAction> {
             up: 0.0,
         },
         A::CameraZoom { factor: 1.0 },
+        A::CameraLook {
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        A::CameraFly {
+            right: 0.0,
+            up: 0.0,
+            forward: 1.0,
+        },
+        A::CameraSide {
+            side: quasar_editor::ViewSide::Top,
+        },
+        A::CameraToNode {
+            id: Some("a".into()),
+        },
+        A::NodeToCamera { ids: ids() },
+        A::NodeDrop { ids: ids() },
         A::ViewMode {
             mode: quasar_editor::ViewMode::TwoD,
         },

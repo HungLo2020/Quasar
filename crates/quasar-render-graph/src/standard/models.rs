@@ -98,6 +98,12 @@ impl SceneModel {
         &self.data
     }
 
+    /// Which picture it is drawn without, if one is missing.
+    pub(super) fn missing(&self) -> Option<String> {
+        let (file, why) = self.data.missing_images.first()?;
+        Some(format!("needs {file}: {why}"))
+    }
+
     /// The names and lengths in seconds of its animation clips.
     pub fn clips(&self) -> impl Iterator<Item = (&str, f32)> {
         self.clips.iter().map(|c| (c.name.as_str(), c.duration))
@@ -292,10 +298,19 @@ impl Models {
     /// The model at `path` in the asset folder, or why it did not load.
     pub fn get(&self, path: &str) -> Result<Arc<SceneModel>, String> {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = entries.get(path)
-            && (entry.model.is_ok() || entry.at.elapsed() < RETRY)
+        if let Some(entry) = entries.get_mut(path)
+            && (entry.at.elapsed() < RETRY || entry.model.is_ok())
         {
-            return entry.model.clone();
+            let waits = entry.model.as_ref().is_ok_and(|m| m.missing().is_some());
+            if !waits || entry.at.elapsed() < RETRY {
+                return entry.model.clone();
+            }
+            // Read again once one of the pictures it lacks is there.
+            entry.at = Instant::now();
+            let lacks = entry.model.iter().flat_map(|m| &m.data.missing_images);
+            if !lacks.clone().any(|(file, _)| self.root.join(file).exists()) {
+                return entry.model.clone();
+            }
         }
         let model = load(&self.root, path);
         entries.insert(path.to_owned(), Entry::new(model.clone()));
@@ -336,8 +351,11 @@ fn load(root: &Path, path: &str) -> Result<Arc<SceneModel>, String> {
         .load::<quasar_assets::GltfLoader>(path)
         .map_err(|e| e.message().to_owned())?;
     let model = Arc::new(SceneModel::new(handle)?);
-    let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-    shared.push((file, changed, Arc::downgrade(&model)));
+    // One without its pictures is read again when they are there.
+    if model.missing().is_none() {
+        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        shared.push((file, changed, Arc::downgrade(&model)));
+    }
     Ok(model)
 }
 

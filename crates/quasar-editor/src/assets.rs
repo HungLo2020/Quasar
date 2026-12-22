@@ -94,6 +94,155 @@ pub struct Clip {
     pub seconds: f64,
 }
 
+/// The triangles of the model (`.glb`, `.gltf`) at `path`, as they stand
+/// before any animation. Only shapes are read, no pictures.
+pub fn model_triangles(path: &Path) -> Result<Vec<[[f32; 3]; 3]>, String> {
+    use crate::xform::{Xform, read_n};
+    use serde_json::Value;
+    type Matrix = [f32; 16];
+    let bad = || "a broken glTF model".to_owned();
+    let model = gltf_json(path)?;
+    let list = |name: &str| model[name].as_array().cloned().unwrap_or_default();
+    let number = |v: &Value| v.as_u64().and_then(|v| usize::try_from(v).ok());
+    let mut buffers = Vec::new();
+    for buffer in list("buffers") {
+        buffers.push(match buffer["uri"].as_str() {
+            // The second part of a `.glb`.
+            None => {
+                let file = std::fs::read(path).map_err(|e| e.to_string())?;
+                let length = file.get(12..16).ok_or_else(bad)?;
+                let length = u32::from_le_bytes(length.try_into().expect("four")) as usize;
+                file.get(length + 28..).ok_or_else(bad)?.to_vec()
+            }
+            Some(uri) => match uri.split_once(";base64,") {
+                Some((_, data)) => base64(data).ok_or_else(bad)?,
+                None => {
+                    let file = path.with_file_name(uri.replace("%20", " "));
+                    std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?
+                }
+            },
+        });
+    }
+    let (views, accessors) = (list("bufferViews"), list("accessors"));
+    // The bytes of each element of an accessor.
+    let elements = |accessor: &Value, size: usize| -> Option<Vec<&[u8]>> {
+        let view = views.get(number(&accessor["bufferView"])?)?;
+        let start =
+            number(&view["byteOffset"]).unwrap_or(0) + number(&accessor["byteOffset"]).unwrap_or(0);
+        let stride = number(&view["byteStride"]).unwrap_or(size);
+        let bytes = buffers.get(number(&view["buffer"])?)?.get(start..)?;
+        (0..number(&accessor["count"])?)
+            .map(|i| bytes.get(i.checked_mul(stride)?..)?.get(..size))
+            .collect()
+    };
+    let primitive = |primitive: &Value| -> Option<Vec<[[f32; 3]; 3]>> {
+        if primitive["mode"].as_u64().is_some_and(|mode| mode != 4) {
+            return Some(Vec::new());
+        }
+        let points = accessors.get(number(&primitive["attributes"]["POSITION"])?)?;
+        let points: Vec<[f32; 3]> = elements(points, 12)?
+            .into_iter()
+            .map(|b| [0, 4, 8].map(|i| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])))
+            .collect();
+        let order: Vec<usize> = match number(&primitive["indices"]) {
+            None => (0..points.len()).collect(),
+            Some(indices) => {
+                let indices = accessors.get(indices)?;
+                let size = match indices["componentType"].as_u64()? {
+                    5121 => 1,
+                    5123 => 2,
+                    _ => 4,
+                };
+                let whole = |b: &[u8]| b.iter().rev().fold(0, |n, b| n << 8 | usize::from(*b));
+                elements(indices, size)?.into_iter().map(whole).collect()
+            }
+        };
+        order
+            .chunks_exact(3)
+            .map(|t| Some([*points.get(t[0])?, *points.get(t[1])?, *points.get(t[2])?]))
+            .collect()
+    };
+    let nodes = list("nodes");
+    let local = |node: &Value| -> Matrix {
+        if node["matrix"].is_array() {
+            return read_n(node.get("matrix"), [0.0; 16]);
+        }
+        let place = Xform {
+            translation: read_n(node.get("translation"), [0.0; 3]),
+            rotation: read_n(node.get("rotation"), [0.0, 0.0, 0.0, 1.0]),
+            scale: read_n(node.get("scale"), [1.0; 3]),
+        };
+        let origin = place.translation;
+        let mut out = [0.0; 16];
+        for (i, axis) in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+            .into_iter()
+            .enumerate()
+        {
+            out[i * 4..i * 4 + 3].copy_from_slice(&crate::xform::sub(place.apply(axis), origin));
+        }
+        out[12..15].copy_from_slice(&origin);
+        out[15] = 1.0;
+        out
+    };
+    let times = |a: &Matrix, b: &Matrix| -> Matrix {
+        std::array::from_fn(|i| (0..4).map(|k| a[k * 4 + i % 4] * b[i / 4 * 4 + k]).sum())
+    };
+    let scene = &model["scenes"][number(&model["scene"]).unwrap_or(0)]["nodes"];
+    let start: Vec<usize> = match scene.as_array() {
+        Some(roots) => roots.iter().filter_map(number).collect(),
+        None => (0..nodes.len()).collect(),
+    };
+    let identity: Matrix = std::array::from_fn(|i| if i % 5 == 0 { 1.0 } else { 0.0 });
+    let mut waiting: Vec<(usize, Matrix, usize)> =
+        start.into_iter().map(|n| (n, identity, 0)).collect();
+    let mut out = Vec::new();
+    while let Some((index, parent, depth)) = waiting.pop() {
+        // Deeper than that is a node inside itself.
+        let node = nodes.get(index).filter(|_| depth <= nodes.len());
+        let node = node.ok_or_else(bad)?;
+        let place = times(&parent, &local(node));
+        for child in node["children"].as_array().into_iter().flatten() {
+            waiting.push((number(child).ok_or_else(bad)?, place, depth + 1));
+        }
+        let Some(mesh) = number(&node["mesh"]) else {
+            continue;
+        };
+        let parts = &model["meshes"][mesh]["primitives"];
+        for part in parts.as_array().into_iter().flatten() {
+            for triangle in primitive(part).ok_or_else(bad)? {
+                out.push(triangle.map(|p| {
+                    std::array::from_fn(|i| {
+                        (0..3).map(|k| place[k * 4 + i] * p[k]).sum::<f32>() + place[12 + i]
+                    })
+                }));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut held, mut bits) = (0_u32, 0);
+    for c in text.bytes().filter(|c| *c != b'=') {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        held = held << 6 | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((held >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
 /// The JSON of a glTF model: all of a `.gltf`, the first part of a `.glb`.
 fn gltf_json(path: &Path) -> Result<serde_json::Value, String> {
     use std::io::Read;
@@ -271,5 +420,39 @@ impl AssetBrowser {
             .iter()
             .filter(|e| e.path.to_lowercase().contains(&filter))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn span(triangles: &[[[f32; 3]; 3]]) -> ([f32; 3], [f32; 3]) {
+        crate::shapes::extent(triangles.iter().flatten().copied()).unwrap()
+    }
+
+    #[test]
+    fn models_are_read_as_triangles() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        // A binary model, against what the file says of itself.
+        let kit = root.join("examples/nightwatch/assets/survival-kit");
+        let barrel = kit.join("barrel.glb");
+        let model = gltf_json(&barrel).unwrap();
+        let triangles = model_triangles(&barrel).unwrap();
+        let indices: u64 = model["meshes"][0]["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["indices"].as_u64().unwrap() as usize)
+            .map(|i| model["accessors"][i]["count"].as_u64().unwrap())
+            .sum();
+        assert_eq!(triangles.len() as u64, indices / 3);
+        let (low, high) = span(&triangles);
+        assert!(low[1].abs() < 0.01 && high[1] > 0.1, "{low:?} {high:?}");
+        // One in text, with its data inside.
+        let bar = root.join("crates/quasar-assets/tests/fixtures/skinned_bar.gltf");
+        let (low, high) = span(&model_triangles(&bar).unwrap());
+        assert!(high[1] - low[1] > 0.5, "{low:?} {high:?}");
+        assert!(model_triangles(&root.join("README.md")).is_err());
     }
 }

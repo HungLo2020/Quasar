@@ -4098,6 +4098,7 @@ dependencies = [
  "quasar-document",
  "quasar-ecs",
  "quasar-frame",
+ "quasar-icons",
  "quasar-input",
  "quasar-lsp",
  "quasar-math",

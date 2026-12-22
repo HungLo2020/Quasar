@@ -1,5 +1,6 @@
 //! Outlines in the viewport for what the game never draws: the shapes of
-//! `Collider`s, where `Joint`s are tied and the areas of `Look`s.
+//! `Collider`s, where `Joint`s are tied, the areas of `Look`s, and what
+//! selected `Camera`s, `Light`s and `Sound`s reach.
 use crate::Editor;
 use crate::view::{Rgba, ViewCamera, ViewPaint};
 use crate::xform::{self, V3, Xform};
@@ -13,6 +14,12 @@ pub const SOLID: Rgba = [110, 230, 140, 255];
 pub const TRIGGER: Rgba = [235, 200, 90, 255];
 /// Where a joint is tied, and its axis.
 pub const JOINT: Rgba = [240, 130, 220, 255];
+/// What a camera sees.
+pub const SIGHT: Rgba = [225, 225, 235, 255];
+/// Where a light shines.
+pub const SHINE: Rgba = [255, 225, 130, 255];
+/// How far a sound can be heard.
+pub const SOUND: Rgba = [130, 220, 230, 255];
 /// The area of a look.
 pub const AREA: Rgba = [130, 190, 250, 255];
 
@@ -58,8 +65,30 @@ pub fn paint(
                 draw(cuboid(area), AREA, x);
             }
         }
-        if selected && let Some(joint) = node.components.get("Joint") {
+        if !selected {
+            continue;
+        }
+        if let Some(joint) = node.components.get("Joint") {
             draw(joint_lines(joint, x), JOINT, x);
+        }
+        // These don't grow with the node.
+        let place = Xform {
+            scale: [1.0; 3],
+            ..*x
+        };
+        if let Some(camera) = node.components.get("Camera") {
+            draw(sight(&camera["projection"]), SIGHT, &place);
+        }
+        if let Some(light) = node.components.get("Light") {
+            draw(shine(light), SHINE, &place);
+        }
+        if let Some(reach) = node
+            .components
+            .get("Sound")
+            .map(|s| number(&s["reach"], 0.0))
+            && reach > 0.0
+        {
+            draw(capsule(reach, 0.0), SOUND, &place);
         }
     }
     out
@@ -192,6 +221,82 @@ fn sides(r: f32, half: f32) -> Vec<(V3, V3)> {
     [[r, 0.0], [-r, 0.0], [0.0, r], [0.0, -r]]
         .map(|[x, z]| ([x, half, z], [x, -half, z]))
         .to_vec()
+}
+
+/// How far in front of a camera its view is drawn.
+const SIGHT_LENGTH: f32 = 3.0;
+
+/// What a camera sees in a window of 16 by 9, along -Z: up to
+/// [`SIGHT_LENGTH`] in 3D and all of it in 2D.
+fn sight(projection: &Value) -> Vec<(V3, V3)> {
+    let flat = projection["kind"].as_str() == Some("orthographic");
+    let (near, far, start, end) = if flat {
+        let half = number(&projection["height"], 10.0) / 2.0;
+        let far = number(&projection["far"], 1000.0).min(100.0);
+        (number(&projection["near"], 0.0), far, half, half)
+    } else {
+        let far = number(&projection["far"], 500.0).min(SIGHT_LENGTH);
+        let fov = number(&projection["fov_y"], 60.0).clamp(1.0, 175.0);
+        (0.0, far, 0.0, far * (fov.to_radians() / 2.0).tan())
+    };
+    let corners = |half: f32, z: f32| {
+        let wide = half * 16.0 / 9.0;
+        [(-wide, -half), (wide, -half), (wide, half), (-wide, half)].map(|(x, y)| [x, y, -z])
+    };
+    let (front, back) = (corners(start, near), corners(end, far));
+    let mut out = Vec::new();
+    for i in 0..4 {
+        out.push((back[i], back[(i + 1) % 4]));
+        out.push((front[i], back[i]));
+        if flat {
+            out.push((front[i], front[(i + 1) % 4]));
+        }
+    }
+    // Which way is up.
+    let tip = [0.0, end * 1.3, -far];
+    let base = |x: f32| [x * end, end * 1.05, -far];
+    out.extend([(base(-0.3), base(0.3)), (base(-0.3), tip), (tip, base(0.3))]);
+    out
+}
+
+/// Where a light shines, along -Z.
+fn shine(light: &Value) -> Vec<(V3, V3)> {
+    let range = number(&light["range"], 10.0);
+    match light["kind"].as_str() {
+        Some("point") => capsule(range, 0.0),
+        Some("spot") => {
+            let half = (number(&light["angle"], 45.0) / 2.0)
+                .clamp(0.5, 89.0)
+                .to_radians();
+            let (r, z) = (range * half.sin(), -range * half.cos());
+            let mut out = Vec::new();
+            arc([0.0, 0.0, z], r, X, Y, 0..ROUND, &mut out);
+            for (x, y) in [(r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r)] {
+                out.push(([0.0; 3], [x, y, z]));
+            }
+            out.push(([0.0; 3], [0.0, 0.0, -range]));
+            out
+        }
+        // Sunlight has no place, only a direction.
+        _ => {
+            let mut out = Vec::new();
+            arc([0.0; 3], 0.35, X, Y, 0..ROUND, &mut out);
+            for (x, y) in [
+                (0.0, 0.0),
+                (0.35, 0.0),
+                (-0.35, 0.0),
+                (0.0, 0.35),
+                (0.0, -0.35),
+            ] {
+                out.push(([x, y, 0.0], [x, y, -2.0]));
+            }
+            let tip = [0.0, 0.0, -2.4];
+            for (x, y) in [(0.12, 0.0), (-0.12, 0.0), (0.0, 0.12), (0.0, -0.12)] {
+                out.push((tip, [x, y, -2.0]));
+            }
+            out
+        }
+    }
 }
 
 /// A cross where the joint is tied, and its axis, in the node's space.
