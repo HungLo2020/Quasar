@@ -35,6 +35,25 @@ fn array(value: Vector) -> [f32; DIM] {
 
 include!("world.rs");
 
+/// How far a rotation turns around `up`, in radians.
+#[cfg(feature = "dynamics")]
+fn turned(by: rapier::math::Rotation, up: Vector) -> f32 {
+    let half = Vector::new(by.x, by.y, by.z).dot(up).atan2(by.w);
+    // The short way round.
+    (half * 2.0 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
+#[cfg(feature = "dynamics")]
+mod large {
+    include!("large.rs");
+}
+#[cfg(feature = "dynamics")]
+mod walk {
+    include!("walk.rs");
+}
+#[cfg(feature = "dynamics")]
+pub use walk::{WalkLiquid, WalkState, Walked, Walker};
+
 pub use crate::shapes3::{Bounds3, PlacedShape3, PrimitiveFit3, RigidPose3, Shape3, ShapeError3};
 #[cfg(feature = "model-assets")]
 pub use crate::shapes3::{model_bounds, model_bounds_selected, model_cylinder_y};

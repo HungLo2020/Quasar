@@ -378,8 +378,16 @@ pub struct CharacterState {
     pub on_ground: bool,
     /// It holds on to a ladder.
     pub climbing: bool,
-    /// What it really moved, in world units a second.
+    /// What it really moved, in world units a second, without what carried
+    /// it.
     pub velocity: Vec3,
+    /// How fast the ground or ladder it is on takes it along: a lift, a ship,
+    /// a raft. In the air it goes on like that. Set it to throw a character.
+    pub carried: Vec3,
+    /// How far the ground turned under it, in degrees around the way up. It
+    /// doesn't turn by itself: add this to where it looks, if it should turn
+    /// along.
+    pub turned: f32,
     /// How fast it is rising (or falling, when negative). Set it to bounce
     /// or stop a fall.
     pub rise: f32,

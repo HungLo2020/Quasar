@@ -146,6 +146,8 @@ pub struct PhysicsWorld {
     config: WorldConfig<DIM>,
     accumulator: f64,
     fixed_steps: u64,
+    /// No bodies at all, for [`Self::walk`].
+    no_bodies: rapier::dynamics::RigidBodySet,
     #[cfg(feature = "events")]
     events: EventQueue,
 }
@@ -164,6 +166,7 @@ impl PhysicsWorld {
             config,
             accumulator: 0.0,
             fixed_steps: 0,
+            no_bodies: rapier::dynamics::RigidBodySet::new(),
             #[cfg(feature = "events")]
             events: EventQueue::new(),
         })

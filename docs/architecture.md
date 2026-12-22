@@ -6,6 +6,31 @@ The optional integrated engine layer (runtime, ECS, world, render graph,
 replication, tools) sits above every crate in this guide and never below it.
 See [the engine layer decision record](engine-layer.md).
 
+## Two ways to use a feature, one implementation
+
+Quasar is modular and opinionated at the same time. The libraries (physics,
+voxels, navigation, sound and so on) do the work and never need entities. The
+[game components](components.md) are the recommended way to build a game:
+scenes, the editor, saves and multiplayer all work through them. Two rules keep
+those from becoming two engines:
+
+1. **A feature is written once, in a library, and the component calls it.** The
+   component holds settings, and its system copies values in and out, picks
+   what to run and when, and reports events. The rules, the maths and the
+   algorithm belong in the library, where a game without entities can call them
+   too.
+2. **What a library gains, its component gains in the same release.** This
+   covers features added for one game's issue. If the component should not have
+   it, the issue or the commit says why.
+
+For example, `quasar_physics::dim3::Vehicle` works out suspension, grip and
+steering. The `Vehicle` component in `quasar-components` holds its settings, and
+the physics systems in `quasar-systems` pass them on.
+
+Things that only make sense with entities, such as the scene tree, `Persistent`
+or replicated components, live in the engine layer alone. Code that only a
+library user needs, such as a raw Rapier handle, stays in the library alone.
+
 ## Ownership
 
 Pong's `main.rs` selects desktop or headless execution. `lib.rs` contains only

@@ -245,6 +245,11 @@ end of light ones are what joints are worst at: make the arm heavy enough
 Eight equal parts of six blocks sag by 1.6 blocks at the end, and by 0.2 with 8
 steps.
 
+**Walking on it.** A `Character` rides a ship as it does any other body, however
+fast that flies or turns. It stays upright: a tilted deck is a slope to it. The
+ship turns under it, so a camera that should turn along adds
+`CharacterState::turned` to where it looks.
+
 **Far away.** Give it a `WorldPosition` and the game a `MovingOrigin`
 ([guide](whole-games.md#very-far-away)), and it is as steady there as at home.
 

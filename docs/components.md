@@ -350,7 +350,8 @@ are thinner than a pixel, such as wires far away, still flicker as they move.
 * A `Body` makes it move: `dynamic` falls and gets pushed, `kinematic` goes
   where its `Velocity` says (doors, moving platforms), `static` stays.
 * `Character` is for what a player or enemy walks with. Set `walk` to the speed
-  it should go and `jump` to jump; it climbs steps and slopes, rides platforms
+  it should go and `jump` to jump; it climbs steps and slopes, rides
+  platforms and ships, keeps their speed when it leaves them (`CharacterState::carried`)
   and pushes bodies. `CharacterState::on_ground` says whether it can jump.
 * `Force` keeps pushing. `Joint` ties a body to the entity it is under in the
   scene: `hinge`, `slider`, `ball`, `rope`, `spring` or `fixed`. A long arm of

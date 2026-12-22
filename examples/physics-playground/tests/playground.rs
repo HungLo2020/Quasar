@@ -113,9 +113,12 @@ fn moving_through_the_sensor_sets_the_trigger_state() {
     let mut world = Playground::new(13);
     let mut entered = false;
     let mut surface_entered_before_center = false;
-    for _ in 0..220 {
+    for tick in 0..220 {
+        // Around the blocks, which would get stuck at the ledge.
+        let aside = tick < 30;
         world.update(PlaygroundInput {
-            forward: 1.0,
+            forward: if aside { 0.0 } else { 1.0 },
+            strafe: if aside { 1.0 } else { 0.0 },
             ..PlaygroundInput::default()
         });
         if world.zone_active() {

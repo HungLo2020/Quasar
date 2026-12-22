@@ -50,6 +50,12 @@ sweeps/sliding, feet coordinates, clearance queries and ray hits without dynamic
 consumes decoded model data; it never implicitly generates mesh colliders.
 See [3D collision architecture](../../docs/collision-3d.md) and Nightwatch for reuse.
 
+### Walking characters
+
+`PhysicsWorld::walk` moves a kinematic body like a person, in 2D and 3D: slopes,
+steps, jumps, moving ground, one-way platforms, ladders, liquids and pushing. See
+[Walking characters](../../docs/physics.md#walking-characters).
+
 ### Vehicles
 
 With `dim3`, `vehicle3::Vehicle` drives a rigid body of yours on wheels or tracks:

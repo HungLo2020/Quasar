@@ -4,12 +4,13 @@ use quasar_animation::{
     Clip, Condition, Interpolation, Keyframe, LoopMode, ParameterValue, StateMachine, Track, Value,
 };
 use quasar_nav::{Grid, GridCell, SearchOptions, SearchOutcome};
-use quasar_physics::dim3::{ActiveEvents, PhysicsWorld, StepConfig, WorldConfig};
-use quasar_physics::rapier3d::control::{CharacterAutostep, KinematicCharacterController};
+use quasar_physics::dim3::{
+    ActiveEvents, PhysicsWorld, StepConfig, WalkState, Walker, WorldConfig,
+};
 use quasar_physics::rapier3d::geometry::{
     ColliderHandle, Group, InteractionGroups, InteractionTestMode,
 };
-use quasar_physics::rapier3d::math::{Pose, Vector};
+use quasar_physics::rapier3d::math::Vector;
 use quasar_physics::rapier3d::pipeline::QueryFilter;
 use quasar_physics::rapier3d::prelude::{
     ColliderBuilder, RigidBodyBuilder, RigidBodyHandle, SharedShape,
@@ -145,12 +146,11 @@ pub struct Playground {
     seed: u64,
     tick: u64,
     physics: PhysicsWorld,
-    controller: KinematicCharacterController,
+    walker: Walker,
     player_body: RigidBodyHandle,
     player_collider: ColliderHandle,
     player_position: Vector,
-    vertical_velocity: f32,
-    grounded: bool,
+    walk: WalkState,
     yaw: f32,
     pitch: f32,
     props: Vec<Prop>,
@@ -183,26 +183,16 @@ impl Playground {
             seed,
             tick: 0,
             physics,
-            controller: KinematicCharacterController {
-                up: Vector::Y,
-                offset: quasar_physics::rapier3d::control::CharacterLength::Absolute(0.01),
-                autostep: Some(CharacterAutostep {
-                    max_height: quasar_physics::rapier3d::control::CharacterLength::Absolute(0.4),
-                    min_width: quasar_physics::rapier3d::control::CharacterLength::Absolute(0.2),
-                    include_dynamic_bodies: false,
-                }),
-                snap_to_ground: Some(
-                    quasar_physics::rapier3d::control::CharacterLength::Absolute(0.25),
-                ),
-                max_slope_climb_angle: 50.0_f32.to_radians(),
-                min_slope_slide_angle: 40.0_f32.to_radians(),
-                ..KinematicCharacterController::default()
+            walker: Walker {
+                max_slope: 50.0,
+                step_height: 0.4,
+                mass: 80.0,
+                ..Walker::default()
             },
             player_body: RigidBodyHandle::invalid(),
             player_collider: ColliderHandle::invalid(),
             player_position: Vector::new(0.0, 1.2, 6.0),
-            vertical_velocity: 0.0,
-            grounded: false,
+            walk: WalkState::default(),
             yaw: 0.0,
             pitch: 0.0,
             props: Vec::new(),
@@ -592,8 +582,8 @@ impl Playground {
             balls,
             blocks: self.props.len() - balls,
             player: self.player_position(),
-            velocity_y: self.vertical_velocity,
-            grounded: self.grounded,
+            velocity_y: self.walk.rise,
+            grounded: self.walk.on_ground,
             awake,
             nearby_props,
             look_hit: self.look_hit,
@@ -613,10 +603,10 @@ impl Playground {
         for value in self.player_position() {
             hasher.write_f32_bits(value);
         }
-        hasher.write_f32_bits(self.vertical_velocity);
+        hasher.write_f32_bits(self.walk.rise);
         hasher.write_f32_bits(self.yaw);
         hasher.write_f32_bits(self.pitch);
-        hasher.write_u8(self.grounded as u8);
+        hasher.write_u8(self.walk.on_ground as u8);
         for prop in &self.props {
             let body = &self.physics.bodies[prop.body];
             let position = body.translation();
@@ -670,67 +660,20 @@ impl Playground {
             wish[0] /= length;
             wish[2] /= length;
         }
-        if self.grounded && self.vertical_velocity <= 0.0 {
-            self.vertical_velocity = 0.0;
-        } else {
-            self.vertical_velocity -= 9.81 * dt;
+        self.walker.walk = Vector::from_array(wish) * MOVE_SPEED;
+        if input.jump && self.walk.on_ground {
+            self.walk.jump = JUMP_SPEED;
         }
-        if input.jump && self.grounded {
-            self.vertical_velocity = JUMP_SPEED;
+        if self.player_position.y < -8.0 {
+            // It fell out of the world.
+            self.walk = WalkState::default();
+            let start = Vector::new(0.0, 1.2, 6.0);
+            self.physics.bodies[self.player_body].set_translation(start, true);
         }
-        let desired = Vector::new(
-            wish[0] * MOVE_SPEED * dt,
-            self.vertical_velocity * dt,
-            wish[2] * MOVE_SPEED * dt,
-        );
-        let shape = self.physics.colliders[self.player_collider]
-            .shared_shape()
-            .clone();
-        let filter = QueryFilter::default()
-            .exclude_collider(self.player_collider)
-            .exclude_rigid_body(self.player_body)
-            .exclude_sensors();
-        let mut collisions = Vec::new();
-        let movement = {
-            let queries = self.physics.query_pipeline_with_filter(filter);
-            self.controller.move_shape(
-                dt,
-                &queries,
-                &*shape,
-                &Pose::from_translation(self.player_position),
-                desired,
-                |collision| collisions.push(collision),
-            )
-        };
-        let mut new_position = self.player_position + movement.translation;
-        if new_position.y < -8.0 {
-            new_position = Vector::new(0.0, 1.2, 6.0);
-            self.vertical_velocity = 0.0;
-        }
-        self.player_position = new_position;
-        self.grounded = movement.grounded;
-        if self.grounded && self.vertical_velocity < 0.0 {
-            self.vertical_velocity = 0.0;
-        }
-        self.physics.bodies[self.player_body].set_next_kinematic_translation(new_position);
-
-        if !collisions.is_empty() {
-            let raw = self.physics.raw_mut();
-            let dispatcher = raw.narrow_phase.query_dispatcher();
-            let mut queries = raw.broad_phase.as_query_pipeline_mut(
-                dispatcher,
-                &mut raw.bodies,
-                &mut raw.colliders,
-                filter,
-            );
-            self.controller.solve_character_collision_impulses(
-                dt,
-                &mut queries,
-                &*shape,
-                80.0,
-                &collisions,
-            );
-        }
+        self.physics
+            .walk(self.player_collider, &self.walker, &mut self.walk, |_| {
+                false
+            });
 
         self.physics.step_fixed();
         self.player_position = self.physics.bodies[self.player_body].translation();
