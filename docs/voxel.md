@@ -379,8 +379,9 @@ same as smooth baked light. As baked light it shows with
 Your own programs get the same light in every chunk, moving or not, baked or
 not: `in.light` (block and sky light) and `surface_light(in, normal)` (red,
 green, blue and sky light on the spot that is drawn). Programs in GLSL or
-SPIR-V find it in the storage buffer at binding 11 of group 0; `pass.rs` has
-the layout.
+SPIR-V read the storage buffer at binding 11 of group 0: words 6 and 7 of an
+instance are one more than the place of its first word there (0 for baked
+light) and the edge of the chunk. `LightBrick::words` tells what is in them.
 
 ### Game vertex formats
 

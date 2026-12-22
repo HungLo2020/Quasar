@@ -149,6 +149,8 @@ pub struct CodePanels {
     term_rect: Option<quasar_ui::Rect>,
     /// Status shown in the workbench status line.
     pub status: Option<String>,
+    /// The last message of a build that went there.
+    build_seen: String,
 }
 
 impl Default for CodePanels {
@@ -168,6 +170,7 @@ impl Default for CodePanels {
             code_rect: None,
             term_rect: None,
             status: None,
+            build_seen: String::new(),
         }
     }
 }
@@ -1435,6 +1438,13 @@ impl CodePanels {
         self.term_rect = self.parts.term.and_then(|n| node_rect(ui, n));
         let ws = workspace(editor);
         ws.poll();
+        // Also of a build that a script or a remote connection began.
+        if ws.build_status != self.build_seen {
+            self.build_seen.clone_from(&ws.build_status);
+            if !ws.build_status.is_empty() {
+                self.status = Some(ws.build_status.clone());
+            }
+        }
         if !ws.files.is_empty() {
             crate::code::lsp::ensure(ws);
         }

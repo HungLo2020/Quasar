@@ -13,6 +13,7 @@
 //! * [`codec`]: a chunk-column codec for `quasar-world` stores.
 //! * [`conformance`]: a kit games run from their own tests to check their
 //!   section policy and light rules against independent references.
+//! * [`grids`]: saving moving grids and sharing them with other players.
 //! * `live` (feature `live`): a running block world that loads, lights,
 //!   meshes and edits the chunks around its viewers.
 //! * [`sculpt`]: a round or square brush that adds, removes, paints and
@@ -25,6 +26,7 @@ pub mod conformance;
 mod covered;
 pub mod generate;
 pub mod grid_light;
+pub mod grids;
 pub mod light;
 #[cfg(feature = "live")]
 pub mod live;
