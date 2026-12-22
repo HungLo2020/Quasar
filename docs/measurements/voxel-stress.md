@@ -33,11 +33,14 @@ At radius 32 the tall world holds about 3,700 columns, 88,000 chunks and
 
 | Problem | Before | After | Fix |
 |---|---|---|---|
-| Heap at radius 32 (tall) | 5,469 MB | 73-107 MB | Headless runs and the desktop benchmark settled the whole view before anything took the meshes, so every CPU-side quad (about 120 bytes each) piled up. `BlockWorld::settle_with` hands meshes to the renderer (or drops them) as they finish. |
+| Heap at radius 32 (tall) | 5,469 MB | 73-107 MB | Headless runs and the desktop benchmark settled the whole view before anything took the meshes, so every CPU-side quad (about 120 bytes each) piled up. `BlockWorld::settle_with` (now `Voxels::settle_with`) hands meshes to the renderer (or drops them) as they finish. |
 | Initial load, radius 32 (tall) | 28.1 s | 14.4 s | Light: a new column seeded every side cell of its open sky and every lit cell of its neighbours' facing walls, re-flooding sky that was already 15. Seeds now go in only where the cell across the face would actually rise. Same light, checked against a full recompute. Light time per column fell 3.4x. |
 | Worst tick while flying, radius 32 (tall) | 22.4 ms (p99) | 7.3 ms (p99) | Three causes: generation blocked the tick (`quasar_voxel::GenerationQueue` now builds chunks on the job pool and the game lights finished columns within a 3 ms budget); every unload sorted all 88,000 chunk coordinates (`Volume::evict_generated` no longer sorts, and `evict_generated_at` drops just the chunks that left); mesh scheduling did five set lookups per waiting chunk every tick (now once per column). |
 | Connectivity masks | per-cell palette decode | one storage pass | `chunk_connectivity` reads the chunk with `Storage::for_each`. |
 | Dedicated server heap | 166 MB | 3.6 MB | The server meshed every chunk and kept the geometry it never draws. `BlockWorld::meshing = false` skips it. |
+
+Later, `Voxels` got a limit on how much geometry waits to be made, which
+took the heap of `tall world radius 16, flying` to 69 MB.
 
 Mean tick while flying at radius 32 went from 4.5 ms to 2.6 ms; at radius
 16 the p99 is about 6-7 ms.
@@ -63,6 +66,23 @@ many passes as needed. Each edit used to copy the whole structure first,
 and the surface was found again from scratch on every paint. Edits now
 apply in place (a refused cell rolls back), and the surface set is kept up
 to date by each edit. Workbench frames stay under 0.1 ms.
+
+### The whole world in place
+
+The editor also edits block worlds where they are, with the
+game's own terrain and light. The same test does that in the tall world
+(2026-12-22, release build):
+
+| | |
+|---|---|
+| Open the world | 2 ms |
+| `voxel.place`, `undo`, p99 | 0.04 ms |
+| `voxel.sculpt`, radius 5, p99 | 0.4 ms (undo 0.1 ms) |
+| Empty a 4 x 4 shaft from bottom to top | 3.3 ms (undo 0.3 ms) |
+| Save | 19 ms |
+
+It fails when one block takes 5 ms, a brush stroke longer than a frame at
+60 Hz, or the shaft 100 ms, also in a debug build.
 
 ## Cave culling
 

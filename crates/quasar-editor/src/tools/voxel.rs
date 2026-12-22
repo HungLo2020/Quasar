@@ -41,7 +41,7 @@ pub use quasar_voxel_world::sculpt::{Brush, MAX_RADIUS, Mode};
 pub use structure::StructureDoc;
 pub use world::WorldDoc;
 
-use super::{cell_arg, doc_path, setting, vec3_arg, wire_box};
+use super::{cell_arg, doc_path, setting, vec3_arg};
 use crate::docs::{Document, DocumentKind, clean_path};
 use crate::plugin::{EditorPlugin, Panel, PanelItem, ToolInput, ViewportTool};
 use crate::state::{PlayMode, ViewMode};

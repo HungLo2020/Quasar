@@ -189,8 +189,8 @@ pub mod prelude {
     pub use quasar_systems::ui::{UiPlugin, UiScreen, UiSystems};
     #[cfg(feature = "voxel-world")]
     pub use quasar_systems::voxel::{
-        BlockSet, VoxelLoading, VoxelPlugin, VoxelProblem, VoxelSetup, VoxelSystems, VoxelTerrains,
-        VoxelViewer, VoxelWorld, Voxels,
+        BlockSet, VoxelLoading, VoxelOutline, VoxelPlugin, VoxelProblem, VoxelSetup, VoxelSystems,
+        VoxelTerrains, VoxelViewer, VoxelWorld, Voxels,
     };
     #[cfg(feature = "test")]
     pub use quasar_test::{InputScript, LockStep, ScriptedInputPlugin, VerifyExt, run_until};

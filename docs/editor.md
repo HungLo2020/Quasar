@@ -26,7 +26,7 @@ Nothing the editor saves is binary or private to it:
 | File | Format |
 |---|---|
 | Scenes and prefabs (`.scene.json`) | JSON, one field per line, in a stable order |
-| Tile maps (`.tmj`, `.tilemap.json`), voxel structures (`.structure.json`), brush maps, animation clips (`.clip.json`) | JSON |
+| Tile maps (`.tmj`, `.tilemap.json`), what was built in block worlds (`.world.json`), voxel structures (`.structure.json`), brush maps, animation clips (`.clip.json`) | JSON |
 | Project settings (`quasar.toml`) | TOML |
 | Code | Rust source |
 | Recovery copies and the reload session (`.quasar/`) | the same JSON; safe to delete, ignored by git |
@@ -491,9 +491,13 @@ A project's editor gets the ones it enables automatically.
 | Feature | Files | Actions | Tool |
 |---|---|---|---|
 | `tilemap` | `.tmj` (Tiled), `.tilemap.json` | `tilemap.paint`, `.erase`, `.fill`, `.flood`, `.pick`, `.select`, `.copy`, `.delete`, `.layer`, `.layer.add`, `.layer.remove`, `.layer.move`, `.object.add`, `.object.set`, `.object.remove`, `.property`, `.info` (see below) | Paint, Erase, Rect, Fill, Pick and Select modes; in Paint, drag paints, Shift erases, Ctrl+drag fills a rectangle |
-| `voxel` | `.structure.json` (`quasar_voxel_world::structure`) | `voxel.create`, `voxel.place`, `voxel.remove`, `voxel.fill`, `voxel.sculpt` | Voxel: click places against a face, Shift+click removes, drag fills a box, Ctrl+drag clears one. Sculpt: drag stamps a sphere or cube brush along the pointer (mode add, remove, paint or smooth; Shift removes, Ctrl smooths) |
+| `voxel` | a scene's [block worlds](block-worlds.md#in-the-editor) (`.world.json`) and `.structure.json` (`quasar_voxel_world::structure`) | `voxel.open`, `voxel.create`, `voxel.place`, `voxel.remove`, `voxel.fill`, `voxel.sculpt`, `voxel.restore`, `voxel.copy`, `voxel.stamp`, `voxel.inspect` | Voxel: click places against a face, Shift+click removes, drag fills a box, Ctrl+drag clears one. Sculpt: drag stamps a sphere or cube brush along the pointer (mode add, remove, paint or smooth; Shift removes, Ctrl smooths). Copy: drag over an area. Stamp: click to put it down |
 | `brush` | `quasar-brush` maps (`.brush.json`, or `doc.open` with `kind: "brush-map"`) | `brush.create`, `brush.add`, `brush.move`, `brush.resize`, `brush.delete`, `brush.set`, `brush.insert` | drag adds a box, click selects, Shift+drag moves, Ctrl+click deletes |
 | `animation` | `.clip.json` (`quasar-animation` clips) | `timeline.key`, `timeline.key.delete`, `timeline.key.move`, `timeline.duration`, `timeline.seek`, `timeline.sample` | a Timeline panel with a playhead and per-track keys |
+
+The voxel tools work on the block world of the scene, or on a structure file
+while one is the active document. `path` or `node` in an action names another.
+Lines in the viewport show where a click will land.
 
 `voxel.sculpt {center | centers, radius?, mode?, shape?, block?}` shapes
 terrain-like structures in one undoable stroke: `add` fills empty cells in
@@ -523,7 +527,7 @@ Every edit is validated by the content's own crate (`Map::set_tiles`,
 The gates are content made only by actions from a script:
 `examples/voxel-blocks/tests/editor.rs` builds
 `assets/structures/hut.structure.json` from `tests/editor/hut.actions` and
-stamps it into the game's world (`BlockWorld::stamp`), and
+stamps it into the game's world (`Voxels::stamp`), and
 `examples/nightwatch/tests/editor.rs` builds `assets/maps/outpost.json`
 from `tests/editor/outpost.actions` and traces it like the compound.
 `QUASAR_BLESS=1` rewrites the committed files after a script changes.

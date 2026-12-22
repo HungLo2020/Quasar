@@ -66,7 +66,7 @@ made on.
 [spatial indexing](spatial.md), [navigation](nav.md),
 [animation](animation.md)
 
-**Voxels:** [overview](voxel.md), [specification](voxel-spec.md),
+**Voxels:** [block worlds](block-worlds.md), [the crates](voxel.md), [specification](voxel-spec.md),
 [world-model backend](voxel-world.md), [brush backend](brush.md)
 
 ## Project records

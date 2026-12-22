@@ -64,6 +64,10 @@ quasar-voxel-world = { workspace = true, optional = true, features = ["live"] }
 quasar-render-voxel = { workspace = true, optional = true }
 png.workspace = true
 
+[[example]]
+name = "own_step"
+required-features = ["standard"]
+
 [dev-dependencies]
 tempfile.workspace = true
 quasar-input.workspace = true
