@@ -72,6 +72,7 @@
 //!
 //! With a [`crate::Composer`], [`crate::Composer::set_post`] routes every
 //! feature into the scene target and runs the pipeline after them.
+use crate::mips::MipBuilder;
 use crate::{FeatureContext, FeatureOutput, FeatureStats};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, error, texture_2d};
 use quasar_math::{DMat4, DVec3, Mat4};
@@ -821,28 +822,6 @@ fn quasar_world(uv: vec2<f32>, depth: f32) -> vec3<f32> {
 /// First binding after the uniform and the three samplers.
 const FIRST_BINDING: u32 = 4;
 
-/// Builds each level of a mip chain from the one above (2x2 average).
-const DOWNSAMPLE: &str = r#"
-@group(0) @binding(0) var src: texture_2d<f32>;
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-}
-@fragment
-fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let size = vec2<i32>(textureDimensions(src));
-    let base = vec2<i32>(position.xy) * 2;
-    var sum = vec4<f32>(0.0);
-    for (var y = 0; y < 2; y++) {
-        for (var x = 0; x < 2; x++) {
-            sum += textureLoad(src, min(base + vec2<i32>(x, y), size - 1), 0);
-        }
-    }
-    return sum * 0.25;
-}
-"#;
-
 /// The option constants every pass and program sees.
 fn option_constants(options: &[OptionDesc]) -> String {
     let mut out = String::new();
@@ -1045,8 +1024,7 @@ pub struct DataPipeline {
     inputs: Buffer,
     samplers: [Sampler; 3],
     shadow_sampler: Sampler,
-    downsample: Option<(ShaderModule, BindGroupLayout, PipelineLayout)>,
-    downsample_pipelines: Vec<(TextureFormat, RenderPipeline)>,
+    mips: MipBuilder,
     shadow: Option<TextureView>,
     scene: Option<Scene>,
     options_dirty: bool,
@@ -1311,8 +1289,7 @@ impl DataPipeline {
             inputs,
             samplers,
             shadow_sampler,
-            downsample: None,
-            downsample_pipelines: Vec::new(),
+            mips: MipBuilder::default(),
             shadow: None,
             scene: None,
             options_dirty: false,
@@ -1661,98 +1638,10 @@ impl DataPipeline {
         if t.desc.ping_pong { 1 - t.current } else { 0 }
     }
 
-    fn downsample_pipeline(&mut self, gpu: &Gpu, format: TextureFormat) -> RenderPipeline {
-        if let Some((_, p)) = self.downsample_pipelines.iter().find(|(f, _)| *f == format) {
-            return p.clone();
-        }
-        let d = &gpu.device;
-        let (module, _, layout) = self.downsample.get_or_insert_with(|| {
-            let module = d.create_shader_module(ShaderModuleDescriptor {
-                label: Some("pipeline mipmaps"),
-                source: ShaderSource::Wgsl(DOWNSAMPLE.into()),
-            });
-            let group = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
-                label: Some("pipeline mipmaps"),
-                entries: &[layout_entry(
-                    0,
-                    BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: false },
-                        view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                )],
-            });
-            let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
-                label: Some("pipeline mipmaps"),
-                bind_group_layouts: &[Some(&group)],
-                immediate_size: 0,
-            });
-            (module, group, layout)
-        });
-        let pipeline = d.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("pipeline mipmaps"),
-            layout: Some(layout),
-            vertex: VertexState {
-                module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(FragmentState {
-                module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        self.downsample_pipelines.push((format, pipeline.clone()));
-        pipeline
-    }
-
     fn build_mips(&mut self, gpu: &Gpu, encoder: &mut CommandEncoder, index: usize) {
-        let format = self.targets[index].format;
-        let pipeline = self.downsample_pipeline(gpu, format);
-        let group_layout = &self.downsample.as_ref().expect("made above").1;
         let t = &self.targets[index];
         let copy = &t.copies.as_ref().expect("allocated").2[t.current];
-        for level in 1..copy.levels.len() {
-            let group = gpu.device.create_bind_group(&BindGroupDescriptor {
-                label: Some("pipeline mipmaps"),
-                layout: group_layout,
-                entries: &[BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(&copy.levels[level - 1]),
-                }],
-            });
-            let mut rp = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("pipeline mipmaps"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &copy.levels[level],
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::BLACK),
-                        store: StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            rp.set_pipeline(&pipeline);
-            rp.set_bind_group(0, &group, &[]);
-            rp.draw(0..3, 0..1);
-        }
+        self.mips.build(gpu, encoder, t.format, &copy.levels);
     }
 
     fn write_inputs(&mut self, gpu: &Gpu, width: u32, height: u32) -> GraphicsResult<()> {

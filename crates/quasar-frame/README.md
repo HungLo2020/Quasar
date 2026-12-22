@@ -17,6 +17,10 @@ directory)` keeps them for the next, so the driver compiles each shader once per
 machine. Only Vulkan has one (`None` elsewhere). A damaged file, or one from
 another driver, is ignored. Use a directory in the user's own cache folder.
 
+`split_combined_samplers(&words, place)` rewrites SPIR-V from GLSL so that each
+`sampler2D` is a texture and a sampler, which wgpu needs. The texture keeps its
+binding number and `place` says where the sampler goes.
+
 `RenderTarget` contains native color/depth views, format and dimensions. Both
 renderers accept the same target and device. Prepare native command buffers,
 order them with application-created buffers, and submit with `gpu.queue.submit`.

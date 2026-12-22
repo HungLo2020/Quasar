@@ -16,6 +16,9 @@ features from any renderer, from one extracted snapshot.
   composer is built on that thread, so features need not be `Send`.
 * `pipeline`: data-defined full-screen pass pipelines (shader packs)
   loaded from JSON and WGSL, run after the features.
+* `passes`: full-screen passes with the game's own programs, binding
+  numbers and uniform bytes: SPIR-V (feature `spirv`), a naga module or
+  WGSL. For shaders that already exist, such as GLSL packs.
 * `runtime` (feature): `Extract` systems fill `runtime::Extracted`,
   the `Render` schedule composes it inline or on the submit thread.
 * `standard` (feature): `StandardRenderPlugin` draws the scene components
