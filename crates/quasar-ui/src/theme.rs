@@ -152,6 +152,80 @@ impl Theme {
         }
     }
 
+    /// The light counterpart of [`Theme::modern`].
+    pub fn light() -> Self {
+        Self {
+            name: "light".into(),
+            background: Color::rgb(243, 244, 247),
+            panel: Color::rgb(252, 252, 253),
+            panel_alt: Color::rgb(234, 236, 241),
+            text: Color::rgb(27, 31, 38),
+            dim_text: Color::rgb(88, 96, 110),
+            accent: Color::rgb(20, 96, 190),
+            focus: Color::rgb(20, 96, 190),
+            disabled: Color::rgb(150, 156, 166),
+            button: Color::rgb(222, 226, 233),
+            button_hover: Color::rgb(208, 215, 226),
+            button_active: Color::rgb(178, 200, 230),
+            selection: Color::rgb(190, 214, 246),
+            track: Color::rgb(255, 255, 255),
+            fill: Color::rgb(20, 96, 190),
+            danger: Color::rgb(186, 40, 52),
+            overlay: Color::rgba(0, 0, 0, 90),
+            ..Self::modern()
+        }
+    }
+
+    /// A theme for a desktop program: dark or light as the desktop is, with
+    /// its accent colour if it has one. `quasar-desktop`'s `Appearance` says
+    /// both.
+    pub fn for_desktop(dark: bool, accent: Option<Color>) -> Self {
+        let theme = if dark { Self::modern() } else { Self::light() };
+        // A window has nothing behind it to show through.
+        let solid = Self {
+            background: theme.background.with_alpha(255),
+            panel: theme.panel.with_alpha(255),
+            panel_alt: theme.panel_alt.with_alpha(255),
+            ..theme
+        };
+        match accent {
+            Some(accent) => solid.with_accent(accent),
+            None => solid,
+        }
+    }
+
+    /// This theme with another accent colour. The accent is moved toward the
+    /// text colour as far as it takes to read it on a panel (a contrast of
+    /// 4.5), and selections stay pale enough for text.
+    #[must_use]
+    pub fn with_accent(mut self, accent: Color) -> Self {
+        let mut readable = accent.with_alpha(255);
+        for _ in 0..20 {
+            let worst = Self::contrast_ratio(readable, self.panel)
+                .min(Self::contrast_ratio(readable, self.panel_alt));
+            if worst >= 4.5 {
+                break;
+            }
+            readable = readable.lerp(self.text, 0.1);
+        }
+        let pale = |amount: f32, text: Color| {
+            let mut color = self.panel.with_alpha(255).lerp(accent, amount);
+            for _ in 0..20 {
+                if Self::contrast_ratio(text, color) >= 4.5 {
+                    break;
+                }
+                color = color.lerp(self.panel, 0.1);
+            }
+            color.with_alpha(255)
+        };
+        self.selection = pale(0.4, self.text);
+        self.button_active = pale(0.5, self.text);
+        self.accent = readable;
+        self.fill = readable;
+        self.focus = readable;
+        self
+    }
+
     pub fn color(&self, style: TextStyle) -> Color {
         match style {
             TextStyle::Body | TextStyle::Heading => self.text,
@@ -185,5 +259,51 @@ impl Theme {
         let first = luminance(foreground);
         let second = luminance(background);
         (first.max(second) + 0.05) / (first.min(second) + 0.05)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_accent_stays_readable_in_both_schemes() {
+        let accents = [
+            (255, 255, 0),
+            (255, 255, 255),
+            (0, 0, 0),
+            (61, 174, 233),
+            (0, 0, 255),
+            (230, 97, 0),
+        ];
+        for dark in [false, true] {
+            let plain = [None];
+            let chosen = accents.map(|(r, g, b)| Some(Color::rgb(r, g, b)));
+            for accent in plain.into_iter().chain(chosen) {
+                let theme = Theme::for_desktop(dark, accent);
+                let on = |text, back| {
+                    let ratio = Theme::contrast_ratio(text, back);
+                    assert!(
+                        ratio >= 4.5,
+                        "{accent:?} dark {dark}: {text:?} on {back:?} {ratio}"
+                    );
+                };
+                for back in [theme.background, theme.panel, theme.panel_alt] {
+                    on(theme.text, back);
+                    on(theme.dim_text, back);
+                }
+                for back in [
+                    theme.selection,
+                    theme.button,
+                    theme.button_hover,
+                    theme.button_active,
+                    theme.track,
+                ] {
+                    on(theme.text, back);
+                }
+                on(theme.accent, theme.panel);
+                on(theme.accent, theme.panel_alt);
+            }
+        }
     }
 }

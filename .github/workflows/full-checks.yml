@@ -100,7 +100,7 @@ jobs:
             pkg-config libxkbcommon-dev libxkbcommon-x11-0 libasound2-dev libwayland-dev \
             libx11-dev libxrandr-dev libxi-dev libxcursor-dev libvulkan-dev libudev-dev \
             mesa-vulkan-drivers libegl1 libgles2 libgl1-mesa-dri \
-            xvfb x11-utils xdotool x11-xkb-utils \
+            dbus xvfb x11-utils xdotool x11-xkb-utils \
             pulseaudio pulseaudio-utils
       - uses: Swatinem/rust-cache@v2
         with:

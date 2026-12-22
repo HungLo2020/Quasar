@@ -160,7 +160,8 @@ to `WindowEvents`.
 
 ## Desktop programs
 
-A launcher or an editor sits open for hours with nothing to do.
+A launcher or an editor sits open for hours with nothing to do. (For themes,
+fonts and file pickers see [Desktop programs](desktop-programs.md).)
 `AppConfig::for_program(window)` sets the runner up for that: no fixed ticks,
 drawing only on request, and `FramePacing::Idle`. An untouched window then runs
 no frames and uses no CPU. A frame runs when

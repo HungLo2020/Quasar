@@ -44,6 +44,8 @@ pub use quasar_components as components;
 pub use quasar_config as config;
 #[cfg(feature = "core")]
 pub use quasar_core as core;
+#[cfg(feature = "desktop-services")]
+pub use quasar_desktop as desktop_services;
 #[cfg(feature = "diagnostics")]
 pub use quasar_diagnostics as diagnostics;
 #[cfg(feature = "editor")]

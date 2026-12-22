@@ -797,6 +797,31 @@ impl GameWindow {
         &self.screen_reader
     }
 
+    /// Whether the system draws windows dark. Known on Windows and macOS, and
+    /// winit's `WindowEvent::ThemeChanged` reports a change. Linux desktops
+    /// say it through their portal instead (`quasar_desktop::Appearance`), so
+    /// this is `None` there.
+    pub fn dark(&self) -> Option<bool> {
+        self.window
+            .theme()
+            .map(|theme| theme == winit::window::Theme::Dark)
+    }
+    /// This window's name for the desktop portal, so that a file picker opens
+    /// over it (`quasar_desktop::PickRequest::parent`). `None` on Wayland and
+    /// where there is no portal.
+    pub fn portal_parent(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            match self.window.window_handle().ok()?.as_raw() {
+                RawWindowHandle::Xlib(handle) => Some(format!("x11:{:x}", handle.window)),
+                RawWindowHandle::Xcb(handle) => Some(format!("x11:{:x}", handle.window)),
+                _ => None,
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
     pub fn native(&self) -> &Window {
         &self.window
     }

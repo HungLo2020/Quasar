@@ -282,7 +282,10 @@ editing model.
 ## Themes and accessibility primitives
 
 `Theme::retro()` (pixel-art palette, 14 px body, 24 px rows) and
-`Theme::modern()` (16 px body, 30 px rows, blue accent) are ready-made palettes.
+`Theme::modern()` (16 px body, 30 px rows, blue accent) are ready-made palettes,
+and `Theme::light()` is the light counterpart of `modern`. `Theme::for_desktop`
+follows the desktop's dark/light setting and accent colour; see
+[Desktop programs](desktop-programs.md#dark-light-and-the-accent-colour).
 Every colour, font size, row height, padding, gap, border and focus width is a
 public field; games can build a custom theme without forking widgets.
 
