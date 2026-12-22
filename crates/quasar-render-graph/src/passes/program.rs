@@ -21,6 +21,8 @@ pub(super) enum Resource {
     },
     Storage {
         read_only: bool,
+        /// The least number of bytes.
+        size: u32,
     },
 }
 
@@ -148,10 +150,17 @@ pub(super) fn stage(
         });
     }
     let module = quasar_frame::validation_scope(gpu, || {
-        gpu.device.create_shader_module(ShaderModuleDescriptor {
+        let desc = ShaderModuleDescriptor {
             label: Some(label),
             source: ShaderSource::Naga(Cow::Owned(module)),
-        })
+        };
+        if shader.trusted {
+            let checks = ShaderRuntimeChecks::unchecked();
+            // SAFETY: `PassShader::trusted` asks the game to vouch for it.
+            unsafe { gpu.device.create_shader_module_trusted(desc, checks) }
+        } else {
+            gpu.device.create_shader_module(desc)
+        }
     })?;
     Ok(Stage {
         module,
@@ -166,8 +175,9 @@ fn resource(module: &ir::Module, variable: &ir::GlobalVariable) -> GraphicsResul
         (ir::AddressSpace::Uniform, ty) => Resource::Uniform {
             size: ty.size(module.to_ctx()),
         },
-        (ir::AddressSpace::Storage { access }, _) => Resource::Storage {
+        (ir::AddressSpace::Storage { access }, ty) => Resource::Storage {
             read_only: !access.contains(ir::StorageAccess::STORE),
+            size: ty.size(module.to_ctx()),
         },
         (_, ir::TypeInner::Sampler { .. }) => Resource::Sampler,
         (

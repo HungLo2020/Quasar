@@ -457,7 +457,9 @@ owning geometry, instances and grid transforms; the pass brings the rest:
   three layers. The variant is a small number the game picks per
   `EncodedLayer` (`with_variant(n)`, default 0), and a chunk may hold several
   per layer. A variant without an entry uses the layer's program; one listed
-  with `None` is not drawn. `Layer::Custom` layers get their programs here
+  with `None` is not drawn. Variants with equal programs and render state
+  cost nothing extra: neighbours in the draw order share a draw call as if
+  they were one variant. `Layer::Custom` layers get their programs here
   and are drawn by a `sequence` only.
 - `face_order`: with `order` or `sequence`, the order of a chunk's
   face-direction groups (default `-X, +X, -Y, +Y, -Z, +Z`; quads facing any

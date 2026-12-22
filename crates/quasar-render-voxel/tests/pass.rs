@@ -747,6 +747,65 @@ fn neighbouring_draws_share_a_call_and_keep_the_games_order() {
     assert!(images[0][0] != images[0][1], "the order shows");
 }
 
+/// Material classes that a game lists apart but draws alike cost nothing.
+#[test]
+#[ignore = "requires Vulkan"]
+fn variants_with_equal_programs_share_calls() {
+    const CHUNKS: i32 = 2000;
+    const VARIANTS: u8 = 6;
+    let gpu = Gpu::headless().unwrap();
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let mut renderer = flat_renderer(&gpu, CullMode::Auto);
+    let batches = renderer.uses_gpu_culling();
+    let mut sequence = Vec::new();
+    for x in 0..CHUNKS {
+        let chunk = ChunkKey::new(GRID, IVec3::new(x, 0, 0));
+        let layers: Vec<_> = (0..VARIANTS).map(|v| square(Layer::Opaque, v)).collect();
+        let place = ChunkPlacement::new(IVec3::ZERO);
+        renderer
+            .upload_encoded(&gpu, chunk, place, &layers)
+            .unwrap();
+        sequence.extend((0..VARIANTS).map(|variant| DrawStep {
+            chunk,
+            layer: Layer::Opaque,
+            variant,
+        }));
+    }
+    let mut pass = VoxelGeometryPass::new("classes", camera());
+    pass.shading = unlit();
+    pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+    pass.sequence = Some(sequence);
+    let own = |variant, program| LayerVariant {
+        layer: Layer::Opaque,
+        variant,
+        program: Some(program),
+    };
+    pass.variants = (0..VARIANTS)
+        .map(|v| own(v, paint("1.0, 0.0, 0.0, 1.0")))
+        .collect();
+    let mut calls = |pass: &VoxelGeometryPass| {
+        let stats = run(&gpu, &mut renderer, pass);
+        assert_eq!(draws(&stats), CHUNKS as usize * usize::from(VARIANTS));
+        let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+        (stats.indirect_batches, pixel(&rgba, 32, 32))
+    };
+    let expect = |count| if batches { count } else { 0 };
+    // One call for each page of geometry: a handful.
+    let (alike, shown) = calls(&pass);
+    assert_eq!(shown, RED);
+    assert!((expect(1)..=expect(4)).contains(&alike), "{alike} calls");
+
+    // A program of its own, or other render state, takes a call of its own.
+    pass.variants[5] = own(5, paint("0.0, 1.0, 0.0, 1.0"));
+    let (split, shown) = calls(&pass);
+    assert_eq!(shown, GREEN);
+    assert!(split >= expect(CHUNKS as usize), "{split} calls");
+    let mut blended = paint("1.0, 0.0, 0.0, 1.0");
+    blended.blend = vec![Some(BlendState::ALPHA_BLENDING)];
+    pass.variants[5] = own(5, blended);
+    assert!(calls(&pass).0 >= expect(CHUNKS as usize));
+}
+
 #[cfg(feature = "glsl")]
 #[test]
 #[ignore = "requires Vulkan"]
