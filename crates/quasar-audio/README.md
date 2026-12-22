@@ -2,8 +2,9 @@
 
 Independent Quasar audio: WAV/Ogg decoding, deterministic mixing, buses and
 voice groups, voice limits, scheduled playback, spatialization, procedural
-sources, HRTF, surround output, streaming Ogg, offline PCM/WAV rendering and an
-optional native backend (PulseAudio/PipeWire on Linux, CPAL everywhere).
+sources, HRTF, surround output, streaming Ogg, offline PCM/WAV rendering, and
+real-time output through a device (PulseAudio/PipeWire on Linux, CPAL
+everywhere) or to nobody.
 
 The crate depends only on `crossbeam-channel`, `hound`, `lewton`, and optionally
 `cpal` and, on Linux and FreeBSD, `libloading` (and `serde`/`quasar-storage` for the `settings` adapter). It has no
@@ -21,8 +22,8 @@ quasar-audio = { path = "../Quasar/crates/quasar-audio" }
 # quasar-audio = { path = "...", features = ["settings"] }
 ```
 
-`native` is on by default and adds CPAL and the PulseAudio backend. Offline rendering works with
-`default-features = false`. The `settings` feature is independent of `native`.
+`native` is on by default and adds CPAL and the PulseAudio backend. Offline rendering and the
+[silent output](#without-a-device) work with `default-features = false`. The `settings` feature is independent of `native`.
 A game on the engine layer adds `Sound` components to its entities instead
 ([guide](../../docs/components.md#sound)).
 
@@ -59,8 +60,28 @@ let handle = engine.play(clip, PlaybackConfig { bus: sfx, ..Default::default() }
 // engine.set_voice_paused(&handle, true)?;
 ```
 
-Without a device, use `Mixer`/`OfflineRenderer`; `AudioEngine::open` returns
-an error rather than fabricating playback.
+### Without a device
+
+`AudioEngine::open` returns an error when no device opens. For tests, build
+machines and headless tools there is the silent output, the same engine with
+nobody listening:
+
+```rust
+let engine = AudioEngine::silent(EngineConfig::default())?; // or `backend: AudioBackend::Silent`
+```
+
+It mixes at the pace of a device and drops the samples: voices end when they
+would have, streams are read at real speed and `play_at` counts frames as usual.
+It is 48 kHz stereo in blocks of 10 ms unless the configuration says otherwise,
+and `is_silent()` tells it apart. It opens no sound library. Linux builds with
+`native` still need ALSA's library to start; without that feature `AudioEngine`
+has only this output and needs none.
+
+A game that should also run without sound sets `silent_fallback: true`.
+`open_or_default` and `reopen` then end up silent when no device opens, and
+`reopen` looks for a device again each time.
+
+To render faster than real time, use `Mixer` or `OfflineRenderer`.
 
 ## Devices
 
@@ -75,6 +96,7 @@ own id. `AudioEngine::open(Some(name), ...)` takes either; save the id.
 | `Auto` (default) | On Linux and FreeBSD, the sound server if one runs, else ALSA. Elsewhere CPAL. |
 | `Pulse` | PulseAudio, or PipeWire through its PulseAudio service. `libpulse.so.0` is opened at run time: nothing to link, and a machine without it still starts the game. |
 | `Cpal` | WASAPI, Core Audio or ALSA. |
+| `Silent` | Nothing: see [without a device](#without-a-device). |
 
 `AudioBackend::devices` and `default_device` ask one system. `EngineConfig::channels`
 is `None` for the device's own layout, so a 5.1 or 7.1 device gets 5.1 or 7.1

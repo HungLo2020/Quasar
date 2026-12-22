@@ -198,7 +198,7 @@ fn dense_grid_traversal_matches_the_reference() {
     let mut centre = IVec3::ZERO;
     for round in 0..40 {
         // The loaded region moves (streaming), sometimes far (a teleport),
-        // and stray chunks far away force slot collisions.
+        // and there are stray chunks far away.
         centre += if round % 13 == 12 {
             IVec3::new(5000, -300, 70_000)
         } else {
@@ -674,8 +674,7 @@ fn payloads_reach_the_hooks_and_the_visits_and_reach_marks_survive() {
             }
         }
     }
-    // Far chunks that alias grid slots land in the overflow and keep their
-    // payload there (and through the resize they trigger).
+    // Far chunks keep theirs too.
     for i in 0..200 {
         let c = IVec3::new(1000 + i, 0, 0);
         graph.set_with(c, Connectivity::ALL, 7);
@@ -716,6 +715,48 @@ fn payloads_reach_the_hooks_and_the_visits_and_reach_marks_survive() {
     assert_eq!(graph.reach(IVec3::new(1000, 0, 0)), Reach::No);
     assert_eq!(graph.reach(IVec3::new(5000, 0, 0)), Reach::No);
 }
+
+#[test]
+fn a_chunk_that_comes_back_starts_afresh() {
+    let mut graph = VisibilityGraph::new();
+    let row = |x: i32| IVec3::new(x, -1, -1);
+    // Across the origin and brick borders.
+    for x in -6..=6 {
+        graph.set_with(row(x), Connectivity::ALL, 100);
+    }
+    let all = Everything;
+    assert_eq!(graph.traverse(row(-6), &all).len(), 13);
+    // Out goes a whole brick; the row ends before it.
+    for x in 0..4 {
+        graph.remove(row(x));
+        graph.remove(row(x));
+    }
+    assert_eq!(graph.len(), 9);
+    assert_eq!((graph.get(row(0)), graph.payload(row(0))), (None, None));
+    assert_eq!(graph.reach(row(0)), Reach::No);
+    assert_eq!(
+        graph.reach(row(-1)),
+        Reach::Visited,
+        "others keep their marks"
+    );
+    // Its storage goes to chunks elsewhere, which know nothing of it.
+    let far = IVec3::new(1000, 7, 1000);
+    graph.set(far, Connectivity::ALL);
+    assert_eq!((graph.payload(far), graph.reach(far)), (Some(0), Reach::No));
+    assert_eq!(graph.traverse(far, &all), [far]);
+    assert_eq!(graph.traverse(row(-6), &all).len(), 6);
+    // Back again, it joins both halves.
+    for x in 0..4 {
+        graph.set(row(x), Connectivity::ALL);
+    }
+    assert_eq!(graph.payload(row(0)), Some(0));
+    assert_eq!(graph.reach(row(0)), Reach::No);
+    assert_eq!(graph.traverse(row(-6), &all).len(), 13);
+    assert_eq!(graph.len(), 14);
+}
+
+struct Everything;
+impl TraversalPolicy for Everything {}
 
 #[test]
 fn face_groups_face_the_camera_only_from_their_side() {
