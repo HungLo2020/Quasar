@@ -48,6 +48,7 @@
 //!   `quasar-systems`.
 //! * [`particles`]: smoke, sparks and rain (`Particles`), simulated by
 //!   `quasar-systems` and drawn by the standard render plugin.
+//! * [`follow`]: a 2D camera that keeps up with a node (`FollowCamera`)
 //! * [`vehicle`]: cars and rovers (`Vehicle`, `Wheel`), seats and a camera
 //!   that keeps up.
 //! * [`assets`]: where the game's asset files are.
@@ -58,6 +59,7 @@
 pub mod assets;
 pub mod behaviour;
 pub mod building;
+pub mod follow;
 pub mod items;
 pub mod kind;
 pub mod level;
@@ -92,6 +94,7 @@ pub use behaviour::{
     BehaviourAppExt, BehaviourCost, BehaviourInfo, BehaviourSystems, Behaviours, Dice, Turn, Turns,
 };
 pub use building::{Piece, PieceKind, PieceKinds, Socket, Surface};
+pub use follow::FollowCamera;
 pub use items::{DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems};
 pub use kind::Kind;
 pub use level::{InLevel, KeepsAwake, Level, LevelCommands, Levels, Resting, ViewedLevel};
@@ -234,6 +237,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Light>()
             .register_component::<Lighting2d>()
             .with_default::<Lighting2d>()
+            .register_component::<FollowCamera>()
+            .with_default::<FollowCamera>()
             .register_component::<Light2d>()
             .with_default::<Light2d>()
             .register_component::<Floats>()

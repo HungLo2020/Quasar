@@ -467,6 +467,7 @@ impl Plugin for StandardRenderPlugin {
                 ),
             );
         quasar_systems::tilemap::TileMapPlugin::ensure(app);
+        quasar_systems::follow::FollowCameraPlugin::ensure(app);
         quasar_systems::terrain::TerrainPlugin::ensure(app);
         SkyPlugin::ensure(app);
         quasar_systems::water::WaterPlugin::ensure(app);

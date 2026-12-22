@@ -1024,6 +1024,8 @@ fn tile_map_view_draws_tiles_overlays_and_animation() {
         "tool.set",
         json!({"tool": "tilemap.paint", "settings": {"collision": true}}),
     );
+    // No node of the scene has this map.
+    act(&mut e, "tool.select", json!({"tool": "tilemap.paint"}));
     let paint = e
         .plugins()
         .tool("tilemap.paint")

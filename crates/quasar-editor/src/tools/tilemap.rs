@@ -362,6 +362,22 @@ fn first_tile_layer(map: &Map) -> Option<u32> {
         .map(|l| l.id)
 }
 
+/// The tile layer with the most tiles, which is what most painting is for.
+fn main_tile_layer(map: &Map) -> Option<u32> {
+    let mut best: Option<(usize, u32)> = None;
+    for layer in &map.layers {
+        let LayerContent::Tiles { chunks } = &layer.content else {
+            continue;
+        };
+        let cells = chunks.iter().flat_map(|c| &c.cells);
+        let tiles = cells.filter(|gid| **gid != 0).count();
+        if best.is_none_or(|(most, _)| tiles > most) {
+            best = Some((tiles, layer.id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
 fn first_object_layer(map: &Map) -> Option<u32> {
     map.layers
         .iter()
@@ -1198,6 +1214,10 @@ fn paint(editor: &Editor, view: &ViewCamera, input: Option<&ToolInput>) -> Vec<V
     };
     let map = &doc.map;
     let place = Place::of(editor);
+    // A map of another scene, which is only still open.
+    if place.node.is_none() && editor.state().tool.as_deref() != Some(TOOL) {
+        return out;
+    }
     match view.mode {
         ViewMode::TwoD => paint_layers(editor, doc, view, &mut out),
         ViewMode::ThreeD => paint_outlines(editor, doc, view, &mut out),
@@ -1533,7 +1553,32 @@ fn tileset_of(
         "columns": columns, "tile_count": columns * rows,
         "margin": margin, "spacing": spacing,
     });
-    serde_json::from_value(set).map_err(|e| e.to_string())
+    let mut set: Tileset = serde_json::from_value(set).map_err(|e| e.to_string())?;
+    known_tiles(assets, image, &mut set);
+    Ok(set)
+}
+
+/// What another map says of the tiles of the same picture, such as which are
+/// solid, so that every level doesn't have to.
+fn known_tiles(assets: &Path, image: &str, set: &mut Tileset) {
+    let all = crate::assets::AssetBrowser::new(assets);
+    let maps = all.entries().iter().map(|e| e.path.as_str());
+    let sets = maps.filter(|p| p.ends_with(".tilemap.json")).flat_map(|p| {
+        let text = std::fs::read(assets.join(p)).unwrap_or_default();
+        let map: Option<Map> = serde_json::from_slice(&text).ok();
+        let here = path_from(folder(p), image);
+        let sets = map.map(|m| m.tilesets).unwrap_or_default();
+        sets.into_iter().filter(move |s| s.image == here)
+    });
+    let cut = |s: &Tileset| {
+        let tile = (s.tile_width, s.tile_height, s.margin, s.spacing);
+        (tile, s.columns, s.tile_count)
+    };
+    let own = cut(set);
+    if let Some(known) = sets.filter(|s| cut(s) == own).max_by_key(|s| s.tiles.len()) {
+        set.tiles = known.tiles;
+        set.properties = known.properties;
+    }
 }
 
 /// The folder of a file in the asset folder.
@@ -1693,11 +1738,18 @@ fn edit_map(editor: &mut Editor, args: &Value) -> Result<Value, String> {
                 .ok_or_else(|| format!("{id} shows no tile map"))?
         }
     };
+    let before = editor.active_as::<TileMapDoc>().map(|(p, _)| p.to_string());
     editor.perform(ActionRequest::new("doc.open", json!({ "path": path })))?;
-    if active(editor).is_none() {
+    let Some((now, doc)) = editor.active_as::<TileMapDoc>() else {
         return Err(format!("{path} is not a tile map"));
-    }
+    };
+    // Going on with the same map keeps the layer that was chosen.
+    let other = before.as_deref() != Some(now) || setting(editor, TOOL, "layer").is_none();
+    let layer = main_tile_layer(&doc.map).filter(|_| other);
     editor.perform(ActionRequest::new("tool.select", json!({ "tool": TOOL })))?;
+    if let Some(layer) = layer {
+        editor.set_tool_settings(TOOL, json!({ "layer": layer }))?;
+    }
     Ok(json!({ "path": path }))
 }
 
@@ -2251,12 +2303,24 @@ fn palette(editor: &Editor, doc: &TileMapDoc, items: &mut Vec<PanelItem>) {
             })
             .collect(),
     ));
-    if let Some((_, label)) = MARKS.iter().find(|(key, _)| Some(*key) == mark) {
-        let label = label.to_lowercase();
-        items.push(PanelItem::text(format!(
-            "Click the tiles that are {label}."
-        )));
-    }
+    // Always one line, so that the tiles stay where they are.
+    let stands = |list: &[quasar_tilemap::Property]| {
+        let has = |name| truthy(quasar_tilemap::property(list, name));
+        has(SOLID) || has(quasar_tilemap::PLATFORM)
+    };
+    let solid = (map.tilesets.iter().flat_map(|s| s.tiles.values())).any(|t| stands(&t.properties))
+        || map.layers.iter().any(|l| stands(&l.properties));
+    let node = Place::of(editor)
+        .node
+        .and_then(|id| editor.scene().node(&id));
+    let collides = node.is_some_and(|n| n.components.contains_key("Collider"));
+    items.push(PanelItem::text(
+        match MARKS.iter().find(|(key, _)| Some(*key) == mark) {
+            Some((_, label)) => format!("Click the tiles that are {}.", label.to_lowercase()),
+            None if collides && !solid => "Nothing is solid yet: see Solid.".to_owned(),
+            None => "Click a tile, then paint in the scene.".to_owned(),
+        },
+    ));
     let set = &map.tilesets[set_index];
     let pages = set.tile_count.div_ceil(PALETTE_PAGE).max(1);
     let page = setting(editor, TOOL, "palette_page")
@@ -2613,6 +2677,7 @@ impl EditorPlugin for TilemapPlugin {
         register(editor)?;
         editor.add_tool(
             ViewportTool::new(TOOL, "Tiles", gesture)
+                .for_component("TileMap")
                 .with_paint(paint)
                 .with_animation(animation),
         );

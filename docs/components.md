@@ -43,7 +43,7 @@ feature reads it. The sound decoders for these formats come from
 
 | What for | Components |
 |---|---|
-| Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look`, `ShaderPack` ([the standard renderer](render-graph.md#standard-renderer)) |
+| Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look`, `ShaderPack`, `FollowCamera` ([the standard renderer](render-graph.md#standard-renderer)) |
 | Realistic light | `Material`, `Lighting3d` ([guide](realistic-lighting.md)) |
 | Big 2D worlds | `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
 | Outdoor worlds | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Weather`, `Water`, `Floats`, `WorldValues` ([guide](outdoor-worlds.md)) |
@@ -220,6 +220,33 @@ again. More on the format: [`quasar-tilemap`](https://github.com/HungLo2020/Quas
 
 Tiles that pick their own edges, worlds too big for memory, light and darkness,
 water, platforms and ladders: [Big 2D worlds](tile-worlds.md).
+
+## A camera for 2D
+
+A camera with `"projection": {"kind": "orthographic", "height": 12}` shows 12
+units from top to bottom. Put it at 100 on z to look at a flat scene. With
+`FollowCamera` it comes after the node it is in:
+
+```json
+{"id": "camera", "parent": "player",
+ "components": {
+   "Transform": {"translation": [0, 0, 100]},
+   "Camera": {"projection": {"kind": "orthographic", "height": 12}},
+   "FollowCamera": {"room": [1.5, 1], "offset": [0, 1.5]}}}
+```
+
+| Field | |
+| --- | --- |
+| `speed` | how quickly it comes after; 0 is always right with it |
+| `room` | how far the node may go sideways and up or down before the camera comes along |
+| `offset` | where the middle of the view is, from the node |
+| `inside_maps` | on by default: it never shows what is outside of the level's tile maps. Those with a `Collider` count, or all if none has one |
+| `open_sky` | on by default: what is above the maps may be seen. Turn it off for a cave, or a map seen from above |
+| `area` | the left, bottom, width and height of what it may show, instead of the maps |
+
+It is there at once when the scene opens and after a
+[`Motion::jump`](#smooth-movement) of the node. In the editor's Add list it is
+**2D follow camera**.
 
 ## Block worlds
 

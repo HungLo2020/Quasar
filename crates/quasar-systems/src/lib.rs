@@ -26,7 +26,8 @@
 //! - `terrain`: `terrain::TerrainPlugin` with [`foliage`], which the physics and render
 //!   plugins add by themselves
 //! - `tilemap`: `tilemap::TileMapPlugin`, which the physics and render plugins
-//!   add by themselves
+//!   add by themselves, and `follow::FollowCameraPlugin` for 2D cameras, which
+//!   the standard renderer adds
 //! - `ui`: `ui::UiPlugin`, drawn by `quasar-render-graph`'s standard renderer
 //! - `voxel`: `voxel::VoxelPlugin`
 //! - `water`: `water::WaterPlugin`, which the 3D physics and the render
@@ -56,6 +57,8 @@ mod eye;
 mod files;
 #[cfg(feature = "terrain")]
 pub mod foliage;
+#[cfg(feature = "tilemap")]
+pub mod follow;
 #[cfg(feature = "machines")]
 pub mod machines;
 #[cfg(feature = "multiplayer")]

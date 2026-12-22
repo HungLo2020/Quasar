@@ -659,15 +659,24 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
         integer: true,
     };
     let dirty = editor.documents().is_dirty(path);
+    let mut row = vec![
+        PanelItem::button("Save", act("doc.save", json!({ "path": path }))),
+        PanelItem::button(
+            "Add to scene",
+            act("asset.instance", json!({ "path": path })),
+        ),
+    ];
+    let on = editor.state().primary();
+    let node = on.and_then(|id| editor.scene().node(id));
+    if let Some(node) = node.filter(|n| n.components.contains_key("Sprite")) {
+        row.push(PanelItem::button(
+            format!("Show on {}", node.id),
+            act("sprites.use", json!({"node": node.id})),
+        ));
+    }
     let mut items = vec![
         PanelItem::heading(format!("{path}{}", if dirty { " *" } else { "" })),
-        PanelItem::Row(vec![
-            PanelItem::button("Save", act("doc.save", json!({ "path": path }))),
-            PanelItem::button(
-                "Add to scene",
-                act("asset.instance", json!({ "path": path })),
-            ),
-        ]),
+        PanelItem::Row(row),
     ];
     let file = doc.picture();
     let sheet = match doc.cut(doc.sheet.clone()) {
@@ -735,19 +744,10 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
             integer: false,
         };
         items.push(set("fps", fps, "Frames a second"));
-        let mut row = vec![PanelItem::button(
+        items.push(PanelItem::button(
             "Remove clip",
             act("sprites.clip.remove", json!({ "clip": name })),
-        )];
-        let on = editor.state().primary();
-        let node = on.and_then(|id| editor.scene().node(id));
-        if let Some(node) = node.filter(|n| n.components.contains_key("Sprite")) {
-            row.push(PanelItem::button(
-                format!("Play on {}", node.id),
-                act("sprites.use", json!({"node": node.id, "clip": name})),
-            ));
-        }
-        items.push(PanelItem::Row(row));
+        ));
         columns.push(PanelItem::Column(std::mem::take(&mut items)));
         items.push(PanelItem::heading(format!("Frames of {name}")));
         items.push(PanelItem::text(format!(

@@ -162,8 +162,9 @@ pub mod prelude {
     pub use quasar_components::sprites::{AnimationEvent, SpriteClip, SpriteSheet};
     #[cfg(feature = "game-ui")]
     pub use quasar_components::ui::{
-        UiAction, UiAlign, UiAnchor, UiBar, UiButton, UiChoice, UiLabel, UiLayout, UiPanel,
-        UiPicture, UiPlace, UiSettings, UiSlider, UiSlot, UiSlots, UiTextBox, UiTip, UiToggle,
+        UiAction, UiActionKind, UiAlign, UiAnchor, UiBar, UiButton, UiChoice, UiLabel, UiLayout,
+        UiPanel, UiPicture, UiPlace, UiSettings, UiSlider, UiSlot, UiSlots, UiTextBox, UiTip,
+        UiToggle,
     };
     #[cfg(feature = "physics-3d")]
     pub use quasar_components::vehicle::{
@@ -172,9 +173,9 @@ pub mod prelude {
     #[cfg(feature = "components")]
     pub use quasar_components::{
         AssetRoot, BehaviourAppExt, BehaviourSystems, Behaviours, ComponentsPlugin, Dice,
-        DrawnTransforms, Floats, GlobalTransform, InLevel, InLiquid, KeepsAwake, Kind, Level,
-        LevelCommands, Levels, Motion, MovingOrigin, OriginAppExt, OriginMoved, Origins,
-        Persistent, Preloads, Resting, Sectioned, SmoothMotion, Transform, Turn, Turns,
+        DrawnTransforms, Floats, FollowCamera, GlobalTransform, InLevel, InLiquid, KeepsAwake,
+        Kind, Level, LevelCommands, Levels, Motion, MovingOrigin, OriginAppExt, OriginMoved,
+        Origins, Persistent, Preloads, Resting, Sectioned, SmoothMotion, Transform, Turn, Turns,
         ViewedLevel, WorldPosition,
     };
     #[cfg(feature = "input")]

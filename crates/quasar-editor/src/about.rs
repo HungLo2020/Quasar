@@ -26,6 +26,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("Factory", "runs the machines of its level"),
     ("Floats", "swims or sinks in water"),
     ("Foliage", "grass, trees and stones on terrain"),
+    ("FollowCamera", "a 2D camera comes after what it is in"),
     ("Force", "pushes a body all the time"),
     ("GameUuid", "an identity that no other object has"),
     ("InFactory", "which machine of the factory it is"),

@@ -82,3 +82,24 @@ fn the_door_leads_to_the_cave() {
     let cave = |app: &mut App| app.world().resource::<Scenes>().is_open("cave");
     assert!(play(&mut app, 5.0, cave));
 }
+
+/// Clicks the button that has this action.
+fn click(app: &mut App, action: &str) {
+    let entity = app.world_mut().spawn_empty().id();
+    app.world_mut().write_message(UiAction {
+        entity,
+        action: action.into(),
+        kind: UiActionKind::Clicked,
+    });
+}
+
+#[test]
+fn buttons_open_a_scene_and_end_the_game() {
+    let mut app = game();
+    click(&mut app, "open:cave");
+    let cave = |app: &mut App| app.world().resource::<Scenes>().is_open("cave");
+    assert!(play(&mut app, 5.0, cave));
+    click(&mut app, "quit");
+    play(&mut app, 0.1, |_| false);
+    assert_eq!(app.world().resource::<AppExit>().code(), Some(0));
+}

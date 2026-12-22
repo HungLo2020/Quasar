@@ -179,6 +179,10 @@ const TEMPLATE_2D: &[(&str, &[u8])] = &[
         include_bytes!("../../../templates/game2d/game/src/systems/go_through.rs"),
     ),
     (
+        "game/src/systems/menu.rs",
+        include_bytes!("../../../templates/game2d/game/src/systems/menu.rs"),
+    ),
+    (
         "game/src/systems/mod.rs",
         include_bytes!("../../../templates/game2d/game/src/systems/mod.rs"),
     ),

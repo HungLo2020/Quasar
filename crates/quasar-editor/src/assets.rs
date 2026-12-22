@@ -154,6 +154,12 @@ pub fn tile_width(path: &Path) -> Option<u32> {
     u32::try_from(width.as_u64()?).ok().filter(|w| *w > 0)
 }
 
+/// How many layers the tile map at `path` has.
+pub fn map_layers(path: &Path) -> Option<usize> {
+    let map: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    map.get("layers")?.as_array().map(Vec::len)
+}
+
 /// How wide and high the tile map at `path` is, for tiles one wide.
 pub fn map_shape(path: &Path) -> Option<[f32; 2]> {
     let map: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
