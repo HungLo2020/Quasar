@@ -68,6 +68,19 @@ pub struct EndpointConfig {
     pub resend: bool,
     /// Most connections a server accepts.
     pub max_connections: usize,
+    /// Most reliable bytes on their way to one peer at once (32 kB to 4 MB).
+    /// A connection begins with 32 kB and finds what its line carries; this
+    /// is where it stops.
+    pub send_window: usize,
+    /// Largest message in bytes. A larger one, sent or received, ends the
+    /// connection, so no peer can fill the memory with one.
+    pub max_message: usize,
+}
+
+impl EndpointConfig {
+    fn link(&self, now: u64) -> Link {
+        Link::new(now, self.resend, self.send_window, self.max_message)
+    }
 }
 
 impl Default for EndpointConfig {
@@ -79,6 +92,8 @@ impl Default for EndpointConfig {
             retry_ms: 200,
             resend: true,
             max_connections: 256,
+            send_window: 1 << 20,
+            max_message: 16 << 20,
         }
     }
 }
@@ -148,6 +163,13 @@ fn header(kind: u8) -> Vec<u8> {
     w.u16(MAGIC);
     w.u8(kind);
     v
+}
+
+/// Says goodbye, with the reason.
+fn bye(reason: &str) -> Vec<u8> {
+    let mut bye = header(DISCONNECT);
+    Writer(&mut bye).str(reason.get(..200).unwrap_or(reason));
+    bye
 }
 
 fn app_channel(channel: Channel) -> u8 {
@@ -294,7 +316,9 @@ impl<T: Transport> Server<T> {
         }
     }
 
-    /// How many packets of `conn`'s reliable channel are not yet acknowledged.
+    /// How many fragments ([`FRAGMENT`](crate::FRAGMENT) bytes at most) of
+    /// `conn`'s reliable channel wait to be sent or acknowledged. A game with
+    /// much to send, such as a world, waits with more while this is high.
     pub fn backlog(&self, conn: ConnectionId) -> usize {
         self.connections
             .get(&conn)
@@ -303,9 +327,7 @@ impl<T: Transport> Server<T> {
 
     pub fn disconnect(&mut self, conn: ConnectionId, reason: &str) {
         if let Some(c) = self.connections.remove(&conn) {
-            let mut bye = header(DISCONNECT);
-            Writer(&mut bye).str(reason.get(..200).unwrap_or(reason));
-            let _ = self.transport.send(&c.addr, &bye);
+            let _ = self.transport.send(&c.addr, &bye(reason));
             self.events
                 .push(Event::Disconnected(conn, reason.to_owned()));
         }
@@ -351,7 +373,7 @@ impl<T: Transport> Server<T> {
                                 Connection {
                                     addr: from.clone(),
                                     name,
-                                    link: Link::new(now, self.config.resend),
+                                    link: self.config.link(now),
                                     stage: Stage::Login,
                                     compress: false,
                                     encrypt: false,
@@ -371,22 +393,20 @@ impl<T: Transport> Server<T> {
                 }
                 (Some(DISCONNECT), Some(id)) => {
                     self.connections.remove(&id);
-                    self.events
-                        .push(Event::Disconnected(id, "client left".into()));
+                    let why = r.str().filter(|why| !why.is_empty());
+                    let why = why.unwrap_or_else(|| "client left".into());
+                    self.events.push(Event::Disconnected(id, why));
                 }
                 _ => {}
             }
         }
-        let timed_out: Vec<ConnectionId> = self
-            .connections
-            .iter()
-            .filter(|(_, c)| now > c.link.last_received + self.config.timeout_ms)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in timed_out {
-            self.connections.remove(&id);
-            self.events
-                .push(Event::Disconnected(id, "timed out".into()));
+        let timeout = self.config.timeout_ms;
+        let ended = |(id, c): (&ConnectionId, &Connection<T::Addr>)| {
+            Some((*id, c.link.ended(now, timeout)?))
+        };
+        let ended: Vec<_> = self.connections.iter().filter_map(ended).collect();
+        for (id, why) in ended {
+            self.disconnect(id, why);
         }
         for conn in self.connections.values_mut() {
             send_data(
@@ -503,7 +523,7 @@ impl<T: Transport> Client<T> {
                     self.conn = Some(Connection {
                         addr: self.server.clone(),
                         name: self.name.clone(),
-                        link: Link::new(now, self.config.resend),
+                        link: self.config.link(now),
                         stage: Stage::Login,
                         compress: false,
                         encrypt: false,
@@ -558,11 +578,11 @@ impl<T: Transport> Client<T> {
             ClientState::Connected(id) => {
                 let id = *id;
                 let conn = self.conn.as_mut().expect("connected");
-                if now > conn.link.last_received + self.config.timeout_ms {
+                if let Some(why) = conn.link.ended(now, self.config.timeout_ms) {
                     self.conn = None;
-                    self.state = ClientState::Disconnected("timed out".into());
-                    self.events
-                        .push(Event::Disconnected(id, "timed out".into()));
+                    let _ = self.transport.send(&self.server, &bye(why));
+                    self.state = ClientState::Disconnected(why.into());
+                    self.events.push(Event::Disconnected(id, why.into()));
                 } else {
                     send_data(
                         &mut self.transport,
