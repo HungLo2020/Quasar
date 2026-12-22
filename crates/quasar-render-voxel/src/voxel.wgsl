@@ -1,7 +1,7 @@
 // Quasar voxel pipelines: vertex pulling for packed quads, model vertices
 // and smooth vertices; lighting through the shared render-3d module.
 // Quads are indexed: `vertex` is four times the quad plus the corner (0 to
-// 3), and every quad's triangles are 0 1 2 and 0 2 3.
+// 3); a quad's triangles are 0 1 2 and 0 2 3 unless a pass changes them.
 // Prepended at build time: diagnostic directive, LIGHTING_WGSL, WGSL_FORMATS.
 
 struct Instance {

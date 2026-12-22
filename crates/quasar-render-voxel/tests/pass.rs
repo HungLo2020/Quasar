@@ -801,3 +801,70 @@ void main() { shown = color; }
         }
     }
 }
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_pass_picks_the_corner_each_triangle_starts_with() {
+    let gpu = Gpu::headless().unwrap();
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    // Each triangle takes the flat colour of its first corner: red is the
+    // square's +x side, green its +y side.
+    let program = VoxelProgram {
+        cull: None,
+        ..VoxelProgram::wgsl(
+            r#"
+fn vs_program(v: VertexOutput) -> VertexOutput {
+    var out = v;
+    out.custom_flat = vec4<u32>(vec2<u32>(v.local.xy > vec2(6.0)), 0u, 1u);
+    return out;
+}
+@fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.custom_flat);
+}
+"#,
+        )
+    };
+    let [origin, x, both, y] = [NOTHING, RED, [255, 255, 0, 255], GREEN];
+    let chunks: Vec<ChunkKey> = (0..3)
+        .map(|x| ChunkKey::new(GRID, IVec3::new(x, 0, 0)))
+        .collect();
+    let steps = |count: usize| {
+        let chunks = chunks[..count].iter();
+        chunks.map(|&chunk| DrawStep {
+            chunk,
+            layer: Layer::Opaque,
+            variant: 0,
+        })
+    };
+    let mut pass = VoxelGeometryPass::new("corners", camera());
+    pass.targets = vec![target(&color, Some([0.5, 0.5, 0.5, 1.0]))];
+    pass.layers[0] = Some(program);
+    for cull in [CullMode::Auto, CullMode::Cpu] {
+        let mut renderer = flat_renderer(&gpu, cull);
+        for chunk in &chunks {
+            let place = ChunkPlacement::new(IVec3::ZERO);
+            renderer
+                .upload_encoded(&gpu, *chunk, place, &[square(Layer::Opaque, 0)])
+                .unwrap();
+        }
+        // The colours of the triangles with corner 1 and with corner 3.
+        // The default comes back after the others.
+        for (corners, shown) in [
+            ([0, 1, 2, 0, 2, 3], [origin, origin]),
+            ([2, 0, 1, 0, 2, 3], [both, origin]),
+            ([1, 2, 0, 3, 0, 2], [x, y]),
+            (QuadIndices::default().corners(), [origin, origin]),
+        ] {
+            pass.quad_indices = QuadIndices::new(corners).unwrap();
+            // One direct draw, then a batch.
+            for count in [1, 3] {
+                pass.sequence = Some(steps(count).collect());
+                run(&gpu, &mut renderer, &pass);
+                let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+                // Looking along +z, +x is on the left.
+                let pixels = [pixel(&rgba, 28, 36), pixel(&rgba, 36, 28)];
+                assert_eq!(pixels, shown, "{corners:?}, {count} draws, {cull:?}");
+            }
+        }
+    }
+}

@@ -432,6 +432,10 @@ owning geometry, instances and grid transforms; the pass brings the rest:
   face-direction groups (default `-X, +X, -Y, +Y, -Z, +Z`; quads facing any
   other way last). Groups that cannot face the pass camera are still skipped
   (`face_groups`).
+- `quad_indices`: the corners of each quad's two triangles (`QuadIndices`,
+  default `0 1 2, 0 2 3`). The first corner of a triangle gives `flat`
+  varyings their value, and on some rasterizers decides pixels exactly on the
+  diagonal. Set it when a pass must match another renderer pixel for pixel.
 
 `ProgramSource` and `PassTarget` are `quasar-render-3d`'s, shared with its
 `RecordRenderer` for weather, sky and other batches in the same targets.
@@ -444,8 +448,8 @@ target. With neither it draws like the built-in pass. Complete GLSL stages
 (`ProgramSource::Glsl`, feature `glsl`) and SPIR-V (`ProgramSource::SpirV`,
 feature `spirv`) go through naga with the same bindings (`set = 0` and
 `set = 1`). Their `gl_VertexIndex` is four times the quad's index in the
-geometry page plus the corner (0 to 3, triangles `0 1 2` and `0 2 3`), or the
-vertex's index in a smooth mesh.
+geometry page plus the corner (0 to 3), or the vertex's index in a smooth
+mesh.
 
 A pass culls on the CPU (GPU culling stays with `prepare`), but it does not
 cost one call per draw: neighbours in the final order that share a program and

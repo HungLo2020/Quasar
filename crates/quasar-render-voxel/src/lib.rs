@@ -41,6 +41,7 @@ pub mod hybrid;
 mod materials;
 mod pass;
 
+pub use batch::QuadIndices;
 pub use encoded::{EncodedLayer, FaceGroup};
 pub use far::{FarStats, FarTerrain};
 pub use hybrid::{HybridCommands, HybridFrame, Stage};
@@ -521,8 +522,8 @@ pub struct VoxelRenderer {
     cull_planes: Buffer,
     /// Arguments of the batched draws of the pass being recorded.
     run_args: Option<Buffer>,
-    /// `0 1 2 0 2 3` for this many quads.
-    quad_indices: Option<(Buffer, u32)>,
+    /// Per pattern in use: its indices for this many quads.
+    quad_indices: HashMap<QuadIndices, (Buffer, u32)>,
     /// Quads of the largest draw uploaded so far.
     most_quads: u32,
     overlay_buffer: Option<Buffer>,
@@ -876,7 +877,7 @@ impl VoxelRenderer {
                 mapped_at_creation: false,
             }),
             run_args: None,
-            quad_indices: None,
+            quad_indices: HashMap::new(),
             most_quads: 0,
             overlay_buffer: None,
             empty_shadow,
@@ -2448,7 +2449,7 @@ impl VoxelRenderer {
                     recorder.state(
                         &self.pipelines[&(*stream, kind)],
                         group_of(*stream, *page),
-                        self.index_buffer(*stream, *page),
+                        self.index_buffer(*stream, *page, runs.quad_indices),
                     );
                     recorder.pass.multi_draw_indexed_indirect(
                         self.cull_args.as_ref().unwrap(),

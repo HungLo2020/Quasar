@@ -140,6 +140,15 @@ def wait(args: argparse.Namespace) -> int:
     return 0
 
 
+def is_newest(version: str, latest: str | None) -> bool:
+    """Whether `version` should be the release marked latest. An older one can
+    finish its checks after a newer one."""
+    def number(text: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in text.removeprefix("v").split("."))
+
+    return latest is None or number(version) > number(latest)
+
+
 def publish(args: argparse.Namespace) -> int:
     tag = f"v{args.version}"
     existing = remote_tag_sha(tag)
@@ -159,6 +168,7 @@ def publish(args: argparse.Namespace) -> int:
     )
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
         handle.write(notes)
+    latest = (gh_api(f"repos/{REPO}/releases/latest") or {}).get("tag_name")
     subprocess.run(
         [
             "gh", "release", "create", tag,
@@ -166,7 +176,7 @@ def publish(args: argparse.Namespace) -> int:
             "--target", args.sha,
             "--title", f"Quasar {args.version}",
             "--notes-file", handle.name,
-            "--latest",
+            f"--latest={str(is_newest(args.version, latest)).lower()}",
         ],
         check=True,
     )
@@ -187,6 +197,9 @@ def self_test(_: argparse.Namespace) -> int:
     assert not is_release_subject("Release Quasar 0.2.3", "0.2.34")
     assert not is_release_subject("Release Quasar 0.2.34.1", "0.2.34")
     assert not is_release_subject("Fix Release Quasar 0.2.34", "0.2.34")
+    assert is_newest("0.2.34", None)
+    assert is_newest("0.2.100", "v0.2.99")
+    assert not is_newest("0.2.46", "v0.2.47")
     print("release.py self-test passed")
     return 0
 

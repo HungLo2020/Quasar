@@ -6,8 +6,39 @@ use std::ops::Range;
 
 /// Bytes of one [`DrawIndexedIndirect`].
 pub(crate) const ARGS_BYTES: u64 = 20;
-/// Indices of one quad's two triangles; its corners are vertices 0 to 3.
-pub(crate) const QUAD_INDICES: [u32; 6] = [0, 1, 2, 0, 2, 3];
+
+/// The corners (0 to 3) of a quad's two triangles, in the order they are
+/// drawn. The default is `0 1 2, 0 2 3`.
+///
+/// The first corner of each triangle is its provoking vertex: `flat`
+/// varyings take their value from it. On some rasterizers it also decides
+/// pixels that lie exactly on the shared diagonal. Change the order to match
+/// another renderer pixel for pixel, or for a [`VoxelVertexFormat`] with
+/// corners stored in another order.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct QuadIndices([u32; 6]);
+
+impl Default for QuadIndices {
+    fn default() -> Self {
+        Self([0, 1, 2, 0, 2, 3])
+    }
+}
+
+impl QuadIndices {
+    /// `None` unless each triangle has three different corners and the two
+    /// together have all four. The winding is up to the game: a triangle
+    /// that runs the other way round than the quad's corners is a back face.
+    pub fn new(corners: [u32; 6]) -> Option<Self> {
+        let bits = |triangle: &[u32]| triangle.iter().fold(0u32, |all, c| all | 1 << c.min(&4));
+        let (first, second) = (bits(&corners[..3]), bits(&corners[3..]));
+        let whole = first.count_ones() == 3 && second.count_ones() == 3;
+        (whole && first | second == 0b1111).then_some(Self(corners))
+    }
+
+    pub fn corners(self) -> [u32; 6] {
+        self.0
+    }
+}
 
 /// Neighbouring draws with one program (`P`, the pass's own way to name it),
 /// stream and page.
@@ -22,6 +53,8 @@ pub(crate) struct Run<P> {
 /// order never changes.
 pub(crate) struct Runs<P> {
     pub runs: Vec<Run<P>>,
+    /// How this pass splits its quads.
+    pub quad_indices: QuadIndices,
     args: Vec<DrawIndexedIndirect>,
 }
 
@@ -29,6 +62,7 @@ impl<P> Default for Runs<P> {
     fn default() -> Self {
         Self {
             runs: Vec::new(),
+            quad_indices: QuadIndices::default(),
             args: Vec::new(),
         }
     }
@@ -128,7 +162,7 @@ impl VoxelRenderer {
         encoder: &mut CommandEncoder,
         runs: &Runs<P>,
     ) -> GraphicsResult<()> {
-        self.grow_quad_indices(gpu)?;
+        self.grow_quad_indices(gpu, runs.quad_indices)?;
         if !runs.runs.iter().any(|run| self.batches(run)) {
             return Ok(());
         }
@@ -176,7 +210,8 @@ impl VoxelRenderer {
         run: &Run<P>,
         stats: &mut VoxelStats,
     ) {
-        recorder.state(pipeline, group, self.index_buffer(run.stream, run.page));
+        let indices = self.index_buffer(run.stream, run.page, runs.quad_indices);
+        recorder.state(pipeline, group, indices);
         let args = &runs.args[run.draws.clone()];
         match &self.run_args {
             Some(buffer) if self.batches(run) => {
@@ -207,19 +242,19 @@ impl VoxelRenderer {
 
     /// The indices a stream's draws read: the page itself for smooth
     /// geometry, the shared quad indices for everything else.
-    pub(crate) fn index_buffer(&self, stream: u8, page: u32) -> &Buffer {
+    pub(crate) fn index_buffer(&self, stream: u8, page: u32, quads: QuadIndices) -> &Buffer {
         if stream == STREAM_SMOOTH {
             &self.streams[STREAM_SMOOTH as usize].buffers[page as usize]
         } else {
-            &self.quad_indices.as_ref().expect("quad indices").0
+            &self.quad_indices[&quads].0
         }
     }
 
     /// Makes the shared quad indices cover the largest draw uploaded.
-    pub(crate) fn grow_quad_indices(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
-        const QUAD_BYTES: u64 = QUAD_INDICES.len() as u64 * 4;
+    fn grow_quad_indices(&mut self, gpu: &Gpu, indices: QuadIndices) -> GraphicsResult<()> {
+        const QUAD_BYTES: u64 = 6 * 4;
         let needed = self.most_quads.max(1);
-        if matches!(&self.quad_indices, Some((_, quads)) if *quads >= needed) {
+        if matches!(self.quad_indices.get(&indices), Some((_, quads)) if *quads >= needed) {
             return Ok(());
         }
         let limit = gpu.device.limits().max_buffer_size / QUAD_BYTES;
@@ -231,7 +266,7 @@ impl VoxelRenderer {
         // Room to grow, so that uploads rarely replace it.
         let quads = u64::from(needed).next_power_of_two().clamp(1024, limit) as u32;
         let bytes: Vec<u8> = (0..quads)
-            .flat_map(|quad| QUAD_INDICES.map(|corner| quad * 4 + corner))
+            .flat_map(|quad| indices.0.map(|corner| quad * 4 + corner))
             .flat_map(u32::to_ne_bytes)
             .collect();
         let buffer = gpu.device.create_buffer(&BufferDescriptor {
@@ -241,7 +276,7 @@ impl VoxelRenderer {
             mapped_at_creation: false,
         });
         gpu.queue.write_buffer(&buffer, 0, &bytes);
-        self.quad_indices = Some((buffer, quads));
+        self.quad_indices.insert(indices, (buffer, quads));
         Ok(())
     }
 }
@@ -289,6 +324,26 @@ mod tests {
         let ranges: Vec<_> = runs.runs.iter().map(|r| r.draws.clone()).collect();
         assert_eq!(ranges, [0..2, 2..3, 3..4, 4..5, 5..7]);
         assert_eq!(runs.args.len(), draws.len());
+    }
+
+    #[test]
+    fn quad_indices_need_two_triangles_over_four_corners() {
+        for good in [
+            [0, 1, 2, 0, 2, 3],
+            [2, 0, 1, 0, 2, 3],
+            [0, 1, 3, 1, 2, 3],
+            [0, 1, 2, 2, 1, 3],
+        ] {
+            assert_eq!(QuadIndices::new(good).map(QuadIndices::corners), Some(good));
+        }
+        for bad in [
+            [0, 1, 2, 0, 1, 2],
+            [0, 1, 1, 0, 2, 3],
+            [0, 1, 2, 0, 2, 4],
+            [0, 1, 2, 3, 3, 3],
+        ] {
+            assert_eq!(QuadIndices::new(bad), None);
+        }
     }
 
     #[test]

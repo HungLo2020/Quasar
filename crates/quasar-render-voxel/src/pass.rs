@@ -27,7 +27,7 @@ pub use quasar_render_3d::{PassTarget, ProgramSource, SharedSource};
 ///   [`VoxelGeometryPass`]) and the pass's bind groups from `set = 1` on. In GLSL
 ///   `ALPHA_CUTOFF` is a preprocessor define. `gl_VertexIndex` is four
 ///   times the quad's index in the geometry page plus the corner (0 to 3;
-///   triangles `0 1 2` and `0 2 3`), or the vertex's index in a smooth mesh.
+///   triangles in [`VoxelGeometryPass::quad_indices`]), or the vertex's index in a smooth mesh.
 /// * [`ProgramSource::shared`] wraps any of them so that it is hashed once
 ///   instead of in every pass.
 #[derive(Clone, Debug, PartialEq)]
@@ -136,6 +136,10 @@ pub struct VoxelGeometryPass {
     /// whose program culls back faces. Turn it off for a pass that wants
     /// every face whatever its culling.
     pub face_groups: bool,
+    /// The corners of every quad's two triangles (default `0 1 2, 0 2 3`),
+    /// for passes that must match another renderer pixel for pixel. Vertex
+    /// programs still get `quad * 4 + corner`.
+    pub quad_indices: QuadIndices,
 }
 
 impl VoxelGeometryPass {
@@ -154,6 +158,7 @@ impl VoxelGeometryPass {
             sequence: None,
             face_order: VoxelFace::ALL,
             face_groups: true,
+            quad_indices: QuadIndices::default(),
         }
     }
 
@@ -462,11 +467,12 @@ impl VoxelRenderer {
         }
         let mut encoder = gpu.encoder(&pass.label);
         self.write_frame(gpu, &mut encoder, origin, vp, None, &pass.shading)?;
-        let runs = if ordered {
+        let mut runs = if ordered {
             self.ordered_draws(pass, &programs, origin, &mut stats)
         } else {
             self.culled_draws(pass, &programs, origin, &frustum_planes(vp), &mut stats)
         };
+        runs.quad_indices = pass.quad_indices;
         // Modules and pipelines for every (program, stream) drawn.
         let depth_only = pass.targets.is_empty();
         let modules: Vec<u64> = programs
