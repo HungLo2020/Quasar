@@ -73,12 +73,10 @@ fn nothing() -> SceneLook {
     }
 }
 
-/// The film curve makes light of a middle strength this much brighter.
-const FILM_EXPOSURE: f32 = 0.75;
-
 fn tonemap(tone: ToneCurve) -> Tonemap {
     match tone {
         ToneCurve::None => Tonemap::None,
+        ToneCurve::Natural => Tonemap::Neutral,
         ToneCurve::Soft => Tonemap::Reinhard,
         ToneCurve::Film => Tonemap::Aces,
     }
@@ -239,10 +237,6 @@ fn post(look: &SceneLook, lighting: Option<&Lighting3d>) -> Option<PostSettings>
         // What was drawn is light, and a screen wants colors.
         if post.tonemap == Tonemap::None {
             post.tonemap = tonemap(lighting.tone);
-        }
-        if post.tonemap == Tonemap::Aces {
-            // So that what is neither bright nor dark keeps its color.
-            post.exposure *= FILM_EXPOSURE;
         }
         post.output = OutputEncoding::Srgb;
         post.bloom.enabled = post.bloom.intensity > 0.0;

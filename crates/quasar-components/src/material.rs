@@ -134,7 +134,7 @@ impl Default for MaterialFile {
 ///   it and mirrors in smooth things. Without a sky, light and reflections
 ///   are the camera's `ambient`.
 /// * Light adds up as it does in the world, and what is too bright for the
-///   screen fades to white as on film.
+///   screen fades to white.
 /// * Lamps get weaker with the square of the distance: their `intensity` is
 ///   how bright they are one unit away. A lamp for a room needs around 5 to
 ///   20.
@@ -156,7 +156,7 @@ impl Default for Lighting3d {
         Self {
             sky_light: 1.0,
             reflections: 1.0,
-            tone: ToneCurve::Film,
+            tone: ToneCurve::Natural,
         }
     }
 }

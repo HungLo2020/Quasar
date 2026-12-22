@@ -357,6 +357,9 @@ pub enum Tonemap {
     /// Fitted ACES filmic curve.
     #[default]
     Aces,
+    /// Leaves what a screen can show as it is, and fits only brighter light
+    /// in above that (after Khronos' PBR Neutral).
+    Neutral,
 }
 
 /// How the composite writes its output.
@@ -529,6 +532,7 @@ impl PostSettings {
             Tonemap::None => 0.0,
             Tonemap::Reinhard => 1.0,
             Tonemap::Aces => 2.0,
+            Tonemap::Neutral => 3.0,
         };
         [
             texel[0],

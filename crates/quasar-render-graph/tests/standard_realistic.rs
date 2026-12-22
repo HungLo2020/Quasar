@@ -1,6 +1,6 @@
 //! Scenes with `Lighting3d`: materials and light as in the real world.
 #![cfg(feature = "standard")]
-use quasar_components::render::{Camera, Mesh, Shape, Sprite, Text};
+use quasar_components::render::{Camera, Light, LightKind, Mesh, Shape, Sprite, Text};
 use quasar_components::{AssetRoot, Lighting3d, Material, Sky, ToneCurve, Transform};
 use quasar_math::{Quat, Vec3};
 use quasar_render_graph::standard::{StandardRenderPlugin, screenshot};
@@ -182,4 +182,152 @@ fn balls_under_a_sky() {
     let size = (960, 540);
     let big = picture_of(&mut app, "balls", size);
     assert_eq!(big.len(), 960 * 540 * 4);
+}
+
+/// Bricks: their color, bumps, and openness, roughness and metal in one.
+fn write_bricks(folder: &Path) {
+    let size = 128u32;
+    let height = |x: i32, y: i32| {
+        let (x, y) = (x.rem_euclid(128), y.rem_euclid(128));
+        let x = (x + (y / 32 % 2) * 32) % 64;
+        let edge = x.min(63 - x).min((y % 32).min(31 - y % 32));
+        (edge as f32 / 4.0).clamp(0.0, 1.0)
+    };
+    let mut pictures = [const { Vec::new() }; 3];
+    for y in 0..size as i32 {
+        for x in 0..size as i32 {
+            let h = height(x, y);
+            let brick = h > 0.4;
+            let color = if brick {
+                [150, 70, 50]
+            } else {
+                [150, 145, 135]
+            };
+            pictures[0].extend([color[0], color[1], color[2], 255]);
+            let slope = |a: f32, b: f32| ((a - b) * 0.5 * 127.0 + 128.0) as u8;
+            pictures[1].extend([
+                slope(height(x - 1, y), height(x + 1, y)),
+                // Up in the picture is up in the bumps.
+                slope(height(x, y + 1), height(x, y - 1)),
+                230,
+                255,
+            ]);
+            pictures[2].extend([
+                (120.0 + 135.0 * h) as u8,
+                if brick { 90 } else { 250 },
+                0,
+                255,
+            ]);
+        }
+    }
+    for (name, rgba) in ["bricks", "bumps", "finish"].iter().zip(pictures) {
+        write(folder, &format!("{name}.png"), (size, size), rgba);
+    }
+}
+
+/// A corner of a room with a lamp, in both ways of drawing.
+fn room(folder: &Path, realistic: bool, floor: Material) -> App {
+    let mut app = App::new();
+    app.insert_resource(AssetRoot(folder.to_owned()));
+    app.add_plugins(StandardRenderPlugin::default());
+    let w = app.world_mut();
+    w.spawn((
+        Camera {
+            ambient: [0.25; 3],
+            ..Default::default()
+        },
+        Transform::from_xyz(0.0, 1.6, 4.5).with_rotation(Quat::from_rotation_x(-0.15)),
+    ));
+    if realistic {
+        w.spawn(Lighting3d::default());
+    }
+    w.spawn((
+        Light {
+            kind: LightKind::Point,
+            color: [1.0, 0.8, 0.55],
+            intensity: if realistic { 6.0 } else { 1.0 },
+            range: 12.0,
+            ..Default::default()
+        },
+        Transform::from_xyz(1.6, 2.2, 1.0),
+    ));
+    w.spawn((
+        Mesh {
+            shape: Shape::Plane,
+            color: [1.0; 4],
+            ..Default::default()
+        },
+        floor,
+        Transform::IDENTITY.with_scale(Vec3::splat(8.0)),
+    ));
+    w.spawn((
+        Mesh {
+            shape: Shape::Quad,
+            texture: "bricks.png".into(),
+            color: [1.0; 4],
+            ..Default::default()
+        },
+        Material {
+            tiles: [4.0, 2.0],
+            roughness: 1.0,
+            ..bumpy()
+        },
+        Transform::from_xyz(0.0, 2.0, -2.0).with_scale(Vec3::new(8.0, 4.0, 1.0)),
+    ));
+    for (x, material) in [(-1.2, Material::metal(0.15)), (0.4, Material::rough(0.35))] {
+        w.spawn((
+            Mesh {
+                shape: Shape::Sphere,
+                color: [0.9, 0.85, 0.8, 1.0],
+                ..Default::default()
+            },
+            material,
+            Transform::from_xyz(x, 0.6, 0.0).with_scale(Vec3::splat(1.2)),
+        ));
+    }
+    app
+}
+
+fn bumpy() -> Material {
+    Material {
+        normal_map: "bumps.png".into(),
+        roughness_map: "finish.png".into(),
+        metal_map: "finish.png".into(),
+        occlusion_map: "finish.png".into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_material_file_and_its_pictures() {
+    let folder = folder("room");
+    write_bricks(&folder);
+    let text = r#"{ "texture": "bricks.png", "color": [0.9, 0.9, 1, 1],
+        "normal_map": "bumps.png", "roughness": 0.4, "tiles": [6, 6] }"#;
+    std::fs::write(folder.join("floor.material.json"), text).unwrap();
+    let mut both = [false, true].map(|realistic| {
+        let mut app = room(&folder, realistic, Material::file("floor.material.json"));
+        let name = if realistic { "room" } else { "room-classic" };
+        picture(&mut app, name)
+    });
+    let _ = std::fs::remove_dir_all(&folder);
+    let bright = |p: &[u8], x, y| pixel(p, x, y).iter().sum::<i32>();
+    for picture in &mut both {
+        // Bricks and what is between them, on the wall and on the floor.
+        for (row, columns) in [(20, 40..120), (110, 20..140)] {
+            let row: Vec<i32> = columns.map(|x| pixel(picture, x, row)[2]).collect();
+            let (least, most) = (row.iter().min().unwrap(), row.iter().max().unwrap());
+            assert!(*most > least + 15, "no bricks: {row:?}");
+        }
+    }
+    let [classic, realistic] = &both;
+    // Metal has no color of its own: it is dark but for the lamp in it.
+    let (metal, plastic) = ((55, 72), (92, 67));
+    assert!(bright(classic, metal.0, metal.1) > 250);
+    assert!(bright(realistic, metal.0, metal.1) < 250);
+    assert!(bright(realistic, plastic.0, plastic.1) > 400);
+    let lamp = (58..70).flat_map(|x| (54..66).map(move |y| (x, y)));
+    let lamp = lamp.map(|(x, y)| bright(realistic, x, y)).max();
+    assert!(lamp > Some(500), "{lamp:?}");
 }

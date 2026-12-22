@@ -345,3 +345,71 @@ fn emissive_maps_glow_per_texel() {
     renderer.release(&gal).unwrap();
     gal.wait().unwrap();
 }
+#[test]
+#[ignore = "requires GPU"]
+fn realistic_models_keep_their_maps() {
+    let gal = gal();
+    let mut data = model([255; 4], false);
+    let material = &mut data.materials[0];
+    material.metallic = 0.5;
+    material.roughness = 0.8;
+    material.emissive = [0.1, 0., 0.];
+    material.emissive_strength = 2.;
+    material.metallic_roughness_texture = Some(1);
+    material.occlusion_texture = Some(2);
+    material.occlusion_strength = 0.5;
+    // Another size than the other map's.
+    data.images.push(ModelImage {
+        width: 2,
+        height: 2,
+        rgba: [9, 200, 30, 255].repeat(4),
+    });
+    data.images.push(ModelImage {
+        width: 1,
+        height: 1,
+        rgba: vec![0, 7, 7, 255],
+    });
+    let map = |image| ModelTexture {
+        image,
+        sampler: ModelSampler::default(),
+    };
+    data.textures.extend([map(1), map(2)]);
+    let upload = |material_conversion| {
+        let options = ModelUploadOptions {
+            material_conversion,
+            ..Default::default()
+        };
+        UploadedModel::upload(&gal, &data, options).unwrap()
+    };
+    let classic = upload(MaterialConversion::ClassicApproximation);
+    let draws = classic.draws(Mat4::IDENTITY);
+    assert_eq!(draws[0].material.lit.shading, ShadingModel::BlinnPhong);
+    assert!(draws[0].material.finish_map.is_none());
+    let realistic = upload(MaterialConversion::Realistic);
+    let draws = realistic.draws(Mat4::IDENTITY);
+    let material = &draws[0].material;
+    assert_eq!(material.lit.shading, ShadingModel::Realistic);
+    assert_eq!((material.lit.metallic, material.lit.roughness), (0.5, 0.8));
+    assert_eq!(material.lit.emissive, [0.2, 0., 0.]);
+    assert_eq!(material.finish_map.as_ref().unwrap().occlusion, 0.5);
+    // Half of the light from around arrives: black openness, half of it used.
+    let target = OffscreenTarget::new(&gal, 64, 64).unwrap();
+    let mut renderer = SurfaceRenderState3D::new(&gal, 0, 0).unwrap();
+    realistic.bind_samplers(&gal, &mut renderer).unwrap();
+    let lighting = Lighting {
+        ambient: [0.8; 3],
+        ..Default::default()
+    };
+    let picture = target
+        .render(&gal, |gpu, target| {
+            let options = PassOptions::default();
+            let pass = renderer.prepare(gpu, target, camera(), lighting, &draws, None, options)?;
+            Ok(vec![pass.commands])
+        })
+        .unwrap();
+    let [r, g, b, _] = center(&picture.rgba).map(i32::from);
+    assert!((g - 102).abs() < 6 && g == b, "{r} {g} {b}");
+    assert!((r - g - 51).abs() < 3, "{r} {g} {b}");
+    let layered = finish_image(None, Some(&data.images[1]), None).unwrap();
+    assert_eq!(layered.rgba[..4], [255, 200, 255, 255]);
+}

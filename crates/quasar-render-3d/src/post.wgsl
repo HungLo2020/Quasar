@@ -4,7 +4,8 @@
 struct Params {
     // xy: source texel size, z: bloom threshold, w: soft knee
     a: vec4<f32>,
-    // x: exposure, y: bloom intensity, z: tonemap (0 none, 1 reinhard, 2 aces),
+    // x: exposure, y: bloom intensity, z: tonemap (0 none, 1 reinhard, 2 aces,
+    // 3 neutral),
     // w: encode sRGB in shader (1) or write linear (0)
     b: vec4<f32>,
     // x: saturation, y: contrast, z: vignette strength, w: vignette radius
@@ -104,6 +105,17 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Colors a screen has stay as they are; brighter ones come near white.
+fn neutral(x: vec3<f32>) -> vec3<f32> {
+    let start = 0.8;
+    let most = max(x.r, max(x.g, x.b));
+    if (most < start) { return x; }
+    let room = 1.0 - start;
+    let fit = 1.0 - room * room / (most + room - start);
+    let white = 1.0 - 1.0 / (0.15 * (most - fit) + 1.0);
+    return mix(x * fit / most, vec3<f32>(fit), white);
+}
+
 fn linear_to_srgb(x: vec3<f32>) -> vec3<f32> {
     let low = x * 12.92;
     let high = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055;
@@ -118,7 +130,9 @@ fn composite(in: VertexOutput) -> @location(0) vec4<f32> {
         color += textureSampleLevel(bloom, linear_sampler, in.uv, 0.0).rgb * params.b.y;
     }
     let mode = params.b.z;
-    if (mode > 1.5) {
+    if (mode > 2.5) {
+        color = neutral(color);
+    } else if (mode > 1.5) {
         color = aces(color);
     } else if (mode > 0.5) {
         color = color / (vec3<f32>(1.0) + color);

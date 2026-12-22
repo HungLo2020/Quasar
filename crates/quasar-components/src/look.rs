@@ -11,6 +11,9 @@ pub enum ToneCurve {
     /// As they are; what is too bright turns white.
     #[default]
     None,
+    /// Colors stay as they are, and only what is too bright for the screen
+    /// fades to white.
+    Natural,
     /// Bright things keep their color; the picture gets a little flatter.
     Soft,
     /// Like film: more contrast, and highlights that fade to white.
