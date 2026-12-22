@@ -382,6 +382,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo tree --locked -p quasar-ui --features render2d -e normal | grep -q 'quasar-render-2d'
                     cargo tree --locked -p quasar-text -e normal | (! grep -Eq 'quasar-render-2d|vulkanic-gal|quasar-window|quasar-input|quasar-ui')
                     cargo tree --locked -p quasar-render-2d -e normal | (! grep -q 'quasar-text')
+                    cargo tree --locked -p quasar-tilemap --features lights -e normal | (! grep -Eq 'quasar-(ecs|components|runtime)')
                     cargo tree --locked -p quasar-audio -e normal | (! grep -q 'symphonia')
                     cargo tree --locked -p quasar-pictures -e normal | (! grep -Eq 'image-webp|gif')
                 """,
@@ -400,6 +401,8 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-tilemap --no-default-features
                     cargo test --locked -p quasar-tilemap --no-default-features --features render-2d
                     cargo test --locked -p quasar-tilemap --no-default-features --features png
+                    cargo test --locked -p quasar-tilemap --no-default-features --features lights,liquid
+                    cargo clippy --locked -p quasar-tilemap -p quasar-render-2d --all-targets --features quasar-tilemap/lights,quasar-render-2d/lights -- -D warnings
                     cargo test --locked -p tilequest --no-default-features
                     cargo check --locked -p quasar-render-2d --no-default-features --features gpu
                     cargo check --locked -p quasar-render-2d --no-default-features --features gpu,vulkan

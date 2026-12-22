@@ -40,7 +40,7 @@ tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap"]
 liquid = ["quasar-systems?/liquid", "quasar-tilemap?/liquid"]
 particles = ["quasar-systems?/particles"]
 # Light in 2D scenes, which tiles stop and glowing particles give.
-lights-2d = ["tilemap", "particles"]
+lights-2d = ["tilemap", "particles", "quasar-render-2d?/lights", "quasar-tilemap?/lights"]
 # Pictures can be more than PNG: what `quasar-pictures` reads.
 pictures = ["dep:quasar-pictures", "quasar-render-2d?/pictures", "quasar-systems?/pictures"]
 # With `standard`: also draws `VoxelWorld`s, together with everything else.

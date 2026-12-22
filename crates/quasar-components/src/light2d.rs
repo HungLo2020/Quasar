@@ -104,22 +104,6 @@ impl Default for Light2d {
     }
 }
 
-impl Light2d {
-    /// How bright it is `seconds` after the game started. Lights with
-    /// different `seed`s flicker each in their own way.
-    pub fn brightness(&self, seconds: f32, seed: u32) -> f32 {
-        let strength = self.intensity.max(0.0);
-        if self.flicker <= 0.0 {
-            return strength;
-        }
-        // Three waves that are never in step look random enough.
-        let own = (seed.wrapping_mul(0x9e37_79b9) >> 16) as f32 / 1000.0;
-        let t = seconds * self.flicker_speed * std::f32::consts::TAU + own;
-        let wave = (t.sin() + (t * 0.61 + own).sin() + (t * 1.73 + own * 2.0).sin()) / 6.0 + 0.5;
-        strength * (1.0 - self.flicker.min(1.0) * wave)
-    }
-}
-
 /// Throws shadows in the light of [`Light2d`]s with sharp shadows: a crate, a
 /// door, a creature.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

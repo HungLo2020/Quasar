@@ -8,6 +8,8 @@ mod font;
 #[cfg(feature = "gpu")]
 mod gpu;
 mod indexed;
+#[cfg(feature = "lights")]
+pub mod lights;
 mod math;
 mod pixel;
 pub use indexed::{IndexedImage, Palette, PaletteBinding};
