@@ -10,7 +10,6 @@ use quasar_math::{DVec3, IVec3, Vec3};
 use quasar_physics::StepConfig;
 use quasar_physics::dim3::{PhysicsWorld, WorldConfig3};
 use quasar_voxel::{Face, GridTransform, codec};
-use quasar_voxel_world::GridLightStats;
 use std::sync::Arc;
 
 const FLY: f64 = 14.0;
@@ -100,8 +99,6 @@ pub struct DriftStats {
     pub levels: [usize; 3],
     pub triangles: usize,
     pub collider_chunks: usize,
-    /// What lighting the planet and the ships took this tick.
-    pub light: GridLightStats,
 }
 
 /// Visual-only events for the renderer (never part of the state hash).
@@ -290,9 +287,14 @@ impl DriftWorld {
         let camera = self.camera.position.as_vec3();
         self.asteroid
             .update_lod(camera, &self.pool, &mut self.updates);
-        self.stats.light = self.planet.light_ships(&mut self.fleet);
+        let planet = &self.planet;
+        self.fleet
+            .update_light(|at| planet.up(planet.grid.world_to_voxel(at).as_vec3()));
         self.fleet.update_meshes(&mut self.updates);
         self.planet.update_meshes(&mut self.updates);
+        let reaches = self.fleet.reaches().chain([self.planet.reach()]);
+        self.updates
+            .push(GeometryUpdate::Reaches(reaches.collect()));
         let block = self.fleet.ch.block;
         self.stats.ships = self.fleet.ships.len();
         self.stats.ship_blocks = self.fleet.ships.iter().map(|s| s.block_count(block)).sum();

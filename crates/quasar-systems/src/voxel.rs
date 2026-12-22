@@ -85,7 +85,7 @@ mod grids;
 mod lighting;
 
 pub use grids::{VoxelGrids, VoxelHit, VoxelSplit, split_off};
-pub use lighting::{VoxelLight, VoxelLighting};
+pub use lighting::{VoxelLight, VoxelLighting, light_at};
 pub use quasar_components::voxel::*;
 pub use quasar_voxel_world::live::{
     BlockSet, CellLight, ChunkState, FarGround, MeshFeed, VoxelChanges, VoxelSetup, Voxels,

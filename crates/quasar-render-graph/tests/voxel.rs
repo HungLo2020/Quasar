@@ -556,7 +556,7 @@ fn a_ship_carries_its_lamp_through_the_night() {
     let (lamp, end) = (along(&picture, -4.7), along(&picture, -2.3));
     assert!(lamp > end + 10, "{lamp} {end}");
 
-    // It moves, and only light goes to who draws it.
+    // It moves with its light, and nothing new goes to who draws it.
     let readers = [ship, game.world].map(|e| {
         let voxels = game.app.world().get::<Voxels>(e).unwrap();
         voxels.feed().subscribe()
@@ -570,9 +570,9 @@ fn a_ship_carries_its_lamp_through_the_night() {
     while frame(&mut game) != [(0, 0); 2] {}
     let mut at = game.app.world_mut().get_mut::<Transform>(ship).unwrap();
     at.translation.x = 4.0;
-    // The light on the ship is the same there.
-    let [(ship, _), (wall, light)] = frame(&mut game);
-    assert!(ship == 0 && wall == 0 && light > 0, "{ship} {wall} {light}");
+    // The light of the world where it comes near other chunks.
+    let [ship, (wall, _)] = frame(&mut game);
+    assert_eq!((ship, wall), ((0, 0), 0));
     let picture = game.picture();
     let (left, right) = (red(&picture, -4.0), red(&picture, 4.0));
     assert!(right > left + 60, "{left} {right}");

@@ -23,7 +23,6 @@
 
 pub mod codec;
 pub mod conformance;
-mod covered;
 pub mod generate;
 pub mod grid_light;
 pub mod grids;
@@ -35,11 +34,8 @@ pub mod sculpt;
 pub mod structure;
 
 pub use codec::{Column, ColumnCodec};
-pub use covered::{CoveredCell, LightOverlay};
 pub use generate::{Pipeline, Stage, StageCtx};
-pub use grid_light::{
-    GridLight, GridLightStats, GridPlace, LightHost, LitGrid, OpenSpace, light_grids,
-};
+pub use grid_light::{GridLight, LightAt, NearLight};
 pub use light::{
     Bounds, LightChannels, LightConfig, LightEngine, LightKind, LightProperties, LightRules,
     LightStats, Sky,

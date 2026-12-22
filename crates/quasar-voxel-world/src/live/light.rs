@@ -1,6 +1,5 @@
 //! How light spreads through a [`Voxels`](super::Voxels) world.
 use super::BlockSet;
-use crate::covered::LightOverlay;
 use crate::light::LightKind;
 use quasar_math::IVec3;
 use quasar_voxel::{ChannelId, Cube16, Cursor, Face, PropagationRules, Volume};
@@ -64,7 +63,7 @@ impl VoxelLight for BlockSet {
 /// [`VoxelLight`] for one kind of light, by block number.
 pub(super) struct LightTable {
     block: ChannelId<u16>,
-    kind: LightKind,
+    sky: bool,
     /// The world's lowest cell and the first one above it.
     bottom: i32,
     top: i32,
@@ -89,7 +88,7 @@ impl LightTable {
         };
         Self {
             block,
-            kind,
+            sky: kind == LightKind::Sky,
             bottom,
             top,
             side: costs(Fall::No),
@@ -110,6 +109,13 @@ impl LightTable {
         self.emission.get(usize::from(block)).copied().unwrap_or(0)
     }
 
+    /// Levels light loses on its way into `block` sideways, at least 1;
+    /// `None` if it can't get in.
+    pub fn dims(&self, block: u16) -> Option<u8> {
+        let cost = self.side.get(usize::from(block)).copied();
+        cost.filter(|c| *c != STOPS)
+    }
+
     /// Whether any block gives off light.
     pub fn has_emission(&self) -> bool {
         self.emission.iter().any(|e| *e > 0)
@@ -121,33 +127,6 @@ impl LightTable {
             && self.side.get(usize::from(block)) == Some(&1)
     }
 
-    /// Whether light can't get into `block`.
-    pub fn stops(&self, block: u16) -> bool {
-        self.dims(block) == STOPS
-    }
-
-    /// Levels light loses on its way into `block` sideways.
-    pub fn dims(&self, block: u16) -> u8 {
-        let cost = self.side.get(usize::from(block));
-        cost.copied().unwrap_or(STOPS)
-    }
-
-    /// The rules for a world with things in it that are no blocks of its.
-    pub fn with<'a>(&'a self, covered: &'a LightOverlay) -> CoveredTable<'a> {
-        CoveredTable {
-            table: self,
-            covered: (!covered.is_empty()).then_some(covered),
-        }
-    }
-}
-
-/// [`LightTable`] together with what other grids put into the cells.
-pub(super) struct CoveredTable<'a> {
-    table: &'a LightTable,
-    covered: Option<&'a LightOverlay>,
-}
-
-impl CoveredTable<'_> {
     /// Whether light at `level` going to `to` along `travel` would raise it.
     pub fn raises(
         &self,
@@ -164,7 +143,7 @@ impl CoveredTable<'_> {
     }
 }
 
-impl PropagationRules<Cube16> for CoveredTable<'_> {
+impl PropagationRules<Cube16> for LightTable {
     fn cost(
         &self,
         volume: &Volume<Cube16>,
@@ -183,35 +162,24 @@ impl PropagationRules<Cube16> for CoveredTable<'_> {
         travel: Face,
         level: u8,
     ) -> Option<u8> {
-        let own = self.table;
-        if to.y < own.bottom || to.y >= own.top {
+        if to.y < self.bottom || to.y >= self.top {
             return None;
         }
-        let sky = own.kind == LightKind::Sky;
-        let table = match (sky && travel == Face::NegY, level) {
-            (true, FULL) => &own.full,
-            (true, _) => &own.dimmed,
-            _ => &own.side,
+        let table = match (self.sky && travel == Face::NegY, level) {
+            (true, FULL) => &self.full,
+            (true, _) => &self.dimmed,
+            _ => &self.side,
         };
-        let block = usize::from(volume.get_with(cursor, own.block, to));
-        let cost = table.get(block).copied().filter(|c| *c != STOPS)?;
-        match self.covered.and_then(|c| c.get(to)) {
-            Some(c) if c.opacity(own.kind) >= FULL => None,
-            Some(c) => Some(cost.max(c.opacity(own.kind))),
-            None => Some(cost),
-        }
+        let block = usize::from(volume.get_with(cursor, self.block, to));
+        table.get(block).copied().filter(|c| *c != STOPS)
     }
 
     fn emission(&self, volume: &Volume<Cube16>, cursor: &mut Cursor, at: IVec3) -> u8 {
-        let own = self.table;
-        if own.kind != LightKind::Sky {
-            let covered = self.covered.and_then(|c| c.get(at));
-            let covered = covered.map_or(0, |c| c.emission(own.kind));
-            let block = volume.get_with(cursor, own.block, at);
-            return own.emission_of(block).max(covered.min(FULL));
+        if !self.sky {
+            return self.emission_of(volume.get_with(cursor, self.block, at));
         }
         // The sky shines in at the top.
-        if at.y != own.top - 1 {
+        if at.y != self.top - 1 {
             return 0;
         }
         let cost = self.cost_from(volume, cursor, at, Face::NegY, FULL);

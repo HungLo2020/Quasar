@@ -612,6 +612,88 @@ impl UiTip {
     }
 }
 
+/// How something of the UI combines with what is under it ([`UiEffect`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiBlend {
+    /// Over it, as far as it is opaque.
+    #[default]
+    Alpha,
+    /// Adds light: glows and flashes.
+    Add,
+    /// White turns what is under it into its opposite: a crosshair that shows
+    /// on any background.
+    Invert,
+    /// Darkens: white changes nothing, black gives black.
+    Multiply,
+}
+
+/// Turns, scales, masks or blends something of the UI: a map that turns with
+/// the player, a compass needle, a round frame, a glow. Goes beside another
+/// component of the UI.
+///
+/// It changes how things look, not where they are: other parts don't move,
+/// and the mouse finds a control where it would be without this. So it may
+/// change every frame at almost no cost.
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiEffect {
+    /// Turns it with everything in it, in degrees, clockwise.
+    pub angle: f32,
+    /// Makes it with everything in it wider and higher.
+    pub scale: [f32; 2],
+    /// The point it turns and grows around, as a part of its size: 0 is the
+    /// left or the top, 1 the right or the bottom.
+    pub pivot: [f32; 2],
+    /// A `.png` in the asset folder that covers it. It and everything in it
+    /// show only where the picture is opaque. Empty is none.
+    pub mask: String,
+    /// The part of `mask` to use, as in [`UiPicture::area`].
+    pub mask_area: [f32; 4],
+    /// For it alone, not for what is in it.
+    pub blend: UiBlend,
+}
+
+impl Default for UiEffect {
+    fn default() -> Self {
+        Self {
+            angle: 0.0,
+            scale: [1.0; 2],
+            pivot: [0.5; 2],
+            mask: String::new(),
+            mask_area: [0.0; 4],
+            blend: UiBlend::Alpha,
+        }
+    }
+}
+
+impl UiEffect {
+    /// Turned around its middle.
+    pub fn turned(degrees: f32) -> Self {
+        Self {
+            angle: degrees,
+            ..Self::default()
+        }
+    }
+    /// Seen through a picture.
+    pub fn masked(mask: impl Into<String>) -> Self {
+        Self {
+            mask: mask.into(),
+            ..Self::default()
+        }
+    }
+    pub fn blended(blend: UiBlend) -> Self {
+        Self {
+            blend,
+            ..Self::default()
+        }
+    }
+    pub fn with_pivot(mut self, x: f32, y: f32) -> Self {
+        self.pivot = [x, y];
+        self
+    }
+}
+
 /// A box with a picture and a number: something to craft or buy, or one slot
 /// of an [`Inventory`](crate::items::Inventory).
 ///

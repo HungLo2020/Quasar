@@ -84,6 +84,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("UiBar", "shows how much there is, such as health"),
     ("UiButton", "something to click"),
     ("UiChoice", "a list to choose from"),
+    ("UiEffect", "turns, masks or blends a part of the screen"),
     ("UiLabel", "words on the screen"),
     ("UiPanel", "a box on the screen for what is below it"),
     ("UiPicture", "a picture on the screen"),

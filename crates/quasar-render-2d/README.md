@@ -98,10 +98,15 @@ Built for Minecraft-style GUIs drawn pixel-identically:
   `Alpha` (default), `Replace`, `Additive`, `Invert` (crosshair and text caret),
   `Multiply`, `Premultiplied` (premultiplied images and layers), `AddOne`
   (`ONE, ONE` glows and particles), `AddSourceColor` (glint overlays),
-  `InverseModulate` (vignettes) and `Custom(BlendFactors)` with any colour and
-  alpha factors and operation, like a GPU blend state (no wgpu types).
+  `InverseModulate` (vignettes), `InvertAlpha` and `MultiplyAlpha` (the same
+  two, weighted by alpha) and `Custom(BlendFactors)` with any colour and alpha
+  factors and operation, like a GPU blend state (no wgpu types).
   Each enum variant documents its exact formula; `BlendMode::factors` returns
   them, and the reference renderer evaluates the same table.
+- **Masks.** `Canvas::set_mask` draws what follows through a picture's alpha: a
+  round minimap, a shaped frame, a soft edge. It lies where the transform puts
+  it when it is set, so its content can turn on its own. It works with every
+  blend mode; `Replace` and `Custom` see only the changed alpha.
 - **Custom passes mid-canvas.** `Canvas::custom_pass(key)` marks a point in the
   draw order with the current clip and transform. `Renderer2D::render_to_image_with`,
   `present_with` and `RenderState2D::prepare_with` call your recorder there with

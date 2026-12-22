@@ -57,7 +57,7 @@ feature reads it. The sound decoders for these formats come from
 | Objects from files, behaviours | `Kind`, which stands for a [file](content.md) with components; `Turn` and `Dice`, for [behaviours](behaviours.md) |
 | Friends who join | `Shared`, `EachPlayer`, `Owner`, `SeenByOthers` ([guide](multiplayer.md)) |
 | Sound | `Sound`, `SoundListener` |
-| On-screen UI | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiSlot`, `UiSlots`, `UiTip` |
+| On-screen UI | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiSlot`, `UiSlots`, `UiTip`, `UiEffect` |
 
 In a scene file, fields that are left out have their usual value:
 
@@ -581,6 +581,24 @@ if inventory.remove("wood", 6) { /* paid */ }
 and a number, for recipes and shops. `UiTip` beside any part of the UI shows more
 about it while the mouse is there, or the keyboard is on it, and always stays on
 the screen.
+
+### Turning, masks and blending
+
+`UiEffect` beside any part of the UI changes how it looks without moving
+anything, so it can change every frame:
+
+```rust
+// A round map that turns with the player, with a mark that always shows.
+let frame = (UiPanel::invisible(UiLayout::Free), UiEffect::masked("ui/round.png"));
+let map = (UiPicture::new("ui/map.png"), UiEffect::turned(-heading));
+let mark = (UiPicture::new("ui/cross.png"), UiEffect::blended(UiBlend::Invert));
+```
+
+`angle` (in degrees, clockwise), `scale` and `mask` work on it and everything in
+it. `pivot` is the point it turns around: `[0.5, 1.0]` is the middle of its lower
+edge, for a needle. `blend` is for it alone: `add` for glows, `multiply` to
+darken, `invert` to show on any background. The mouse finds a control where it
+would be without the effect. In a mask within a mask only the inner one counts.
 
 ## Building
 

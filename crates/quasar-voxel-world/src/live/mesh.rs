@@ -103,6 +103,8 @@ struct Queue {
     lights: BTreeMap<Key, Option<Arc<LightBrick>>>,
     /// Chunks still being meshed.
     pending: usize,
+    /// There is more light to come.
+    dark: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -152,7 +154,6 @@ impl MeshFeed {
         }
     }
 
-    /// `None` goes back to the light in the geometry.
     pub(super) fn send_light(&self, chunk: Key, light: Option<Arc<LightBrick>>) {
         for reader in self.readers() {
             lock(&reader).lights.insert(chunk, light.clone());
@@ -163,6 +164,12 @@ impl MeshFeed {
     pub(super) fn backlog(&self) -> usize {
         let backlog = |r: &Arc<Mutex<Queue>>| lock(r).updates.len();
         self.readers().iter().map(backlog).max().unwrap_or(0)
+    }
+
+    pub(super) fn set_light_pending(&self, pending: bool) {
+        for reader in self.readers() {
+            lock(&reader).dark = pending;
+        }
     }
 
     pub(super) fn set_pending(&self, pending: usize) {
@@ -186,21 +193,20 @@ impl MeshReader {
         updates.into_iter().map(update).collect()
     }
 
-    /// Takes the light that is new since the last time, for chunks whose
-    /// light changes without new geometry: ships and other
-    /// [moving grids](crate::grid_light), and the blocks they pass by. It
-    /// counts instead of what is in the geometry, also when that is new,
-    /// until there is `None` for the chunk, or no geometry any more. Call it
-    /// after [`take`](Self::take).
+    /// Takes the light that is new since the last time, of a ship's chunks
+    /// and of a world's where [ships are near](crate::grid_light), also of
+    /// chunks without geometry. It counts instead of what is in the
+    /// geometry until there is `None` for the chunk or it is removed. Call
+    /// it after [`take`](Self::take).
     pub fn take_light(&self) -> Vec<(IVec3, Option<Arc<LightBrick>>)> {
         let lights = std::mem::take(&mut lock(&self.queue).lights);
         let light = |((x, y, z), l)| (IVec3::new(x, y, z), l);
         lights.into_iter().map(light).collect()
     }
 
-    /// Whether loaded chunks are still on their way.
+    /// Whether loaded chunks or their light are still on their way.
     pub fn is_waiting(&self) -> bool {
         let queue = lock(&self.queue);
-        queue.fresh || queue.pending > 0 || !queue.updates.is_empty()
+        queue.fresh || queue.dark || queue.pending > 0 || !queue.updates.is_empty()
     }
 }

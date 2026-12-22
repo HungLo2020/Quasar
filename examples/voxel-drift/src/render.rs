@@ -247,8 +247,14 @@ impl Graphics {
                         chunk,
                         level: 0,
                     };
-                    self.voxels.set_chunk_light(gal, key, &light)?;
+                    match light {
+                        Some(light) => self.voxels.set_chunk_light(gal, key, &light)?,
+                        None => {
+                            self.voxels.clear_chunk_light(key);
+                        }
+                    }
                 }
+                GeometryUpdate::Reaches(reaches) => self.voxels.set_light_reaches(reaches),
             }
         }
         Ok(())

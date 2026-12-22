@@ -6,9 +6,12 @@
 //! own renderer gets the same widget visuals. Text runs use the built-in
 //! bitmap font, or shaped fonts after [`UiRenderer::enable_text`].
 use crate::paint::PaintCommand;
+use crate::paint_scope::PaintScopes;
 use crate::theme::Color;
-use crate::{Rect as UiRect, TextMeasure, Ui, Vec2};
-use quasar_render_2d::{Canvas, Color as RenderColor, Rect, Sprite, TextureId};
+use crate::{Blend, PaintMatrix, Rect as UiRect, TextMeasure, Ui, Vec2};
+use quasar_render_2d::{
+    BlendMode, Canvas, Color as RenderColor, Mask, MaskId, Rect, Sprite, TextureId, Transform2D,
+};
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -22,6 +25,10 @@ pub struct UiRenderer {
     textures: BTreeMap<u64, TextureId>,
     commands: Vec<PaintCommand>,
     clips: Vec<Rect>,
+    /// What the canvas had before each push.
+    transforms: Vec<Transform2D>,
+    masks: Vec<Option<MaskId>>,
+    blends: Vec<BlendMode>,
     #[cfg(feature = "icons")]
     pub(crate) icons: crate::icon::IconTextures,
     /// The interface scale the icons were drawn for.
@@ -95,16 +102,28 @@ impl UiRenderer {
         mut slot: impl FnMut(&mut Canvas, &PaintCommand),
     ) {
         let mut commands = std::mem::take(&mut self.commands);
-        self.clips.clear();
-        for entry in ui.layout_entries().iter().filter(|e| e.in_view()) {
-            let Some(node) = ui.node(entry.id) else {
+        self.start();
+        let bars = ui.scroll_bars();
+        let mut scopes = PaintScopes::default();
+        for (index, entry) in ui.layout_entries().iter().enumerate() {
+            commands.clear();
+            for (_, bar) in bars.iter().filter(|(last, _)| last + 1 == index) {
+                scopes.paint_bar(ui, bar, &mut commands);
+            }
+            self.replay(canvas, &commands, &mut slot);
+            let Some(node) = ui.node(entry.id).filter(|node| node.visible) else {
                 continue;
             };
-            if !node.visible {
+            commands.clear();
+            let place = scopes.enter(ui, node, entry, &mut |command| commands.push(command));
+            if !place.shows() {
+                self.replay(canvas, &commands, &mut slot);
                 continue;
             }
-            canvas.set_clip(Some(to_rect(entry.clip)));
-            commands.clear();
+            let entry = &place.entry(entry);
+            let blend = node.blend();
+            commands.push(PaintCommand::PushClip(place.clip()));
+            commands.extend(blend.map(PaintCommand::PushBlend));
             ui.paint_style_background(node, entry, &mut commands);
             self.replay(canvas, &commands, &mut slot);
             commands.clear();
@@ -119,19 +138,26 @@ impl UiRenderer {
                         node.colors.as_ref(),
                         node.style.as_ref(),
                     );
-                    text.draw_widget_with(canvas, ui, node, entry, &paint)
+                    text.draw_widget_with(canvas, ui, node, entry, &place, &paint)
                 });
             #[cfg(not(feature = "text-render2d"))]
             let shaped = false;
             if !shaped {
                 ui.paint_widget(node, entry, self.measure(), &mut commands);
-                self.replay(canvas, &commands, &mut slot);
+                place.place_clips(&mut commands);
             }
-            commands.clear();
-            canvas.set_clip(Some(to_rect(entry.clip)));
             ui.paint_style_border(node, entry, &mut commands);
+            commands.extend(blend.map(|_| PaintCommand::PopBlend));
+            commands.push(PaintCommand::PopClip);
             self.replay(canvas, &commands, &mut slot);
         }
+        commands.clear();
+        let nodes = ui.layout_entries().len();
+        for (_, bar) in bars.iter().filter(|(last, _)| last + 1 == nodes) {
+            scopes.paint_bar(ui, bar, &mut commands);
+        }
+        scopes.close_all(&mut |command| commands.push(command));
+        self.replay(canvas, &commands, &mut slot);
         canvas.set_clip(None);
         commands.clear();
         ui.paint_overlays(self.measure(), &mut commands);
@@ -148,9 +174,16 @@ impl UiRenderer {
         commands: &[PaintCommand],
         mut slot: impl FnMut(&mut Canvas, &PaintCommand),
     ) {
-        self.clips.clear();
+        self.start();
         self.replay(canvas, commands, &mut slot);
         canvas.set_clip(None);
+    }
+
+    fn start(&mut self) {
+        self.clips.clear();
+        self.transforms.clear();
+        self.masks.clear();
+        self.blends.clear();
     }
 
     /// The measure text runs are placed with: shaped text when enabled and
@@ -227,6 +260,45 @@ impl UiRenderer {
                     self.clips.pop();
                     canvas.set_clip(self.clips.last().copied());
                 }
+                PaintCommand::PushTransform(matrix) => {
+                    let around = canvas.transform();
+                    self.transforms.push(around);
+                    canvas.set_transform(to_transform(matrix).then(around));
+                }
+                PaintCommand::PopTransform => {
+                    if let Some(before) = self.transforms.pop() {
+                        canvas.set_transform(before);
+                    }
+                }
+                PaintCommand::PushMask {
+                    image,
+                    rect,
+                    source,
+                } => {
+                    self.masks.push(canvas.mask());
+                    // A picture that isn't there yet hides nothing.
+                    if let Some(texture) = self.textures.get(image) {
+                        canvas.set_mask(Some(Mask {
+                            texture: *texture,
+                            destination: to_rect(*rect),
+                            source: source.map(to_rect),
+                        }));
+                    }
+                }
+                PaintCommand::PopMask => {
+                    if let Some(before) = self.masks.pop() {
+                        canvas.restore_mask(before);
+                    }
+                }
+                PaintCommand::PushBlend(blend) => {
+                    self.blends.push(canvas.blend());
+                    canvas.set_blend(to_blend(*blend));
+                }
+                PaintCommand::PopBlend => {
+                    if let Some(before) = self.blends.pop() {
+                        canvas.set_blend(before);
+                    }
+                }
                 PaintCommand::TextField { .. } => {}
                 PaintCommand::Custom { .. }
                 | PaintCommand::ListRow { .. }
@@ -277,6 +349,34 @@ fn to_rect(rect: UiRect) -> Rect {
     rect.into()
 }
 
+fn to_transform(matrix: &PaintMatrix) -> Transform2D {
+    let pair = |v: Vec2| [v.x, v.y];
+    Transform2D {
+        x: pair(matrix.x),
+        y: pair(matrix.y),
+        translation: pair(matrix.offset),
+    }
+}
+
+fn to_blend(blend: Blend) -> BlendMode {
+    match blend {
+        Blend::Alpha => BlendMode::Alpha,
+        Blend::Add => BlendMode::Additive,
+        Blend::Invert => BlendMode::InvertAlpha,
+        Blend::Multiply => BlendMode::MultiplyAlpha,
+    }
+}
+
+#[cfg(feature = "text-render2d")]
+pub(crate) fn blended_rect(canvas: &mut Canvas, rect: Rect, (color, blend): (Color, Blend)) {
+    let before = canvas.blend();
+    if blend != Blend::Alpha {
+        canvas.set_blend(to_blend(blend));
+    }
+    canvas.rect(rect, to_color(color));
+    canvas.set_blend(before);
+}
+
 fn draw_text(canvas: &mut Canvas, x: f32, y: f32, text: &str, size: f32, color: Color) {
     if text.is_empty() || size <= 0.0 {
         return;
@@ -299,18 +399,16 @@ pub(crate) fn fill_rounded(canvas: &mut Canvas, rect: UiRect, color: Color, radi
     }
 }
 
+/// Four bars that don't overlap, so that every blend mode gives one look.
 pub(crate) fn focus_border(canvas: &mut Canvas, rect: Rect, color: Color, width: f32) {
     let color = to_color(color);
     canvas.rect(Rect::new(rect.x, rect.y, rect.width, width), color);
-    canvas.rect(
-        Rect::new(rect.x, rect.y + rect.height - width, rect.width, width),
-        color,
-    );
-    canvas.rect(Rect::new(rect.x, rect.y, width, rect.height), color);
-    canvas.rect(
-        Rect::new(rect.x + rect.width - width, rect.y, width, rect.height),
-        color,
-    );
+    let bottom = rect.y + rect.height - width;
+    canvas.rect(Rect::new(rect.x, bottom, rect.width, width), color);
+    let (top, side) = (rect.y + width, (rect.height - width * 2.0).max(0.0));
+    canvas.rect(Rect::new(rect.x, top, width, side), color);
+    let right = rect.x + rect.width - width;
+    canvas.rect(Rect::new(right, top, width, side), color);
 }
 
 #[cfg(test)]

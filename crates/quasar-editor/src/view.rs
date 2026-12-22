@@ -756,6 +756,17 @@ fn snap(value: f32, step: f32, on: bool) -> f32 {
     }
 }
 
+/// `value` in steps of the largest 1, 0.1, 0.01 and so on that is at most
+/// `step`: a drag makes numbers as short as the hand is exact.
+fn short(value: f32, step: f32) -> f32 {
+    if !(step.is_finite() && step > 0.0) {
+        return value;
+    }
+    let digits = (-step.log10()).ceil().clamp(-3.0, 6.0) as i32;
+    let ten = 10_f64.powi(digits);
+    ((f64::from(value) * ten).round() / ten) as f32
+}
+
 /// Where the ray meets the plane through `origin` with `normal`.
 fn ray_plane(ray: (V3, V3), origin: V3, normal: V3) -> Option<V3> {
     let denom = xform::dot(ray.1, normal);
@@ -805,11 +816,19 @@ impl GizmoDrag {
         let g = &self.gizmo;
         let ids = Some(g.ids.clone());
         let (r0, r1) = (view.ray(self.start), view.ray(now));
+        let pixel = 1.0 / view.pixels_per_unit(g.origin).max(1e-6);
+        let steps = |value, step, exact| {
+            if gizmo.snap && step > 0.0 {
+                snap(value, step, true)
+            } else {
+                short(value, exact)
+            }
+        };
         let action = match (g.mode, self.handle) {
             (GizmoMode::Move, GizmoHandle::Axis(i)) => {
                 let a = g.axes[i];
                 let t = ray_axis(r1, g.origin, a)? - ray_axis(r0, g.origin, a)?;
-                let t = snap(t, gizmo.snap_translate, gizmo.snap);
+                let t = steps(t, gizmo.snap_translate, pixel);
                 EditorAction::Translate {
                     ids,
                     delta: xform::mul(a, t),
@@ -824,7 +843,7 @@ impl GizmoDrag {
                     ray_plane(r1, g.origin, normal)?,
                     ray_plane(r0, g.origin, normal)?,
                 );
-                let mut d = d.map(|v| snap(v, gizmo.snap_translate, gizmo.snap));
+                let mut d = d.map(|v| steps(v, gizmo.snap_translate, pixel));
                 if view.mode == ViewMode::TwoD {
                     d = self.onto_grid(view, now, gizmo).unwrap_or(d);
                 }
@@ -844,7 +863,7 @@ impl GizmoDrag {
                     // The ring is edge-on: turn by horizontal movement.
                     _ => (now[0] - self.start[0]) * 0.5,
                 };
-                let degrees = snap(degrees, gizmo.snap_rotate, gizmo.snap);
+                let degrees = steps(degrees, gizmo.snap_rotate, 0.1);
                 EditorAction::Rotate { ids, axis, degrees }
             }
             (GizmoMode::Scale, GizmoHandle::Axis(i)) => {
@@ -854,14 +873,14 @@ impl GizmoDrag {
                 if t0.abs() < 1e-6 {
                     return None;
                 }
-                let f = snap((t1 / t0).max(0.01), gizmo.snap_scale, gizmo.snap).max(0.01);
+                let f = steps((t1 / t0).max(0.01), gizmo.snap_scale, 0.01).max(0.01);
                 let mut factor = [1.0; 3];
                 factor[i] = f;
                 EditorAction::Scale { ids, factor }
             }
             (GizmoMode::Scale, _) => {
                 let d = (now[0] - self.start[0]) - (now[1] - self.start[1]);
-                let f = snap((1.0 + d / 100.0).max(0.01), gizmo.snap_scale, gizmo.snap).max(0.01);
+                let f = steps((1.0 + d / 100.0).max(0.01), gizmo.snap_scale, 0.01).max(0.01);
                 EditorAction::Scale {
                     ids,
                     factor: [f; 3],
@@ -1015,6 +1034,17 @@ mod tests {
 
     fn rect() -> Rect {
         Rect::new(100.0, 50.0, 800.0, 600.0)
+    }
+
+    #[test]
+    fn a_drag_makes_short_numbers() {
+        assert_eq!(short(2.196_440_7, 0.012), 2.2);
+        assert_eq!(short(2.196_440_7, 0.004), 2.196);
+        assert_eq!(short(-1234.567, 30.0), -1230.0);
+        assert_eq!(short(0.5, 0.0), 0.5);
+        let delta = [2.2, 0.0, -0.1];
+        let request = crate::ActionRequest::from(EditorAction::Translate { ids: None, delta });
+        assert_eq!(request.args["delta"].to_string(), "[2.2,0.0,-0.1]");
     }
 
     #[test]

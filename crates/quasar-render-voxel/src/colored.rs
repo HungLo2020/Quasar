@@ -37,7 +37,7 @@ fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
             bitcast<f32>(geometry[across + 1u]),
             bitcast<f32>(geometry[across + 2u]),
         ), normal);
-        light = cell_light(instance, inside_quad(out.local, opposite.local), out.normal);
+        light = cell_light(instance, inside_quad(out.local, opposite.local), out.normal).light;
     }
     let ao = unpack4x8unorm(geometry[base + 22u]);
     out.ao = ao[corner];

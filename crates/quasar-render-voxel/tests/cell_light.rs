@@ -345,3 +345,135 @@ fn new_light_needs_no_new_geometry_and_merged_faces_show_every_cell() {
     renderer.remove_grid(GRID);
     assert!(!renderer.has_chunk_light(ChunkKey::new(GRID, IVec3::X)));
 }
+
+/// What is seen straight down from high above `x`, `z` on a floor of light
+/// levels: (block light, sky light) there.
+fn seen_from_above(gpu: &Gpu, renderer: &mut VoxelRenderer, at: DVec3) -> [u8; 3] {
+    let camera = VoxelCamera::looking(
+        at + DVec3::Y * 4.0,
+        -Vec3::Y,
+        Vec3::Z,
+        quasar_math::perspective(0.1, 1.0, 0.1, 100.0).unwrap(),
+    )
+    .unwrap();
+    let options = VoxelPassOptions {
+        programs: Some(VoxelPrograms {
+            layers: [Some(SHOW_SPOT.to_string()), None, None],
+            outputs: Vec::new(),
+        }),
+        ..VoxelPassOptions::default()
+    };
+    let target = OffscreenTarget::new(gpu, 16, 16).unwrap();
+    let image = target.render(gpu, |gpu, target| {
+        let shading = VoxelShading::default();
+        let lighting = Lighting::default();
+        let p = renderer.prepare(gpu, target, &camera, lighting, None, &shading, &options)?;
+        Ok(vec![p.commands])
+    });
+    let rgba = image.unwrap().rgba;
+    renderer.wait_and_retire(gpu).unwrap();
+    let i = (8 * 16 + 8) * 4;
+    [rgba[i], rgba[i + 1], rgba[i + 2]]
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn grids_light_and_shade_each_other_where_they_are() {
+    const SHIP: GridId = GridId(9);
+    let gpu = Gpu::headless().unwrap();
+    // A floor in full daylight, and a ship above it: a plate that lets no
+    // light below it but a third of the sky, with a green lamp under it.
+    let floor = |c: IVec3| c.y == 0 && Cube16::chunk_of(c) == IVec3::ZERO;
+    let day = |c: IVec3| if floor(c) { [0; 4] } else { [0, 0, 0, 15] };
+    let mut renderer = {
+        let catalog = catalog();
+        let blocks = snapshot(|c| u16::from(floor(c)));
+        let sky = snapshot(|c| day(c)[3]);
+        let mut out = MeshBuffers::new();
+        CulledModelExtractor::default().extract(
+            CulledInput {
+                blocks: &blocks,
+                orientation: None,
+                block_light: None,
+                sky_light: Some(&sky),
+                colour_light: None,
+                opaque: &opaque_table(&catalog),
+            },
+            &CatalogModels {
+                catalog: &catalog,
+                library: &ModelLibrary::new(),
+            },
+            &CatalogFaces(&catalog),
+            &VertexShade::default(),
+            &CatalogLayers(&catalog),
+            |_| true,
+            &mut out,
+        );
+        renderer(&gpu, false, &out)
+    };
+    let plate = |c: IVec3| c.y == 8 && (0..16).contains(&c.x) && (0..16).contains(&c.z);
+    let ship = LightBrick::from_fn(16, |c| {
+        let lamp = (12 - (c - IVec3::new(8, 7, 8)).abs().element_sum()).max(0) as u8;
+        let below = c.y < 8 && c.x.clamp(0, 15) == c.x && c.z.clamp(0, 15) == c.z;
+        let lamp = if c.y < 8 { lamp } else { 0 };
+        LightBrick::pack([0, lamp, 0, if below { 5 } else { 15 }], 15, plate(c))
+    });
+    let key = ChunkKey::new(SHIP, IVec3::ZERO);
+    let reach = LightReach {
+        of: SHIP,
+        on: None,
+        chunks: (IVec3::ZERO, IVec3::ONE),
+        sky: Some(Vec3::Y),
+    };
+    let place = |r: &mut VoxelRenderer, at: DVec3, turn: DQuat| {
+        r.set_grid(SHIP, GridTransform::new(at, turn), 1.0);
+    };
+    let spot = DVec3::new(8.5, 1.0, 8.5);
+    place(&mut renderer, DVec3::ZERO, DQuat::IDENTITY);
+    renderer.set_chunk_light(&gpu, key, &ship).unwrap();
+    let look = |r: &mut VoxelRenderer, at| seen_from_above(&gpu, r, at);
+    assert_eq!(look(&mut renderer, spot), [0, 255, 0]);
+    renderer.set_light_reaches(vec![reach]);
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 10);
+    // The lamp is 6 cells up: 6 of 15 levels, and a third of the sky.
+    let under = look(&mut renderer, spot);
+    assert!(near(under, [102, 85, 102]), "{under:?}");
+    // It moves along without new light, a part of a cell at a time.
+    place(&mut renderer, DVec3::new(-0.5, 0.0, 0.0), DQuat::IDENTITY);
+    let moved = look(&mut renderer, spot);
+    assert!(near(moved, [94, 85, 94]) && moved != under, "{moved:?}");
+    place(&mut renderer, DVec3::new(20.0, 0.0, 0.0), DQuat::IDENTITY);
+    assert_eq!(look(&mut renderer, spot), [0, 255, 0]);
+    // Turned a quarter around its corner it is over the spot again.
+    let turn = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    place(&mut renderer, DVec3::new(0.0, 0.0, 17.0), turn);
+    assert!(near(look(&mut renderer, spot), under));
+    // High up only its shade gets down.
+    place(&mut renderer, DVec3::Y * 300.0, DQuat::IDENTITY);
+    let high = look(&mut renderer, spot);
+    assert!(near(high, [0, 85, 0]), "{high:?}");
+    // Below the floor it shades nothing.
+    place(&mut renderer, DVec3::Y * -40.0, DQuat::IDENTITY);
+    assert_eq!(look(&mut renderer, spot), [0, 255, 0]);
+    // Only on another grid, and only from the chunks named.
+    place(&mut renderer, DVec3::ZERO, DQuat::IDENTITY);
+    let only = |on| LightReach {
+        on: Some(on),
+        ..reach
+    };
+    renderer.set_light_reaches(vec![only(SHIP)]);
+    assert_eq!(look(&mut renderer, spot), [0, 255, 0]);
+    renderer.set_light_reaches(vec![only(GRID)]);
+    assert!(near(look(&mut renderer, spot), under));
+    // Where light from outside doesn't get in, lamps don't either.
+    let shut = LightBrick::from_fn(16, |c| {
+        let word = LightBrick::pack(day(c), 15, floor(c));
+        LightBrick::with_open(word, 0, 15)
+    });
+    let floor_key = ChunkKey::new(GRID, IVec3::ZERO);
+    renderer.set_chunk_light(&gpu, floor_key, &shut).unwrap();
+    let inside = look(&mut renderer, spot);
+    assert!(near(inside, [0, 85, 0]), "{inside:?}");
+    renderer.set_light_reaches(Vec::new());
+    assert_eq!(look(&mut renderer, spot), [0, 255, 0]);
+}

@@ -231,8 +231,6 @@ fn dig(grids: Res<VoxelGrids>, mut voxels: Query<(&mut Voxels, &GlobalTransform)
 }
 ```
 
-`in_box` lists those near a place.
-
 **What it costs.** One that lies still sleeps: no physics, no colliders, no
 geometry, until something touches it, its blocks change, or the ground under it
 does. An edit builds the colliders and pictures of the chunks it changed again,
@@ -242,25 +240,27 @@ together, and moving one sends the graphics card one matrix.
 **Far away.** Give it a `WorldPosition` and the game a `MovingOrigin`
 ([guide](whole-games.md#very-far-away)), and it is as steady there as at home.
 
-**Light.** Each block of a ship has the light of the place where it is, and it
-follows as the ship moves and turns: dark in a cave, dark in a closed hull until
-someone opens the door. Its lamps light the ground and the other ships around
-it, and it takes their sky light like a roof does, however high it flies. All
-of this needs no code and makes no geometry again. `Voxels::light` tells what
-is in a cell of the world, with the ships' lamps and shadows in it. For a cell
-of a ship ask its `VoxelLight`, or for someone on deck:
+**Light.** A ship is lit by the place where it is, as it moves and turns: dark
+in a cave, and dark in a closed hull until someone opens the door. Its lamps
+light the ground and the other ships around it, and it takes their sky light
+like a roof does, however high it flies. This needs no code, makes no geometry
+again and costs the same whether it flies or rests
+([numbers](voxel-world.md#light-on-ships-and-other-moving-grids)).
+
+For the light on a spot, with all that is around it, ask `light_at`:
 
 ```rust
-let light = ship_light.at(player.translation); // red, green, blue, sky: 0 to 15
+use quasar_systems::voxel::{VoxelLight, Voxels, light_at};
+
+fn dark_places(grids: Query<(&Voxels, &GlobalTransform, Option<&VoxelLight>)>) {
+    let [red, green, blue, sky] = light_at(player, &grids); // 0 to 15
+}
 ```
 
-A ship is in the world that loads around who looks, in the same level. In a
-level without one there is open space: full sky light all around, and ships
-don't light each other. An empty world (`terrain: ""`) changes that. A ship at
-rest costs almost nothing, one in flight more the larger it is
-([numbers](voxel-world.md#light-on-ships-and-other-moving-grids)): the resource
-`VoxelLighting` has a `slack` for how far it may move before its light is worked
-out again, and turns all of it off.
+`Voxels::light` is that of the world alone, without the ships. Worlds and ships
+light each other when they are in one level and made of the same block file. A
+ship's lamp shines through thin walls of other ships and of the world; sky
+light doesn't. The resource `VoxelLighting` turns all of it off.
 
 ## A game's own terrain
 

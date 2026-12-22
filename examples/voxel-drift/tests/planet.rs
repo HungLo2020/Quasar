@@ -173,35 +173,33 @@ fn a_lander_lights_and_shades_the_ground_without_new_meshes() {
     let up = world.walker.expect("walking").up;
     let lander = &world.fleet.ships[1];
     let id = lander.grid.id;
-    // The ground under the lamp in the middle of the plate.
+    // The ground under the lamp in the middle of the plate, in its cells.
     let lamp = lander.grid.voxel_to_world(DVec3::splat(0.5));
     let planet = &world.planet;
     let from = planet.grid.world_to_voxel(lamp).as_vec3();
     let ground = planet.raycast(from, -up, 20.0).expect("ground below");
-    let cell = ground.adjacent();
-    let read = |channel, cell| planet.grid.volume.get(channel, cell);
-    assert!(read(planet.block_light, cell) >= 5, "the lamp shines on it");
-    assert!(read(planet.sky_light, cell) < 15, "the plate shades it");
-    // And the plate is lit by the sky from above, by the lamp from inside.
-    let level = |cell| lander.light.level(cell).expect("next to the plate");
-    assert!(level(IVec3::new(1, 1, 1))[3] > 12);
-    assert!(level(IVec3::new(0, -1, 0))[0] >= 10);
+    let spot = planet
+        .grid
+        .voxel_to_world(ground.adjacent().as_dvec3() + 0.5);
+    let light = lander.light.at(lander.grid.world_to_voxel(spot).as_vec3());
+    assert!(light.light[0] >= 5, "the lamp shines on it: {light:?}");
+    assert!(light.light[3] < 15, "the plate shades it: {light:?}");
+    assert!(!lander.light.chunks().0.cmpeq(IVec3::ZERO).any());
 
-    // It turns: light follows, and no mesh is made again.
+    // It turns, and nothing is worked out or made again.
     world.take_updates();
-    let mut lit = [0; 2];
+    let before = world.fleet.ships[1].grid.transform;
     for _ in 0..120 {
         world.update(Input::default());
         for update in world.take_updates() {
             match update {
-                GeometryUpdate::Light { grid, .. } => {
-                    lit[0] += u32::from(grid == PLANET);
-                    lit[1] += u32::from(grid == id);
+                GeometryUpdate::Light { grid, .. } | GeometryUpdate::Upload { grid, .. } => {
+                    assert!(grid != PLANET && grid != id);
                 }
-                GeometryUpdate::Upload { grid, .. } => assert!(grid != PLANET && grid != id),
+                GeometryUpdate::Reaches(reaches) => assert_eq!(reaches.len(), 3),
                 _ => {}
             }
         }
     }
-    assert!(lit[0] > 0 && lit[1] > 0, "{lit:?}");
+    assert!(before != world.fleet.ships[1].grid.transform);
 }

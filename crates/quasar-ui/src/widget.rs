@@ -606,6 +606,9 @@ pub struct NodeStyle {
     pub border: Option<Border>,
     /// Corner radius in logical units; 0 draws square corners.
     pub radius: f32,
+    /// How all that the node paints itself, widget included, combines with
+    /// what is under it. Its children are painted as they say.
+    pub blend: crate::Blend,
 }
 
 impl NodeStyle {
@@ -616,6 +619,7 @@ impl NodeStyle {
             gradient: None,
             border: None,
             radius: 0.0,
+            blend: crate::Blend::Alpha,
         }
     }
     pub const fn filled(color: Color) -> Self {
@@ -624,6 +628,7 @@ impl NodeStyle {
             gradient: None,
             border: None,
             radius: 0.0,
+            blend: crate::Blend::Alpha,
         }
     }
     /// Only a gradient behind the widget.
@@ -640,6 +645,10 @@ impl NodeStyle {
     }
     pub const fn with_radius(mut self, radius: f32) -> Self {
         self.radius = radius;
+        self
+    }
+    pub const fn with_blend(mut self, blend: crate::Blend) -> Self {
+        self.blend = blend;
         self
     }
 }
@@ -1054,6 +1063,8 @@ pub struct LayoutEntry {
     /// Clip the node paints under: `clip`, or the parent's clip when the
     /// node has [`UiNode::paint_overflow`](crate::UiNode::paint_overflow).
     pub paint_clip: Rect,
+    /// The parent's clip.
+    pub parent_clip: Rect,
     pub layer: Layer,
 }
 

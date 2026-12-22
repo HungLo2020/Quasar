@@ -554,6 +554,86 @@ fn the_drawing_has_every_part_and_says_what_is_missing() {
 #[derive(Resource)]
 struct Drawn(UiDrawing);
 
+/// Draws as a renderer does, in the window's size.
+fn drawn(app: &mut App) -> UiDrawing {
+    let system =
+        |mut screen: ResMut<UiScreen>,
+         entities: UiEntities,
+         settings: Res<UiSettings>,
+         root: Res<AssetRoot>| { screen.draw(&entities, &settings, &root, [1280, 720]) };
+    app.world_mut().run_system_cached(system).unwrap()
+}
+
+#[test]
+fn effects_turn_mask_and_blend_what_an_entity_shows() {
+    let mut app = app();
+    let w = app.world_mut();
+    let color = |red: f32| [red, 0.0, 0.0, 1.0];
+    let of = |red| UiPanel {
+        color: color(red),
+        layout: UiLayout::Free,
+        padding: 0.0,
+        ..UiPanel::default()
+    };
+    let place = |x, y, side| UiPlace::default().with_offset(x, y).with_size(side, side);
+    let frame = w.spawn((
+        of(0.1),
+        place(100.0, 100.0, 200.0),
+        UiEffect::masked("round.png"),
+    ));
+    let frame = frame.id();
+    let mut turned = UiEffect::turned(90.0);
+    turned.blend = UiBlend::Add;
+    let map = w.spawn((of(0.2), place(0.0, 0.0, 200.0), turned)).id();
+    let mark = w.spawn((of(0.3), place(150.0, 0.0, 50.0))).id();
+    w.entity_mut(frame).add_child(map);
+    w.entity_mut(map).add_child(mark);
+    w.spawn((of(0.4), place(500.0, 0.0, 50.0)));
+
+    let drawing = drawn(&mut app);
+    let item = |red: f32| {
+        let mut shapes = drawing.shapes.iter();
+        let found =
+            shapes.find(|s| matches!(&s.shape, UiShape::Box { color: c, .. } if *c == color(red)));
+        found.unwrap_or_else(|| panic!("{red} is not drawn"))
+    };
+    let around = Rect::new(100.0, 100.0, 200.0, 200.0);
+    for (red, is_turned, blend) in [
+        (0.1, false, UiBlend::Alpha),
+        (0.2, true, UiBlend::Add),
+        (0.3, true, UiBlend::Alpha),
+    ] {
+        let item = item(red);
+        assert_eq!(item.matrix.is_some(), is_turned, "{red}");
+        assert_eq!(item.blend, blend, "{red}");
+        let mask = item.mask.as_ref().expect("all of it is in the frame");
+        assert_eq!((mask.image.as_str(), mask.rect), ("round.png", around));
+        assert_eq!(mask.matrix, None);
+    }
+    assert_eq!((item(0.4).matrix, &item(0.4).mask), (None, &None));
+    // The mark at the top right goes to the bottom right.
+    let UiShape::Box { rect: at, .. } = item(0.3).shape else {
+        unreachable!()
+    };
+    let to = item(0.3).matrix.unwrap().bounds(at);
+    let wanted = Rect::new(250.0, 250.0, 50.0, 50.0);
+    assert!(
+        (to.x - wanted.x).abs() < 0.01 && (to.y - wanted.y).abs() < 0.01,
+        "{to:?}"
+    );
+    // To the mouse and to editors it is where its place says.
+    assert_eq!(rect(&mut app, mark), at);
+
+    // Another angle shows at once, and one that is no number turns nothing.
+    app.world_mut().get_mut::<UiEffect>(map).unwrap().angle = 45.0;
+    let before = drawing.shapes[2].matrix;
+    assert_ne!(drawn(&mut app).shapes[2].matrix, before);
+    app.world_mut().get_mut::<UiEffect>(map).unwrap().angle = f32::NAN;
+    assert_eq!(drawn(&mut app).shapes[2].matrix, None);
+    app.world_mut().entity_mut(frame).remove::<UiEffect>();
+    assert_eq!(drawn(&mut app).shapes[2].mask, None);
+}
+
 #[test]
 fn every_component_is_registered_with_a_default_that_loads() {
     let app = app();
@@ -568,6 +648,7 @@ fn every_component_is_registered_with_a_default_that_loads() {
         "UiSlider",
         "UiToggle",
         "UiTextBox",
+        "UiEffect",
         "UiChoice",
         "UiSettings",
     ] {

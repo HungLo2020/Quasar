@@ -47,6 +47,7 @@ mod materials;
 mod pass;
 
 pub use batch::QuadIndices;
+pub use cell_light::LightReach;
 pub use colored::colored_light_format;
 pub use encoded::{EncodedLayer, FaceGroup};
 pub use far::{FarStats, FarTerrain};
@@ -415,10 +416,12 @@ pub struct VoxelPassOptions {
 /// and `materials`.
 ///
 /// Light is the same thing in every chunk, whether it was baked into the
-/// geometry or [set for its cells](VoxelRenderer::set_chunk_light), on grids
-/// that move and grids that don't: `in.light` has it as the vertices see it,
-/// and `surface_light` for the spot being drawn, which is right on merged
-/// faces too and has the color of block light. The `LAYER` override is 0 (solid), 1 (cutout) or 2
+/// geometry or [set for its cells](VoxelRenderer::set_chunk_light).
+/// `surface_light` is the one to use: it is right for the spot being drawn
+/// on merged faces too, has the color of block light, and counts the light
+/// and shade of other grids there, such as ships
+/// ([`VoxelRenderer::set_light_reaches`]). `in.light` is what the grid itself
+/// has at the vertices. The `LAYER` override is 0 (solid), 1 (cutout) or 2
 /// (translucent, alpha blended).
 #[derive(Clone, Debug, Default)]
 pub struct VoxelPrograms {
@@ -1951,6 +1954,7 @@ impl VoxelRenderer {
         // One staging allocation for every table this frame uploads.
         let mut uploads = quasar_frame::StagingBatch::new();
         // Grid table (camera-relative, computed in f64).
+        let cell_lights = &self.cell_lights;
         let grids: Vec<f32> = self
             .grid_slots
             .iter()
@@ -1960,7 +1964,9 @@ impl VoxelRenderer {
                     None => (Mat4::IDENTITY, None),
                 };
                 let look = GridLook::packed(look);
-                model.to_cols_array().into_iter().chain(look)
+                let light = slot.map_or([0; 4], |s| cell_lights.numbers(s.grid));
+                let light = light.map(f32::from_bits);
+                model.to_cols_array().into_iter().chain(look).chain(light)
             })
             .collect();
         let grid_bytes = f32_bytes(grids);
@@ -1982,6 +1988,19 @@ impl VoxelRenderer {
                 64,
                 BufferUsages::STORAGE | BufferUsages::COPY_SRC,
             )?;
+        }
+        let place = |grid| {
+            let first = *self.grid_regions.get(&grid)?.first()?;
+            let slot = self.grid_slots[first as usize]?;
+            Some((slot.transform, slot.cell))
+        };
+        let head = self.cell_lights.head(origin, place);
+        if !head.is_empty()
+            && let Some(buffer) = &self.cell_lights.buffer
+            && buffer.size() >= head.len() as u64 * 4
+        {
+            let bytes: Vec<u8> = head.iter().flat_map(|w| w.to_ne_bytes()).collect();
+            uploads.write(buffer, 0, &bytes);
         }
         let instance_len = (self.instances.len() * 32) as u64;
         let grew = Self::grow(

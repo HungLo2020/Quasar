@@ -280,6 +280,7 @@ let mut passes = GamePasses::new(gpu, GamePassesDesc {
             .mips("colortex1")
             .output("frame"),
     ],
+    ..Default::default()
 })?;
 
 // Each frame:
@@ -302,6 +303,13 @@ let commands = passes.run(gpu, (width, height), &[
 - **Buffers** hold raw bytes in the shader's own layout, as uniform or
   storage blocks. All passes of a frame see the last bytes written before it
   is submitted, so passes that need different values get a buffer each.
+- **Buffers of the game**: name them in `buffer_externals`, bind them with
+  `buffer` like the others, and give each run the part to read:
+  `passes.run_with(gpu, size, &textures, &[("frame_block",
+  blocks.slice(256..448))])`. Earlier commands of the same submission can
+  write the bytes, and two runs can read different parts. A part starts at a
+  multiple of the device's `min_uniform_buffer_offset_alignment` (at most
+  256).
 - **The clip space** of a vertex program is `ClipY::Up` (WGSL, HLSL) or
   `ClipY::Down` (GLSL for Vulkan, and OpenGL programs whose textures start at
   the bottom row). Without a vertex program, one triangle covers everything,

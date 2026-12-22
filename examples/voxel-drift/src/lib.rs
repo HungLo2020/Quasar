@@ -15,6 +15,7 @@ use quasar_app::{AppContext, Application, Flow, HeadlessConfig, run_headless as 
 use quasar_diagnostics::{Diagnostics, Level};
 use quasar_frame::OffscreenTarget;
 use quasar_math::IVec3;
+use quasar_render_voxel::LightReach;
 use quasar_voxel::{GridId, GridTransform, LightBrick};
 use quasar_voxel_mesh::MeshBuffers;
 use settings::Settings;
@@ -40,12 +41,14 @@ pub enum GeometryUpdate {
         chunk: IVec3,
         level: u32,
     },
-    /// The light in the cells of a chunk that has a mesh.
+    /// The light in the cells of a chunk, or none if it is open sky.
     Light {
         grid: GridId,
         chunk: IVec3,
-        light: LightBrick,
+        light: Option<LightBrick>,
     },
+    /// How the light of the planet and the ships counts on each other.
+    Reaches(Vec<LightReach>),
 }
 
 #[derive(Debug)]

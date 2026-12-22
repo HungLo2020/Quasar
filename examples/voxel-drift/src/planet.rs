@@ -9,12 +9,12 @@
 //! while crystals in them glow with block light. Drilling and filling
 //! remesh only the touched chunks. Light goes to the renderer per cell, apart
 //! from the meshes, so a ship that hovers over the ground moves its shadow
-//! and its lamps along without any new mesh ([`Planet::light_ships`]).
+//! and its lamps along without any new mesh ([`Planet::reach`]).
 use crate::GeometryUpdate;
 use crate::content::mat;
-use crate::ship::Fleet;
 use quasar_core::noise::{Fractal, Noise};
 use quasar_math::{DVec3, IVec3, Quat, Vec3};
+use quasar_render_voxel::LightReach;
 use quasar_voxel::{
     AIR, BlockCatalog, BlockDef, ChannelId, Chunk, ChunkLayout, Cube16, EditBatch, EditOptions,
     Face, Grid, GridId, GridTransform, Orientation, RayHit, Schema, Snapshot, StorageKind,
@@ -24,10 +24,8 @@ use quasar_voxel_mesh::{
     CatalogFaces, CatalogLayers, CulledInput, CulledModelExtractor, MeshBuffers, ModelQuad,
     ModelSource, VertexShade, cube_quad, opaque_table,
 };
-use quasar_voxel_world::grid_light::VolumeHost;
 use quasar_voxel_world::{
-    GridLightStats, GridPlace, LightChannels, LightConfig, LightEngine, LightKind, LightProperties,
-    Sky, light_grids,
+    LightChannels, LightConfig, LightEngine, LightKind, LightProperties, Sky,
 };
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -307,19 +305,14 @@ impl Planet {
         cells.len()
     }
 
-    /// The light of the planet and of the ships around it: the ships are in
-    /// the planet's light and give theirs back, with their shadows.
-    pub fn light_ships(&mut self, fleet: &mut Fleet) -> GridLightStats {
-        let place = GridPlace::new(self.grid.transform, self.grid.cell_size);
-        let mut host = VolumeHost::new(
-            &mut self.grid.volume,
-            &mut self.light,
-            &self.channels,
-            &PlanetLight,
-        );
-        let stats = light_grids(&mut host, place, &mut fleet.lit());
-        self.relit.extend(host.dirty.into_iter().map(key));
-        stats
+    /// The light of the planet on all that is around it.
+    pub fn reach(&self) -> LightReach {
+        LightReach {
+            of: PLANET,
+            on: None,
+            chunks: (IVec3::splat(-CHUNKS), IVec3::splat(CHUNKS)),
+            sky: None,
+        }
     }
 
     /// Meshes the dirty chunks and reports the grid's placement and light.
@@ -387,7 +380,7 @@ impl Planet {
                 out.push(GeometryUpdate::Light {
                     grid: PLANET,
                     chunk,
-                    light,
+                    light: Some(light),
                 });
             }
         }

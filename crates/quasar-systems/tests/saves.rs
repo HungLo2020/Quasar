@@ -681,6 +681,23 @@ fn the_herd_stays_the_same() {
     assert_eq!(bells, COWS as usize / 10);
 }
 
+/// A ship is no ground: beside it things sleep as they do without it.
+#[test]
+fn things_sleep_beside_a_ship() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = pasture(folder.path());
+    open_now(app.world_mut(), "land").unwrap();
+    let world = app.world_mut();
+    world.spawn((VoxelWorld::grid("blocks.toml"), Transform::IDENTITY));
+    world.spawn((VoxelViewer::default(), Transform::IDENTITY));
+    for (number, x) in [(0, 0.0), (1, 1000.0)] {
+        let cow = Cow { number, random: 1 };
+        world.spawn((Persistent, cow, Transform::from_xyz(x, 1.0, 0.0)));
+    }
+    app.run_ticks(3);
+    assert_eq!(cows(&mut app), [0]);
+}
+
 /// The rider goes on alone and finds the horse again.
 #[test]
 fn links_outlast_sleep() {

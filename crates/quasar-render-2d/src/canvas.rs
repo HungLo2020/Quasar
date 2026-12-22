@@ -24,6 +24,56 @@ pub struct Quad {
     pub corners: Option<[Color; 4]>,
     /// How the quad combines with what is already drawn.
     pub blend: BlendMode,
+    /// One of [`Canvas::masks`]: see [`Canvas::set_mask`].
+    pub mask: Option<MaskId>,
+}
+
+/// A picture whose alpha hides what is drawn outside it
+/// ([`Canvas::set_mask`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mask {
+    pub texture: TextureId,
+    /// Where the picture lies. Nothing shows outside this rectangle.
+    pub destination: Rect,
+    /// The part of the picture to use, in texels (`None`: all of it).
+    pub source: Option<Rect>,
+}
+
+/// One of the [masks](Canvas::masks) of a canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaskId(pub(crate) u32);
+
+/// A [`Mask`] as [`Quad`]s are drawn through it: placed on the canvas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuadMask {
+    pub texture: TextureId,
+    pub origin: [f32; 2],
+    pub x: [f32; 2],
+    pub y: [f32; 2],
+    pub source: Option<Rect>,
+}
+
+impl QuadMask {
+    /// The part of the picture to use, in texels of one of this size.
+    pub(crate) fn source_in(&self, (width, height): (u32, u32)) -> Rect {
+        let whole = Rect::new(0.0, 0.0, width as f32, height as f32);
+        self.source.unwrap_or(whole)
+    }
+    pub(crate) fn finite(&self) -> bool {
+        let numbers = self.origin.iter().chain(&self.x).chain(&self.y);
+        numbers.into_iter().all(|v| v.is_finite())
+    }
+}
+
+/// Whether a part of a texture lies in it.
+fn source_fits(source: Option<Rect>, (width, height): (u32, u32)) -> bool {
+    source.is_none_or(|r| {
+        r.valid()
+            && r.x >= 0.0
+            && r.y >= 0.0
+            && r.x + r.width <= width as f32
+            && r.y + r.height <= height as f32
+    })
 }
 
 impl Quad {
@@ -115,6 +165,13 @@ pub enum BlendMode {
     /// `src * dst`; alpha keeps `dst_a` (`DST_COLOR, ZERO, ZERO, ONE`).
     /// Transparent texels should be white to leave `dst` unchanged.
     Multiply,
+    /// [`Invert`](Self::Invert) as far as `src` is opaque: at alpha 0 nothing
+    /// changes, with opaque white `dst` becomes `1 - dst`. Alpha keeps
+    /// `dst_a`. For selections and carets over any background.
+    InvertAlpha,
+    /// [`Multiply`](Self::Multiply) as far as `src` is opaque: at alpha 0
+    /// nothing changes. Alpha keeps `dst_a`.
+    MultiplyAlpha,
     /// Premultiplied alpha: `src + dst * (1 - a)`, alpha the same (`ONE,
     /// ONE_MINUS_SRC_ALPHA` for both): premultiplied images and offscreen
     /// layers composited back.
@@ -207,6 +264,9 @@ impl BlendMode {
             Self::Additive => pair(add(F::SrcAlpha, F::One), add(F::SrcAlpha, F::One)),
             Self::Invert => pair(add(F::OneMinusDst, F::OneMinusSrc), add(F::One, F::Zero)),
             Self::Multiply => pair(add(F::Dst, F::Zero), add(F::Zero, F::One)),
+            // Of a colour that `Weight::Alpha` multiplied with its alpha.
+            Self::InvertAlpha => pair(add(F::OneMinusDst, F::OneMinusSrc), add(F::Zero, F::One)),
+            Self::MultiplyAlpha => pair(add(F::Dst, F::OneMinusSrcAlpha), add(F::Zero, F::One)),
             Self::Premultiplied => pair(
                 add(F::One, F::OneMinusSrcAlpha),
                 add(F::One, F::OneMinusSrcAlpha),
@@ -215,6 +275,36 @@ impl BlendMode {
             Self::AddSourceColor => pair(add(F::Src, F::One), add(F::Zero, F::One)),
             Self::InverseModulate => pair(add(F::Zero, F::OneMinusSrc), add(F::Zero, F::One)),
             Self::Custom(factors) => Some(factors),
+        }
+    }
+}
+
+/// How a quad's colour changes before it is blended, so that a mask fades it
+/// out in every mode. The numbers are the shader's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Weight {
+    /// The mask scales alpha only: the mode weights the colour by it.
+    Plain = 0,
+    /// The mask scales the colour too: black changes nothing.
+    Color = 1,
+    /// The mask moves the colour to white: white changes nothing.
+    White = 2,
+    /// The mode squares the colour.
+    Squared = 3,
+    /// The colour is multiplied with its alpha, mask or not.
+    Alpha = 4,
+}
+
+impl BlendMode {
+    pub(crate) fn weight(self) -> Weight {
+        match self {
+            Self::Alpha | Self::Additive | Self::Replace | Self::Custom(_) => Weight::Plain,
+            Self::Invert | Self::Premultiplied | Self::AddOne | Self::InverseModulate => {
+                Weight::Color
+            }
+            Self::Multiply => Weight::White,
+            Self::AddSourceColor => Weight::Squared,
+            Self::InvertAlpha | Self::MultiplyAlpha => Weight::Alpha,
         }
     }
 }
@@ -288,6 +378,9 @@ pub struct Canvas {
     camera: Camera2D,
     transform: Transform2D,
     clip: Option<Rect>,
+    /// The masks of the quads, which are few beside them.
+    pub(crate) masks: Vec<QuadMask>,
+    mask: Option<MaskId>,
     palette: Option<crate::PaletteBinding>,
     pixels: crate::PixelState,
 }
@@ -308,6 +401,8 @@ impl Canvas {
             camera: Camera2D::top_left(width, height),
             transform: Transform2D::IDENTITY,
             clip: None,
+            masks: Vec::new(),
+            mask: None,
             palette: None,
             pixels: crate::PixelState::default(),
         })
@@ -455,6 +550,45 @@ impl Canvas {
     pub fn set_transform(&mut self, transform: Transform2D) {
         self.transform = transform;
     }
+    pub fn transform(&self) -> Transform2D {
+        self.transform
+    }
+    /// Draws what follows through a picture: its alpha scales theirs, and
+    /// nothing shows outside it. A round minimap, a shaped frame, a fading
+    /// edge. The mask lies where the current transform and camera put it,
+    /// and stays there. It is sampled smoothly, whatever the filter.
+    /// Captured per draw; a quad has one mask, so setting another replaces
+    /// it. [`BlendMode::Replace`] and [`BlendMode::Custom`] see only the
+    /// changed alpha, and a [custom pass](Self::custom_pass) isn't masked.
+    pub fn set_mask(&mut self, mask: Option<Mask>) {
+        let to_canvas = self.local_to_canvas();
+        self.mask = mask.map(|mask| {
+            let d = mask.destination;
+            let corner = |x: f32, y: f32| to_canvas.point([d.x + x, d.y + y]);
+            let origin = corner(0.0, 0.0);
+            let axis = |end: [f32; 2]| [end[0] - origin[0], end[1] - origin[1]];
+            self.masks.push(QuadMask {
+                texture: mask.texture,
+                origin,
+                x: axis(corner(d.width, 0.0)),
+                y: axis(corner(0.0, d.height)),
+                source: mask.source,
+            });
+            MaskId(self.masks.len() as u32 - 1)
+        });
+    }
+    /// Every mask that was set, as placed on the canvas.
+    pub fn masks(&self) -> &[QuadMask] {
+        &self.masks
+    }
+    /// The mask in effect.
+    pub fn mask(&self) -> Option<MaskId> {
+        self.mask
+    }
+    /// Puts back a mask that [`mask`](Self::mask) gave.
+    pub fn restore_mask(&mut self, mask: Option<MaskId>) {
+        self.mask = mask;
+    }
     /// Clip is in logical screen coordinates, after camera/object transforms.
     /// `None` restores full-canvas clipping. Captured per draw.
     pub fn set_clip(&mut self, clip: Option<Rect>) {
@@ -480,7 +614,8 @@ impl Canvas {
     /// Append a recorded canvas in screen coordinates. Scale must be finite and
     /// nonnegative. Source clear color is not drawn; camera and current drawing
     /// state are unchanged. Pixel mask bits share the destination mask buffer.
-    /// Both image and palette IDs are passed to `resolve`.
+    /// Image, palette and mask IDs are passed to `resolve`. Quads without a
+    /// mask of their own take this canvas's.
     pub fn append_canvas(
         &mut self,
         source: &Canvas,
@@ -500,6 +635,7 @@ impl Canvas {
         }
         let bounds = self.screen();
         let bounds = clip.map_or(bounds, |c| c.intersection(bounds));
+        let first_mask = self.masks.len() as u32;
         let mut appended = Vec::with_capacity(source.quads.len());
         for q in &source.quads {
             let mut q = q.clone();
@@ -526,6 +662,10 @@ impl Canvas {
             }
             q.clip = q.clip.intersection(bounds);
             q.texture = resolve(q.texture);
+            q.mask = match q.mask {
+                Some(MaskId(own)) => Some(MaskId(first_mask + own)),
+                None => self.mask,
+            };
             if let Some(ref mut palette) = q.palette {
                 palette.texture = resolve(palette.texture);
             }
@@ -550,6 +690,16 @@ impl Canvas {
             });
         }
         self.quads.extend(appended);
+        self.masks.extend(source.masks.iter().map(|m| QuadMask {
+            texture: resolve(m.texture),
+            origin: [
+                origin[0] + m.origin[0] * scale[0],
+                origin[1] + m.origin[1] * scale[1],
+            ],
+            x: [m.x[0] * scale[0], m.x[1] * scale[1]],
+            y: [m.y[0] * scale[0], m.y[1] * scale[1]],
+            source: m.source,
+        }));
         Ok(())
     }
 
@@ -707,6 +857,7 @@ impl Canvas {
             filter: sprite.filter,
             corners: None,
             blend: self.blend,
+            mask: self.mask,
         });
     }
     /// Draws the built-in 5x7 bitmap font as atlas sprites, with a 6-pixel advance.
@@ -745,6 +896,19 @@ impl Canvas {
         if self.quads.len() > 65536 {
             return Err(invalid("a canvas supports at most 65536 quads"));
         }
+        if self.masks.len() > usize::from(u16::MAX) {
+            return Err(invalid("a canvas supports at most 65535 masks"));
+        }
+        for mask in &self.masks {
+            let image = textures
+                .dimensions(mask.texture)
+                .ok_or_else(|| invalid("a mask references a removed or unknown texture"))?;
+            if !mask.finite() || !source_fits(mask.source, image) {
+                return Err(invalid(
+                    "non-finite mask, or its region is outside its texture",
+                ));
+            }
+        }
         for q in &self.quads {
             if let Some(p) = q.palette
                 && (textures.dimensions(p.texture) != Some((256, 1))
@@ -769,13 +933,7 @@ impl Canvas {
             let image = textures
                 .dimensions(q.texture)
                 .ok_or_else(|| invalid("draw references a removed or unknown texture"))?;
-            if let Some(r) = q.source
-                && (!r.valid()
-                    || r.x < 0.0
-                    || r.y < 0.0
-                    || r.x + r.width > image.0 as f32
-                    || r.y + r.height > image.1 as f32)
-            {
+            if !source_fits(q.source, image) {
                 return Err(invalid("sprite region is outside its texture"));
             }
             if let Some(r) = q.source_uv {

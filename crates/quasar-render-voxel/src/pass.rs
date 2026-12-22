@@ -109,7 +109,8 @@ pub struct VoxelGeometryPass {
     pub layers: [Option<VoxelProgram>; 3],
     /// Programs for single [variants](EncodedLayer::variant) of a layer, in
     /// place of its program in [`layers`](Self::layers). Variants not listed
-    /// use that one. This is also how a [`Layer::Custom`] layer gets its
+    /// use that one. Variants with equal programs and render state are drawn
+    /// together, as if they were one. This is also how a [`Layer::Custom`] layer gets its
     /// programs; only a [`sequence`](Self::sequence) draws those layers.
     pub variants: Vec<LayerVariant>,
     /// The pass's bind groups with their layouts, bound as groups 1, 2 and
@@ -182,16 +183,6 @@ impl VoxelGeometryPass {
             })
             .collect()
     }
-
-    /// The index in `programs` ([`programs`](Self::programs)) of the one that
-    /// draws a layer's variant.
-    fn program_of(&self, programs: &[PassProgram], layer: Layer, variant: u8) -> Option<usize> {
-        let listed = |v: &LayerVariant| v.layer == layer && v.variant == variant;
-        let variant = self.variants.iter().any(listed).then_some(variant);
-        programs
-            .iter()
-            .position(|p| p.layer == layer && p.variant == variant)
-    }
 }
 
 /// The layers of [`VoxelGeometryPass::layers`], in draw order.
@@ -203,6 +194,94 @@ struct PassProgram<'a> {
     layer: Layer,
     variant: Option<u8>,
     program: &'a VoxelProgram,
+}
+
+/// The program of every layer and variant of a pass, by index.
+struct Programs<'a> {
+    all: Vec<PassProgram<'a>>,
+    /// The key of each one's compiled modules.
+    modules: Vec<u64>,
+    /// For each one the first that draws just the same. Draws of those share
+    /// calls, whatever variants they are of.
+    same: Vec<usize>,
+    layers: HashMap<Layer, usize>,
+    /// The variants that don't use their layer's program.
+    variants: HashMap<(Layer, u8), Option<usize>>,
+}
+
+impl<'a> Programs<'a> {
+    fn new(pass: &'a VoxelGeometryPass) -> Self {
+        let all = pass.programs();
+        let depth_only = pass.targets.is_empty();
+        let modules: Vec<u64> = all
+            .iter()
+            .map(|p| module_key(p.program, depth_only))
+            .collect();
+        let mut first = HashMap::new();
+        let same = (0..all.len())
+            .map(|i| *first.entry(all[i].draws_like(modules[i])).or_insert(i))
+            .collect();
+        let mut layers = HashMap::new();
+        let mut variants: HashMap<_, _> = pass
+            .variants
+            .iter()
+            .map(|v| ((v.layer, v.variant), None))
+            .collect();
+        for (i, p) in all.iter().enumerate() {
+            match p.variant {
+                None => _ = layers.insert(p.layer, i),
+                Some(variant) => _ = variants.entry((p.layer, variant)).insert_entry(Some(i)),
+            }
+        }
+        Self {
+            all,
+            modules,
+            same,
+            layers,
+            variants,
+        }
+    }
+
+    /// The one that draws a layer's variant, if the pass draws it.
+    fn of(&self, layer: Layer, variant: u8) -> Option<usize> {
+        let program = match self.variants.get(&(layer, variant)) {
+            Some(own) => *own,
+            None => self.layers.get(&layer).copied(),
+        };
+        program.map(|i| self.same[i])
+    }
+}
+
+/// What makes a pipeline, apart from the pass and the stream.
+type DrawsLike = (
+    u64,
+    u8,
+    Vec<Option<BlendState>>,
+    bool,
+    CompareFunction,
+    Option<Face>,
+);
+
+impl PassProgram<'_> {
+    /// What programs know their layer by. Only WGSL ones are told (`LAYER`).
+    fn layer_code(&self) -> u8 {
+        if !matches!(self.program.source.get(), ProgramSource::Wgsl(_)) {
+            return 0;
+        }
+        // The built-in shading keeps alpha in every layer after cutout.
+        match self.layer {
+            Layer::Opaque => 0,
+            Layer::Cutout => 1,
+            Layer::Translucent | Layer::Custom(_) => 2,
+        }
+    }
+
+    fn draws_like(&self, modules: u64) -> DrawsLike {
+        let p = self.program;
+        let state = (p.depth_write, p.depth_compare, p.cull);
+        let layer = self.layer_code();
+        (modules, layer, p.blend.clone(), state.0, state.1, state.2)
+    }
 }
 
 /// Whether a pass leaves out groups of `program`'s quads that face away.
@@ -461,9 +540,9 @@ impl VoxelRenderer {
             return Err(error("VoxelGeometryPass: set order or sequence, not both"));
         }
         let mut stats = VoxelStats::default();
-        let programs = pass.programs();
+        let programs = Programs::new(pass);
         let ordered = pass.order.is_some() || pass.sequence.is_some();
-        if !ordered && programs.iter().any(|p| p.layer == Layer::Translucent) {
+        if !ordered && programs.all.iter().any(|p| p.layer == Layer::Translucent) {
             stats.resorted_chunks = self.resort(gpu, origin, None);
         }
         let mut encoder = gpu.encoder(&pass.label);
@@ -476,10 +555,7 @@ impl VoxelRenderer {
         runs.quad_indices = pass.quad_indices;
         // Modules and pipelines for every (program, stream) drawn.
         let depth_only = pass.targets.is_empty();
-        let modules: Vec<u64> = programs
-            .iter()
-            .map(|p| module_key(p.program, depth_only))
-            .collect();
+        let modules = &programs.modules;
         let missing = modules
             .iter()
             .filter(|key| !self.pass_modules.contains_key(key))
@@ -489,7 +565,7 @@ impl VoxelRenderer {
             self.pass_modules.clear();
             self.pass_pipelines.clear();
         }
-        for (p, key) in programs.iter().zip(&modules) {
+        for (p, key) in programs.all.iter().zip(modules) {
             self.program_modules(gpu, p.program, *key, depth_only)
                 .map_err(|e| error(format!("voxel pass program: {e}")))?;
         }
@@ -498,15 +574,11 @@ impl VoxelRenderer {
             if pipelines.contains_key(&(run.program, run.stream)) {
                 continue;
             }
-            let PassProgram { layer, program, .. } = programs[run.program];
-            // The built-in shading keeps alpha in every layer after cutout.
-            let layer = match layer {
-                Layer::Opaque => 0,
-                Layer::Cutout => 1,
-                Layer::Translucent | Layer::Custom(_) => 2,
-            };
+            let program = &programs.all[run.program];
+            let layer = program.layer_code();
             let modules = modules[run.program];
-            let pipeline = self.pass_pipeline(gpu, run.stream, layer, program, modules, pass)?;
+            let pipeline =
+                self.pass_pipeline(gpu, run.stream, layer, program.program, modules, pass)?;
             pipelines.insert((run.program, run.stream), pipeline);
         }
         self.upload_runs(gpu, &mut encoder, &runs)?;
@@ -553,7 +625,7 @@ impl VoxelRenderer {
     fn ordered_draws(
         &self,
         pass: &VoxelGeometryPass,
-        programs: &[PassProgram<'_>],
+        programs: &Programs<'_>,
         origin: DVec3,
         stats: &mut VoxelStats,
     ) -> Runs<usize> {
@@ -563,16 +635,6 @@ impl VoxelRenderer {
         }
         let mut runs = Runs::default();
         let mut records: Vec<&DrawRecord> = Vec::new();
-        // Neighbouring steps mostly draw the same variant.
-        let mut last = None;
-        let mut program_of = |layer, variant| match last {
-            Some((key, program)) if key == (layer, variant) => program,
-            _ => {
-                let program = pass.program_of(programs, layer, variant);
-                last = Some(((layer, variant), program));
-                program
-            }
-        };
         let mut step = |key: &ChunkKey, layer: Layer, variant: Option<u8>| {
             let Some(chunk) = self.chunks.get(key) else {
                 return;
@@ -586,12 +648,12 @@ impl VoxelRenderer {
                 (r.key.variant, r.key.stream, face)
             });
             for r in &records {
-                let Some(program) = program_of(layer, r.key.variant) else {
+                let Some(program) = programs.of(layer, r.key.variant) else {
                     continue;
                 };
                 stats.records += 1;
                 if r.key.facing.is_some()
-                    && skips_facing(pass, programs[program].program)
+                    && skips_facing(pass, programs.all[program].program)
                     && !faces_origin(&self.grid_matrix(self.instance_grid(r.instance), origin), r)
                 {
                     stats.facing_culled += 1;
@@ -622,7 +684,7 @@ impl VoxelRenderer {
     fn culled_draws(
         &self,
         pass: &VoxelGeometryPass,
-        programs: &[PassProgram<'_>],
+        programs: &Programs<'_>,
         origin: DVec3,
         planes: &[[f32; 4]; 6],
         stats: &mut VoxelStats,
@@ -631,14 +693,15 @@ impl VoxelRenderer {
         for layer in LAYERS {
             let mut visible: Vec<(f32, usize, &DrawRecord)> = Vec::new();
             for r in self.draws.records().filter(|r| r.key.layer == layer) {
-                let Some(program) = pass.program_of(programs, layer, r.key.variant) else {
+                let Some(program) = programs.of(layer, r.key.variant) else {
                     continue;
                 };
                 stats.records += 1;
                 let model = self.grid_matrix(self.instance_grid(r.instance), origin);
                 if !box_visible(planes, &model, r.min, r.max) {
                     stats.cpu_culled += 1;
-                } else if skips_facing(pass, programs[program].program) && !faces_origin(&model, r)
+                } else if skips_facing(pass, programs.all[program].program)
+                    && !faces_origin(&model, r)
                 {
                     stats.facing_culled += 1;
                 } else {

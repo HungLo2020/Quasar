@@ -372,8 +372,10 @@ renderer the light of each cell instead:
 
 ```rust
 for chunk in light.take_changed() {
-    if let Some(brick) = light.brick(chunk) {
-        renderer.set_chunk_light(gpu, ChunkKey { grid, chunk, level: 0 }, &brick)?;
+    let key = ChunkKey { grid, chunk, level: 0 };
+    match light.brick(chunk) {
+        Some(brick) => renderer.set_chunk_light(gpu, key, &brick)?,
+        None => _ = renderer.clear_chunk_light(key),
     }
 }
 ```
@@ -387,11 +389,32 @@ same as smooth baked light. As baked light it shows with
 `VoxelShading::voxel_light`.
 
 Your own programs get the same light in every chunk, moving or not, baked or
-not: `in.light` (block and sky light) and `surface_light(in, normal)` (red,
-green, blue and sky light on the spot that is drawn). Programs in GLSL or
+not: `in.light` (block and sky light of the grid itself) and
+`surface_light(in, normal)` (red, green, blue and sky light on the spot that is
+drawn, with that of other grids). Programs in GLSL or
 SPIR-V read the storage buffer at binding 11 of group 0: words 6 and 7 of an
 instance are one more than the place of its first word there (0 for baked
 light) and the edge of the chunk. `LightBrick::words` tells what is in them.
+
+### Light from one grid on another
+
+`set_light_reaches` lets the light of a grid count on what is around it: its
+lamps shine on the others, and it takes their sky light. Set it when a grid
+comes or goes or its chunks change; moving a grid needs only `set_grid`.
+
+```rust
+renderer.set_light_reaches(vec![
+    // The ship, on everything.
+    LightReach { of: ship, on: None, chunks: light.chunks(), sky: Some(up_in_ship) },
+    // The world, on the ship.
+    LightReach { of: world, on: Some(ship), chunks: around_ship, sky: None },
+]);
+```
+
+Only chunks with light from `set_chunk_light` count, so give it the world's
+chunks around the ship too. There can be 128 of them. The work is done for each
+pixel, and only on grids that something reaches: a world with nothing in it is
+drawn as fast as without.
 
 ### Game vertex formats
 
@@ -486,7 +509,9 @@ owning geometry, instances and grid transforms; the pass brings the rest:
   three layers. The variant is a small number the game picks per
   `EncodedLayer` (`with_variant(n)`, default 0), and a chunk may hold several
   per layer. A variant without an entry uses the layer's program; one listed
-  with `None` is not drawn. `Layer::Custom` layers get their programs here
+  with `None` is not drawn. Variants with equal programs and render state
+  cost nothing extra: neighbours in the draw order share a draw call as if
+  they were one variant. `Layer::Custom` layers get their programs here
   and are drawn by a `sequence` only.
 - `face_order`: with `order` or `sequence`, the order of a chunk's
   face-direction groups (default `-X, +X, -Y, +Y, -Z, +Z`; quads facing any
