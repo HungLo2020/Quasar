@@ -13,6 +13,7 @@
 //! to the texture, which is close to but not bit-exact with a GPU.
 //! `Filter::LinearSampled` is the same for bilinear filtering and draws
 //! like `Filter::Linear` here.
+use crate::canvas::{QuadMask, Weight};
 use crate::texture::Texels;
 use crate::{BlendMode, Canvas, Color, CustomPass, Filter, Result, Textures};
 /// Ties within this many texels of a texel edge go to the next texel.
@@ -156,12 +157,20 @@ pub fn rasterize_with_passes(
                     texel = [255.0, 255.0, 255.0, texel[0]];
                 }
                 let tint = corner_tint(q.color, q.corners, u, v);
-                let src: [f32; 4] = std::array::from_fn(|i| texel[i] * tint[i]);
+                let mut src: [f32; 4] = std::array::from_fn(|i| texel[i] * tint[i]);
                 if src[3] < q.pixels.alpha_min as f32
                     || (q.pixels.discard_zero_alpha && src[3] <= 0.0)
                 {
                     continue;
                 }
+                let shown = match &q.mask {
+                    Some(mask) => mask_alpha(mask, textures, [px, py])?,
+                    None => 1.0,
+                };
+                if shown <= 0.0 {
+                    continue;
+                }
+                src = weigh(q.blend.weight(), src, shown);
                 if let Some(masks) = &mut masks {
                     let mask = &mut masks[(y * canvas.width + x) as usize];
                     if *mask & q.pixels.read_mask != q.pixels.reference & q.pixels.read_mask {
@@ -186,6 +195,49 @@ pub fn rasterize_with_passes(
         pass(p, &mut pixels);
     }
     Ok(pixels)
+}
+/// How much a mask lets through at a point of the canvas, 0..1.
+fn mask_alpha(mask: &QuadMask, textures: &Textures, [px, py]: [f32; 2]) -> Result<f32> {
+    let (x, y) = (mask.x, mask.y);
+    let det = x[0] * y[1] - x[1] * y[0];
+    if det.abs() < 1e-12 {
+        return Ok(0.0);
+    }
+    let (dx, dy) = (px - mask.origin[0], py - mask.origin[1]);
+    let u = (dx * y[1] - dy * y[0]) / det;
+    let v = (x[0] * dy - x[1] * dx) / det;
+    if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+        return Ok(0.0);
+    }
+    let image = textures
+        .texels(mask.texture)
+        .ok_or_else(|| crate::invalid("GPU-only mask has no CPU reference pixels"))?;
+    let source = mask.source_in((image.width, image.height));
+    // Half a texel inside the source: its neighbours don't bleed in.
+    let inside = |t: f32, low: f32, size: f32| {
+        let half = 0.5f32.min(size * 0.5);
+        (low + t * size).clamp(low + half, low + size - half)
+    };
+    let tx = inside(u, source.x, source.width);
+    let ty = inside(v, source.y, source.height);
+    let texel = sample(image, tx, ty, Filter::Linear);
+    let channel = if image.bytes == 1 { texel[0] } else { texel[3] };
+    Ok(channel / 255.0)
+}
+/// A colour before it is blended where a mask shows `shown` of it.
+fn weigh(weight: Weight, mut src: [f32; 4], shown: f32) -> [f32; 4] {
+    src[3] *= shown;
+    let a = src[3] / 255.0;
+    for c in &mut src[..3] {
+        *c = match weight {
+            Weight::Plain => *c,
+            Weight::Color => *c * shown,
+            Weight::White => 255.0 + (*c - 255.0) * shown,
+            Weight::Squared => *c * shown.sqrt(),
+            Weight::Alpha => *c * a,
+        };
+    }
+    src
 }
 /// Tint (0..1 per channel) at `(u, v)` in the quad: `color` times the
 /// corner colours, interpolated over the triangle `(u, v)` falls in (the

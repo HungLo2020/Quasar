@@ -68,6 +68,12 @@ pub struct UiNode {
     /// Paint clipped by the parent's clip instead of the node's own
     /// rectangle ([`Ui::set_paint_overflow`]). Hit testing is unchanged.
     pub paint_overflow: bool,
+    /// Turns and scales the node and its children
+    /// ([`Ui::set_paint_transform`]).
+    pub paint_transform: Option<crate::PaintTransform>,
+    /// The picture the node and its children show through
+    /// ([`Ui::set_mask`]).
+    pub mask: Option<crate::PaintMask>,
     /// Hovering this node also hovers the interactive nodes under it
     /// ([`Ui::set_hover_pass_through`]).
     pub hover_pass_through: bool,
@@ -124,6 +130,8 @@ impl UiNode {
             drag_source: None,
             drop_target: None,
             paint_overflow: false,
+            paint_transform: None,
+            mask: None,
             hover_pass_through: false,
             text_size: None,
             icon: None,
@@ -2126,11 +2134,8 @@ impl Ui {
         let hold = self.number_hold.map(|hold| hold.wait);
         // A bar without a total moves about 30 times a second.
         let bar = self
-            .layout
-            .iter()
-            .filter(|entry| entry.in_view())
-            .filter_map(|entry| self.nodes.get(&entry.id))
-            .any(|node| matches!(node.widget, Widget::Progress { max, .. } if max <= 0.0))
+            .shown_entries()
+            .any(|(_, node)| matches!(node.widget, Widget::Progress { max, .. } if max <= 0.0))
             .then_some(1.0 / 30.0);
         [caret, tooltip, hold, bar]
             .into_iter()
@@ -3130,6 +3135,7 @@ impl LayoutPass<'_> {
             rect,
             clip: own_clip,
             paint_clip,
+            parent_clip: clip,
             layer: node.layer,
         });
         if let Widget::VirtualList {
@@ -3141,14 +3147,7 @@ impl LayoutPass<'_> {
                 Vec2::new(rect.width, *rows as f32 * row_height * self.scale),
             );
         }
-        let content_clip = if matches!(node.widget, Widget::Panel { clip: true, .. })
-            || matches!(
-                node.widget,
-                Widget::Panel {
-                    scrollable: true,
-                    ..
-                }
-            ) {
+        let content_clip = if crate::paint_scope::clips_children(&node.widget) {
             own_clip
         } else {
             clip

@@ -123,6 +123,21 @@ fn reference_blend_modes_follow_their_formulas() {
         run(BlendMode::InverseModulate),
         [vignette(0), vignette(1), vignette(2), 255]
     );
+    // Weighted by alpha: half of the way to what an opaque colour does.
+    let half = |full: f32, c: usize| f(full * a + dst[c] as f32 * (1.0 - a));
+    let inverted = |c: usize| {
+        let (s, d) = (src[c] as f32 / 255.0, dst[c] as f32 / 255.0);
+        half((s * (1.0 - d) + d * (1.0 - s)) * 255.0, c)
+    };
+    assert_eq!(
+        run(BlendMode::InvertAlpha),
+        [inverted(0), inverted(1), inverted(2), 255]
+    );
+    let darkened = |c: usize| half(src[c] as f32 * dst[c] as f32 / 255.0, c);
+    assert_eq!(
+        run(BlendMode::MultiplyAlpha),
+        [darkened(0), darkened(1), darkened(2), 255]
+    );
     // Custom factors: a named preset written out gives the same pixels, and
     // operations other than Add work.
     let alpha = BlendMode::Alpha.factors().unwrap();
@@ -338,6 +353,8 @@ fn gpu_gradients_and_blend_modes_match_reference() {
         BlendMode::AddOne,
         BlendMode::AddSourceColor,
         BlendMode::InverseModulate,
+        BlendMode::InvertAlpha,
+        BlendMode::MultiplyAlpha,
         BlendMode::Custom(BlendFactors {
             color: BlendComponent {
                 src_factor: BlendFactor::One,
@@ -351,10 +368,10 @@ fn gpu_gradients_and_blend_modes_match_reference() {
     .enumerate()
     {
         canvas.set_blend(mode);
-        let x = 2.0 + i as f32 * 9.0;
-        canvas.rect(Rect::new(x, 34.0, 8.0, 12.0), [200, 120, 40, 160]);
+        let x = 1.0 + i as f32 * 8.0;
+        canvas.rect(Rect::new(x, 34.0, 7.0, 12.0), [200, 120, 40, 160]);
         canvas.vertical_gradient(
-            Rect::new(x, 48.0, 8.0, 12.0),
+            Rect::new(x, 48.0, 7.0, 12.0),
             [255, 255, 255, 255],
             [20, 220, 90, 90],
         );
@@ -366,6 +383,178 @@ fn gpu_gradients_and_blend_modes_match_reference() {
     assert_close(&pixels, &expected, 2, "gradients and blend modes");
     // Blend mode changes split batches but never reorder draws.
     assert_eq!(renderer.stats().quads, canvas.quads().len());
+}
+
+/// A soft disc: opaque inside, clear outside.
+fn disc(textures: &mut Textures, size: u32) -> TextureId {
+    let middle = size as f32 / 2.0;
+    let texels = (0..size * size).flat_map(|i| {
+        let (x, y) = ((i % size) as f32 + 0.5, (i / size) as f32 + 0.5);
+        let away = (x - middle).hypot(y - middle);
+        [9, 9, 9, ((middle - away).clamp(0.0, 1.0) * 255.0) as u8]
+    });
+    textures.insert(Image::new(size, size, texels.collect::<Vec<_>>()).unwrap())
+}
+
+#[test]
+fn a_mask_shows_what_its_picture_covers() {
+    let mut textures = Textures::default();
+    let disc = disc(&mut textures, 16);
+    let mut canvas = Canvas::new(32, 32).unwrap();
+    canvas.clear = Color([10, 20, 30, 255]);
+    let mask = Mask {
+        texture: disc,
+        destination: Rect::new(8.0, 8.0, 16.0, 16.0),
+        source: None,
+    };
+    canvas.set_mask(Some(mask));
+    let placed = canvas.mask();
+    let all = Rect::new(0.0, 0.0, 32.0, 32.0);
+    canvas.rect(all, [255, 0, 0, 255]);
+    canvas.set_mask(None);
+    canvas.rect(Rect::new(0.0, 0.0, 2.0, 2.0), [0, 255, 0, 255]);
+    let pixels = reference::rasterize(&canvas, &textures).unwrap();
+    let back = [10, 20, 30, 255];
+    assert_eq!(pixel(&pixels, 32, 16, 16), [255, 0, 0, 255]);
+    assert_eq!(pixel(&pixels, 32, 8, 8), back, "the disc's corner");
+    assert_eq!(pixel(&pixels, 32, 4, 16), back, "outside the picture");
+    assert_eq!(pixel(&pixels, 32, 1, 1), [0, 255, 0, 255], "not masked");
+
+    // The mask stays where the transform put it, what it shows turns.
+    canvas.restore_mask(placed);
+    canvas.set_transform(Transform2D::rotation(1.0));
+    canvas.rect(all, Color::WHITE);
+    let quad = canvas.quads().last().unwrap();
+    assert_eq!(quad.mask.unwrap().origin, [8.0, 8.0]);
+
+    // In every mode, no trace is left outside, and full strength inside.
+    let factors = BlendMode::Alpha.factors().unwrap();
+    for mode in [
+        BlendMode::Alpha,
+        BlendMode::Replace,
+        BlendMode::Additive,
+        BlendMode::Invert,
+        BlendMode::Multiply,
+        BlendMode::InvertAlpha,
+        BlendMode::MultiplyAlpha,
+        BlendMode::Premultiplied,
+        BlendMode::AddOne,
+        BlendMode::AddSourceColor,
+        BlendMode::InverseModulate,
+        BlendMode::Custom(factors),
+    ] {
+        let draw = |mask: Option<Mask>| {
+            let mut canvas = Canvas::new(32, 32).unwrap();
+            canvas.clear = Color(back);
+            canvas.set_mask(mask);
+            canvas.set_blend(mode);
+            canvas.rect(all, [200, 120, 40, 160]);
+            reference::rasterize(&canvas, &textures).unwrap()
+        };
+        let (masked, plain) = (draw(Some(mask)), draw(None));
+        assert_eq!(pixel(&masked, 32, 8, 8), back, "{mode:?}");
+        assert_eq!(pixel(&masked, 32, 2, 2), back, "{mode:?}");
+        let inside = pixel(&masked, 32, 16, 16);
+        assert_eq!(inside, pixel(&plain, 32, 16, 16), "{mode:?}");
+    }
+
+    let mut wrong = Canvas::new(4, 4).unwrap();
+    wrong.set_mask(Some(Mask {
+        source: Some(Rect::new(8.0, 0.0, 16.0, 16.0)),
+        ..mask
+    }));
+    wrong.rect(all, Color::WHITE);
+    assert!(wrong.validate(&textures).is_err());
+}
+
+#[test]
+fn appended_canvases_bring_their_masks() {
+    let mut textures = Textures::default();
+    let disc = disc(&mut textures, 16);
+    let mask = |x: f32| Mask {
+        texture: disc,
+        destination: Rect::new(x, 0.0, 4.0, 4.0),
+        source: None,
+    };
+    let mut part = Canvas::new(8, 8).unwrap();
+    part.rect(Rect::new(0.0, 0.0, 8.0, 8.0), Color::WHITE);
+    part.set_mask(Some(mask(2.0)));
+    part.rect(Rect::new(0.0, 0.0, 8.0, 8.0), Color::WHITE);
+    let mut whole = Canvas::new(32, 32).unwrap();
+    whole.set_mask(Some(mask(20.0)));
+    whole
+        .append_canvas(&part, [10.0, 0.0], [2.0, 2.0], None, |id| id)
+        .unwrap();
+    let origins: Vec<_> = whole
+        .quads()
+        .iter()
+        .map(|q| q.mask.unwrap().origin)
+        .collect();
+    assert_eq!(origins, [[20.0, 0.0], [14.0, 0.0]]);
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires Vulkan; run cargo test -p quasar-render-2d -- --include-ignored"]
+fn gpu_masks_match_reference() {
+    let mut renderer = Renderer2D::headless().unwrap();
+    let mut textures = Textures::default();
+    let atlas = checker(&mut textures, 8, 8);
+    let round = disc(&mut textures, 16);
+    let ramp = CoverageImage::new(8, 1, (0..8).map(|i| i * 36).collect::<Vec<u8>>()).unwrap();
+    let ramp = textures.insert_coverage(ramp);
+    let mut canvas = Canvas::new(96, 64).unwrap();
+    canvas.clear = Color([30, 60, 90, 255]);
+    canvas.sprite(Sprite::new(atlas, Rect::new(0.0, 0.0, 96.0, 64.0)));
+    let modes = [
+        BlendMode::Alpha,
+        BlendMode::Replace,
+        BlendMode::Additive,
+        BlendMode::Invert,
+        BlendMode::Multiply,
+        BlendMode::InvertAlpha,
+        BlendMode::MultiplyAlpha,
+        BlendMode::Premultiplied,
+        BlendMode::AddOne,
+        BlendMode::AddSourceColor,
+        BlendMode::InverseModulate,
+    ];
+    for (i, mode) in modes.into_iter().enumerate() {
+        let (x, y) = ((i % 6) as f32 * 16.0, (i / 6) as f32 * 20.0);
+        canvas.set_blend(mode);
+        // The mask is upright, what it shows is turned; then the other way.
+        let turned = Transform2D::rotation(0.4).then(Transform2D::translation(x + 4.0, y));
+        let place = Transform2D::translation(x, y);
+        let (first, second) = if i % 2 == 0 {
+            (place, turned)
+        } else {
+            (turned, place)
+        };
+        canvas.set_transform(first);
+        canvas.set_mask(Some(Mask {
+            texture: round,
+            destination: Rect::new(0.0, 0.0, 15.0, 19.0),
+            source: (i % 3 == 0).then_some(Rect::new(0.0, 0.0, 16.0, 8.0)),
+        }));
+        canvas.set_transform(second);
+        let mut sprite = Sprite::new(atlas, Rect::new(0.0, 0.0, 16.0, 16.0));
+        sprite.tint = Color([220, 160, 90, 200]);
+        canvas.sprite(sprite);
+        canvas.rect(Rect::new(3.0, 6.0, 9.0, 9.0), [120, 200, 40, 160]);
+    }
+    canvas.set_blend(BlendMode::Alpha);
+    canvas.set_transform(Transform2D::IDENTITY);
+    canvas.set_mask(Some(Mask {
+        texture: ramp,
+        destination: Rect::new(4.0, 44.0, 80.0, 16.0),
+        source: None,
+    }));
+    canvas.rect(Rect::new(0.0, 40.0, 96.0, 24.0), Color::WHITE);
+    canvas.set_mask(None);
+    canvas.rect(Rect::new(90.0, 60.0, 4.0, 4.0), [255, 0, 255, 255]);
+    let expected = reference::rasterize(&canvas, &textures).unwrap();
+    let pixels = renderer.render_to_image(&canvas, &textures).unwrap();
+    assert_close(&pixels, &expected, 2, "masks");
 }
 
 /// A pipeline that fills the scissor with one colour, standing in for a

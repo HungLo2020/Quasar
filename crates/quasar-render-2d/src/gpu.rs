@@ -1,3 +1,4 @@
+use crate::canvas::QuadMask;
 use crate::{
     BlendMode, Canvas, CustomPass, DisplayOptions, Filter, PixelState, Rect, Sprite, TextureId,
     Textures, Transform2D, Viewport,
@@ -158,12 +159,15 @@ fn pipeline_pixels(p: PixelState) -> PixelState {
 struct Batch {
     texture: TextureId,
     palette: TextureId,
+    mask: TextureId,
     pixels: PixelState,
     blend: BlendMode,
     linear: bool,
     first: u32,
     count: u32,
 }
+/// Image, palette, mask and whether the sampler is linear.
+type BindingKey = (TextureId, TextureId, TextureId, bool);
 type PipelineKey = (gpu::TextureFormat, bool, PixelState, BlendMode);
 pub struct RenderState2D {
     layout: gpu::PipelineLayout,
@@ -173,7 +177,7 @@ pub struct RenderState2D {
     pipelines: HashMap<PipelineKey, gpu::RenderPipeline>,
     images: BTreeMap<TextureId, TextureGpu>,
     pending: BTreeMap<TextureId, Vec<u8>>,
-    bindings: HashMap<(TextureId, TextureId, bool), gpu::BindGroup>,
+    bindings: HashMap<BindingKey, gpu::BindGroup>,
     /// [`Textures::revision`] that `images` was last checked against.
     checked: Option<u64>,
     samplers: [gpu::Sampler; 2],
@@ -240,6 +244,16 @@ impl RenderState2D {
                 },
                 gpu::BindGroupLayoutEntry {
                     binding: 2,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 3,
                     visibility: gpu::ShaderStages::FRAGMENT,
                     ty: gpu::BindingType::Texture {
                         sample_type: gpu::TextureSampleType::Float { filterable: true },
@@ -368,6 +382,10 @@ impl RenderState2D {
                     },
                     gpu::BindGroupEntry {
                         binding: 2,
+                        resource: gpu::BindingResource::TextureView(view),
+                    },
+                    gpu::BindGroupEntry {
+                        binding: 3,
                         resource: gpu::BindingResource::TextureView(view),
                     },
                 ],
@@ -713,8 +731,10 @@ impl RenderState2D {
         self.images.retain(|id, _| assets.dimensions(*id).is_some());
         if self.images.len() != before {
             let images = &self.images;
-            self.bindings.retain(|(image, palette, _), _| {
-                images.contains_key(image) && images.contains_key(palette)
+            self.bindings.retain(|(image, palette, mask, _), _| {
+                [image, palette, mask]
+                    .iter()
+                    .all(|id| images.contains_key(id))
             });
         }
     }
@@ -758,6 +778,11 @@ impl RenderState2D {
             {
                 return Err(error("nonfinite quad geometry"));
             }
+            if let Some(mask) = q.mask
+                && (assets.dimensions(mask.texture).is_none() || !mask.finite())
+            {
+                return Err(error("missing or nonfinite mask"));
+            }
         }
         if canvas.passes.windows(2).any(|w| w[0].at > w[1].at)
             || canvas
@@ -774,6 +799,8 @@ impl RenderState2D {
         };
         let mut data = Vec::with_capacity(canvas.quads.len() * QUAD_BYTES);
         let mut batches: Vec<Batch> = Vec::new();
+        // Neighbours mostly share a mask.
+        let mut quad_masks: Vec<QuadMask> = Vec::new();
         let mut next_pass = 0;
         for (index, q) in canvas.quads.iter().enumerate() {
             // Custom passes end batches, so each batch is in one segment.
@@ -804,6 +831,15 @@ impl RenderState2D {
                     .map_or(0, |i| u32::from(i) + 1)
                     << 1)
                 | (q.pixels.exclude_index.map_or(0, |i| u32::from(i) + 1) << 10);
+            if let Some(mask) = q.mask
+                && quad_masks.last() != Some(&mask)
+            {
+                quad_masks.push(mask);
+            }
+            let masking = q.mask.map_or(0, |mask| {
+                (u32::from(assets.is_coverage(mask.texture)) << 12)
+                    | ((quad_masks.len() as u32) << 16)
+            });
             let values = [
                 q.origin[0],
                 q.origin[1],
@@ -813,7 +849,10 @@ impl RenderState2D {
                 q.y[1],
                 f32::from_bits(flags),
                 f32::from_bits(
-                    u32::from(q.pixels.alpha_min) | (u32::from(q.pixels.discard_zero_alpha) << 8),
+                    u32::from(q.pixels.alpha_min)
+                        | (u32::from(q.pixels.discard_zero_alpha) << 8)
+                        | ((q.blend.weight() as u32) << 9)
+                        | masking,
                 ),
                 source.x,
                 source.y,
@@ -832,11 +871,13 @@ impl RenderState2D {
             let corners = q.corners.map_or([u32::MAX; 4], |c| c.map(pack_color));
             data.extend(corners.into_iter().flat_map(u32::to_ne_bytes));
             let palette = q.palette.map_or(q.texture, |p| p.texture);
+            let mask = q.mask.map_or(q.texture, |m| m.texture);
             if !split
                 && let Some(b) = batches.last_mut()
                 && b.texture == q.texture
                 && b.blend == q.blend
                 && b.palette == palette
+                && b.mask == mask
                 && b.pixels == q.pixels
                 && b.linear == linear
             {
@@ -845,6 +886,7 @@ impl RenderState2D {
                 batches.push(Batch {
                     texture: q.texture,
                     palette,
+                    mask,
                     pixels: q.pixels,
                     blend: q.blend,
                     linear,
@@ -852,6 +894,22 @@ impl RenderState2D {
                     count: 1,
                 });
             }
+        }
+        let entries = canvas.quads.len() + quad_masks.len();
+        if quad_masks.len() > usize::from(u16::MAX)
+            || (entries * QUAD_BYTES) as u64 > gpu.device.limits().max_storage_buffer_binding_size
+        {
+            return Err(error("2D mask budget exceeded"));
+        }
+        for mask in &quad_masks {
+            let image = assets.dimensions(mask.texture).unwrap();
+            let source = mask.source_in(image);
+            let mut entry = [0f32; QUAD_BYTES / 4];
+            entry[..2].copy_from_slice(&mask.origin);
+            entry[2..4].copy_from_slice(&mask.x);
+            entry[4..6].copy_from_slice(&mask.y);
+            entry[8..12].copy_from_slice(&[source.x, source.y, source.width, source.height]);
+            data.extend(entry.into_iter().flat_map(f32::to_ne_bytes));
         }
         self.stats.geometry_upload_bytes = data.len();
         self.stats.batches = batches.len();
@@ -881,12 +939,14 @@ impl RenderState2D {
         for b in &batches {
             self.image(gpu, assets, b.texture)?;
             self.image(gpu, assets, b.palette)?;
+            self.image(gpu, assets, b.mask)?;
             self.pipeline(gpu, target.format, masked, b.pixels, b.blend)?;
         }
         for b in &batches {
             let a = &self.images[&b.texture].view;
             let p = &self.images[&b.palette].view;
-            let key = (b.texture, b.palette, b.linear);
+            let m = &self.images[&b.mask].view;
+            let key = (b.texture, b.palette, b.mask, b.linear);
             self.bindings.entry(key).or_insert_with(|| {
                 gpu.device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("2D images"),
@@ -905,6 +965,10 @@ impl RenderState2D {
                         gpu::BindGroupEntry {
                             binding: 2,
                             resource: gpu::BindingResource::TextureView(p),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 3,
+                            resource: gpu::BindingResource::TextureView(m),
                         },
                     ],
                 })
@@ -949,7 +1013,7 @@ impl RenderState2D {
         let order = [
             canvas.quad_vertex_order().packed(),
             u32::from(projected),
-            0,
+            canvas.quads.len() as u32,
             0,
         ];
         frame_data.extend(order.into_iter().flat_map(u32::to_ne_bytes));
@@ -1083,7 +1147,7 @@ impl RenderState2D {
                             [&(target.format, masked, pipeline_pixels(b.pixels), b.blend)],
                     );
                     pass.set_stencil_reference(u32::from(b.pixels.reference));
-                    let key = (b.texture, b.palette, b.linear);
+                    let key = (b.texture, b.palette, b.mask, b.linear);
                     pass.set_bind_group(1, &self.bindings[&key], &[]);
                     pass.draw(0..6, b.first..b.first + b.count);
                 }

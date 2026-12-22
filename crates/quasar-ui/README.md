@@ -236,6 +236,10 @@ same input from a person, respecting modals and disabled widgets. Feature
   `HoverEnter`/`HoverLeave` with node-local positions. `Ui::set_double_click`
   tunes the double-click interval and distance.
   A press on such a node does not reach a button or field behind it.
+- `Ui::set_paint_transform` turns and scales a node with its children,
+  `Ui::set_mask` shows them through a picture, `NodeStyle::with_blend` adds,
+  multiplies or inverts, and the theme's `text_selection`, `caret` and
+  `caret_blend` do the same for selected text and carets.
 - `Ui::set_paint_overflow` lets a node paint past its own rect (clipped by its
   parent) for focus rings, shadows and selection frames; hit tests keep the
   node's rect. Scroll ranges are measured without the current scroll.

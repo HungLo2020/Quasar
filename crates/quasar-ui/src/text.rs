@@ -217,6 +217,8 @@ impl ShapedTextMeasure {
 mod gpu {
     use super::{ShapedTextMeasure, UiTextStyles};
     use crate::paint::format_slider_value;
+    use crate::paint_scope::PaintPlace;
+    use crate::render2d::blended_rect;
     use crate::{Color, LayoutEntry, Rect, TextStyle, Ui, UiNode, Widget};
     use quasar_render_2d::{
         Canvas, Color as RenderColor, Filter, Gpu, GpuTextAtlas, GraphicsResult,
@@ -287,13 +289,7 @@ mod gpu {
             ui: &Ui,
         ) -> GraphicsResult<()> {
             let scale = ui.scale();
-            for entry in ui.layout_entries().iter().filter(|e| e.in_view()) {
-                let Some(node) = ui.node(entry.id) else {
-                    continue;
-                };
-                if !node.visible {
-                    continue;
-                }
+            for (entry, node) in ui.shown_entries() {
                 for (text, style, size) in self.texts(ui, node, entry, scale) {
                     let format = self.measure.styles().format(style, size);
                     let mut engine = self.engine.borrow_mut();
@@ -425,7 +421,8 @@ mod gpu {
         ) -> bool {
             let paint =
                 crate::widget::Paint::new(ui.theme(), node.colors.as_ref(), node.style.as_ref());
-            self.draw_widget_with(canvas, ui, node, entry, &paint)
+            let place = PaintPlace::flat(entry);
+            self.draw_widget_with(canvas, ui, node, entry, &place, &paint)
         }
 
         pub(crate) fn draw_widget_with(
@@ -434,6 +431,7 @@ mod gpu {
             ui: &Ui,
             node: &UiNode,
             entry: &LayoutEntry,
+            place: &PaintPlace,
             paint: &crate::widget::Paint,
         ) -> bool {
             if self.gpu.page_count() == 0 {
@@ -705,7 +703,7 @@ mod gpu {
                         (rect.width - padding * 2.0).max(1.0),
                         (rect.height - padding).max(1.0),
                     );
-                    canvas.set_clip(Some(inner));
+                    canvas.set_clip(Some(place.clip_to(inner.into()).into()));
                     let scroll = node.text_scroll;
                     let origin_x = inner.x - scroll;
                     let origin_y = rect.y + (rect.height - layout.height()).max(0.0) * 0.5;
@@ -714,41 +712,33 @@ mod gpu {
                     } else {
                         paint.text
                     };
-                    if !empty && node.state.focus_t > 0.01 {
-                        for selection in layout.selection_rects(*anchor, *cursor) {
-                            canvas.rect(
-                                RenderRect::new(
-                                    origin_x + selection.x,
-                                    origin_y + selection.y,
-                                    selection.width,
-                                    selection.height,
-                                ),
-                                RenderColor([
-                                    theme.selection.r,
-                                    theme.selection.g,
-                                    theme.selection.b,
-                                    190,
-                                ]),
-                            );
+                    let selected = (!empty && node.state.focus_t > 0.01)
+                        .then(|| layout.selection_rects(*anchor, *cursor));
+                    let select = |canvas: &mut Canvas| {
+                        for part in selected.iter().flatten() {
+                            let x = origin_x + part.x;
+                            let y = origin_y + part.y;
+                            let rect = RenderRect::new(x, y, part.width, part.height);
+                            blended_rect(canvas, rect, theme.selection_look());
                         }
+                    };
+                    let over = theme.text_selection.over_text;
+                    if !over {
+                        select(canvas);
                     }
                     self.draw_layout(canvas, &layout, origin_x, origin_y, color);
+                    if over {
+                        select(canvas);
+                    }
                     if node.state.focus_t > 0.5 && ui.caret_visible(node.id) {
                         let caret = layout.caret(*cursor);
-                        canvas.rect(
-                            RenderRect::new(
-                                origin_x + caret.x,
-                                origin_y + caret.top,
-                                1.0,
-                                caret.height.max(1.0),
-                            ),
-                            RenderColor([
-                                theme.focus.r,
-                                theme.focus.g,
-                                theme.focus.b,
-                                theme.focus.a,
-                            ]),
+                        let rect = RenderRect::new(
+                            origin_x + caret.x,
+                            origin_y + caret.top,
+                            1.0,
+                            caret.height.max(1.0),
                         );
+                        blended_rect(canvas, rect, theme.caret_look());
                         if !node.preedit.is_empty()
                             && let Some(preedit) = self.layout(&node.preedit, TextStyle::Body, font)
                         {
@@ -765,7 +755,7 @@ mod gpu {
                             );
                         }
                     }
-                    canvas.set_clip(Some(to_rect(entry.clip)));
+                    canvas.set_clip(Some(place.clip().into()));
                     if node.state.focus_t > 0.01 {
                         focus_border(canvas, rect, theme.focus, theme.focus_width * scale);
                     }
