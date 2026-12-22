@@ -1,0 +1,15 @@
+[package]
+name = "island-chase"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A small 2D game whose world is a scene file: tile map, pathfinding, particles and looks as components"
+
+[dependencies]
+quasar = { path = "../../crates/quasar", default-features = false, features = ["desktop", "multi_threaded", "components", "math", "scene", "input", "tilemap", "physics-2d", "navigation", "render", "png", "vulkan"] }
+serde.workspace = true
+
+[dev-dependencies]
+quasar = { path = "../../crates/quasar", default-features = false, features = ["test"] }

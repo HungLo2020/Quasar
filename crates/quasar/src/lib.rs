@@ -119,6 +119,10 @@ pub use vulkanic_gal as gal;
 /// test harness when enabled.
 pub mod prelude {
     #[cfg(feature = "render")]
+    pub use quasar_components::look::{Fog, Look, LookQuality, ToneCurve};
+    #[cfg(feature = "render")]
+    pub use quasar_components::particles::{ParticleEffect, Particles};
+    #[cfg(feature = "render")]
     pub use quasar_components::render::{
         Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
     };

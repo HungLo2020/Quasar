@@ -748,6 +748,17 @@ fn models_and_pictures_are_placed_by_dragging() {
     p.click("button:Instance");
     assert!(p.editor.scene().node("sign2").is_some());
 
+    // Tile maps and effects become what shows them.
+    for (file, node, field) in [
+        ("cave.tmj", "cave", "TileMap.map"),
+        ("fire.particles.json", "fire", "Particles.file"),
+    ] {
+        p.editor
+            .perform(ActionRequest::new("asset.instance", json!({"path": file})))
+            .unwrap();
+        assert_eq!(get(&p, &format!("{node}:{field}")), Some(json!(file)));
+    }
+
     // The same from code, and a rename follows plain paths too.
     let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args)).unwrap();
     act(
@@ -1001,4 +1012,33 @@ fn an_animation_picks_from_the_clips_of_its_model() {
     .unwrap();
     let (_, options, selected) = row(&e);
     assert_eq!(options[selected], "Fly");
+}
+
+/// Particles play in the scene while it is edited, so the window has to be
+/// drawn again and again; a still scene is not.
+#[test]
+fn particles_keep_the_window_going() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = art_editor(dir.path());
+    let bench = Workbench::new(quasar_ui::Theme::modern());
+    let keys = |e: &Editor| {
+        let key = bench.paint_key(e);
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        (key, bench.paint_key(e))
+    };
+    let act = |e: &mut Editor, line: &str| {
+        e.perform(ActionRequest::parse_command(line).unwrap())
+            .unwrap();
+    };
+    let (a, b) = keys(&e);
+    assert_eq!(a, b);
+    act(&mut e, r#"node.create id=fire components={"Particles":{}}"#);
+    let (a, b) = keys(&e);
+    assert_ne!(a, b);
+    act(
+        &mut e,
+        r#"edit op=set_field address=fire:Particles.playing value=false"#,
+    );
+    let (a, b) = keys(&e);
+    assert_eq!(a, b);
 }

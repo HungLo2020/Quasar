@@ -1,5 +1,5 @@
 //! Outlines in the viewport for what the game never draws: the shapes of
-//! `Collider`s and where `Joint`s are tied.
+//! `Collider`s, where `Joint`s are tied and the areas of `Look`s.
 use crate::Editor;
 use crate::view::{Rgba, ViewCamera, ViewPaint};
 use crate::xform::{self, V3, Xform};
@@ -13,6 +13,8 @@ pub const SOLID: Rgba = [110, 230, 140, 255];
 pub const TRIGGER: Rgba = [235, 200, 90, 255];
 /// Where a joint is tied, and its axis.
 pub const JOINT: Rgba = [240, 130, 220, 255];
+/// The area of a look.
+pub const AREA: Rgba = [130, 190, 250, 255];
 
 const ROUND: usize = 24;
 
@@ -49,6 +51,12 @@ pub fn paint(
         {
             let trigger = collider["trigger"].as_bool() == Some(true);
             draw(lines, if trigger { TRIGGER } else { SOLID }, &at);
+        }
+        if let Some(look) = node.components.get("Look") {
+            let area = vector(&look["area"], [0.0; 3]);
+            if area != [0.0; 3] {
+                draw(cuboid(area), AREA, x);
+            }
         }
         if selected && let Some(joint) = node.components.get("Joint") {
             draw(joint_lines(joint, x), JOINT, x);
@@ -259,5 +267,31 @@ mod tests {
             None
         );
         assert_eq!(outline(json!({}), none), None);
+    }
+
+    #[test]
+    fn a_looks_area_shows() {
+        let dir = std::env::temp_dir();
+        let mut scene = quasar_scene::Scene::new("level");
+        for (id, area) in [("cave", [4.0, 2.0, 2.0]), ("day", [0.0; 3])] {
+            let mut node = Node {
+                id: id.into(),
+                ..Default::default()
+            };
+            node.components
+                .insert("Look".into(), json!({ "area": area }));
+            scene.nodes.push(node);
+        }
+        let mut schema = crate::DataSchema::default();
+        schema
+            .components
+            .insert("Look".into(), json!({ "area": [0.0, 0.0, 0.0] }));
+        let editor = Editor::new(scene, std::sync::Arc::new(schema), dir).unwrap();
+        let camera = crate::CameraState::default();
+        let rect = quasar_ui::Rect::new(0.0, 0.0, 400.0, 300.0);
+        let view = ViewCamera::new(&camera, rect);
+        let world = ["cave", "day"].map(|id| (id.to_owned(), Xform::default()));
+        // A box has twelve edges; a look for everywhere has no outline.
+        assert_eq!(paint(&editor, &view, &BTreeMap::from(world)).len(), 12);
     }
 }

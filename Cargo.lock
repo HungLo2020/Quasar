@@ -2016,6 +2016,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "island-chase"
+version = "0.2.50"
+dependencies = [
+ "quasar",
+ "serde",
+]
+
+[[package]]
 name = "itertools"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
