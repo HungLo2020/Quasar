@@ -98,10 +98,45 @@ keep it as short as looks right, because long ranges cost more.
 
 The camera's `ambient` is the soft light in a scene without a `Sky`. Make it dark indoors, so that lamps count.
 
+## Light that bounces
+
+In the world a red wall makes the white floor beside it a little red, one window lights a whole room, and a cellar without
+one is dark. Add `BouncedLight` for that, in the editor **Add > Bounced light**:
+
+```json
+{ "id": "bounce", "components": { "Transform": {}, "BouncedLight": {} } }
+```
+
+```rust
+commands.spawn(BouncedLight::default()); // around the camera
+commands.spawn((
+    BouncedLight { area: [12.0, 4.0, 8.0], spacing: 1.0, ..default() }, // one house
+    Transform::from_xyz(0.0, 2.0, 0.0),
+));
+```
+
+There is nothing to bake. The light is found while the game runs, so lamps, doors, things that move and the time of day
+all count. After a change it takes a moment to settle, much as eyes do.
+
+| Field | What it does | Usual value |
+|---|---|---|
+| `strength` | how much it replaces the even light from all around, from 0 to 1 | 1 |
+| `spacing` | how far apart the points are where light is looked for, in units. Smaller shows more detail and reaches less far | 2 |
+| `area` | the size of the box around the entity that it covers. All zero follows the camera: 24 by 10 by 24 points | 0, 0, 0 |
+
+* One per scene, and it needs a `Lighting3d`. Outside of its reach the light is even, as it is without it.
+* Light bounces off solid meshes, models without bones and landscapes, and off things that glow by their `emissive`.
+  Characters, plants and water are lit by it but give nothing back. Block worlds have their own light and take no part.
+* Make walls thicker than a tenth of the `spacing`, or light seeps through, and give small rooms a `spacing` of a third of
+  their height. A large `area` gets a wider `spacing` when it would need more than 16,384 points.
+* It needs a graphics card with compute shaders. Each frame some of the points look around, 1,536 with the `LookQuality`
+  `High` and 512 with `Medium`; with `Low` there is no bounced light. While nothing changes it rests and costs next to
+  nothing.
+
 ## For your own drawing
 
 A [part of the standard renderer](render-graph.md#a-games-own-drawing) that uses `ctx.lighting()` for the passes of
 `quasar-render-3d` is lit in the new way by itself, with `ShadingModel::Realistic` for real materials. One with shaders of
 its own draws light, not screen colors, while `ctx.realistic()` is there: `ctx.light(color)` converts a color that someone
-chose. A part that draws its own sky returns it from `sky`, so that it lights the scene. The pieces work without the
+chose. For light to bounce off what it draws, it returns those things from `bounces`. A part that draws its own sky returns it from `sky`, so that it lights the scene. The pieces work without the
 standard renderer too: see [3D lighting and materials](lighting-3d.md#realistic-materials).

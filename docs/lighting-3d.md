@@ -135,11 +135,14 @@ Shaderc compilation. [Migration](history/native-wgpu-migration.md) describes nat
   `chosen_light` converts a color of yours.
 - `AmbientOcclusion` darkens corners after the solid things are drawn, from their depth. With
   `IndirectLight::ambient_alpha` they leave the share of ambient light in the alpha, so direct light stays as it is.
+- `BouncedLightRenderer` finds light that bounces, with rays on the graphics card. Give it a `BounceGrid` of points and
+  the `BounceThing`s of the scene each frame, each with a `BounceMesh`, and put its `binding` into
+  `IndirectLight::bounced`. It rests while nothing changes.
 - `Tonemap::Neutral` leaves what a screen can show as it is and only fits in what is brighter.
 - `FULL_LIGHTING_WGSL` has all of it for your own shaders. `LIGHTING_WGSL` has the same functions without the
   bindings 24 to 27, with even ambient light.
 
-The [standard renderer](realistic-lighting.md) does this with two components.
+The [standard renderer](realistic-lighting.md) does this with a few components.
 
 ## Validation
 
