@@ -56,6 +56,13 @@ pub enum ViewPaint {
         size: f32,
         color: Rgba,
     },
+    /// An icon of `quasar-icons` centred on `at`, `size` pixels square.
+    Icon {
+        at: [f32; 2],
+        name: &'static str,
+        size: f32,
+        color: Rgba,
+    },
     Text {
         at: [f32; 2],
         text: String,
@@ -404,26 +411,6 @@ pub fn shown(scene: &Scene, hidden: &[String], level: Option<&str>) -> BTreeMap<
     world
 }
 
-/// The node under `point`: the nearest marker within [`PICK_RADIUS`]
-/// pixels (nearer to the camera on ties), skipping hidden and locked nodes.
-pub fn pick(
-    view: &ViewCamera,
-    world: &BTreeMap<String, Xform>,
-    locked: &[String],
-    point: [f32; 2],
-) -> Option<String> {
-    world
-        .iter()
-        .filter(|(id, _)| !locked.contains(id))
-        .filter_map(|(id, x)| {
-            let s = view.project(x.translation)?;
-            let d = (s[0] - point[0]).hypot(s[1] - point[1]);
-            (d <= PICK_RADIUS).then(|| (id, d, view.depth(x.translation)))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
-        .map(|(id, _, _)| id.clone())
-}
-
 /// The selection action for a click: `select` (replace, or toggle with
 /// Shift / Ctrl), or `select.none` on empty space.
 pub fn click_action(picked: Option<String>, additive: bool) -> EditorAction {
@@ -444,73 +431,9 @@ pub fn click_action(picked: Option<String>, additive: bool) -> EditorAction {
     }
 }
 
-/// Markers, parent links and labels for the shown nodes.
-pub fn markers(
-    view: &ViewCamera,
-    scene: &Scene,
-    world: &BTreeMap<String, Xform>,
-    selection: &[String],
-) -> Vec<ViewPaint> {
-    let mut out = Vec::new();
-    let index = xform::node_index(scene);
-    for (id, x) in world {
-        if let Some(parent) = index.get(id.as_str()).and_then(|n| n.parent.as_ref())
-            && let Some(px) = world.get(parent)
-            && let Some((a, b)) = view.project_segment(px.translation, x.translation)
-        {
-            out.push(ViewPaint::Line {
-                a,
-                b,
-                width: 1.0,
-                color: LINK,
-            });
-        }
-    }
-    let mut ordered: Vec<_> = world.iter().collect();
-    // Far to near, selected last, so near and selected markers are on top.
-    ordered.sort_by(|a, b| {
-        let sel = |id: &String| selection.contains(id);
-        sel(a.0).cmp(&sel(b.0)).then(
-            view.depth(b.1.translation)
-                .total_cmp(&view.depth(a.1.translation)),
-        )
-    });
-    let mut labels: Vec<([f32; 2], String, bool)> = Vec::new();
-    for (id, x) in ordered {
-        let Some(at) = view.project(x.translation) else {
-            continue;
-        };
-        // Off screen: nothing to draw.
-        let r = view.rect;
-        if at[0] < r.x - 16.0
-            || at[1] < r.y - 16.0
-            || at[0] > r.x + r.width + 16.0
-            || at[1] > r.y + r.height + 16.0
-        {
-            continue;
-        }
-        let selected = selection.contains(id);
-        let color = if selected { SELECTED } else { MARKER };
-        out.push(ViewPaint::Marker {
-            at,
-            size: if selected { 12.0 } else { 9.0 },
-            color,
-        });
-        let name = index
-            .get(id.as_str())
-            .map(|n| {
-                if n.name.is_empty() {
-                    id.as_str()
-                } else {
-                    n.name.as_str()
-                }
-            })
-            .unwrap_or(id);
-        labels.push((at, name.to_owned(), selected));
-    }
-    // Labels, placed nearest (and selected) first so they win; one that
-    // would overlap a placed label moves down a line or two, else is left
-    // out (its marker still shows).
+/// Names beside marks. The last win: one that would lie over another moves
+/// down a line or two, else is left out.
+pub(crate) fn labels(labels: Vec<([f32; 2], String, bool)>, out: &mut Vec<ViewPaint>) {
     let mut placed: Vec<[f32; 4]> = Vec::new();
     let mut shown = Vec::new();
     for (at, text, selected) in labels.into_iter().rev() {
@@ -532,7 +455,6 @@ pub fn markers(
     for pair in shown.rchunks(2) {
         out.extend(pair.iter().cloned());
     }
-    out
 }
 
 /// A name on a dark back at `at`, which is the top left of its text.
@@ -948,54 +870,35 @@ impl GizmoDrag {
     }
 }
 
-/// World transforms as they would be after a transform action on `ids`
-/// (and their descendants): what the viewport draws during a gizmo drag.
+/// World transforms as they would be after a transform action (which names
+/// its nodes): what the viewport draws during a gizmo drag.
 pub fn preview(
     scene: &Scene,
     world: &BTreeMap<String, Xform>,
     action: &EditorAction,
 ) -> BTreeMap<String, Xform> {
-    type Move = Box<dyn Fn(V3, V3) -> V3>;
-    let (ids, f): (&Option<Vec<String>>, Move) = match action {
-        EditorAction::Translate { ids, delta } => {
-            let d = *delta;
-            (ids, Box::new(move |p, _| xform::add(p, d)))
-        }
-        EditorAction::Rotate { ids, axis, degrees } => {
-            let q = xform::quat_axis_angle(*axis, degrees.to_radians());
-            (
-                ids,
-                Box::new(move |p, o| xform::add(o, xform::quat_rotate(q, xform::sub(p, o)))),
-            )
-        }
-        EditorAction::Scale { ids, factor } => {
-            let s = *factor;
-            (
-                ids,
-                Box::new(move |p, o| xform::add(o, xform::mul3(xform::sub(p, o), s))),
-            )
-        }
-        _ => return world.clone(),
-    };
-    let Some(ids) = ids else {
-        return world.clone();
-    };
     let mut out = world.clone();
-    for (id, x) in out.iter_mut() {
-        // The nearest moved ancestor (or the node itself) is the pivot.
-        let mut cur = Some(id.clone());
-        let mut guard = 0;
-        while let Some(c) = cur
-            && guard < 256
-        {
-            if ids.contains(&c) {
-                if let Some(pivot) = world.get(&c) {
-                    x.translation = f(x.translation, pivot.translation);
-                }
-                break;
+    let (EditorAction::Translate { ids: Some(ids), .. }
+    | EditorAction::Rotate { ids: Some(ids), .. }
+    | EditorAction::Scale { ids: Some(ids), .. }) = action
+    else {
+        return out;
+    };
+    for id in xform::roots_of(scene, ids) {
+        let parent = xform::parent_world(scene, &id);
+        let mut own = xform::local(scene, &id).unwrap_or_default();
+        action.transform(&mut own, &parent);
+        let mut moved = BTreeMap::from([(id.clone(), parent.then(&own))]);
+        for below in xform::below(scene, &id) {
+            let above = scene.node(&below).and_then(|n| n.parent.as_ref());
+            let above = above.and_then(|p| moved.get(p)).copied();
+            let own = xform::local(scene, &below).unwrap_or_default();
+            moved.insert(below, above.unwrap_or_default().then(&own));
+        }
+        for (id, x) in moved {
+            if let Some(shown) = out.get_mut(&id) {
+                *shown = x;
             }
-            cur = scene.node(&c).and_then(|n| n.parent.clone());
-            guard += 1;
         }
     }
     out
@@ -1037,8 +940,8 @@ pub fn wheel_zoom(lines: f32) -> EditorAction {
     }
 }
 
-/// Everything the viewport draws for `editor`, in order: grid, collider
-/// outlines, links, markers, gizmo. `world` may be a [`preview`].
+/// Everything the viewport draws for `editor` where no game draws the scene:
+/// the grid and the [`overlay`]. `world` may be a [`preview`].
 pub fn paint(
     editor: &Editor,
     view: &ViewCamera,
@@ -1046,13 +949,22 @@ pub fn paint(
     hot: Option<GizmoHandle>,
 ) -> Vec<ViewPaint> {
     let mut out = ground_grid(editor, view);
-    out.extend(crate::outlines::paint(editor, view, world));
-    out.extend(markers(
-        view,
-        editor.live_scene().unwrap_or(editor.scene()),
-        world,
-        &editor.state().selection,
-    ));
+    out.extend(overlay(editor, view, world, hot, false));
+    out
+}
+
+/// What the viewport draws over the scene, in order: collider outlines,
+/// [marks](crate::marks) and the gizmo. `drawn`: the game's renderer drew
+/// the scene.
+pub fn overlay(
+    editor: &Editor,
+    view: &ViewCamera,
+    world: &BTreeMap<String, Xform>,
+    hot: Option<GizmoHandle>,
+    drawn: bool,
+) -> Vec<ViewPaint> {
+    let mut out = crate::outlines::paint(editor, view, world);
+    out.extend(crate::marks::Marks::new(editor, view, world, drawn).paint());
     if let Some(g) = Gizmo::for_editor(editor, view, world) {
         out.extend(g.paint(view, hot));
     }
@@ -1235,29 +1147,5 @@ mod tests {
         assert!(
             matches!(a, EditorAction::Scale { factor, .. } if (factor[0] - 2.0).abs() < 1e-3 && factor[1] == 1.0)
         );
-    }
-
-    #[test]
-    fn picking_prefers_the_nearest_marker_and_skips_locked() {
-        let cam = CameraState {
-            mode: ViewMode::TwoD,
-            height: 10.0,
-            ..CameraState::default()
-        };
-        let view = ViewCamera::new(&cam, rect());
-        let mut world = BTreeMap::new();
-        world.insert("a".to_owned(), Xform::IDENTITY);
-        world.insert(
-            "b".to_owned(),
-            Xform {
-                translation: [0.2, 0.0, 0.0],
-                ..Xform::IDENTITY
-            },
-        );
-        let b = view.project([0.2, 0.0, 0.0]).unwrap();
-        assert_eq!(pick(&view, &world, &[], b).as_deref(), Some("b"));
-        assert_eq!(pick(&view, &world, &["b".into()], b).as_deref(), Some("a"));
-        assert_eq!(pick(&view, &world, &[], [0.0, 0.0]), None);
-        assert_eq!(click_action(None, false), EditorAction::SelectNone {});
     }
 }

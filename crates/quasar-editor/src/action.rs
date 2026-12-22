@@ -10,7 +10,8 @@
 //! arguments; plugin actions add their own entries
 //! ([`crate::Editor::register_action`]).
 use crate::command::EditCommand;
-use crate::state::{CameraState, GizmoMode, GizmoSpace, ViewMode};
+use crate::state::{CameraState, GizmoMode, GizmoSpace, ViewMode, ViewSide};
+use crate::xform::{self, V3, Xform};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -127,6 +128,38 @@ pub enum EditorAction {
     CameraPan { right: f32, up: f32 },
     #[serde(rename = "camera.zoom")]
     CameraZoom { factor: f32 },
+    #[serde(rename = "camera.look")]
+    CameraLook { yaw: f32, pitch: f32 },
+    #[serde(rename = "camera.fly")]
+    CameraFly {
+        #[serde(default)]
+        right: f32,
+        #[serde(default)]
+        up: f32,
+        #[serde(default)]
+        forward: f32,
+    },
+    /// Looks at the scene from one side.
+    #[serde(rename = "camera.side")]
+    CameraSide { side: ViewSide },
+    /// Looks from where a node is, such as a camera or a spot light.
+    #[serde(rename = "camera.to_node")]
+    CameraToNode {
+        #[serde(default)]
+        id: Option<String>,
+    },
+    /// Puts nodes where the viewport's camera is.
+    #[serde(rename = "node.to_camera")]
+    NodeToCamera {
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+    },
+    /// Puts nodes down on what is below them.
+    #[serde(rename = "node.drop")]
+    NodeDrop {
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+    },
     #[serde(rename = "view.mode")]
     ViewMode { mode: ViewMode },
     #[serde(rename = "view.ui")]
@@ -419,9 +452,32 @@ impl EditorAction {
                 | Self::Translate { .. }
                 | Self::Rotate { .. }
                 | Self::Scale { .. }
+                | Self::NodeToCamera { .. }
+                | Self::NodeDrop { .. }
                 | Self::AssetRename { .. }
                 | Self::AssetInstance { .. }
         )
+    }
+
+    /// What a transform action makes of a node's own transform `x`, below
+    /// `parent`. Others leave it.
+    pub(crate) fn transform(&self, x: &mut Xform, parent: &Xform) {
+        // World directions, in the parent's space.
+        let [a, b, c, w] = parent.rotation;
+        let turned = |v: V3| xform::quat_rotate([-a, -b, -c, w], v);
+        match *self {
+            Self::Translate { delta, .. } => {
+                let origin = parent.inverse_point(parent.translation);
+                let end = parent.inverse_point(xform::add(parent.translation, delta));
+                x.translation = xform::add(x.translation, xform::sub(end, origin));
+            }
+            Self::Rotate { axis, degrees, .. } => {
+                let q = xform::quat_axis_angle(turned(axis), degrees.to_radians());
+                x.rotation = xform::quat_normalize(xform::quat_mul(q, x.rotation));
+            }
+            Self::Scale { factor, .. } => x.scale = xform::mul3(x.scale, factor),
+            _ => {}
+        }
     }
 
     /// One JSON line (`{"action": .., "args": ..}`).
@@ -712,7 +768,7 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "transform.rotate",
-            "Rotates nodes about `axis` by `degrees` (their Transform.rotation).",
+            "Turns nodes about `axis` (in the world) by `degrees` (their Transform.rotation).",
             object(
                 json!({"ids": ids(), "axis": vec3("axis"), "degrees": {"type": "number"}}),
                 &["axis", "degrees"],
@@ -769,6 +825,51 @@ pub fn catalog() -> Vec<ActionInfo> {
                 &["factor"],
             ),
             false,
+        ),
+        info(
+            "camera.look",
+            "Turns the 3D camera on the spot by `yaw` and `pitch` radians.",
+            object(
+                json!({"yaw": {"type": "number"}, "pitch": {"type": "number"}}),
+                &["yaw", "pitch"],
+            ),
+            false,
+        ),
+        info(
+            "camera.fly",
+            "Moves the 3D camera by world units along where it looks.",
+            object(
+                json!({"right": {"type": "number"}, "up": {"type": "number"}, "forward": {"type": "number"}}),
+                &[],
+            ),
+            false,
+        ),
+        info(
+            "camera.side",
+            "Looks at the same point from one side.",
+            object(
+                json!({"side": {"enum": ["front", "back", "left", "right", "top", "bottom"]}}),
+                &["side"],
+            ),
+            false,
+        ),
+        info(
+            "camera.to_node",
+            "Puts the viewport camera where a node is, looking the way it looks (the selection when left out): what a `Camera` or a spot `Light` sees.",
+            object(json!({"id": {"type": "string"}}), &[]),
+            false,
+        ),
+        info(
+            "node.to_camera",
+            "Puts nodes where the viewport camera is, looking the way it looks: how to aim a `Camera` or a `Light`.",
+            object(json!({"ids": ids()}), &[]),
+            true,
+        ),
+        info(
+            "node.drop",
+            "Puts nodes down on the mesh, model or prefab below them, or else on the ground at height 0.",
+            object(json!({"ids": ids()}), &[]),
+            true,
         ),
         info(
             "view.mode",

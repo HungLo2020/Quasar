@@ -65,6 +65,7 @@ gui = [
     "dep:quasar-window",
     "quasar-window/clipboard",
     "dep:quasar-frame",
+    "dep:quasar-icons",
     "dep:quasar-render-2d",
     "quasar-render-2d/png",
     "dep:vulkanic-gal",
@@ -105,6 +106,7 @@ quasar-text-view = { workspace = true, features = ["ui"] }
 quasar-assets = { workspace = true, optional = true }
 quasar-window = { workspace = true, optional = true }
 quasar-input.workspace = true
+quasar-icons = { workspace = true, optional = true }
 quasar-frame = { workspace = true, optional = true, features = ["vulkan", "png"] }
 quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "vulkan"] }
 vulkanic-gal = { workspace = true, optional = true, features = ["vulkan"] }

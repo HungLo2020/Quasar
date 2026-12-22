@@ -98,7 +98,7 @@ impl Default for Xform {
     }
 }
 
-fn read_n<const N: usize>(v: Option<&Value>, default: [f32; N]) -> [f32; N] {
+pub(crate) fn read_n<const N: usize>(v: Option<&Value>, default: [f32; N]) -> [f32; N] {
     let mut out = default;
     if let Some(Value::Array(a)) = v {
         for (i, x) in a.iter().take(N).enumerate() {
@@ -159,6 +159,21 @@ impl Xform {
         let local = quat_rotate(inv, sub(p, self.translation));
         let s = self.scale.map(|v| if v.abs() > 1e-12 { v } else { 1.0 });
         [local[0] / s[0], local[1] / s[1], local[2] / s[2]]
+    }
+
+    /// The transform that, below `self`, ends up at `world` (exact for
+    /// uniform scale).
+    pub fn inside(&self, world: &Xform) -> Xform {
+        let [x, y, z, w] = self.rotation;
+        let scale = |i: usize| match self.scale[i] {
+            s if s.abs() > 1e-12 => world.scale[i] / s,
+            _ => world.scale[i],
+        };
+        Xform {
+            translation: self.inverse_point(world.translation),
+            rotation: quat_normalize(quat_mul([-x, -y, -z, w], world.rotation)),
+            scale: [scale(0), scale(1), scale(2)],
+        }
     }
 
     /// `self` (parent) then `child`: the child's transform in this one's
@@ -240,6 +255,41 @@ pub fn world_transforms(scene: &Scene) -> BTreeMap<String, Xform> {
 /// nodes up through this instead).
 pub fn node_index(scene: &Scene) -> HashMap<&str, &Node> {
     scene.nodes.iter().map(|n| (n.id.as_str(), n)).collect()
+}
+
+/// `ids` without those below another of them: what an action on all of them
+/// moves, copies or deletes once.
+pub fn roots_of(scene: &Scene, ids: &[String]) -> Vec<String> {
+    let inside = |id: &String| {
+        let mut above = scene.node(id).and_then(|n| n.parent.as_ref());
+        for _ in 0..256 {
+            match above {
+                Some(p) if ids.contains(p) => return true,
+                Some(p) => above = scene.node(p).and_then(|n| n.parent.as_ref()),
+                None => break,
+            }
+        }
+        false
+    };
+    ids.iter().filter(|id| !inside(id)).cloned().collect()
+}
+
+/// The nodes below `id`, each after its parent.
+pub fn below(scene: &Scene, id: &str) -> Vec<String> {
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for node in &scene.nodes {
+        if let Some(parent) = &node.parent {
+            children.entry(parent).or_default().push(&node.id);
+        }
+    }
+    let mut out = Vec::new();
+    let mut next = children.remove(id).unwrap_or_default();
+    next.reverse();
+    while let Some(id) = next.pop() {
+        out.push(id.to_owned());
+        next.extend(children.remove(id).unwrap_or_default().into_iter().rev());
+    }
+    out
 }
 
 /// The world transform of a node's parent (identity at the top level).

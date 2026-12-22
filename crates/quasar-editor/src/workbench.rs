@@ -15,7 +15,9 @@ use crate::action::{ActionRequest, EditorAction, SelectMode};
 use crate::choices;
 use crate::code_panel::KeyFocus;
 use crate::plugin::PanelItem;
-use crate::state::{CameraState, GizmoMode, GizmoSpace, PlayMode, PlayState, PlayView, ViewMode};
+use crate::state::{
+    CameraState, GizmoMode, GizmoSpace, PlayMode, PlayState, PlayView, ViewMode, ViewSide,
+};
 use crate::view::{self, GizmoDrag, GizmoHandle, ViewCamera, ViewPaint};
 use crate::xform::{self, Xform};
 use crate::{AssetBrowser, EditCommand, Editor, Placeable, PlayStates};
@@ -31,6 +33,9 @@ use quasar_ui::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+mod viewport;
+pub use viewport::FlyKeys;
 
 pub const SCENE: &str = "Scene";
 pub const VIEWPORT: &str = "Viewport";
@@ -384,6 +389,16 @@ enum Drag {
         start: [f32; 2],
         button: PointerButton,
     },
+    /// Looking around and flying, from where the pointer was last.
+    Look {
+        last: [f32; 2],
+    },
+    /// Selecting with a rectangle.
+    Box {
+        start: [f32; 2],
+        to: [f32; 2],
+        additive: bool,
+    },
     Asset {
         index: usize,
         start: [f32; 2],
@@ -492,6 +507,9 @@ pub struct Workbench {
     ui_view: std::cell::RefCell<crate::ui_view::UiView>,
     /// The viewport is still loading what it shows.
     loading: std::cell::Cell<bool>,
+    /// The game's renderer drew the scene in the viewport.
+    drawn: std::cell::Cell<bool>,
+    fly: viewport::Fly,
     hot: Option<GizmoHandle>,
     status: String,
     out: WorkbenchOutput,
@@ -634,6 +652,8 @@ impl Workbench {
             band: None,
             ui_view: Default::default(),
             loading: Default::default(),
+            drawn: Default::default(),
+            fly: Default::default(),
             hot: None,
             status: "ready".into(),
             out: WorkbenchOutput::default(),
@@ -692,7 +712,9 @@ impl Workbench {
             return dock;
         }
         match &self.drag {
-            Some(Drag::Camera { .. } | Drag::Gizmo(_)) => return CursorHint::Grabbing,
+            Some(Drag::Camera { .. } | Drag::Look { .. } | Drag::Gizmo(_)) => {
+                return CursorHint::Grabbing;
+            }
             Some(Drag::Move { .. }) => return CursorHint::Move,
             Some(Drag::Size(drag)) => return edge_cursor(drag.edges()),
             Some(Drag::Asset { active: true, .. }) => return CursorHint::Grabbing,
@@ -702,7 +724,7 @@ impl Workbench {
                 [0, 0] => {}
                 edges => return edge_cursor(edges),
             },
-            Some(Drag::Asset { .. } | Drag::Band { .. }) | None => {}
+            Some(Drag::Asset { .. } | Drag::Box { .. } | Drag::Band { .. }) | None => {}
         }
         let Some(p) = self.last_pointer else {
             return CursorHint::Default;
@@ -912,7 +934,7 @@ impl Workbench {
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
         self.leave_field(editor, field, input);
         self.code_pointer(editor, &frame.events);
-        self.continue_drag(editor, input);
+        self.continue_drag(editor, input, dt);
         if input.cancel && self.dock.cancel_drag() {
             self.generation += 1;
         }
@@ -1090,16 +1112,7 @@ impl Workbench {
             && view.rect.contains(point)
         {
             if self.placeable(&item) {
-                let mut at = view::ground_point(&view, p);
-                if view.mode == ViewMode::ThreeD
-                    && Placeable::of(&item.path) == Some(Placeable::Picture)
-                    && let Some(at) = &mut at
-                {
-                    // Stand the picture on the ground.
-                    let file = editor.assets_root().join(&item.path);
-                    let (w, h) = crate::assets::picture_size(&file).unwrap_or((1, 1));
-                    at[1] += editor.pictures().size(w, h)[1] as f32 / 2.0;
-                }
+                let at = self.landing(editor, &view, p, &item.path);
                 let action = EditorAction::AssetInstance {
                     path: item.path,
                     id: None,
@@ -1272,37 +1285,6 @@ impl Workbench {
         bare
     }
 
-    /// What is drawn over the scene: outlines, markers and the gizmo.
-    pub fn overlay_paint(
-        &self,
-        editor: &Editor,
-        view: &ViewCamera,
-        world: &BTreeMap<String, Xform>,
-    ) -> Vec<ViewPaint> {
-        let scene = editor.live_scene().unwrap_or(editor.scene());
-        let selection = &editor.state().selection;
-        let mut out = crate::outlines::paint(editor, view, world);
-        out.extend(view::markers(
-            view,
-            scene,
-            &self.bare(view, world),
-            selection,
-        ));
-        if view.mode == ViewMode::TwoD {
-            out.extend(crate::flat::ranges(scene, view, world, selection));
-            let over = self.over.as_deref().filter(|_| self.drag.is_none());
-            let flat = self.flat_view.borrow();
-            out.extend(flat.paint(view, selection, over, self.sizes(editor)));
-        }
-        if let Some(g) = self.gizmo(editor, view, world) {
-            out.extend(g.paint(view, self.hot));
-        }
-        if let (Some(Drag::Band { start, .. }), Some(to)) = (&self.drag, self.band) {
-            out.extend(crate::flat::band(*start, to));
-        }
-        out
-    }
-
     /// A press at `p` in the 2D view: takes a sprite's handle, or what is
     /// there, or starts a box.
     fn press_flat(&mut self, editor: &mut Editor, view: &ViewCamera, p: [f32; 2], additive: bool) {
@@ -1319,7 +1301,7 @@ impl Workbench {
             self.drag = drag.map(Drag::Size);
             return;
         }
-        let marker = view::pick(view, &self.bare(view, &world), &state.locked, p);
+        let marker = self.pick(editor, view, &self.bare(view, &world), p);
         let mut here: Vec<String> = marker.into_iter().collect();
         here.extend(
             (self.flat_view.borrow().at(view, &state.locked, p))
@@ -1621,6 +1603,9 @@ impl Workbench {
     /// Single keys are ignored while a text field has focus. Returns what
     /// was performed.
     pub fn shortcut(&mut self, editor: &mut Editor, chord: &str) -> WorkbenchOutput {
+        if self.flying() {
+            return std::mem::take(&mut self.out);
+        }
         let typing = self
             .ui
             .focused()
@@ -1630,6 +1615,11 @@ impl Workbench {
         // Saving or playing includes the field being typed into.
         if matches!(chord.as_str(), "ctrl+s" | "f5" | "f7") {
             self.commit_field(editor, self.ui.focused());
+        }
+        if chord == "escape" && (self.context.take().is_some() | self.menubar.open.take().is_some())
+        {
+            self.generation += 1;
+            return std::mem::take(&mut self.out);
         }
         if self.form.is_some() {
             // The dialog owns the keyboard: Escape cancels, the rest types.
@@ -1692,6 +1682,13 @@ impl Workbench {
             "e" if !typing => Some(gizmo_mode(GizmoMode::Rotate)),
             "r" if !typing => Some(gizmo_mode(GizmoMode::Scale)),
             "f" if !typing => Some(EditorAction::CameraFocus { ids: None }),
+            "end" if !typing => Some(EditorAction::NodeDrop { ids: None }),
+            "num1" if !typing => Some(side(ViewSide::Front)),
+            "ctrl+num1" => Some(side(ViewSide::Back)),
+            "num3" if !typing => Some(side(ViewSide::Right)),
+            "ctrl+num3" => Some(side(ViewSide::Left)),
+            "num7" if !typing => Some(side(ViewSide::Top)),
+            "ctrl+num7" => Some(side(ViewSide::Bottom)),
             "f5" => Some(EditorAction::Play { process: false }),
             "f6" => Some(EditorAction::Pause {}),
             "f7" => Some(EditorAction::Step { ticks: 1 }),
@@ -2064,6 +2061,12 @@ impl Workbench {
         self.built.hash(&mut h);
         self.status_text(editor).hash(&mut h);
         self.drag.is_some().hash(&mut h);
+        if let Some(camera) = self.camera_preview {
+            let place = [camera.yaw, camera.pitch, camera.distance].into_iter();
+            for v in place.chain(camera.target) {
+                v.to_bits().hash(&mut h);
+            }
+        }
         self.hot.is_some().hash(&mut h);
         self.code.paint_key(editor).hash(&mut h);
         // Animated tool drawing (such as animated tiles) changes with time.
@@ -2198,7 +2201,7 @@ impl Workbench {
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
         self.leave_field(editor, field, input);
         self.code_pointer(editor, &frame.events);
-        self.continue_drag(editor, input);
+        self.continue_drag(editor, input, dt);
         if input.cancel && self.dock.cancel_drag() {
             self.generation += 1;
         }
@@ -2366,7 +2369,7 @@ impl Workbench {
         input.pointer.map(|p| [p.x, p.y])
     }
 
-    fn continue_drag(&mut self, editor: &mut Editor, input: &UiInput) {
+    fn continue_drag(&mut self, editor: &mut Editor, input: &UiInput, dt: f32) {
         let Some(drag) = self.drag.clone() else {
             return;
         };
@@ -2379,7 +2382,9 @@ impl Workbench {
                     self.drag = None;
                     return;
                 };
-                let action = g.action(&view, p, &editor.state().gizmo);
+                // Ctrl snaps, or doesn't when snapping is on.
+                let gizmo = snapping(editor, input.active_modifiers());
+                let action = g.action(&view, p, &gizmo);
                 if input.primary_down {
                     self.preview = action;
                 } else {
@@ -2390,6 +2395,10 @@ impl Workbench {
                     }
                 }
             }
+            Drag::Look { last } => self.continue_look(editor, input, p, last, dt),
+            Drag::Box {
+                start, additive, ..
+            } => self.continue_box(editor, input.primary_down, start, p, additive),
             Drag::Asset {
                 index,
                 start,
@@ -2595,7 +2604,10 @@ impl Workbench {
     }
 
     fn handle(&mut self, editor: &mut Editor, event: &UiEvent, modifiers: quasar_ui::Modifiers) {
-        if let Some(menu) = self.menubar.handle(event) {
+        if let Some(context) = &self.context
+            && let Some(menu) = context.handle(event)
+        {
+            self.context = None;
             self.generation += 1;
             if let MenuEvent::Chosen(text) = menu
                 && let Some(command) = Command::from_text(&text)
@@ -2604,9 +2616,7 @@ impl Workbench {
             }
             return;
         }
-        if let Some(context) = &self.context
-            && let Some(menu) = context.handle(event)
-        {
+        if let Some(menu) = self.menubar.handle(event) {
             self.context = None;
             self.generation += 1;
             if let MenuEvent::Chosen(text) = menu
@@ -2772,7 +2782,11 @@ impl Workbench {
                     && delta.y != 0.0
                     && !plays_in_view(&editor.state().play) =>
             {
-                self.perform_action(editor, view::wheel_zoom(delta.y));
+                if self.flying() {
+                    self.change_fly_speed(delta.y);
+                } else {
+                    self.perform_action(editor, view::wheel_zoom(delta.y));
+                }
             }
             _ => {}
         }
@@ -2799,6 +2813,13 @@ impl Workbench {
             return;
         }
         match button {
+            PointerButton::Primary if modifiers.alt => {
+                self.drag = Some(Drag::Camera {
+                    pan: false,
+                    start: p,
+                    button,
+                });
+            }
             PointerButton::Primary if editor.state().tool.is_some() => {
                 self.drag = Some(Drag::Tool {
                     points: vec![p],
@@ -2822,13 +2843,25 @@ impl Workbench {
                     self.press_flat(editor, &view, p, additive);
                     return;
                 }
-                let picked = view::pick(&view, &world, &editor.state().locked, p);
-                if picked.is_some() || !editor.state().selection.is_empty() {
-                    self.perform_action(editor, view::click_action(picked, additive));
+                match self.pick(editor, &view, &world, p) {
+                    Some(id) => {
+                        self.perform_action(editor, view::click_action(Some(id), additive));
+                    }
+                    None => {
+                        self.drag = Some(Drag::Box {
+                            start: p,
+                            to: p,
+                            additive,
+                        });
+                    }
                 }
             }
+            PointerButton::Secondary if view.mode == ViewMode::ThreeD => {
+                self.fly.stop();
+                self.drag = Some(Drag::Look { last: p });
+            }
             PointerButton::Secondary | PointerButton::Middle => {
-                let pan = button == PointerButton::Middle || modifiers.shift;
+                let pan = modifiers.shift;
                 self.drag = Some(Drag::Camera {
                     pan,
                     start: p,
@@ -4044,6 +4077,10 @@ fn apply_camera(cam: &mut CameraState, action: &EditorAction) {
     }
 }
 
+fn side(side: ViewSide) -> EditorAction {
+    EditorAction::CameraSide { side }
+}
+
 fn gizmo_mode(mode: GizmoMode) -> EditorAction {
     EditorAction::GizmoSet {
         mode: Some(mode),
@@ -4126,6 +4163,13 @@ fn menus(
                     .shortcut("Ctrl+D")
                     .separated(),
                 MenuItem::new("Delete", a(EditorAction::NodeDelete { ids: None })).shortcut("Del"),
+                MenuItem::new("Drop to floor", a(EditorAction::NodeDrop { ids: None }))
+                    .shortcut("End")
+                    .separated(),
+                MenuItem::new(
+                    "Move to the view's camera",
+                    a(EditorAction::NodeToCamera { ids: None }),
+                ),
                 MenuItem::new("Select all", a(EditorAction::SelectAll {}))
                     .shortcut("Ctrl+A")
                     .separated(),
@@ -4158,6 +4202,19 @@ fn menus(
                         a(EditorAction::CameraFocus { ids: None }),
                     )
                     .shortcut("F")
+                    .separated(),
+                    MenuItem::new("From the front", a(side(ViewSide::Front)))
+                        .shortcut("Num 1")
+                        .separated(),
+                    MenuItem::new("From the back", a(side(ViewSide::Back))).shortcut("Ctrl+Num 1"),
+                    MenuItem::new("From the right", a(side(ViewSide::Right))).shortcut("Num 3"),
+                    MenuItem::new("From the left", a(side(ViewSide::Left))).shortcut("Ctrl+Num 3"),
+                    MenuItem::new("From above", a(side(ViewSide::Top))).shortcut("Num 7"),
+                    MenuItem::new("From below", a(side(ViewSide::Bottom))).shortcut("Ctrl+Num 7"),
+                    MenuItem::new(
+                        "Look through selection",
+                        a(EditorAction::CameraToNode { id: None }),
+                    )
                     .separated(),
                     MenuItem::new("Command palette", "ui:palette")
                         .shortcut("Ctrl+Shift+P")

@@ -8,7 +8,7 @@ use crate::docs::{Document, DocumentKind, Documents, Step};
 use crate::plugin::{EditorPlugin, InspectorBuild, Panel, PanelItem, Plugins, ViewportTool};
 use crate::refs;
 use crate::schema::Schema;
-use crate::state::{EditorState, PlayMode, PlayView};
+use crate::state::{EditorState, PlayMode, PlayView, ViewMode};
 use crate::xform::{self, TRANSFORM, Xform};
 use quasar_input::InputCommand;
 use quasar_scene::{DirAssets, Scene};
@@ -164,6 +164,7 @@ pub struct Editor {
     docs: Documents,
     plugins: Plugins,
     stats: crate::stats::EditorStats,
+    shapes: crate::shapes::Shapes,
     /// State kept by built-in subsystems and plugins, one value per type
     /// (the code editor's open files, terminals).
     extensions: BTreeMap<std::any::TypeId, Box<dyn std::any::Any + Send>>,
@@ -226,6 +227,7 @@ impl Editor {
             },
             plugins: Plugins::default(),
             stats: Default::default(),
+            shapes: Default::default(),
             extensions: BTreeMap::new(),
             scene_autosaved: None,
             scene_recovery: None,
@@ -644,6 +646,11 @@ impl Editor {
         &self.schema
     }
 
+    /// The shapes of the scene's nodes.
+    pub fn shapes(&self) -> &crate::shapes::Shapes {
+        &self.shapes
+    }
+
     pub fn assets_root(&self) -> &Path {
         &self.assets_root
     }
@@ -890,27 +897,7 @@ impl Editor {
 
     /// `ids` without nodes that have an ancestor in `ids`, in document order.
     fn roots_of(&self, ids: &[String]) -> Vec<String> {
-        let scene = self.scene();
-        let under = |id: &str| {
-            let mut p = scene.node(id).and_then(|n| n.parent.clone());
-            let mut guard = 0;
-            while let Some(pid) = p
-                && guard < 256
-            {
-                if ids.contains(&pid) {
-                    return true;
-                }
-                p = scene.node(&pid).and_then(|n| n.parent.clone());
-                guard += 1;
-            }
-            false
-        };
-        scene
-            .nodes
-            .iter()
-            .filter(|n| ids.contains(&n.id) && !under(&n.id))
-            .map(|n| n.id.clone())
-            .collect()
+        xform::roots_of(self.scene(), ids)
     }
 
     /// Folders searched for scene files: the project, or the asset root
@@ -988,7 +975,7 @@ impl Editor {
     fn transform_edit(
         &mut self,
         ids: Option<Vec<String>>,
-        f: impl Fn(&mut Xform, &Xform),
+        f: impl Fn(&Self, &str, &mut Xform, &Xform) -> Result<(), String>,
     ) -> Result<Value, String> {
         let ids = self.ids(ids)?;
         if ids.is_empty() {
@@ -1001,7 +988,7 @@ impl Editor {
             let base = node.components.get(TRANSFORM).cloned();
             let mut x = base.as_ref().map(Xform::from_value).unwrap_or_default();
             let parent = xform::parent_world(self.scene(), &id);
-            f(&mut x, &parent);
+            f(self, &id, &mut x, &parent)?;
             let value = x.write(base.as_ref());
             commands.push(EditCommand::SetComponent {
                 id,
@@ -1574,33 +1561,46 @@ impl Editor {
                     .collect();
                 self.edit(commands)
             }
-            A::Translate { ids, delta } => self.transform_edit(ids, |x, parent| {
-                // `delta` is in world space; convert to the parent's space.
-                let inv = [
-                    -parent.rotation[0],
-                    -parent.rotation[1],
-                    -parent.rotation[2],
-                    parent.rotation[3],
-                ];
-                let local = xform::quat_rotate(inv, delta);
-                let s = parent.scale;
-                let local = [local[0] / s[0], local[1] / s[1], local[2] / s[2]];
-                x.translation = xform::add(x.translation, local);
-            }),
-            A::Rotate { ids, axis, degrees } => self.transform_edit(ids, |x, _| {
-                let q = xform::quat_axis_angle(axis, degrees.to_radians());
-                x.rotation = xform::quat_normalize(xform::quat_mul(q, x.rotation));
-            }),
-            A::Scale { ids, factor } => self.transform_edit(ids, |x, _| {
-                x.scale = xform::mul3(x.scale, factor);
-            }),
+            A::Translate { ref ids, .. } | A::Rotate { ref ids, .. } | A::Scale { ref ids, .. } => {
+                self.transform_edit(ids.clone(), |_, _, x, parent| {
+                    action.transform(x, parent);
+                    Ok(())
+                })
+            }
+            A::NodeToCamera { ids } => {
+                let camera = self.state.camera;
+                if camera.mode != ViewMode::ThreeD {
+                    return Err("the 2D view looks from nowhere: switch to 3D".into());
+                }
+                self.transform_edit(ids, |_, _, x, parent| {
+                    let there = Xform {
+                        translation: camera.eye(),
+                        rotation: camera.rotation(),
+                        ..parent.then(x)
+                    };
+                    let scale = x.scale;
+                    *x = Xform {
+                        scale,
+                        ..parent.inside(&there)
+                    };
+                    Ok(())
+                })
+            }
+            A::NodeDrop { ids } => {
+                let world = xform::world_transforms(self.scene());
+                self.transform_edit(ids, |editor, id, x, parent| {
+                    let down = crate::marks::above_ground(editor, &world, id)?;
+                    let delta = [0.0, -down, 0.0];
+                    A::Translate { ids: None, delta }.transform(x, parent);
+                    Ok(())
+                })
+            }
             A::CameraSet { camera } => {
                 self.state.camera = camera;
                 self.bump()
             }
             A::CameraFocus { ids } => {
                 let ids = self.ids(ids)?;
-                let world = xform::world_transforms(self.scene());
                 if self.state.camera.mode == crate::ViewMode::TwoD {
                     let extent = crate::flat::extent(self.scene(), &self.assets_root, &ids);
                     let [low, high] = extent.ok_or("nothing to focus on")?;
@@ -1612,28 +1612,52 @@ impl Editor {
                     cam.height = (size * 1.4).max(4.0);
                     return self.bump();
                 }
-                let points: Vec<_> = if ids.is_empty() {
-                    world.values().map(|x| x.translation).collect()
+                let scene = self.live_scene().unwrap_or(self.scene());
+                let world = xform::world_transforms(scene);
+                let all: Vec<&String> = if ids.is_empty() {
+                    world.keys().collect()
                 } else {
-                    ids.iter()
-                        .filter_map(|id| world.get(id))
-                        .map(|x| x.translation)
-                        .collect()
+                    ids.iter().collect()
                 };
-                if points.is_empty() {
-                    return Err("nothing to focus on".into());
-                }
-                let n = points.len() as f32;
-                let centre = points.iter().fold([0.0; 3], |a, p| xform::add(a, *p));
-                let centre = xform::mul(centre, 1.0 / n);
-                let radius = points
-                    .iter()
-                    .map(|p| xform::length(xform::sub(*p, centre)))
-                    .fold(0.0f32, f32::max);
+                // Around what can be seen of them, or else where they are.
+                let points = all.into_iter().flat_map(|id| {
+                    let parts = crate::marks::solid(self, scene, &world, id);
+                    let at = world.get(id).map(|x| x.translation);
+                    let own = at.filter(|_| parts.is_empty());
+                    let corners: Vec<_> = parts.iter().flat_map(|p| p.corners()).collect();
+                    corners.into_iter().chain(own)
+                });
+                let (low, high) = crate::shapes::extent(points).ok_or("nothing to focus on")?;
+                let radius = xform::length(xform::sub(high, low)) / 2.0;
                 let cam = &mut self.state.camera;
-                cam.target = centre;
-                cam.distance = (radius * 2.5).max(4.0);
-                cam.height = (radius * 3.0).max(6.0);
+                cam.target = xform::mul(xform::add(low, high), 0.5);
+                if radius > 0.0 {
+                    cam.distance = (radius / (cam.fov / 2.0).sin() * 1.15).max(0.2);
+                    cam.height = (radius * 2.5).max(0.2);
+                } else {
+                    (cam.distance, cam.height) = (4.0, 6.0);
+                }
+                self.bump()
+            }
+            A::CameraLook { yaw, pitch } => {
+                self.state.camera.look(yaw, pitch);
+                self.bump()
+            }
+            A::CameraFly { right, up, forward } => {
+                self.state.camera.fly(right, up, forward);
+                self.bump()
+            }
+            A::CameraSide { side } => {
+                self.state.camera.from_side(side);
+                self.bump()
+            }
+            A::CameraToNode { id } => {
+                let ids = self.ids(id.map(|id| vec![id]))?;
+                let id = ids.last().ok_or("nothing selected")?;
+                let scene = self.live_scene().unwrap_or(self.scene());
+                let at = xform::world_transforms(scene).remove(id);
+                let at = at.ok_or_else(|| format!("no node '{id}'"))?;
+                self.state.camera.stand_in(&at);
                 self.bump()
             }
             A::CameraOrbit { yaw, pitch } => {

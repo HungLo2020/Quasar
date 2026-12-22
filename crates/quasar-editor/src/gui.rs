@@ -443,14 +443,131 @@ fn rgba(c: [u8; 4]) -> Color {
     Color(c)
 }
 
-/// Says what the game could not draw (a missing file, a value it refuses)
-/// along the bottom of the viewport `r`, wrapped to its width.
-fn paint_problem(canvas: &mut Canvas, r: quasar_ui::Rect, problem: &str) {
-    const SCALE: f32 = 2.0;
-    const LINE: f32 = 9.0 * SCALE;
-    let columns = (((r.width - 24.0) / (6.0 * SCALE)) as usize).max(16);
+/// The size of text in the viewport, in pixels.
+const VIEW_TEXT: f32 = 12.0;
+/// The size of the text that says what the game could not draw.
+const PROBLEM_TEXT: f32 = 13.0;
+
+/// What [`ViewPaint`]s are drawn with besides the canvas.
+struct ViewArt<'a> {
+    textures: &'a mut Textures,
+    images: &'a mut ImageFiles,
+    icons: &'a mut Icons,
+    text: Option<&'a mut TextRenderer>,
+}
+
+impl ViewArt<'_> {
+    /// A line of text with its top left at `at`; lines not in
+    /// [`view_lines`] may lack letters for a frame.
+    fn text(&mut self, canvas: &mut Canvas, text: &str, size: f32, at: [f32; 2], color: Color) {
+        match &mut self.text {
+            Some(renderer) => {
+                let Color([r, g, b, a]) = color;
+                let line = (text, quasar_ui::TextStyle::Small, size);
+                renderer.draw_line(canvas, line, at, quasar_ui::Color::rgba(r, g, b, a));
+            }
+            // The canvas font has capitals only.
+            None => canvas.text(at, &text.to_uppercase(), 1.0, color),
+        }
+    }
+
+    fn draw(&mut self, canvas: &mut Canvas, paint: &[ViewPaint]) {
+        for p in paint {
+            match p {
+                ViewPaint::Line { a, b, width, color } => {
+                    canvas.line(*a, *b, *width, rgba(*color));
+                }
+                ViewPaint::Polyline {
+                    points,
+                    width,
+                    color,
+                } => canvas.polyline(points, *width, rgba(*color)),
+                ViewPaint::Marker { at, size, color } => canvas.rect(
+                    Rect::new(at[0] - size / 2.0, at[1] - size / 2.0, *size, *size),
+                    rgba(*color),
+                ),
+                ViewPaint::Icon {
+                    at,
+                    name,
+                    size,
+                    color,
+                } => {
+                    let Some(texture) = self.icons.get(self.textures, name, *size) else {
+                        continue;
+                    };
+                    // On whole pixels, where its lines are sharp, and over a
+                    // shadow that shows it on anything.
+                    let corner = at.map(|v| (v - size / 2.0).round());
+                    for (by, color) in [(1.0, [0, 0, 0, color[3] / 2 + 60]), (0.0, *color)] {
+                        let place = Rect::new(corner[0] + by, corner[1] + by, *size, *size);
+                        let mut sprite = quasar_render_2d::Sprite::new(texture, place);
+                        sprite.tint = rgba(color);
+                        canvas.sprite(sprite);
+                    }
+                }
+                ViewPaint::Text { at, text, color } => {
+                    let at = [at[0], at[1] - 3.0];
+                    self.text(canvas, text, VIEW_TEXT, at, rgba(*color));
+                }
+                ViewPaint::Rect { min, max, color } => canvas.rect(
+                    Rect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]),
+                    rgba(*color),
+                ),
+                ViewPaint::Image {
+                    file,
+                    source,
+                    min,
+                    max,
+                    tint,
+                    flip,
+                } => {
+                    if let Some(t) = self.images.get(self.textures, file) {
+                        let mut sprite = quasar_render_2d::Sprite::new(
+                            t,
+                            Rect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]),
+                        );
+                        sprite.source = Some(Rect::new(source[0], source[1], source[2], source[3]));
+                        sprite.tint = rgba(*tint);
+                        sprite.filter = Some(quasar_render_2d::Filter::Nearest);
+                        canvas.sprite_transformed(
+                            sprite,
+                            quasar_render_2d::SpriteTransform {
+                                transpose: flip.transpose,
+                                flip_x: flip.x,
+                                flip_y: flip.y,
+                            },
+                        );
+                    }
+                }
+                // Drawn on the GPU by the viewport's scene pass.
+                ViewPaint::Solid { .. } => {}
+            }
+        }
+    }
+
+    /// Says what the game could not draw (a missing file, a value it
+    /// refuses) along the bottom of the viewport `r`.
+    fn problem(&mut self, canvas: &mut Canvas, r: quasar_ui::Rect, lines: &[String]) {
+        let step = PROBLEM_TEXT + 5.0;
+        let height = step * lines.len() as f32 + 12.0;
+        let top = r.y + r.height - height;
+        canvas.rect(
+            Rect::new(r.x, top, r.width, height),
+            Color([40, 16, 14, 225]),
+        );
+        for (i, line) in lines.iter().enumerate() {
+            let at = [r.x + 12.0, top + 6.0 + step * i as f32];
+            self.text(canvas, line, PROBLEM_TEXT, at, Color([255, 165, 145, 255]));
+        }
+    }
+}
+
+/// `problem` in lines for a viewport `width` pixels wide, four at most.
+fn problem_lines(problem: &str, width: f32) -> Vec<String> {
+    // About as wide as the letters are.
+    let columns = (((width - 24.0) / (PROBLEM_TEXT * 0.58)) as usize).max(16);
     let mut lines = vec![String::new()];
-    for word in problem.to_uppercase().split_whitespace() {
+    for word in problem.split_whitespace() {
         let line = lines.last_mut().expect("never empty");
         if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > columns {
             lines.push(word.to_owned());
@@ -462,80 +579,41 @@ fn paint_problem(canvas: &mut Canvas, r: quasar_ui::Rect, problem: &str) {
         }
     }
     lines.truncate(4);
-    let height = LINE * lines.len() as f32 + 12.0;
-    let top = r.y + r.height - height;
-    canvas.rect(
-        Rect::new(r.x, top, r.width, height),
-        Color([40, 16, 14, 225]),
-    );
-    for (i, line) in lines.iter().enumerate() {
-        let y = top + 7.0 + LINE * i as f32;
-        canvas.text([r.x + 12.0, y], line, SCALE, Color([255, 150, 130, 255]));
-    }
+    lines
 }
 
-/// Draws [`ViewPaint`]s onto a canvas ([`ViewPaint::Image`]s are left
-/// out; see [`draw_view_paint_with`]).
-pub fn draw_view_paint(canvas: &mut Canvas, paint: &[ViewPaint]) {
-    draw_view_paint_with(canvas, paint, &mut |_| None);
-}
-
-/// Draws [`ViewPaint`]s onto a canvas, with `texture` giving the texture
-/// of an image file (`None` skips the image).
-pub fn draw_view_paint_with(
-    canvas: &mut Canvas,
-    paint: &[ViewPaint],
-    texture: &mut dyn FnMut(&std::path::Path) -> Option<quasar_render_2d::TextureId>,
-) {
-    for p in paint {
-        match p {
-            ViewPaint::Line { a, b, width, color } => canvas.line(*a, *b, *width, rgba(*color)),
-            ViewPaint::Polyline {
-                points,
-                width,
-                color,
-            } => canvas.polyline(points, *width, rgba(*color)),
-            ViewPaint::Marker { at, size, color } => canvas.rect(
-                Rect::new(at[0] - size / 2.0, at[1] - size / 2.0, *size, *size),
-                rgba(*color),
-            ),
-            // The canvas font has capitals only.
-            ViewPaint::Text { at, text, color } => {
-                canvas.text(*at, &text.to_uppercase(), 1.0, rgba(*color))
-            }
-            ViewPaint::Rect { min, max, color } => canvas.rect(
-                Rect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]),
-                rgba(*color),
-            ),
-            ViewPaint::Image {
-                file,
-                source,
-                min,
-                max,
-                tint,
-                flip,
-            } => {
-                if let Some(t) = texture(file) {
-                    let mut sprite = quasar_render_2d::Sprite::new(
-                        t,
-                        Rect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]),
-                    );
-                    sprite.source = Some(Rect::new(source[0], source[1], source[2], source[3]));
-                    sprite.tint = rgba(*tint);
-                    sprite.filter = Some(quasar_render_2d::Filter::Nearest);
-                    canvas.sprite_transformed(
-                        sprite,
-                        quasar_render_2d::SpriteTransform {
-                            transpose: flip.transpose,
-                            flip_x: flip.x,
-                            flip_y: flip.y,
-                        },
-                    );
-                }
-            }
-            // Drawn on the GPU by the viewport's scene pass.
-            ViewPaint::Solid { .. } => {}
+/// The lines of text in `paint`.
+fn view_lines(paint: &[ViewPaint]) -> impl Iterator<Item = (&str, quasar_ui::TextStyle, f32)> {
+    paint.iter().filter_map(|p| match p {
+        ViewPaint::Text { text, .. } => {
+            Some((text.as_str(), quasar_ui::TextStyle::Small, VIEW_TEXT))
         }
+        _ => None,
+    })
+}
+
+/// The icons of [`ViewPaint::Icon`] as textures, by name and size.
+#[derive(Default)]
+struct Icons {
+    set: Option<quasar_icons::IconSet>,
+    ready: BTreeMap<(&'static str, u32), Option<quasar_render_2d::TextureId>>,
+}
+
+impl Icons {
+    fn get(
+        &mut self,
+        textures: &mut Textures,
+        name: &'static str,
+        size: f32,
+    ) -> Option<quasar_render_2d::TextureId> {
+        let pixels = size.round().max(1.0) as u32;
+        let set = &mut self.set;
+        *self.ready.entry((name, pixels)).or_insert_with(|| {
+            let set = set.get_or_insert_with(quasar_icons::IconSet::builtin);
+            let icon = set.render(name, pixels)?;
+            let image = quasar_render_2d::Image::new(icon.size, icon.size, icon.rgba.clone());
+            Some(textures.insert(image.ok()?))
+        })
     }
 }
 
@@ -576,6 +654,7 @@ fn fade(mut paint: Vec<ViewPaint>, alpha: f32) -> Vec<ViewPaint> {
             ViewPaint::Line { color, .. }
             | ViewPaint::Polyline { color, .. }
             | ViewPaint::Marker { color, .. }
+            | ViewPaint::Icon { color, .. }
             | ViewPaint::Text { color, .. }
             | ViewPaint::Rect { color, .. }
             | ViewPaint::Image { tint: color, .. }
@@ -598,6 +677,9 @@ pub struct WorkbenchView {
     thumbs: BTreeMap<u64, Option<quasar_render_2d::TextureId>>,
     /// Full-size image files (viewport images and panel pictures).
     images: ImageFiles,
+    icons: Icons,
+    /// Draws the text in the viewport.
+    labels: Option<TextRenderer>,
     /// Panel picture IDs given textures, with their files.
     panel_images: Vec<(u64, std::path::PathBuf)>,
     pointer: Option<[f32; 2]>,
@@ -642,6 +724,10 @@ fn thumbnail(path: &std::path::Path, max: u32) -> Option<quasar_render_2d::Image
 impl WorkbenchView {
     pub fn new(gpu: &Gpu, text: Option<TextRenderer>) -> GraphicsResult<Self> {
         let mut ui = UiRenderer::new();
+        let labels = match text {
+            Some(_) => Some(editor_text().map_err(quasar_frame::error)?.1),
+            None => None,
+        };
         if let Some(text) = text {
             ui.enable_text(text);
         }
@@ -653,6 +739,8 @@ impl WorkbenchView {
             scene: None,
             thumbs: BTreeMap::new(),
             images: ImageFiles::default(),
+            icons: Icons::default(),
+            labels,
             panel_images: Vec::new(),
             pointer: None,
             scene_error: None,
@@ -930,7 +1018,36 @@ impl WorkbenchView {
             .as_ref()
             .filter(|l| l.drawn)
             .and_then(|l| Some((l.target.as_ref()?.sprite(), l.renderer.is_some())));
-        let problem = self.scene_error().map(str::to_owned);
+        if float.is_none() {
+            bench.set_drawn(matches!(scene, Some((_, true))));
+        }
+        let viewport = bench.view(editor).filter(|_| float.is_none());
+        let problem = match (self.scene_error(), &viewport) {
+            (Some(problem), Some(view)) => problem_lines(problem, view.rect.width),
+            _ => Vec::new(),
+        };
+        let world = bench.world(editor);
+        let mut overlay = match &viewport {
+            Some(view) if !game => bench.overlay_paint(editor, view, &world),
+            _ => Vec::new(),
+        };
+        if !game {
+            overlay.extend(bench.ui_view().paint(&editor.state().selection));
+        }
+        // The name of an asset that is dragged goes with the pointer.
+        let dragged = match (bench.asset_drag(), float) {
+            (Some(path), None) => path.rsplit('/').next().unwrap_or(path).to_owned(),
+            _ => String::new(),
+        };
+        if let Some(labels) = &mut self.labels {
+            let small = quasar_ui::TextStyle::Small;
+            let own = problem.iter().map(|l| (l.as_str(), small, PROBLEM_TEXT));
+            let lines = view_lines(&tool_paint).chain(view_lines(&overlay));
+            let lines = lines
+                .chain(own)
+                .chain([(dragged.as_str(), small, VIEW_TEXT)]);
+            labels.prepare_lines(&mut self.state, gpu, &mut self.textures, lines)?;
+        }
         self.ui
             .prepare_text(&mut self.state, gpu, &mut self.textures, ui)?;
         // The code editor's and terminal's cells.
@@ -963,7 +1080,12 @@ impl WorkbenchView {
         canvas.clear = BACKGROUND;
         let painter = &mut self.painter;
         let code = &mut self.code;
-        let (images, textures) = (&mut self.images, &mut self.textures);
+        let mut art = ViewArt {
+            textures: &mut self.textures,
+            images: &mut self.images,
+            icons: &mut self.icons,
+            text: self.labels.as_mut(),
+        };
         self.ui.draw_with(&mut canvas, ui, |canvas, command| {
             if let PaintCommand::Custom { kind, .. } = command
                 && (*kind == crate::code_panel::CODE_KIND || *kind == crate::code_panel::TERM_KIND)
@@ -997,8 +1119,8 @@ impl WorkbenchView {
                             Color([90, 150, 235, 255]),
                         );
                     }
-                    if let Some(problem) = &problem {
-                        paint_problem(canvas, r, problem);
+                    if !problem.is_empty() {
+                        art.problem(canvas, r, &problem);
                     }
                     return;
                 }
@@ -1006,10 +1128,7 @@ impl WorkbenchView {
                     // The game's frame, with a fainter grid over it.
                     Some((sprite, true)) => {
                         canvas.sprite(sprite);
-                        draw_view_paint(
-                            canvas,
-                            &fade(crate::view::ground_grid(editor, &view), 0.3),
-                        );
+                        art.draw(canvas, &fade(crate::view::ground_grid(editor, &view), 0.3));
                         // The game's UI is in front of the grid.
                         let area = quasar_ui::Rect::new(r.x, r.y, r.width, r.height);
                         for part in bench.ui_view().parts.iter().filter(|p| p.visible) {
@@ -1028,35 +1147,33 @@ impl WorkbenchView {
                     }
                     // Tools' solids only: they hide the grid behind them.
                     Some((sprite, false)) => {
-                        draw_view_paint(canvas, &crate::view::ground_grid(editor, &view));
+                        art.draw(canvas, &crate::view::ground_grid(editor, &view));
                         canvas.sprite(sprite);
                     }
-                    None => draw_view_paint(canvas, &crate::view::ground_grid(editor, &view)),
+                    None => art.draw(canvas, &crate::view::ground_grid(editor, &view)),
                 }
-                let world = bench.world(editor);
                 if let Some(p) = painter.as_mut() {
                     p.paint(canvas, &view, editor, &world);
                 }
-                draw_view_paint_with(canvas, &tool_paint, &mut |f| images.get(textures, f));
-                let mut overlay = bench.overlay_paint(editor, &view, &world);
-                overlay.extend(bench.ui_view().paint(&editor.state().selection));
-                draw_view_paint(canvas, &overlay);
-                if let Some(problem) = &problem {
-                    paint_problem(canvas, r, problem);
+                art.draw(canvas, &tool_paint);
+                art.draw(canvas, &overlay);
+                if !problem.is_empty() {
+                    art.problem(canvas, r, &problem);
                 }
             }
         });
-        if let (Some(path), Some(p), None) = (bench.asset_drag(), self.pointer, float) {
-            let name = path.rsplit('/').next().unwrap_or(path).to_uppercase();
-            let w = name.chars().count() as f32 * 6.0 + 12.0;
+        if let (false, Some(p)) = (dragged.is_empty(), self.pointer) {
+            let width = dragged.chars().count() as f32 * 7.0 + 14.0;
             canvas.rect(
-                Rect::new(p[0] + 12.0, p[1] + 8.0, w, 16.0),
+                Rect::new(p[0] + 12.0, p[1] + 8.0, width, 20.0),
                 Color([62, 91, 132, 230]),
             );
-            canvas.text(
-                [p[0] + 18.0, p[1] + 12.0],
-                &name,
-                1.0,
+            let at = [p[0] + 19.0, p[1] + 10.0];
+            art.text(
+                &mut canvas,
+                &dragged,
+                VIEW_TEXT,
+                at,
                 Color([240, 244, 250, 255]),
             );
         }
@@ -1318,11 +1435,52 @@ fn shortcut_keys() -> &'static [(Key, String)] {
         }
         names.push(("Delete".into(), "delete".into()));
         names.push(("Escape".into(), "escape".into()));
+        names.push(("End".into(), "end".into()));
+        for d in 0..=9 {
+            names.push((format!("Numpad{d}"), format!("num{d}")));
+        }
         names
             .into_iter()
             .filter_map(|(code, name)| Some((Key::from_name(&code)?, name)))
             .collect()
     })
+}
+
+/// The keys that fly the viewport's camera: W, A, S and D or the arrows, E
+/// and Q for up and down, and Shift to go faster.
+fn fly_keys(input: &quasar_input::FrameInput) -> crate::workbench::FlyKeys {
+    static KEYS: std::sync::OnceLock<BTreeMap<&str, Key>> = std::sync::OnceLock::new();
+    let keys = KEYS.get_or_init(|| {
+        [
+            "KeyW",
+            "KeyA",
+            "KeyS",
+            "KeyD",
+            "KeyE",
+            "KeyQ",
+            "ArrowUp",
+            "ArrowLeft",
+            "ArrowDown",
+            "ArrowRight",
+            "ShiftLeft",
+            "ShiftRight",
+        ]
+        .into_iter()
+        .filter_map(|name| Some((name, Key::from_name(name)?)))
+        .collect()
+    });
+    let down = |names: &[&str]| {
+        let mut held = names.iter().filter_map(|name| keys.get(name));
+        held.any(|key| input.held(*key))
+    };
+    let between =
+        |more: &[&str], less: &[&str]| f32::from(i8::from(down(more)) - i8::from(down(less)));
+    crate::workbench::FlyKeys {
+        right: between(&["KeyD", "ArrowRight"], &["KeyA", "ArrowLeft"]),
+        up: between(&["KeyE"], &["KeyQ"]),
+        forward: between(&["KeyW", "ArrowUp"], &["KeyS", "ArrowDown"]),
+        fast: down(&["ShiftLeft", "ShiftRight"]),
+    }
 }
 
 /// Keyboard chords for [`Workbench::shortcut`] pressed this frame, as
@@ -1691,6 +1849,7 @@ impl Application for WorkbenchApp {
             } else {
                 &BitmapTextMeasure
             };
+            self.bench.set_fly_keys(fly_keys(context.input));
             let out = self.bench.update(
                 &mut editor,
                 &input,

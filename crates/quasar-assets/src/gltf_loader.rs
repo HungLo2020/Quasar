@@ -18,6 +18,8 @@ pub struct GltfLoader {
     /// rejecting it: morph targets, second UV sets, lines and points are
     /// left out, broken normals and weights are repaired. Each is named in
     /// [`Model3D::warnings`].
+    /// A picture file that isn't there is white, and named in
+    /// [`Model3D::missing_images`].
     pub lenient: bool,
 }
 
@@ -205,7 +207,24 @@ impl GltfLoader {
         let mut image_bytes = 0usize;
         for image in file.images() {
             let bytes = match image.source() {
-                gltf::image::Source::Uri { uri, .. } => read_uri(c, uri, l.max_source_bytes)?,
+                gltf::image::Source::Uri { uri, .. } => {
+                    match read_uri(c, uri, l.max_source_bytes) {
+                        Ok(bytes) => bytes,
+                        // The shape is worth seeing without it.
+                        Err(e) if self.lenient && e.path().is_some_and(|p| p != c.path()) => {
+                            let file = e.path().map(ToString::to_string);
+                            let missing = (file.unwrap_or_default(), e.message().to_owned());
+                            model.missing_images.push(missing);
+                            model.images.push(ModelImage {
+                                width: 1,
+                                height: 1,
+                                rgba: vec![255; 4],
+                            });
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
                 gltf::image::Source::View { view, .. } => buffers[view.buffer().index()]
                     [view.offset()..view.offset() + view.length()]
                     .to_vec(),

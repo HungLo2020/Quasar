@@ -220,13 +220,17 @@ fn a_missing_file_is_named_and_shows_up_once_it_is_there() {
     let setup = app.world().resource::<RenderSetup>().clone();
     let mut composer = setup.build(&gpu).unwrap();
     let target = quasar_frame::OffscreenTarget::new(&gpu, 160, 120).unwrap();
-    let mut problems = || -> Vec<String> {
-        composer
+    // The colours of a corner and of where the crate is, and what is missing.
+    let mut problems = || -> ([[u8; 3]; 2], Vec<String>) {
+        let report = composer
             .render_offscreen(&gpu, &target, &snapshot.view())
             .unwrap();
-        composer.problems().map(str::to_owned).collect()
+        let colours = [0, 76 * 160 + 80].map(|i| [0, 1, 2].map(|c| report.rgba[i * 4 + c]));
+        (colours, composer.problems().map(str::to_owned).collect())
     };
-    let first = problems();
+    // The model shows all the same, without its colours.
+    let ([background, plain], first) = problems();
+    assert!(plain[0] > background[0] + 30, "{plain:?} {background:?}");
     assert_eq!(first.len(), 1, "{first:?}");
     assert!(
         first[0].contains("crate.glb: ") && first[0].contains("needs Textures/colormap.png"),
@@ -238,7 +242,9 @@ fn a_missing_file_is_named_and_shows_up_once_it_is_there() {
     )
     .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    assert_eq!(problems(), Vec::<String>::new());
+    let ([_, coloured], left) = problems();
+    assert_eq!(left, Vec::<String>::new());
+    assert_ne!(coloured, plain);
     composer.release(&gpu).unwrap();
     target.release(&gpu).unwrap();
     gpu.wait().unwrap();

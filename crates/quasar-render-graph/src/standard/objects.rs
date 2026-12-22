@@ -424,7 +424,15 @@ impl Objects {
         if !self.due(path, self.models.contains_key(path)) {
             return;
         }
-        let model = self.library.get(path).and_then(|scene| {
+        let found = self.library.get(path);
+        if let (Ok(scene), Some(Some(drawn))) = (&found, self.models.get(path))
+            && Arc::ptr_eq(scene, &drawn.scene)
+        {
+            // It still lacks a picture.
+            self.failed.insert(path.to_owned(), Instant::now());
+            return;
+        }
+        let model = found.and_then(|scene| {
             let uploaded = UploadedModel::upload(
                 gpu,
                 scene.data(),
@@ -448,6 +456,9 @@ impl Objects {
             })
         });
         let model = self.loaded(path, model);
+        if let Some(lacks) = model.as_ref().and_then(|m| m.scene.missing()) {
+            let _ = self.loaded::<()>(path, Err(lacks));
+        }
         self.models.insert(path.to_owned(), model);
     }
 

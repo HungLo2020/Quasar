@@ -52,6 +52,7 @@ pub mod inspect;
 pub mod keys;
 #[cfg(feature = "gui")]
 pub mod launcher;
+pub mod marks;
 pub mod mcp;
 #[cfg(feature = "gui")]
 pub mod mono;
@@ -71,6 +72,7 @@ pub mod scene_view;
 pub mod schema;
 #[cfg(feature = "tools")]
 pub mod serve;
+pub mod shapes;
 pub mod shell;
 pub mod state;
 pub mod stats;
@@ -97,7 +99,7 @@ pub use schema::{DataSchema, OpenSchema, Schema};
 pub use shell::{EditorShell, ShellOutput, ShellPart, VIEWPORT_KIND};
 pub use state::{
     CameraState, EditorState, GizmoMode, GizmoSpace, GizmoState, PlayMode, PlayState, PlayView,
-    ViewMode,
+    ViewMode, ViewSide,
 };
 
 /// The entry point of a project's editor binary: the editor for `game`.
