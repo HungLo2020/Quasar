@@ -5,11 +5,13 @@ use quasar_voxel::{
     Change, ChannelId, Chunk, ChunkLayout, Cube16, EditBatch, EditOp, Schema, VoxelSource,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// The file format version this module writes.
 const FORMAT: u32 = 1;
+/// The channel whose values are in the palette.
+const BLOCK: &str = "block";
 
 /// From one corner to the other, both included, and the new value.
 type Filled = [i64; 7];
@@ -78,6 +80,74 @@ impl VoxelChanges {
 
     pub fn is_empty(&self) -> bool {
         self.channels.is_empty()
+    }
+
+    /// The channels that have changes: `block`, `orientation`...
+    pub fn channels(&self) -> impl Iterator<Item = &str> {
+        self.channels.keys().map(String::as_str)
+    }
+
+    /// The boxes that became another block, from corner to corner with both
+    /// included, and its name.
+    pub fn blocks(&self) -> impl Iterator<Item = (IVec3, IVec3, &str)> {
+        self.values(BLOCK).map(|(a, b, value)| {
+            let name = self.palette.get(value as usize);
+            (a, b, name.map_or("", String::as_str))
+        })
+    }
+
+    /// The boxes with a new value in another channel than `block`.
+    pub fn values(&self, channel: &str) -> impl Iterator<Item = (IVec3, IVec3, u32)> {
+        let boxes = self.channels.get(channel).into_iter().flatten();
+        boxes.map(|b| {
+            let [x0, y0, z0, x1, y1, z1, value] = *b;
+            let corner = |c: [i64; 3]| IVec3::from(c.map(|v| v as i32));
+            (corner([x0, y0, z0]), corner([x1, y1, z1]), value as u32)
+        })
+    }
+
+    /// Adds a box of a block. What is added later counts where two overlap.
+    pub fn add_blocks(&mut self, a: IVec3, b: IVec3, name: &str) {
+        let number = self.palette.iter().position(|n| n == name);
+        let number = number.unwrap_or_else(|| {
+            self.palette.push(name.to_owned());
+            self.palette.len() - 1
+        });
+        self.add_values(BLOCK, a, b, number as u32);
+    }
+
+    /// Adds a box to another channel than `block`.
+    pub fn add_values(&mut self, channel: &str, a: IVec3, b: IVec3, value: u32) {
+        self.format = FORMAT;
+        let (a, b) = (a.min(b), a.max(b));
+        let list = self.channels.entry(channel.to_owned()).or_default();
+        let [x0, y0, z0, x1, y1, z1] = [a.x, a.y, a.z, b.x, b.y, b.z].map(i64::from);
+        list.push([x0, y0, z0, x1, y1, z1, i64::from(value)]);
+    }
+
+    /// Whether both lead to the same, however it is cut into boxes.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self == other || self.cells() == other.cells()
+    }
+
+    fn cells(&self) -> HashMap<(&str, IVec3), (u32, &str)> {
+        let mut all = HashMap::new();
+        let mut add = |channel, a: IVec3, b: IVec3, value| {
+            for (x, (y, z)) in (a.x..=b.x)
+                .flat_map(|x| (a.y..=b.y).flat_map(move |y| (a.z..=b.z).map(move |z| (x, (y, z)))))
+            {
+                all.insert((channel, IVec3::new(x, y, z)), value);
+            }
+        };
+        for (a, b, name) in self.blocks() {
+            add(BLOCK, a, b, (0, name));
+        }
+        for channel in self.channels().filter(|c| *c != BLOCK) {
+            for (a, b, value) in self.values(channel) {
+                add(channel, a, b, (value, ""));
+            }
+        }
+        all
     }
 }
 
@@ -352,6 +422,24 @@ impl Voxels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_are_the_same_however_they_are_cut() {
+        let at = IVec3::new;
+        let mut whole = VoxelChanges::default();
+        whole.add_blocks(at(0, -2, 0), at(3, -2, 1), "stone");
+        whole.add_values("orientation", at(1, 0, 0), at(1, 0, 0), 4);
+        let mut parts = VoxelChanges::default();
+        parts.add_blocks(at(0, -2, 0), at(3, -2, 1), "dirt");
+        parts.add_blocks(at(2, -2, 0), at(3, -2, 1), "stone");
+        assert!(!whole.is_same(&parts));
+        parts.add_blocks(at(1, -2, 1), at(0, -2, 0), "stone");
+        parts.add_values("orientation", at(1, 0, 0), at(1, 0, 0), 4);
+        assert!(whole.is_same(&parts) && whole != parts);
+        assert_eq!(VoxelChanges::from_json(&whole.to_json()), Ok(whole.clone()));
+        let all: Vec<_> = whole.blocks().collect();
+        assert_eq!(all, [(at(0, -2, 0), at(3, -2, 1), "stone")]);
+    }
 
     #[test]
     fn boxes_cover_each_change_once() {

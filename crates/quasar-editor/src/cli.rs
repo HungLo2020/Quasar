@@ -292,15 +292,14 @@ impl Context {
         scene: Scene,
         path: Option<PathBuf>,
     ) -> Result<crate::Editor, String> {
-        let mut editor = crate::Editor::new(
-            scene,
-            self.shared_schema(args)?,
-            self.assets_root(args, path.as_deref()),
-        )
-        .map_err(|e| match &path {
-            Some(p) => format!("{}: {e}", p.display()),
-            None => e,
-        })?;
+        let schema = self.shared_schema(args)?;
+        #[cfg(feature = "content")]
+        let (schema, kinds) = crate::tools::content::with_kinds(schema);
+        let mut editor = crate::Editor::new(scene, schema, self.assets_root(args, path.as_deref()))
+            .map_err(|e| match &path {
+                Some(p) => format!("{}: {e}", p.display()),
+                None => e,
+            })?;
         editor.state_mut().scene_path = path;
         if let Some(p) = &self.project {
             editor.set_project_root(Some(p.root.clone()));
@@ -319,9 +318,11 @@ impl Context {
         }
         #[cfg(feature = "gui")]
         editor.set_screenshot_hook(Some(crate::gui::offscreen_hook(self.viewport())));
-        #[cfg(feature = "voxel")]
+        #[cfg(feature = "tools")]
         if let Some(game) = &self.game {
-            editor.set_extension(crate::tools::voxel::world::GameApp(game.clone()));
+            #[cfg(feature = "content")]
+            editor.set_extension(kinds);
+            editor.set_extension(crate::tools::GameApp(game.clone()));
         }
         crate::tools::install(&mut editor)?;
         crate::code::install(&mut editor)?;

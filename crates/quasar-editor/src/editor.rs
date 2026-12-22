@@ -932,7 +932,7 @@ impl Editor {
             .replace('\\', "/")
     }
 
-    fn unused_id(&self, base: &str, taken: &[String]) -> String {
+    pub(crate) fn unused_id(&self, base: &str, taken: &[String]) -> String {
         let clean: String = base
             .chars()
             .map(|c| {

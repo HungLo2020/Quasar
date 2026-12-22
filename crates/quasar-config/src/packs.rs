@@ -295,6 +295,9 @@ pub struct PackLoad {
     pub tags: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     /// Which pack each record came from, per table.
     pub origin: BTreeMap<String, BTreeMap<String, String>>,
+    /// The files that say something about each record, per table, the one
+    /// that counts most last. Only packs in folders have files.
+    pub files: BTreeMap<String, BTreeMap<String, Vec<PathBuf>>>,
     /// The merged records per table, in merged order, as they are written.
     pub records: BTreeMap<String, Vec<Value>>,
     /// Pack names, lowest priority first.
@@ -358,7 +361,7 @@ impl PackStack {
             match pack.read() {
                 Ok((name, files)) => {
                     names.push(name.clone());
-                    packs.push((name, files, pack.place.as_deref()));
+                    packs.push((name, files, pack));
                 }
                 Err(e) => errors.push(e),
             }
@@ -369,8 +372,10 @@ impl PackStack {
         let mut tables: BTreeMap<String, Vec<Merged>> = BTreeMap::new();
         // table -> tag -> (values, from pack)
         let mut raw_tags: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
-        for (pack, files, place) in &packs {
+        for (pack, files, of) in &packs {
+            let place = &of.place.as_deref();
             for (path, text) in files {
+                let from = of.root.as_ref().map(|root| root.join(path));
                 let parts: Vec<&str> = path.split('/').collect();
                 let stem = |file: &str| file.rsplit_once('.').map_or(file, |(s, _)| s).to_owned();
                 match parts.as_slice() {
@@ -401,7 +406,7 @@ impl PackStack {
                             } else if key == table {
                                 for record in value.as_array().into_iter().flatten() {
                                     let added = match record.get("id").and_then(|v| v.as_str()) {
-                                        Some(id) => add(records, id, record.clone(), pack),
+                                        Some(id) => add(records, id, record.clone(), pack, &from),
                                         None => Err("record without an id".into()),
                                     };
                                     if let Err(e) = added {
@@ -433,7 +438,7 @@ impl PackStack {
                                     ));
                                 }
                                 let records = tables.entry((*table).to_owned()).or_default();
-                                add(records, &id, Value::Object(record), pack)
+                                add(records, &id, Value::Object(record), pack, &from)
                             });
                         if let Err(e) = added {
                             errors.push(error(table, Some(&id), format!("{pack}/{path}: {e}")));
@@ -548,6 +553,13 @@ impl PackStack {
                     (t.clone(), of.collect())
                 })
                 .collect(),
+            files: tables
+                .iter()
+                .map(|(t, all)| {
+                    let of = all.iter().map(|r| (r.id.clone(), r.files.clone()));
+                    (t.clone(), of.collect())
+                })
+                .collect(),
             records: lists,
             tags,
             packs: names,
@@ -561,6 +573,7 @@ struct Merged {
     value: Value,
     /// The highest pack that has something to say about it.
     pack: String,
+    files: Vec<PathBuf>,
 }
 
 fn like(value: &Value) -> Option<&str> {
@@ -568,7 +581,13 @@ fn like(value: &Value) -> Option<&str> {
 }
 
 /// Adds a record of a pack above those of the packs below.
-fn add(records: &mut Vec<Merged>, id: &str, value: Value, pack: &str) -> Result<(), String> {
+fn add(
+    records: &mut Vec<Merged>,
+    id: &str,
+    value: Value,
+    pack: &str,
+    file: &Option<PathBuf>,
+) -> Result<(), String> {
     if !value.is_object() {
         return Err("a record is a table".into());
     }
@@ -579,6 +598,7 @@ fn add(records: &mut Vec<Merged>, id: &str, value: Value, pack: &str) -> Result<
         id: id.to_owned(),
         value,
         pack: pack.to_owned(),
+        files: file.iter().cloned().collect(),
     };
     let known = records.iter_mut().find(|r| r.id == id);
     match (known, like(&new.value) == Some(id)) {
@@ -587,6 +607,7 @@ fn add(records: &mut Vec<Merged>, id: &str, value: Value, pack: &str) -> Result<
             changes.as_object_mut().expect("checked").remove("like");
             known.value = merge(std::mem::take(&mut known.value), changes)?;
             known.pack = new.pack;
+            known.files.extend(new.files);
         }
         (None, true) => return Err("it is like itself, but no pack below has it".into()),
         (Some(known), false) => *known = new,

@@ -55,7 +55,15 @@ content = ["dep:quasar-config", "dep:serde", "dep:serde_json"]
 # Asking a running game about its content, for the editor and remote control.
 content-tools = ["content", "dep:quasar-tools"]
 # `Scenes`: opens scene files, in the background.
-scenes = ["dep:quasar-scene", "dep:quasar-math", "dep:quasar-jobs", "dep:serde", "dep:serde_json"]
+# Numbers come back from files exactly as they went in.
+scenes = [
+    "dep:quasar-scene",
+    "dep:quasar-math",
+    "dep:quasar-jobs",
+    "dep:serde",
+    "dep:serde_json",
+    "serde_json/float_roundtrip",
+]
 # Changing scenes from the console and remote control.
 scene-tools = ["scenes", "dep:quasar-tools"]
 # `Saves`: save slots, and things that sleep with their part of a big world.
@@ -66,6 +74,9 @@ save-tools = ["saves", "scene-tools"]
 multiplayer = ["saves", "dep:quasar-core", "dep:quasar-net", "dep:quasar-replicate", "dep:postcard"]
 # Hosting and joining from the console and remote control.
 multiplayer-tools = ["multiplayer", "scene-tools"]
+# `SideBySide` and `CheckPlugin`: compares a game with another version of it, or
+# with a recording, after every tick.
+check = ["scenes"]
 
 [dependencies]
 quasar-components.workspace = true
@@ -148,3 +159,7 @@ required-features = ["navigation", "particles", "physics-3d", "save-tools", "vox
 [[test]]
 name = "multiplayer"
 required-features = ["multiplayer", "physics-3d", "tilemap", "voxel"]
+
+[[test]]
+name = "parts"
+required-features = ["check", "multiplayer", "voxel"]

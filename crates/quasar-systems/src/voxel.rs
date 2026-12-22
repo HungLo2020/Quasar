@@ -184,11 +184,17 @@ type Build = Arc<dyn Fn(&VoxelWorld, VoxelSetup) -> Result<VoxelSetup, String> +
 /// The kinds of ground by the name [`VoxelWorld::terrain`] has for them (a
 /// resource).
 #[derive(Resource, Clone)]
-pub struct VoxelTerrains(BTreeMap<String, Build>);
+pub struct VoxelTerrains {
+    kinds: BTreeMap<String, Build>,
+    always: Vec<Build>,
+}
 
 impl Default for VoxelTerrains {
     fn default() -> Self {
-        let mut terrains = Self(BTreeMap::new());
+        let mut terrains = Self {
+            kinds: BTreeMap::new(),
+            always: Vec::new(),
+        };
         terrains
             .add("", |_, setup| Ok(setup))
             .add("flat", |_, setup| ground(setup, None))
@@ -207,13 +213,26 @@ impl VoxelTerrains {
         name: impl Into<String>,
         build: impl Fn(&VoxelWorld, VoxelSetup) -> Result<VoxelSetup, String> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.0.insert(name.into(), Arc::new(build));
+        self.kinds.insert(name.into(), Arc::new(build));
+        self
+    }
+
+    /// Changes the setup of every world, whatever its terrain, after what
+    /// [`add`](Self::add) got has made it: for a game with
+    /// [light rules](VoxelSetup::with_light), a [`VoxelSource`] or a
+    /// [mesher](VoxelSetup::with_mesher) of its own. The other parts stay
+    /// Quasar's.
+    pub fn always(
+        &mut self,
+        change: impl Fn(&VoxelWorld, VoxelSetup) -> Result<VoxelSetup, String> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.always.push(Arc::new(change));
         self
     }
 
     /// The names, in order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
+        self.kinds.keys().map(String::as_str)
     }
 }
 
@@ -222,12 +241,11 @@ impl VoxelTerrains {
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct VoxelProblem(pub String);
 
-/// What was built in a [`VoxelWorld`] when the game was saved, as the texts
-/// of [`VoxelChanges`]. The world starts with it, instead of with the changes
+/// What was built in a [`VoxelWorld`] when the game was saved. The world starts with it, instead of with the changes
 /// it was designed with.
 #[cfg_attr(not(feature = "saves"), allow(dead_code))]
 #[derive(Component)]
-pub(crate) struct RestoredBlocks(pub Vec<String>);
+pub(crate) struct RestoredBlocks(pub Vec<VoxelChanges>);
 
 /// What a [`Voxels`] was started from.
 #[derive(Component)]
@@ -419,7 +437,7 @@ fn start(
             Arc::new(blocks.map_err(|e| of(&world.blocks, e))?)
         }
     };
-    let build = terrains.0.get(&world.terrain).ok_or_else(|| {
+    let build = terrains.kinds.get(&world.terrain).ok_or_else(|| {
         let known: Vec<_> = terrains.names().filter(|n| !n.is_empty()).collect();
         format!(
             "there is no terrain called \"{}\"; there is {}",
@@ -428,6 +446,9 @@ fn start(
         )
     })?;
     let mut setup = build(world, VoxelSetup::new(blocks))?;
+    for change in &terrains.always {
+        setup = change(world, setup)?;
+    }
     if setup.blocks.is_empty() {
         return Err("the voxel world has no block file, or no blocks in it".into());
     }
@@ -639,9 +660,8 @@ fn load(
                 new.apply_changes(&changes)?;
             }
             if let Some(restored) = restored {
-                for text in &restored.0 {
-                    let changes = VoxelChanges::from_json(text);
-                    if let Err(e) = changes.and_then(|c| new.apply_changes(&c)) {
+                for changes in &restored.0 {
+                    if let Err(e) = new.apply_changes(changes) {
                         eprintln!("voxel world: what was saved: {e}");
                     }
                 }

@@ -1,7 +1,7 @@
 //! The side of one who joined.
 use super::follow::{Clock, Following, Predicted};
 use super::host::{is_in_the_open, level_name};
-use super::wire::{self, FromHost, FromPlayer, Input, Inputs, Moves, Thing};
+use super::wire::{self, FromHost, FromPlayer, Input, Inputs, Moves, NetFormat, Thing};
 use super::{Kinds, Outbox};
 use crate::saves::record::Placer;
 use crate::scenes::Scenes;
@@ -17,6 +17,7 @@ use quasar_reflect::{TypeRegistry, reflect_remove, reflect_set_resource};
 use quasar_replicate::{Channel, Client, EndpointConfig, Event, LinkStats};
 use quasar_scene::ecs::SceneId;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 /// What another player sees and hears with is not for us.
 const SENSES: [&str; 7] = [
@@ -33,6 +34,7 @@ const SENSES: [&str; 7] = [
 const REPEATS: usize = 12;
 
 pub(super) struct Joined {
+    format: Arc<dyn NetFormat>,
     client: Client<AnyTransport>,
     stage: Stage,
     round: u32,
@@ -60,8 +62,15 @@ enum Stage {
 }
 
 impl Joined {
-    pub fn new(line: AnyTransport, host: AnyAddr, name: &str, config: EndpointConfig) -> Self {
+    pub fn new(
+        line: AnyTransport,
+        host: AnyAddr,
+        name: &str,
+        config: EndpointConfig,
+        format: Arc<dyn NetFormat>,
+    ) -> Self {
         Self {
+            format,
             client: Client::new(line, host, name, config),
             stage: Stage::Calling,
             round: 0,
@@ -89,7 +98,8 @@ impl Joined {
     }
 
     fn say(&mut self, message: &FromPlayer) {
-        self.client.send(Channel::Reliable, &wire::say(message));
+        let packet = wire::packet(wire::SAID, &self.format.write_from_player(message));
+        self.client.send(Channel::Reliable, &packet);
     }
 
     pub fn receive(
@@ -111,13 +121,13 @@ impl Joined {
                 Event::Disconnected(_, why) => return Err(why),
                 Event::Message { payload, .. } => match payload.split_first() {
                     Some((&wire::MOVES, rest)) => {
-                        if let Some(moves) = Moves::read(rest) {
+                        if let Some(moves) = self.format.read_moves(rest) {
                             self.moves(world, moves);
                         }
                     }
                     Some((&wire::SAID, rest)) => {
-                        let said = serde_json::from_slice(rest);
-                        let said = said.map_err(|e| format!("misunderstood the host: {e}"))?;
+                        let said = self.format.read_from_host(rest);
+                        let said = said.ok_or("misunderstood the host")?;
                         self.hear(world, said, names, me)?;
                     }
                     _ => {}
@@ -521,7 +531,8 @@ impl Joined {
                 first: (self.tick + 1).saturating_sub(count),
                 ticks: self.inputs.iter().cloned().collect(),
             };
-            self.client.send(Channel::Unreliable, &inputs.write());
+            let packet = wire::packet(wire::INPUTS, &self.format.write_inputs(&inputs));
+            self.client.send(Channel::Unreliable, &packet);
         }
         if let Err(e) = self.client.update(now) {
             eprintln!("multiplayer: {e}");

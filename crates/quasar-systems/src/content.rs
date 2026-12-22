@@ -274,6 +274,13 @@ impl Content {
             .map(String::as_str)
     }
 
+    /// The files that say something about a record, the one that counts most
+    /// last.
+    pub fn files(&self, table: &str, id: &str) -> &[PathBuf] {
+        let files = self.now.packs.files.get(table);
+        files.and_then(|t| t.get(id)).map_or(&[], Vec::as_slice)
+    }
+
     /// The packs, the lowest first.
     pub fn packs(&self) -> &[String] {
         &self.now.packs.packs
@@ -556,8 +563,9 @@ fn differ(before: &Value, after: &Value, value: &mut Value) {
     }
 }
 
-/// Loads the content if nobody has yet.
-pub(crate) fn ready(world: &mut World) {
+/// Loads the content if nobody has yet. The first frame does, and whatever
+/// needs it before.
+pub fn ready(world: &mut World) {
     if world.get_resource::<Content>().is_some_and(|c| !c.tried) {
         let _ = reload(world);
     }
@@ -659,9 +667,20 @@ fn complete(world: &mut World, entity: Entity) {
 }
 
 fn watch(world: &mut World) {
-    let content = world.resource::<Content>();
-    if !content.is_watched || content.looked.elapsed() < LOOK {
-        return;
+    if world.resource::<Content>().is_watched {
+        reload_if_changed(world);
+    }
+}
+
+/// Loads the content if its files are other ones than before, and says
+/// whether they were. It looks at them once a second at most, so it can be
+/// called all the time. [`ContentPlugin::watched`] does.
+pub fn reload_if_changed(world: &mut World) -> bool {
+    let Some(content) = world.get_resource::<Content>() else {
+        return false;
+    };
+    if content.tried && content.looked.elapsed() < LOOK {
+        return false;
     }
     let root = &world.resource::<AssetRoot>().0;
     let now = content.stacked(root).map(|packs| stamps(&packs));
@@ -671,6 +690,7 @@ fn watch(world: &mut World) {
     } else {
         world.resource_mut::<Content>().looked = Instant::now();
     }
+    changed
 }
 
 /// What a saved entity need not say, and what it has to: see

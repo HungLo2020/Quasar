@@ -1,6 +1,6 @@
 //! The side that runs the game.
 use super::ground::{self, Grounds};
-use super::wire::{self, FromHost, FromPlayer, Input, Inputs, Moved, MovedFrom, Moves, Thing};
+use super::wire::{self, FromHost, FromPlayer, Input, Moved, MovedFrom, Moves, NetFormat, Thing};
 use super::{Kinds, MultiplayerSettings, Outbox, PlayerJoined, PlayerLeft, players};
 use crate::saves::record::{self, Record};
 use crate::scenes::{Opened, Scenes};
@@ -56,6 +56,7 @@ const PATIENCE: u32 = 15;
 type Parts = Arc<[(ComponentId, Arc<str>)]>;
 
 pub(super) struct Host {
+    format: Arc<dyn NetFormat>,
     server: Server<AnyTransport>,
     peers: BTreeMap<ConnectionId, Peer>,
     next_player: u32,
@@ -138,8 +139,9 @@ pub(super) fn level_name(world: &World, level: InLevel) -> &str {
 }
 
 impl Host {
-    pub fn new(line: AnyTransport, config: EndpointConfig) -> Self {
+    pub fn new(line: AnyTransport, config: EndpointConfig, format: Arc<dyn NetFormat>) -> Self {
         Self {
+            format,
             server: Server::new(line, config),
             peers: BTreeMap::new(),
             next_player: PlayerId::HOST.0 + 1,
@@ -182,7 +184,7 @@ impl Host {
     }
 
     fn say(&mut self, to: ConnectionId, message: &FromHost) {
-        let bytes = wire::say(message);
+        let bytes = wire::packet(wire::SAID, &self.format.write_from_host(message));
         self.server.send(to, Channel::Reliable, &bytes);
     }
 
@@ -271,7 +273,8 @@ impl Host {
         let player = peer.player;
         match bytes.split_first() {
             Some((&wire::INPUTS, rest)) => {
-                let inputs = Inputs::read(rest).filter(|i| i.round == self.round && peer.ready);
+                let inputs = self.format.read_inputs(rest);
+                let inputs = inputs.filter(|i| i.round == self.round && peer.ready);
                 let Some(inputs) = inputs else { return };
                 for (i, input) in inputs.ticks.into_iter().enumerate() {
                     let tick = inputs.first.wrapping_add(i as u32);
@@ -282,8 +285,8 @@ impl Host {
                 }
                 shorten(&mut peer.line);
             }
-            Some((&wire::SAID, rest)) => match serde_json::from_slice(rest) {
-                Ok(FromPlayer::Ready { round }) if round == self.round && !peer.ready => {
+            Some((&wire::SAID, rest)) => match self.format.read_from_player(rest) {
+                Some(FromPlayer::Ready { round }) if round == self.round && !peer.ready => {
                     peer.ready = true;
                     let name = peer.name.clone();
                     players::make(world, player, &name);
@@ -292,14 +295,14 @@ impl Host {
                     }
                     self.say_names(names);
                 }
-                Ok(FromPlayer::Ask { name, what }) if peer.ready => {
+                Some(FromPlayer::Ask { name, what }) if peer.ready => {
                     let handler = world.resource::<Kinds>().requests.get(&name).copied();
                     if let Some(handler) = handler {
                         handler(world, player, &what);
                     }
                 }
-                Ok(_) => {}
-                Err(_) => self.server.disconnect(conn, "misunderstood"),
+                Some(_) => {}
+                None => self.server.disconnect(conn, "misunderstood"),
             },
             _ => {}
         }
@@ -771,7 +774,8 @@ impl Host {
             used: peer.used,
             from: from.into_values().collect(),
         };
-        for packet in moves.write() {
+        for packet in self.format.write_moves(&moves) {
+            let packet = wire::packet(wire::MOVES, &packet);
             self.server.send(conn, Channel::Unreliable, &packet);
         }
     }

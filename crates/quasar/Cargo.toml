@@ -101,7 +101,7 @@ multiplayer = ["saves", "net", "replicate", "quasar-systems/multiplayer-tools"]
 components = ["dep:quasar-components", "reflect"]
 # Blocks, creatures and other lists from readable files, and packs that
 # change them.
-content = ["systems", "config", "quasar-config/content", "quasar-systems/content-tools"]
+content = ["systems", "config", "quasar-config/content", "quasar-systems/content-tools", "quasar-editor?/content"]
 # What makes the components work; its parts are `physics-2d`, `physics-3d`,
 # `navigation`, `building`, `sound`, `tilemap`, `sprites` and `game-ui`.
 systems = ["dep:quasar-systems", "components"]

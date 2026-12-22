@@ -51,6 +51,9 @@
 //! Every save is a new copy beside the last ones, so that nothing is lost
 //! when the game stops in the middle of it.
 //!
+//! With [`SavesPlugin::with_format`] a game writes some or all of these files
+//! in a [format](SaveFormat) of its own.
+//!
 //! # A game that changes
 //!
 //! Fields that are new take their default (`#[serde(default)]`), components
@@ -58,17 +61,20 @@
 //! [`SavesPlugin::with_version`] and say with
 //! [`SavesPlugin::upgrade_entities`] how to bring an old entity up to date.
 
+mod format;
 pub(crate) mod record;
 mod sleep;
 
+pub use format::{Checked, ReadableFiles, SaveFormat, SavePart};
 pub use quasar_components::Persistent;
 pub use quasar_storage::slots::{PICTURE, SaveInfo, Saved, Slots};
-pub use record::Components;
+pub use record::{Above, Components, Node, Record};
 pub use sleep::Sleepers;
 
 #[cfg(feature = "multiplayer")]
 use crate::multiplayer::Remembered;
 use crate::scenes::{self, Opened, Scenes};
+use format::Format;
 #[cfg(any(feature = "voxel", feature = "tilemap"))]
 use quasar_components::Resting;
 use quasar_components::position::{OriginSystems, catch_up, set_origin};
@@ -82,7 +88,7 @@ use quasar_runtime::{
     AfterTick, App, Clock, EngineJobs, InputSchedule, JobsPlugin, Plugin, PostTick, Shutdown,
     TickDeadline, TimeSource, WindowState,
 };
-use record::{Above, Placer, Record, level_called};
+use record::{Placer, level_called};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -123,6 +129,7 @@ pub struct SavesPlugin {
     folder: PathBuf,
     copies: usize,
     upgrades: Upgrades,
+    format: Format,
     resources: BTreeSet<String>,
     register: Vec<fn(&mut TypeRegistry)>,
 }
@@ -159,6 +166,13 @@ impl SavesPlugin {
         self
     }
 
+    /// Writes the files in another format than Quasar's own readable one:
+    /// one that the game had before, or a smaller one. See [`SaveFormat`].
+    pub fn with_format(mut self, format: impl SaveFormat) -> Self {
+        self.format = Format(std::sync::Arc::new(format));
+        self
+    }
+
     /// The version of what the game saves. Raise it when old saves need an
     /// upgrade.
     pub fn with_version(mut self, version: u32) -> Self {
@@ -189,6 +203,7 @@ impl SavesPlugin {
 struct Setup {
     copies: usize,
     upgrades: Upgrades,
+    format: Format,
     resources: BTreeSet<String>,
 }
 
@@ -204,11 +219,12 @@ impl Plugin for SavesPlugin {
         app.insert_resource(Setup {
             copies: self.copies.max(1),
             upgrades: self.upgrades.clone(),
+            format: self.format.clone(),
             resources: self.resources.clone(),
         })
         .init_resource::<TypeRegistry>()
         .init_resource::<Uuids>()
-        .init_resource::<Sleepers>()
+        .insert_resource(Sleepers::in_format(self.format.clone()))
         .insert_resource(Saves::new(Slots::new(&self.folder)))
         .add_message::<GameSaved>()
         .add_message::<GameLoaded>()
@@ -380,10 +396,29 @@ enum LoadStage {
 /// A save that was read.
 struct Found {
     saved: Saved,
+    /// Its files, by the names that Quasar has for them.
+    files: BTreeSet<String>,
     is_older: bool,
     data: WorldFile,
-    blocks: BTreeMap<String, Vec<String>>,
+    blocks: BTreeMap<String, Vec<Built>>,
     tiles: BTreeMap<String, SavedTiles>,
+}
+
+/// What was built in a part of a block world.
+#[cfg(feature = "voxel")]
+type Built = quasar_voxel_world::live::VoxelChanges;
+#[cfg(not(feature = "voxel"))]
+type Built = ();
+
+#[cfg(feature = "voxel")]
+fn read_built(format: &Format, folder: &std::path::Path, name: &str) -> Result<Built, String> {
+    let (part, bytes) = format.bytes(folder, name)?;
+    let built = format.0.read_blocks(&part, bytes);
+    built.map_err(|e| format!("{}: {e}", format.0.file(&part)))
+}
+#[cfg(not(feature = "voxel"))]
+fn read_built(_: &Format, _: &std::path::Path, _: &str) -> Result<Built, String> {
+    Ok(())
 }
 
 /// The changes of a map, and the texts of the parts of a big tile world.
@@ -705,10 +740,10 @@ fn step(world: &mut World) {
                 saves.asks.remove(0);
                 saves.problem = None;
                 let slots = saves.slots.clone();
-                let (of, upgrades) = (slot.clone(), world.resource::<Setup>().upgrades.clone());
+                let (of, setup) = (slot.clone(), world.resource::<Setup>().clone());
                 let job = world
                     .resource::<EngineJobs>()
-                    .spawn(move |_| Ok::<_, io::Error>(read(&slots, &of, copy, &upgrades)));
+                    .spawn(move |_| Ok::<_, io::Error>(read(&slots, &of, copy, &setup)));
                 match job {
                     Ok(job) => {
                         let stage = LoadStage::Reading(job);
@@ -747,9 +782,38 @@ fn failed(world: &mut World, slot: String, problem: String) {
     world.write_message(SaveFailed { slot, problem });
 }
 
-/// A file of a save: its name, and what makes its content.
+/// A file of a save: the name that Quasar has for it, and its content.
 type NewFile = (String, Content);
-type Content = Box<dyn FnOnce() -> Result<String, String> + Send>;
+
+/// What makes the content of a file, when it is written.
+enum Content {
+    Text(Box<dyn FnOnce() -> Result<String, String> + Send>),
+    #[cfg(feature = "voxel")]
+    Blocks(quasar_voxel_world::live::VoxelSnapshot),
+}
+
+impl Content {
+    fn text(make: impl FnOnce() -> Result<String, String> + Send + 'static) -> Self {
+        Self::Text(Box::new(make))
+    }
+
+    /// Nothing if there is nothing to write.
+    fn bytes(self, part: &SavePart, format: &dyn SaveFormat) -> Result<Option<Vec<u8>>, String> {
+        match self {
+            Self::Text(make) => {
+                let text = make()?;
+                let has = !text.is_empty();
+                has.then(|| format.write(part, text)).transpose()
+            }
+            #[cfg(feature = "voxel")]
+            Self::Blocks(snapshot) => {
+                let changes = snapshot.changes();
+                let has = !changes.is_empty();
+                has.then(|| format.write_blocks(part, &changes)).transpose()
+            }
+        }
+    }
+}
 
 /// Takes note of everything, and has it written.
 fn start_saving(world: &mut World, auto: bool) {
@@ -795,8 +859,7 @@ fn start_saving(world: &mut World, auto: bool) {
         let awake = awake.remove(region).unwrap_or_default();
         let content = move || {
             if let Some(more) = more {
-                let old = std::fs::read_to_string(&more);
-                text.push_str(&old.map_err(|e| format!("{}: {e}", more.display()))?);
+                text.push_str(&more()?);
             }
             for record in awake {
                 text.push_str(&sleep::to_line(&record));
@@ -804,7 +867,7 @@ fn start_saving(world: &mut World, auto: bool) {
             }
             Ok(text)
         };
-        files.push((region.file(), Box::new(content)));
+        files.push((region.file(), Content::text(content)));
     }
     let rest = sleepers.regions().filter(|r| !things.contains(r));
     same.extend(rest.map(Region::file));
@@ -839,10 +902,10 @@ fn start_saving(world: &mut World, auto: bool) {
         let text = serde_json::to_string_pretty(&data);
         text.map(|t| t + "\n").map_err(|e| e.to_string())
     };
-    files.push(("world.json".to_owned(), Box::new(content)));
+    files.push((SavePart::World.file(), Content::text(content)));
 
     same.retain(|f| had(world, f));
-    let copies = world.resource::<Setup>().copies;
+    let Setup { copies, format, .. } = world.resource::<Setup>().clone();
     let mut saves = world.resource_mut::<Saves>();
     saves.since_save = Duration::ZERO;
     let slot = saves.slot.clone().expect("a game is played");
@@ -861,17 +924,17 @@ fn start_saving(world: &mut World, auto: bool) {
         let wrong = |e: io::Error| e.to_string();
         let mut copy = slots.begin(&to, base.as_deref()).map_err(wrong)?;
         let mut all = BTreeSet::new();
-        for (file, content) in files {
-            let content = content()?;
+        for (name, content) in files {
+            let (part, file) = format.file(&name)?;
             // What is empty needs no file.
-            if !content.is_empty() {
-                copy.write(&file, content.as_bytes()).map_err(wrong)?;
-                all.insert(file);
+            if let Some(bytes) = content.bytes(&part, &*format.0)? {
+                copy.write(&file, &bytes).map_err(wrong)?;
+                all.insert(name);
             }
         }
-        for file in same {
-            copy.reuse(&file).map_err(wrong)?;
-            all.insert(file);
+        for name in same {
+            copy.reuse(&format.file(&name)?.1).map_err(wrong)?;
+            all.insert(name);
         }
         if let Some(picture) = picture {
             copy.write(PICTURE, &picture).map_err(wrong)?;
@@ -1027,15 +1090,7 @@ fn save_blocks(
             let snapshot = voxels.snapshot(|chunk| region_of(chunk) == *region);
             let file = format!("{folder}{}.{}.json", region[0], region[1]);
             same.remove(&file);
-            let content = move || {
-                let changes = snapshot.changes();
-                Ok(if changes.is_empty() {
-                    String::new()
-                } else {
-                    changes.to_json()
-                })
-            };
-            files.push((file, Box::new(content)));
+            files.push((file, Content::Blocks(snapshot)));
         }
         worlds.insert(name, regions);
     }
@@ -1116,7 +1171,7 @@ fn save_tiles(world: &mut World, files: &mut Vec<NewFile>, same: &mut BTreeSet<S
                 note(
                     format!("{name}/{x}.{y}"),
                     (grid.id(), newest),
-                    Box::new(content),
+                    Content::text(content),
                 );
             }
             continue;
@@ -1134,7 +1189,7 @@ fn save_tiles(world: &mut World, files: &mut Vec<NewFile>, same: &mut BTreeSet<S
             }
             serde_json::to_string(&changes).map_err(|e| e.to_string())
         };
-        note(name, now, Box::new(content));
+        note(name, now, Content::text(content));
     }
     world.resource_mut::<Saves>().tiles = tiles;
 }
@@ -1143,12 +1198,7 @@ fn save_tiles(world: &mut World, files: &mut Vec<NewFile>, same: &mut BTreeSet<S
 fn save_tiles(_: &mut World, _: &mut Vec<NewFile>, _: &mut BTreeSet<String>) {}
 
 /// Reads a save, or the one before if the newest is damaged.
-fn read(
-    slots: &Slots,
-    slot: &str,
-    copy: Option<u32>,
-    upgrades: &Upgrades,
-) -> Result<Found, String> {
+fn read(slots: &Slots, slot: &str, copy: Option<u32>, setup: &Setup) -> Result<Found, String> {
     let copies = slots.copies(slot).map_err(|e| e.to_string())?;
     let newest = copies.first().map(|c| c.copy);
     let damaged = slots.is_damaged(slot).unwrap_or(false);
@@ -1158,7 +1208,7 @@ fn read(
             continue;
         }
         let is_older = copy.is_none() && (newest != Some(saved.copy) || damaged);
-        match read_copy(saved, is_older, upgrades) {
+        match read_copy(saved, is_older, setup) {
             Ok(found) => return Ok(found),
             Err(Wrong::Newer(e)) => return Err(e),
             Err(Wrong::Damaged(e)) => {
@@ -1185,11 +1235,13 @@ impl From<String> for Wrong {
     }
 }
 
-fn read_copy(saved: Saved, is_older: bool, upgrades: &Upgrades) -> Result<Found, Wrong> {
-    let read = |file: &str| {
-        let path = saved.path.join(file);
-        std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
-    };
+fn read_copy(saved: Saved, is_older: bool, setup: &Setup) -> Result<Found, Wrong> {
+    let Setup {
+        upgrades, format, ..
+    } = setup;
+    let files = saved.info.files.keys();
+    let files: BTreeSet<String> = files.filter_map(|f| format.name(f)).collect();
+    let read = |name: &str| format.text(&saved.path, name);
     let text = read("world.json")?;
     let mut data: WorldFile =
         serde_json::from_str(&text).map_err(|e| format!("world.json: {e}"))?;
@@ -1203,19 +1255,17 @@ fn read_copy(saved: Saved, is_older: bool, upgrades: &Upgrades) -> Result<Found,
     data.entities.iter_mut().for_each(|r| r.upgrade(upgrades));
     #[cfg(feature = "multiplayer")]
     data.players.each_record(|r| r.upgrade(upgrades));
-    let mut blocks: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut blocks: BTreeMap<String, Vec<Built>> = BTreeMap::new();
     for world in &data.block_worlds {
         blocks.insert(world.clone(), Vec::new());
     }
     let mut tiles: BTreeMap<String, SavedTiles> = BTreeMap::new();
-    for file in saved.info.files.keys() {
+    for file in &files {
         let mut parts = file.split('/');
         match (parts.next(), parts.next()) {
             (Some("blocks"), Some(world)) => {
-                blocks
-                    .entry(world.to_owned())
-                    .or_default()
-                    .push(read(file)?);
+                let built = blocks.entry(world.to_owned()).or_default();
+                built.push(read_built(format, &saved.path, file)?);
             }
             (Some("tiles"), Some(map)) => {
                 let whole = parts.next().is_none();
@@ -1233,6 +1283,7 @@ fn read_copy(saved: Saved, is_older: bool, upgrades: &Upgrades) -> Result<Found,
     }
     Ok(Found {
         saved,
+        files,
         is_older,
         data,
         blocks,
@@ -1306,13 +1357,13 @@ pub(crate) fn go_on_loading(world: &mut World) {
 fn put_back(world: &mut World, found: Found) -> GameLoaded {
     let Found {
         saved,
+        files,
         is_older,
         data,
         blocks,
         tiles,
     } = found;
     let mut problems = Vec::new();
-    let files: BTreeSet<String> = saved.info.files.keys().cloned().collect();
     let base = saved.path.clone();
     let mut sleepers = world.resource_mut::<Sleepers>();
     sleepers.start(
@@ -1397,7 +1448,7 @@ fn by_name<C: Component>(world: &mut World) -> std::collections::HashMap<String,
 }
 
 #[cfg(feature = "voxel")]
-fn restore_blocks(world: &mut World, blocks: BTreeMap<String, Vec<String>>) {
+fn restore_blocks(world: &mut World, blocks: BTreeMap<String, Vec<Built>>) {
     let entities = by_name::<crate::voxel::VoxelWorld>(world);
     for (name, changes) in blocks {
         if let Some(entity) = entities.get(&name) {
@@ -1408,7 +1459,7 @@ fn restore_blocks(world: &mut World, blocks: BTreeMap<String, Vec<String>>) {
 }
 
 #[cfg(not(feature = "voxel"))]
-fn restore_blocks(_: &mut World, _: BTreeMap<String, Vec<String>>) {}
+fn restore_blocks(_: &mut World, _: BTreeMap<String, Vec<Built>>) {}
 
 #[cfg(feature = "tilemap")]
 fn restore_tiles(
