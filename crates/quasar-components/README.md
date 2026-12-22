@@ -31,6 +31,8 @@ so tools, scenes, streaming and replication can work with any game.
   friends, run by `quasar-systems`.
 * `physics`: `Body`, `Collider`, `Character`, `Joint`..., moved by
   `quasar-systems`.
+* `vehicle`: `Vehicle`, `Wheel`, `Seat` and `Sitting`, `ChaseCamera`, moved by
+  `quasar-systems` with 3D physics.
 * `items`: `Inventory`, stacks of items in slots, and `ItemKinds`.
 * `building`: `Piece` and `PieceKinds`, what players put together, built by
   `quasar-systems`.

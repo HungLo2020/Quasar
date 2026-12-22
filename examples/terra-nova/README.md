@@ -47,5 +47,5 @@ cargo run --release -p terra-nova -- --measure grow   # bare, green and back in 
 `tools/check_budgets.py` runs the last two and holds them to
 [budgets.json](budgets.json).
 
-Guide: [Outdoor worlds](../../docs/outdoor-worlds.md). All examples:
+Guides: [Outdoor worlds](../../docs/outdoor-worlds.md), [Vehicles](../../docs/vehicles.md). All examples:
 [docs/examples.md](../../docs/examples.md).

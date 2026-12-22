@@ -48,6 +48,7 @@ feature reads it. The sound decoders for these formats come from
 | Outdoor worlds | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Weather`, `Water`, `Floats`, `WorldValues` ([guide](outdoor-worlds.md)) |
 | Block worlds | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` |
 | Physics | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
+| Vehicles | `Vehicle`, `Wheel`, `Seat`, `Sitting`, `ChaseCamera` ([guide](vehicles.md)) |
 | Finding a way | `Agent` |
 | Items and building | `Inventory`, `Piece` |
 | Places and saved games | `Level`, `Persistent`, `Keep`, `KeepsAwake`, `MovingOrigin`, `WorldPosition` ([guide](whole-games.md)) |

@@ -67,7 +67,7 @@ made on.
 [3D effects](effects-3d.md), [models](model-assets-3d.md),
 [text](text.md), [UI](ui.md), [graphics profiling](profiling.md)
 
-**Gameplay systems:** [outdoor worlds](outdoor-worlds.md), [big 2D worlds](tile-worlds.md), [physics](physics.md), [3D collision](collision-3d.md),
+**Gameplay systems:** [outdoor worlds](outdoor-worlds.md), [big 2D worlds](tile-worlds.md), [physics](physics.md), [vehicles](vehicles.md), [3D collision](collision-3d.md),
 [spatial indexing](spatial.md), [navigation](nav.md),
 [animation](animation.md)
 
