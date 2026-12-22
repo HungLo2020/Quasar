@@ -7,9 +7,8 @@
 //! recipes are in a readable file.
 //!
 //! ```no_run
-//! use quasar_components::Transform;
-//! use quasar_runtime::prelude::*;
-//! use quasar_systems::machines::*;
+//! use gearworks::factory::*;
+//! use quasar::prelude::*;
 //!
 //! let mut app = App::new();
 //! app.add_plugins(MachinesPlugin);
@@ -21,21 +20,22 @@
 //!     }
 //! });
 //! ```
-use crate::files::Files;
-use quasar_components::{AssetRoot, InLevel, Resting};
-use quasar_ecs::prelude::*;
-use quasar_ecs::query::Allow;
-pub use quasar_machines::{
+pub use crate::machines::{
     BeltId, BeltKind, Doing, MachineError, MachineId, MachineKind, MachineRules, Machines, Power,
     Recipe,
 };
-use quasar_reflect::TypeRegistry;
-use quasar_runtime::prelude::*;
-use quasar_runtime::{PreTick, Role};
+use quasar::components::Resting;
+use quasar::ecs::ids::GameUuid;
+use quasar::ecs::query::Allow;
+use quasar::prelude::*;
+use quasar::runtime::{PreTick, Role};
+use quasar::systems::saves::Sleepers;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
+use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// All machines of a level. It is a [`Machines`], with all that can be asked
 /// of it and done to it.
@@ -188,7 +188,6 @@ impl Plugin for MachinesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AssetRoot>()
             .init_resource::<RuleFiles>()
-            .init_resource::<Asleep>()
             .init_resource::<TypeRegistry>()
             .add_observer(goes)
             .add_systems(
@@ -209,23 +208,47 @@ impl Plugin for MachinesPlugin {
     }
 }
 
+/// A file of rules, as it was when it was read.
+struct RuleFile {
+    looked: Instant,
+    text: String,
+    rules: Option<Arc<MachineRules>>,
+}
+
 /// The files of rules, and which rules a factory has of them.
 #[derive(Resource, Default)]
 struct RuleFiles {
-    files: Files<Arc<MachineRules>>,
+    files: HashMap<String, RuleFile>,
     known: HashMap<Entity, Arc<MachineRules>>,
 }
 
-/// What is despawned only because it falls asleep.
-#[derive(Resource, Default)]
-struct Asleep(Option<Entity>);
-
-/// Tells that an entity goes away while its machine stays.
-#[cfg(feature = "saves")]
-pub(crate) fn falls_asleep(world: &mut World, entity: Entity) {
-    if let Some(mut asleep) = world.get_resource_mut::<Asleep>() {
-        asleep.0 = Some(entity);
+/// The rules in a file, which is looked at again every second.
+fn rules_of<'a>(
+    files: &'a mut HashMap<String, RuleFile>,
+    root: &Path,
+    name: &str,
+) -> Option<&'a Arc<MachineRules>> {
+    let old = files.get(name);
+    if old.is_none_or(|f| f.looked.elapsed() >= Duration::from_secs(1)) {
+        let read = std::fs::read_to_string(root.join(name));
+        let text = read.unwrap_or_else(|e| e.to_string());
+        let same = old.is_some_and(|f| f.text == text);
+        let mut rules = old.and_then(|f| f.rules.clone());
+        if !same {
+            match MachineRules::from_json(&text) {
+                Ok(new) => rules = Some(Arc::new(new)),
+                Err(e) => eprintln!("machines {name}: {e}: {text:.80}"),
+            }
+        }
+        let looked = Instant::now();
+        let file = RuleFile {
+            looked,
+            text,
+            rules,
+        };
+        files.insert(name.to_owned(), file);
     }
+    files.get(name)?.rules.as_ref()
 }
 
 type Anywhere = Allow<Resting>;
@@ -237,16 +260,18 @@ fn is_guest(role: Option<Res<Role>>) -> bool {
 
 fn goes(
     gone: On<Remove<InFactory>>,
-    asleep: Res<Asleep>,
-    machines: Query<(&InFactory, &InLevel), Anywhere>,
+    asleep: Option<Res<Sleepers>>,
+    machines: Query<(&InFactory, &InLevel, Option<&GameUuid>), Anywhere>,
     mut factories: Query<(&mut Factory, &InLevel), Anywhere>,
 ) {
-    if asleep.0 == Some(gone.entity) {
+    let Ok((machine, level, id)) = machines.get(gone.entity) else {
+        return;
+    };
+    // One that only falls asleep works on.
+    if asleep.zip(id).is_some_and(|(all, id)| all.is_asleep(*id)) {
         return;
     }
-    if let Ok((machine, level)) = machines.get(gone.entity)
-        && let Some((mut factory, _)) = factories.iter_mut().find(|(_, l)| *l == level)
-    {
+    if let Some((mut factory, _)) = factories.iter_mut().find(|(_, l)| *l == level) {
         factory.remove(machine.0);
     }
 }
@@ -266,11 +291,7 @@ fn read(
         if factory.rules.is_empty() {
             continue;
         }
-        let read = |text: &str| {
-            let rules = MachineRules::from_json(text).map_err(|e| e.to_string())?;
-            Ok(Arc::new(rules))
-        };
-        let Some(new) = files.get(&root.0, &factory.rules, "machines", read) else {
+        let Some(new) = rules_of(files, &root.0, &factory.rules) else {
             continue;
         };
         // Another factory may be on the entity by now, after loading.

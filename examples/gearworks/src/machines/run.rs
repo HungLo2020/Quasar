@@ -1,7 +1,7 @@
 //! What happens from tick to tick.
-use crate::Machines;
-use crate::rules::Item;
-use crate::state::*;
+use super::Machines;
+use super::rules::Item;
+use super::state::*;
 
 impl Machines {
     /// One tick. Costs what happens in it, not how many machines there are.

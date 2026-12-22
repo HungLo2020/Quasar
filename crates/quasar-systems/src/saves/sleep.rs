@@ -805,8 +805,6 @@ fn fall_asleep(world: &mut World, ground: &Ground) {
         let id = record.id;
         let line = to_line(&record);
         sleepers.add(ground.name(level), cell, Sleeper { id, since, line });
-        #[cfg(feature = "machines")]
-        crate::machines::falls_asleep(world, entity);
         world.despawn(entity);
     }
 }

@@ -42,8 +42,6 @@ terrain = ["dep:quasar-terrain", "dep:quasar-math", "dep:quasar-jobs"]
 sky = ["dep:quasar-math", "dep:serde_json"]
 # `WorldValues`: worlds that change bit by bit.
 values = ["dep:quasar-math", "dep:serde", "dep:serde_json"]
-# `Factory` and `Machine`: machines that work whether or not somebody looks.
-machines = ["dep:quasar-machines", "dep:serde"]
 # `Water`: waves, and what floats on them with 3D physics.
 water = ["dep:quasar-math"]
 # `VoxelWorld`: blocks that load, light and mesh around the camera.
@@ -105,7 +103,6 @@ quasar-audio = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
 quasar-config = { workspace = true, optional = true, features = ["content", "toml"] }
 quasar-core = { workspace = true, optional = true }
-quasar-machines = { workspace = true, optional = true }
 quasar-jobs = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-physics = { workspace = true, optional = true, features = ["dynamics", "events"] }
@@ -211,6 +208,3 @@ required-features = ["physics-3d"]
 name = "parts"
 required-features = ["check", "multiplayer", "voxel"]
 
-[[test]]
-name = "machines"
-required-features = ["machines", "saves"]

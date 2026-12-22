@@ -18,8 +18,6 @@
 //!   adds by itself
 //! - `sprites`: `sprites::SpritePlugin`, which the standard renderer adds by
 //!   itself
-//! - `machines`: `machines::MachinesPlugin`, for factories that go on while
-//!   nobody is near.
 //! - `values`: `values::ValuesPlugin`, for worlds that change bit by bit.
 //! - `sky`: `sky::SkyPlugin`, for days and weather, which the standard
 //!   renderer adds by itself
@@ -51,16 +49,13 @@ mod eye;
     feature = "building",
     feature = "sky",
     feature = "values",
-    feature = "terrain",
-    feature = "machines"
+    feature = "terrain"
 ))]
 mod files;
 #[cfg(feature = "terrain")]
 pub mod foliage;
 #[cfg(feature = "tilemap")]
 pub mod follow;
-#[cfg(feature = "machines")]
-pub mod machines;
 #[cfg(feature = "multiplayer")]
 pub mod multiplayer;
 #[cfg(all(

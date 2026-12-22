@@ -1,16 +1,9 @@
 # Machines
 
 Drills, furnaces, belts, power and pipes that work on while the player is on the
-other side of the world, or while nobody plays. For factories, and for the bases
-of survival games. Turn on the `machines` feature of `quasar` and add
-`MachinesPlugin`.
-
-The sample [Gearworks](https://github.com/HungLo2020/Quasar/tree/main/examples/gearworks)
-is a small factory to build on:
-
-```sh
-cargo run --release -p gearworks
-```
+other side of the world, or while nobody plays. This is code of the game and not
+of the engine: for a factory of your own, copy [src/machines](src/machines) and
+[src/factory.rs](src/factory.rs), and add `MachinesPlugin`.
 
 ## What there is
 
@@ -115,7 +108,7 @@ when `changes()` is another number.
 ## While nobody looks
 
 Machines are not their entities. When a part of the world
-[sleeps](whole-games.md#things-that-sleep), or the player is in another level, the
+[sleeps](../../docs/whole-games.md#things-that-sleep), or the player is in another level, the
 entities go and the machines work on. They make exactly what they would have
 made if you had watched.
 
@@ -123,7 +116,7 @@ A tick costs what happens in it, not how many machines there are: one that works
 costs nothing until it is done, and one that waits costs nothing at all. In
 Gearworks, 50,000 machines on the same wires take less than a millisecond of a
 tick
-([budgets.json](https://github.com/HungLo2020/Quasar/blob/main/examples/gearworks/budgets.json)).
+([budgets.json](budgets.json)).
 
 For the time that the game was closed, add its ticks to `behind`. The factory
 catches up over the next ticks without a stutter: `hurry` is how much may happen
@@ -133,9 +126,7 @@ in each.
 
 * A saved `Factory` with `Persistent` goes on exactly where it was. If the file
   has changed since, machines whose kind is gone are gone.
-* In [games with friends](multiplayer.md) the host has the factory. Let friends
+* In [games with friends](../../docs/multiplayer.md) the host has the factory. Let friends
   ask it to build with an `Ask`, and share `MachineState` for what they see.
-* Without entities, or in a game of your own, use the crate
-  [`quasar-machines`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-machines)
-  alone.
+* `src/machines` alone knows no entities, places or pictures.
 * Belts connect two machines. For one that splits, put a small chest between.

@@ -11,7 +11,7 @@
 //! computer, also after [`Machines::to_json`] and [`Machines::from_json`].
 //!
 //! ```
-//! use quasar_machines::{BeltKind, MachineRules, Machines};
+//! use gearworks::machines::{BeltKind, MachineRules, Machines};
 //!
 //! let rules = MachineRules::from_json(r#"{
 //!     "recipes": {
@@ -35,9 +35,8 @@
 //! machines.belt(furnace, chest, BeltKind::default())?;
 //! machines.run(1000, u64::MAX);
 //! assert!(machines.has(chest, "iron") > 20);
-//! # Ok::<(), quasar_machines::MachineError>(())
+//! # Ok::<(), gearworks::machines::MachineError>(())
 //! ```
-#![forbid(unsafe_code)]
 mod nets;
 mod rules;
 mod run;

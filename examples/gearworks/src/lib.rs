@@ -2,6 +2,7 @@
 //! `assets/machines.json`, the first factory and the land are in
 //! `scenes/gearworks.scene.json`, and what is left for code is building,
 //! and showing what goes on.
+use factory::*;
 use quasar::math::{Quat, Vec3};
 use quasar::prelude::*;
 use quasar::scene::{DirAssets, Scene};
@@ -9,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+pub mod factory;
+pub mod machines;
 pub mod measure;
 
 /// Ground with something to dig for.

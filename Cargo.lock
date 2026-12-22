@@ -1825,6 +1825,7 @@ version = "0.2.75"
 dependencies = [
  "quasar",
  "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -3881,7 +3882,6 @@ dependencies = [
  "quasar-jobs",
  "quasar-liquid",
  "quasar-lsp",
- "quasar-machines",
  "quasar-math",
  "quasar-memory",
  "quasar-nav",
@@ -4207,14 +4207,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "quasar-machines"
-version = "0.2.75"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "quasar-math"
 version = "0.2.75"
 dependencies = [
@@ -4485,7 +4477,6 @@ dependencies = [
  "quasar-ecs",
  "quasar-input",
  "quasar-jobs",
- "quasar-machines",
  "quasar-math",
  "quasar-nav",
  "quasar-net",

@@ -1,12 +1,10 @@
 //! Factories in a running game: scenes, saves, and what is far away.
-use quasar_components::voxel::VoxelViewer;
-use quasar_components::{AssetRoot, ComponentsPlugin, Level, Persistent, Transform};
-use quasar_ecs::prelude::*;
-use quasar_runtime::App;
-use quasar_scene::Scene;
-use quasar_systems::machines::*;
-use quasar_systems::saves::{SavesPlugin, Sleepers, load_now, save_now};
-use quasar_systems::scenes::{Scenes, ScenesPlugin, open_now};
+use gearworks::factory::*;
+use quasar::components::voxel::VoxelViewer;
+use quasar::prelude::*;
+use quasar::scene::Scene;
+use quasar::systems::saves::{Sleepers, load_now, save_now};
+use quasar::systems::scenes::{Scenes, ScenesPlugin, open_now};
 use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
@@ -116,9 +114,7 @@ fn a_scene_has_a_factory_that_is_saved() {
     assert_eq!(state.doing, Doing::Working);
     assert!(app.world().get::<Connects>(drill).is_none());
 
-    app.world_mut()
-        .resource_mut::<quasar_systems::saves::Saves>()
-        .start("one", "One");
+    app.world_mut().resource_mut::<Saves>().start("one", "One");
     save_now(app.world_mut()).unwrap();
     let was = factory(&mut app).fingerprint();
     let mut again = game(folder.path());

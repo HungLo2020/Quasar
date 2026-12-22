@@ -1,8 +1,8 @@
 //! Wires and pipes: who is connected with whom. Only the nets that a change
 //! touches are looked at.
-use crate::rules::{Item, MachineError};
-use crate::state::*;
-use crate::{MachineId, Machines};
+use super::rules::{Item, MachineError};
+use super::state::*;
+use super::{MachineId, Machines};
 use std::collections::BTreeSet;
 
 impl Machines {

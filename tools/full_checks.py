@@ -632,7 +632,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-brush -p quasar-bridge -p host-driven -p quasar-replicate -p quasar-script
                     cargo test --locked -p quasar-script --all-features
                     cargo test --locked -p quasar-systems --all-features
-                    for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap building,physics-2d building,physics-3d particles scenes scene-tools saves save-tools saves,voxel saves,tilemap content content-tools content,voxel content,saves check check,voxel multiplayer multiplayer-tools multiplayer,voxel multiplayer,tilemap multiplayer,terrain machines machines,saves sprites sound sound-device ui voxel voxel-tools; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
+                    for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap building,physics-2d building,physics-3d particles scenes scene-tools saves save-tools saves,voxel saves,tilemap content content-tools content,voxel content,saves check check,voxel multiplayer multiplayer-tools multiplayer,voxel multiplayer,tilemap multiplayer,terrain sprites sound sound-device ui voxel voxel-tools; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
                     cargo test --locked -p quasar-editor --all-features
                     cargo test --locked -p quasar-editor --features terminal --test code_panels -- --ignored
                     cargo test --locked -p quasar-memory --all-features
@@ -652,7 +652,6 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p sunroom -- --include-ignored --test-threads=1
                     cargo clippy --locked -p sunroom --all-targets -- -D warnings
                     cargo test --locked -p quasar-terrain
-                    cargo test --locked -p quasar-machines
                     cargo test --locked -p gearworks -- --include-ignored --test-threads=1
                     cargo clippy --locked -p gearworks --all-targets -- -D warnings
                     cargo test --locked -p outpost -- --include-ignored --test-threads=1

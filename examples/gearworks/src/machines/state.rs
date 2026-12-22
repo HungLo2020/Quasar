@@ -1,5 +1,5 @@
 //! What is saved of machines, belts, power nets and pipes.
-use crate::rules::{Counts, Item};
+use super::rules::{Counts, Item};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 

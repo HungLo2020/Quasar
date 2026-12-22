@@ -50,7 +50,6 @@ feature reads it. The sound decoders for these formats come from
 | Block worlds | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` |
 | Physics | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
 | Vehicles | `Vehicle`, `Wheel`, `Seat`, `Sitting`, `ChaseCamera` ([guide](vehicles.md)) |
-| Factories | `Factory`, `Machine`, `MachineState`, `Connects` ([guide](machines.md)) |
 | Finding a way | `Agent` |
 | Items and building | `Inventory`, `Piece` |
 | Places and saved games | `Level`, `Persistent`, `Keep`, `KeepsAwake`, `MovingOrigin`, `WorldPosition` ([guide](whole-games.md)) |

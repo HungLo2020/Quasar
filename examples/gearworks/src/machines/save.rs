@@ -1,8 +1,8 @@
 //! Saving and loading. The rules are saved along, so that they may change in
 //! between.
-use crate::Machines;
-use crate::rules::{Compiled, Kind, MachineError, MachineRules};
-use crate::state::{Event, NONE, State, WHOLE};
+use super::Machines;
+use super::rules::{Compiled, Kind, MachineError, MachineRules};
+use super::state::{Event, NONE, State, WHOLE};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]

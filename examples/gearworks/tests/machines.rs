@@ -1,5 +1,5 @@
 //! Machines, belts, power and pipes, watched and unwatched.
-use quasar_machines::*;
+use gearworks::machines::*;
 
 fn rules() -> MachineRules {
     MachineRules::from_json(
