@@ -2014,7 +2014,7 @@ impl Application for WorkbenchApp {
             );
             quit |= out.quit;
             if let Some(page) = out.page
-                && let Err(e) = open_page(page)
+                && let Err(e) = open_page(&page)
             {
                 self.bench.set_status(format!("{page}: {e}"));
             }

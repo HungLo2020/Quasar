@@ -91,6 +91,37 @@ pub trait CellStore {
     fn sync(&mut self) -> Result<(), StoreError> {
         Ok(())
     }
+    /// Removes every cell of a level. The default deletes them one by one.
+    fn clear(&mut self, level: &str) -> Result<(), StoreError> {
+        for cell in self.cells(level)? {
+            self.delete(level, cell)?;
+        }
+        Ok(())
+    }
+}
+
+/// Makes the names in a directory durable: files that were created, renamed
+/// or removed in it. File data has its own `sync_all`. Does nothing where
+/// directories can't be synced (Windows).
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    let _ = dir;
+    Ok(())
+}
+
+/// Writes a whole file so that a crash leaves the old one or the new one: a
+/// temporary file beside it, synced, then renamed over it.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp, path)
 }
 
 /// An in-memory store.
@@ -195,15 +226,8 @@ impl CellStore for DirStore {
 
     fn write(&mut self, level: &str, cell: Cell, bytes: &[u8]) -> Result<(), StoreError> {
         let path = self.path(level, cell)?;
-        let dir = path.parent().expect("level dir");
-        fs::create_dir_all(dir)?;
-        let tmp = path.with_extension("tmp");
-        {
-            let mut file = fs::File::create(&tmp)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-        }
-        fs::rename(&tmp, &path)?;
+        fs::create_dir_all(path.parent().expect("level dir"))?;
+        write_atomic(&path, bytes)?;
         Ok(())
     }
 

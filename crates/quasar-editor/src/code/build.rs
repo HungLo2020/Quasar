@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex, mpsc};
 pub struct CargoCheck {
     rx: mpsc::Receiver<(Vec<Problem>, String)>,
     cargo: Cargo,
+    /// What it does, for the status line.
+    what: &'static str,
 }
 
 /// What the thread that waits for cargo shares with the editor.
@@ -80,7 +82,7 @@ impl CargoCheck {
     /// Starts `cargo check --workspace --all-targets` in `root`.
     pub fn start(root: &Path) -> Self {
         let root = root.to_path_buf();
-        Self::spawn("cargo-check", move |cargo| {
+        Self::spawn("cargo check", move |cargo| {
             let started = std::time::Instant::now();
             let out = match cargo.run(
                 &root,
@@ -121,30 +123,31 @@ impl CargoCheck {
 
     /// Starts [`build_game`] in the background.
     pub fn start_game(project: crate::Project, out: PathBuf) -> Self {
-        Self::spawn("build-game", move |cargo| {
-            match build_game_with(&project, &out, cargo) {
+        Self::spawn(
+            "building the finished game",
+            move |cargo| match build_game_with(&project, &out, cargo) {
                 Ok(built) => (Vec::new(), built.summary()),
                 Err(BuildError { message, problems }) => {
                     (problems, format!("build game: {message}"))
                 }
-            }
-        })
+            },
+        )
     }
 
     fn spawn(
-        name: &str,
+        what: &'static str,
         work: impl FnOnce(&Cargo) -> (Vec<Problem>, String) + Send + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let cargo = Cargo::default();
         let shared = cargo.clone();
         std::thread::Builder::new()
-            .name(name.into())
+            .name("build".into())
             .spawn(move || {
                 let _ = tx.send(work(&shared));
             })
             .expect("spawn a thread");
-        Self { rx, cargo }
+        Self { rx, cargo, what }
     }
 
     /// The result once finished.
@@ -154,7 +157,8 @@ impl CargoCheck {
 
     /// What cargo is doing, when that changed since the last call.
     pub fn progress(&mut self) -> Option<String> {
-        self.cargo.state().line.take()
+        let line = self.cargo.state().line.take()?;
+        Some(format!("{}: {line}", self.what))
     }
 
     /// Stops cargo; the result follows and says so.
@@ -200,6 +204,8 @@ pub struct BuiltGame {
     pub programs: Vec<PathBuf>,
     /// How many asset and scene files were copied.
     pub files: usize,
+    /// How big the programs and those files are together.
+    pub bytes: u64,
 }
 
 impl BuiltGame {
@@ -211,8 +217,9 @@ impl BuiltGame {
             .filter_map(|p| p.file_name()?.to_str())
             .collect();
         format!(
-            "built the game in {}: {} with {} asset and scene files",
+            "built the game in {} ({}): {} with {} asset and scene files",
             self.dir.display(),
+            size(self.bytes),
             programs.join(", "),
             self.files
         )
@@ -311,30 +318,42 @@ fn build_game_with(
         dir: target.clone(),
         programs: Vec::new(),
         files: 0,
+        bytes: 0,
     };
     for program in programs {
         let to = target.join(program.file_name().unwrap_or_default());
-        std::fs::copy(&program, &to).map_err(|e| failed(&to, e))?;
+        built.bytes += std::fs::copy(&program, &to).map_err(|e| failed(&to, e))?;
         built.programs.push(to);
     }
     for folder in folders {
-        built.files += copy_folder(&root.join(folder), &target.join(folder))?;
+        let (files, bytes) = copy_folder(&root.join(folder), &target.join(folder))?;
+        built.files += files;
+        built.bytes += bytes;
     }
     if scenes.as_os_str().is_empty() {
         let to = target.join(&project.main_scene);
-        std::fs::copy(project.main_scene_path(), &to).map_err(|e| failed(&to, e))?;
+        built.bytes += std::fs::copy(project.main_scene_path(), &to).map_err(|e| failed(&to, e))?;
         built.files += 1;
     }
     Ok(built)
 }
 
-/// Copies a folder's files (hidden ones skipped); how many.
-fn copy_folder(from: &Path, to: &Path) -> Result<usize, String> {
+fn size(bytes: u64) -> String {
+    let mb = bytes as f64 / 1e6;
+    if mb < 10.0 {
+        format!("{mb:.1} MB")
+    } else {
+        format!("{mb:.0} MB")
+    }
+}
+
+/// Copies a folder's files (hidden ones skipped); how many, and their bytes.
+fn copy_folder(from: &Path, to: &Path) -> Result<(usize, u64), String> {
     let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     std::fs::create_dir_all(to).map_err(|e| failed(to, e))?;
-    let mut n = 0;
+    let (mut n, mut bytes) = (0, 0);
     let Ok(entries) = std::fs::read_dir(from) else {
-        return Ok(0); // a project without this folder
+        return Ok((0, 0)); // a project without this folder
     };
     for entry in entries {
         let entry = entry.map_err(|e| failed(from, e))?;
@@ -343,13 +362,15 @@ fn copy_folder(from: &Path, to: &Path) -> Result<usize, String> {
         }
         let (path, to) = (entry.path(), to.join(entry.file_name()));
         if path.is_dir() {
-            n += copy_folder(&path, &to)?;
+            let (files, size) = copy_folder(&path, &to)?;
+            n += files;
+            bytes += size;
         } else {
-            std::fs::copy(&path, &to).map_err(|e| failed(&to, e))?;
+            bytes += std::fs::copy(&path, &to).map_err(|e| failed(&to, e))?;
             n += 1;
         }
     }
-    Ok(n)
+    Ok((n, bytes))
 }
 
 /// Problems from cargo's JSON messages (files inside `root` only).
@@ -490,6 +511,7 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
             let out = root.join(args["out"].as_str().unwrap_or("dist"));
             let ws: &mut CodeWorkspace = workspace(editor);
             ws.save_all()?;
+            ws.built = Some(out.clone());
             if args["wait"].as_bool().unwrap_or(false) {
                 let built = build_game(&project, &out).map_err(|e| e.message)?;
                 ws.build_status = built.summary();
