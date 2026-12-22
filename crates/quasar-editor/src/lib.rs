@@ -36,6 +36,8 @@
 
 pub mod about;
 pub mod action;
+#[cfg(feature = "gui")]
+pub mod asset_pictures;
 pub mod assets;
 pub mod bench;
 pub mod choices;

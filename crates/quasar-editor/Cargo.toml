@@ -182,6 +182,10 @@ name = "ui_view"
 required-features = ["gui"]
 
 [[test]]
+name = "asset_pictures"
+required-features = ["gui"]
+
+[[test]]
 name = "golden"
 required-features = ["gui"]
 
