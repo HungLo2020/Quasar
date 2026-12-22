@@ -282,7 +282,8 @@ pub fn restore(editor: &mut Editor, session: &Session) -> Vec<String> {
         editor.scene().nodes.iter().map(|n| n.id.clone()).collect();
     editor.state_mut().retain_nodes(|id| ids.contains(id));
     // Play mode does not survive a reload.
-    editor.state_mut().play = Default::default();
+    let play = editor.state().play.stopped();
+    editor.state_mut().play = play;
     let mut open = |path: &str, line: usize, col: usize| {
         let request =
             crate::ActionRequest::new("code.open", json!({"path": path, "line": line, "col": col}));

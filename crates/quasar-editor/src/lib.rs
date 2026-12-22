@@ -37,6 +37,7 @@
 pub mod action;
 pub mod assets;
 pub mod bench;
+pub mod choices;
 pub mod cli;
 pub mod code;
 pub mod code_panel;
@@ -79,7 +80,7 @@ pub mod workbench;
 pub mod xform;
 
 pub use action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog};
-pub use assets::{AssetBrowser, AssetEntry};
+pub use assets::{AssetBrowser, AssetEntry, Placeable};
 pub use command::{EditCommand, EditError, EditSession};
 pub use docs::{Document, DocumentKind};
 pub use editor::{Editor, LogEntry, PlayHost, SharedSchema};
@@ -92,7 +93,8 @@ pub use project::Project;
 pub use schema::{DataSchema, OpenSchema, Schema};
 pub use shell::{EditorShell, ShellOutput, ShellPart, VIEWPORT_KIND};
 pub use state::{
-    CameraState, EditorState, GizmoMode, GizmoSpace, GizmoState, PlayMode, PlayState, ViewMode,
+    CameraState, EditorState, GizmoMode, GizmoSpace, GizmoState, PlayMode, PlayState, PlayView,
+    ViewMode,
 };
 
 /// The entry point of a project's editor binary: the editor for `game`.
@@ -148,11 +150,18 @@ pub fn game_context(game: impl quasar_runtime::Plugin + Clone) -> Result<cli::Co
         app.add_plugins(game.clone());
         app
     });
+    // Play mode hands the viewport what the running game draws.
     #[cfg(feature = "gui")]
-    let renderer = scene_view::GameViewport::available(&make)
-        .then(|| scene_view::GameViewport::factory(make.clone(), assets.clone()));
+    let frame = play::PlayFrame::default();
+    #[cfg(feature = "gui")]
+    let renderer = scene_view::GameViewport::available(&make).then(|| {
+        scene_view::GameViewport::factory(make.clone(), assets.clone(), Some(frame.clone()))
+    });
     let play: cli::PlayFactory = std::sync::Arc::new(move || {
-        Box::new(play::GamePlay::new(make.clone(), assets.clone())) as Box<dyn PlayHost>
+        let play = play::GamePlay::new(make.clone(), assets.clone());
+        #[cfg(feature = "gui")]
+        let play = play.with_frame(frame.clone());
+        Box::new(play) as Box<dyn PlayHost>
     });
     Ok(cli::Context {
         registry: Some(registry),

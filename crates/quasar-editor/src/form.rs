@@ -288,7 +288,9 @@ fn label_of(key: &str) -> String {
 fn title_of(action: &str) -> String {
     let parts: Vec<&str> = action.split('.').collect();
     let words: Vec<&str> = match parts.as_slice() {
-        [.., noun, verb] if matches!(*verb, "new" | "add" | "create") => vec![verb, noun],
+        [.., noun, verb] if matches!(*verb, "new" | "open" | "save" | "add" | "create") => {
+            vec![verb, noun]
+        }
         [.., a, b] => vec![a, b],
         [one] => vec![one],
         [] => vec![],
@@ -304,6 +306,7 @@ mod tests {
     fn titles_and_labels() {
         assert_eq!(title_of("code.component.new"), "New component");
         assert_eq!(title_of("code.field.add"), "Add field");
+        assert_eq!(title_of("scene.open"), "Open scene");
         assert_eq!(title_of("camera.zoom"), "Camera zoom");
         assert_eq!(label_of("default_rust"), "Default rust");
     }

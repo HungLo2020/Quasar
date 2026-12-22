@@ -22,6 +22,13 @@
 //! [`TickPlanner`]), for example to tick on exactly the frames a reference
 //! implementation's timer does.
 //!
+//! # Input and files
+//!
+//! Every app has an [`Input`] resource, in a window or not.
+//! [`VirtualInput`] plays the game from code; a key pressed between two
+//! ticks reaches exactly one tick. [`game_dir`] finds the game's files in a
+//! finished build and in its source project.
+//!
 //! # Server loops
 //!
 //! [`run_server`] is the loop for servers: instead of frames it runs a
@@ -53,10 +60,12 @@
 mod app;
 mod clock;
 pub mod determinism;
+mod files;
 mod input;
 mod jobs;
 mod run;
 mod server;
+mod window;
 
 pub use app::{
     App, AppExit, BetweenTicks, Extract, FixedTick, Frame, FrozenTick, Input as InputSchedule,
@@ -67,15 +76,13 @@ pub use clock::{
     Backlog, Clock, ClockMode, FramePlanner, FrameTime, SprintReport, TickPlan, TickPlanner,
     TimeSource,
 };
-pub use input::Input;
+pub use files::game_dir;
+pub use input::{ActionBindings, Input, VirtualInput};
 pub use jobs::{EngineJobs, JobsPlugin, split_workers};
 #[cfg(feature = "desktop")]
 pub use quasar_app::{AppConfig as WindowedConfig, DesktopErrorPolicy, FramePacing};
 #[cfg(feature = "desktop")]
-pub use run::{
-    ActionBindings, DeviceEvents, NativeEvent, NativeEvents, PrimaryWindow, WindowEvents,
-    WindowRequests, WindowSize, WindowState, run_windowed,
-};
+pub use run::{DeviceEvents, NativeEvent, NativeEvents, PrimaryWindow, WindowEvents, run_windowed};
 pub use run::{HeadlessRun, run_headless};
 pub use server::{
     BetweenTicksWork, FixedRate, ListenServer, ListenServerBuilder, ListenServerPlugin, LoopStage,
@@ -83,6 +90,8 @@ pub use server::{
     ServerLoopStats, ServerPacing, ServerProgress, ServerRun, ServerStatus, TickDeadline,
     run_server,
 };
+
+pub use window::{WindowRequests, WindowSize, WindowState, init_window_resources};
 
 pub use quasar_ecs as ecs;
 
@@ -108,20 +117,20 @@ pub mod prelude {
         Determinism, DeterminismExt, EntityRng, Math, RngStreams, StableHash, TickJournal,
         entity_seed,
     };
+    pub use crate::{
+        ActionBindings, App, AppExit, Backlog, BetweenTicks, BetweenTicksWork, Clock, ClockMode,
+        EngineJobs, Extract, FixedRate, FixedTick, Frame, FramePlanner, FrameTime, FrozenTick,
+        HeadlessRun, Input, InputSchedule, JobsPlugin, ListenServer, ListenServerBuilder,
+        ListenServerPlugin, LoopStage, PacingContext, PacingDecision, PacingPolicy, Plugin,
+        PostTick, PreTick, Render, Role, ScheduleMode, ServerEvent, ServerHandle, ServerIdle,
+        ServerLoopStats, ServerPacing, ServerProgress, ServerRun, ServerStatus, Shutdown,
+        SprintReport, Startup, Suspend, TickDeadline, TickEnd, TickPlan, TickPlanner, TimeSource,
+        VirtualInput, WindowRequests, WindowSize, WindowState, run_headless, run_server,
+    };
     #[cfg(feature = "desktop")]
     pub use crate::{
-        ActionBindings, DesktopErrorPolicy, DeviceEvents, FramePacing, NativeEvent, NativeEvents,
-        PrimaryWindow, WindowEvents, WindowRequests, WindowSize, WindowState, WindowedConfig,
-        run_windowed,
-    };
-    pub use crate::{
-        App, AppExit, Backlog, BetweenTicks, BetweenTicksWork, Clock, ClockMode, EngineJobs,
-        Extract, FixedRate, FixedTick, Frame, FramePlanner, FrameTime, FrozenTick, HeadlessRun,
-        Input, InputSchedule, JobsPlugin, ListenServer, ListenServerBuilder, ListenServerPlugin,
-        LoopStage, PacingContext, PacingDecision, PacingPolicy, Plugin, PostTick, PreTick, Render,
-        Role, ScheduleMode, ServerEvent, ServerHandle, ServerIdle, ServerLoopStats, ServerPacing,
-        ServerProgress, ServerRun, ServerStatus, Shutdown, SprintReport, Startup, Suspend,
-        TickDeadline, TickEnd, TickPlan, TickPlanner, TimeSource, run_headless, run_server,
+        DesktopErrorPolicy, DeviceEvents, FramePacing, NativeEvent, NativeEvents, PrimaryWindow,
+        WindowEvents, WindowedConfig, run_windowed,
     };
     pub use quasar_ecs::prelude::*;
 }

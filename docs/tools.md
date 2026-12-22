@@ -52,4 +52,22 @@ cargo run -p quasar-tools --example remote -- 127.0.0.1:7777 \
   '{"cmd":"freeze"}' '{"cmd":"step","ticks":20}' '{"cmd":"get","name":"r_fov"}'
 ```
 
+### Playing the game
+
+`{"cmd":"input","events":[...]}` plays the game without a keyboard, windowed
+or headless. Each event is a line of `quasar_input::InputCommand`, also the
+language of `quasar-test` input scripts:
+
+| Line | |
+|---|---|
+| `press KeyW`, `release KeyW`, `tap Space` | keys (`W` works too); a tap is seen by exactly one tick |
+| `mousedown Left`, `mouseup Left`, `click Left` | mouse buttons |
+| `cursor 400 300`, `cursorleave`, `motion 12 -4`, `scroll 0 1` | pointer position, raw motion, wheel |
+| `text hello` | typed text |
+| `padpress south`, `padrelease south`, `padaxis left_stick_x 0.5` | gamepad |
+| `releaseall` | lets everything go |
+
+The game reads it in the `Input` resource like real input; both can be used
+at once.
+
 The editor (#105), CLI scripts and AI agents are all clients of this API.

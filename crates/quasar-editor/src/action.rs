@@ -222,6 +222,22 @@ pub enum EditorAction {
         #[serde(default)]
         keep: bool,
     },
+    /// What the viewport shows while playing inside the editor.
+    #[serde(rename = "play.view")]
+    PlayView { view: crate::PlayView },
+    /// Gives the window's keyboard and mouse to the game, or takes them
+    /// back.
+    #[serde(rename = "play.focus")]
+    PlayFocus {
+        #[serde(default = "yes")]
+        focused: bool,
+    },
+    /// Plays the running game: input lines such as `press KeyD`.
+    #[serde(rename = "play.input")]
+    PlayInput {
+        #[serde(deserialize_with = "one_or_many")]
+        events: Vec<quasar_input::InputCommand>,
+    },
     #[serde(rename = "doc.open")]
     DocOpen {
         path: String,
@@ -302,6 +318,48 @@ fn one() -> u64 {
 
 fn yes() -> bool {
     true
+}
+
+/// A list, or one item standing for a list of it (`events="tap Space"`).
+fn one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let items = match Value::deserialize(deserializer)? {
+        Value::Array(items) => items,
+        one => vec![one],
+    };
+    items
+        .into_iter()
+        .map(|v| serde_json::from_value(v).map_err(serde::de::Error::custom))
+        .collect()
+}
+
+/// Splits a typed command at spaces, except inside double quotes, `[]` and
+/// `{}`.
+fn split_words(text: &str) -> Vec<&str> {
+    let (mut words, mut start) = (Vec::new(), None);
+    let (mut quoted, mut escaped, mut depth) = (false, false, 0_i32);
+    for (i, c) in text.char_indices() {
+        if c.is_whitespace() && !quoted && depth <= 0 {
+            if let Some(s) = start.take() {
+                words.push(&text[s..i]);
+            }
+            continue;
+        }
+        start.get_or_insert(i);
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '[' | '{' if !quoted => depth += 1,
+            ']' | '}' if !quoted => depth -= 1,
+            _ => {}
+        }
+    }
+    words.extend(start.map(|s| &text[s..]));
+    words
 }
 
 impl EditorAction {
@@ -415,17 +473,17 @@ impl ActionRequest {
     }
 
     /// Parses a typed command: a JSON request (`{"action": ...}` or a bare
-    /// edit command), or `ACTION key=value ...` (see [`Self::from_words`]).
+    /// edit command), or `ACTION key=value ...` (see [`Self::from_words`];
+    /// spaces inside double quotes and brackets belong to the value).
     pub fn parse_command(text: &str) -> Result<Self, String> {
         let text = text.trim();
         if text.starts_with('{') {
             let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
             return Self::from_value(value);
         }
-        let mut words = text.split_whitespace();
-        let name = words.next().ok_or("type an action, such as: undo")?;
-        let rest: Vec<&str> = words.collect();
-        Self::from_words(name, &rest)
+        let words = split_words(text);
+        let (name, rest) = words.split_first().ok_or("type an action, such as: undo")?;
+        Self::from_words(name, rest)
     }
 
     /// Parses an action script: one JSON request per line, `#` comments
@@ -742,7 +800,7 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "asset.instance",
-            "Adds a node that instances a scene asset (a prefab), optionally under `parent` and at world position `at`; selects it.",
+            "Adds a node for an asset: a model (.glb, .gltf) as a Mesh, a picture (.png) as a Sprite, a scene as a prefab instance; optionally under `parent` and at world position `at`. Selects it.",
             object(
                 json!({"path": {"type": "string"}, "id": {"type": "string"}, "parent": {"type": "string"}, "at": vec3("world position")}),
                 &["path"],
@@ -816,6 +874,27 @@ pub fn catalog() -> Vec<ActionInfo> {
             "stop",
             "Ends play mode; with `keep`, play-time changes to scene nodes become undoable edits.",
             object(json!({"keep": {"type": "boolean"}}), &[]),
+            false,
+        ),
+        info(
+            "play.view",
+            "Chooses what the viewport shows while the game plays inside the editor: `game` (the game's own camera, as the player sees it) or `scene` (the running scene through the editor's camera).",
+            object(json!({"view": {"enum": ["game", "scene"]}}), &["view"]),
+            false,
+        ),
+        info(
+            "play.focus",
+            "Gives the editor window's keyboard and mouse to the running game, or (false) takes them back.",
+            object(json!({"focused": {"type": "boolean"}}), &[]),
+            false,
+        ),
+        info(
+            "play.input",
+            "Plays the running game: input lines applied in order in its next frame, such as `press KeyD`, `release KeyD`, `tap Space`, `click Left`, `cursor 640 360`, `motion 4 0`, `scroll 0 1`, `text hello`, `padpress south`, `padaxis left_stick_x 0.5`, `releaseall`. A pressed key stays down until released.",
+            object(
+                json!({"events": {"type": "array", "items": {"type": "string"}}}),
+                &["events"],
+            ),
             false,
         ),
         info(

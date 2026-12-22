@@ -243,9 +243,47 @@ impl PropertyGrid {
                     Editor::None
                 }
             };
+            // Keys, so an edit under way survives a rebuild
+            // ([`Ui::carry_from`]).
+            let keyed = |suffix: String| Some(format!("field:{}{suffix}", row.path));
+            match &editor {
+                Editor::Number(n) | Editor::Bool(n) | Editor::Text(n) | Editor::Choice(n) => {
+                    ui.set_key(*n, keyed(String::new()))?;
+                }
+                Editor::Numbers(ids) => {
+                    for (i, n) in ids.iter().enumerate() {
+                        ui.set_key(*n, keyed(format!("[{i}]")))?;
+                    }
+                }
+                Editor::None => {}
+            }
+            if let Some(handle) = handle {
+                ui.set_key(handle, keyed("#handle".into()))?;
+            }
             out.rows.push((row, editor, handle));
         }
         Ok(out)
+    }
+
+    /// Whether `id` is one of this grid's text or number fields.
+    pub fn owns_text(&self, id: NodeId) -> bool {
+        self.rows.iter().any(|(_, editor, _)| match editor {
+            Editor::Number(n) | Editor::Text(n) => *n == id,
+            Editor::Numbers(ids) => ids.contains(&id),
+            _ => false,
+        })
+    }
+
+    /// Continues a handle drag under way in `old`, the grid this one was
+    /// rebuilt from.
+    pub fn carry_from(&mut self, old: &Self) {
+        let Some((row, element, start, x)) = old.dragging else {
+            return;
+        };
+        let path = &old.rows[row].0.path;
+        if let Some(row) = self.rows.iter().position(|(r, _, _)| r.path == *path) {
+            self.dragging = Some((row, element, start, x));
+        }
     }
 
     /// The editor node of the row at `path` (the first field for vectors).

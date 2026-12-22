@@ -339,3 +339,104 @@ fn a_closure_plans_ticks_from_outside_local_time() {
     app.frame(Duration::ZERO);
     assert_eq!(app.world().resource::<Clock>().tick(), 4);
 }
+
+#[derive(Resource, Default)]
+struct Presses {
+    ticks: u32,
+    tick_presses: u32,
+    tick_held: u32,
+    frame_presses: u32,
+}
+
+fn press_app() -> App {
+    use quasar_input::Key;
+    let mut app = App::new();
+    app.init_resource::<Presses>()
+        .init_resource::<VirtualInput>()
+        .add_systems(FixedTick, |input: Res<Input>, mut p: ResMut<Presses>| {
+            p.ticks += 1;
+            p.tick_presses += u32::from(input.0.pressed(Key::Space));
+            p.tick_held += u32::from(input.0.held(Key::KeyD));
+        })
+        .add_systems(Frame, |input: Res<Input>, mut p: ResMut<Presses>| {
+            p.frame_presses += u32::from(input.0.pressed(Key::Space));
+        });
+    app
+}
+
+fn play(app: &mut App, commands: &[&str], elapsed: Duration) {
+    for c in commands {
+        app.world_mut()
+            .resource_mut::<VirtualInput>()
+            .apply(&c.parse().unwrap());
+    }
+    VirtualInput::fill(app.world_mut());
+    app.frame(elapsed);
+}
+
+/// At 20 ticks and 60 frames a second a tap lands in a frame without a
+/// tick two times in three; tick systems still see each press once.
+#[test]
+fn a_press_between_ticks_reaches_exactly_one_tick() {
+    let mut app = press_app();
+    let frame = Duration::from_micros(16_667);
+    for n in 0..60 {
+        let taps: &[&str] = if n % 7 == 3 { &["tap Space"] } else { &[] };
+        play(&mut app, taps, frame);
+    }
+    play(&mut app, &[], Duration::from_millis(50));
+    let p = app.world().resource::<Presses>();
+    assert_eq!((p.tick_presses, p.frame_presses), (9, 9));
+
+    // Several ticks in one frame: the press is in the first only.
+    let mut app = press_app();
+    play(
+        &mut app,
+        &["tap Space", "press KeyD"],
+        Duration::from_millis(150),
+    );
+    let p = app.world().resource::<Presses>();
+    assert_eq!(
+        (p.ticks, p.tick_presses, p.tick_held, p.frame_presses),
+        (3, 1, 3, 1)
+    );
+}
+
+#[test]
+fn a_press_in_a_paused_game_is_forgotten() {
+    let mut app = press_app();
+    app.world_mut().resource_mut::<Clock>().freeze();
+    play(&mut app, &["tap Space"], Duration::from_millis(16));
+    app.world_mut().resource_mut::<Clock>().unfreeze();
+    play(&mut app, &[], Duration::from_millis(100));
+    let p = app.world().resource::<Presses>();
+    assert!(p.ticks > 0);
+    assert_eq!((p.tick_presses, p.frame_presses), (0, 1));
+}
+
+/// What a tick system consumes is gone for `Frame` systems, also when the
+/// tick saw a press from an earlier frame.
+#[test]
+fn ticks_consume_input_for_the_rest_of_the_frame() {
+    use quasar_input::Key;
+    let mut app = press_app();
+    app.add_systems(PreTick, |mut input: ResMut<Input>| {
+        input.0.consume_pressed(Key::Space);
+    });
+    play(&mut app, &["tap Space"], Duration::from_millis(10));
+    play(&mut app, &["tap Space"], Duration::from_millis(45));
+    let p = app.world().resource::<Presses>();
+    assert_eq!((p.ticks, p.tick_presses, p.frame_presses), (1, 0, 1));
+}
+
+#[test]
+fn every_app_has_input() {
+    let mut app = App::new();
+    app.add_systems(Frame, |input: Res<Input>| {
+        assert_eq!(input.0.cursor_physical(), None);
+    });
+    assert_eq!(
+        run_headless(app, HeadlessRun::fixed(3, Duration::from_millis(50))),
+        0
+    );
+}

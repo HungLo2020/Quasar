@@ -9,7 +9,6 @@ fn advance(handle: Res<EditorHandle>, time: Res<FrameTime>) {
     let mut editor = handle.lock();
     if let Err(e) = editor.advance(time.delta.as_secs_f64()) {
         eprintln!("play: {e}");
-        let _ = editor.perform(crate::ActionRequest::new("stop", serde_json::Value::Null));
     }
 }
 

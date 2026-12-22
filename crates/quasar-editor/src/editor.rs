@@ -1,14 +1,16 @@
 //! The editor without a window: the scene session, the editor state and
 //! every action. The window, the command line, action scripts and remote
 //! control all drive an [`Editor`] through [`Editor::perform`].
+use crate::Placeable;
 use crate::action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog};
 use crate::command::{EditCommand, EditSession};
 use crate::docs::{Document, DocumentKind, Documents, Step};
 use crate::plugin::{EditorPlugin, InspectorBuild, Panel, PanelItem, Plugins, ViewportTool};
 use crate::refs;
 use crate::schema::Schema;
-use crate::state::{EditorState, PlayMode};
+use crate::state::{EditorState, PlayMode, PlayView};
 use crate::xform::{self, TRANSFORM, Xform};
+use quasar_input::InputCommand;
 use quasar_scene::{DirAssets, Scene};
 use quasar_ui::dock::DockSide;
 use serde::{Deserialize, Serialize};
@@ -33,10 +35,16 @@ pub trait PlayHost: Send {
     fn start(&mut self, scene: &Scene) -> Result<(), String>;
     /// Freezes or unfreezes the play world's clock.
     fn set_paused(&mut self, paused: bool) -> Result<(), String>;
+    /// Whether the game is still being built or started (play already
+    /// counts as on, and `advance` finishes the start).
+    fn starting(&self) -> bool {
+        false
+    }
     /// Runs `ticks` ticks now (paused play).
     fn step(&mut self, ticks: u64) -> Result<(), String>;
     /// Advances real time by `seconds` (called by the window or the
-    /// headless loop every frame while playing).
+    /// headless loop every frame while playing). An error means the game
+    /// ended (it quit, or crashed) and why; the editor then stops play.
     fn advance(&mut self, seconds: f64) -> Result<(), String>;
     /// Ticks the play world has run.
     fn tick(&self) -> u64;
@@ -46,6 +54,30 @@ pub trait PlayHost: Send {
     fn stop(&mut self);
     /// Live component values of a scene node in the play world.
     fn inspect(&mut self, id: &str) -> Option<BTreeMap<String, Value>>;
+    /// Player input for the game's next frame.
+    fn input(&mut self, commands: &[InputCommand]) -> Result<(), String> {
+        let _ = commands;
+        Err("this game takes no input from the editor".into())
+    }
+    /// The viewport the game is shown in: its size in pixels, and whether
+    /// the person plays in it.
+    fn set_view(&mut self, size: (u32, u32), focused: bool) {
+        let _ = (size, focused);
+    }
+    /// The game asked for the mouse (hidden and locked, for mouse look).
+    fn wants_mouse(&self) -> bool {
+        false
+    }
+    /// The viewport can show the game's own frames
+    /// ([`crate::PlayView::Game`]).
+    fn draws(&self) -> bool {
+        false
+    }
+    /// Whether the editor has a window: without one, a game played as its
+    /// own process opens none either.
+    fn set_windowed(&mut self, windowed: bool) {
+        let _ = windowed;
+    }
 }
 
 /// One performed action, as recorded in the history log.
@@ -78,6 +110,10 @@ pub struct Editor {
     /// the running game); see [`Editor::scene_key`].
     scene_epoch: u64,
     process_play: Option<Box<dyn PlayHost>>,
+    /// Why the last play ended by itself, if it did.
+    play_error: Option<String>,
+    play_starting: bool,
+    windowed: bool,
     docs: Documents,
     plugins: Plugins,
     stats: crate::stats::EditorStats,
@@ -127,6 +163,9 @@ impl Editor {
             live: None,
             scene_epoch: 0,
             process_play: None,
+            play_error: None,
+            play_starting: false,
+            windowed: false,
             docs: {
                 let mut docs = Documents::default();
                 docs.set_recovery_dir(Some(recovery));
@@ -574,19 +613,74 @@ impl Editor {
     }
 
     /// Advances play mode by `seconds` of real time (the window and the
-    /// headless loop call this every frame).
+    /// headless loop call this every frame). An error means the game ended
+    /// by itself (it quit, or crashed): play mode is stopped, the edited
+    /// scene is as it was, and [`Self::play_error`] says why.
     pub fn advance(&mut self, seconds: f64) -> Result<(), String> {
         if self.state.play.mode == PlayMode::Playing
             && let Some(play) = self.play_host()
         {
-            play.advance(seconds)?;
+            if let Err(e) = play.advance(seconds) {
+                return Err(self.play_ended(e));
+            }
             let tick = play.tick();
-            if tick != self.state.play.tick {
+            let starting = play.starting();
+            if tick != self.state.play.tick || starting != self.play_starting {
                 self.state.play.tick = tick;
+                self.play_starting = starting;
                 self.refresh_live();
             }
         }
         Ok(())
+    }
+
+    /// Ends play because the game did, and records why.
+    fn play_ended(&mut self, why: String) -> String {
+        if let Some(host) = self.play_host() {
+            host.stop();
+        }
+        self.state.play = self.state.play.stopped();
+        self.live = None;
+        self.scene_epoch += 1;
+        self.revision += 1;
+        self.log.push(LogEntry {
+            seq: self.log.len() as u64 + 1,
+            action: "play".into(),
+            args: Value::Null,
+            ok: false,
+            error: Some(why.clone()),
+        });
+        self.play_error = Some(why.clone());
+        why
+    }
+
+    /// Why the last play ended by itself (the game quit or crashed); `None`
+    /// when it was stopped, or since play was started again.
+    pub fn play_error(&self) -> Option<&str> {
+        self.play_error.as_deref()
+    }
+
+    /// Whether play was started but the game is still being built or
+    /// started (play in a separate process).
+    pub fn play_starting(&self) -> bool {
+        self.state.play.mode != PlayMode::Stopped && self.play_starting
+    }
+
+    /// Whether the viewport shows the running game's own frames.
+    pub fn shows_game(&self) -> bool {
+        let play = &self.state.play;
+        play.mode != PlayMode::Stopped
+            && !play.process
+            && play.view == PlayView::Game
+            && self.play.as_ref().is_some_and(|p| p.draws())
+    }
+
+    /// Tells the editor it has a window (see [`PlayHost::set_windowed`]).
+    pub fn set_windowed(&mut self, windowed: bool) {
+        self.windowed = windowed;
+        if let Some(host) = self.process_play.as_mut() {
+            host.set_windowed(windowed);
+        }
     }
 
     /// The play world as a scene, while playing or paused (refreshed every
@@ -1113,14 +1207,44 @@ impl Editor {
                 at,
             } => {
                 let path = refs::clean_asset_path(&path)?;
-                if !path.ends_with(".scene.json") {
-                    return Err(format!("'{path}' is not a scene asset"));
-                }
+                let kind = Placeable::of(&path).ok_or_else(|| {
+                    format!(
+                        "'{path}' can't be added to a scene: only models (.glb, .gltf), pictures (.png) and scenes (.scene.json) can"
+                    )
+                })?;
+                let content = match kind {
+                    Placeable::Scene => None,
+                    Placeable::Model => Some(("Mesh", json!({"shape": {"model": path}}))),
+                    Placeable::Picture => {
+                        // One unit tall, as wide as the picture's shape asks.
+                        let (w, h) = crate::assets::png_size(&self.assets_root.join(&path))
+                            .unwrap_or((1, 1));
+                        let width = (f64::from(w) / f64::from(h) * 1000.0).round() / 1000.0;
+                        Some(("Sprite", json!({"image": path, "size": [width, 1.0]})))
+                    }
+                };
+                let content = match content {
+                    Some((name, fields)) if !self.schema.known(name) => {
+                        return Err(format!(
+                            "this game has no {name} component to show '{path}' with ({fields})"
+                        ));
+                    }
+                    Some((name, fields)) => {
+                        let value = match self.schema.default_value(name) {
+                            Some(default) => crate::choices::with_defaults(default, &fields),
+                            None => fields,
+                        };
+                        Some((name, value))
+                    }
+                    None => None,
+                };
                 let base = path
                     .rsplit('/')
                     .next()
                     .unwrap_or("instance")
-                    .trim_end_matches(".scene.json")
+                    .split('.')
+                    .next()
+                    .unwrap_or_default()
                     .to_owned();
                 let id = match id {
                     Some(id) => id,
@@ -1132,11 +1256,25 @@ impl Editor {
                         parent: parent.clone(),
                         name: String::new(),
                     },
-                    EditCommand::SetInstance {
-                        id: id.clone(),
-                        scene: Some(path),
+                    match content {
+                        Some((component, value)) => EditCommand::SetComponent {
+                            id: id.clone(),
+                            component: component.into(),
+                            value,
+                        },
+                        None => EditCommand::SetInstance {
+                            id: id.clone(),
+                            scene: Some(path),
+                        },
                     },
                 ];
+                // Models and pictures need a place to be drawn at.
+                let at = at.or((kind != Placeable::Scene).then_some([0.0; 3]).map(|local| {
+                    parent
+                        .as_deref()
+                        .and_then(|p| xform::world_transforms(self.scene()).get(p).copied())
+                        .map_or(local, |p| p.translation)
+                }));
                 if let Some(at) = at {
                     let parent_world = parent
                         .as_deref()
@@ -1420,6 +1558,7 @@ impl Editor {
                         self.play_host_mut()?.set_paused(false)?;
                     }
                     PlayMode::Stopped => {
+                        self.play_error = None;
                         self.state.play.process = process;
                         // Borrow the scene and the host apart (no copy of
                         // the scene: large scenes enter play faster).
@@ -1440,6 +1579,9 @@ impl Editor {
                     }
                 }
                 self.state.play.mode = PlayMode::Playing;
+                self.play_starting = self.play_host().is_some_and(|p| p.starting());
+                // Whoever pressed Play wants to play.
+                self.state.play.focused = !self.state.play.process;
                 self.refresh_live();
                 self.bump()
             }
@@ -1451,6 +1593,7 @@ impl Editor {
                 host.set_paused(true)?;
                 let tick = host.tick();
                 self.state.play.mode = PlayMode::Paused;
+                self.state.play.focused = false;
                 self.state.play.tick = tick;
                 self.refresh_live();
                 self.bump()
@@ -1463,9 +1606,13 @@ impl Editor {
                 }
                 let host = self.play_host_mut()?;
                 host.set_paused(true)?;
-                host.step(ticks)?;
+                let stepped = host.step(ticks);
                 let tick = host.tick();
+                if let Err(e) = stepped {
+                    return Err(self.play_ended(e));
+                }
                 self.state.play.mode = PlayMode::Paused;
+                self.state.play.focused = false;
                 self.state.play.tick = tick;
                 self.refresh_live();
                 self.revision += 1;
@@ -1478,7 +1625,7 @@ impl Editor {
                 let host = self.play_host_mut()?;
                 let captured = if keep { Some(host.capture()?) } else { None };
                 host.stop();
-                self.state.play = Default::default();
+                self.state.play = self.state.play.stopped();
                 self.live = None;
                 self.scene_epoch += 1;
                 self.revision += 1;
@@ -1491,6 +1638,24 @@ impl Editor {
                     }
                     None => Ok(Value::Null),
                 }
+            }
+            A::PlayView { view } => {
+                self.state.play.view = view;
+                self.bump()
+            }
+            A::PlayFocus { focused } => {
+                if focused && self.state.play.mode == PlayMode::Stopped {
+                    return Err("not playing".into());
+                }
+                self.state.play.focused = focused;
+                self.bump()
+            }
+            A::PlayInput { events } => {
+                if self.state.play.mode == PlayMode::Stopped {
+                    return Err("not playing".into());
+                }
+                self.play_host_mut()?.input(&events)?;
+                Ok(Value::Null)
             }
             A::Screenshot {
                 path,
@@ -1526,6 +1691,7 @@ impl Editor {
     /// The host for separate-process play (`play` with `process`).
     pub fn set_process_play_host(&mut self, host: Option<Box<dyn PlayHost>>) {
         self.process_play = host;
+        self.set_windowed(self.windowed);
     }
 
     fn open_session(&mut self, session: EditSession, path: Option<PathBuf>) {
@@ -1552,6 +1718,12 @@ impl Editor {
         let mut v = serde_json::to_value(&self.state).unwrap_or(Value::Null);
         if let Value::Object(o) = &mut v {
             o.insert("dirty".into(), Value::Bool(self.session.is_dirty()));
+            if self.play_starting() {
+                o.insert("play_starting".into(), Value::Bool(true));
+            }
+            if let Some(why) = &self.play_error {
+                o.insert("play_error".into(), json!(why));
+            }
             if let Some(r) = &self.scene_recovery {
                 o.insert(
                     "recovery".into(),

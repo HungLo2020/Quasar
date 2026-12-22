@@ -31,6 +31,7 @@ use quasar_runtime::{App, Extract, Plugin};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Where images, models and other assets are read from (a resource;
 /// `assets` in the working directory when missing).
@@ -408,9 +409,15 @@ pub struct StandardFeature {
     models: HashMap<String, Option<UploadedModel>>,
     texts: HashMap<String, Option<Image>>,
     fonts: Option<(quasar_text::TextEngine, quasar_text::GlyphRasterizer)>,
-    /// Problems loading assets, reported once each.
-    pub problems: Vec<String>,
+    /// Files that did not load, and when: each is tried again every
+    /// [`RETRY`], so a file added or fixed later shows up.
+    failed: HashMap<String, Instant>,
+    /// Problems loading assets, printed once each.
+    problems: Vec<String>,
 }
+
+/// How long a file that did not load is left alone.
+const RETRY: Duration = Duration::from_secs(1);
 
 /// Most lights the lit pass takes.
 const MAX_LIGHTS: usize = 32;
@@ -438,6 +445,7 @@ impl StandardFeature {
             models: HashMap::new(),
             texts: HashMap::new(),
             fonts: None,
+            failed: HashMap::new(),
             problems: Vec::new(),
         })
     }
@@ -446,6 +454,34 @@ impl StandardFeature {
         if !self.problems.contains(&message) {
             eprintln!("standard renderer: {message}");
             self.problems.push(message);
+        }
+    }
+
+    /// Whether to load the file at `path`: not loaded yet, or it failed a
+    /// while ago.
+    fn due(&self, path: &str, seen: bool) -> bool {
+        !seen || self.failed.get(path).is_some_and(|t| t.elapsed() >= RETRY)
+    }
+
+    /// Notes how loading `path` went, passing on what loaded.
+    fn loaded<T>(&mut self, path: &str, result: Result<T, String>) -> Option<T> {
+        let own = format!("{path}: ");
+        match result {
+            Ok(t) => {
+                if self.failed.remove(path).is_some() {
+                    self.problems.retain(|p| !p.starts_with(&own));
+                }
+                Some(t)
+            }
+            Err(e) => {
+                let message = own.clone() + &e;
+                if !self.problems.contains(&message) {
+                    self.problems.retain(|p| !p.starts_with(&own));
+                    self.problem(message);
+                }
+                self.failed.insert(path.to_owned(), Instant::now());
+                None
+            }
         }
     }
 
@@ -469,32 +505,29 @@ impl StandardFeature {
     }
 
     fn ensure_image(&mut self, gpu: &Gpu, path: &str) {
-        if path.is_empty() || self.images.contains_key(path) {
+        if path.is_empty() || !self.due(path, self.images.contains_key(path)) {
             return;
         }
         let file = self.root.join(path);
-        let image = match read_png(&file) {
-            Ok((w, h, rgba)) => match quasar_frame::rgba8_texture(gpu, path, w, h, &rgba) {
-                Ok((texture, view)) => Some(Image {
-                    _texture: texture,
-                    view,
-                    size: (w, h),
-                }),
-                Err(e) => {
-                    self.problem(format!("{path}: {e}"));
-                    None
-                }
-            },
-            Err(e) => {
-                self.problem(e);
-                None
-            }
-        };
+        let read = read_png(&file).map_err(|e| {
+            let full = format!("{}: ", file.display());
+            e.strip_prefix(&full).unwrap_or(&e).to_owned()
+        });
+        let image = read.and_then(|(w, h, rgba)| {
+            let (texture, view) =
+                quasar_frame::rgba8_texture(gpu, path, w, h, &rgba).map_err(|e| e.to_string())?;
+            Ok(Image {
+                _texture: texture,
+                view,
+                size: (w, h),
+            })
+        });
+        let image = self.loaded(path, image);
         self.images.insert(path.to_owned(), image);
     }
 
     fn ensure_model(&mut self, gpu: &Gpu, path: &str) {
-        if self.models.contains_key(path) {
+        if !self.due(path, self.models.contains_key(path)) {
             return;
         }
         let model = (|| -> Result<UploadedModel, String> {
@@ -508,7 +541,7 @@ impl StandardFeature {
                 .map_err(|e| e.to_string())?;
             let handle = server
                 .load::<quasar_assets::GltfLoader>(path)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.message().to_owned())?;
             UploadedModel::upload(
                 gpu,
                 &handle,
@@ -519,13 +552,7 @@ impl StandardFeature {
             )
             .map_err(|e| e.to_string())
         })();
-        let model = match model {
-            Ok(m) => Some(m),
-            Err(e) => {
-                self.problem(format!("{path}: {e}"));
-                None
-            }
-        };
+        let model = self.loaded(path, model);
         self.models.insert(path.to_owned(), model);
     }
 
@@ -570,6 +597,10 @@ impl StandardFeature {
 impl RenderFeature for StandardFeature {
     fn name(&self) -> &str {
         "standard"
+    }
+
+    fn problems(&self) -> &[String] {
+        &self.problems
     }
 
     fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {

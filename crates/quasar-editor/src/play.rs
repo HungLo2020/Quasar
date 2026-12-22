@@ -8,9 +8,19 @@
 //! `step` runs exact ticks, and `stop` drops the world, so the edited
 //! scene is never touched (unless `stop` is asked to keep values). The edit
 //! world is the scene document itself: no game system ever runs on it.
+//!
+//! The play world has what a windowed game has: an `Input` that the
+//! viewport (and the `play.input` action) feeds, a `WindowSize` of the
+//! viewport's size, and window requests such as mouse capture. A system
+//! that panics ends play with its message; the editor goes on.
 use crate::editor::PlayHost;
 use quasar_ecs::prelude::*;
-use quasar_runtime::{App, Clock};
+use quasar_input::InputCommand;
+use quasar_runtime::{
+    App, Clock, VirtualInput, WindowRequests, WindowState, init_window_resources,
+};
+#[cfg(feature = "gui")]
+use quasar_runtime::{DeviceEvents, NativeEvent, NativeEvents};
 use quasar_scene::ecs::SceneId;
 use quasar_scene::{DirAssets, Scene};
 use serde_json::Value;
@@ -22,11 +32,46 @@ use std::time::Duration;
 /// Builds the game's app (its plugin added, nothing spawned).
 pub type AppFactory = Arc<dyn Fn() -> App + Send + Sync>;
 
+/// The latest frame the running game extracted for its renderer, on its
+/// way from [`GamePlay`] to the viewport
+/// ([`crate::scene_view::GameViewport`]).
+#[cfg(feature = "gui")]
+#[derive(Clone, Default)]
+pub struct PlayFrame(Arc<std::sync::Mutex<Option<quasar_render_graph::OwnedSnapshot>>>);
+
+#[cfg(feature = "gui")]
+impl PlayFrame {
+    /// The frame, while the game runs and draws.
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, Option<quasar_render_graph::OwnedSnapshot>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// See the module docs.
 pub struct GamePlay {
     make: AppFactory,
     assets: PathBuf,
     app: Option<App>,
+    size: (u32, u32),
+    focused: bool,
+    #[cfg(feature = "gui")]
+    frame: Option<PlayFrame>,
+}
+
+/// What a panic said.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("no message")
+        .to_owned()
+}
+
+/// Runs game code: a panic in it becomes an error.
+fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .map_err(|p| format!("the game crashed: {}", panic_text(&*p)))
 }
 
 impl GamePlay {
@@ -37,7 +82,18 @@ impl GamePlay {
             make,
             assets: assets.into(),
             app: None,
+            size: (1280, 720),
+            focused: false,
+            #[cfg(feature = "gui")]
+            frame: None,
         }
+    }
+
+    /// Hands every frame the game extracts to `frame`, for the viewport.
+    #[cfg(feature = "gui")]
+    pub fn with_frame(mut self, frame: PlayFrame) -> Self {
+        self.frame = Some(frame);
+        self
     }
 
     /// The play world's app, while playing (for tools and tests).
@@ -48,18 +104,103 @@ impl GamePlay {
     fn running(&mut self) -> Result<&mut App, String> {
         self.app.as_mut().ok_or_else(|| "not playing".to_owned())
     }
+
+    /// Runs `f` on the app. If the game panics, its world is dropped and
+    /// the panic's message returned.
+    fn with_app<T>(&mut self, f: impl FnOnce(&mut App) -> T) -> Result<T, String> {
+        let app = self.running()?;
+        let result = guarded(|| f(app));
+        if result.is_err() {
+            self.discard();
+        }
+        result
+    }
+
+    /// Drops the world without running the game's `Shutdown`.
+    fn discard(&mut self) {
+        if let Some(app) = self.app.take() {
+            let _ = guarded(|| drop(app));
+        }
+        #[cfg(feature = "gui")]
+        if let Some(frame) = &self.frame {
+            *frame.lock() = None;
+        }
+    }
+
+    fn window_state(&self) -> (quasar_runtime::WindowSize, bool) {
+        let size = quasar_runtime::WindowSize {
+            width: self.size.0,
+            height: self.size.1,
+            scale_factor: 1.0,
+        };
+        (size, self.focused)
+    }
+
+    /// One frame of the game, as `run_windowed` runs it. What the game
+    /// draws goes to the viewport instead of a window.
+    fn frame(&mut self, elapsed: Duration) -> Result<(), String> {
+        let (size, focused) = self.window_state();
+        #[cfg(feature = "gui")]
+        let drawn = self.frame.clone();
+        self.with_app(|app| {
+            let world = app.world_mut();
+            world.insert_resource(size);
+            let mut state = world.resource_mut::<WindowState>();
+            state.focus_changed = (state.focused != focused).then_some(focused);
+            state.focused = focused;
+            state.drawable = true;
+            VirtualInput::fill(world);
+            #[cfg(feature = "gui")]
+            {
+                use quasar_render_graph::runtime::{Extracted, RenderSetup};
+                if let Some(drawn) = &drawn
+                    && world.contains_resource::<RenderSetup>()
+                {
+                    world.insert_resource(Extracted::default());
+                    app.begin_frame(elapsed);
+                    app.end_frame_without_render();
+                    let world = app.world_mut();
+                    world.clear_trackers();
+                    if let Some(mut extracted) = world.get_resource_mut::<Extracted>() {
+                        *drawn.lock() = Some(std::mem::take(&mut extracted.0));
+                    }
+                } else {
+                    app.frame(elapsed);
+                }
+            }
+            #[cfg(not(feature = "gui"))]
+            app.frame(elapsed);
+            #[cfg(feature = "gui")]
+            {
+                app.world_mut().resource_mut::<DeviceEvents>().0.clear();
+                app.world_mut().resource_mut::<NativeEvents>().0.clear();
+            }
+            let requests = std::mem::take(&mut *app.world_mut().resource_mut::<WindowRequests>());
+            if let Some(capture) = requests.cursor_capture {
+                app.world_mut()
+                    .resource_mut::<WindowState>()
+                    .cursor_captured = capture;
+            }
+        })
+    }
 }
 
 impl PlayHost for GamePlay {
     fn start(&mut self, scene: &Scene) -> Result<(), String> {
         self.stop();
-        let mut app = (self.make)();
-        quasar_scene::ecs::instantiate(app.world_mut(), scene, &DirAssets(self.assets.clone()))
-            .map_err(|e| format!("play: {e}"))?;
-        // Startup systems run on the first frame; no tick is due yet.
-        app.frame(Duration::ZERO);
+        let (make, assets) = (self.make.clone(), DirAssets(self.assets.clone()));
+        let app = guarded(|| {
+            let mut app = make();
+            init_window_resources(&mut app);
+            app.init_resource::<VirtualInput>();
+            quasar_scene::ecs::instantiate(app.world_mut(), scene, &assets)
+                .map_err(|e| format!("play: {e}"))?;
+            Ok::<_, String>(app)
+        })??;
         self.app = Some(app);
-        Ok(())
+        self.focused = true;
+        // Startup systems run on the first frame; no tick is due yet.
+        self.frame(Duration::ZERO)
     }
 
     fn set_paused(&mut self, paused: bool) -> Result<(), String> {
@@ -79,12 +220,12 @@ impl PlayHost for GamePlay {
         app.world_mut().resource_mut::<Clock>().step(ticks);
         // A frame runs a bounded number of ticks; keep going until done.
         for _ in 0..ticks.saturating_mul(2) + 8 {
-            if app.world().resource::<Clock>().tick() >= target {
+            if self.running()?.world().resource::<Clock>().tick() >= target {
                 break;
             }
-            app.frame(Duration::ZERO);
+            self.frame(Duration::ZERO)?;
         }
-        let tick = app.world().resource::<Clock>().tick();
+        let tick = self.running()?.world().resource::<Clock>().tick();
         if tick < target {
             return Err(format!("stepped to tick {tick}, wanted {target}"));
         }
@@ -92,12 +233,14 @@ impl PlayHost for GamePlay {
     }
 
     fn advance(&mut self, seconds: f64) -> Result<(), String> {
+        self.frame(Duration::from_secs_f64(seconds.clamp(0.0, 0.25)))?;
         let app = self.running()?;
-        app.frame(Duration::from_secs_f64(seconds.clamp(0.0, 0.25)));
-        if let Some(code) = app.exit_requested() {
-            return Err(format!("the game exited with code {code}"));
+        match (app.exit_requested(), app.exit_error()) {
+            (None, _) => Ok(()),
+            (_, Some(error)) => Err(format!("the game stopped: {error}")),
+            (Some(0), _) => Err("the game quit".into()),
+            (Some(code), _) => Err(format!("the game quit with code {code}")),
         }
-        Ok(())
     }
 
     fn tick(&self) -> u64 {
@@ -107,14 +250,58 @@ impl PlayHost for GamePlay {
     }
 
     fn capture(&mut self) -> Result<Scene, String> {
-        let app = self.running()?;
-        Ok(quasar_scene::ecs::capture(app.world_mut(), "play"))
+        self.with_app(|app| quasar_scene::ecs::capture(app.world_mut(), "play"))
     }
 
     fn stop(&mut self) {
-        if let Some(mut app) = self.app.take() {
-            app.shutdown();
+        if self.app.is_some() {
+            if let Err(e) = self.with_app(App::shutdown) {
+                eprintln!("play: while stopping, {e}");
+            }
+            self.discard();
         }
+    }
+
+    fn input(&mut self, commands: &[InputCommand]) -> Result<(), String> {
+        let mut input = self
+            .running()?
+            .world_mut()
+            .get_resource_or_init::<VirtualInput>();
+        for command in commands {
+            input.apply(command);
+        }
+        // Mouse look is often read from the raw events.
+        #[cfg(feature = "gui")]
+        for command in commands {
+            if let InputCommand::Motion(x, y) = command {
+                use quasar_window::winit::event::DeviceEvent;
+                let event = DeviceEvent::MouseMotion { delta: (*x, *y) };
+                let world = self.running()?.world_mut();
+                world.resource_mut::<DeviceEvents>().0.push(event.clone());
+                world
+                    .resource_mut::<NativeEvents>()
+                    .0
+                    .push(NativeEvent::Device(event));
+            }
+        }
+        Ok(())
+    }
+
+    fn set_view(&mut self, size: (u32, u32), focused: bool) {
+        self.size = (size.0.max(1), size.1.max(1));
+        self.focused = focused;
+    }
+
+    fn wants_mouse(&self) -> bool {
+        self.app
+            .as_ref()
+            .and_then(|a| a.world().get_resource::<WindowState>())
+            .is_some_and(|s| s.cursor_captured)
+    }
+
+    #[cfg(feature = "gui")]
+    fn draws(&self) -> bool {
+        self.frame.as_ref().is_some_and(|f| f.lock().is_some())
     }
 
     fn inspect(&mut self, id: &str) -> Option<BTreeMap<String, Value>> {
@@ -138,6 +325,12 @@ impl PlayHost for GamePlay {
 /// the game never takes the editor down, and the game runs exactly as it
 /// ships.
 ///
+/// The game opens its own window when the editor has one, and the editor
+/// stays usable while the command builds and starts it
+/// ([`PlayHost::starting`]). Otherwise it is started with
+/// `QUASAR_HEADLESS=1` in its environment, which asks it to run without a
+/// window, and `play` returns once it runs.
+///
 /// `command` is the program and its arguments; `{scene}` is replaced by the
 /// path of a scene file holding the edited scene and `{addr}` by the
 /// address the game must serve remote control on. In `quasar.toml`:
@@ -160,7 +353,22 @@ pub struct ProcessPlay {
     checked: Option<std::time::Instant>,
     scene: Option<Scene>,
     reloads: u64,
+    windowed: bool,
+    /// The command was started, but the game does not answer yet.
+    starting: Option<Starting>,
 }
+
+/// A game being built and started.
+struct Starting {
+    addr: String,
+    since: std::time::Instant,
+    /// Pause it as soon as it runs.
+    paused: bool,
+}
+
+/// How long the game may take to answer a question about its state before
+/// it counts as hung (a frame of it, usually).
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The newest modification time of the files under `paths` (at most
 /// 20,000 files are looked at).
@@ -196,6 +404,13 @@ struct Connection {
 impl Connection {
     fn call(&mut self, mut msg: Value) -> Result<Value, String> {
         use std::io::{BufRead, Write};
+        // Steps may take as long as they need; anything else is one frame.
+        let timeout = match msg["cmd"].as_str() {
+            Some("step") => None,
+            Some("quit") => Some(Duration::from_secs(2)),
+            _ => Some(ANSWER_TIMEOUT),
+        };
+        let _ = self.writer.set_read_timeout(timeout);
         self.next += 1;
         msg["id"] = Value::from(self.next);
         let line = msg.to_string() + "\n";
@@ -205,7 +420,13 @@ impl Connection {
         let mut answer = String::new();
         self.reader
             .read_line(&mut answer)
-            .map_err(|e| format!("play process: {e}"))?;
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => format!(
+                    "the game stopped answering for {} seconds",
+                    ANSWER_TIMEOUT.as_secs()
+                ),
+                _ => format!("play process: {e}"),
+            })?;
         if answer.is_empty() {
             return Err("the play process closed the connection".into());
         }
@@ -241,6 +462,8 @@ impl ProcessPlay {
             checked: None,
             scene: None,
             reloads: 0,
+            windowed: false,
+            starting: None,
         }
     }
 
@@ -282,32 +505,64 @@ impl ProcessPlay {
         Ok(true)
     }
 
-    fn conn(&mut self) -> Result<&mut Connection, String> {
-        self.conn.as_mut().ok_or_else(|| "not playing".to_owned())
-    }
-
-    fn connect(&mut self, addr: &str) -> Result<Connection, String> {
-        let start = std::time::Instant::now();
-        loop {
-            if let Some(child) = self.child.as_mut()
-                && let Ok(Some(status)) = child.try_wait()
-            {
-                return Err(format!("the game exited before serving ({status})"));
-            }
-            if let Ok(stream) = std::net::TcpStream::connect(addr) {
-                let _ = stream.set_nodelay(true);
-                let writer = stream.try_clone().map_err(|e| e.to_string())?;
-                return Ok(Connection {
-                    reader: std::io::BufReader::new(stream),
-                    writer,
-                    next: 0,
+    /// How the game ended, if it did (its window was closed, it crashed).
+    fn ended(&mut self) -> Option<String> {
+        let child = self.child.as_mut()?;
+        // The connection closes a moment before the process is gone.
+        for _ in 0..20 {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Some(if status.success() {
+                    "the game quit".into()
+                } else {
+                    format!(
+                        "the game crashed ({status}); its output is in the terminal the editor runs in"
+                    )
                 });
             }
-            if start.elapsed() > self.connect_timeout {
-                return Err(format!("the game did not serve {addr} in time"));
-            }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(25));
         }
+        None
+    }
+
+    fn conn(&mut self) -> Result<&mut Connection, String> {
+        let why = if self.starting.is_some() {
+            "the game is still being built or started"
+        } else {
+            "not playing"
+        };
+        self.conn.as_mut().ok_or_else(|| why.to_owned())
+    }
+
+    /// Tries once to reach the game being started. `Ok(false)`: not yet.
+    fn try_connect(&mut self) -> Result<bool, String> {
+        let Some(starting) = &self.starting else {
+            return Ok(self.conn.is_some());
+        };
+        if let Some(child) = self.child.as_mut()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            return Err(format!(
+                "the game did not build or start ({status}): Code > Check lists build errors, and its output is in the terminal the editor runs in"
+            ));
+        }
+        let Ok(stream) = std::net::TcpStream::connect(&starting.addr) else {
+            if starting.since.elapsed() > self.connect_timeout {
+                return Err(format!("the game did not serve {} in time", starting.addr));
+            }
+            return Ok(false);
+        };
+        let _ = stream.set_nodelay(true);
+        let writer = stream.try_clone().map_err(|e| e.to_string())?;
+        self.conn = Some(Connection {
+            reader: std::io::BufReader::new(stream),
+            writer,
+            next: 0,
+        });
+        let paused = self.starting.take().is_some_and(|s| s.paused);
+        if paused {
+            self.set_paused(true)?;
+        }
+        Ok(true)
     }
 }
 
@@ -332,7 +587,11 @@ impl PlayHost for ProcessPlay {
             a.replace("{scene}", &file.display().to_string())
                 .replace("{addr}", &addr)
         };
-        let child = std::process::Command::new(fill(program))
+        let mut command = std::process::Command::new(fill(program));
+        if !self.windowed {
+            command.env("QUASAR_HEADLESS", "1");
+        }
+        let child = command
             .args(args.iter().map(fill))
             .current_dir(&self.dir)
             .stdin(std::process::Stdio::null())
@@ -340,18 +599,35 @@ impl PlayHost for ProcessPlay {
             .map_err(|e| format!("{program}: {e}"))?;
         self.child = Some(child);
         self.scene_file = Some(file);
-        match self.connect(&addr) {
-            Ok(conn) => self.conn = Some(conn),
-            Err(e) => {
-                self.stop();
-                return Err(e);
+        self.tick = 0;
+        self.starting = Some(Starting {
+            addr,
+            since: std::time::Instant::now(),
+            paused: false,
+        });
+        // A window goes on; `advance` finishes the start.
+        while !self.windowed {
+            match self.try_connect() {
+                Ok(true) => return self.advance(0.0),
+                Ok(false) => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => {
+                    self.stop();
+                    return Err(e);
+                }
             }
         }
-        self.tick = 0;
-        self.advance(0.0)
+        Ok(())
+    }
+
+    fn starting(&self) -> bool {
+        self.starting.is_some()
     }
 
     fn set_paused(&mut self, paused: bool) -> Result<(), String> {
+        if let Some(starting) = &mut self.starting {
+            starting.paused = paused;
+            return Ok(());
+        }
         let cmd = if paused { "freeze" } else { "unfreeze" };
         self.conn()?.call(serde_json::json!({ "cmd": cmd }))?;
         self.advance(0.0)
@@ -367,8 +643,14 @@ impl PlayHost for ProcessPlay {
 
     fn advance(&mut self, _seconds: f64) -> Result<(), String> {
         self.reload_if_changed()?;
+        if !self.try_connect()? {
+            return Ok(());
+        }
         // The game keeps its own time; read where it is.
-        let r = self.conn()?.call(serde_json::json!({"cmd": "tick"}))?;
+        let r = match self.conn()?.call(serde_json::json!({"cmd": "tick"})) {
+            Ok(r) => r,
+            Err(e) => return Err(self.ended().unwrap_or(e)),
+        };
         self.tick = r["tick"].as_u64().unwrap_or(self.tick);
         Ok(())
     }
@@ -378,17 +660,24 @@ impl PlayHost for ProcessPlay {
     }
 
     fn capture(&mut self) -> Result<Scene, String> {
+        if self.starting.is_some() {
+            return self.scene.clone().ok_or_else(|| "not playing".into());
+        }
         let v = self.conn()?.query("scene.capture", Value::Null)?;
         serde_json::from_value(v).map_err(|e| format!("play process scene: {e}"))
     }
 
     fn stop(&mut self) {
-        if let Some(mut conn) = self.conn.take() {
-            let _ = conn.call(serde_json::json!({"cmd": "quit"}));
-        }
+        self.starting = None;
+        // A game that answers gets to shut down; a build or a hung game is
+        // stopped at once.
+        let quits = self
+            .conn
+            .take()
+            .is_some_and(|mut conn| conn.call(serde_json::json!({"cmd": "quit"})).is_ok());
         if let Some(mut child) = self.child.take() {
             let start = std::time::Instant::now();
-            while start.elapsed() < Duration::from_secs(5) {
+            while quits && start.elapsed() < Duration::from_secs(5) {
                 if let Ok(Some(_)) = child.try_wait() {
                     break;
                 }
@@ -409,6 +698,16 @@ impl PlayHost for ProcessPlay {
             .query("scene.inspect", serde_json::json!({ "id": id }))
             .ok()?;
         serde_json::from_value(v).ok()
+    }
+
+    fn input(&mut self, commands: &[InputCommand]) -> Result<(), String> {
+        self.conn()?
+            .call(serde_json::json!({"cmd": "input", "events": commands}))
+            .map(|_| ())
+    }
+
+    fn set_windowed(&mut self, windowed: bool) {
+        self.windowed = windowed;
     }
 }
 

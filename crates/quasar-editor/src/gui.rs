@@ -443,6 +443,37 @@ fn rgba(c: [u8; 4]) -> Color {
     Color(c)
 }
 
+/// Says what the game could not draw (a missing file, a value it refuses)
+/// along the bottom of the viewport `r`, wrapped to its width.
+fn paint_problem(canvas: &mut Canvas, r: quasar_ui::Rect, problem: &str) {
+    const SCALE: f32 = 2.0;
+    const LINE: f32 = 9.0 * SCALE;
+    let columns = (((r.width - 24.0) / (6.0 * SCALE)) as usize).max(16);
+    let mut lines = vec![String::new()];
+    for word in problem.to_uppercase().split_whitespace() {
+        let line = lines.last_mut().expect("never empty");
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > columns {
+            lines.push(word.to_owned());
+        } else {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+    }
+    lines.truncate(4);
+    let height = LINE * lines.len() as f32 + 12.0;
+    let top = r.y + r.height - height;
+    canvas.rect(
+        Rect::new(r.x, top, r.width, height),
+        Color([40, 16, 14, 225]),
+    );
+    for (i, line) in lines.iter().enumerate() {
+        let y = top + 7.0 + LINE * i as f32;
+        canvas.text([r.x + 12.0, y], line, SCALE, Color([255, 150, 130, 255]));
+    }
+}
+
 /// Draws [`ViewPaint`]s onto a canvas ([`ViewPaint::Image`]s are left
 /// out; see [`draw_view_paint_with`]).
 pub fn draw_view_paint(canvas: &mut Canvas, paint: &[ViewPaint]) {
@@ -864,11 +895,14 @@ impl WorkbenchView {
                 bench.code().term_node(),
             ),
         };
+        // Playing, the viewport is the game's screen: no grid, markers or
+        // tool drawing over it.
+        let game = editor.shows_game();
         // Tools' drawing: solid boxes go to the GPU scene pass, the rest
         // onto the canvas (the viewport is in the main window only).
         let (solids, tool_paint): (Vec<_>, Vec<_>) = bench
             .view(editor)
-            .filter(|_| float.is_none())
+            .filter(|_| float.is_none() && !game)
             .map(|view| bench.tool_paint(editor, &view))
             .unwrap_or_default()
             .into_iter()
@@ -934,6 +968,20 @@ impl WorkbenchView {
                     Rect::new(r.x, r.y, r.width, r.height),
                     rgba(crate::view::BACKGROUND),
                 );
+                if game && let Some((sprite, true)) = scene {
+                    canvas.sprite(sprite);
+                    if bench.game_takes_input(editor) {
+                        canvas.outline_rect(
+                            Rect::new(r.x, r.y, r.width, r.height),
+                            2.0,
+                            Color([90, 150, 235, 255]),
+                        );
+                    }
+                    if let Some(problem) = &problem {
+                        paint_problem(canvas, r, problem);
+                    }
+                    return;
+                }
                 match scene {
                     // The game's frame, with a fainter grid over it.
                     Some((sprite, true)) => {
@@ -968,12 +1016,7 @@ impl WorkbenchView {
                 };
                 canvas.text([r.x + 8.0, r.y + 8.0], mode, 1.0, rgba(crate::view::LABEL));
                 if let Some(problem) = &problem {
-                    canvas.text(
-                        [r.x + 8.0, r.y + 22.0],
-                        &format!("GAME VIEW: {problem}").to_uppercase(),
-                        1.0,
-                        Color([255, 140, 120, 255]),
-                    );
+                    paint_problem(canvas, r, problem);
                 }
             }
         });
@@ -1115,6 +1158,94 @@ struct WorkbenchApp {
     floats: BTreeMap<u32, FloatWindow>,
     /// This frame's redraw is for floating windows only.
     floats_only: bool,
+    /// The running game got this window's input last frame.
+    game_input: bool,
+    /// The game has the mouse (hidden and locked).
+    game_mouse: bool,
+}
+
+/// What the person did this frame, for the game running in the viewport at
+/// `view` (window pixels): the game's window is the viewport, so the
+/// pointer is relative to its corner and clicks elsewhere are left out. The
+/// editor keeps F1 and its play keys, F5 to F8.
+pub fn play_commands(
+    input: &quasar_input::FrameInput,
+    view: quasar_ui::Rect,
+) -> Vec<quasar_input::InputCommand> {
+    use quasar_input::{InputCommand as C, InputEvent as E, KeyState};
+    let kept = |key: Key| matches!(key, Key::F1 | Key::F5 | Key::F6 | Key::F7 | Key::F8);
+    let inside = |(x, y): (f64, f64)| view.contains(quasar_ui::Vec2::new(x as f32, y as f32));
+    let local = |(x, y): (f64, f64)| (x - f64::from(view.x), y - f64::from(view.y));
+    let mut out = Vec::new();
+    let (mut moved, mut button_down) = (false, false);
+    for event in input.events() {
+        match event {
+            E::Key {
+                key, state, text, ..
+            } => {
+                if key.is_some_and(kept) {
+                    continue;
+                }
+                if let Some(key) = key {
+                    out.push(match state {
+                        KeyState::Pressed => C::Press(*key),
+                        KeyState::Repeat => C::Repeat(*key),
+                        KeyState::Released => C::Release(*key),
+                    });
+                }
+                out.extend(text.clone().map(C::Text));
+            }
+            E::Text(text) => out.push(C::Text(text.clone())),
+            E::MouseButton {
+                button,
+                pressed,
+                position,
+                ..
+            } => {
+                let at = position.or(input.cursor_physical());
+                if !pressed {
+                    out.push(C::MouseUp(*button));
+                } else if at.is_some_and(inside) {
+                    button_down = true;
+                    let (x, y) = local(at.expect("checked"));
+                    out.push(C::Cursor(x, y));
+                    out.push(C::MouseDown(*button));
+                }
+            }
+            E::Scroll { lines, pixels, .. } if input.cursor_physical().is_some_and(inside) => {
+                // About 16 pixels to a line, for touchpads.
+                out.push(C::Scroll(
+                    lines.0 + pixels.0 / 16.0,
+                    lines.1 + pixels.1 / 16.0,
+                ));
+            }
+            E::CursorMoved { .. } | E::CursorLeft => moved = true,
+            _ => {}
+        }
+    }
+    // The pointer keeps moving outside while a button is held (a drag).
+    let dragging = button_down
+        || [
+            quasar_input::MouseButton::Left,
+            quasar_input::MouseButton::Right,
+            quasar_input::MouseButton::Middle,
+        ]
+        .into_iter()
+        .any(|b| input.mouse_held(b));
+    match input.cursor_physical() {
+        // Left alone, so an agent that plays along can point too.
+        _ if !moved => {}
+        Some(at) if inside(at) || dragging => {
+            let (x, y) = local(at);
+            out.push(C::Cursor(x, y));
+        }
+        _ => out.push(C::CursorLeave),
+    }
+    let motion = input.relative_motion();
+    if motion != (0.0, 0.0) {
+        out.push(C::Motion(motion.0, motion.1));
+    }
+    out
 }
 
 /// An OS window showing floating panels.
@@ -1170,11 +1301,24 @@ fn shortcut_keys() -> &'static [(Key, String)] {
 /// Keyboard chords for [`Workbench::shortcut`] pressed this frame, as
 /// [`crate::workbench::normalize_chord`] writes them (`ctrl+alt+shift+k`).
 fn chords(input: &quasar_input::FrameInput) -> Vec<String> {
-    let m = input.modifiers();
-    shortcut_keys()
+    use quasar_input::{InputEvent, KeyState};
+    let keys = shortcut_keys();
+    // The modifiers each key was pressed with: on a slow frame both may be
+    // up again by now.
+    input
+        .events()
         .iter()
-        .filter(|(k, _)| input.pressed(*k))
-        .map(|(_, name)| {
+        .filter_map(|event| {
+            let InputEvent::Key {
+                key: Some(key),
+                state: KeyState::Pressed,
+                modifiers: m,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            let (_, name) = keys.iter().find(|(k, _)| k == key)?;
             let mut chord = String::new();
             if m.control || m.super_key {
                 chord.push_str("ctrl+");
@@ -1186,12 +1330,50 @@ fn chords(input: &quasar_input::FrameInput) -> Vec<String> {
                 chord.push_str("shift+");
             }
             chord.push_str(name);
-            chord
+            Some(chord)
         })
         .collect()
 }
 
 impl WorkbenchApp {
+    /// Gives the running game this frame's input when it is the one played,
+    /// the viewport's size, and the mouse if it asked for it.
+    fn feed_game(&mut self, context: &mut AppContext<'_>) {
+        let handle = self.handle.clone();
+        let mut editor = handle.lock();
+        let play = editor.state().play;
+        let takes = context.focused && self.bench.game_takes_input(&editor);
+        let mut wants_mouse = false;
+        if play.mode != crate::PlayMode::Stopped
+            && !play.process
+            && let Some(view) = self.bench.viewport_rect()
+            && let Some(host) = editor.play_host()
+        {
+            host.set_view((view.width as u32, view.height as u32), takes);
+            let sent = if takes {
+                host.input(&play_commands(context.input, view))
+            } else if self.game_input {
+                host.input(&[quasar_input::InputCommand::ReleaseAll])
+            } else {
+                Ok(())
+            };
+            if let Err(e) = sent {
+                self.bench.set_status(e);
+            }
+            wants_mouse = takes && host.wants_mouse();
+        }
+        self.game_input = takes;
+        if wants_mouse != self.game_mouse
+            && let Some(window) = context.window
+        {
+            self.game_mouse = wants_mouse;
+            if let Err(e) = window.capture_cursor(wants_mouse) {
+                self.bench
+                    .set_status(format!("the game cannot have the mouse: {e}"));
+            }
+        }
+    }
+
     /// Opens a window for each new float, closes windows of floats that
     /// went, and runs each floating window's frame. True to quit.
     fn update_floats(&mut self, context: &mut AppContext<'_>, editor: &mut Editor) -> bool {
@@ -1417,8 +1599,14 @@ impl Application for WorkbenchApp {
 
     fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, GuiError> {
         let started = std::time::Instant::now();
-        // Remote requests and play mode first, then the person's input.
+        // The game's input, remote requests and play mode first, then the
+        // person's input for the editor.
+        self.feed_game(context);
+        let ended = self.handle.lock().play_error().is_some();
         self.control.frame(context.timing.frame_elapsed);
+        if !ended && let Some(why) = self.handle.lock().play_error() {
+            self.bench.set_status(format!("Play stopped: {why}"));
+        }
         if self.control.exit_requested().is_some() {
             return Ok(Flow::Exit);
         }
@@ -1729,6 +1917,7 @@ pub(crate) fn system_clipboard() -> crate::code_panel::SharedClipboard {
 /// over remote control while it is open (`options.listen`).
 pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
     let handle = EditorHandle::new(editor);
+    handle.lock().set_windowed(true);
     let title = {
         let e = handle.lock();
         match &e.state().scene_path {
@@ -1779,6 +1968,8 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
             mono: Some(mono),
             floats: BTreeMap::new(),
             floats_only: false,
+            game_input: false,
+            game_mouse: false,
         },
         config,
     )

@@ -10,3 +10,6 @@ description = "The project template's game: a library with the game's plugin, an
 [dependencies]
 quasar = { workspace = true, features = ["desktop", "multi_threaded", "components", "math", "scene", "tools", "render", "png", "vulkan"] }
 serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

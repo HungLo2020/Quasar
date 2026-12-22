@@ -440,6 +440,108 @@ impl FrameInput {
         self.consumed.clear();
     }
 
+    /// Whether this frame holds anything that lasts one frame: a press,
+    /// release, repeat, text, scrolling, mouse motion or event.
+    pub fn has_transient(&self) -> bool {
+        !self.pressed.is_empty()
+            || !self.released.is_empty()
+            || !self.repeated.is_empty()
+            || !self.events.is_empty()
+            || !self.text.is_empty()
+            || self.relative_motion != (0.0, 0.0)
+            || self.scroll_lines != (0.0, 0.0)
+            || self.scroll_pixels != (0.0, 0.0)
+            || self.actions.values().any(|a| a.pressed || a.released)
+    }
+
+    /// Adds what lasted one frame in the earlier frame `earlier`: its
+    /// presses, releases, repeats, text, scrolling, motion and events, ahead
+    /// of this frame's own. Held values stay this frame's.
+    pub fn prepend_transient(&mut self, earlier: &Self) {
+        self.pressed.extend(earlier.pressed.iter().copied());
+        self.released.extend(earlier.released.iter().copied());
+        self.repeated.extend(earlier.repeated.iter().copied());
+        for (name, action) in &earlier.actions {
+            if action.pressed || action.released {
+                let state = self.actions.entry(name.clone()).or_default();
+                state.pressed |= action.pressed;
+                state.released |= action.released;
+            }
+        }
+        self.relative_motion.0 += earlier.relative_motion.0;
+        self.relative_motion.1 += earlier.relative_motion.1;
+        self.scroll_lines.0 += earlier.scroll_lines.0;
+        self.scroll_lines.1 += earlier.scroll_lines.1;
+        self.scroll_pixels.0 += earlier.scroll_pixels.0;
+        self.scroll_pixels.1 += earlier.scroll_pixels.1;
+        self.text.insert_str(0, &earlier.text);
+        self.events.splice(0..0, earlier.events.iter().cloned());
+        let excess = self
+            .events
+            .len()
+            .saturating_sub(crate::event::MAX_PENDING_EVENTS);
+        self.events.drain(..excess);
+    }
+
+    /// Adds another source of the same frame's input, such as scripted
+    /// input on top of the window's: held buttons and edges of both, the
+    /// larger action and axis values, and `other`'s pointer when it has one.
+    pub fn merge(&mut self, other: &Self) {
+        self.prepend_transient(other);
+        self.held.extend(other.held.iter().copied());
+        for (name, action) in &other.actions {
+            let state = self.actions.entry(name.clone()).or_default();
+            if action.value.abs() > state.value.abs() {
+                state.value = action.value;
+            }
+        }
+        for (axis, value) in &other.gamepad_axes {
+            let current = self.gamepad_axes.entry(*axis).or_default();
+            if value.abs() > current.abs() {
+                *current = *value;
+            }
+        }
+        if other.cursor_physical.is_some() {
+            self.cursor_physical = other.cursor_physical;
+        }
+        if !other.preedit.is_empty() {
+            self.preedit.clone_from(&other.preedit);
+            self.preedit_cursor = other.preedit_cursor;
+        }
+        self.modifiers = self.modifiers | other.modifiers;
+    }
+
+    /// Consumes here everything a consumer took from `other`, a copy of this
+    /// frame that was handed out separately.
+    pub fn consume_as(&mut self, other: &Self) {
+        let consumed = &other.consumed;
+        if consumed.all {
+            self.consume_all();
+            return;
+        }
+        for name in &consumed.actions {
+            self.consume_action(name);
+        }
+        for button in &consumed.buttons {
+            self.consume_button(*button);
+        }
+        if consumed.keyboard {
+            self.consume_keyboard();
+        }
+        if consumed.pointer {
+            self.consume_pointer();
+        }
+        if consumed.text {
+            self.consume_text();
+        }
+        if consumed.relative_motion {
+            self.consume_relative_motion();
+        }
+        if consumed.scroll {
+            self.consume_scroll();
+        }
+    }
+
     pub fn apply_consumption(&self, state: &mut InputState) {
         if self.consumed.all {
             state.consume_edges();

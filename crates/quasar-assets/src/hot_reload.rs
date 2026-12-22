@@ -30,6 +30,8 @@ impl WatchBatch {
 }
 
 /// Watches one filesystem root and maps events to a virtual mount prefix.
+/// Only changes are reported: reading a file or listing a folder is not one,
+/// so loading what a batch names never causes another batch.
 pub struct AssetWatcher {
     root: std::path::PathBuf,
     prefix: Option<AssetPath>,
@@ -75,17 +77,25 @@ impl AssetWatcher {
         let (sender, events): (SyncSender<_>, Receiver<_>) = sync_channel(queue_capacity);
         let dropped = Arc::new(AtomicU64::new(0));
         let callback_dropped = Arc::clone(&dropped);
-        let mut watcher = notify::recommended_watcher(move |event| {
-            if let Err(TrySendError::Full(_)) = sender.try_send(event) {
-                callback_dropped.fetch_add(1, Ordering::Relaxed);
-            }
-        })
-        .map_err(|error| {
-            AssetError::new(
-                AssetErrorKind::Configuration,
-                format!("create asset watcher: {error}"),
-            )
-        })?;
+        let mut watcher =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                use notify::event::{AccessKind, AccessMode, EventKind};
+                if let Ok(event) = &event
+                    && let EventKind::Access(kind) = event.kind
+                    && kind != AccessKind::Close(AccessMode::Write)
+                {
+                    return;
+                }
+                if let Err(TrySendError::Full(_)) = sender.try_send(event) {
+                    callback_dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+            .map_err(|error| {
+                AssetError::new(
+                    AssetErrorKind::Configuration,
+                    format!("create asset watcher: {error}"),
+                )
+            })?;
         watcher
             .watch(&root, RecursiveMode::Recursive)
             .map_err(|error| {

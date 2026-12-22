@@ -4,6 +4,38 @@
 (`quasar-scene`) and nothing else needs it: games that never open an
 editor never link it.
 
+## Working without the editor
+
+The editor is never required. A project made entirely in it is an ordinary
+Cargo project of Rust source and text files, and everything below works in
+a checkout where the editor was never built:
+
+| Task | Without the editor |
+|---|---|
+| Run the game | `cargo run` (from anywhere in the project) |
+| Change a scene | edit `scenes/*.scene.json` in any text editor; the format is in [scenes](scenes.md) |
+| Add a component or system | add a file under `game/src/components/` or `game/src/systems/` and list it in the folder's `mod.rs` |
+| Check a scene | `cargo run -- --ticks 1` loads it and names the first mistake |
+| See a scene | `cargo run -- --screenshot shot.png` |
+| Play it from a script or agent | `cargo run -- --remote 127.0.0.1:7777`, then [remote control](tools.md#remote-control) |
+| List the game's options | `cargo run -- --help` |
+| Build the finished game | `cargo build --release`, then copy the program with `scenes/` and `assets/` beside it |
+
+Nothing the editor saves is binary or private to it:
+
+| File | Format |
+|---|---|
+| Scenes and prefabs (`.scene.json`) | JSON, one field per line, in a stable order |
+| Tile maps (`.tmj`, `.tilemap.json`), voxel structures (`.structure.json`), brush maps, animation clips (`.clip.json`) | JSON |
+| Project settings (`quasar.toml`) | TOML |
+| Code | Rust source |
+| Recovery copies and the reload session (`.quasar/`) | the same JSON; safe to delete, ignored by git |
+
+It works the other way too: the window has no powers of its own. Whatever a
+menu, button or drag does to a project is a named action that a script, the
+command line, remote control or an AI agent can perform (next sections; a
+test checks every menu item).
+
 ## Projects: the editor is a binary your game builds
 
 A game made from `templates/game` (copy of `examples/editor-hello`) is a
@@ -66,6 +98,23 @@ without it from the folder name), `--quasar-tag TAG`, `--quasar-branch
 BRANCH` or `--quasar-path DIR`, and `--no-git`. The template is built into
 the editor, so it needs no network beyond Cargo's own. Inside the project,
 `cargo editor` opens the editor directly.
+
+### Finished builds
+
+`cargo editor build [--out DIR]` (File > Build finished game, or the action
+`build.game {out?, wait?}`) runs `cargo build --release` and puts the
+program in `dist/` with the asset folder and the main scene's folder beside
+it. That folder runs from anywhere and holds no trace of the editor. By
+hand it is the same two steps:
+
+```sh
+cargo build --release
+mkdir -p dist && cp -r target/release/mygame assets scenes dist/
+```
+
+The game finds its files with `quasar::runtime::game_dir`: beside the
+program first (or in `../Resources`, for a macOS app), then in the project
+it was built from, then in the working directory.
 
 ## Writing the game's code
 
@@ -182,8 +231,10 @@ same through remote control.
   components; values must deserialize as the Rust type, exactly as they
   will when the scene is instantiated. Registered defaults feed "add
   component".
-* `DataSchema`: `{"components": {"Name": default}}`, values checked to
-  have the default's shape. Tools without the game's Rust types (the
+* `DataSchema`: `{"components": {"Name": default}, "choices":
+  {"Light.kind": ["directional", "point", "spot"]}}`, values checked to
+  have the default's shape and fields with choices to hold one of them.
+  `cargo editor schema` writes it for a game. Tools without the game's Rust types (the
   command line) use it.
 * `OpenSchema`: anything goes.
 
@@ -199,14 +250,14 @@ toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
 |---|---|
 | Scene | node tree with folding and a filter; `+ Node` adds a child of the selection; right-click for Duplicate, Delete, Hide, Lock, Focus |
 | Viewport | grid, node markers, parent links and labels (on a dark backing; nearest and selected labels win, crowded ones move down a line or hide); click to select (Shift/Ctrl toggles), drag gizmo handles, right-drag orbits, middle-drag (or Shift+right) pans, wheel zooms |
-| Inspector | the primary selection's name and components as a property grid (vectors, colours, numbers, text, assets; rotations as Euler degrees), every field of each component with defaults filled in for fields the scene file leaves out; **Add component** opens a menu of the components the node doesn't have yet; remove component |
-| Assets | the asset folder as tiles with PNG thumbnails: double-click a folder to enter it or a scene to instance it; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and References (see Assets below) |
+| Inspector | the primary selection's name and components as a property grid (vectors, colours, numbers, text, assets, enums as dropdowns; rotations as Euler degrees). Leaving a field applies what was typed, Esc drops it;, every field of each component with defaults filled in for fields the scene file leaves out; **Add component** opens a menu of the components the node doesn't have yet; remove component |
+| Assets | the asset folder as tiles with PNG thumbnails: double-click a folder to enter it, or a model, picture or scene to add it to the scene; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and Find uses (see Assets below) |
 | Console | the action log (follows new lines; long arguments shortened; panel moves and tab switches left out), and a line that runs typed actions (`camera.zoom factor=0.5` or JSON) |
 | History | the undo stack with Undo / Redo |
 | Profiler | window frame times, how many frames drew, and the latest actions with their times |
 | Memory | heap in use and at peak, allocation count, scene size, undo depth |
 
-Shortcuts: Ctrl+Z, Ctrl+Shift+Z (or Ctrl+Y), Ctrl+S, Ctrl+D, Ctrl+A,
+Shortcuts: Ctrl+Z, Ctrl+Shift+Z (or Ctrl+Y), Ctrl+O (open a scene), Ctrl+S, Ctrl+D, Ctrl+A,
 Delete, Esc, W / E / R (gizmo mode), F (focus), F5 to F8 (play controls),
 Ctrl+Shift+P or F1 (command palette). Your own bindings come first (see
 below).
@@ -382,14 +433,16 @@ agent alike:
 
 | Action | What it does |
 |---|---|
-| `asset.instance {path, id?, parent?, at?}` | adds a node that instances the scene `path` (as a child of `parent`), placed at world point `at`, and selects it; one undoable edit |
-| `asset.references {path}` | every component field, instance and override in the open scene and in the project's other scene files that names `path` (or a file inside the folder `path`) |
+| `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, a picture (`.png`) a `Sprite` one unit tall in its own proportions, a scene a prefab instance |
+| `asset.references {path}` | every component field, instance and override in the open scene and in the project's other scene files that names `path` (or a file inside the folder `path`), as an asset reference or as plain text (`Mesh.texture`) |
 | `asset.rename {from, to}` | renames a file or folder on disk and rewrites every reference to it: other scene files are rewritten on disk, and the open scene changes as one undoable edit. It refuses a missing source, an existing target and a folder moved into itself |
 
 Dropping a tile is one of these actions: in the viewport it is
 `asset.instance` at the point under the cursor on the ground plane, on a
 tree row it is `asset.instance` with that node as `parent`, and on an
-inspector field it is an `edit` that sets `{"$asset": path}`. The panel
+inspector field it is an `edit` that sets the path in whatever form the field
+takes: text (`Mesh.texture`), `{"$asset": path}`, or the option that holds a
+file (`Mesh.shape` becomes `{"model": path}`). The panel
 watches the asset folder (`quasar_assets::AssetWatcher`) and refreshes
 when files change on disk. The `assets` test is the gate: it renames a
 texture and a folder that are used by two scenes and checks that both
@@ -544,22 +597,46 @@ is the document, the play world is dropped on `stop`). In a project's
 editor (`quasar_editor::run(MyGame)`, where the plugin is `Clone`) the play
 world is a fresh `quasar-runtime` app with the game's plugin, built from the
 edited scene and run in the editor's frames; `pause` freezes its clock and
-`step` runs exact ticks. While playing, the viewport and Inspector show the
+`step` runs exact ticks. While playing, the Inspector shows the
 play world's values (`Editor::live_scene`, `editor.inspect` adds `live`),
 and scene edits are refused. `stop {"keep": true}` writes the play world's
 changed values back as one undoable edit.
 
+While it plays, the viewport is the game: its own camera, HUD and window
+size (`play.view {view: "game"}`; `"scene"` shows the play world through
+the editor's camera instead, as do the Game view / Scene view buttons).
+The game has the keyboard and mouse, marked by a blue outline, until you
+click outside it (`play.focus {focused}`); F1 and F5 to F8 stay with the
+editor. A game that captures the cursor gets it, and raw mouse motion.
+A game that panics or quits ends play with the reason on the status line,
+in `editor.state` (`play_error`) and in the log; the editor and the scene
+are not touched.
+
+Agents and scripts play with `play.input {events}`, the same input lines as
+[remote control](tools.md#playing-the-game) and test scripts:
+
+```text
+play
+play.input events=["press KeyD"]
+play.input events=["tap Space", "motion 40 0"]
+play.input events="release KeyD"
+stop
+```
+
 `play {"process": true}` runs the game as its own process instead, so a
 crash or hitch in the game never takes the editor down and it runs exactly
-as it ships. The command comes from `quasar.toml`:
+as it ships, in its own window (without one when the editor has none:
+it sets `QUASAR_HEADLESS`). The command comes from `quasar.toml`:
 
 ```toml
 play_command = ["cargo", "run", "-p", "mygame", "--", "--scene", "{scene}", "--remote", "{addr}"]
 ```
 
 The editor writes the scene to a temporary file, fills in `{scene}` and
-`{addr}`, starts the command in the project folder and drives the game over
-remote control (`freeze`, `unfreeze`, `step`, `tick`, and the
+`{addr}`, starts the command in the project folder (the window stays usable
+while it compiles; the status line and `play_starting` in `editor.state` say
+so) and drives the game over
+remote control (`freeze`, `unfreeze`, `step`, `tick`, `input`, and the
 `scene.capture` / `scene.inspect` queries that
 `quasar_scene::remote::SceneRemotePlugin` adds). The template's
 `game/src/main.rs` shows the `--remote` mode a game needs. The `play` gate

@@ -34,6 +34,12 @@ pub struct Modifiers {
 }
 
 impl Modifiers {
+    /// Whether a key pressed now is a command (Ctrl+S, Cmd+C), not typing.
+    /// Ctrl+Alt is AltGr on Windows, which types.
+    pub fn is_command(self) -> bool {
+        (self.control || self.super_key) && !self.alt
+    }
+
     pub const NONE: Self = Self {
         shift: false,
         control: false,

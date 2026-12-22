@@ -12,12 +12,13 @@
 //! same scene. Only view details (tree folding, scroll positions, the
 //! open menu) stay inside the workbench.
 use crate::action::{ActionRequest, EditorAction, SelectMode};
+use crate::choices;
 use crate::code_panel::KeyFocus;
 use crate::plugin::PanelItem;
-use crate::state::{CameraState, GizmoMode, GizmoSpace, PlayMode, ViewMode};
+use crate::state::{CameraState, GizmoMode, GizmoSpace, PlayMode, PlayState, PlayView, ViewMode};
 use crate::view::{self, GizmoDrag, GizmoHandle, ViewCamera, ViewPaint};
 use crate::xform::{self, Xform};
-use crate::{AssetBrowser, EditCommand, Editor};
+use crate::{AssetBrowser, EditCommand, Editor, Placeable};
 use quasar_ui::CursorHint;
 use quasar_ui::dock::{DockArea, DockAreaEvent, DockAxis, DockFrame, DockLayout, DockNode};
 use quasar_ui::menu::{ContextMenu, Menu, MenuBar, MenuEvent, MenuItem};
@@ -279,10 +280,11 @@ impl RedrawGate {
 /// The status line after an action worked.
 fn done_text(action: &str) -> String {
     match action {
-        "play" => "Playing on a copy of the scene: Stop puts it back".into(),
-        "pause" => "Paused".into(),
+        "play" => "Playing on a copy of the scene: Stop (F8) puts it back".into(),
+        "pause" => "Paused: F5 goes on, F7 runs one tick".into(),
         "step" => "Stepped one tick".into(),
         "stop" => "Stopped".into(),
+        "play.focus" => "Playing".into(),
         "scene.save" | "code.save" => "Saved".into(),
         _ => format!("{action}: done"),
     }
@@ -441,6 +443,9 @@ pub struct Workbench {
     tree_scroll: usize,
     /// An action's arguments being filled in (a dialog).
     form: Option<crate::form::Form>,
+    /// The action that was held back because it drops unsaved changes, and
+    /// the scene revision it was asked at.
+    discard_asked: Option<(&'static str, u64)>,
     /// The form field that had focus, kept across rebuilds.
     form_focus: usize,
     component_index: usize,
@@ -476,6 +481,8 @@ pub struct Workbench {
     code: crate::code_panel::CodePanels,
     /// The pointer at the last update.
     last_pointer: Option<Vec2>,
+    /// The running game had the keyboard last frame.
+    play_focused: bool,
     /// [`crate::code_panel::CodePanels::ui_key`] when last built.
     code_key: u64,
     /// The main window's panel last under the pointer (outside menus):
@@ -574,6 +581,7 @@ impl Workbench {
             tree_rows: Vec::new(),
             tree_scroll: 0,
             form: None,
+            discard_asked: None,
             form_focus: 0,
             component_index: 0,
             asset_index: 0,
@@ -601,6 +609,7 @@ impl Workbench {
             code: Default::default(),
             code_key: 0,
             last_pointer: None,
+            play_focused: false,
             last_panel: None,
             floats: Vec::new(),
             current_float: None,
@@ -833,8 +842,11 @@ impl Workbench {
         self.rect = rect;
         self.scale = scale;
         self.ensure_built(editor, measure);
+        self.sync_play_focus(editor, input);
         let sanitized;
-        let input = if self.code.focus != KeyFocus::None && !self.ui_field_focused() {
+        let input = if self.game_takes_input(editor)
+            || (self.code.focus != KeyFocus::None && !self.ui_field_focused())
+        {
             let mut i = input.clone();
             strip_keys(&mut i);
             sanitized = i;
@@ -842,7 +854,9 @@ impl Workbench {
         } else {
             input
         };
+        let field = self.ui.focused();
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
+        self.leave_field(editor, field, input);
         self.code_pointer(editor, &frame.events);
         self.continue_drag(editor, input);
         if input.cancel && self.dock.cancel_drag() {
@@ -1019,8 +1033,15 @@ impl Workbench {
         if let Some(view) = self.view(editor)
             && view.rect.contains(point)
         {
-            if item.scene {
-                let at = view::ground_point(&view, p);
+            if self.placeable(&item) {
+                let mut at = view::ground_point(&view, p);
+                if view.mode == ViewMode::ThreeD
+                    && Placeable::of(&item.path) == Some(Placeable::Picture)
+                    && let Some(at) = &mut at
+                {
+                    // Stand the picture (one unit tall) on the ground.
+                    at[1] += 0.5;
+                }
                 let action = EditorAction::AssetInstance {
                     path: item.path,
                     id: None,
@@ -1034,7 +1055,7 @@ impl Workbench {
         if let Some(tree) = self.part("tree")
             && tree.contains(point)
         {
-            if item.scene {
+            if self.placeable(&item) {
                 let h = self.theme.row_height * self.scale;
                 let row = ((p[1] - tree.y) / h).floor().max(0.0) as usize + self.tree_scroll();
                 let parent = self.tree_rows.get(row).map(|r| r.id.clone());
@@ -1050,18 +1071,41 @@ impl Workbench {
         }
         let field = self.parts.grids.iter().find_map(|g| {
             g.rows().find_map(|r| {
-                let fits = matches!(r.value, PropertyValue::Asset(_) | PropertyValue::Text(_));
                 let node = g.editor_node(&r.path)?;
-                (fits && self.node_rect(node)?.contains(point)).then(|| r.path.clone())
+                self.node_rect(node)?
+                    .contains(point)
+                    .then(|| (r.path.clone(), r.value.clone()))
             })
         });
-        if let Some(address) = field {
-            let command = EditCommand::SetField {
-                address,
-                value: json!({ "$asset": item.path }),
-            };
-            self.perform_action(editor, EditorAction::Edit(command));
+        let Some((address, value)) = field else {
+            return;
+        };
+        match asset_edit(editor, &address, &value, &item.path) {
+            Some((address, value)) => {
+                self.perform_action(
+                    editor,
+                    EditorAction::Edit(EditCommand::SetField { address, value }),
+                );
+            }
+            None => {
+                let field = address.rsplit(':').next().unwrap_or(&address);
+                self.status = format!("{field} doesn't take a file");
+                self.generation += 1;
+            }
         }
+    }
+
+    /// Whether the asset can be added to the scene; says why not.
+    fn placeable(&mut self, item: &AssetItem) -> bool {
+        let ok = Placeable::of(&item.path).is_some();
+        if !ok {
+            self.status = format!(
+                "{} can't be added to the scene (models, .png pictures and scenes can)",
+                item.path
+            );
+            self.generation += 1;
+        }
+        ok
     }
 
     /// The gizmo handle under the pointer.
@@ -1266,6 +1310,10 @@ impl Workbench {
             .and_then(|id| self.ui.node(id))
             .is_some_and(|n| matches!(n.widget, Widget::TextInput { .. }));
         let chord = normalize_chord(chord).unwrap_or_else(|_| chord.to_ascii_lowercase());
+        // Saving or playing includes the field being typed into.
+        if matches!(chord.as_str(), "ctrl+s" | "f5" | "f7") {
+            self.commit_field(editor, self.ui.focused());
+        }
         if self.form.is_some() {
             // The dialog owns the keyboard: Escape cancels, the rest types.
             if chord == "escape" {
@@ -1311,6 +1359,10 @@ impl Workbench {
             "ctrl+z" => Some(EditorAction::Undo {}),
             "ctrl+shift+z" | "ctrl+y" => Some(EditorAction::Redo {}),
             "ctrl+s" => Some(EditorAction::SceneSave { path: None }),
+            "ctrl+o" => {
+                self.run(editor, Command::Form("scene.open".into()));
+                return std::mem::take(&mut self.out);
+            }
             "ctrl+shift+r" => {
                 self.perform(editor, ActionRequest::new("editor.reload", json!({})));
                 return std::mem::take(&mut self.out);
@@ -1361,6 +1413,18 @@ impl Workbench {
             self.generation += 1;
             return;
         };
+        if action == "scene.open"
+            && let Some(root) = editor.project_root()
+        {
+            let scenes: Vec<String> = crate::refs::scene_files(root)
+                .iter()
+                .filter_map(|p| p.strip_prefix(root).ok())
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .collect();
+            if !scenes.is_empty() {
+                form = form.with_choices("path", scenes);
+            }
+        }
         if action == "code.field.add" {
             let mut components = editor.schema().components();
             components.retain(|c| !BUILT_IN_COMPONENTS.contains(&c.as_str()));
@@ -1382,6 +1446,22 @@ impl Workbench {
         self.form = Some(form);
         self.form_focus = 0;
         self.generation += 1;
+    }
+
+    /// Whether an action may replace the open scene: not when that loses
+    /// unsaved changes, unless it is asked for a second time.
+    fn may_replace_scene(&mut self, editor: &Editor, action: &'static str) -> bool {
+        let asked = (action, editor.session().revision());
+        if !editor.session().is_dirty() || self.discard_asked == Some(asked) {
+            self.discard_asked = None;
+            return true;
+        }
+        self.discard_asked = Some(asked);
+        self.status =
+            "the scene has unsaved changes: save it (Ctrl+S), or choose this again to drop them"
+                .into();
+        self.generation += 1;
+        false
     }
 
     /// The open form, if any.
@@ -1500,6 +1580,9 @@ impl Workbench {
     /// keyboard. Returns true when they were taken; the window then skips
     /// its own shortcuts for them.
     pub fn keys(&mut self, editor: &mut Editor, keys: &[crate::keys::KeyPress]) -> bool {
+        if self.game_takes_input(editor) {
+            return true;
+        }
         if keys.is_empty()
             || self.palette.is_some()
             || self.form.is_some()
@@ -1518,6 +1601,94 @@ impl Workbench {
         }
         self.refresh_code_key(editor);
         taken
+    }
+
+    /// Whether the window's keys and mouse go to the game running in the
+    /// viewport: it was given them (by Play, a click into it, or the
+    /// `play.focus` action) and nothing of the editor's is open over it.
+    pub fn game_takes_input(&self, editor: &Editor) -> bool {
+        editor.state().play.takes_input()
+            && self.palette.is_none()
+            && self.form.is_none()
+            && self.menubar.open.is_none()
+            && self.context.is_none()
+            && !self.ui_field_focused()
+    }
+
+    /// Hands the keyboard over when the game got it, and takes it back at
+    /// a click outside the viewport.
+    fn sync_play_focus(&mut self, editor: &mut Editor, input: &UiInput) {
+        let focused = editor.state().play.takes_input();
+        if focused && !self.play_focused {
+            self.ui.focus(None);
+            if self.code.focus != KeyFocus::None {
+                self.code.focus = KeyFocus::None;
+                self.generation += 1;
+            }
+        }
+        self.play_focused = focused;
+        let pressed = input.primary_pressed || input.secondary.pressed || input.middle.pressed;
+        let outside = match (input.pointer, self.viewport_rect()) {
+            (Some(p), Some(r)) => !r.contains(p),
+            // Another window, or no viewport on screen.
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if focused && pressed && outside {
+            self.play_focused = false;
+            self.perform_action(editor, EditorAction::PlayFocus { focused: false });
+        }
+    }
+
+    /// Applies what was typed into the inspector field `id` as Enter would.
+    fn commit_field(&mut self, editor: &mut Editor, id: Option<NodeId>) {
+        let Some(id) = id else { return };
+        let inspector =
+            Some(id) == self.parts.name || self.parts.grids.iter().any(|g| g.owns_text(id));
+        let Some(node) = self.ui.node(id).filter(|n| n.edited && inspector) else {
+            return;
+        };
+        let Widget::TextInput { text, .. } = &node.widget else {
+            return;
+        };
+        let text = text.clone();
+        self.ui.set_edited(id, false);
+        self.handle(
+            editor,
+            &UiEvent::Submitted { id, text },
+            quasar_ui::Modifiers::default(),
+        );
+    }
+
+    /// Ends typing into `field`, which had the keyboard before this
+    /// frame's input, when it lost it or the person clicked elsewhere. What
+    /// was typed is applied; Escape drops it.
+    fn leave_field(&mut self, editor: &mut Editor, field: Option<NodeId>, input: &UiInput) {
+        let Some(id) = field.filter(|_| self.palette.is_none() && self.form.is_none()) else {
+            return;
+        };
+        if !matches!(
+            self.ui.node(id).map(|n| &n.widget),
+            Some(Widget::TextInput { .. })
+        ) {
+            return;
+        }
+        let left = self.ui.focused() != field;
+        let pressed = input.primary_pressed || input.secondary.pressed || input.middle.pressed;
+        let elsewhere = pressed
+            && match (input.pointer, self.node_rect(id)) {
+                (Some(p), Some(r)) => !r.contains(p),
+                _ => false,
+            };
+        if input.cancel {
+            self.ui.set_edited(id, false);
+            self.generation += 1;
+        } else if left || elsewhere {
+            self.commit_field(editor, field);
+            if !left {
+                self.ui.focus(None);
+            }
+        }
     }
 
     /// The code editor and terminal panels.
@@ -1655,9 +1826,13 @@ impl Workbench {
         self.sync_layout(editor);
         self.ensure_built(editor, measure);
         // While the code editor or terminal has the keyboard, keys reach
-        // them through [`Workbench::keys`], not the widgets' focus.
+        // them through [`Workbench::keys`], not the widgets' focus. A game
+        // that takes input gets it from the window.
+        self.sync_play_focus(editor, input);
         let sanitized;
-        let input = if self.code.focus != KeyFocus::None && !self.ui_field_focused() {
+        let input = if self.game_takes_input(editor)
+            || (self.code.focus != KeyFocus::None && !self.ui_field_focused())
+        {
             let mut i = input.clone();
             strip_keys(&mut i);
             sanitized = i;
@@ -1665,7 +1840,9 @@ impl Workbench {
         } else {
             input
         };
+        let field = self.ui.focused();
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
+        self.leave_field(editor, field, input);
         self.code_pointer(editor, &frame.events);
         self.continue_drag(editor, input);
         if input.cancel && self.dock.cancel_drag() {
@@ -1746,7 +1923,21 @@ impl Workbench {
         };
         let play = match editor.state().play.mode {
             PlayMode::Stopped => String::new(),
-            PlayMode::Playing => format!("   playing, tick {}", editor.state().play.tick),
+            _ if editor.play_starting() => {
+                "   building and starting the game (Stop cancels)...".into()
+            }
+            PlayMode::Playing => {
+                let hint = if editor.state().play.process {
+                    ": play in the game's own window"
+                } else if self.game_takes_input(editor) {
+                    ": keys and mouse go to the game, click outside it to edit"
+                } else if editor.state().play.view == PlayView::Game {
+                    ": click the view to play"
+                } else {
+                    ""
+                };
+                format!("   playing, tick {}{hint}", editor.state().play.tick)
+            }
             PlayMode::Paused => format!("   paused, tick {}", editor.state().play.tick),
         };
         format!("{}{dirty}{play}   |   {}", scene, self.status)
@@ -2006,7 +2197,7 @@ impl Workbench {
                     Some(i) if i.folder => {
                         self.perform_action(editor, EditorAction::AssetsFolder { path: i.path });
                     }
-                    Some(i) if i.scene => self.run(editor, Command::Instance),
+                    Some(_) => self.run(editor, Command::Instance),
                     _ => {}
                 }
             }
@@ -2033,6 +2224,8 @@ impl Workbench {
                 }
             }
             UiEvent::TextChanged { id, text } if p.form_inputs.iter().any(|(n, _)| n == id) => {
+                // The form holds the text, not the field.
+                self.ui.set_edited(*id, false);
                 let i = p.form_inputs.iter().find(|(n, _)| n == id).unwrap().1;
                 if let Some(f) = self.form.as_mut().and_then(|f| f.fields.get_mut(i)) {
                     f.text = text.clone();
@@ -2054,6 +2247,7 @@ impl Workbench {
                 self.submit_form(editor);
             }
             UiEvent::TextChanged { id, text } if Some(*id) == p.palette_input => {
+                self.ui.set_edited(*id, false);
                 self.palette = Some(text.clone());
                 self.generation += 1;
             }
@@ -2102,7 +2296,11 @@ impl Workbench {
                     self.viewport_press(editor, *button, *position, *modifiers);
                 }
             }
-            UiEvent::Scrolled { id, delta, .. } if Some(*id) == p.viewport && delta.y != 0.0 => {
+            UiEvent::Scrolled { id, delta, .. }
+                if Some(*id) == p.viewport
+                    && delta.y != 0.0
+                    && !plays_in_view(&editor.state().play) =>
+            {
                 self.perform_action(editor, view::wheel_zoom(delta.y));
             }
             _ => {}
@@ -2120,6 +2318,15 @@ impl Workbench {
             return;
         };
         let p = [view.rect.x + local.x, view.rect.y + local.y];
+        // The viewport is the game's screen: a click gives it the keyboard,
+        // and picks nothing.
+        if plays_in_view(&editor.state().play) {
+            let play = editor.state().play;
+            if play.mode == PlayMode::Playing && !play.focused {
+                self.perform_action(editor, EditorAction::PlayFocus { focused: true });
+            }
+            return;
+        }
         match button {
             PointerButton::Primary if editor.state().tool.is_some() => {
                 self.drag = Some(Drag::Tool {
@@ -2156,7 +2363,11 @@ impl Workbench {
 
     fn run(&mut self, editor: &mut Editor, command: Command) {
         match command {
-            Command::Act(request) => self.perform(editor, request),
+            Command::Act(request) => {
+                if request.action != "scene.new" || self.may_replace_scene(editor, "scene.new") {
+                    self.perform(editor, request);
+                }
+            }
             Command::Tab(panel) => self.show_panel(editor, &panel),
             Command::TogglePanel(panel) => {
                 if self.dock.is_open(&panel) {
@@ -2218,7 +2429,11 @@ impl Workbench {
                 self.commit_layout(editor);
             }
             Command::Palette => self.open_palette(),
-            Command::Form(action) => self.open_form(editor, &action),
+            Command::Form(action) => {
+                if action != "scene.open" || self.may_replace_scene(editor, "scene.open") {
+                    self.open_form(editor, &action);
+                }
+            }
             Command::FormSubmit => self.submit_form(editor),
             Command::FormCancel => {
                 self.form = None;
@@ -2235,6 +2450,9 @@ impl Workbench {
             Command::Quit => self.out.quit = true,
             Command::AddNode => {
                 let id = self.text_of(self.parts.new_node).trim().to_owned();
+                if let Some(input) = self.parts.new_node {
+                    self.ui.set_edited(input, false);
+                }
                 let parent = editor.state().primary().map(str::to_owned);
                 let mut args = json!({"components": {}});
                 // A transform, so the node shows in the viewport: the
@@ -2311,9 +2529,12 @@ impl Workbench {
                 let Some(item) = self.asset_items.get(self.asset_index).cloned() else {
                     return;
                 };
-                if !item.scene {
-                    self.status = "choose a scene asset to instance".into();
+                if item.folder {
+                    self.status = "choose a model, picture or scene to add".into();
                     self.generation += 1;
+                    return;
+                }
+                if !self.placeable(&item) {
                     return;
                 }
                 let parent = editor.state().primary().map(str::to_owned);
@@ -2336,6 +2557,9 @@ impl Workbench {
                     return;
                 };
                 let text = self.text_of(self.parts.rename).trim().to_owned();
+                if let Some(input) = self.parts.rename {
+                    self.ui.set_edited(input, false);
+                }
                 if text.is_empty() {
                     self.status = "type the new name first".into();
                     self.generation += 1;
@@ -2528,23 +2752,48 @@ impl Workbench {
             .filter_map(|e| Some((e.id, self.ui.list_scroll(e.id)?)))
             .filter(|(_, scroll)| *scroll > 0)
             .collect();
-        let open_select = self.ui.open_select();
         let console_follow = self
             .parts
             .console_list
             .is_none_or(|id| self.ui.list_at_end(id));
-        self.build(editor, measure);
+        let old_parts = std::mem::take(&mut self.parts);
+        let old = self.build(editor, measure);
         self.built = Some(key);
         self.ui.layout(self.rect, self.scale, Edges::ZERO, measure);
+        // The person's click, drag or half-typed text goes on in the new
+        // panels: they are rebuilt often, on every tick while playing.
+        for (name, node) in &self.parts.named {
+            let name = match name.as_str() {
+                "input:name" => format!("{name}:{}", editor.state().primary().unwrap_or("")),
+                _ => name.clone(),
+            };
+            if self.ui.key(*node).is_none() && self.ui.node_with_key(&name).is_none() {
+                let _ = self.ui.set_key(*node, Some(name));
+            }
+        }
+        self.ui.carry_from(&old);
+        for grid in &mut self.parts.grids {
+            for old in &old_parts.grids {
+                grid.carry_from(old);
+            }
+        }
         for (id, scroll) in list_scrolls {
             let _ = self.ui.set_list_scroll(id, scroll);
         }
-        self.ui.set_open_select(open_select);
         if console_follow && let Some(id) = self.parts.console_list {
             let _ = self.ui.set_list_scroll(id, usize::MAX);
         }
+        let focused = self.ui.focused();
         if let Some(input) = self.parts.palette_input {
-            self.ui.focus(Some(input));
+            if focused != Some(input) {
+                self.ui.focus(Some(input));
+            }
+        } else if self
+            .parts
+            .form_inputs
+            .iter()
+            .any(|(id, _)| focused == Some(*id))
+        {
         } else if let Some((input, _)) = self
             .parts
             .form_inputs
@@ -2556,7 +2805,8 @@ impl Workbench {
         }
     }
 
-    fn build(&mut self, editor: &Editor, measure: &dyn TextMeasure) {
+    /// Builds the panels into a new [`Ui`] and returns the old one.
+    fn build(&mut self, editor: &Editor, measure: &dyn TextMeasure) -> Ui {
         let old = std::mem::replace(&mut self.ui, Ui::new(self.theme.clone()));
         if let Some(shared) = &self.code.clipboard {
             self.ui
@@ -2801,6 +3051,23 @@ impl Workbench {
                 false,
                 act(EditorAction::Stop { keep: false }),
             );
+            if play != PlayMode::Stopped && !state.play.process {
+                let shown = group(ui);
+                for (label, view) in [
+                    ("Game view", PlayView::Game),
+                    ("Scene view", PlayView::Scene),
+                ] {
+                    toggle(
+                        ui,
+                        &mut parts,
+                        shown,
+                        label,
+                        label,
+                        state.play.view == view,
+                        act(EditorAction::PlayView { view }),
+                    );
+                }
+            }
             add(
                 ui,
                 tools,
@@ -2981,6 +3248,7 @@ impl Workbench {
             }
         }
         self.parts = parts;
+        old
     }
 }
 
@@ -3011,6 +3279,7 @@ fn build_form(
         Layer::Overlay,
         true,
     );
+    ui.set_modal(Some(backdrop));
     let _ = ui.set_style(
         backdrop,
         Some(NodeStyle::filled(quasar_ui::Color::rgba(0, 0, 0, 110))),
@@ -3138,6 +3407,7 @@ fn build_recovery(
         Layer::Overlay,
         true,
     );
+    ui.set_modal(Some(backdrop));
     let _ = ui.set_style(
         backdrop,
         Some(NodeStyle::filled(quasar_ui::Color::rgba(0, 0, 0, 110))),
@@ -3253,7 +3523,11 @@ fn menus(view: ViewMode, panels: &[(String, bool)], maximized: bool, floating: b
                         path: None,
                     }),
                 ),
+                MenuItem::new("Open scene...", "ui:form:scene.open").shortcut("Ctrl+O"),
                 MenuItem::new("Save", a(EditorAction::SceneSave { path: None })).shortcut("Ctrl+S"),
+                MenuItem::new("Save as...", "ui:form:scene.save"),
+                MenuItem::new("Build finished game", format!("ui:show:{CODE}:build.game"))
+                    .separated(),
                 MenuItem::new("Quit", "ui:quit").separated(),
             ],
         ),
@@ -3359,6 +3633,19 @@ fn menus(view: ViewMode, panels: &[(String, bool)], maximized: bool, floating: b
                 MenuItem::new("Pause", a(EditorAction::Pause {})).shortcut("F6"),
                 MenuItem::new("Step", a(EditorAction::Step { ticks: 1 })).shortcut("F7"),
                 MenuItem::new("Stop", a(EditorAction::Stop { keep: false })).shortcut("F8"),
+                MenuItem::new(
+                    "Show the game's view",
+                    a(EditorAction::PlayView {
+                        view: PlayView::Game,
+                    }),
+                )
+                .separated(),
+                MenuItem::new(
+                    "Show the scene view",
+                    a(EditorAction::PlayView {
+                        view: PlayView::Scene,
+                    }),
+                ),
             ],
         ),
         Menu::new("Window", window),
@@ -3637,12 +3924,7 @@ fn build_panel(
             parts.named.push(("button:Rename".into(), b));
             let tools = add(ui, content, hstack(4.0, Edges::ZERO), line);
             let inst = cmd(parts, Command::Instance);
-            let b = add(
-                ui,
-                tools,
-                button("Instance in scene", inst),
-                LayoutItem::fill(),
-            );
+            let b = add(ui, tools, button("Add to scene", inst), LayoutItem::fill());
             accent_button(ui, b);
             parts.named.push(("button:Instance".into(), b));
             let a = cmd(parts, Command::AssetReferences);
@@ -4161,12 +4443,16 @@ fn build_inspector(
         let filled;
         let value = match editor.schema().default_value(component) {
             Some(default) if live.is_none() => {
-                filled = with_defaults(default, value);
+                filled = if editor.schema().normalize(component, value).is_some() {
+                    choices::complete(editor.schema(), component, value)
+                } else {
+                    choices::with_defaults(default, value)
+                };
                 &filled
             }
             _ => value,
         };
-        let rows = property_rows(&id, component, value);
+        let rows = property_rows(editor.schema(), &id, component, value);
         if let Ok(grid) = PropertyGrid::build(ui, content, rows, label_width, row) {
             parts.grids.push(grid);
         }
@@ -4218,30 +4504,51 @@ const BUILT_IN_COMPONENTS: &[&str] = &[
     "Text",
 ];
 
-/// `value` with every field of `default` it leaves out filled in (nested
-/// objects too).
-fn with_defaults(default: Value, value: &Value) -> Value {
-    match (default, value) {
-        (Value::Object(mut base), Value::Object(fields)) => {
-            for (key, field) in fields {
-                let merged = match base.remove(key) {
-                    Some(d) => with_defaults(d, field),
-                    None => field.clone(),
-                };
-                base.insert(key.clone(), merged);
-            }
-            Value::Object(base)
-        }
-        (_, value) => value.clone(),
-    }
-}
-
 /// Inspector rows for a component value. Paths are field addresses
 /// (`node:Component.field`); `Transform.rotation` shows as Euler degrees
 /// under the path `node:Transform.rotation#euler`.
-pub fn property_rows(node: &str, component: &str, value: &Value) -> Vec<PropertyRow> {
-    fn walk(prefix: &str, key: &str, value: &Value, depth: usize, out: &mut Vec<PropertyRow>) {
+///
+/// A field with a fixed set of options (an enum) shows as a dropdown, and
+/// an option's data (`Mesh.shape`'s model file) as a row under it.
+pub fn property_rows(
+    schema: &dyn crate::Schema,
+    node: &str,
+    component: &str,
+    value: &Value,
+) -> Vec<PropertyRow> {
+    /// The options of the field at a path inside the component.
+    type Options<'a> = &'a dyn Fn(&str) -> Vec<String>;
+    fn walk(
+        options: Options<'_>,
+        prefix: &str,
+        key: &str,
+        value: &Value,
+        depth: usize,
+        out: &mut Vec<PropertyRow>,
+    ) {
         let path = format!("{prefix}.{key}");
+        if value.is_string() || matches!(value, Value::Object(o) if o.len() == 1) {
+            let field = path.split_once(':').map_or("", |(_, p)| p);
+            let field = field.split_once('.').map_or("", |(_, p)| p);
+            let options_here = options(field);
+            if let Some((selected, data)) = choices::selected(&options_here, value) {
+                let name = options_here[selected].clone();
+                let mut r = PropertyRow::new(
+                    path.clone(),
+                    key,
+                    PropertyValue::Choice {
+                        options: options_here,
+                        selected,
+                    },
+                );
+                r.depth = depth;
+                out.push(r);
+                if let Some(data) = data {
+                    walk(options, &path, &name, data, depth + 1, out);
+                }
+                return;
+            }
+        }
         let mut push = |v: PropertyValue| {
             let mut r = PropertyRow::new(path.clone(), key, v);
             r.depth = depth;
@@ -4273,7 +4580,7 @@ pub fn property_rows(node: &str, component: &str, value: &Value) -> Vec<Property
             Value::Object(o) if !o.is_empty() && depth < 6 => {
                 push(PropertyValue::ReadOnly(String::new()));
                 for (k, v) in o {
-                    walk(&path, k, v, depth + 1, out);
+                    walk(options, &path, k, v, depth + 1, out);
                 }
             }
             other => push(PropertyValue::ReadOnly(other.to_string())),
@@ -4303,7 +4610,14 @@ pub fn property_rows(node: &str, component: &str, value: &Value) -> Vec<Property
                     out.push(r);
                     continue;
                 }
-                walk(&prefix, k, v, 0, &mut out);
+                walk(
+                    &|path| schema.choices(component, value, path),
+                    &prefix,
+                    k,
+                    v,
+                    0,
+                    &mut out,
+                );
             }
         }
         other => {
@@ -4317,6 +4631,58 @@ pub fn property_rows(node: &str, component: &str, value: &Value) -> Vec<Property
         }
     }
     out
+}
+
+/// The field and value that select `option` at an address, with `data` as
+/// the option's text (see [`choices::choose`]).
+fn choice_edit(
+    editor: &Editor,
+    address: &str,
+    option: &str,
+    data: Option<&str>,
+) -> Option<(String, Value)> {
+    let (id, path) = address.split_once(':')?;
+    let (component, field) = path.split_once('.')?;
+    let value = editor.scene().node(id)?.components.get(component)?;
+    let (field, value) = choices::choose(editor.schema(), component, value, field, option, data)?;
+    Some((format!("{id}:{component}.{field}"), value))
+}
+
+/// The edit that puts the asset `file` in the field at `address`, whose
+/// row shows `value`: a path as text, an asset reference where the
+/// component wants one, or the option that takes a file (a mesh's
+/// `model`).
+fn asset_edit(
+    editor: &Editor,
+    address: &str,
+    value: &PropertyValue,
+    file: &str,
+) -> Option<(String, Value)> {
+    let reference = json!({ "$asset": file });
+    match value {
+        PropertyValue::Asset(_) => Some((address.to_owned(), reference)),
+        PropertyValue::Text(_) => {
+            let (id, path) = address.split_once(':')?;
+            let (component, field) = path.split_once('.').unwrap_or((path, ""));
+            let current = editor.scene().node(id)?.components.get(component)?;
+            let full = choices::complete(editor.schema(), component, current);
+            let accepts = |new: &Value| {
+                choices::with(&full, field, new.clone())
+                    .is_some_and(|v| editor.schema().check(component, &v).is_ok())
+            };
+            let text = json!(file);
+            let value = if accepts(&text) || !accepts(&reference) {
+                text
+            } else {
+                reference
+            };
+            Some((address.to_owned(), value))
+        }
+        PropertyValue::Choice { options, .. } => options
+            .iter()
+            .find_map(|option| choice_edit(editor, address, option, Some(file))),
+        _ => None,
+    }
 }
 
 /// The request an inspector edit makes: an `edit` action setting the field.
@@ -4340,7 +4706,10 @@ pub fn property_request(
         PropertyValue::Bool(b) => json!(b),
         PropertyValue::Text(t) => json!(t),
         PropertyValue::Asset(a) => json!({ "$asset": a }),
-        PropertyValue::Choice { selected, .. } => json!(selected),
+        PropertyValue::Choice { options, selected } => {
+            let (address, value) = choice_edit(editor, address, options.get(*selected)?, None)?;
+            return Some(EditorAction::Edit(EditCommand::SetField { address, value }).into());
+        }
         PropertyValue::Numbers { values, .. } if euler => {
             let e = [0, 1, 2].map(|i| values.get(i).copied().unwrap_or(0.0) as f32);
             let q = xform::quat_from_euler_degrees(e);
@@ -4461,6 +4830,11 @@ fn text_input(text: &str, placeholder: &str) -> Widget {
 }
 
 /// Clears the keyboard part of `input`, leaving pointer and modifiers.
+/// The viewport is the screen of the game that plays inside the editor.
+fn plays_in_view(play: &PlayState) -> bool {
+    play.mode != PlayMode::Stopped && !play.process && play.view == PlayView::Game
+}
+
 fn strip_keys(input: &mut UiInput) {
     input.up = false;
     input.down = false;
@@ -4482,4 +4856,46 @@ fn strip_keys(input: &mut UiInput) {
     input.paste = false;
     input.page_up = false;
     input.page_down = false;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quasar_scene::Scene;
+
+    /// The window has no powers of its own: every menu item that changes
+    /// the project performs a named action, which scripts, the command line
+    /// and agents can perform too. Only arranging the window itself is not.
+    #[test]
+    fn every_menu_item_is_an_action_anyone_can_perform() {
+        let mut editor =
+            Editor::new(Scene::new("s"), std::sync::Arc::new(crate::OpenSchema), ".").unwrap();
+        crate::code::install(&mut editor).unwrap();
+        crate::reload::install(&mut editor).unwrap();
+        let known: Vec<String> = editor.actions().into_iter().map(|a| a.name).collect();
+        let panels = [("Scene".to_owned(), true)];
+        for menu in menus(ViewMode::ThreeD, &panels, false, true) {
+            for item in menu.items {
+                let command = Command::from_text(&item.command)
+                    .unwrap_or_else(|| panic!("{}: {}", item.label, item.command));
+                let action = match command {
+                    Command::Act(r) | Command::ShowAct(_, r) => r.action,
+                    Command::Form(action) => action,
+                    Command::Tab(_)
+                    | Command::TogglePanel(_)
+                    | Command::Maximize
+                    | Command::Float
+                    | Command::DockAll
+                    | Command::ResetLayout
+                    | Command::Palette
+                    | Command::Quit => continue,
+                    other => panic!("{}: {other:?} has no action", item.label),
+                };
+                // The terminal's come from a feature this editor may lack.
+                if !action.starts_with("terminal.") {
+                    assert!(known.contains(&action), "{}: {action}", item.label);
+                }
+            }
+        }
+    }
 }

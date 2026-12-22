@@ -216,6 +216,18 @@ pub enum PlayMode {
     Paused,
 }
 
+/// What the viewport shows while the game plays inside the editor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayView {
+    /// The game as the player sees it: its own camera and nothing of the
+    /// editor's.
+    #[default]
+    Game,
+    /// The running scene through the editor's camera, with its markers.
+    Scene,
+}
+
 /// Play-mode state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -225,4 +237,27 @@ pub struct PlayState {
     pub tick: u64,
     /// The game runs as its own process.
     pub process: bool,
+    /// What the viewport shows; kept from one play to the next.
+    pub view: PlayView,
+    /// The window's keyboard and mouse go to the game.
+    pub focused: bool,
+}
+
+impl PlayState {
+    /// Nothing plays; the chosen view stays.
+    pub fn stopped(&self) -> Self {
+        Self {
+            view: self.view,
+            ..Self::default()
+        }
+    }
+
+    /// The person plays in the viewport: the window's keyboard and mouse
+    /// belong to the game.
+    pub fn takes_input(&self) -> bool {
+        self.focused
+            && self.mode == PlayMode::Playing
+            && !self.process
+            && self.view == PlayView::Game
+    }
 }

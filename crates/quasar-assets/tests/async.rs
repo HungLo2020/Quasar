@@ -248,6 +248,19 @@ fn watcher_reports_changed_virtual_paths() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(seen, "watcher did not report the changed file");
+
+    // Loading what changed is not a change: no endless reloads.
+    std::thread::sleep(Duration::from_millis(100));
+    watcher.poll();
+    std::fs::create_dir(directory.path().join("sub")).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!watcher.poll().is_empty());
+    std::fs::read(directory.path().join("watched.txt")).unwrap();
+    let _ = std::fs::read_dir(directory.path().join("sub"))
+        .unwrap()
+        .count();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(watcher.poll().is_empty());
 }
 
 #[cfg(feature = "hot-reload")]

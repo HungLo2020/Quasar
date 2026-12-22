@@ -1,3 +1,5 @@
 /target/
+# The finished game (`cargo editor build`).
+/dist/
 # Editor recovery copies of unsaved documents.
 /.quasar/

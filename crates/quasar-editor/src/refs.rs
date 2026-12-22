@@ -1,9 +1,11 @@
 //! Asset references in scenes: finding them and renaming assets with every
 //! reference fixed.
 //!
-//! A scene refers to an asset in two ways: a value `{"$asset": "path"}`
-//! anywhere inside a component (or a prefab override), and a prefab
-//! instance's `scene` path. Paths are relative to the asset root, with `/`
+//! A scene refers to an asset in three ways: a value `{"$asset": "path"}`
+//! anywhere inside a component (or a prefab override), a plain string that
+//! is the file's whole path (`Mesh.texture`, `{"model": "ship.glb"}`,
+//! `Sprite.image`), and a prefab instance's `scene` path. The `Text`
+//! component's words are never taken for a path. Paths are relative to the asset root, with `/`
 //! separators. Renaming a folder renames every path under it.
 use crate::command::EditCommand;
 use quasar_scene::Scene;
@@ -36,8 +38,18 @@ pub fn renamed(path: &str, from: &str, to: &str) -> Option<String> {
 fn asset_of(v: &Value) -> Option<&str> {
     match v {
         Value::Object(o) if o.len() == 1 => o.get("$asset")?.as_str(),
+        // A field that takes a path as text. Only a file name counts, so a
+        // word that happens to be a folder's name is left alone.
+        Value::String(s) if s.rsplit('/').next()?.contains('.') => Some(s),
         _ => None,
     }
+}
+
+/// Whether `component` (or an override's key, `node:Component.field`)
+/// holds words to show, not paths.
+fn is_words(component: &str) -> bool {
+    let name = component.rsplit(':').next().unwrap_or(component);
+    name.split('.').next() == Some("Text")
 }
 
 fn find(v: &Value, asset: &str, place: &str, node: &str, out: &mut Vec<Reference>) {
@@ -70,7 +82,7 @@ fn find(v: &Value, asset: &str, place: &str, node: &str, out: &mut Vec<Reference
 pub fn references(scene: &Scene, asset: &str) -> Vec<Reference> {
     let mut out = Vec::new();
     for node in &scene.nodes {
-        for (name, value) in &node.components {
+        for (name, value) in node.components.iter().filter(|(n, _)| !is_words(n)) {
             find(value, asset, name, &node.id, &mut out);
         }
         if let Some(instance) = &node.instance {
@@ -81,7 +93,7 @@ pub fn references(scene: &Scene, asset: &str) -> Vec<Reference> {
                     path: instance.scene.clone(),
                 });
             }
-            for (key, value) in &instance.overrides {
+            for (key, value) in instance.overrides.iter().filter(|(k, _)| !is_words(k)) {
                 find(value, asset, &format!("override {key}"), &node.id, &mut out);
             }
         }
@@ -89,12 +101,15 @@ pub fn references(scene: &Scene, asset: &str) -> Vec<Reference> {
     out
 }
 
-/// Rewrites `{"$asset"}` values under `v`; returns how many changed.
+/// Rewrites asset paths under `v`; returns how many changed.
 pub fn rewrite_value(v: &mut Value, from: &str, to: &str) -> usize {
     if let Some(p) = asset_of(v) {
         return match renamed(p, from, to) {
             Some(new) => {
-                *v = serde_json::json!({ "$asset": new });
+                *v = match v {
+                    Value::String(_) => Value::String(new),
+                    _ => serde_json::json!({ "$asset": new }),
+                };
                 1
             }
             None => 0,
@@ -111,16 +126,20 @@ pub fn rewrite_value(v: &mut Value, from: &str, to: &str) -> usize {
 pub fn rename_in_scene(scene: &mut Scene, from: &str, to: &str) -> usize {
     let mut n = 0;
     for node in &mut scene.nodes {
-        for value in node.components.values_mut() {
-            n += rewrite_value(value, from, to);
+        for (name, value) in &mut node.components {
+            if !is_words(name) {
+                n += rewrite_value(value, from, to);
+            }
         }
         if let Some(instance) = &mut node.instance {
             if let Some(new) = renamed(&instance.scene, from, to) {
                 instance.scene = new;
                 n += 1;
             }
-            for value in instance.overrides.values_mut() {
-                n += rewrite_value(value, from, to);
+            for (key, value) in &mut instance.overrides {
+                if !is_words(key) {
+                    n += rewrite_value(value, from, to);
+                }
             }
         }
     }
@@ -131,7 +150,7 @@ pub fn rename_in_scene(scene: &mut Scene, from: &str, to: &str) -> usize {
 pub fn rename_commands(scene: &Scene, from: &str, to: &str) -> Vec<EditCommand> {
     let mut out = Vec::new();
     for node in &scene.nodes {
-        for (name, value) in &node.components {
+        for (name, value) in node.components.iter().filter(|(n, _)| !is_words(n)) {
             let mut v = value.clone();
             if rewrite_value(&mut v, from, to) > 0 {
                 out.push(EditCommand::SetComponent {
@@ -148,7 +167,7 @@ pub fn rename_commands(scene: &Scene, from: &str, to: &str) -> Vec<EditCommand> 
                     scene: Some(new),
                 });
             }
-            for (key, value) in &instance.overrides {
+            for (key, value) in instance.overrides.iter().filter(|(k, _)| !is_words(k)) {
                 let mut v = value.clone();
                 if rewrite_value(&mut v, from, to) > 0 {
                     out.push(EditCommand::SetOverride {
@@ -227,6 +246,15 @@ mod tests {
         let mut v = json!({"list": [{"$asset": "props/a.png"}, {"$asset": "other.png"}], "n": 3});
         assert_eq!(rewrite_value(&mut v, "props", "models"), 1);
         assert_eq!(v["list"][0], json!({"$asset": "models/a.png"}));
+        // Plain paths, as Quasar's own components have them.
+        let mut v =
+            json!({"shape": {"model": "props/a.glb"}, "texture": "props/a.png", "tag": "props"});
+        assert_eq!(rewrite_value(&mut v, "props", "models"), 2);
+        assert_eq!(
+            v,
+            json!({"shape": {"model": "models/a.glb"}, "texture": "models/a.png", "tag": "props"})
+        );
+        assert!(is_words("sign:Text.text") && is_words("Text") && !is_words("a:Mesh.texture"));
         assert!(clean_asset_path("../x").is_err());
         assert_eq!(clean_asset_path("/a/b.png/").unwrap(), "a/b.png");
     }

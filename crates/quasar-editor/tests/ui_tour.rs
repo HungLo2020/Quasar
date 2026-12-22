@@ -109,6 +109,13 @@ impl Tour {
         self.pointer(at, false, false, false);
     }
 
+    /// Lets a double click's time pass.
+    fn wait(&mut self) {
+        for _ in 0..60 {
+            self.pointer(Vec2::new(1.0, 959.0), false, false, false);
+        }
+    }
+
     /// Presses on `part` and moves to `to` without releasing.
     fn hold_drag(&mut self, part: &str, to: Vec2) {
         let from = self.at(part);
@@ -152,6 +159,7 @@ fn tour() {
     t.click("menu:View");
     // Drag the Terminal tab to the right edge of the window.
     t.click("tab:Terminal");
+    t.wait();
     t.hold_drag("tab:Terminal", Vec2::new(1592.0, 480.0));
     t.shot("04-drag-to-right-edge");
     t.release(Vec2::new(1592.0, 480.0));

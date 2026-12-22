@@ -1,12 +1,14 @@
 //! The app builder and its frame loop.
 
 use crate::clock::{Clock, FramePlanner, FrameTime, TimeSource};
+use crate::input::Input as InputResource;
 use quasar_ecs::message::{MessageRegistry, message_update_system};
 use quasar_ecs::prelude::*;
 use quasar_ecs::schedule::{
     InternedScheduleLabel, ScheduleConfigs, ScheduleLabel, SingleThreadedExecutor,
 };
 use quasar_ecs::system::ScheduleSystem;
+use quasar_input::FrameInput;
 use std::any::type_name;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -222,6 +224,21 @@ pub struct App {
     started: bool,
     shut_down: bool,
     last_instant: Option<Instant>,
+    tick_input: TickInput,
+}
+
+/// Presses and other one-frame input waiting for the next tick: at a tick
+/// rate below the frame rate most frames run no tick, and a press in one of
+/// them must still reach tick systems, once.
+#[derive(Default)]
+struct TickInput {
+    waiting: FrameInput,
+    /// How long `waiting` has waited.
+    age: Duration,
+    /// Ticks run this frame.
+    ticks: u32,
+    /// The frame's own input, while a tick sees a different one.
+    frame: Option<FrameInput>,
 }
 
 impl Default for App {
@@ -232,13 +249,15 @@ impl Default for App {
 
 impl App {
     /// An app with the standard schedules, a 20 Hz [`Clock`], a real-time
-    /// [`TimeSource`], [`FrameTime`], [`AppExit`] and [`Role::Standalone`].
+    /// [`TimeSource`], [`FrameTime`], [`AppExit`], an empty
+    /// [`Input`](crate::Input) and [`Role::Standalone`].
     pub fn new() -> Self {
         let mut world = World::new();
         world.init_resource::<Clock>();
         world.init_resource::<FrameTime>();
         world.init_resource::<AppExit>();
         world.init_resource::<Role>();
+        world.init_resource::<InputResource>();
         world.insert_resource(TimeSource::Real);
         world.init_resource::<MessageRegistry>();
         world.init_resource::<Schedules>();
@@ -251,6 +270,7 @@ impl App {
             started: false,
             shut_down: false,
             last_instant: None,
+            tick_input: TickInput::default(),
         };
         for label in [
             Startup.intern(),
@@ -485,8 +505,9 @@ impl App {
         } else {
             self.world.resource_mut::<Clock>().plan(elapsed)
         };
+        self.tick_input.ticks = 0;
         for _ in 0..due {
-            self.fixed_tick();
+            self.frame_tick();
         }
         let frozen = self.world.resource::<Clock>().frozen_ticks_this_frame();
         for _ in 0..frozen {
@@ -498,16 +519,72 @@ impl App {
             if start.elapsed() >= budget || !self.world.resource_mut::<Clock>().take_sprint_tick() {
                 break;
             }
-            self.fixed_tick();
+            self.frame_tick();
             if self.exit_requested().is_some() {
                 break;
             }
+        }
+        // `Frame` systems see the frame's own input again, without what
+        // tick systems consumed.
+        if let Some(mut frame) = self.tick_input.frame.take() {
+            let mut input = self.world.resource_mut::<InputResource>();
+            frame.consume_as(&input.0);
+            input.0 = frame;
+        }
+    }
+
+    /// A tick within a frame: the first one gets the one-frame input of the
+    /// frames since the last tick, later ones only what is held.
+    fn frame_tick(&mut self) {
+        let state = &mut self.tick_input;
+        // Systems may have removed the resource.
+        if let Some(mut input) = self.world.get_resource_mut::<InputResource>() {
+            if state.ticks == 0 && state.waiting.has_transient() {
+                state.frame = Some(input.0.clone());
+                input.0.prepend_transient(&state.waiting);
+            } else if state.ticks > 0 && input.0.has_transient() {
+                match &mut state.frame {
+                    Some(frame) => frame.consume_as(&input.0),
+                    None => state.frame = Some(input.0.clone()),
+                }
+                input.0.clear_transient();
+            }
+        }
+        state.waiting.clear_transient();
+        state.age = Duration::ZERO;
+        state.ticks += 1;
+        self.fixed_tick();
+    }
+
+    /// Keeps this frame's presses for the next tick when none ran. They are
+    /// dropped when ticks stop (a frozen clock), so a press made while the
+    /// game is paused does nothing when it goes on.
+    fn keep_input_for_tick(&mut self) {
+        if self.tick_input.ticks > 0 {
+            return;
+        }
+        let clock = self.world.resource::<Clock>();
+        let limit = clock.step_duration() * 2;
+        let state = &mut self.tick_input;
+        state.age += self.world.resource::<FrameTime>().delta;
+        if clock.is_frozen() || state.age > limit {
+            state.waiting.clear_transient();
+            state.age = Duration::ZERO;
+            return;
+        }
+        if let Some(input) = self.world.get_resource::<InputResource>()
+            && input.0.has_transient()
+        {
+            let mut waiting = input.0.clone();
+            waiting.prepend_transient(&state.waiting);
+            state.waiting = waiting;
         }
     }
 
     /// The second half of a frame: `Frame`, `Extract` and `Render`.
     pub fn end_frame(&mut self) {
         self.world.run_schedule(Frame);
+        self.keep_input_for_tick();
         self.world.run_schedule(Extract);
         self.world.run_schedule(Render);
         self.world.clear_trackers();
@@ -517,6 +594,7 @@ impl App {
     /// [`App::render`] separately).
     pub fn end_frame_without_render(&mut self) {
         self.world.run_schedule(Frame);
+        self.keep_input_for_tick();
         self.world.run_schedule(Extract);
     }
 

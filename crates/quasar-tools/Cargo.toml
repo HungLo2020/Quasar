@@ -9,5 +9,6 @@ description = "Cvars, console commands and a remote-control API (JSON lines over
 
 [dependencies]
 quasar-ecs.workspace = true
+quasar-input.workspace = true
 quasar-runtime.workspace = true
 serde_json.workspace = true

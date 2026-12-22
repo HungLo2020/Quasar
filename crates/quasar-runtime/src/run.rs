@@ -43,6 +43,7 @@ pub fn run_headless(mut app: App, run: HeadlessRun) -> i32 {
         if run.frames.is_some_and(|n| frames >= n) {
             break 0;
         }
+        crate::input::VirtualInput::fill(app.world_mut());
         app.update();
         frames += 1;
         if let Some(code) = app.exit_requested() {
@@ -64,15 +65,15 @@ pub fn run_headless(mut app: App, run: HeadlessRun) -> i32 {
 
 #[cfg(feature = "desktop")]
 pub use desktop::{
-    ActionBindings, DeviceEvents, NativeEvent, NativeEvents, PrimaryWindow, WindowEvents,
-    WindowRequests, WindowSize, WindowState, run_windowed,
+    DeviceEvents, NativeEvent, NativeEvents, PrimaryWindow, WindowEvents, run_windowed,
 };
 
 #[cfg(feature = "desktop")]
 mod desktop {
     use super::*;
     use crate::app::Suspend;
-    use crate::input::Input;
+    use crate::input::{ActionBindings, Input, VirtualInput};
+    use crate::window::{WindowRequests, WindowSize, WindowState, init_window_resources};
     use quasar_app::{AppConfig, AppContext, Application, DesktopApplication, Flow, TimingConfig};
     use quasar_ecs::prelude::*;
     use quasar_input::Bindings;
@@ -88,72 +89,6 @@ mod desktop {
     /// the window is recreated, so create surfaces lazily.
     #[derive(Resource, Clone)]
     pub struct PrimaryWindow(pub Arc<Window>);
-
-    /// Inner window size in physical pixels and the scale factor (a resource).
-    #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
-    pub struct WindowSize {
-        /// Width in physical pixels.
-        pub width: u32,
-        /// Height in physical pixels.
-        pub height: u32,
-        /// DPI scale factor.
-        pub scale_factor: f64,
-    }
-
-    /// Window state that systems read (a resource).
-    #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub struct WindowState {
-        /// The cursor is captured (hidden and locked to the window).
-        pub cursor_captured: bool,
-        /// The window has keyboard focus.
-        pub focused: bool,
-        /// `Some(focused)` during the first frame after focus changed.
-        pub focus_changed: Option<bool>,
-        /// The window is fullscreen.
-        pub fullscreen: bool,
-        /// The surface can be drawn (not minimized or zero-sized).
-        pub drawable: bool,
-    }
-
-    /// Window changes requested by systems (a resource). Applied after the
-    /// `Frame` schedule and after `Render`.
-    #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
-    pub struct WindowRequests {
-        /// Capture (hide and lock) or release the cursor. Failures are logged
-        /// to stderr and leave [`WindowState::cursor_captured`] unchanged.
-        pub cursor_capture: Option<bool>,
-        /// Allow or forbid IME (composed text) input.
-        pub ime_allowed: Option<bool>,
-        /// Switch fullscreen on or off.
-        pub fullscreen: Option<bool>,
-        /// Toggle fullscreen (applied after `fullscreen`).
-        pub toggle_fullscreen: bool,
-        /// Request a logical inner size.
-        pub size: Option<(u32, u32)>,
-    }
-
-    impl WindowRequests {
-        /// Requests fullscreen on or off.
-        pub fn set_fullscreen(&mut self, enabled: bool) {
-            self.fullscreen = Some(enabled);
-            self.toggle_fullscreen = false;
-        }
-
-        /// Requests a fullscreen toggle.
-        pub fn toggle_fullscreen(&mut self) {
-            self.toggle_fullscreen = !self.toggle_fullscreen;
-        }
-
-        /// Requests a logical inner size.
-        pub fn set_size(&mut self, width: u32, height: u32) {
-            self.size = Some((width, height));
-        }
-
-        /// Requests cursor capture on or off.
-        pub fn capture_cursor(&mut self, capture: bool) {
-            self.cursor_capture = Some(capture);
-        }
-    }
 
     /// Raw native window events since the previous frame (a resource), for
     /// the rare cases the frame's input snapshot does not cover (resize
@@ -184,36 +119,6 @@ mod desktop {
     /// [`DeviceEvents`] hold the same events split by kind.
     #[derive(Resource, Clone, Debug, Default)]
     pub struct NativeEvents(pub Vec<NativeEvent>);
-
-    /// Action bindings for the window's input (a resource). Installed when the
-    /// window is created; [`ActionBindings::set`] installs new bindings from
-    /// the next frame (for a controls screen).
-    #[derive(Resource, Clone, Debug)]
-    pub struct ActionBindings {
-        bindings: Bindings,
-        generation: u64,
-    }
-
-    impl ActionBindings {
-        /// Wraps bindings.
-        pub fn new(bindings: Bindings) -> Self {
-            Self {
-                bindings,
-                generation: 1,
-            }
-        }
-
-        /// The current bindings.
-        pub fn get(&self) -> &Bindings {
-            &self.bindings
-        }
-
-        /// Replaces the bindings.
-        pub fn set(&mut self, bindings: Bindings) {
-            self.bindings = bindings;
-            self.generation += 1;
-        }
-    }
 
     /// An error from the windowed runner (invalid bindings).
     #[derive(Debug)]
@@ -324,6 +229,7 @@ mod desktop {
                 &mut self.app.world_mut().resource_mut::<Input>().0,
                 context.input,
             );
+            VirtualInput::merge(self.app.world_mut());
             self.app.begin_frame(context.elapsed);
             self.app.end_frame_without_render();
             std::mem::swap(
@@ -433,12 +339,7 @@ mod desktop {
         mut config: AppConfig,
     ) -> Result<i32, Box<dyn std::error::Error>> {
         config.timing = TimingConfig::Variable;
-        app.init_resource::<Input>();
-        app.init_resource::<WindowState>();
-        app.init_resource::<WindowRequests>();
-        app.init_resource::<WindowEvents>();
-        app.init_resource::<DeviceEvents>();
-        app.init_resource::<NativeEvents>();
+        init_window_resources(&mut app);
         let code = Arc::new(AtomicI32::new(0));
         let error = Arc::new(Mutex::new(None));
         let windowed = Windowed {

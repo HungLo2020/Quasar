@@ -24,6 +24,16 @@ can plan the ticks itself with a `FramePlanner` resource (a
 `TickPlanner`), for example to tick on exactly the frames a reference
 implementation's timer does.
 
+## Input and files
+
+Every app has an `Input` resource, in a window or not. `VirtualInput` plays
+the game from code (`InputCommand` lines such as `press KeyD`): remote
+control, the editor and tests use it. A key pressed between two ticks reaches
+exactly one tick.
+
+`game_dir("scenes/main.scene.json", project)` finds the game's files: beside
+the program in a finished build, else in the source project.
+
 ## Server loops
 
 `run_server` is the loop for servers: instead of frames it runs a

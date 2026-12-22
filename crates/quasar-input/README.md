@@ -27,6 +27,13 @@ are summed and clamped to [-1,1]. Empty lists intentionally disable actions.
 Mouse motion and line/pixel wheel deltas remain separately available; they
 are not currently bindable axes.
 
+## Input as text
+
+`InputCommand` is one input as a line of text (`press KeyW`, `click Left`,
+`motion 12 -4`, `padaxis left_stick_x 0.5`). `InputState::apply` plays it, and
+returns the release a `tap` or `click` still owes. Input scripts, remote
+control and the editor's `play.input` share it.
+
 ## Ordered events, repeats, modifiers and layouts
 
 Alongside the per-frame state, `InputState::events()` (and

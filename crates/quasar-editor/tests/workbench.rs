@@ -31,9 +31,13 @@ struct Person {
 
 impl Person {
     fn new() -> Self {
+        Self::with(editor())
+    }
+
+    fn with(editor: Editor) -> Self {
         let mut p = Self {
             bench: Workbench::default(),
-            editor: editor(),
+            editor,
             screen: Rect::new(0.0, 0.0, 1600.0, 960.0),
             performed: Vec::new(),
         };
@@ -53,6 +57,13 @@ impl Person {
         for (request, result) in out.performed {
             assert!(result.is_ok(), "{request:?} refused: {result:?}");
             self.performed.push(request);
+        }
+    }
+
+    /// Lets the double-click time pass.
+    fn wait(&mut self) {
+        for _ in 0..60 {
+            self.frame(UiInput::default());
         }
     }
 
@@ -582,4 +593,261 @@ fn panels_tear_off_into_windows_and_drag_back() {
         !p.bench.float_panel(&mut p.editor, "Viewport", None),
         "the viewport stays"
     );
+}
+
+/// The panels are rebuilt all the time (every tick while playing, on every
+/// action an agent performs): clicks, typing and drags must go on.
+#[test]
+fn a_rebuild_keeps_clicks_and_typing() {
+    let mut p = Person::new();
+    p.editor
+        .perform(ActionRequest::new(
+            "node.create",
+            json!({"id": "lamp", "components": {"Spin": {"speed": 1.0}}}),
+        ))
+        .unwrap();
+    p.editor
+        .perform(ActionRequest::new("select", json!({"ids": ["lamp"]})))
+        .unwrap();
+    p.frame(UiInput::default());
+    let field = "field:lamp:Spin.speed";
+    let rebuild = |p: &mut Person| {
+        p.bench.refresh_assets();
+        p.editor
+            .perform(ActionRequest::new("camera.zoom", json!({"factor": 1.0})))
+            .unwrap();
+    };
+
+    // Rebuilt between press and release, and between keys.
+    let at = p.at(field);
+    p.press(at, PointerButton::Primary);
+    rebuild(&mut p);
+    p.release(at, PointerButton::Primary);
+    let hold = |text: &str| UiInput {
+        pointer: Some(at),
+        text: text.into(),
+        ..UiInput::default()
+    };
+    p.frame(UiInput {
+        select_all: true,
+        ..hold("")
+    });
+    for key in ["7", ".", "5"] {
+        rebuild(&mut p);
+        p.frame(hold(key));
+    }
+    rebuild(&mut p);
+    p.frame(UiInput {
+        activate: true,
+        ..hold("")
+    });
+    assert_eq!(p.editor.scene().get("lamp:Spin.speed"), Some(&json!(7.5)));
+
+    // Leaving the field applies it, Escape does not.
+    p.frame(UiInput {
+        select_all: true,
+        ..hold("")
+    });
+    p.frame(hold("3"));
+    p.click("tab:Assets");
+    assert_eq!(p.editor.scene().get("lamp:Spin.speed"), Some(&json!(3.0)));
+    let at = p.at(field);
+    p.click_at(at);
+    p.frame(hold("9"));
+    p.frame(UiInput {
+        cancel: true,
+        ..hold("")
+    });
+    p.click("tab:Assets");
+    assert_eq!(p.editor.scene().get("lamp:Spin.speed"), Some(&json!(3.0)));
+
+    // A button rebuilt while held down still works.
+    let at = p.at("button:2D");
+    p.press(at, PointerButton::Primary);
+    rebuild(&mut p);
+    p.release(at, PointerButton::Primary);
+    assert_eq!(p.editor.state().camera.mode, ViewMode::TwoD);
+}
+
+/// An editor of a game that has Quasar's own components, and an asset
+/// folder with a model, a picture twice as wide as tall, and a text file.
+fn art_editor(dir: &std::path::Path) -> Editor {
+    use quasar_components::{ComponentsPlugin, Transform};
+    let mut app = quasar_runtime::App::new();
+    app.add_plugins(ComponentsPlugin::default());
+    app.world_mut()
+        .resource_mut::<quasar_reflect::TypeRegistry>()
+        .with_default::<Transform>();
+    let registry = app
+        .world()
+        .resource::<quasar_reflect::TypeRegistry>()
+        .clone();
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend([0, 0, 0, 64, 0, 0, 0, 32]);
+    std::fs::write(dir.join("ship.glb"), "model").unwrap();
+    std::fs::write(dir.join("sign.png"), png).unwrap();
+    std::fs::write(dir.join("notes.txt"), "text").unwrap();
+    Editor::new(Scene::new("level"), Arc::new(registry), dir).unwrap()
+}
+
+#[test]
+fn models_and_pictures_are_placed_by_dragging() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Person::with(art_editor(dir.path()));
+    let view = p.at("viewport");
+
+    // Onto the viewport: a node there, whatever kind of art it is.
+    let from = p.at("asset:ship.glb");
+    p.drag(from, view, PointerButton::Primary);
+    let get = |p: &Person, field: &str| p.editor.scene().get(field).cloned();
+    assert_eq!(
+        get(&p, "ship:Mesh.shape"),
+        Some(json!({"model": "ship.glb"}))
+    );
+    assert_eq!(p.editor.state().selection, ["ship"]);
+    assert_eq!(get(&p, "ship:Transform.translation.1"), Some(json!(0.0)));
+    let from = p.at("asset:sign.png");
+    p.drag(from, view, PointerButton::Primary);
+    assert_eq!(get(&p, "sign:Sprite.image"), Some(json!("sign.png")));
+    assert_eq!(get(&p, "sign:Sprite.size"), Some(json!([2.0, 1.0])));
+
+    // Onto an inspector field of the selected sign and of a plain cube.
+    let line = r#"node.create id=box components={"Transform":{},"Mesh":{}}"#;
+    let add = ActionRequest::parse_command(line).unwrap();
+    p.editor.perform(add).unwrap();
+    p.wait(); // else the second drag of a tile is a double click
+    let (from, to) = (p.at("asset:sign.png"), p.at("field:box:Mesh.texture"));
+    p.drag(from, to, PointerButton::Primary);
+    assert_eq!(get(&p, "box:Mesh.texture"), Some(json!("sign.png")));
+    p.wait();
+    let (from, to) = (p.at("asset:ship.glb"), p.at("field:box:Mesh.shape"));
+    p.drag(from, to, PointerButton::Primary);
+    assert_eq!(
+        get(&p, "box:Mesh.shape"),
+        Some(json!({"model": "ship.glb"}))
+    );
+    // The model's file now has a row of its own.
+    assert!(p.bench.part("field:box:Mesh.shape.model").is_some());
+
+    // A file that is no art says so and changes nothing.
+    let before = p.editor.scene().to_text();
+    let from = p.at("asset:notes.txt");
+    p.drag(from, view, PointerButton::Primary);
+    assert_eq!(p.editor.scene().to_text(), before);
+    assert!(p.bench.status().contains("can't be added"));
+
+    // Picking: double-click, or select and press the button.
+    p.wait();
+    let at = p.at("asset:ship.glb");
+    p.click_at(at);
+    p.click_at(at);
+    assert!(p.editor.scene().node("ship2").is_some());
+    p.click("asset:sign.png");
+    p.click("button:Instance");
+    assert!(p.editor.scene().node("sign2").is_some());
+
+    // The same from code, and a rename follows plain paths too.
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args)).unwrap();
+    act(
+        "asset.instance",
+        json!({"path": "ship.glb", "id": "coded", "at": [1.0, 2.0, 3.0]}),
+    );
+    act(
+        "asset.rename",
+        json!({"from": "ship.glb", "to": "boat.glb"}),
+    );
+    assert_eq!(get(&p, "coded:Mesh.shape.model"), Some(json!("boat.glb")));
+    assert_eq!(
+        get(&p, "coded:Transform.translation"),
+        Some(json!([1.0, 2.0, 3.0]))
+    );
+}
+
+#[test]
+fn enum_fields_are_dropdowns() {
+    use quasar_editor::workbench::{property_request, property_rows};
+    use quasar_ui::property::PropertyValue;
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = art_editor(dir.path());
+    let act = |e: &mut Editor, line: &str| {
+        let r = ActionRequest::parse_command(line).unwrap();
+        e.perform(r).unwrap();
+    };
+    act(
+        &mut e,
+        r#"node.create id=n components={"Mesh":{},"Camera":{},"Light":{}}"#,
+    );
+    // Picks option `name` of a field, as the inspector's dropdown does.
+    let pick = |e: &mut Editor, component: &str, field: &str, name: &str| {
+        let value = e.scene().get(&format!("n:{component}")).unwrap().clone();
+        let full = quasar_editor::choices::complete(e.schema(), component, &value);
+        let path = format!("n:{component}.{field}");
+        let row = property_rows(e.schema(), "n", component, &full)
+            .into_iter()
+            .find(|r| r.path == path)
+            .unwrap();
+        let PropertyValue::Choice { options, .. } = row.value else {
+            panic!("{path} is {:?}", row.value)
+        };
+        let selected = options.iter().position(|o| o == name).unwrap();
+        let change = PropertyValue::Choice { options, selected };
+        let request = property_request(e, &path, &change).unwrap();
+        e.perform(request).unwrap();
+    };
+    pick(&mut e, "Mesh", "shape", "sphere");
+    assert_eq!(e.scene().get("n:Mesh.shape"), Some(&json!("sphere")));
+    pick(&mut e, "Mesh", "shape", "model");
+    assert_eq!(e.scene().get("n:Mesh.shape"), Some(&json!({"model": ""})));
+    pick(&mut e, "Mesh", "shape", "cube");
+    assert_eq!(e.scene().get("n:Mesh.shape"), Some(&json!("cube")));
+    pick(&mut e, "Light", "kind", "spot");
+    assert_eq!(e.scene().get("n:Light.kind"), Some(&json!("spot")));
+    // Another projection brings its own fields and drops the old ones.
+    pick(&mut e, "Camera", "projection.kind", "orthographic");
+    let p = e.scene().get("n:Camera.projection").unwrap();
+    assert_eq!(p["height"], json!(10.0));
+    assert!(p.get("fov_y").is_none(), "{p}");
+}
+
+#[test]
+fn opening_a_scene_never_silently_drops_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("scenes")).unwrap();
+    std::fs::write(
+        root.join("scenes/two.scene.json"),
+        Scene::new("two").to_text(),
+    )
+    .unwrap();
+    let mut e = editor();
+    e.set_project_root(Some(root.to_path_buf()));
+    let mut p = Person::with(e);
+    let add = ActionRequest::parse_command("node.create id=precious components={}").unwrap();
+    p.editor.perform(add).unwrap();
+    p.bench.shortcut(&mut p.editor, "ctrl+o");
+    assert!(p.bench.form().is_none());
+    assert!(p.bench.status().contains("unsaved changes"));
+    // Asked again: a list of the project's scenes.
+    p.bench.shortcut(&mut p.editor, "ctrl+o");
+    let form = p.bench.form().unwrap();
+    assert_eq!(
+        form.fields[0].kind,
+        quasar_editor::form::FormKind::Choice(vec!["scenes/two.scene.json".into()])
+    );
+}
+
+#[test]
+fn a_dialog_takes_the_clicks_behind_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Person::with(art_editor(dir.path()));
+    let (tile, view) = (p.at("asset:ship.glb"), p.at("viewport"));
+    p.bench.open_form(&p.editor, "scene.new");
+    p.frame(UiInput::default());
+    p.drag(tile, view, PointerButton::Primary);
+    assert!(p.editor.scene().nodes.is_empty());
+    let camera = p.editor.state().camera;
+    let corner = Vec2::new(view.x + 200.0, view.y + 200.0);
+    p.drag(corner, view, PointerButton::Secondary);
+    assert_eq!(p.editor.state().camera, camera);
+    assert!(p.bench.form().is_some());
 }

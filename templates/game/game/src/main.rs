@@ -1,30 +1,68 @@
 //! The mygame game: loads the main scene and shows it in a window.
-//! With `--ticks N` it runs headless for N ticks instead (and with
-//! `--screenshot PNG` draws the result offscreen); with `--remote ADDR` it
-//! runs in real time under remote control until a `quit` request (how the
-//! editor plays it as a separate process).
+//! `--help` lists what it can do without one: see [`HELP`].
 use quasar::prelude::*;
 use quasar::scene::Scene;
 use std::path::PathBuf;
 use std::time::Duration;
 
+const HELP: &str = "\
+Plays the game in a window. Options:
+  --scene FILE       play another scene
+  --ticks N          run N ticks without a window, print the result and quit
+  --screenshot PNG   draw the scene to a file without a window (after --ticks)
+  --remote ADDR      let a script, an AI agent or the editor watch and control
+                     the game, for example --remote 127.0.0.1:7777
+  --headless         no window (with --remote)
+  --help             show this";
+
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    match run() {
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            eprintln!("mygame: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run() -> Result<i32, String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--help" | "-h" => {
+                println!("{HELP}");
+                return Ok(0);
+            }
+            "--headless" => {}
+            "--scene" | "--ticks" | "--screenshot" | "--remote" => {
+                rest.next().ok_or_else(|| format!("{arg} needs a value"))?;
+            }
+            _ => return Err(format!("unknown option {arg}\n{HELP}")),
+        }
+    }
     let value = |flag: &str| {
         args.iter()
             .position(|a| a == flag)
             .and_then(|i| args.get(i + 1))
     };
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let scene_path = value("--scene")
         .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("scenes/main.scene.json"));
-    let headless = value("--ticks").is_some() || value("--screenshot").is_some();
-    let ticks: u64 = value("--ticks").and_then(|t| t.parse().ok()).unwrap_or(40);
-    let text = std::fs::read_to_string(&scene_path).expect("read the scene");
-    let scene = Scene::from_text(&text).expect("parse the scene");
-    let mut app =
-        mygame::app_with_scene(&scene, &root.join("assets")).expect("load the scene");
+        .unwrap_or_else(|| mygame::root().join(mygame::MAIN_SCENE));
+    // The editor sets QUASAR_HEADLESS when it plays without a window.
+    let headless =
+        args.iter().any(|a| a == "--headless") || std::env::var_os("QUASAR_HEADLESS").is_some();
+    let offscreen = value("--ticks").is_some() || value("--screenshot").is_some();
+    let ticks: u64 = match value("--ticks") {
+        Some(n) => n
+            .parse()
+            .map_err(|_| format!("--ticks needs a number, not {n}"))?,
+        None => 40,
+    };
+    let scene_error = |e: String| format!("{}: {e}", scene_path.display());
+    let text = std::fs::read_to_string(&scene_path).map_err(|e| scene_error(e.to_string()))?;
+    let scene = Scene::from_text(&text).map_err(|e| scene_error(e.to_string()))?;
+    let mut app = mygame::app_with_scene(&scene, &mygame::assets_dir())?;
     if let Some(addr) = value("--remote") {
         app.add_plugins((
             quasar::tools::RemoteControlPlugin {
@@ -33,22 +71,18 @@ fn main() {
             },
             quasar::scene::remote::SceneRemotePlugin,
         ));
-        std::process::exit(run_headless(app, HeadlessRun::default()));
     }
-    if !headless {
+    if !offscreen && headless {
+        return Ok(run_headless(app, HeadlessRun::default()));
+    }
+    if !offscreen {
         let config = quasar::app::AppConfig::for_window(quasar::window::WindowConfig {
             title: "mygame".into(),
             application_id: "mygame".into(),
             size: (1280, 720),
             ..Default::default()
         });
-        match quasar::runtime::run_windowed(app, config) {
-            Ok(code) => std::process::exit(code),
-            Err(e) => {
-                eprintln!("mygame: {e}");
-                std::process::exit(1);
-            }
-        }
+        return quasar::runtime::run_windowed(app, config).map_err(|e| e.to_string());
     }
     app.startup();
     for _ in 0..ticks {
@@ -56,10 +90,10 @@ fn main() {
     }
     if let Some(path) = value("--screenshot") {
         let size = (960, 540);
-        let rgba = mygame::render::screenshot(&mut app, size).expect("render");
+        let rgba = mygame::render::screenshot(&mut app, size)?;
         quasar::frame::Image::new(size.0, size.1, rgba)
             .and_then(|image| image.write_png(path))
-            .expect("write the screenshot");
+            .map_err(|e| format!("{path}: {e}"))?;
         println!("wrote {path}");
     }
     let world = app.world_mut();
@@ -79,4 +113,5 @@ fn main() {
     for row in rows {
         println!("  {row}");
     }
+    Ok(0)
 }

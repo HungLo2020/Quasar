@@ -148,6 +148,13 @@ fn samples() -> Vec<EditorAction> {
         A::Pause {},
         A::Step { ticks: 1 },
         A::Stop { keep: false },
+        A::PlayView {
+            view: quasar_editor::PlayView::Scene,
+        },
+        A::PlayFocus { focused: true },
+        A::PlayInput {
+            events: vec![quasar_input::InputCommand::CursorLeave],
+        },
         A::DocOpen {
             path: "a.structure.json".into(),
             kind: None,

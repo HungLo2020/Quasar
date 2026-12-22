@@ -16,9 +16,15 @@
 //! | `tick` | | `{tick, time, frozen}` |
 //! | `freeze` / `unfreeze` | | `null` |
 //! | `step` | `ticks` | `{tick}`, sent after the ticks ran |
+//! | `input` | `events` | `null`; plays the game from the next frame on |
 //! | `entities` | | `{count}` (game entities, not resources or observers) |
 //! | `query` | `name`, `args` | whatever the registered query returns |
 //! | `quit` | `code` | `null`; the app exits after this frame |
+//!
+//! `input` events are [`quasar_input::InputCommand`] lines, such as
+//! `"press KeyD"`, `"tap Space"`, `"click Left"` or `"cursor 640 360"`; they
+//! reach the game's [`Input`] next to whatever its window reports (see
+//! [`VirtualInput`]).
 //!
 //! Requests are handled at the start of a frame (in the `Input` schedule),
 //! so the world is never observed mid-tick. Bind to `127.0.0.1` only: the
@@ -233,6 +239,18 @@ fn handle(world: &mut World, request: Request, immediate_steps: bool) {
                 return;
             }
         }
+        "input" => serde_json::from_value::<Vec<quasar_input::InputCommand>>(
+            msg.get("events").cloned().unwrap_or(Value::Null),
+        )
+        .map_err(|e| format!("input needs 'events', a list of input lines: {e}"))
+        .map(|events| {
+            world.init_resource::<VirtualInput>();
+            let mut input = world.resource_mut::<VirtualInput>();
+            for event in &events {
+                input.apply(event);
+            }
+            Value::Null
+        }),
         "entities" => {
             // Game entities only: resources and observers are entities too.
             let mut q = world.query_filtered::<(), (

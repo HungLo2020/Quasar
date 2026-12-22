@@ -13,32 +13,20 @@
 //! 50 exit 0              # request exit with code 0
 //! ```
 //!
-//! Keys use `quasar-input`'s key names (`KeyW`, `Space`, `ArrowUp`, ...);
-//! single letters and digits are shorthand (`W`, `5`).
+//! Every event but `exit` is a [`quasar_input::InputCommand`], which lists
+//! them all (keys, mouse, wheel, text, gamepad). Keys use `quasar-input`'s
+//! key names (`KeyW`, `Space`, `ArrowUp`, ...); single letters and digits
+//! are shorthand (`W`, `5`).
 
-use quasar_input::{InputState, Key, MouseButton};
+use quasar_input::{InputCommand, InputState};
 use quasar_runtime::prelude::*;
 use std::fmt;
 
 /// One scripted event.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScriptEvent {
-    /// Key down.
-    Press(Key),
-    /// Key up.
-    Release(Key),
-    /// Key down and up in the same frame.
-    Tap(Key),
-    /// Mouse button down.
-    MouseDown(MouseButton),
-    /// Mouse button up.
-    MouseUp(MouseButton),
-    /// Mouse button down and up in the same frame.
-    Click(MouseButton),
-    /// Cursor position in physical pixels.
-    Cursor(f64, f64),
-    /// Committed text.
-    Text(String),
+    /// Player input, in `quasar-input`'s line form.
+    Input(InputCommand),
     /// Request exit.
     Exit(i32),
 }
@@ -66,32 +54,6 @@ impl fmt::Display for ScriptError {
 
 impl std::error::Error for ScriptError {}
 
-/// A key name: `quasar-input`'s W3C code names (`KeyW`, `Space`,
-/// `ArrowUp`), plus single letters and digits as shorthand (`W`, `5`).
-fn parse_key(name: &str) -> Option<Key> {
-    Key::from_name(name).or_else(|| {
-        let mut chars = name.chars();
-        match (chars.next(), chars.next()) {
-            (Some(c), None) if c.is_ascii_alphabetic() => {
-                Key::from_name(&format!("Key{}", c.to_ascii_uppercase()))
-            }
-            (Some(c), None) if c.is_ascii_digit() => Key::from_name(&format!("Digit{c}")),
-            _ => None,
-        }
-    })
-}
-
-fn mouse(name: &str) -> Option<MouseButton> {
-    Some(match name {
-        "Left" => MouseButton::Left,
-        "Right" => MouseButton::Right,
-        "Middle" => MouseButton::Middle,
-        "Back" => MouseButton::Back,
-        "Forward" => MouseButton::Forward,
-        _ => return None,
-    })
-}
-
 impl InputScript {
     /// Parses a script.
     pub fn parse(text: &str) -> Result<Self, ScriptError> {
@@ -105,33 +67,22 @@ impl InputScript {
                 line: i + 1,
                 message: message.to_owned(),
             };
-            let mut words = line.splitn(3, char::is_whitespace);
-            let frame: u64 = words
-                .next()
-                .and_then(|w| w.parse().ok())
-                .ok_or_else(|| err("expected a frame number"))?;
-            let verb = words.next().ok_or_else(|| err("expected an event"))?;
-            let rest = words.next().unwrap_or("").trim();
-            let key = || parse_key(rest).ok_or_else(|| err(&format!("unknown key '{rest}'")));
-            let button =
-                || mouse(rest).ok_or_else(|| err(&format!("unknown mouse button '{rest}'")));
-            let event = match verb {
-                "press" => ScriptEvent::Press(key()?),
-                "release" => ScriptEvent::Release(key()?),
-                "tap" => ScriptEvent::Tap(key()?),
-                "mousedown" => ScriptEvent::MouseDown(button()?),
-                "mouseup" => ScriptEvent::MouseUp(button()?),
-                "click" => ScriptEvent::Click(button()?),
-                "cursor" => {
-                    let mut xy = rest.split_whitespace().map(str::parse::<f64>);
-                    match (xy.next(), xy.next()) {
-                        (Some(Ok(x)), Some(Ok(y))) => ScriptEvent::Cursor(x, y),
-                        _ => return Err(err("cursor needs x and y")),
-                    }
+            let (frame, event) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+            let frame: u64 = frame.parse().map_err(|_| err("expected a frame number"))?;
+            let event = event.trim();
+            if event.is_empty() {
+                return Err(err("expected an event"));
+            }
+            let event = match event.split_once(char::is_whitespace) {
+                Some(("exit", code)) => {
+                    ScriptEvent::Exit(code.trim().parse().map_err(|_| err("exit needs a code"))?)
                 }
-                "text" => ScriptEvent::Text(rest.to_owned()),
-                "exit" => ScriptEvent::Exit(rest.parse().map_err(|_| err("exit needs a code"))?),
-                other => return Err(err(&format!("unknown event '{other}'"))),
+                _ if event == "exit" => return Err(err("exit needs a code")),
+                _ => ScriptEvent::Input(
+                    event
+                        .parse()
+                        .map_err(|e: quasar_input::InputCommandError| err(&e.to_string()))?,
+                ),
             };
             if frame == 0 {
                 return Err(err("frames start at 1"));
@@ -203,31 +154,14 @@ fn apply_script(
         scripted.next += 1;
         let state = &mut scripted.state;
         match event {
-            ScriptEvent::Press(k) => state.key(*k, true),
-            ScriptEvent::Release(k) => state.key(*k, false),
-            ScriptEvent::Tap(k) => {
-                state.key(*k, true);
-                releases.push(ScriptEvent::Release(*k));
-            }
-            ScriptEvent::MouseDown(b) => state.mouse_button(*b, true),
-            ScriptEvent::MouseUp(b) => state.mouse_button(*b, false),
-            ScriptEvent::Click(b) => {
-                state.mouse_button(*b, true);
-                releases.push(ScriptEvent::MouseUp(*b));
-            }
-            ScriptEvent::Cursor(x, y) => state.cursor_moved(*x, *y),
-            ScriptEvent::Text(t) => state.commit_text(t),
+            ScriptEvent::Input(command) => releases.extend(state.apply(command)),
             ScriptEvent::Exit(code) => exit.request(*code),
         }
     }
     scripted.state.capture_frame(&mut input.0, time.frame);
     scripted.state.consume_edges();
-    for event in releases {
-        match event {
-            ScriptEvent::Release(k) => scripted.state.key(k, false),
-            ScriptEvent::MouseUp(b) => scripted.state.mouse_button(b, false),
-            _ => {}
-        }
+    for release in releases {
+        let _ = scripted.state.apply(&release);
     }
 }
 

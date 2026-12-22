@@ -132,6 +132,8 @@ pub struct GameViewport {
     app: Option<App>,
     /// What `app` was built from: the scene key and the hidden nodes.
     key: Option<((u64, u64), Vec<String>)>,
+    /// What the running game draws (see [`crate::play::GamePlay`]).
+    play: Option<crate::play::PlayFrame>,
     /// Why the scene could not be instantiated, if it could not.
     problem: Option<String>,
     rebuilds: u64,
@@ -156,17 +158,32 @@ impl GameViewport {
             composer: setup.build(gpu)?,
             app: None,
             key: None,
+            play: None,
             problem: None,
             rebuilds: 0,
         }))
     }
 
+    /// Also shows the running game's frames, from the
+    /// [`crate::play::GamePlay`] that was given the same `play`.
+    pub fn with_play(mut self, play: crate::play::PlayFrame) -> Self {
+        self.play = Some(play);
+        self
+    }
+
     /// A factory for [`crate::cli::Context::renderer`]: the game's
-    /// renderer, when it has one.
-    pub fn factory(make: crate::play::AppFactory, assets: std::path::PathBuf) -> RendererFactory {
+    /// renderer, when it has one, showing play mode's frames from `play`.
+    pub fn factory(
+        make: crate::play::AppFactory,
+        assets: std::path::PathBuf,
+        play: Option<crate::play::PlayFrame>,
+    ) -> RendererFactory {
         Arc::new(move |gpu| {
             Self::new(gpu, make.clone(), assets.clone())?
-                .map(|v| Box::new(v) as Box<dyn ViewportRenderer>)
+                .map(|mut v| {
+                    v.play = play.clone();
+                    Box::new(v) as Box<dyn ViewportRenderer>
+                })
                 .ok_or_else(|| quasar_frame::error("the game's plugin inserts no RenderSetup"))
         })
     }
@@ -263,6 +280,26 @@ impl ViewportRenderer for GameViewport {
         target: &RenderTarget,
         frame: &ViewportFrame<'_>,
     ) -> GraphicsResult<Vec<CommandBuffer>> {
+        // The running game's own frame: everything it extracted, through
+        // its own camera, or through the editor's.
+        let play = &frame.editor.state().play;
+        if play.mode != crate::PlayMode::Stopped
+            && !play.process
+            && let Some(slot) = &self.play
+        {
+            // Asks the play host, which looks into the same slot.
+            let game = frame.editor.shows_game();
+            let mut slot = slot.lock();
+            let Some(snapshot) = slot.as_mut() else {
+                return Ok(Vec::new());
+            };
+            if game {
+                snapshot.remove::<CameraOverride>();
+            } else {
+                snapshot.insert(frame.camera);
+            }
+            return self.composer.compose(gpu, target, &snapshot.view());
+        }
         self.sync(frame.editor);
         let mut snapshot = match &mut self.app {
             Some(app) => {
@@ -280,7 +317,9 @@ impl ViewportRenderer for GameViewport {
     }
 
     fn problem(&self) -> Option<&str> {
-        self.problem.as_deref()
+        self.problem
+            .as_deref()
+            .or_else(|| self.composer.problems().last())
     }
 
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {

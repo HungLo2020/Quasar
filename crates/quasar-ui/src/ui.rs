@@ -48,6 +48,8 @@ pub struct UiNode {
     /// Latest IME preedit for a focused text field.
     pub preedit: String,
     pub preedit_cursor: usize,
+    /// The person changed this text field and has not submitted it.
+    pub edited: bool,
     /// Optional per-node background/border/radius override. `None` keeps the
     /// theme's painting.
     pub style: Option<NodeStyle>,
@@ -98,6 +100,7 @@ impl UiNode {
             caret_epoch: 0.0,
             preedit: String::new(),
             preedit_cursor: 0,
+            edited: false,
             style: None,
             colors: None,
             pointer_events: false,
@@ -597,6 +600,148 @@ impl Ui {
             self.last_click = None;
         }
     }
+    /// Marks a text field as holding text the person has not submitted, or
+    /// (false) as settled. Typing sets it and submitting clears it.
+    pub fn set_edited(&mut self, id: NodeId, edited: bool) {
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.edited = edited;
+        }
+    }
+
+    /// Continues what the person was doing in `old`, for a UI that is
+    /// rebuilt from scratch while in use: keyboard focus, the caret and the
+    /// text typed but not submitted, buttons held down, drags, hover,
+    /// tooltips and the open select. Without it a rebuild between a press
+    /// and its release loses the click, and one while typing loses the
+    /// text.
+    ///
+    /// Call it after the new tree's first [`layout`](Self::layout). A node
+    /// continues as the node with the same key ([`set_key`](Self::set_key)),
+    /// or without a key as the node with the same id if it is the same kind
+    /// of widget in the same place.
+    pub fn carry_from(&mut self, old: &Self) {
+        let rect = |ui: &Self, id| ui.layout.iter().find(|e| e.id == id).map(|e| e.rect);
+        let same = |id: NodeId| -> Option<NodeId> {
+            let from = old.nodes.get(&id)?;
+            let to = match old.keys.get(&id) {
+                Some(key) => self.node_with_key(key)?,
+                None => Some(id).filter(|id| !self.keys.contains_key(id))?,
+            };
+            let node = self.nodes.get(&to)?;
+            let same_kind =
+                std::mem::discriminant(&node.widget) == std::mem::discriminant(&from.widget);
+            (same_kind && (old.keys.contains_key(&id) || rect(self, to) == rect(old, id)))
+                .then_some(to)
+        };
+        let focus = old.focus.and_then(same);
+        let pointer_capture = old.pointer_capture.and_then(same);
+        let slider_drag = old.slider_drag.and_then(same);
+        let text_drag = old.text_drag.and_then(same);
+        let pointer_hover = old.pointer_hover.and_then(same);
+        let tooltip_node = old.tooltip_node.and_then(same);
+        let select_open = old.select_open.and_then(same);
+        let button_capture = old
+            .button_capture
+            .map(|c| c.and_then(|(id, at)| Some((same(id)?, at))));
+        let last_click = old.last_click.and_then(|mut click| {
+            click.id = same(click.id)?;
+            Some(click)
+        });
+        let active_tooltip = old.active_tooltip.clone().and_then(|mut tip| {
+            tip.node = same(tip.node)?;
+            Some(tip)
+        });
+        let drag = old.drag.clone().and_then(|mut drag| {
+            drag.source = same(drag.source)?;
+            drag.path = drag.path.into_iter().filter_map(same).collect();
+            drag.over = drag.over.and_then(same);
+            Some(drag)
+        });
+        let drag_candidate = old
+            .drag_candidate
+            .and_then(|(id, button, at)| Some((same(id)?, button, at)));
+        let states: Vec<(NodeId, NodeId)> = old
+            .nodes
+            .values()
+            .filter(|n| n.edited || n.state != WidgetState::default())
+            .filter_map(|n| Some((n.id, same(n.id)?)))
+            .collect();
+
+        for (from, to) in states {
+            let from = &old.nodes[&from];
+            let node = self.nodes.get_mut(&to).expect("just found");
+            node.state = from.state;
+            if from.edited
+                && let (
+                    Widget::TextInput {
+                        text: old_text,
+                        cursor: old_cursor,
+                        anchor: old_anchor,
+                        ..
+                    },
+                    Widget::TextInput {
+                        text,
+                        cursor,
+                        anchor,
+                        ..
+                    },
+                ) = (&from.widget, &mut node.widget)
+            {
+                text.clone_from(old_text);
+                (*cursor, *anchor) = (*old_cursor, *old_anchor);
+                node.edited = true;
+            }
+        }
+        // The caret stays put in a focused field whose text is the same.
+        if let (Some(from), Some(to)) = (old.focus, focus)
+            && let (
+                Some(Widget::TextInput {
+                    text: old_text,
+                    cursor: old_cursor,
+                    anchor: old_anchor,
+                    ..
+                }),
+                Some(node),
+            ) = (
+                old.nodes.get(&from).map(|n| &n.widget),
+                self.nodes.get_mut(&to),
+            )
+            && let Widget::TextInput {
+                text,
+                cursor,
+                anchor,
+                ..
+            } = &mut node.widget
+            && text == old_text
+        {
+            (*cursor, *anchor) = (*old_cursor, *old_anchor);
+            node.text_scroll = old.nodes[&from].text_scroll;
+            node.caret_epoch = old.nodes[&from].caret_epoch;
+        }
+        if focus.is_some() {
+            self.focus = focus;
+            self.focus_anchor = None;
+        }
+        self.focus_initialized |= old.focus_initialized;
+        self.pointer_capture = pointer_capture;
+        self.slider_drag = slider_drag;
+        self.text_drag = text_drag;
+        self.pointer_hover = pointer_hover;
+        self.tooltip_node = tooltip_node;
+        self.tooltip_time = old.tooltip_time;
+        self.active_tooltip = active_tooltip;
+        self.set_open_select(select_open);
+        self.button_capture = button_capture;
+        self.last_click = last_click;
+        self.drag = drag;
+        self.drag_candidate = drag_candidate;
+        self.last_pointer = old.last_pointer;
+        self.pointer_active = old.pointer_active;
+        self.held_buttons = old.held_buttons;
+        self.last_modifiers = old.last_modifiers;
+        self.time = old.time;
+    }
+
     pub fn modal(&self) -> Option<NodeId> {
         self.modal
     }
@@ -2201,6 +2346,7 @@ impl Ui {
                 *cursor = text.chars().count();
                 *anchor = *cursor;
                 node.caret_epoch = time;
+                node.edited = true;
                 frame.events.push(UiEvent::TextChanged { id, text: new });
                 return;
             }
@@ -2307,6 +2453,7 @@ impl Ui {
                 ..
             }) => frame.events.push(UiEvent::Pressed(action)),
             Some(Widget::TextInput { text, action, .. }) => {
+                self.set_edited(id, false);
                 frame.events.push(UiEvent::Submitted { id, text });
                 if let Some(action) = action {
                     frame.events.push(UiEvent::Pressed(action));
@@ -2563,6 +2710,7 @@ impl Ui {
         }
         if changed {
             let value = text.clone();
+            node.edited = true;
             frame.events.push(UiEvent::TextChanged { id, text: value });
         }
     }

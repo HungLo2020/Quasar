@@ -13,6 +13,16 @@ pub trait Schema {
     fn components(&self) -> Vec<String>;
     /// A starting value for a new component.
     fn default_value(&self, component: &str) -> Option<Value>;
+    /// `value` with every field the component has, or `None` if this
+    /// schema can't tell.
+    fn normalize(&self, _component: &str, _value: &Value) -> Option<Value> {
+        None
+    }
+    /// The options of the field at `path` (`shape`, `projection.kind`) of
+    /// `component`, or nothing if it is not one of a fixed set.
+    fn choices(&self, _component: &str, _value: &Value, _path: &str) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl<S: Schema + ?Sized> Schema for std::sync::Arc<S> {
@@ -27,6 +37,12 @@ impl<S: Schema + ?Sized> Schema for std::sync::Arc<S> {
     }
     fn default_value(&self, component: &str) -> Option<Value> {
         (**self).default_value(component)
+    }
+    fn normalize(&self, component: &str, value: &Value) -> Option<Value> {
+        (**self).normalize(component, value)
+    }
+    fn choices(&self, component: &str, value: &Value, path: &str) -> Vec<String> {
+        (**self).choices(component, value, path)
     }
 }
 
@@ -72,6 +88,12 @@ impl Schema for TypeRegistry {
     fn default_value(&self, component: &str) -> Option<Value> {
         self.get(component)?.default_value()
     }
+    fn normalize(&self, component: &str, value: &Value) -> Option<Value> {
+        self.get(component)?.normalize(value).ok()
+    }
+    fn choices(&self, component: &str, value: &Value, path: &str) -> Vec<String> {
+        crate::choices::probe(value, path, |v| self.check(component, v))
+    }
 }
 
 /// A schema written as data: each component with its default value, and
@@ -81,6 +103,9 @@ impl Schema for TypeRegistry {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DataSchema {
     pub components: BTreeMap<String, Value>,
+    /// The names a field accepts, by `Component.field.path` (Rust enums).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub choices: BTreeMap<String, Vec<String>>,
 }
 
 impl DataSchema {
@@ -90,7 +115,39 @@ impl DataSchema {
     }
 }
 
-fn same_shape(default: &Value, value: &Value, path: &str) -> Result<(), String> {
+type Choices = BTreeMap<String, Vec<String>>;
+
+/// Checks a field that has options; `None` if `path` has none.
+fn check_choice(options: &[String], value: &Value, path: &str) -> Result<(), String> {
+    if crate::choices::selected(options, value).is_some() {
+        return Ok(());
+    }
+    Err(format!("'{path}' should be one of {}", options.join(", ")))
+}
+
+/// `component` names the choices to look up; `path` is inside it.
+fn same_shape(
+    choices: &Choices,
+    component: &str,
+    default: &Value,
+    value: &Value,
+    path: &str,
+) -> Result<(), String> {
+    if let Some(options) = choices.get(&format!("{component}.{path}")) {
+        return check_choice(options, value, path);
+    }
+    // An object whose fields depend on its kind (a camera's projection):
+    // another kind than the default's has fields this data doesn't list.
+    if let (Value::Object(d), Value::Object(v)) = (default, value)
+        && let Some((tag, options)) = d.keys().find_map(|k| {
+            let tag = format!("{path}.{k}");
+            Some((k, choices.get(&format!("{component}.{tag}"))?))
+        })
+        && !path.is_empty()
+        && v.get(tag).is_some_and(|t| Some(t) != d.get(tag))
+    {
+        return check_choice(options, &v[tag], &format!("{path}.{tag}"));
+    }
     match (default, value) {
         (Value::Object(d), Value::Object(v)) => {
             for (k, dv) in d {
@@ -100,7 +157,7 @@ fn same_shape(default: &Value, value: &Value, path: &str) -> Result<(), String> 
                     format!("{path}.{k}")
                 };
                 match v.get(k) {
-                    Some(vv) => same_shape(dv, vv, &field)?,
+                    Some(vv) => same_shape(choices, component, dv, vv, &field)?,
                     None => return Err(format!("missing field '{field}'")),
                 }
             }
@@ -110,10 +167,9 @@ fn same_shape(default: &Value, value: &Value, path: &str) -> Result<(), String> 
             Ok(())
         }
         (Value::Array(d), Value::Array(v)) => match d.first() {
-            Some(first) => v
-                .iter()
-                .enumerate()
-                .try_for_each(|(i, x)| same_shape(first, x, &format!("{path}.{i}"))),
+            Some(first) => v.iter().enumerate().try_for_each(|(i, x)| {
+                same_shape(choices, component, first, x, &format!("{path}.{i}"))
+            }),
             None => Ok(()),
         },
         (Value::Number(_), Value::Number(_))
@@ -138,12 +194,18 @@ impl Schema for DataSchema {
             .components
             .get(component)
             .ok_or_else(|| format!("unknown component '{component}'"))?;
-        same_shape(default, value, "")
+        same_shape(&self.choices, component, default, value, "")
     }
     fn components(&self) -> Vec<String> {
         self.components.keys().cloned().collect()
     }
     fn default_value(&self, component: &str) -> Option<Value> {
         self.components.get(component).cloned()
+    }
+    fn choices(&self, component: &str, _: &Value, path: &str) -> Vec<String> {
+        self.choices
+            .get(&format!("{component}.{path}"))
+            .cloned()
+            .unwrap_or_default()
     }
 }

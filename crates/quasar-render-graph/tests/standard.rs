@@ -177,3 +177,54 @@ fn draws_gltf_models_from_the_asset_root() {
     target.release(&gpu).unwrap();
     gpu.wait().unwrap();
 }
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_missing_file_is_named_and_shows_up_once_it_is_there() {
+    use quasar_render_graph::standard::AssetRoot;
+    let kit = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/nightwatch/assets/blaster-kit");
+    let dir = std::env::temp_dir().join(format!("quasar-missing-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("Textures")).unwrap();
+    std::fs::copy(kit.join("crate-medium.glb"), dir.join("crate.glb")).unwrap();
+    let mut app = App::new();
+    app.insert_resource(AssetRoot(dir.clone()));
+    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    app.world_mut()
+        .spawn((Transform::from_xyz(0.0, 0.6, 2.5), Camera::default()));
+    app.world_mut().spawn((
+        Transform::default(),
+        Mesh {
+            shape: Shape::Model("crate.glb".into()),
+            ..Mesh::default()
+        },
+    ));
+    let snapshot = extract(&mut app);
+    let gpu = quasar_frame::Gpu::headless().unwrap();
+    let setup = app.world().resource::<RenderSetup>().clone();
+    let mut composer = setup.build(&gpu).unwrap();
+    let target = quasar_frame::OffscreenTarget::new(&gpu, 160, 120).unwrap();
+    let mut problems = || -> Vec<String> {
+        composer
+            .render_offscreen(&gpu, &target, &snapshot.view())
+            .unwrap();
+        composer.problems().map(str::to_owned).collect()
+    };
+    let first = problems();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(
+        first[0].contains("crate.glb: ") && first[0].contains("needs Textures/colormap.png"),
+        "{first:?}"
+    );
+    std::fs::copy(
+        kit.join("Textures/colormap.png"),
+        dir.join("Textures/colormap.png"),
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert_eq!(problems(), Vec::<String>::new());
+    composer.release(&gpu).unwrap();
+    target.release(&gpu).unwrap();
+    gpu.wait().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

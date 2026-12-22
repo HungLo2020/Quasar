@@ -32,6 +32,9 @@ reflect_set(&mut world, e, "Health.current", 9.into()).unwrap();
 assert_eq!(reflect_get(&world, e, "Health.current").unwrap(), 9);
 ```
 
+`Registration::check` says whether a value fits a type, and `normalize` fills
+in every field the value leaves out.
+
 ## Using it
 
 ```toml

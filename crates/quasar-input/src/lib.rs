@@ -12,12 +12,14 @@
 //! `GilrsGamepads` adapter; without it the core remains free of platform device
 //! libraries and accepts synthetic [`GamepadEvent`] values.
 mod bindings;
+mod command;
 mod device;
 mod event;
 mod frame;
 mod gamepad;
 mod key;
 pub use bindings::{Binding, BindingConflict, BindingError, Bindings};
+pub use command::{InputCommand, InputCommandError};
 pub use device::{
     DeviceActivity, DeviceFamily, InputDevice, most_recent_activity, most_recent_device,
 };
@@ -266,7 +268,9 @@ impl InputState {
     ///   repeat instead.
     /// * `Repeat` never creates a press edge or action edge, so gameplay
     ///   ignores it; it marks [`Self::repeated`] for text editing.
-    /// * `text` from a press or repeat is appended to [`Self::text`].
+    /// * `text` from a press or repeat is appended to [`Self::text`], unless
+    ///   Ctrl or Cmd is held without Alt: Ctrl+A is a command, not an "a".
+    ///   (Ctrl+Alt is AltGr, which types.) The event keeps the text.
     ///
     /// `key` is `None` for keys Quasar does not name; their text and event
     /// are still recorded.
@@ -294,10 +298,12 @@ impl InputState {
             }
         }
         let text = text.filter(|text| !text.is_empty() && state != KeyState::Released);
-        if let Some(text) = text {
+        let modifiers = self.modifiers();
+        if let Some(text) = text
+            && !modifiers.is_command()
+        {
             self.text.push_str(text);
         }
-        let modifiers = self.modifiers();
         event::push_bounded(
             &mut self.events,
             InputEvent::Key {

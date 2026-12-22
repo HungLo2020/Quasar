@@ -187,7 +187,7 @@ fn the_viewport_shows_the_game_renderer_and_follows_edits() {
     let mut view = WorkbenchView::new(&gpu, None).unwrap();
     view.set_content(
         &gpu,
-        &ViewportContent::renderer(GameViewport::factory(make.clone(), ".".into())),
+        &ViewportContent::renderer(GameViewport::factory(make.clone(), ".".into(), None)),
     )
     .unwrap();
     let mut bench = Workbench::default();
@@ -283,7 +283,7 @@ fn a_scene_the_game_refuses_is_reported_in_the_viewport() {
     let mut view = WorkbenchView::new(&gpu, None).unwrap();
     view.set_content(
         &gpu,
-        &ViewportContent::renderer(GameViewport::factory(make, ".".into())),
+        &ViewportContent::renderer(GameViewport::factory(make, ".".into(), None)),
     )
     .unwrap();
     let mut bench = Workbench::default();
@@ -340,6 +340,75 @@ fn voxel_blocks_are_drawn_solid_without_a_game_renderer() {
         .unwrap();
     frame(&gpu, &mut view, &mut bench, &editor, size);
     assert_eq!(view.scene_target_size(), None);
+    view.release(&gpu).unwrap();
+    gpu.wait().unwrap();
+}
+
+/// Playing, the viewport is the game's screen: what the running world
+/// extracted (its own resources too), through its own camera.
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn playing_shows_the_running_game() {
+    use quasar_editor::play::{GamePlay, PlayFrame};
+    let log = Log::default();
+    let test = TestGame { log: log.clone() };
+    #[derive(Resource, Default)]
+    struct Flash(bool);
+    let make: quasar_editor::play::AppFactory = Arc::new(move || {
+        let mut app = App::new();
+        app.add_plugins(test.clone())
+            .init_resource::<Flash>()
+            .add_systems(
+                quasar_runtime::FixedTick,
+                |mut flash: ResMut<Flash>, mut q: Query<&mut Paint>| {
+                    flash.0 = true;
+                    for mut paint in &mut q {
+                        paint.color = [10, 220, 90, 255];
+                    }
+                },
+            );
+        app
+    });
+    let mut editor = editor(&make);
+    let shared = PlayFrame::default();
+    editor.set_play_host(Some(Box::new(
+        GamePlay::new(make.clone(), ".").with_frame(shared.clone()),
+    )));
+    let gpu = Gpu::headless().unwrap();
+    let mut view = WorkbenchView::new(&gpu, None).unwrap();
+    view.set_content(
+        &gpu,
+        &ViewportContent::renderer(GameViewport::factory(make, ".".into(), Some(shared))),
+    )
+    .unwrap();
+    let mut bench = Workbench::default();
+    let size = (1280, 800);
+    let act = |e: &mut Editor, action: &str, args| {
+        e.perform(ActionRequest::new(action, args)).unwrap();
+    };
+    let mut shown = |editor: &Editor| {
+        let (rgba, rect) = frame(&gpu, &mut view, &mut bench, editor, size);
+        assert_eq!(view.scene_error(), None);
+        let centre = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+        let camera = log.lock().unwrap().last().unwrap().1;
+        (pixel(&rgba, size.0, centre.0, centre.1), camera)
+    };
+
+    assert!(shown(&editor).1.is_some());
+    act(&mut editor, "play", json!({}));
+    assert!(editor.shows_game());
+    editor.advance(0.1).unwrap();
+    let (color, camera) = shown(&editor);
+    assert!(near(color, [10, 220, 90, 255]), "{color:?}");
+    assert_eq!(camera, None, "the game's own camera");
+    // Paused, the frame stays; the scene view looks through the editor's.
+    act(&mut editor, "pause", json!({}));
+    assert!(near(shown(&editor).0, [10, 220, 90, 255]));
+    act(&mut editor, "play.view", json!({"view": "scene"}));
+    assert!(shown(&editor).1.is_some());
+    act(&mut editor, "stop", json!({}));
+    assert!(!editor.shows_game());
+    assert!(!near(shown(&editor).0, [10, 220, 90, 255]));
     view.release(&gpu).unwrap();
     gpu.wait().unwrap();
 }

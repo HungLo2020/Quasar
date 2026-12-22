@@ -37,8 +37,15 @@ impl AssetLoader for GltfLoader {
         self.limits.max_source_bytes
     }
     fn load(&self, context: &LoadContext<'_>) -> Result<Model3D, AssetError> {
-        self.decode(context)
-            .map_err(|e| AssetError::at(e.kind(), context.path(), e.message()))
+        self.decode(context).map_err(|e| match e.path() {
+            // A file the model needs: say which.
+            Some(file) if file != context.path() => AssetError::at(
+                e.kind(),
+                context.path(),
+                format!("needs {file}: {}", e.message()),
+            ),
+            _ => AssetError::at(e.kind(), context.path(), e.message()),
+        })
     }
 }
 impl GltfLoader {

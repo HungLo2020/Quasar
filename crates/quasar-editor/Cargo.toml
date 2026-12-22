@@ -29,6 +29,7 @@ gui = [
     "memory-stats",
     "terminal",
     "tools",
+    "quasar-runtime/desktop",
     "dep:quasar-assets",
     "quasar-assets/hot-reload",
     "dep:quasar-text",
@@ -40,7 +41,6 @@ gui = [
     "quasar-ui/accesskit",
     "dep:quasar-window",
     "quasar-window/clipboard",
-    "dep:quasar-input",
     "dep:quasar-frame",
     "dep:quasar-render-2d",
     "quasar-render-2d/png",
@@ -71,7 +71,7 @@ quasar-app = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
 quasar-assets = { workspace = true, optional = true }
 quasar-window = { workspace = true, optional = true }
-quasar-input = { workspace = true, optional = true }
+quasar-input.workspace = true
 quasar-frame = { workspace = true, optional = true, features = ["vulkan", "png"] }
 quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "vulkan"] }
 vulkanic-gal = { workspace = true, optional = true, features = ["vulkan"] }
@@ -126,4 +126,8 @@ required-features = ["tools"]
 
 [[test]]
 name = "ui_tour"
+required-features = ["gui"]
+
+[[test]]
+name = "play"
 required-features = ["gui"]

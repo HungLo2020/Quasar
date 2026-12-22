@@ -1272,6 +1272,7 @@ version = "0.2.41"
 dependencies = [
  "quasar",
  "serde",
+ "tempfile",
 ]
 
 [[package]]
@@ -4000,6 +4001,7 @@ name = "quasar-tools"
 version = "0.2.41"
 dependencies = [
  "quasar-ecs",
+ "quasar-input",
  "quasar-runtime",
  "serde_json",
 ]

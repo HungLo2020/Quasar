@@ -71,6 +71,7 @@ pub const USAGE: &str = "usage:
   screenshot [--scene FILE] --out PNG [--select ID] [--schema FILE] [--assets DIR]
   new PATH [--name NAME] [--quasar-tag TAG | --quasar-branch BRANCH | --quasar-path DIR] [--no-git]
   open PATH [ARGS...]
+  build [--out DIR]                                 (the finished game, in dist/)
   projects
   launcher [--screenshot PNG] [--frames N]";
 
@@ -343,8 +344,9 @@ impl Context {
     }
 
     /// The data schema of the game's registered components (their default
-    /// values, or `null` for components without one), for tools that run
-    /// without the game's Rust types.
+    /// values, or `null` for components without one, and the names their
+    /// enum fields accept), for tools that run without the game's Rust
+    /// types.
     pub fn data_schema(&self) -> DataSchema {
         use crate::Schema;
         let mut out = DataSchema::default();
@@ -353,6 +355,9 @@ impl Context {
                 let value = registry
                     .default_value(&name)
                     .unwrap_or(serde_json::Value::Null);
+                for (path, options) in crate::choices::all(registry, &name, &value) {
+                    out.choices.insert(format!("{name}.{path}"), options);
+                }
                 out.components.insert(name, value);
             }
         }
@@ -507,6 +512,16 @@ impl Context {
                 let text =
                     serde_json::to_string_pretty(&editor.actions()).map_err(|e| e.to_string())?;
                 println!("{text}");
+            }
+            "build" => {
+                let project = self.project.as_ref().ok_or("not in a project")?;
+                let out = args
+                    .out
+                    .clone()
+                    .unwrap_or_else(|| project.root.join("dist"));
+                eprintln!("building the finished game (cargo build --release)...");
+                let built = crate::code::build::build_game(project, &out).map_err(|e| e.message)?;
+                println!("{}", built.summary());
             }
             "bench" => {
                 let make = |scene: Scene| self.editor_with(&args, scene, None);

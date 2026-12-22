@@ -49,14 +49,18 @@ impl Plugin for HelloGame {
     }
 }
 
-/// The asset folder: `assets` in the working directory (a shipped game),
-/// else the project's (`cargo run` from anywhere).
+/// The folder with the game's `scenes` and `assets`: beside the program in
+/// a finished build, else the project's.
+pub fn root() -> std::path::PathBuf {
+    quasar::runtime::game_dir(MAIN_SCENE, concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+}
+
+/// The scene the game starts with, inside [`root`].
+pub const MAIN_SCENE: &str = "scenes/main.scene.json";
+
+/// The asset folder.
 pub fn assets_dir() -> std::path::PathBuf {
-    let here = Path::new("assets");
-    if here.is_dir() {
-        return here.to_path_buf();
-    }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets")
+    root().join("assets")
 }
 
 /// Builds the game's app with `scene` loaded.

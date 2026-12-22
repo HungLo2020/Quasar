@@ -20,6 +20,9 @@ Feature `gui` adds the windowed editor: the dockable
 assets, console, history) where every gesture is one `EditorAction`,
 plus offscreen screenshots.
 
+The editor is never required: everything it saves is readable text (Rust,
+JSON, TOML), and a project made in it builds, runs and is edited without it.
+
 A level built in the shell and the same command list replayed on the
 command line produce byte-identical scene files.
 

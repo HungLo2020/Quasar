@@ -7,7 +7,10 @@ A game made from Quasar's project template.
 | Run the game | `cargo run` |
 | Open the editor | `cargo editor` |
 | Use the editor without a window | `cargo editor show`, `cargo editor apply --commands edits.commands --scene scenes/main.scene.json`, `cargo editor schema` |
-| Build the shipped game | `cargo build --release` (the editor is never built) |
+| Build the finished game | `cargo editor build`, or `cargo build --release` and copy `target/release/mygame`, `assets/` and `scenes/` into one folder. That folder runs anywhere; the editor is not in it |
+| Check a scene, see it | `cargo run -- --ticks 1`, `cargo run -- --screenshot shot.png` |
+| Play from a script or an AI agent | `cargo run -- --remote 127.0.0.1:7777` (add `--headless` for no window) |
+| List every option | `cargo run -- --help` |
 
 * `game/` is the game: `src/lib.rs` exports the game's plugin, `src/main.rs`
   runs it in a window. Components live in `src/components/` and systems in
@@ -20,8 +23,10 @@ A game made from Quasar's project template.
 * The scene's `Camera`, `Mesh`, `Sprite`, `Light` and `Text` components are
   drawn by Quasar's standard renderer (`game/src/render.rs`), in the game
   and in the editor's viewport.
-* Scenes are plain JSON files under `scenes/` that the game loads itself;
-  the editor is never required.
+* The editor is never required. Scenes are plain JSON files under `scenes/`
+  that the game loads itself, `quasar.toml` is plain settings, and the rest
+  is Rust: change any of it by hand, with a script or with an AI agent.
+  Everything the editor does is also a command (`cargo editor actions`).
 
 To start a new game, run `quasar-editor new PATH` (or use the launcher that
 `quasar-editor` opens outside a project); it copies this template and

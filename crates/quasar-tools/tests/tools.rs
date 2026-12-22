@@ -184,3 +184,38 @@ fn handle_now_answers_in_process() {
         serde_json::from_str(&RemoteControl::handle_now(app.world_mut(), "{")).unwrap();
     assert_eq!(bad["ok"], false);
 }
+
+/// `input` plays the game as a keyboard would: a tap is one press, a held
+/// key stays held until its release.
+#[test]
+fn remote_input_plays_the_game() {
+    use quasar_input::Key;
+    use quasar_runtime::Input;
+    #[derive(Resource, Default)]
+    struct Seen {
+        jumps: u32,
+        walked: u32,
+    }
+    let mut app = App::new();
+    app.add_plugins(ToolsPlugin)
+        .init_resource::<Seen>()
+        .add_systems(FixedTick, |input: Res<Input>, mut seen: ResMut<Seen>| {
+            seen.jumps += u32::from(input.0.pressed(Key::Space));
+            seen.walked += u32::from(input.0.held(Key::KeyD));
+        });
+    let mut send = |events: Value| -> Value {
+        let line = json!({"cmd": "input", "events": events}).to_string();
+        let out = RemoteControl::handle_now(app.world_mut(), &line);
+        for _ in 0..3 {
+            quasar_runtime::VirtualInput::fill(app.world_mut());
+            app.frame(Duration::from_millis(50));
+        }
+        serde_json::from_str(&out).unwrap()
+    };
+    assert_eq!(send(json!(["tap Space", "press KeyD"]))["ok"], true);
+    assert_eq!(send(json!(["release KeyD"]))["ok"], true);
+    let bad = send(json!(["wiggle KeyD"]));
+    assert_eq!(bad["ok"], false);
+    let seen = app.world().resource::<Seen>();
+    assert_eq!((seen.jumps, seen.walked), (1, 3));
+}

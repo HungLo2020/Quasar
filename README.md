@@ -118,6 +118,8 @@ remain unverified targets.
 Quasar has an optional editor, `quasar-editor`, built on `quasar-ui` with no
 Qt/KDE/GTK dependency. A game project builds its own editor binary
 (`cargo editor`; nothing to install) and the shipped game never compiles it.
+It is never required: a project made entirely in it is plain Rust, JSON and
+TOML that builds, runs and can be changed without it.
 Everything the window does is a named action that the command line, remote
 control, action scripts and an MCP server for AI agents can do too; play mode,
 an asset browser, domain tools (tile maps, voxel structures with a sculpt brush, brush maps,

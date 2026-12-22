@@ -87,6 +87,7 @@ type Setter = fn(&mut World, Option<Entity>, Value) -> Result<(), String>;
 type Remover = fn(&mut World, Option<Entity>) -> bool;
 type Defaulter = fn() -> Option<Value>;
 type Checker = fn(&Value) -> Result<(), String>;
+type Normalizer = fn(&Value) -> Result<Value, String>;
 
 /// One registered type.
 #[derive(Clone)]
@@ -99,6 +100,7 @@ pub struct Registration {
     remove: Remover,
     default: Defaulter,
     check: Checker,
+    normalize: Normalizer,
 }
 
 impl Registration {
@@ -126,6 +128,12 @@ impl Registration {
     /// with it before they touch a world).
     pub fn check(&self, value: &Value) -> Result<(), String> {
         (self.check)(value)
+    }
+
+    /// `value` read as the type and written back: every field the type
+    /// has, defaults included, and none it does not.
+    pub fn normalize(&self, value: &Value) -> Result<Value, String> {
+        (self.normalize)(value)
     }
 }
 
@@ -163,6 +171,11 @@ pub fn short_name(type_name: &str) -> String {
     }
     out.push_str(&segment);
     out
+}
+
+fn round_trip<T: Serialize + DeserializeOwned>(value: &Value) -> Result<Value, String> {
+    let t = T::deserialize(value).map_err(|e| e.to_string())?;
+    serde_json::to_value(t).map_err(|e| e.to_string())
 }
 
 fn no_default() -> Option<Value> {
@@ -212,6 +225,7 @@ impl TypeRegistry {
                     .map(drop)
                     .map_err(|e| e.to_string())
             },
+            normalize: round_trip::<C>,
         })
     }
 
@@ -248,6 +262,7 @@ impl TypeRegistry {
                     .map(drop)
                     .map_err(|e| e.to_string())
             },
+            normalize: round_trip::<R>,
         })
     }
 

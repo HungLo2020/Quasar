@@ -14,17 +14,48 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Projection {
     /// 3D: `fov_y` is the vertical field of view in degrees.
-    Perspective { fov_y: f32, near: f32, far: f32 },
+    Perspective {
+        #[serde(default = "fov_y")]
+        fov_y: f32,
+        #[serde(default = "near")]
+        near: f32,
+        #[serde(default = "far")]
+        far: f32,
+    },
     /// 2D (or isometric): `height` world units fit the view vertically.
-    Orthographic { height: f32, near: f32, far: f32 },
+    Orthographic {
+        #[serde(default = "height")]
+        height: f32,
+        #[serde(default)]
+        near: f32,
+        #[serde(default = "far_2d")]
+        far: f32,
+    },
+}
+
+// What a scene that leaves a field out gets.
+fn fov_y() -> f32 {
+    60.0
+}
+fn near() -> f32 {
+    0.1
+}
+fn far() -> f32 {
+    500.0
+}
+fn height() -> f32 {
+    10.0
+}
+fn far_2d() -> f32 {
+    1000.0
 }
 
 impl Default for Projection {
     fn default() -> Self {
         Self::Perspective {
-            fov_y: 60.0,
-            near: 0.1,
-            far: 500.0,
+            fov_y: fov_y(),
+            near: near(),
+            far: far(),
         }
     }
 }
@@ -60,7 +91,7 @@ impl Camera {
             projection: Projection::Orthographic {
                 height,
                 near: 0.0,
-                far: 1000.0,
+                far: far_2d(),
             },
             ..Self::default()
         }

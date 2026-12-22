@@ -152,6 +152,13 @@ impl OwnedSnapshot {
             .and_then(|(_, b)| b.downcast_ref::<T>())
     }
 
+    /// Takes a value out.
+    pub fn remove<T: Any>(&mut self) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|(t, _)| *t != TypeId::of::<T>());
+        self.entries.len() != before
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -241,6 +248,11 @@ pub trait RenderFeature: Any {
     /// Records this frame's commands from the snapshot. A feature with
     /// nothing to draw returns no commands.
     fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput>;
+    /// What it could not draw and why (a missing image), for people:
+    /// the editor shows it over the viewport.
+    fn problems(&self) -> &[String] {
+        &[]
+    }
     /// Called when the output size changes.
     fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) -> GraphicsResult<()> {
         let _ = (gpu, width, height);
@@ -404,6 +416,14 @@ impl Composer {
             let any: &dyn Any = s.feature.as_ref();
             any.downcast_ref::<T>()
         })
+    }
+
+    /// What the features could not draw and why.
+    pub fn problems(&self) -> impl Iterator<Item = &str> {
+        self.slots
+            .iter()
+            .flat_map(|s| s.feature.problems())
+            .map(String::as_str)
     }
 
     /// Frames composed so far.

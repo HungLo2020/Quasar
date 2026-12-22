@@ -66,6 +66,7 @@ pub fn from_frame_input(input: &FrameInput, bindings: &UiBindings) -> UiInput {
         &|name| input.action(name).pressed,
         &|key| input.pressed(key),
         &|key| input.pressed_or_repeated(key),
+        &|key, repeats| command_key(input.events(), key, repeats),
         &|button| {
             (
                 input.mouse_held(button),
@@ -92,6 +93,7 @@ pub fn from_input_state(input: &InputState, bindings: &UiBindings) -> UiInput {
         &|name| input.action(name).pressed,
         &|key| input.pressed(key),
         &|key| input.pressed_or_repeated(key),
+        &|key, repeats| command_key(input.events(), key, repeats),
         &|button| {
             (
                 input.mouse_held(button),
@@ -119,11 +121,23 @@ pub fn modifiers(modifiers: quasar_input::Modifiers) -> crate::Modifiers {
     }
 }
 
+/// Whether `key` was pressed with Ctrl or Cmd held at that moment (both may
+/// be up again by the end of the frame).
+fn command_key(events: &[InputEvent], key: Key, repeats: bool) -> bool {
+    events.iter().any(|e| {
+        matches!(e, InputEvent::Key { key: Some(k), state, modifiers, .. }
+            if *k == key
+                && (modifiers.control || modifiers.super_key)
+                && (*state == KeyState::Pressed || repeats && *state == KeyState::Repeat))
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build(
     action: &dyn Fn(&str) -> bool,
     pressed: &dyn Fn(Key) -> bool,
     repeating: &dyn Fn(Key) -> bool,
+    command: &dyn Fn(Key, bool) -> bool,
     mouse: &dyn Fn(MouseButton) -> (bool, bool, bool),
     mods: quasar_input::Modifiers,
     cursor: Option<(f64, f64)>,
@@ -142,7 +156,15 @@ fn build(
         }
     };
     let primary = button(MouseButton::Left);
-    let command = mods.control || mods.super_key;
+    let command = |key, repeats: bool| {
+        let now = mods.control || mods.super_key;
+        let down = if repeats {
+            repeating(key)
+        } else {
+            pressed(key)
+        };
+        now && down || command(key, repeats)
+    };
     UiInput {
         pointer: cursor.map(|(x, y)| crate::Vec2::new(x as f32, y as f32)),
         primary_down: primary.down,
@@ -165,15 +187,15 @@ fn build(
         shift: mods.shift,
         preedit: preedit.to_owned(),
         preedit_cursor,
-        select_all: command && pressed(Key::KeyA),
+        select_all: command(Key::KeyA, false),
         secondary: button(MouseButton::Right),
         middle: button(MouseButton::Middle),
         back: button(MouseButton::Back),
         forward: button(MouseButton::Forward),
         modifiers: modifiers(mods),
-        copy: command && pressed(Key::KeyC),
-        cut: command && pressed(Key::KeyX),
-        paste: command && repeating(Key::KeyV),
+        copy: command(Key::KeyC, false),
+        cut: command(Key::KeyX, false),
+        paste: command(Key::KeyV, true),
         page_up: repeating(Key::PageUp),
         page_down: repeating(Key::PageDown),
         access: Vec::new(),
@@ -268,6 +290,7 @@ fn events(
                     });
                 }
                 if let Some(text) = text
+                    && !key_mods.is_command()
                     && text.chars().any(|ch| !ch.is_control())
                 {
                     out.push(UiInputEvent::Text(text.clone()));
@@ -387,5 +410,32 @@ mod tests {
         frame.clear_transient();
         let next = state.frame(2);
         assert!(!from_frame_input(&next, &UiBindings::default()).activate);
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    /// Ctrl+A pressed and released within one frame still selects all, and
+    /// never types an "a"; AltGr (Ctrl+Alt) types.
+    #[test]
+    fn a_quick_chord_is_a_command_and_not_text() {
+        let mut input = InputState::default();
+        input.key_event(Some(Key::ControlLeft), KeyState::Pressed, None);
+        input.key_event(Some(Key::KeyA), KeyState::Pressed, Some("a"));
+        input.key_event(Some(Key::KeyA), KeyState::Released, None);
+        input.key_event(Some(Key::ControlLeft), KeyState::Released, None);
+        let ui = from_input_state(&input, &UiBindings::default());
+        assert!(ui.select_all && !ui.copy);
+        assert_eq!(ui.text, "");
+        let events = events_from_input_state(&input, &UiBindings::default());
+        assert!(!events.iter().any(|e| matches!(e, UiInputEvent::Text(_))));
+
+        let mut input = InputState::default();
+        input.key_event(Some(Key::ControlLeft), KeyState::Pressed, None);
+        input.key_event(Some(Key::AltRight), KeyState::Pressed, None);
+        input.key_event(Some(Key::KeyQ), KeyState::Pressed, Some("@"));
+        assert_eq!(from_input_state(&input, &UiBindings::default()).text, "@");
     }
 }
