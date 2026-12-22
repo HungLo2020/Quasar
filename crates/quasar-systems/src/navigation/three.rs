@@ -1,5 +1,6 @@
 //! What stands in the way in 3D, and what can be stood on.
-use quasar_physics::dim3::{PhysicsWorld, Pose};
+use crate::physics::is_ladder;
+use quasar_physics::dim3::{ONE_WAY, PhysicsWorld, Pose};
 use quasar_physics::rapier3d as rapier;
 use rapier::math::Vector;
 use rapier::parry::bounding_volume::Aabb;
@@ -13,6 +14,10 @@ include!("ground.rs");
 
 fn area(aabb: &Aabb) -> [[f32; 2]; 2] {
     [[aabb.mins.x, aabb.mins.z], [aabb.maxs.x, aabb.maxs.z]]
+}
+
+fn in_the_way(kind: Kind) -> bool {
+    kind != Kind::Ladder
 }
 
 fn still(a: &Pose, b: &Pose) -> bool {
@@ -65,6 +70,16 @@ impl Ground for Parts {
                 })
             }));
         })
+    }
+
+    #[cfg(feature = "physics-2d")]
+    fn column(&self, _: &Fit, _: f32) -> super::side::Column {
+        super::side::Column::default()
+    }
+
+    #[cfg(feature = "physics-2d")]
+    fn tiles(&self) -> Option<[f32; 2]> {
+        None
     }
 }
 

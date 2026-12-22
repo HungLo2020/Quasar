@@ -10,7 +10,8 @@ Quasar's shared world model.
   hand-written graph).
 * `stream`: deterministic load and unload plans under per-update,
   in-flight and memory budgets, with level-to-status ladders.
-* `store`: cell codecs and stores (memory, directory) for save and load.
+* `store`: cell codecs and stores (memory, or a directory with an
+  extension of your choice) for save and load.
 * `region`: a packed store with many cells per container file.
 * `worker`: background IO for any store (coalesced or ordered writes,
   encoding on the worker, typed read-your-writes, peeking at waiting

@@ -99,6 +99,14 @@ fn middle(column: (i32, i32), cell: f32) -> [f32; 2] {
 /// What stands in the world, as it was when it was last looked at.
 pub trait Ground: Send + Sync {
     fn tile(&self, fit: &Fit, cell: f32, at: (i32, i32)) -> Tile;
+
+    /// What is above and below a place, for a world seen from the side.
+    #[cfg(feature = "physics-2d")]
+    fn column(&self, fit: &Fit, x: f32) -> super::side::Column;
+
+    /// How wide the tiles of a tile map are, and where one starts.
+    #[cfg(feature = "physics-2d")]
+    fn tiles(&self) -> Option<[f32; 2]>;
 }
 
 /// A floor in a column.

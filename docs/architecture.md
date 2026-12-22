@@ -77,6 +77,10 @@ See [animation](animation.md).
 spatial, jobs and navmesh adapters. It has no agent steering, ECS or renderer;
 games own decision-making and movement. See [navigation](nav.md).
 
+`quasar-liquid` moves liquids through any grid of cells. `quasar-tilemap` and
+`quasar-voxel` lend it theirs; it knows neither. See
+[big 2D worlds](tile-worlds.md#water-lava-and-honey).
+
 The voxel stack is four layers that each depend only on the layers below.
 `quasar-voxel` holds data, edits, queries and propagation. `quasar-voxel-mesh`
 does renderer-neutral extraction. `quasar-voxel-view` handles visibility,

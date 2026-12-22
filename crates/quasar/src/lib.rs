@@ -58,6 +58,8 @@ pub use quasar_icons as icons;
 pub use quasar_input as input;
 #[cfg(feature = "jobs")]
 pub use quasar_jobs as jobs;
+#[cfg(feature = "liquid")]
+pub use quasar_liquid as liquid;
 #[cfg(feature = "math")]
 pub use quasar_math as math;
 #[cfg(feature = "memory")]
@@ -129,6 +131,8 @@ pub mod prelude {
         DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems,
     };
     #[cfg(feature = "render")]
+    pub use quasar_components::light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
+    #[cfg(feature = "render")]
     pub use quasar_components::look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
     #[cfg(feature = "render")]
     pub use quasar_components::particles::{ParticleEffect, Particles};
@@ -145,8 +149,8 @@ pub mod prelude {
     };
     #[cfg(feature = "components")]
     pub use quasar_components::{
-        AssetRoot, ComponentsPlugin, DrawnTransforms, GlobalTransform, Motion, Sectioned,
-        SmoothMotion, Transform,
+        AssetRoot, ComponentsPlugin, DrawnTransforms, Floats, GlobalTransform, InLiquid, Motion,
+        Sectioned, SmoothMotion, Transform,
     };
     #[cfg(feature = "input")]
     pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};
@@ -184,7 +188,11 @@ pub mod prelude {
     #[cfg(any(feature = "render", feature = "sprites"))]
     pub use quasar_systems::sprites::SpritePlugin;
     #[cfg(all(feature = "systems", feature = "tilemap"))]
-    pub use quasar_systems::tilemap::{TileGrid, TileMap, TileMapFiles, TileMapPlugin};
+    pub use quasar_systems::tilemap::{
+        Liquid, LiquidReached, LiquidTouched, LiquidsMet, TileChunk, TileChunkLoaded,
+        TileChunkUnloaded, TileGenerator, TileGenerators, TileGrid, TileLiquids, TileMap,
+        TileMapFiles, TileMapPlugin, TileViewer, TileWorld, TileWorldState,
+    };
     #[cfg(feature = "game-ui")]
     pub use quasar_systems::ui::{UiPlugin, UiScreen, UiSystems};
     #[cfg(feature = "voxel-world")]

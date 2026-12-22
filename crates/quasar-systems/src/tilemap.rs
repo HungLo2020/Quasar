@@ -15,13 +15,21 @@
 //!     }
 //! }
 //! ```
-pub use quasar_components::TileMap;
-pub use quasar_tilemap::{Grid, GridLayer};
+mod liquid;
+mod world;
+
+pub use liquid::{LiquidReached, LiquidTouched, LiquidsMet, TileLiquids};
+pub use quasar_components::{Floats, InLiquid, TileMap, TileViewer, TileWorld};
+pub use quasar_tilemap::{Autotile, Grid, GridLayer, Liquid, LiquidKind, LiquidRules, TileChunk};
+pub use world::{
+    TileChunkLoaded, TileChunkUnloaded, TileGenerator, TileGenerators, TileWorldState,
+    TileWorldStats,
+};
 
 use quasar_components::{AssetRoot, GlobalTransform};
 use quasar_ecs::prelude::*;
 use quasar_math::Vec3;
-use quasar_runtime::{App, Extract, Plugin, PreTick};
+use quasar_runtime::{App, EngineJobs, Extract, JobsPlugin, Plugin, PreTick, Shutdown};
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -133,7 +141,16 @@ impl TileMapFiles {
             Some(file) if file.source == source => file.looked = now,
             old => {
                 let grid = quasar_tilemap::load(&source.path)
-                    .and_then(|(map, _)| Grid::new(&map, SOLID))
+                    .and_then(|(map, root)| {
+                        let mut grid = Grid::new(&map, SOLID)?;
+                        if let Some(liquids) = quasar_tilemap::liquids_of(&map, &root)? {
+                            grid = grid.with_liquids(liquids)?;
+                        }
+                        Ok(match Autotile::of(&map, &root)? {
+                            Some(rules) => grid.with_rules(rules),
+                            None => grid,
+                        })
+                    })
                     .map_err(|e| e.to_string());
                 if let Err(e) = &grid
                     && old.is_none_or(|f| f.grid.as_ref().err() != Some(e))
@@ -159,18 +176,27 @@ impl TileMapFiles {
     }
 }
 
-/// When a map file or a tileset it names last changed.
+/// When a map file, or a tileset, the rules or the liquids that it names, last changed.
 fn changed(path: &Path) -> Option<SystemTime> {
     let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let own = time(path);
-    let sets = std::fs::read(path)
+    let map = std::fs::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    let sets = sets.as_ref().and_then(|v| v.get("tilesets")?.as_array());
+    let sets = map.as_ref().and_then(|v| v.get("tilesets")?.as_array());
     let folder = path.parent().unwrap_or(Path::new(""));
+    let rules = map.as_ref().and_then(|v| v.get("properties")?.as_array());
+    let rules = rules.into_iter().flatten().filter_map(|p| {
+        let name = p.get("name")?.as_str()?;
+        [quasar_tilemap::RULES, quasar_tilemap::LIQUIDS]
+            .contains(&name)
+            .then_some(p.get("value")?.as_str()?)
+    });
     sets.into_iter()
         .flatten()
-        .filter_map(|s| time(&folder.join(s.get("source")?.as_str()?)))
+        .filter_map(|s| s.get("source")?.as_str())
+        .chain(rules)
+        .filter_map(|file| time(&folder.join(file)))
         .chain(own)
         .max()
 }
@@ -187,15 +213,37 @@ impl TileMapPlugin {
     }
 }
 
-/// The system that loads maps, in `PreTick` and in `Extract`.
+/// The systems that load maps and the chunks of worlds and move liquids, in
+/// `PreTick`, and
+/// maps in `Extract`.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TileMapSystems;
 
 impl Plugin for TileMapPlugin {
     fn build(&self, app: &mut App) {
+        if !app.world().contains_resource::<EngineJobs>() {
+            app.add_plugins(JobsPlugin { workers: Some(0) });
+        }
         app.init_resource::<AssetRoot>()
             .init_resource::<TileMapFiles>()
-            .add_systems(PreTick, load_tile_maps.in_set(TileMapSystems))
+            .init_resource::<TileGenerators>()
+            .add_message::<TileChunkLoaded>()
+            .add_message::<TileChunkUnloaded>()
+            .add_message::<LiquidsMet>()
+            .add_message::<LiquidReached>()
+            .add_message::<LiquidTouched>()
+            .add_systems(
+                PreTick,
+                (
+                    load_tile_maps,
+                    world::stream_tile_worlds,
+                    liquid::flow_liquids,
+                    liquid::wet,
+                )
+                    .chain()
+                    .in_set(TileMapSystems),
+            )
+            .add_systems(Shutdown, world::save_tile_worlds)
             // For scenes that are shown but not played, as in the editor.
             .add_systems(Extract, load_tile_maps.in_set(TileMapSystems));
     }

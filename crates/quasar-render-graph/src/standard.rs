@@ -35,6 +35,7 @@ use quasar_runtime::{App, Extract, Frame, Plugin, WindowSize};
 use quasar_systems::sprites::{SHEET, SpriteSheets};
 use std::sync::Arc;
 
+mod light2d;
 mod looks;
 mod models;
 mod objects;
@@ -48,6 +49,7 @@ mod ui;
 #[cfg(feature = "voxel")]
 mod voxel;
 
+pub use light2d::{Light2dFrame, extract_lights_2d};
 pub use looks::{LookFrame, extract_looks};
 pub use models::{Models, SceneModel};
 pub use pack::{PackFrame, extract_pack};
@@ -313,6 +315,10 @@ const MAX_LIGHTS: usize = 32;
 /// Where Quasar's `objects` part is among the [`StandardParts`].
 pub const OBJECTS_ORDER: i32 = 0;
 
+/// Where Quasar's `lights 2d` part is among the [`StandardParts`]. What it
+/// makes dark is only the scene, not what looks add to it.
+pub const LIGHTS_2D_ORDER: i32 = 50;
+
 /// Where the part `voxels` (feature `voxel`) is among the
 /// [`StandardParts`].
 #[cfg(feature = "voxel")]
@@ -364,6 +370,7 @@ impl Plugin for StandardRenderPlugin {
                         .after(MotionSystems)
                         .after(quasar_systems::tilemap::TileMapSystems),
                     extract_particles.after(quasar_systems::particles::ParticleSystems),
+                    extract_lights_2d.after(MotionSystems),
                     (extract_looks, extract_pack),
                     extract_ui,
                 ),
@@ -409,6 +416,10 @@ impl Plugin for StandardRenderPlugin {
         });
         parts.add(LOOKS_ORDER, "looks", |_| {
             Ok(Box::new(looks::Looks::default()))
+        });
+        let assets = root.clone();
+        parts.add(LIGHTS_2D_ORDER, "lights 2d", move |gpu| {
+            Ok(Box::new(light2d::Lights2d::new(gpu, assets.clone())?))
         });
         let assets = root.clone();
         parts.add(OBJECTS_ORDER - 10, "tile maps", move |gpu| {

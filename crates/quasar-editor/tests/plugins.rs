@@ -583,6 +583,73 @@ fn tile_maps_are_painted_erased_and_filled() {
     );
 }
 
+#[cfg(feature = "tilemap")]
+#[test]
+fn painted_terrain_joins_as_it_does_in_the_game() {
+    use quasar_editor::tools::tilemap::{TileMapDoc, TilemapPlugin, gid_at};
+    use quasar_tilemap::{AssetRoot, Autotile, Grid};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("t.png"), []).unwrap();
+    std::fs::write(
+        dir.path().join("rules.json"),
+        r#"{"terrains": {"dirt": {"tileset": "t", "tiles": {"layout": "edges", "first": 4}}}}"#,
+    )
+    .unwrap();
+    let map = json!({
+        "quasar_version": 1, "tile_width": 8, "tile_height": 8, "width": 12, "height": 9,
+        "properties": [{"name": "autotile", "type": "file", "value": "rules.json"}],
+        "tilesets": [{"first_gid": 1, "name": "t", "image": "t.png", "image_width": 160,
+            "image_height": 8, "tile_width": 8, "tile_height": 8, "columns": 20,
+            "tile_count": 20}],
+        "layers": [{"id": 1, "name": "l", "content": {"kind": "tiles", "chunks":
+            [{"x": 0, "y": 0, "width": 12, "height": 9, "cells": vec![0; 108]}]}}]
+    });
+    std::fs::write(dir.path().join("a.tilemap.json"), map.to_string()).unwrap();
+    let (blank, root) = quasar_tilemap::load(dir.path().join("a.tilemap.json")).unwrap();
+    let mut e = editor(dir.path());
+    e.add_plugin(TilemapPlugin).unwrap();
+    act(&mut e, "doc.open", json!({"path": "a.tilemap.json"}));
+    act(
+        &mut e,
+        "tilemap.fill",
+        json!({"from": [2, 2], "to": [8, 6], "terrain": "dirt"}),
+    );
+    act(&mut e, "tilemap.erase", json!({"cells": [[5, 4], [2, 2]]}));
+    act(
+        &mut e,
+        "tilemap.paint",
+        json!({"cells": [[0, 0], [1, 0]], "terrain": "dirt"}),
+    );
+    let rules = Autotile::of(&blank, &AssetRoot::new(root.path()).unwrap());
+    let rules = rules.unwrap().unwrap();
+    let dirt = rules.terrain("dirt").unwrap();
+    let mut grid = Grid::new(&blank, "solid").unwrap().with_rules(rules);
+    for (x, y) in (2..=6).flat_map(|y| (2..=8).map(move |x| (x, y))) {
+        grid.set_tile(0, x, y, dirt).unwrap();
+    }
+    for (x, y, gid) in [(5, 4, 0), (2, 2, 0), (0, 0, dirt), (1, 0, dirt)] {
+        grid.set_tile(0, x, y, gid).unwrap();
+    }
+    let now = |e: &Editor| {
+        let docs = e.documents();
+        docs.get_as::<TileMapDoc>("a.tilemap.json")
+            .unwrap()
+            .map
+            .clone()
+    };
+    for (x, y) in (0..108).map(|i| (i % 12, i / 12)) {
+        assert_eq!(gid_at(&now(&e), 1, x, y), grid.tile(0, x, y), "{x} {y}");
+    }
+    // One stroke is undone at once, with what it changed beside it.
+    for _ in 0..3 {
+        act(&mut e, "undo", json!({}));
+    }
+    assert!((0..108).all(|i| gid_at(&now(&e), 1, i % 12, i / 12) == 0));
+    let wrong = json!({"cells": [[0, 0]], "terrain": "mud"});
+    let wrong = e.perform(ActionRequest::new("tilemap.paint", wrong));
+    assert!(wrong.unwrap_err().to_string().contains("dirt"));
+}
+
 #[cfg(feature = "brush")]
 #[test]
 fn brush_maps_reject_edits_that_would_break_them() {

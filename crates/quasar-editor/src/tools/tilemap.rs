@@ -45,7 +45,7 @@ use crate::state::ViewMode;
 use crate::view::{HOT, ImageFlip, Rgba, ViewCamera, ViewPaint};
 use crate::{ActionInfo, ActionRequest, Editor};
 use quasar_tilemap::{
-    FLIP_X, FLIP_Y, GID_MASK, LayerContent, Map, Object, TRANSPOSE, TileEdit, Tileset,
+    Autotile, FLIP_X, FLIP_Y, GID_MASK, LayerContent, Map, Object, TRANSPOSE, TileEdit, Tileset,
 };
 use serde_json::{Map as JsonMap, Value, json};
 use std::any::Any;
@@ -456,6 +456,28 @@ fn rect_cells(a: [i32; 2], b: [i32; 2]) -> Result<Vec<[i32; 2]>, String> {
     Ok(cells)
 }
 
+/// The rules by which the map's tiles pick their edges, if it has any.
+fn rules_of(doc: &TileMapDoc) -> Result<Option<Autotile>, String> {
+    if quasar_tilemap::property(&doc.map.properties, quasar_tilemap::RULES).is_none() {
+        return Ok(None);
+    }
+    let root = quasar_tilemap::AssetRoot::new(&doc.root).map_err(|e| e.to_string())?;
+    Autotile::of(&doc.map, &root).map_err(|e| e.to_string())
+}
+
+/// The tile to paint with: of the terrain in `args`, or as [`gid_of`].
+fn brush_gid(editor: &Editor, args: &Value) -> Result<u32, String> {
+    let Some(name) = args.get("terrain").and_then(Value::as_str) else {
+        return Ok(gid_of(editor, args));
+    };
+    let rules = rules_of(doc_for(editor, args)?)?;
+    let rules = rules.ok_or("the map has no property 'autotile' that names its rules")?;
+    rules.terrain(name).ok_or_else(|| {
+        let all = rules.terrains().join(", ");
+        format!("no terrain '{name}'; there are: {all}")
+    })
+}
+
 /// Sets `(x, y, gid)` cells as one undoable edit.
 fn set_gids(
     editor: &mut Editor,
@@ -468,9 +490,16 @@ fn set_gids(
     if n == 0 {
         return Ok(json!({"layer": layer, "cells": 0}));
     }
-    let cells: Vec<Value> = cells
+    let edits = cells
         .into_iter()
-        .map(|(x, y, gid)| json!([layer, x, y, gid]))
+        .map(|(x, y, gid)| TileEdit { layer, x, y, gid });
+    let mut edits: Vec<TileEdit> = edits.collect();
+    if let Some(rules) = rules_of(doc)? {
+        edits = doc.map.joined(&rules, &edits);
+    }
+    let cells: Vec<Value> = edits
+        .into_iter()
+        .map(|e| json!([e.layer, e.x, e.y, e.gid]))
         .collect();
     editor.edit_document(doc_path(args), &json!({"cells": cells}))?;
     Ok(json!({"layer": layer, "cells": n}))
@@ -491,15 +520,19 @@ fn set_cells(
 
 /// The cells a paint at `cells` sets: each cell, or the stamp placed with
 /// its top-left corner there.
-fn painted(editor: &Editor, args: &Value, cells: &[[i32; 2]]) -> Vec<(i32, i32, u32)> {
-    let stamp = if args.get("gid").is_none() {
+fn painted(
+    editor: &Editor,
+    args: &Value,
+    cells: &[[i32; 2]],
+) -> Result<Vec<(i32, i32, u32)>, String> {
+    let stamp = if args.get("gid").is_none() && args.get("terrain").is_none() {
         stamp_of(editor)
     } else {
         None
     };
     let Some(stamp) = stamp else {
-        let gid = gid_of(editor, args);
-        return cells.iter().map(|&[x, y]| (x, y, gid)).collect();
+        let gid = brush_gid(editor, args)?;
+        return Ok(cells.iter().map(|&[x, y]| (x, y, gid)).collect());
     };
     let mut out: Vec<(i32, i32, u32)> = Vec::new();
     for &[x, y] in cells {
@@ -519,12 +552,17 @@ fn painted(editor: &Editor, args: &Value, cells: &[[i32; 2]]) -> Vec<(i32, i32, 
             }
         }
     }
-    out
+    Ok(out)
 }
 
-/// The connected cells (4-neighbour) holding the same GID as `at`, inside
+/// The connected cells (4-neighbour) holding the same GID (or terrain) as `at`, inside
 /// the map (or, on an infinite map, the stored cells' bounds).
-fn flood_cells(map: &Map, layer: u32, at: [i32; 2]) -> Result<Vec<[i32; 2]>, String> {
+fn flood_cells(
+    map: &Map,
+    rules: Option<&Autotile>,
+    layer: u32,
+    at: [i32; 2],
+) -> Result<Vec<[i32; 2]>, String> {
     let bounds = if map.infinite {
         stored_bounds(map, layer).unwrap_or([at[0], at[1], at[0], at[1]])
     } else {
@@ -537,6 +575,7 @@ fn flood_cells(map: &Map, layer: u32, at: [i32; 2]) -> Result<Vec<[i32; 2]>, Str
         return Err(format!("{at:?} is outside the map"));
     }
     let target = gid_at(map, layer, at[0], at[1]);
+    let same = |gid| gid == target || rules.is_some_and(|r| r.alike(gid, target));
     let w = (bounds[2] - bounds[0] + 1) as usize;
     let h = (bounds[3] - bounds[1] + 1) as usize;
     if (w * h) as i64 > MAX_FILL * 4 {
@@ -554,7 +593,7 @@ fn flood_cells(map: &Map, layer: u32, at: [i32; 2]) -> Result<Vec<[i32; 2]>, Str
         }
         for d in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
             let n = [c[0] + d[0], c[1] + d[1]];
-            if inside(n) && !seen[index(n)] && gid_at(map, layer, n[0], n[1]) == target {
+            if inside(n) && !seen[index(n)] && same(gid_at(map, layer, n[0], n[1])) {
                 seen[index(n)] = true;
                 stack.push(n);
             }
@@ -1082,6 +1121,7 @@ fn paint(editor: &Editor, view: &ViewCamera, input: Option<&ToolInput>) -> Vec<V
             let cells = stroke(input);
             let shown: Vec<[i32; 2]> = if mode == "paint" && !input.shift {
                 painted(editor, &Value::Null, &cells)
+                    .unwrap_or_default()
                     .into_iter()
                     .map(|(x, y, _)| [x, y])
                     .collect()
@@ -1490,13 +1530,13 @@ fn register(editor: &mut Editor) -> Result<(), String> {
     editor.register_action(
         ActionInfo::new(
             "tilemap.paint",
-            "Sets tiles to the brush (a GID with flip flags, or its multi-tile stamp; gid overrides) on a layer (default: the brush's layer); undoable.",
-            obj(json!({"path": path, "cells": cells_s, "gid": int, "layer": int}), &["cells"]),
+            "Sets tiles to the brush (a GID with flip flags, or its multi-tile stamp; gid overrides, and terrain names one in the map's autotile rules) on a layer (default: the brush's layer); undoable.",
+            obj(json!({"path": path, "cells": cells_s, "gid": int, "terrain": {"type": "string"}, "layer": int}), &["cells"]),
             false,
         ),
         |editor, args| {
             let cells = xy_list(args)?;
-            let cells = painted(editor, args, &cells);
+            let cells = painted(editor, args, &cells)?;
             set_gids(editor, args, cells)
         },
     )?;
@@ -1516,12 +1556,12 @@ fn register(editor: &mut Editor) -> Result<(), String> {
         ActionInfo::new(
             "tilemap.fill",
             "Sets every tile in the rectangle between two tiles (inclusive) to a GID (default: the brush; 0 clears); undoable.",
-            obj(json!({"path": path, "from": xy_s, "to": xy_s, "gid": int, "layer": int}), &["from", "to"]),
+            obj(json!({"path": path, "from": xy_s, "to": xy_s, "gid": int, "terrain": {"type": "string"}, "layer": int}), &["from", "to"]),
             false,
         ),
         |editor, args| {
             let cells = rect_cells(xy(args, "from")?, xy(args, "to")?)?;
-            let gid = gid_of(editor, args);
+            let gid = brush_gid(editor, args)?;
             set_cells(editor, args, cells, gid)
         },
     )?;
@@ -1529,18 +1569,19 @@ fn register(editor: &mut Editor) -> Result<(), String> {
         ActionInfo::new(
             "tilemap.flood",
             "Bucket fill: sets the connected area of tiles equal to the one at 'at' (inside the map) to a GID (default: the brush; 0 clears); undoable.",
-            obj(json!({"path": path, "at": xy_s, "gid": int, "layer": int}), &["at"]),
+            obj(json!({"path": path, "at": xy_s, "gid": int, "terrain": {"type": "string"}, "layer": int}), &["at"]),
             false,
         ),
         |editor, args| {
             let doc = doc_for(editor, args)?;
             let layer = layer_of(editor, doc, args)?;
             let at = xy(args, "at")?;
-            let gid = gid_of(editor, args);
+            let gid = brush_gid(editor, args)?;
             if gid_at(&doc.map, layer, at[0], at[1]) == gid {
                 return Ok(json!({"layer": layer, "cells": 0}));
             }
-            let cells = flood_cells(&doc.map, layer, at)?;
+            let rules = rules_of(doc)?;
+            let cells = flood_cells(&doc.map, rules.as_ref(), layer, at)?;
             set_cells(editor, args, cells, gid)
         },
     )?;

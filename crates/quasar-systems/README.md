@@ -8,9 +8,9 @@ to a game's entities.
 | Feature | Adds |
 |---|---|
 | `physics-2d`, `physics-3d` | `physics::PhysicsPlugin`: `Body`, `Collider`, `Character`, `Joint` |
-| `navigation` (with a physics feature) | `navigation::NavigationPlugin`: `Agent` |
+| `navigation` (with a physics feature) | `navigation::NavigationPlugin`: `Agent`, in 3D, seen from above, or jumping and climbing in 2D with gravity |
 | `building` (with a physics feature) | `building::BuildPlugin`: previews, snaps, places and removes the pieces of a `PieceKinds` |
-| `tilemap` | `tilemap::TileMapPlugin`: `TileMap`, whose tiles are in a `TileGrid`. Physics makes its solid tiles solid; the standard renderer draws it. |
+| `tilemap` | `tilemap::TileMapPlugin`: `TileMap`, whose tiles are in a `TileGrid`; `TileWorld`, for worlds too big for memory, made by a `TileGenerator`; liquids, and what `Floats` in them. Physics makes its solid tiles solid; the standard renderer draws it. |
 | `voxel` | `voxel::VoxelPlugin`: `VoxelWorld`, whose blocks are in a `Voxels`. Physics makes them solid; the standard renderer draws them. |
 | `voxel-tools` | the remote query `voxel.inspect`, and what the editor needs to edit block worlds |
 | `sprites` | `sprites::SpritePlugin`: plays the clips of sprite sheets and sends their `AnimationEvent`s. The standard renderer adds it and draws them. |
@@ -31,4 +31,4 @@ Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate the
 features are `physics-2d`, `physics-3d`, `navigation`, `tilemap`, `voxel-world`, `sound` and `game-ui`
 (`quasar::systems`), and the names are in `quasar::prelude`.
 
-Guide: [Game components](../../docs/components.md). All crates: [docs/crates.md](../../docs/crates.md).
+Guide: [Game components](../../docs/components.md), [Big 2D worlds](../../docs/tile-worlds.md). All crates: [docs/crates.md](../../docs/crates.md).

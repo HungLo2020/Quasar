@@ -1201,6 +1201,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "delve"
+version = "0.2.57"
+dependencies = [
+ "quasar",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "derive_more"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3695,6 +3704,7 @@ dependencies = [
  "quasar-icons",
  "quasar-input",
  "quasar-jobs",
+ "quasar-liquid",
  "quasar-math",
  "quasar-memory",
  "quasar-nav",
@@ -3964,6 +3974,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quasar-liquid"
+version = "0.2.57"
+dependencies = [
+ "quasar-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "quasar-math"
 version = "0.2.57"
 dependencies = [
@@ -4219,6 +4238,7 @@ dependencies = [
  "quasar-voxel",
  "quasar-voxel-mesh",
  "quasar-voxel-world",
+ "quasar-world",
  "serde",
  "serde_json",
  "tempfile",
@@ -4252,6 +4272,7 @@ name = "quasar-tilemap"
 version = "0.2.57"
 dependencies = [
  "png 0.17.16",
+ "quasar-liquid",
  "quasar-render-2d",
  "serde",
  "serde_json",
@@ -4293,6 +4314,7 @@ version = "0.2.57"
 dependencies = [
  "quasar-core",
  "quasar-jobs",
+ "quasar-liquid",
  "quasar-math",
  "quasar-profile",
  "serde",

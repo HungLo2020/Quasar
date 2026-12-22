@@ -15,7 +15,10 @@ use rapier::geometry::ColliderSet;
 use rapier::pipeline::ChannelEventCollector;
 use rapier::{
     geometry::{Collider, ColliderHandle},
-    pipeline::{PhysicsWorld as RapierWorld, QueryFilter},
+    pipeline::{
+        ActiveHooks, ContactModificationContext, PhysicsHooks, PhysicsWorld as RapierWorld,
+        QueryFilter,
+    },
 };
 use std::ops::{Deref, DerefMut};
 #[cfg(feature = "events")]
@@ -30,6 +33,39 @@ pub use rapier::math::Pose;
 /// Rapier's event flags, re-exported for callers that inspect collision events.
 pub use rapier::pipeline::ActiveEvents;
 pub use rapier::pipeline::QueryFilterFlags;
+
+/// Give a collider this in its active hooks, and things only land on it:
+/// what comes from below or from the side goes through. The side to land on
+/// is its own Y axis.
+pub const ONE_WAY: ActiveHooks = ActiveHooks::MODIFY_SOLVER_CONTACTS;
+
+struct OneWay;
+
+impl PhysicsHooks for OneWay {
+    fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
+        let one_way = |handle| {
+            let collider = context.colliders.get(handle)?;
+            collider
+                .active_hooks()
+                .contains(ONE_WAY)
+                .then(|| *collider.position())
+        };
+        // The normal is seen from the first of the two.
+        let (first, second) = (one_way(context.collider1), one_way(context.collider2));
+        let up = match (first, second) {
+            (Some(_), Some(_)) | (None, None) => return,
+            (Some(_), None) => rapier::math::Vector::Y,
+            (None, Some(second)) => {
+                let Some(first) = context.colliders.get(context.collider1) else {
+                    return;
+                };
+                let turn = first.position().rotation.inverse() * second.rotation;
+                turn * -rapier::math::Vector::Y
+            }
+        };
+        context.update_as_oneway_platform(up, 0.5);
+    }
+}
 
 /// A ray hit with array coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -161,9 +197,9 @@ impl PhysicsWorld {
     pub fn step_fixed(&mut self) -> StepReport {
         self.inner.integration_parameters.dt = self.config.step.fixed_dt;
         #[cfg(feature = "events")]
-        self.inner.step_with_events(&(), &self.events.collector);
+        self.inner.step_with_events(&OneWay, &self.events.collector);
         #[cfg(not(feature = "events"))]
-        self.inner.step();
+        self.inner.step_with_events(&OneWay, &());
         self.fixed_steps += 1;
         StepReport {
             steps: 1,

@@ -21,6 +21,8 @@
 //! * **Queries:** DDA raycasts with tie-break policy, density hits,
 //!   AABB overlap and sweep.
 //! * **Propagation** and **connectivity/splitting** with pluggable rules.
+//! * **Liquid** (feature `liquid`): water and lava that flow, in a channel
+//!   of a volume, with `quasar-liquid`.
 //! * **Up:** [`Up`] gives a fixed or per-position (planet) up direction to
 //!   light, navigation and far terrain.
 //!
@@ -51,6 +53,8 @@ mod edit;
 mod gen_queue;
 mod grid;
 mod layout;
+#[cfg(feature = "liquid")]
+mod liquid;
 mod orient;
 mod propagate;
 mod query;
@@ -77,6 +81,8 @@ pub use grid::{
 pub use layout::{
     ChunkLayout, Cube, Cube8, Cube16, Cube32, Cube64, Face, FaceMask, IndexOrder, Xyz, Xzy, Yzx,
 };
+#[cfg(feature = "liquid")]
+pub use liquid::{LiquidVoxels, liquid_levels};
 pub use orient::Orientation;
 pub use propagate::{
     Dependency, DirtyOrder, FieldRules, LevelField, Link, LinkKind, LinkSink, PropagationRules,

@@ -189,6 +189,11 @@ pub struct Collider {
     pub density: f32,
     /// Only notices what touches it: nothing bumps into it (pickups, doorways).
     pub trigger: bool,
+    /// Things land on it from above (its own Y axis) and go through it from
+    /// everywhere else: a platform to jump up onto.
+    pub one_way: bool,
+    /// A ladder, a rope or a vine: a trigger that a [`Character`] can climb.
+    pub climb: bool,
     /// The name of the group it belongs to, such as `enemy`. May be empty.
     pub layer: String,
     /// Layers it neither bumps into nor notices.
@@ -204,6 +209,8 @@ impl Default for Collider {
             bounce: 0.0,
             density: 1.0,
             trigger: false,
+            one_way: false,
+            climb: false,
             layer: String::new(),
             ignores: Vec::new(),
         }
@@ -246,6 +253,18 @@ impl Collider {
     /// Makes it a [`trigger`](Self::trigger).
     pub fn as_trigger(mut self) -> Self {
         self.trigger = true;
+        self
+    }
+
+    /// Makes it [`one_way`](Self::one_way).
+    pub fn as_one_way(mut self) -> Self {
+        self.one_way = true;
+        self
+    }
+
+    /// Makes it something to [`climb`](Self::climb).
+    pub fn as_ladder(mut self) -> Self {
+        self.climb = true;
         self
     }
 
@@ -308,6 +327,15 @@ pub struct Character {
     pub walk: Vec3,
     /// Take off at this speed on the next tick, which sets it back to 0.
     pub jump: f32,
+    /// Fall through [`one_way`](Collider::one_way) colliders and `platform`
+    /// tiles, and let go of a ladder that it isn't climbing. One key for
+    /// down can set both this and `climb`. Stays until changed.
+    pub drop: bool,
+    /// How fast to climb the ladder it is at (a [`climb`](Collider::climb)
+    /// collider or tile): up, or down when negative. It holds on until it
+    /// jumps, drops, steps off or reaches the ground, and hangs still at 0. Stays
+    /// until changed.
+    pub climb: f32,
     /// How strongly gravity pulls: 0 floats, 1 is normal.
     pub gravity: f32,
     /// The steepest slope it can walk up.
@@ -323,6 +351,8 @@ impl Default for Character {
         Self {
             walk: Vec3::ZERO,
             jump: 0.0,
+            drop: false,
+            climb: 0.0,
             gravity: 1.0,
             max_slope: 45.0,
             step_height: 0.3,
@@ -335,6 +365,8 @@ impl Default for Character {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct CharacterState {
     pub on_ground: bool,
+    /// It holds on to a ladder.
+    pub climbing: bool,
     /// What it really moved, in world units a second.
     pub velocity: Vec3,
     /// How fast it is rising (or falling, when negative). Set it to bounce

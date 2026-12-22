@@ -1,0 +1,14 @@
+{
+  "kinds": {
+    "water": { "color": "#2f7fe0a0", "surface": "#a8d8ff" },
+    "lava": {
+      "speed": 5,
+      "thinnest": 0.2,
+      "density": 3,
+      "drag": 6,
+      "color": "#ff7a18",
+      "surface": "#ffd060",
+      "light": "#ffcf9a"
+    }
+  }
+}
