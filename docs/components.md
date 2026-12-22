@@ -60,7 +60,7 @@ feature reads it. The sound decoders for these formats come from
 
 | What for | Components |
 |---|---|
-| Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look`, `ShaderPack`, `FollowCamera` ([the standard renderer](render-graph.md#standard-renderer)) |
+| Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Animator`, `Particles`, `Look`, `ShaderPack`, `FollowCamera` ([the standard renderer](render-graph.md#standard-renderer)) |
 | Realistic light | `Material`, `Lighting3d`, `BouncedLight`, `ReflectionProbe` ([guide](realistic-lighting.md)) |
 | Big 2D worlds | `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
 | Outdoor worlds | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Weather`, `Water`, `Floats` ([guide](outdoor-worlds.md)) |
@@ -138,6 +138,46 @@ fn run(mut foxes: Query<(&Velocity, &mut Animation)>) {
 the clip is. Without a name the first clip plays. The inspector shows the
 model's clips in a drop-down; `cargo editor` action `asset.clips {"path":
 "fox.glb"}` lists them.
+
+## Choosing animations by rules
+
+Once a character has more than a few clips, `Animator` beside the `Animation` keeps the
+rules in one place: states, and what leads from one to another. It works for models and
+for sprites.
+
+```json
+"Animator": {
+  "start": "idle",
+  "states": {
+    "idle": { "clip": "Survey" },
+    "run": { "clip": "Run", "speed": 1.2 },
+    "jump": { "clip": "Jump", "looping": false }
+  },
+  "transitions": [
+    { "to": "jump", "duration": 0.1, "condition": { "Trigger": "jump" } },
+    { "from": "jump", "to": "idle", "duration": 0.2, "condition": { "StateTimeGreater": 0.8 } },
+    { "from": "idle", "to": "run", "duration": 0.2,
+      "condition": { "Float": { "parameter": "speed", "compare": "Greater", "value": 0.1 } } },
+    { "from": "run", "to": "idle", "duration": 0.2,
+      "condition": { "Float": { "parameter": "speed", "compare": "LessOrEqual", "value": 0.1 } } }
+  ]
+}
+```
+
+The game only says what is going on:
+
+```rust
+animator.set("speed", velocity.linear.length());
+animator.set("swimming", true);
+animator.trigger("jump"); // counts until a transition uses it
+```
+
+The first transition that fits is taken; one without `from` leads out of any state.
+`duration` is how many seconds the clips fade over, and nothing else changes until then.
+Conditions can be joined with `All` and `Any`. `AnimatorState` says which state it is in,
+and a mistake in the rules is printed when the entity appears. In code, write the same with
+`Animator::new("idle").with_state(…).with_transition(…)`. Playing parts of two clips at once,
+such as waving while walking, needs [`StateMachine`](animation.md) without components.
 
 ## Sprite sheets
 

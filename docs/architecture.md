@@ -60,7 +60,7 @@ library, not a pattern to follow.
 |---|---|---|---|
 | `quasar-physics` | `Body`, `Velocity`, `Force`, `Collider`, `Touching`, `Joint`, `Character`, `CharacterState`, `Vehicle`, `VehicleState`, `Wheel`, `WheelState`, `Seat`, `Sitting` | Raw Rapier handles, snapshots, smooth ground of voxels | |
 | `quasar-nav` | `Agent`, `AgentState` | Navigation meshes, flow fields | |
-| `quasar-animation` | `Animation`, `AnimationState` | State machines, blending by a value | |
+| `quasar-animation` | `Animation`, `AnimationState`, `Animator`, `AnimatorState` | State machines with layers that blend, clips of any values | |
 | `quasar-audio` | `Sound`, `SoundState`, `SoundListener` | Limiter, headphone sound, random variation | |
 | `quasar-render-3d` | `Mesh`, `Material`, `Light`, `Lighting3d`, `BouncedLight`, `ReflectionProbe`, `Look`, `ShaderPack`, `Sprite`, `Text`, `Camera` | Decals, volumetric fog, thousands of copies of a prop | |
 | `quasar-render-2d` | `Lighting2d`, `Light2d`, `BlocksLight` | Canvas, palettes, masks | |

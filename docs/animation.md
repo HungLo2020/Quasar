@@ -59,6 +59,10 @@ tick. If a transition occurs during an existing crossfade, the current state
 machine snaps to the active state and starts the next transition (one fade at a
 time, bounded memory).
 
+The rules alone, without clips, are `Transition`, `Condition` and `Parameters::choose`. The
+component [`Animator`](components.md#choosing-animations-by-rules) uses them to choose what
+an `Animation` plays.
+
 ## Sprite and skeletal adapters
 
 - A step track named `sprite.frame` can be converted to

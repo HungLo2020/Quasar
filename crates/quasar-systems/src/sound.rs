@@ -92,6 +92,7 @@ impl Plugin for SoundPlugin {
 /// Compressed files over this size are decoded while they play.
 const STREAMED: u64 = 256 * 1024;
 /// How long a missing sound card is left alone.
+#[cfg(feature = "sound-device")]
 const RETRY: Duration = Duration::from_secs(3);
 /// The part of [`Sound::reach`] around a sound where it is at its loudest.
 const NEAR: f32 = 0.05;

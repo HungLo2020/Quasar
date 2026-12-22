@@ -822,6 +822,17 @@ fn a_ship_on_a_long_way() {
     for round in 0..40 {
         let x = [0.0, 300.0, 640.0, 300.0][round % 4];
         look_from(&mut app, x);
+        // Its file may still be read in the background.
+        let there = [Some("ann"), Some("bob"), None, Some("bob")][round % 4];
+        let slept = Instant::now();
+        while there.is_some_and(|name| !ships(&mut app).contains_key(name)) {
+            assert!(
+                slept.elapsed() < Duration::from_secs(20),
+                "{there:?} sleeps on"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+            app.run_ticks(1);
+        }
         let awake = ships(&mut app);
         assert!(awake.len() < 2, "{awake:?} from {x}");
         for (name, ship) in awake {

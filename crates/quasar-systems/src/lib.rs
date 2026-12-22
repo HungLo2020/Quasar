@@ -27,6 +27,8 @@
 //! - `water`: `water::WaterPlugin`, which the 3D physics and the render
 //!   plugin add by themselves
 
+#[cfg(feature = "sprites")]
+pub mod animator;
 #[cfg(feature = "content")]
 pub mod content;
 #[cfg(feature = "terrain")]
@@ -35,7 +37,8 @@ mod eye;
     feature = "particles",
     feature = "sprites",
     feature = "sky",
-    feature = "terrain"
+    feature = "terrain",
+    feature = "ui"
 ))]
 mod files;
 #[cfg(feature = "terrain")]

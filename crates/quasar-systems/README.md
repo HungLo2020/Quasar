@@ -13,7 +13,7 @@ to a game's entities.
 | `tilemap` | `tilemap::TileMapPlugin`: `TileMap`, whose tiles are in a `TileGrid`; `TileWorld`, for worlds too big for memory, made by a `TileGenerator`; with `liquid` also liquids, and what `Floats` in them. Physics makes its solid tiles solid; the standard renderer draws it. |
 | `voxel` | `voxel::VoxelPlugin`: `VoxelWorld`, whose blocks are in a `Voxels`. Physics makes them solid, or moves them as ships of blocks that come apart (`VoxelSplit`); `VoxelGrids` finds the block under a ray; the standard renderer draws them. |
 | `voxel-tools` | the remote query `voxel.inspect`, and what the editor needs to edit block worlds |
-| `sprites` | `sprites::SpritePlugin`: plays the clips of sprite sheets and sends their `AnimationEvent`s. The standard renderer adds it and draws them. |
+| `sprites` | `sprites::SpritePlugin`: plays the clips of sprite sheets and sends their `AnimationEvent`s, and lets an `Animator` choose clips, of models too. The standard renderer adds it and draws them. |
 | `particles` | `particles::ParticlePlugin`: `Particles`. The standard renderer adds and draws it. |
 | `terrain` | `terrain::TerrainPlugin`: `Terrain`, whose ground is in a `TerrainLand`, and `Foliage`, whose plants are in a `TerrainPlants`. Physics makes both solid. |
 | `sky` | `sky::SkyPlugin`: `Sky`, `DayTime` and `Weather`, and the `Wind` |

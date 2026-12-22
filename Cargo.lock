@@ -3980,6 +3980,7 @@ dependencies = [
 name = "quasar-components"
 version = "0.2.76"
 dependencies = [
+ "quasar-animation",
  "quasar-assets",
  "quasar-core",
  "quasar-ecs",

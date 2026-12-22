@@ -1,5 +1,5 @@
 //! What the systems have in common that read files.
-use quasar_assets::{AssetCache, AssetFiles};
+use quasar_assets::AssetFiles;
 
 /// What `read` makes of the text of `path`. `what` is what the files are
 /// called when one can't be used, which is printed once.
@@ -10,7 +10,7 @@ use quasar_assets::{AssetCache, AssetFiles};
     feature = "terrain"
 ))]
 pub(crate) fn text<'a, T>(
-    cache: &'a mut AssetCache<T>,
+    cache: &'a mut quasar_assets::AssetCache<T>,
     files: &AssetFiles,
     path: &str,
     what: &str,

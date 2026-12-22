@@ -705,7 +705,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p voxel-blocks --test together
                     cargo test --locked -p voxel-blocks --test server_loop
                     cargo test --locked -p nightwatch --no-default-features --test net
-                    cargo test --locked -p quasar-config --test packs
+                    cargo test --locked -p quasar-config --features content,toml --test packs
                     cargo test --locked -p voxel-blocks --test packs
                     cargo run --locked -p voxel-blocks -- --headless --ticks 60 --radius 2 --pack examples/voxel-blocks/tests/packs/brighter
                     cargo run --locked -p nightwatch --no-default-features -- --net-bots 64 --ticks 300

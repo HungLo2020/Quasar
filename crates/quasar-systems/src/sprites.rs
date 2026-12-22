@@ -69,7 +69,12 @@ impl Plugin for SpritePlugin {
         app.init_resource::<AssetRoot>()
             .init_resource::<SpriteSheets>()
             .add_message::<AnimationEvent>()
-            .add_systems(PostTick, animate.in_set(SpriteSystems))
+            .add_systems(
+                PostTick,
+                (crate::animator::choose, animate)
+                    .chain()
+                    .in_set(SpriteSystems),
+            )
             .add_systems(Extract, preview.in_set(SpriteSystems));
     }
 }

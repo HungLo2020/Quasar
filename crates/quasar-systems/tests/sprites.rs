@@ -139,3 +139,71 @@ fn a_mistake_in_a_sheet_is_named_and_can_be_mended() {
     assert!(problems(&app).is_empty());
     assert_eq!(app.world().get::<Sprite>(hero).unwrap().frame, 1);
 }
+
+#[test]
+fn an_animator_chooses_the_clip() {
+    use quasar_systems::animator::{Animator, AnimatorState, ParameterValue};
+    let folder = tempfile::tempdir().unwrap();
+    let (mut app, hero) = game(folder.path());
+    // As a scene file has it.
+    let rules: Animator = serde_json::from_str(
+        r#"{
+            "start": "stand",
+            "states": {
+                "stand": { "clip": "idle" },
+                "run": { "clip": "run", "speed": 2 },
+                "jump": { "clip": "jump", "looping": false }
+            },
+            "transitions": [
+                { "to": "jump", "duration": 0, "condition": { "Trigger": "jump" } },
+                { "from": "jump", "to": "stand", "duration": 0,
+                  "condition": { "StateTimeGreater": 0.22 } },
+                { "from": "stand", "to": "run", "duration": 0.15, "condition":
+                  { "Float": { "parameter": "speed", "compare": "Greater", "value": 0.1 } } },
+                { "from": "run", "to": "stand", "duration": 0, "condition":
+                  { "Float": { "parameter": "speed", "compare": "LessOrEqual", "value": 0.1 } } }
+            ]
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(rules.problem(), None);
+    app.world_mut().entity_mut(hero).insert(rules);
+    let now = |app: &App| {
+        let state = app.world().get::<AnimatorState>(hero).unwrap();
+        let clip = &app.world().get::<Animation>(hero).unwrap().clip;
+        (state.state.clone(), clip.clone())
+    };
+    let is = |state: &str, clip: &str| (state.to_owned(), clip.to_owned());
+    let tell = |app: &mut App, speed: f32| {
+        let mut animator = app.world_mut().get_mut::<Animator>(hero).unwrap();
+        animator.set("speed", speed);
+    };
+    assert_eq!(play(&mut app, hero, 1), [0]);
+    assert_eq!(now(&app), is("stand", "idle"));
+    tell(&mut app, 3.0);
+    // Twice as fast: a frame each tick.
+    assert_eq!(play(&mut app, hero, 1), [5]);
+    assert_eq!(now(&app), is("run", "run"));
+    // Not before it has faded in.
+    tell(&mut app, 0.0);
+    play(&mut app, hero, 2);
+    assert_eq!(now(&app).0, "run");
+    play(&mut app, hero, 2);
+    assert_eq!(now(&app).0, "stand");
+    let mut animator = app.world_mut().get_mut::<Animator>(hero).unwrap();
+    animator.trigger("jump");
+    assert_eq!(play(&mut app, hero, 5), [2, 3, 3, 3, 3]);
+    assert_eq!(now(&app), is("jump", "jump"));
+    let used = app
+        .world()
+        .get::<Animator>(hero)
+        .unwrap()
+        .parameters
+        .get("jump");
+    assert_eq!(used, Some(ParameterValue::Bool(false)));
+    play(&mut app, hero, 1);
+    assert_eq!(now(&app).0, "stand");
+
+    let wrong = Animator::new("fly");
+    assert!(wrong.problem().unwrap().contains("fly"));
+}

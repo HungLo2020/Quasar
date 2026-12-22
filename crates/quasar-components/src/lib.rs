@@ -16,6 +16,7 @@
 //! * [`render`]: what entities look like (`Camera`, `Mesh`, `Animation`, `Sprite`,
 //!   `Light`, `Text`), drawn by the standard render plugin in
 //!   `quasar-render-graph`.
+//! * [`animator`]: which animation plays, by rules (`Animator`).
 //! * [`physics`]: how entities move and collide (`Body`, `Collider`,
 //!   `Character`, `Joint`), acted on by the physics plugin in
 //!   `quasar-physics`.
@@ -50,6 +51,7 @@
 //! [`ComponentsPlugin`] registers the types and adds transform propagation
 //! and section updates.
 
+pub mod animator;
 pub mod assets;
 pub mod behaviour;
 pub mod follow;
@@ -78,6 +80,7 @@ pub mod vehicle;
 pub mod voxel;
 pub mod water;
 
+pub use animator::{Animator, AnimatorClip, AnimatorState};
 pub use assets::{AssetRoot, Preloads};
 pub use behaviour::{
     BehaviourAppExt, BehaviourCost, BehaviourInfo, BehaviourSystems, Behaviours, Dice, Turn, Turns,
@@ -170,6 +173,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<ReflectionProbe>()
             .register_component::<Animation>()
             .with_default::<Animation>()
+            .register_component::<Animator>()
+            .with_default::<Animator>()
             .register_component::<Sprite>()
             .with_default::<Sprite>()
             .register_component::<TileMap>()
