@@ -1,9 +1,14 @@
 //! A tiny game that is complete: a menu, a loading screen, a pause menu, two
-//! scenes, a cellar that is a level of its own, and games that are saved.
+//! scenes, a cellar that is a level of its own, games that are saved, and
+//! friends who join over the network.
 //!
 //! Every screen and every place is a file in `scenes`. The code below has the
 //! rules. None of its systems asks whether the game is paused or in a menu:
-//! they run in one of the [`Screen`]s.
+//! they run in one of the [`Screen`]s. And one line each says that the rules
+//! are decided at one computer: `run_if(decides)`.
+use quasar::components::ui::UiActionKind;
+use quasar::ecs::__bevy as bevy_ecs;
+use quasar::ecs::system::SystemParam;
 use quasar::math::Vec3;
 use quasar::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -30,6 +35,19 @@ pub struct Player {
     /// Keys in the pocket.
     pub keys: u32,
 }
+
+/// Where a player wants to go. Every computer fills it in for its own player,
+/// and the host gets it.
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Steering {
+    pub x: f32,
+    pub z: f32,
+}
+
+/// The way out is found (a message, for everyone who plays).
+#[derive(Message, Clone, Debug, Serialize, Deserialize)]
+pub struct FoundTheWayOut;
 
 /// Lies around until the player comes by.
 #[derive(Component, Clone, Debug, Default, Serialize, Deserialize)]
@@ -62,6 +80,9 @@ pub struct Cat {
     pub bored: bool,
 }
 
+/// Where others join, unless another game has it already.
+pub const PORT: u16 = 7600;
+
 /// The slot that games are saved in. This game has only one.
 pub const SLOT: &str = "game";
 
@@ -77,6 +98,9 @@ impl Plugin for CellarKey {
         app.add_plugins((ComponentsPlugin::default(), ScenesPlugin::new(scenes)))
             .add_plugins((PhysicsPlugin::three_d(), StandardRenderPlugin::default()))
             .add_plugins(SavesPlugin::new(&self.saves).keeping(3))
+            .add_plugins(MultiplayerPlugin::default())
+            .add_player_input::<Steering>()
+            .add_notice::<FoundTheWayOut>()
             // One line for each screen.
             .init_state(Screen::Menu)
             .pause_in(Screen::Paused)
@@ -92,17 +116,24 @@ impl Plugin for CellarKey {
             )
             .add_systems(
                 FixedTick,
-                (walk, prowl, pick_up, change_level, leave_scene)
+                (
+                    steer,
+                    walk,
+                    (prowl, pick_up, change_level, leave_scene).run_if(decides),
+                    win,
+                )
                     .chain()
                     .run_if(in_state(Screen::Playing)),
             )
-            .add_systems(TickEnd, arrive)
+            .add_systems(TickEnd, arrive.run_if(decides))
             .add_systems(
                 Frame,
                 (
                     progress.run_if(in_state(Screen::Loading)),
                     keys.run_if(in_state(Screen::Playing)),
+                    who_plays,
                     press,
+                    follow_the_host,
                 ),
             );
         app.set_clock(Clock::new(60.0, 8));
@@ -110,6 +141,8 @@ impl Plugin for CellarKey {
             .resource_mut::<TypeRegistry>()
             .register_component::<Player>()
             .with_default::<Player>()
+            .register_component::<Steering>()
+            .with_default::<Steering>()
             .register_component::<KeyItem>()
             .with_default::<KeyItem>()
             .register_component::<Doorway>()
@@ -124,12 +157,28 @@ impl Plugin for CellarKey {
 
 // ── The rules ──────────────────────────────────────────────────────────
 
-fn walk(input: Res<Input>, mut players: Query<(&mut Character, &Player)>) {
+/// The one who sits here.
+fn steer(
+    input: Res<Input>,
+    screen: Res<State<Screen>>,
+    mut mine: Query<&mut Steering, With<Mine>>,
+) {
     let held = |keys: [Key; 2]| f32::from(keys.iter().any(|k| input.0.held(*k)));
     let x = held([Key::KeyD, Key::ArrowRight]) - held([Key::KeyA, Key::ArrowLeft]);
     let z = held([Key::KeyS, Key::ArrowDown]) - held([Key::KeyW, Key::ArrowUp]);
-    for (mut character, player) in &mut players {
-        character.walk = Vec3::new(x, 0.0, z).normalize_or_zero() * player.speed;
+    // With friends the game goes on behind the menu.
+    let on = *screen.get() == Screen::Playing;
+    for mut steering in &mut mine {
+        let (x, z) = if on { (x, z) } else { (0.0, 0.0) };
+        steering.set_if_neq(Steering { x, z });
+    }
+}
+
+/// Everyone at the host, and one's own player without waiting for it.
+fn walk(mut players: Query<(&mut Character, &Player, &Steering), Without<Replica>>) {
+    for (mut character, player, to) in &mut players {
+        let to = Vec3::new(to.x, 0.0, to.z).clamp_length_max(1.0);
+        character.walk = to * player.speed;
     }
 }
 
@@ -198,6 +247,7 @@ fn leave_scene(
     players: Query<&Player>,
     mut scenes: ResMut<Scenes>,
     mut screen: ResMut<NextState<Screen>>,
+    mut tell: Tell<FoundTheWayOut>,
 ) {
     for (exit, touching) in &exits {
         let may = |e: &Entity| players.get(*e).is_ok_and(|p| p.keys >= exit.keys);
@@ -205,7 +255,7 @@ fn leave_scene(
             continue;
         }
         if exit.scene.is_empty() {
-            screen.push(Screen::Won);
+            tell.everyone(FoundTheWayOut);
         } else {
             scenes.open(&exit.scene);
             screen.set(Screen::Loading);
@@ -213,8 +263,18 @@ fn leave_scene(
     }
 }
 
-/// The player has a `Keep`, so it goes on to the next scene. There it stands
-/// at the node `entrance`. In a game that was loaded it is where it was saved.
+fn win(
+    mut found: MessageReader<FoundTheWayOut>,
+    now: Res<State<Screen>>,
+    mut screen: ResMut<NextState<Screen>>,
+) {
+    if found.read().count() > 0 && !now.is_in(Screen::Won) {
+        screen.push(Screen::Won);
+    }
+}
+
+/// The players have a `Keep`, so they go on to the next scene. There they
+/// stand at the node `entrance`. In a game that was loaded it is where it was saved.
 fn arrive(
     mut ready: MessageReader<SceneReady>,
     entrances: Query<&Transform, Without<Player>>,
@@ -223,8 +283,8 @@ fn arrive(
     for scene in ready.read().filter(|s| !s.loaded) {
         let entrance = scene.node("entrance").and_then(|e| entrances.get(e).ok());
         if let Some(entrance) = entrance {
-            for mut player in &mut players {
-                player.translation = entrance.translation;
+            for (i, mut player) in players.iter_mut().enumerate() {
+                player.translation = entrance.translation + Vec3::Z * i as f32;
             }
         }
     }
@@ -238,7 +298,7 @@ fn progress(scenes: Res<Scenes>, mut bars: Query<&mut UiBar>) {
     }
 }
 
-fn keys(players: Query<&Player>, mut labels: Query<(&Name, &mut UiLabel)>) {
+fn keys(players: Query<&Player, With<Mine>>, mut labels: Query<(&Name, &mut UiLabel)>) {
     let keys: u32 = players.iter().map(|p| p.keys).sum();
     for (_, mut label) in labels.iter_mut().filter(|(n, _)| n.as_str() == "keys") {
         label.set_if_neq(UiLabel {
@@ -248,18 +308,67 @@ fn keys(players: Query<&Player>, mut labels: Query<(&Name, &mut UiLabel)>) {
     }
 }
 
+/// Where friends can join, in the pause menu, and why it didn't work, in the
+/// main menu.
+fn who_plays(multiplayer: Res<Multiplayer>, mut labels: Query<(&Name, &mut UiLabel)>) {
+    let text = match (multiplayer.address(), multiplayer.problem()) {
+        (Some(at), _) => format!("Friends join at {at}"),
+        (None, Some(problem)) => problem.to_owned(),
+        _ => String::new(),
+    };
+    for (_, mut label) in labels.iter_mut().filter(|(n, _)| n.as_str() == "others") {
+        if label.text != text {
+            label.text.clone_from(&text);
+        }
+    }
+}
+
+/// Where the host goes, we go too: to the garden, or home.
+fn follow_the_host(
+    multiplayer: Res<Multiplayer>,
+    mut ended: MessageReader<MultiplayerEnded>,
+    now: Res<State<Screen>>,
+    mut screen: ResMut<NextState<Screen>>,
+    mut leave: Leave,
+) {
+    if ended.read().count() > 0 {
+        leave.game();
+        screen.set(Screen::Menu);
+    } else if multiplayer.is_joining() && now.is_in(Screen::Playing) {
+        screen.set(Screen::Loading);
+    }
+}
+
+/// Back to the menu.
+#[derive(SystemParam)]
+struct Leave<'w, 's> {
+    players: Query<'w, 's, Entity, With<Player>>,
+    scenes: ResMut<'w, Scenes>,
+    commands: Commands<'w, 's>,
+}
+
+impl Leave<'_, '_> {
+    fn game(&mut self) {
+        self.scenes.close_all();
+        // They would stay, as they do between scenes.
+        for player in &self.players {
+            self.commands.entity(player).despawn();
+        }
+    }
+}
+
 /// What the buttons do, and Escape.
 #[allow(clippy::too_many_arguments)]
 fn press(
     mut actions: MessageReader<UiAction>,
     input: Res<Input>,
     now: Res<State<Screen>>,
-    players: Query<Entity, With<Player>>,
+    boxes: Query<&UiTextBox>,
     mut screen: ResMut<NextState<Screen>>,
-    mut scenes: ResMut<Scenes>,
+    mut leave: Leave,
     mut saves: ResMut<Saves>,
+    mut multiplayer: ResMut<Multiplayer>,
     mut exit: ResMut<AppExit>,
-    mut commands: Commands,
 ) {
     if input.0.pressed(Key::Escape) {
         match now.get() {
@@ -269,10 +378,13 @@ fn press(
         }
     }
     for action in actions.read() {
+        if action.kind == UiActionKind::Changed {
+            continue;
+        }
         match action.action.as_str() {
             "new" => {
                 saves.start(SLOT, "Cellar Key");
-                scenes.open("house");
+                leave.scenes.open("house");
                 screen.set(Screen::Loading);
             }
             "load" if !saves.list().is_empty() => {
@@ -280,12 +392,30 @@ fn press(
                 screen.set(Screen::Loading);
             }
             "continue" => screen.pop(),
+            "host" if multiplayer.is_alone() => {
+                let hosted = multiplayer.host_on_port(PORT);
+                if let Err(e) = hosted.or_else(|_| multiplayer.host_on_port(0)) {
+                    eprintln!("cellar-key: {e}");
+                }
+            }
+            "join" => {
+                let address = boxes.iter().find(|b| b.action == "join");
+                let address = address.map_or("", |b| b.text.trim());
+                // Without a port it is the usual one.
+                let address = match address.contains(':') {
+                    true => address.to_owned(),
+                    false => format!("{address}:{PORT}"),
+                };
+                match multiplayer.join(&address) {
+                    Ok(()) => screen.set(Screen::Loading),
+                    Err(e) => eprintln!("cellar-key: {e}"),
+                }
+            }
             "save" => saves.save(),
             "menu" => {
                 saves.leave();
-                scenes.close_all();
-                // It would stay, as it does between scenes.
-                players.iter().for_each(|p| commands.entity(p).despawn());
+                multiplayer.leave();
+                leave.game();
                 screen.set(Screen::Menu);
             }
             "quit" => exit.request(0),

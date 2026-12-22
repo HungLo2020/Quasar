@@ -1101,12 +1101,17 @@ impl<S: States> Plugin for LoadingState<S> {
                        #[cfg(feature = "multiplayer")] others: Option<
             Res<crate::multiplayer::Multiplayer>,
         >,
+                       #[cfg(feature = "multiplayer")] mut joins: Local<bool>,
                        mut since: Local<Option<Instant>>| {
             let (Some(now), Some(mut next)) = (now, next) else {
                 return;
             };
             if *now.get() != of.during {
                 *since = None;
+                #[cfg(feature = "multiplayer")]
+                {
+                    *joins = false;
+                }
                 return;
             }
             let since = *since.get_or_insert_with(Instant::now);
@@ -1117,9 +1122,13 @@ impl<S: States> Plugin for LoadingState<S> {
             #[cfg(feature = "multiplayer")]
             if let Some(others) = others {
                 if others.is_joining() {
+                    *joins = true;
                     return;
                 }
-                if others.problem().is_some() {
+                // It ended before it began, perhaps before we even looked.
+                let nothing = !scenes.is_loading() && scenes.names().next().is_none();
+                if others.problem().is_some() && (*joins || nothing) {
+                    *joins = false;
                     next.set(of.otherwise.clone());
                     return;
                 }

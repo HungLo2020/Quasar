@@ -181,6 +181,12 @@ pub mod prelude {
         Aim, BuildAction, BuildMode, BuildPlugin, BuildSystems, Built, Piece, PieceKind,
         PieceKinds, Unbuilt,
     };
+    #[cfg(feature = "multiplayer")]
+    pub use quasar_systems::multiplayer::{
+        Ask, Asked, EachPlayer, Elsewhere, Mine, Multiplayer, MultiplayerAppExt, MultiplayerEnded,
+        MultiplayerPlugin, MultiplayerSettings, MultiplayerSystems, Owner, PlayerId, PlayerJoined,
+        PlayerLeft, Remembered, Replica, Shared, Tell, decides,
+    };
     #[cfg(all(
         feature = "navigation",
         any(feature = "physics-2d", feature = "physics-3d")

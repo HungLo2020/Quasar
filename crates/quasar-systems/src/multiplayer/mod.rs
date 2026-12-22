@@ -184,6 +184,8 @@ impl Plugin for MultiplayerPlugin {
                 after_tick.in_set(MultiplayerSystems).before(OriginSystems),
             )
             .add_systems(Shutdown, |mut m: ResMut<Multiplayer>| m.leave());
+        #[cfg(feature = "multiplayer-tools")]
+        tools::add(app);
     }
 }
 
@@ -272,6 +274,11 @@ impl Multiplayer {
     /// Joins the game at an address such as `192.168.1.5:7777`. It takes a
     /// while: [`is_joining`](Self::is_joining).
     pub fn join(&mut self, address: &str) -> Result<(), String> {
+        self.try_to_join(address)
+            .inspect_err(|e| self.problem = Some(e.clone()))
+    }
+
+    fn try_to_join(&mut self, address: &str) -> Result<(), String> {
         let wrong = |e: std::io::Error| format!("{address}: {e}");
         let mut found = address.to_socket_addrs().map_err(wrong)?;
         let to = found.next().ok_or(format!("{address}: nobody is there"))?;
@@ -702,6 +709,76 @@ impl<T: Message + Serialize> Tell<'_, '_, T> {
                 what: bytes,
                 to,
             });
+        }
+    }
+}
+
+#[cfg(feature = "multiplayer-tools")]
+mod tools {
+    use super::*;
+    use quasar_tools::{ConsoleExt, RemoteExt};
+    use serde_json::json;
+
+    /// The console command `multiplayer` and the remote query of that name.
+    pub fn add(app: &mut App) {
+        let help = "multiplayer [host [<port>] | join <address> | leave | kick <number>]: play with others, or show who does";
+        app.add_console_command("multiplayer", help, move |world, args| {
+            let mut multiplayer = world.resource_mut::<Multiplayer>();
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let number = |text: &str| text.parse::<u32>().map_err(|e| format!("{text}: {e}"));
+            match args[..] {
+                [] => {}
+                ["host"] => multiplayer.host_on_port(0)?,
+                ["host", port] => {
+                    let port = port.parse().map_err(|e| format!("{port}: {e}"))?;
+                    multiplayer.host_on_port(port)?;
+                }
+                ["join", address] => multiplayer.join(address)?,
+                ["leave"] => multiplayer.leave(),
+                ["kick", player] => multiplayer.kick(PlayerId(number(player)?)),
+                _ => return Err(format!("usage: {help}")),
+            }
+            Ok(multiplayer.describe())
+        })
+        .add_remote_query("multiplayer", |world, _| {
+            let m = world.resource::<Multiplayer>();
+            let players: Vec<_> = m
+                .players
+                .iter()
+                .map(|(player, name)| {
+                    let delay = m.delay(*player).map(|d| d.as_millis() as u64);
+                    json!({"player": player, "name": name, "delay_ms": delay})
+                })
+                .collect();
+            let (sent, received) = m.traffic();
+            Ok(json!({
+                "host": m.is_host(),
+                "joined": m.is_joined(),
+                "joining": m.is_joining(),
+                "me": m.me,
+                "address": m.address().map(|a| a.to_string()),
+                "players": players,
+                "sent_per_second": sent,
+                "received_per_second": received,
+                "problem": m.problem,
+            }))
+        });
+    }
+
+    impl Multiplayer {
+        fn describe(&self) -> String {
+            let what = match self.address() {
+                Some(address) => format!("others join at {address}"),
+                None if self.is_host() => "others can join".into(),
+                None if self.is_joining() => "joining".into(),
+                None if self.is_joined() => "joined".into(),
+                None => "nobody else can play".into(),
+            };
+            let players = self
+                .players
+                .iter()
+                .map(|(p, name)| format!("\n{} {name}", p.0));
+            what + &players.collect::<String>()
         }
     }
 }

@@ -64,6 +64,8 @@
         "Transform": {"translation": [2, 0.6, 2]},
         "Collider": {"shape": {"kind": "capsule", "radius": 0.3, "height": 1.1}},
         "Character": {},
+        "Steering": {},
+        "EachPlayer": {"apart": 1},
         "Player": {"speed": 4},
         "Persistent": null,
         "Keep": null
@@ -106,7 +108,7 @@
       "components": {
         "Transform": {"translation": [-3.5, 0.5, -3.2]},
         "Collider": {"shape": {"kind": "box", "size": [1.4, 1, 0.8]}, "trigger": true},
-        "Doorway": {"to": "cellar", "out": [0, 0, 1.2]}
+        "Doorway": {"to": "cellar", "out": [0, 0, 2]}
       }
     },
     {
@@ -139,6 +141,7 @@
         "Transform": {"translation": [-1, 0.3, 1]},
         "Collider": {"shape": {"kind": "capsule", "radius": 0.2, "height": 0.5}},
         "Character": {},
+        "Shared": {},
         "Cat": {"speed": 2},
         "Persistent": null
       }
@@ -223,7 +226,7 @@
       "components": {
         "Transform": {"translation": [-3.5, 0.5, -3.2]},
         "Collider": {"shape": {"kind": "box", "size": [1.4, 1, 0.8]}, "trigger": true},
-        "Doorway": {"to": "", "out": [0, 0, 1.2]}
+        "Doorway": {"to": "", "out": [0, 0, 2]}
       }
     },
     {
@@ -252,6 +255,7 @@
         "Mesh": {"color": [1, 0.85, 0.2, 1], "emissive": [0.4, 0.3, 0]},
         "Collider": {"shape": {"kind": "box", "size": [2, 2, 4]}, "trigger": true},
         "KeyItem": {},
+        "Shared": {},
         "Persistent": null
       }
     }

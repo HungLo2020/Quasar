@@ -4,7 +4,7 @@ use crate::saves::Saves;
 use crate::saves::record::{self, Above, Placer, Record};
 use crate::scenes::{self, OfScene, Scenes};
 use quasar_components::multiplayer::{EachPlayer, Elsewhere, Mine, Owner, PlayerId, Replica};
-use quasar_components::{Persistent, Resting, Transform};
+use quasar_components::{Persistent, Resting, Transform, WorldPosition};
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_math::Vec3;
@@ -281,9 +281,32 @@ fn begin(world: &mut World, template: &Template, number: usize) -> Option<Entity
     if let Some(on) = template.on.filter(|on| world.get_entity(*on).is_ok()) {
         world.entity_mut(entity).insert(ChildOf(on));
     }
+    // The host went on to another scene, and its player with it: that is
+    // where the others are.
+    let is_open = match &template.source {
+        Source::Node { scene, .. } => world.resource::<Scenes>().is_open(scene),
+        Source::Made(_) => false,
+    };
+    if !is_open && let Some(at) = world.get::<Transform>(template.entity).copied() {
+        let on = world.get::<ChildOf>(template.entity).map(ChildOf::parent);
+        let place = world.get::<WorldPosition>(template.entity).copied();
+        let mut entity = world.entity_mut(entity);
+        entity.insert(at);
+        match on {
+            Some(on) => entity.insert(ChildOf(on)),
+            None => entity.remove::<ChildOf>(),
+        };
+        match place {
+            Some(place) => entity.insert(place),
+            None => entity.remove::<WorldPosition>(),
+        };
+    }
     if let Some(mut at) = world.get_mut::<Transform>(entity) {
         let aside = at.rotation * Vec3::X * template.each.apart * number as f32;
         at.translation += aside;
+        if let Some(mut place) = world.get_mut::<WorldPosition>(entity) {
+            place.0 += aside.as_dvec3();
+        }
     }
     Some(entity)
 }
