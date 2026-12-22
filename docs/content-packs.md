@@ -1,8 +1,8 @@
 # Content registries, data packs and resource packs
 
 Large games define blocks, items and entity types as data and let packs
-change them. For blocks and creatures of a game made of components, begin with
-[Blocks and creatures in files](content.md). This page is about what is below that:
+change them. For objects and blocks of a game made of components, begin with
+[Content in files](content.md). This page is about what is below that:
 `quasar-config` and `quasar-assets` alone. It is built from `quasar-config` content tables
 (validated records with cross-table references, reload-safe registries).
 

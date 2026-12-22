@@ -1,0 +1,194 @@
+//! Things with wheels: [`Vehicle`], [`Wheel`], who sits in them
+//! ([`Seat`], [`Sitting`]) and a camera that keeps up ([`ChaseCamera`]).
+//! `quasar-systems` moves them, along with 3D physics.
+use crate::physics::Body;
+use crate::transform::Transform;
+use quasar_ecs::prelude::*;
+use quasar_math::Vec3;
+use serde::{Deserialize, Serialize};
+
+/// Something that drives on [`Wheel`]s, which are nodes below it. Forward is
+/// -Z. It needs a [`Collider`](crate::physics::Collider), here or below, and
+/// is a dynamic [`Body`].
+///
+/// The game sets `throttle`, `steer` and `brake`; [`VehicleState`], added
+/// along with this, tells how fast it goes.
+///
+/// ```
+/// use quasar_components::vehicle::{Vehicle, VehicleState};
+/// use quasar_ecs::prelude::*;
+/// # #[derive(Resource)] struct Controls { ahead: f32, right: f32, brake: bool }
+/// fn drive(controls: Res<Controls>, mut rovers: Query<&mut Vehicle>) {
+///     for mut rover in &mut rovers {
+///         rover.throttle = controls.ahead;
+///         rover.steer = controls.right;
+///         rover.brake = if controls.brake { 1.0 } else { 0.0 };
+///     }
+/// }
+/// # let _ = drive;
+/// ```
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform, Body, VehicleState)]
+#[serde(default)]
+pub struct Vehicle {
+    /// From -1 (back) to 1 (ahead). Against the way it rolls it brakes
+    /// first. Stays until changed.
+    pub throttle: f32,
+    /// From -1 (left) to 1 (right). Stays until changed.
+    pub steer: f32,
+    /// From 0 to 1. Stays until changed; 1 holds it on a slope.
+    pub brake: f32,
+    /// How much faster the engine makes it each second, at full throttle
+    /// from standing.
+    pub acceleration: f32,
+    /// The engine gets it no faster than this, in world units a second.
+    pub top_speed: f32,
+    /// The same going back.
+    pub reverse_speed: f32,
+    /// How much slower the brakes make it each second.
+    pub braking: f32,
+    /// How much slower it gets each second by just rolling.
+    pub rolling: f32,
+    /// How easily it tips over: 1 as in life. With less it leans less in a
+    /// bend, and rights itself when it lies on its side or flies; 0 the most.
+    pub tipping: f32,
+}
+
+impl Default for Vehicle {
+    fn default() -> Self {
+        Self {
+            throttle: 0.0,
+            steer: 0.0,
+            brake: 0.0,
+            acceleration: 8.0,
+            top_speed: 20.0,
+            reverse_speed: 6.0,
+            braking: 12.0,
+            rolling: 0.6,
+            tipping: 0.4,
+        }
+    }
+}
+
+/// How a [`Vehicle`]'s last tick went.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub struct VehicleState {
+    /// How fast it goes ahead, or back when negative.
+    pub speed: f32,
+    /// How many of its wheels stand on something.
+    pub on_ground: u32,
+}
+
+/// A wheel of the closest [`Vehicle`] above it, turning around its X axis.
+/// Put it where it is when the vehicle just stands there: the springs are
+/// set so that it does. Physics moves it from there. Have no collider on it.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform, WheelState)]
+#[serde(default)]
+pub struct Wheel {
+    pub radius: f32,
+    pub width: f32,
+    /// How far it can go up, and down, from where it was put.
+    pub travel: f32,
+    /// How stiff its spring is: how often it would swing in a second.
+    pub spring: f32,
+    /// How soon it stops swinging: 1 at once, 0 never.
+    pub damping: f32,
+    /// How well it holds the ground. 0.3 is ice, 1 a road, 2 a race car.
+    pub grip: f32,
+    /// Whether the engine turns it.
+    pub drives: bool,
+    /// How far steering turns it, in degrees. Negative turns it the other
+    /// way, for wheels at the back.
+    pub steers: f32,
+    /// Whether the brakes hold it.
+    pub brakes: bool,
+}
+
+impl Default for Wheel {
+    fn default() -> Self {
+        Self {
+            radius: 0.4,
+            width: 0.25,
+            travel: 0.25,
+            spring: 1.6,
+            damping: 0.5,
+            grip: 1.2,
+            drives: true,
+            steers: 0.0,
+            brakes: true,
+        }
+    }
+}
+
+/// How a [`Wheel`]'s last tick went: for its sound, and the dust and tracks
+/// it leaves.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub struct WheelState {
+    /// What it stands on, and where it touches that, in the world.
+    pub ground: Option<Entity>,
+    pub point: Vec3,
+    /// How far it is up from where it was put, or down when negative.
+    pub up: f32,
+    /// How fast it turns, in degrees a second.
+    pub turning: f32,
+    /// How much it slides: 0 it holds the ground, 1 and more it doesn't.
+    pub slip: f32,
+    /// How far it is turned by steering, and how far it rolled, in degrees.
+    pub steered: f32,
+    pub rolled: f32,
+    /// Where it was put.
+    pub rest: Option<Transform>,
+}
+
+/// A place to sit, on a [`Vehicle`] or anything else: who sits here is
+/// moved along. See [`Sitting`].
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
+#[serde(default)]
+pub struct Seat {
+    /// Where they get out, from the seat. If something is in the way they
+    /// get out on the other side, or on top.
+    pub exit: [f32; 3],
+}
+
+impl Default for Seat {
+    fn default() -> Self {
+        Self {
+            exit: [-1.8, 0.0, 0.0],
+        }
+    }
+}
+
+/// Sits on a [`Seat`]: insert it to get in, and remove it to get out. While
+/// it is there a [`Character`](crate::physics::Character) neither walks nor
+/// is in anyone's way. It goes by itself when the seat does.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sitting(pub Entity);
+
+/// Makes a [`Camera`](crate::Camera) somewhere below a [`Vehicle`], or
+/// anything else that moves, stay behind it and look at it, without the
+/// shaking. It keeps out of walls and the ground.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
+#[serde(default)]
+pub struct ChaseCamera {
+    pub distance: f32,
+    /// How far above it is.
+    pub height: f32,
+    /// How far above its middle it looks.
+    pub look_up: f32,
+    /// How quickly it comes after: higher is stiffer.
+    pub speed: f32,
+}
+
+impl Default for ChaseCamera {
+    fn default() -> Self {
+        Self {
+            distance: 7.0,
+            height: 2.8,
+            look_up: 1.0,
+            speed: 5.0,
+        }
+    }
+}

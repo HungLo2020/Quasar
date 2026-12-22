@@ -1066,8 +1066,10 @@ impl Workbench {
                     && Placeable::of(&item.path) == Some(Placeable::Picture)
                     && let Some(at) = &mut at
                 {
-                    // Stand the picture (one unit tall) on the ground.
-                    at[1] += 0.5;
+                    // Stand the picture on the ground.
+                    let file = editor.assets_root().join(&item.path);
+                    let (w, h) = crate::assets::picture_size(&file).unwrap_or((1, 1));
+                    at[1] += editor.pictures().size(w, h)[1] as f32 / 2.0;
                 }
                 let action = EditorAction::AssetInstance {
                     path: item.path,

@@ -1,0 +1,319 @@
+{
+  "format": 1,
+  "name": "cave",
+  "nodes": [
+    {
+      "components": {
+        "Collider": {},
+        "TileMap": {
+          "map": "maps/cave.tilemap.json"
+        },
+        "Transform": {
+          "translation": [
+            0,
+            13,
+            0
+          ]
+        }
+      },
+      "id": "level"
+    },
+    {
+      "components": {
+        "Animation": {
+          "clip": "idle"
+        },
+        "Character": {},
+        "Collider": {
+          "shape": {
+            "height": 1.5,
+            "kind": "capsule",
+            "radius": 0.35
+          }
+        },
+        "Player": {},
+        "Sprite": {
+          "image": "sprites/hero.sprites.json",
+          "layer": 5,
+          "size": [
+            1,
+            1.5
+          ],
+          "smooth": false
+        },
+        "Transform": {
+          "translation": [
+            3,
+            3,
+            0
+          ]
+        }
+      },
+      "id": "player"
+    },
+    {
+      "components": {
+        "Camera": {
+          "clear_color": [
+            0.02,
+            0.02,
+            0.04,
+            1
+          ],
+          "projection": {
+            "height": 13,
+            "kind": "orthographic"
+          }
+        },
+        "Transform": {
+          "translation": [
+            0,
+            1.5,
+            100
+          ]
+        }
+      },
+      "id": "camera",
+      "parent": "player"
+    },
+    {
+      "components": {
+        "Collider": {
+          "shape": {
+            "kind": "box",
+            "size": [
+              0.4,
+              1.8,
+              1
+            ]
+          },
+          "trigger": true
+        },
+        "Door": {
+          "to": "main"
+        },
+        "Sprite": {
+          "image": "sprites/door.png",
+          "layer": 3,
+          "size": [
+            1,
+            2
+          ],
+          "smooth": false
+        },
+        "Transform": {
+          "translation": [
+            29.5,
+            3,
+            0
+          ]
+        }
+      },
+      "id": "door"
+    },
+    {
+      "components": {
+        "Transform": {}
+      },
+      "id": "coins"
+    },
+    {
+      "components": {
+        "Animation": {
+          "clip": "spin"
+        },
+        "Coin": {},
+        "Collider": {
+          "trigger": true
+        },
+        "Sprite": {
+          "image": "sprites/coin.sprites.json",
+          "layer": 4,
+          "size": [
+            0.75,
+            0.75
+          ],
+          "smooth": false
+        },
+        "Transform": {
+          "translation": [
+            14.5,
+            8,
+            0
+          ]
+        }
+      },
+      "id": "coin-1",
+      "parent": "coins"
+    },
+    {
+      "components": {
+        "Animation": {
+          "clip": "spin"
+        },
+        "Coin": {},
+        "Collider": {
+          "trigger": true
+        },
+        "Sprite": {
+          "image": "sprites/coin.sprites.json",
+          "layer": 4,
+          "size": [
+            0.75,
+            0.75
+          ],
+          "smooth": false
+        },
+        "Transform": {
+          "translation": [
+            19.5,
+            8,
+            0
+          ]
+        }
+      },
+      "id": "coin-2",
+      "parent": "coins"
+    },
+    {
+      "components": {
+        "Animation": {
+          "clip": "spin"
+        },
+        "Coin": {},
+        "Collider": {
+          "trigger": true
+        },
+        "Sprite": {
+          "image": "sprites/coin.sprites.json",
+          "layer": 4,
+          "size": [
+            0.75,
+            0.75
+          ],
+          "smooth": false
+        },
+        "Transform": {
+          "translation": [
+            24.5,
+            6,
+            0
+          ]
+        }
+      },
+      "id": "coin-3",
+      "parent": "coins"
+    },
+    {
+      "components": {
+        "Animation": {
+          "clip": "spin"
+        },
+        "Coin": {},
+        "Collider": {
+          "trigger": true
+        },
+        "Sprite": {
+          "image": "sprites/coin.sprites.json",
+          "layer": 4,
+          "size": [
+            0.75,
+            0.75
+          ],
+          "smooth": false
+        },
+        "Transform": {
+          "translation": [
+            11.5,
+            3,
+            0
+          ]
+        }
+      },
+      "id": "coin-4",
+      "parent": "coins"
+    },
+    {
+      "components": {
+        "Lighting2d": {
+          "ambient": [
+            0.06,
+            0.06,
+            0.1
+          ],
+          "daylight": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "id": "dark"
+    },
+    {
+      "components": {
+        "Light2d": {
+          "color": [
+            1,
+            0.85,
+            0.6
+          ],
+          "flicker": 0.1,
+          "range": 7
+        },
+        "Transform": {}
+      },
+      "id": "lamp",
+      "parent": "player"
+    },
+    {
+      "components": {
+        "UiPanel": {
+          "align": "center",
+          "layout": "row",
+          "padding": 10
+        },
+        "UiPlace": {
+          "offset": [
+            16,
+            16
+          ]
+        }
+      },
+      "id": "hud"
+    },
+    {
+      "components": {
+        "UiPicture": {
+          "area": [
+            0,
+            0,
+            12,
+            12
+          ],
+          "image": "sprites/coin.png"
+        },
+        "UiPlace": {
+          "size": [
+            28,
+            28
+          ]
+        }
+      },
+      "id": "coin-picture",
+      "parent": "hud"
+    },
+    {
+      "components": {
+        "UiLabel": {
+          "size": 24,
+          "text": "0"
+        },
+        "UiPlace": {}
+      },
+      "id": "score",
+      "name": "score",
+      "parent": "hud"
+    }
+  ]
+}

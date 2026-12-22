@@ -1,12 +1,12 @@
-# Blocks and creatures in files
+# Content in files
 
-A game with a hundred blocks and fifty creatures shouldn't have them in its code.
+A game with fifty kinds of objects and a hundred blocks shouldn't have them in its code.
 Put them into small text files instead: you, a script or an AI agent can change
 them, and players can add their own without touching yours.
 
 It needs the feature `content` of the `quasar` crate.
 [Voxel Blocks](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-blocks/assets/content/base)
-has all its blocks, pictures and creatures in files like these.
+has all its blocks, pictures and animals in files like these.
 
 ## A pack
 
@@ -16,9 +16,9 @@ A pack is a folder. The lowest one is your game itself:
 assets/content/base/
   pack.toml                    name = "base"
   data/blocks.toml             a list of blocks
-  data/kinds/sheep.json        a creature, one file for each
+  data/kinds/door.json         a kind of object, one file for each
   data/items.toml              any list of your own
-  tags/kinds/meadow.toml       values = ["sheep", "hare"]
+  tags/kinds/indoor.toml       values = ["door", "lamp"]
 ```
 
 ```rust
@@ -28,18 +28,19 @@ app.add_plugins(ContentPlugin::new().with_folder("content/base").watched());
 A list is either one file (`data/blocks.toml`) or a folder with a file for
 each entry (`data/blocks/stone.toml`), in TOML or JSON. Both can be there at once.
 
-## Creatures
+## Objects
 
-A record in `kinds` names components, just like a scene:
+A record in `kinds` describes one kind of object: a door, a chest, a turret, an animal. It
+is like a prefab in Unity or a saved scene in Godot, and names components, just like a scene does:
 
 ```json
 {
   "components": {
-    "Mesh": {"color": [0.9, 0.9, 0.85, 1]},
-    "Wanders": {"pace": 1.6}
+    "Mesh": {"color": [0.5, 0.35, 0.2, 1]},
+    "OpensWhenNear": {"distance": 2}
   },
   "children": {
-    "head": {"components": {"Mesh": {}, "Transform": {"translation": [0, 0.5, -0.6]}}}
+    "handle": {"components": {"Mesh": {}, "Transform": {"translation": [0.4, 0, 0.1]}}}
   }
 }
 ```
@@ -48,17 +49,17 @@ Give an entity the component `Kind` and it gets all of that. What it already has
 stays:
 
 ```rust
-commands.spawn((Kind::new("sheep"), Transform::from_xyz(3.0, 0.0, 2.0)));
+commands.spawn((Kind::new("door"), Transform::from_xyz(3.0, 0.0, 2.0)));
 ```
 
-In a scene file it is `"Kind": "sheep"`. What creatures *do* is in small behaviours,
-which have a [guide of their own](behaviours.md).
+In a scene file it is `"Kind": "door"`. What objects *do* is in your
+systems, or in small [behaviours](behaviours.md).
 
-**A lamb is a small sheep.** With `like` a record starts from another one and says only
+**A heavy door is a door that opens late.** With `like` a record starts from another one and says only
 what is different. `without` takes something away:
 
 ```json
-{"like": "sheep", "components": {"Wanders": {"pace": 3}}, "without": ["children.head"]}
+{"like": "door", "components": {"OpensWhenNear": {"distance": 0.5}}, "without": ["children.handle"]}
 ```
 
 ## Blocks
@@ -107,9 +108,9 @@ ContentPlugin::new()
 A pack on top has the same shape. It
 
 * **adds** with an id that is new;
-* **changes** with an id that is there. `{"like": "sheep", …}` in its `sheep.json` means the
-  sheep of the pack below, so it says only what is different;
-* **removes** with `remove = ["sheep"]` in a list;
+* **changes** with an id that is there. `{"like": "door", …}` in its `door.json` means the
+  door of the pack below, so it says only what is different;
+* **removes** with `remove = ["door"]` in a list;
 * **adds to tags** with a tag file of the same name, or replaces it with `replace = true`.
 
 If there is a mistake in a pack, the game says which file it is in and goes on as
@@ -117,7 +118,7 @@ before.
 
 ## While the game runs
 
-With `watched()` the files are read again when they change. Blocks, and the creatures
+With `watched()` the files are read again when they change. Blocks, and the objects
 that are there, change with them. `reload(world)` does it at once.
 A game that makes something of its own from the lists does it in an observer:
 
@@ -127,14 +128,14 @@ app.add_observer(|_: On<ContentLoaded>, content: Res<Content>| { /* … */ });
 
 ## Saved games
 
-Saves have the names of blocks and creatures, never numbers. You can add,
-reorder and change content, and old saves still load. A saved sheep has only what
-is different from the file, so it gets what sheep have today.
+Saves have the names of blocks and kinds, never numbers. You can add,
+reorder and change content, and old saves still load. A saved door has only what
+is different from the file, so it gets what doors have today.
 
 ## In the editor
 
 The panel **Content** has all lists, with every pack on top of each other. A click
-shows an entry and the files it comes from; **Place** puts a creature
+shows an entry and the files it comes from; **Place** puts an object
 into the scene, and **Open file** its file into the code panel. The inspector has a
 dropdown with all kinds. A file that changes on the disk changes the lists and the view at once.
 

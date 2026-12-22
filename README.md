@@ -106,7 +106,7 @@ graphics measurements in [profiling](docs/profiling.md), spatial indexing in
 collision in [3D collision](docs/collision-3d.md),
 animation in [animation](docs/animation.md), navigation in [nav](docs/nav.md),
 in-game menus/HUDs in [UI](docs/ui.md), fonts and shaped text in [text](docs/text.md),
-putting a world of blocks into a game in [block worlds](docs/block-worlds.md), big 2D worlds with light, water and ladders in [big 2D worlds](docs/tile-worlds.md), landscapes, sky, weather, water and plants in [outdoor worlds](docs/outdoor-worlds.md), voxel storage, meshing and rendering in [voxels](docs/voxel.md) (design: [voxel spec](docs/voxel-spec.md)),
+putting a world of blocks into a game in [block worlds](docs/block-worlds.md), big 2D worlds with light, water and ladders in [big 2D worlds](docs/tile-worlds.md), landscapes, sky, weather, water and plants in [outdoor worlds](docs/outdoor-worlds.md), cars and rovers in [vehicles](docs/vehicles.md), voxel storage, meshing and rendering in [voxels](docs/voxel.md) (design: [voxel spec](docs/voxel-spec.md)),
 and edge/focus behavior in [input hardening](docs/input-hardening.md). New
 human-editable configuration defaults to TOML with JSON compatibility; the
 [Starfall](examples/starfall/README.md) reference game demonstrates the combined
@@ -139,8 +139,8 @@ A scene is made of ready components: models with skeletons and animations,
 lights with shadows, tile maps, particle effects, fog and bloom, physics bodies
 and characters, agents that find their own way, sounds, and menus and scores on
 the screen. They work the same from the editor, a scene file or
-code: see [docs/components.md](docs/components.md). Blocks and creatures can be
-[lists in readable files](docs/content.md) that packs change, creatures are made of
+code: see [docs/components.md](docs/components.md). A game's objects and blocks can be
+[readable files](docs/content.md) that packs change, objects can share
 [small behaviours](docs/behaviours.md) that act in an exact order, and
 any part can be replaced by a game's own, with a
 [check](docs/exact-games.md) that names the first thing that is different.
@@ -185,7 +185,7 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-components` | Shared engine components: transforms with hierarchy propagation, levels and moving origins, what entities look like, tile maps, block worlds, sprite sheets, particles, fog and colours, agents, items, building pieces, physics, sound and on-screen UI as data ([guide](docs/components.md)), small behaviours that act in an exact order ([docs/behaviours.md](docs/behaviours.md)), spatial sections with ordered range queries, replication data (tracking rules, synched data, viewers) and save/load of registered components |
 | `quasar-render-graph` | Frame composer: features draw from an immutable snapshot, on the caller's thread or a submit thread; data-defined post pipelines (shader packs) ([docs/render-graph.md](docs/render-graph.md)) |
 | `quasar-replicate` | Client/server networking: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, ECS replication with interest and budgets, prediction, lag compensation, listen mode, byte-stream connections for a game's own protocol (polled, or on a thread of their own) and in-process packet links ([docs/networking.md](docs/networking.md)) |
-| `quasar-systems` | Goes from scene to scene, saves games, lets friends join, reads blocks and creatures from files ([docs/content.md](docs/content.md)), compares two versions of a game ([docs/exact-games.md](docs/exact-games.md)), and makes the physics, pathfinding, tile map, particle, block world, sound and on-screen UI components work in a game, on top of `quasar-physics`, `quasar-nav`, `quasar-tilemap`, `quasar-voxel-world`, `quasar-audio` and `quasar-ui`, which stay usable without entities ([docs/components.md](docs/components.md)) |
+| `quasar-systems` | Goes from scene to scene, saves games, lets friends join, reads objects, blocks and other lists from files ([docs/content.md](docs/content.md)), compares two versions of a game ([docs/exact-games.md](docs/exact-games.md)), and makes the physics, pathfinding, tile map, particle, block world, sound and on-screen UI components work in a game, on top of `quasar-physics`, `quasar-nav`, `quasar-tilemap`, `quasar-voxel-world`, `quasar-audio` and `quasar-ui`, which stay usable without entities ([docs/components.md](docs/components.md)) |
 | `quasar-script` | Hosted script VMs: a trait for content-script interpreters run as a budgeted tick step, with GSC-style threads (wait, waittill, notify, endon), natives, reflected fields, console and debugger hooks ([docs/scripting.md](docs/scripting.md)) |
 | `quasar-editor` | Optional editor a game builds as its own binary (`cargo editor`): every change is a named, undoable action shared by the docked workbench window (scene tree, viewport with gizmos, inspector, assets, console, profiler; panels tear off into windows of their own), the command line, remote control and an MCP server for AI agents; play mode in process or as a separate process; plugins and domain tools ([docs/editor.md](docs/editor.md)) |
 | `quasar-workspace-checks` | Test-only: workspace-wide architecture checks (wgpu and bevy_ecs only behind their facades; every crate documented here and covered by `tools/full_checks.py`) |
@@ -210,7 +210,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.66`, with workspace package versions set to `0.2.66`.
+release is `v0.2.67`, with workspace package versions set to `0.2.67`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain

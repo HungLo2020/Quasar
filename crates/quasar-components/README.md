@@ -29,12 +29,14 @@ so tools, scenes, streaming and replication can work with any game.
   away.
 * `multiplayer`: `Shared`, `EachPlayer`, `Owner`, `SeenByOthers`, for games with
   friends, run by `quasar-systems`.
-* `behaviour`: `add_behaviour`, small parts of what creatures do, in an exact
+* `behaviour`: `add_behaviour`, small things that objects do, in an exact
   order; `Turn`, `Dice` and `Behaviours`.
 * `kind`: `Kind`, the name of a file with components, filled in by
   `quasar-systems`.
 * `physics`: `Body`, `Collider`, `Character`, `Joint`..., moved by
   `quasar-systems`.
+* `vehicle`: `Vehicle`, `Wheel`, `Seat` and `Sitting`, `ChaseCamera`, moved by
+  `quasar-systems` with 3D physics.
 * `items`: `Inventory`, stacks of items in slots, and `ItemKinds`.
 * `building`: `Piece` and `PieceKinds`, what players put together, built by
   `quasar-systems`.
@@ -57,4 +59,4 @@ quasar-components = { git = "https://github.com/HungLo2020/Quasar" }
 
 Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `components` feature (`quasar::components`).
 
-Guides: [Game components](../../docs/components.md), [Menus, scenes, levels and saves](../../docs/whole-games.md), [Creatures made of small behaviours](../../docs/behaviours.md). All crates: [docs/crates.md](../../docs/crates.md).
+Guides: [Game components](../../docs/components.md), [Menus, scenes, levels and saves](../../docs/whole-games.md), [Behaviours](../../docs/behaviours.md). All crates: [docs/crates.md](../../docs/crates.md).

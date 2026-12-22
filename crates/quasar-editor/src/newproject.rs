@@ -1,9 +1,10 @@
-//! Making a new game project from Quasar's project template
-//! (`templates/game`, embedded in the editor), so a game starts from an
-//! empty folder with one command:
+//! Making a new game project from one of Quasar's project templates
+//! (`templates/game` for 3D and `templates/game2d`, embedded in the editor),
+//! so a game starts from an empty folder with one command:
 //!
 //! ```text
 //! quasar-editor new spacegame                 # ./spacegame, Quasar pinned to this editor's release
+//! quasar-editor new cavegame --kind 2d        # a 2D platform game to start from
 //! quasar-editor new games/spacegame --name space_game --quasar-path ~/src/Quasar
 //! ```
 //!
@@ -90,6 +91,170 @@ pub const TEMPLATE: &[(&str, &str)] = &[
     ),
 ];
 
+/// What `templates/game2d` has of its own; the rest is from [`TEMPLATE`].
+const TEMPLATE_2D: &[(&str, &[u8])] = &[
+    (
+        "quasar.toml",
+        include_bytes!("../../../templates/game2d/quasar.toml"),
+    ),
+    (
+        "assets/maps/cave.tilemap.json",
+        include_bytes!("../../../templates/game2d/assets/maps/cave.tilemap.json"),
+    ),
+    (
+        "assets/maps/main.tilemap.json",
+        include_bytes!("../../../templates/game2d/assets/maps/main.tilemap.json"),
+    ),
+    (
+        "assets/maps/tiles.png",
+        include_bytes!("../../../templates/game2d/assets/maps/tiles.png"),
+    ),
+    (
+        "assets/sounds/coin.wav",
+        include_bytes!("../../../templates/game2d/assets/sounds/coin.wav"),
+    ),
+    (
+        "assets/sounds/jump.wav",
+        include_bytes!("../../../templates/game2d/assets/sounds/jump.wav"),
+    ),
+    (
+        "assets/sprites/coin.png",
+        include_bytes!("../../../templates/game2d/assets/sprites/coin.png"),
+    ),
+    (
+        "assets/sprites/coin.sprites.json",
+        include_bytes!("../../../templates/game2d/assets/sprites/coin.sprites.json"),
+    ),
+    (
+        "assets/sprites/door.png",
+        include_bytes!("../../../templates/game2d/assets/sprites/door.png"),
+    ),
+    (
+        "assets/sprites/hero.png",
+        include_bytes!("../../../templates/game2d/assets/sprites/hero.png"),
+    ),
+    (
+        "assets/sprites/hero.sprites.json",
+        include_bytes!("../../../templates/game2d/assets/sprites/hero.sprites.json"),
+    ),
+    (
+        "game/Cargo.toml",
+        include_bytes!("../../../templates/game2d/game/Cargo.toml"),
+    ),
+    (
+        "game/src/components/coin.rs",
+        include_bytes!("../../../templates/game2d/game/src/components/coin.rs"),
+    ),
+    (
+        "game/src/components/door.rs",
+        include_bytes!("../../../templates/game2d/game/src/components/door.rs"),
+    ),
+    (
+        "game/src/components/mod.rs",
+        include_bytes!("../../../templates/game2d/game/src/components/mod.rs"),
+    ),
+    (
+        "game/src/components/player.rs",
+        include_bytes!("../../../templates/game2d/game/src/components/player.rs"),
+    ),
+    (
+        "game/src/lib.rs",
+        include_bytes!("../../../templates/game2d/game/src/lib.rs"),
+    ),
+    (
+        "game/src/main.rs",
+        include_bytes!("../../../templates/game2d/game/src/main.rs"),
+    ),
+    (
+        "game/src/render.rs",
+        include_bytes!("../../../templates/game2d/game/src/render.rs"),
+    ),
+    (
+        "game/src/systems/collect.rs",
+        include_bytes!("../../../templates/game2d/game/src/systems/collect.rs"),
+    ),
+    (
+        "game/src/systems/go_through.rs",
+        include_bytes!("../../../templates/game2d/game/src/systems/go_through.rs"),
+    ),
+    (
+        "game/src/systems/mod.rs",
+        include_bytes!("../../../templates/game2d/game/src/systems/mod.rs"),
+    ),
+    (
+        "game/src/systems/walk.rs",
+        include_bytes!("../../../templates/game2d/game/src/systems/walk.rs"),
+    ),
+    (
+        "game/tests/play.rs",
+        include_bytes!("../../../templates/game2d/game/tests/play.rs"),
+    ),
+    (
+        "scenes/cave.scene.json",
+        include_bytes!("../../../templates/game2d/scenes/cave.scene.json"),
+    ),
+    (
+        "scenes/main.scene.json",
+        include_bytes!("../../../templates/game2d/scenes/main.scene.json"),
+    ),
+];
+
+/// What a new project starts as.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Starter {
+    #[default]
+    #[serde(rename = "3d")]
+    ThreeD,
+    #[serde(rename = "2d")]
+    TwoD,
+}
+
+impl Starter {
+    /// Every kind of project there is, for a list to choose from.
+    pub const ALL: [Self; 2] = [Self::ThreeD, Self::TwoD];
+
+    /// What the command line and scripts call it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::ThreeD => "3d",
+            Self::TwoD => "2d",
+        }
+    }
+
+    /// What it starts with, in a few words.
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::ThreeD => "A small 3D scene with a light and a coin, and 3D physics",
+            Self::TwoD => "A small platform game: a player, tile maps, coins and two scenes",
+        }
+    }
+
+    /// The one with this [`id`](Self::id).
+    pub fn from_id(id: &str) -> Result<Self, String> {
+        let found = Self::ALL.into_iter().find(|s| s.id() == id);
+        found.ok_or_else(|| {
+            let all = Self::ALL.map(Self::id).join(" or ");
+            format!("'{id}' is no kind of project: it is {all}")
+        })
+    }
+
+    /// The files of its template: path in the project, contents.
+    pub fn files(self) -> Vec<(&'static str, &'static [u8])> {
+        let base = TEMPLATE.iter().map(|(path, text)| (*path, text.as_bytes()));
+        match self {
+            Self::ThreeD => base.collect(),
+            Self::TwoD => {
+                let shared = |path: &str| {
+                    let own = ["game/", "scenes/", "assets/", "quasar.toml"];
+                    !own.iter().any(|o| path.starts_with(o))
+                };
+                let own = TEMPLATE_2D.iter().copied();
+                base.filter(|(path, _)| shared(path)).chain(own).collect()
+            }
+        }
+    }
+}
+
 /// Where the new project gets Quasar from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -142,6 +307,9 @@ pub struct NewProject {
     /// Skip `git init`.
     #[serde(default)]
     pub no_git: bool,
+    /// What it starts as; 3D when left out.
+    #[serde(default)]
+    pub kind: Starter,
 }
 
 /// What [`create`] made.
@@ -306,26 +474,32 @@ pub fn create(new: &NewProject) -> Result<Created, String> {
         .clone()
         .unwrap_or_else(QuasarSource::this_release);
     let mut files = Vec::new();
-    for (path, text) in TEMPLATE {
+    for (path, bytes) in new.kind.files() {
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            // A picture or a sound.
+            write(root, path, bytes)?;
+            files.push(path.to_owned());
+            continue;
+        };
         let mut text = rename(text, &name);
-        if *path == "Cargo.toml" {
+        if path == "Cargo.toml" {
             text = pin(&text, &source)?;
         }
-        if *path == "README.md" {
+        if path == "README.md" {
             text = text.replace("mygame", &name);
             if title != name {
                 text = text.replacen(&format!("# {name}"), &format!("# {title}"), 1);
             }
         }
-        if *path == "game/src/main.rs" && title != name {
+        if path == "game/src/main.rs" && title != name {
             text = text.replacen(
                 &format!("title: \"{name}\".into()"),
                 &format!("title: \"{}\".into()", escape(&title)),
                 1,
             );
         }
-        write(root, path, &text)?;
-        files.push((*path).to_owned());
+        write(root, path, text.as_bytes())?;
+        files.push(path.to_owned());
     }
     let git = !new.no_git && git_init(root);
     if git {
@@ -364,12 +538,12 @@ fn pin(cargo_toml: &str, source: &QuasarSource) -> Result<String, String> {
     Ok(out)
 }
 
-fn write(root: &Path, rel: &str, text: &str) -> Result<(), String> {
+fn write(root: &Path, rel: &str, contents: &[u8]) -> Result<(), String> {
     let path = root.join(rel);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::write(&path, contents).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Runs git in the project; whether it did what it was told.
@@ -643,9 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn template_list_matches_the_folder() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/game");
-        let mut on_disk = Vec::new();
+    fn template_lists_match_the_folders() {
         fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
             for e in std::fs::read_dir(dir).unwrap() {
                 let p = e.unwrap().path();
@@ -661,14 +833,21 @@ mod tests {
                 }
             }
         }
-        walk(&dir, &dir, &mut on_disk);
-        on_disk.sort();
-        let mut listed: Vec<String> = TEMPLATE.iter().map(|(p, _)| (*p).to_owned()).collect();
-        listed.sort();
-        assert_eq!(
-            listed, on_disk,
-            "templates/game changed: update newproject::TEMPLATE"
-        );
+        let three = TEMPLATE.iter().map(|(p, _)| (*p).to_owned()).collect();
+        let two = TEMPLATE_2D.iter().map(|(p, _)| (*p).to_owned()).collect();
+        let lists: [(&str, Vec<String>); 2] = [("game", three), ("game2d", two)];
+        for (folder, mut listed) in lists {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates");
+            let dir = dir.join(folder);
+            let mut on_disk = Vec::new();
+            walk(&dir, &dir, &mut on_disk);
+            on_disk.sort();
+            listed.sort();
+            assert_eq!(
+                listed, on_disk,
+                "templates/{folder} changed: update its list in newproject"
+            );
+        }
     }
 
     #[test]
@@ -680,6 +859,7 @@ mod tests {
             name: None,
             quasar: Some(QuasarSource::Tag("v9.9.9".into())),
             no_git: true,
+            kind: Starter::ThreeD,
         })
         .unwrap();
         assert_eq!(made.name, "spacegame");
@@ -699,9 +879,33 @@ mod tests {
                 name: None,
                 quasar: None,
                 no_git: true,
+                kind: Starter::ThreeD,
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_2d_project_has_its_own_game_and_the_same_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cave");
+        create(&NewProject {
+            path: root.clone(),
+            name: Some("Cave Run".into()),
+            quasar: Some(QuasarSource::Tag("v9.9.9".into())),
+            no_git: true,
+            kind: Starter::from_id("2d").unwrap(),
+        })
+        .unwrap();
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+        assert!(read("editor/src/main.rs").contains("cave_run::HelloGame"));
+        assert!(read("game/Cargo.toml").contains("physics-2d"));
+        assert!(!read("game/src/lib.rs").contains("mygame"));
+        assert!(!root.join("game/src/components/spin.rs").exists());
+        let picture = crate::assets::picture_size(&root.join("assets/sprites/coin.png"));
+        assert_eq!(picture, Some((48, 12)));
+        assert!(crate::Project::load(&root).is_ok());
+        assert!(Starter::from_id("4d").unwrap_err().contains("3d or 2d"));
     }
 
     #[test]
@@ -722,6 +926,7 @@ mod tests {
             name: Some("Space Game".into()),
             quasar: Some(QuasarSource::Tag("v9.9.9".into())),
             no_git: false,
+            kind: Starter::ThreeD,
         })
         .unwrap();
         assert_eq!(made.name, "space-game");
@@ -735,6 +940,7 @@ mod tests {
                 name: Some("???".into()),
                 quasar: None,
                 no_git: true,
+                kind: Starter::ThreeD,
             })
             .unwrap_err()
             .contains("letter or digit")

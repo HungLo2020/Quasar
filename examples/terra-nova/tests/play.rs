@@ -134,6 +134,50 @@ fn a_bare_planet_turns_green_and_is_saved() {
 }
 
 #[test]
+fn the_rover_crosses_the_hills() {
+    let mut game = Game::new(None);
+    game.ticks(60);
+    game.play("press g");
+    game.ticks(5);
+    game.play("release g");
+    let mut all = game.0.world_mut().query::<(&Transform, &VehicleState)>();
+    let world = game.0.world_mut();
+    let (start, state) = all.single(world).map(|(t, s)| (*t, *s)).unwrap();
+    assert_eq!(state.on_ground, 4);
+    game.play("press w");
+    let (mut fastest, mut far, mut stuck) = (0f32, 0f32, 0);
+    for i in 0..1800 {
+        game.ticks(1);
+        let (at, state) = all.single(game.0.world()).unwrap();
+        // It never rolls over, whatever it runs into.
+        assert!((at.rotation * Vec3::Y).y > 0.3, "{i}: {at:?}");
+        fastest = fastest.max(state.speed);
+        far = far.max(at.translation.distance(start.translation));
+        // Against a rock one backs up, turning, and goes on past it.
+        stuck = if state.speed.abs() < 0.5 {
+            stuck + 1
+        } else {
+            0
+        };
+        if stuck == 40 {
+            game.play("release w; press s; press a");
+            game.ticks(70);
+            game.play("release s; release a; press w");
+            stuck = 0;
+        }
+    }
+    assert!(fastest > 12.0 && far > 100.0, "{fastest} {far}");
+    game.play("release w; press Space");
+    game.ticks(240);
+    game.play("release Space; press g");
+    game.ticks(30);
+    let (car, _) = all.single(game.0.world()).unwrap();
+    let car = car.translation;
+    let me = game.at().distance(car);
+    assert!((1.0..6.0).contains(&me), "{me}");
+}
+
+#[test]
 fn one_swims_in_the_sea_and_rafts_float() {
     let mut game = Game::new(None);
     measure::set(&mut game.0, Some(1.0), None);
@@ -156,7 +200,7 @@ fn one_swims_in_the_sea_and_rafts_float() {
     let me = game.at().y;
     assert!((-1.5..1.0).contains(&me), "{me}");
     let world = game.0.world_mut();
-    let mut rafts = world.query_filtered::<&Transform, With<Body>>();
+    let mut rafts = world.query_filtered::<&Transform, (With<Body>, Without<Vehicle>)>();
     let raft = rafts.single(world).unwrap().translation.y;
     assert!((-0.6..0.6).contains(&raft), "{raft}");
 }

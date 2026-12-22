@@ -794,6 +794,20 @@ fn models_and_pictures_are_placed_by_dragging() {
     };
     assert!(format!("{:?}", clip.value).contains("\"all\""), "{clip:?}");
 
+    // A project that says how big a pixel is gets its pictures that size.
+    let project = "pixels_per_unit = 32\npixel_art = true";
+    let project = quasar_editor::Project::from_toml(dir.path(), project).unwrap();
+    p.editor.set_pictures(project.pictures);
+    for (file, id) in [("sign.png", "small"), ("sign.sprites.json", "frame")] {
+        let add = json!({"path": file, "id": id});
+        p.editor
+            .perform(ActionRequest::new("asset.instance", add))
+            .unwrap();
+        assert_eq!(get(&p, &format!("{id}:Sprite.smooth")), Some(json!(false)));
+    }
+    assert_eq!(get(&p, "small:Sprite.size"), Some(json!([2.0, 1.0])));
+    assert_eq!(get(&p, "frame:Sprite.size"), Some(json!([0.5, 1.0])));
+
     // The same from code, and a rename follows plain paths too.
     let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args)).unwrap();
     act(

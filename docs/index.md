@@ -19,15 +19,16 @@ made on.
   `quasar-editor new ~/games/my-game` (install and details in the
   [editor guide](editor.md#starting-a-project-the-launcher-and-new)); it
   makes a project from the
-  [project template](https://github.com/HungLo2020/Quasar/tree/main/templates/game).
+  [project template](https://github.com/HungLo2020/Quasar/tree/main/templates/game),
+  or with `--kind 2d` a small 2D platform game to change into your own.
   `cargo run` runs the game and `cargo editor` opens its editor
 - **Build a game:** [Game components](components.md) covers movement, shadows,
   animated models, physics, sound and the on-screen UI, in the editor, in
   scene files and from code. [Menus, scenes, levels and
   saves](whole-games.md) makes a whole game of it, and [Playing
   together](multiplayer.md) lets friends join.
-  [Blocks and creatures in files](content.md) and [small
-  behaviours](behaviours.md) fill it
+  [Content in files](content.md) and
+  [behaviours](behaviours.md) fill it
 - **See examples:** the [examples](examples.md) page lists every example
   game and demo and what it shows
 - **Pick crates:** the [crate directory](crates.md) says what each crate is for
@@ -40,8 +41,8 @@ made on.
 **Engine layer:** [game components](components.md),
 [menus, scenes, levels and saves](whole-games.md),
 [playing together](multiplayer.md),
-[blocks and creatures in files](content.md),
-[creatures made of small behaviours](behaviours.md),
+[content in files](content.md),
+[behaviours](behaviours.md),
 [swapping a part of a game that has to stay exact](exact-games.md),
 [decision record](engine-layer.md),
 [reference fixtures](engine-fixtures.md), [world model](world.md),
@@ -72,7 +73,7 @@ made on.
 [3D effects](effects-3d.md), [models](model-assets-3d.md),
 [text](text.md), [UI](ui.md), [graphics profiling](profiling.md)
 
-**Gameplay systems:** [outdoor worlds](outdoor-worlds.md), [big 2D worlds](tile-worlds.md), [physics](physics.md), [3D collision](collision-3d.md),
+**Gameplay systems:** [outdoor worlds](outdoor-worlds.md), [big 2D worlds](tile-worlds.md), [physics](physics.md), [vehicles](vehicles.md), [3D collision](collision-3d.md),
 [spatial indexing](spatial.md), [navigation](nav.md),
 [animation](animation.md)
 

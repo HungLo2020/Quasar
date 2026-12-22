@@ -4,7 +4,7 @@
 //! cargo run --release -p quasar-components --example behaviour_benchmark [-- --check]
 //! ```
 //!
-//! 5,000 creatures of four kinds do three to five of six small behaviours
+//! 5,000 objects of four kinds do three to five of six small behaviours
 //! each, every tick. The other side is one loop over the same components in
 //! the same order, with everything written into it. Both must end with the
 //! same places, health and dice. Prints JSON; with `--check`, exits non-zero
@@ -20,7 +20,7 @@ use quasar_runtime::App;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
-const CREATURES: usize = 5_000;
+const OBJECTS: usize = 5_000;
 const TICKS: u64 = 20;
 const RUNS: usize = 15;
 const MOST_NANOSECONDS: f64 = 120.0;
@@ -160,7 +160,7 @@ fn herd() -> App {
         .add_behaviour::<Graze, _>(graze);
     let world = app.world_mut();
     world.resource_mut::<Turns>().seed = Some(1);
-    for i in 0..CREATURES {
+    for i in 0..OBJECTS {
         match i % 4 {
             0 => world.spawn((Wander, Walk(0.05), Hunger(0.01), Graze)),
             1 => world.spawn((Wander, Homesick, Walk(0.2), Bob(i as f32))),
@@ -241,7 +241,7 @@ fn main() {
     println!(
         "{:#}",
         serde_json::json!({
-            "creatures": CREATURES,
+            "objects": OBJECTS,
             "acted_per_tick": acted,
             "behaviours_us_per_tick": behaviours,
             "by_hand_us_per_tick": by_hand,

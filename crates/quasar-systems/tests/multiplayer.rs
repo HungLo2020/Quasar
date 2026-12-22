@@ -693,6 +693,106 @@ fn everyone_digs_in_the_same_ground() {
     let _ = (InLevel::MAIN, std::any::type_name::<(TileMap, TileGrid)>());
 }
 
+/// Holes, hills and felled trees, those of before and those of now; and the
+/// hour and the values of the world.
+#[cfg(all(feature = "terrain", feature = "sky", feature = "values"))]
+#[test]
+fn everyone_is_on_the_same_land() {
+    use quasar_components::{DayTime, WorldValues};
+    use quasar_systems::foliage::TerrainPlants;
+    use quasar_systems::physics::PhysicsPlugin;
+    use quasar_systems::sky::SkyPlugin;
+    use quasar_systems::terrain::{Brush, Stroke, TerrainLand};
+    use quasar_systems::values::ValuesPlugin;
+    let make = || {
+        let mut app = game();
+        app.add_plugins((PhysicsPlugin::three_d(), SkyPlugin, ValuesPlugin));
+        let scene = Scene::builder("planet")
+            .node("land", |n| {
+                n.component("Transform", at(0.0, 0.0, 0.0))
+                    .component("Terrain", json!({"size": [0, 0]}))
+                    .component("Foliage", json!({}))
+                    .component("Shared", json!({}))
+            })
+            .node("air", |n| {
+                n.component("DayTime", json!({"hour": 6.0, "day_length": 240.0}))
+                    .component("WorldValues", json!({}))
+                    .component("Shared", json!({}))
+            })
+            .node("player", |n| {
+                n.component("Transform", at(0.0, 20.0, 0.0))
+                    .component("EachPlayer", json!({}))
+            });
+        let mut scenes = app.world_mut().resource_mut::<Scenes>();
+        scenes.define("planet", scene.build());
+        app
+    };
+    fn dig(party: &mut Party, x: f32, by: f32) {
+        let world = party.world(0);
+        let mut land = world.query::<&mut TerrainLand>();
+        let brush = Brush {
+            at: [x, 0.0],
+            radius: 6.0,
+            ..Brush::default()
+        };
+        let mut land = land.single_mut(world).unwrap();
+        land.apply(&brush, &Stroke::Raise(by)).unwrap();
+    }
+    fn height(party: &mut Party, i: usize, x: f32) -> f32 {
+        let world = party.world(i);
+        let mut land = world.query::<&TerrainLand>();
+        land.single(world).unwrap().height(x, 0.0).unwrap()
+    }
+    fn plants(party: &mut Party, i: usize) -> Mut<'_, TerrainPlants> {
+        let world = party.world(i);
+        let mut plants = world.query::<&mut TerrainPlants>();
+        plants.single_mut(world).unwrap()
+    }
+    let mut party = Party::new(BAD, open(make(), "planet"));
+    party.run(5);
+    dig(&mut party, 0.0, -3.0);
+    dig(&mut party, 5000.0, -4.0);
+    let tree = plants(&mut party, 0).kinds().find("tree").unwrap();
+    let first = plants(&mut party, 0)
+        .add(tree, [8.0, 8.0], 0.0, 1.0)
+        .unwrap();
+    let ann = party.join("ann", make());
+    party.arrive();
+    assert_eq!(height(&mut party, ann, 0.0), -3.0);
+    party.run(60);
+    assert_eq!(height(&mut party, ann, 5000.0), -4.0);
+    let has = |party: &mut Party, i: usize, id| {
+        let world = party.world(i);
+        let mut both = world.query::<(&TerrainLand, &TerrainPlants)>();
+        let (land, plants) = both.single(world).unwrap();
+        plants.get(land, id).is_some()
+    };
+    assert!(has(&mut party, ann, first));
+    // Deeper, elsewhere, and level again.
+    dig(&mut party, 0.0, -2.0);
+    dig(&mut party, 900.0, 7.0);
+    dig(&mut party, 5000.0, 4.0);
+    assert!(plants(&mut party, 0).remove(first));
+    let second = plants(&mut party, 0).add(tree, [-900.0, 8.0], 0.0, 1.0);
+    let world = party.world(0);
+    let mut air = world.query::<(&mut DayTime, &mut WorldValues)>();
+    let (mut day, mut values) = air.single_mut(world).unwrap();
+    day.hour = 15.0;
+    values.set("heat", 40.0);
+    party.run(60);
+    for i in [0, ann] {
+        for (x, is) in [(0.0, -5.0), (900.0, 7.0), (5000.0, 0.0)] {
+            assert_eq!(height(&mut party, i, x), is, "{x} at {i}");
+        }
+        assert!(!has(&mut party, i, first) && has(&mut party, i, second.unwrap()));
+        let world = party.world(i);
+        let mut air = world.query::<(&DayTime, &WorldValues)>();
+        let (day, values) = air.single(world).unwrap();
+        assert!((day.hour - 15.0).abs() < 0.5, "{} at {i}", day.hour);
+        assert_eq!(values.get("heat"), 40.0, "at {i}");
+    }
+}
+
 #[test]
 fn a_saved_game_has_everyone_in_it() {
     let folder = tempfile::tempdir().unwrap();

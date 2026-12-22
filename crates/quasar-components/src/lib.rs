@@ -6,8 +6,8 @@
 //! * [`kind`]: entities that are made from a file by name (`Kind`).
 //! * [`level`]: several places at once (`Level`), such as dimensions and
 //!   houses, whose things never meet.
-//! * [`behaviour`]: creatures made of small behaviours that act one entity
-//!   after the other, in an exact order.
+//! * [`behaviour`]: small things that objects do, one entity after the
+//!   other, in an exact order.
 //! * [`motion`]: what ticks move is drawn smoothly between them.
 //! * [`multiplayer`]: what everyone in a game sees (`Shared`), and whose it
 //!   is (`EachPlayer`, `Owner`), acted on by `quasar-systems`.
@@ -48,6 +48,8 @@
 //!   `quasar-systems`.
 //! * [`particles`]: smoke, sparks and rain (`Particles`), simulated by
 //!   `quasar-systems` and drawn by the standard render plugin.
+//! * [`vehicle`]: cars and rovers (`Vehicle`, `Wheel`), seats and a camera
+//!   that keeps up.
 //! * [`assets`]: where the game's asset files are.
 //!
 //! [`ComponentsPlugin`] registers the types and adds transform propagation
@@ -81,6 +83,7 @@ pub mod tilemap;
 pub mod transform;
 pub mod ui;
 pub mod values;
+pub mod vehicle;
 pub mod voxel;
 pub mod water;
 
@@ -114,6 +117,7 @@ pub use terrain::{Foliage, FoliageQuality, LoosePlant, Terrain};
 pub use tilemap::{TileMap, TileViewer, TileWorld};
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
 pub use values::{StageReached, ValueMove, WorldValues};
+pub use vehicle::{ChaseCamera, Seat, Sitting, Vehicle, VehicleState, Wheel, WheelState};
 pub use voxel::{VoxelViewer, VoxelWorld};
 pub use water::{Water, WaterQuality};
 

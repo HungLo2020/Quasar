@@ -290,6 +290,6 @@ code. What is in it is a good map for a game of any kind:
    game may use, and golden pictures how it must look.
 
 [Menus, scenes, levels and saves](whole-games.md) explains 6 and 7,
-[Playing together](multiplayer.md) 8, [Blocks and creatures in files](content.md)
-and [small behaviours](behaviours.md) 5. To replace a part of the engine and prove that the
+[Playing together](multiplayer.md) 8, [Content in files](content.md)
+and [Behaviours](behaviours.md) 5. To replace a part of the engine and prove that the
 game stayed the same, see [Swap a part, keep the game exact](exact-games.md).
