@@ -15,7 +15,7 @@ quasar = { ..., features = ["render", "physics-3d", "sound", "input"] }
 
 ```rust
 app.add_plugins((
-    ComponentsPlugin::default(),       // Transform, and smooth movement
+    ComponentsPlugin, // Transform, and smooth movement
     StandardRenderPlugin::default(),   // drawing and the on-screen UI
     PhysicsPlugin::three_d(),          // or two_d(), with physics-2d
     SoundPlugin,

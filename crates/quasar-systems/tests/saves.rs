@@ -72,7 +72,7 @@ fn town() -> Scene {
 /// The game, as if it was just started.
 fn game(saves: SavesPlugin) -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), ScenesPlugin::default()))
+    app.add_plugins((ComponentsPlugin, ScenesPlugin::default()))
         .register_component::<Health>()
         .register_component::<Locked>()
         .register_component::<Rider>()
@@ -204,7 +204,7 @@ fn a_game_made_by_code_alone() {
     let folder = tempfile::tempdir().unwrap();
     let app = || {
         let mut app = App::new();
-        app.add_plugins(ComponentsPlugin::default())
+        app.add_plugins(ComponentsPlugin)
             .register_component::<Health>()
             .add_plugins(SavesPlugin::new(folder.path()));
         app

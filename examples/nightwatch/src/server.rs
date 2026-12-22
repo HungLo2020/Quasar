@@ -144,13 +144,8 @@ pub fn run_frame(world: &mut World) {
         }
     }
 
-    // Spawn waves: zombies arrive in bursts until the pool is full (unless
-    // a script runs the level).
-    let burst = if world.contains_resource::<ScriptedLevel>() {
-        0
-    } else {
-        12 + world.resource_mut::<ServerRng>().next(24)
-    };
+    // Spawn waves: zombies arrive in bursts until the pool is full.
+    let burst = 12 + world.resource_mut::<ServerRng>().next(24);
     for _ in 0..burst {
         let (x, z, health) = {
             let mut rng = world.resource_mut::<ServerRng>();
@@ -304,34 +299,6 @@ pub fn server_app(seed: u64, clients: u32) -> App {
         .expect("client slot");
     }
     app
-}
-
-/// Present when a script spawns the level's entities instead of the
-/// built-in waves (a resource).
-#[derive(Resource, Debug, Default)]
-pub struct ScriptedLevel;
-
-/// The server with a script running the level after each frame, through
-/// `quasar-script` (engine Phase 5). `GEnt` is registered for reflection
-/// so scripts can read and write its fields.
-pub fn scripted_server_app(
-    seed: u64,
-    clients: u32,
-    source: &str,
-) -> Result<App, quasar_script::ScriptError> {
-    use crate::script::{Program, TinyVm, natives, run_scripts};
-    let program = Program::parse(source)?;
-    let mut app = server_app(seed, clients);
-    let mut registry = quasar_reflect::TypeRegistry::default();
-    registry.register_component::<GEnt>();
-    app.insert_resource(ScriptedLevel)
-        .insert_resource(registry)
-        .insert_resource(quasar_script::ScriptHost::new(
-            TinyVm::new(program),
-            natives(),
-        ))
-        .add_systems(FixedTick, run_scripts);
-    Ok(app)
 }
 
 /// Runs `frames` server frames, one per runtime frame.

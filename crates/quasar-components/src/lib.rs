@@ -11,8 +11,6 @@
 //! * [`motion`]: what ticks move is drawn smoothly between them.
 //! * [`multiplayer`]: what everyone in a game sees (`Shared`), and whose it
 //!   is (`EachPlayer`, `Owner`), acted on by `quasar-systems`.
-//! * [`sections`]: spatial-section membership with range queries that visit
-//!   sections in key order and entities in insertion order.
 //! * [`replication`]: tracking ranges and intervals, synched data with dirty
 //!   tracking, and per-entity viewer sets, as data for `quasar-replicate`.
 //! * [`save`]: save and load of registered components for persistent
@@ -76,7 +74,6 @@ pub mod position;
 pub mod render;
 pub mod replication;
 pub mod save;
-pub mod sections;
 pub mod sky;
 pub mod sound;
 pub mod sprites;
@@ -113,9 +110,8 @@ pub use render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Shape,
     Sprite, Text,
 };
-pub use replication::{DataValue, Replicated, SynchedData, TrackedBy};
+pub use replication::{Replicated, TrackedBy};
 pub use save::{Persistent, SavedEntity, load_entities, save_entities};
-pub use sections::{SectionKey, SectionMember, Sectioned, Sections};
 pub use sky::{DayTime, Sky, SkyBody, SkyColors, Weather, WeatherKind, WeatherNow, Wind};
 pub use sprites::{AnimationEvent, SpriteClip, SpriteSheet};
 pub use terrain::{Foliage, FoliageQuality, LoosePlant, Terrain};
@@ -131,25 +127,14 @@ use quasar_reflect::TypeRegistry;
 use quasar_runtime::{AfterTick, App, Extract, Plugin, PostTick, PreFrame, PreTick, TickEnd};
 
 /// Registers the shared components with the type registry, propagates
-/// transforms at the end of every tick and frame, draws movement smoothly
-/// between ticks ([`motion`]), and keeps
-/// [`Sectioned`] entities' section membership current after every tick.
-pub struct ComponentsPlugin {
-    /// Section edge length in world units (for example 16).
-    pub section_size: f64,
-}
-
-impl Default for ComponentsPlugin {
-    fn default() -> Self {
-        Self { section_size: 16.0 }
-    }
-}
+/// transforms at the end of every tick and frame, and draws movement smoothly
+/// between ticks ([`motion`]).
+pub struct ComponentsPlugin;
 
 impl Plugin for ComponentsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TypeRegistry>()
-            .insert_resource(Sections::new(self.section_size))
-            .add_systems(PostTick, (propagate_transforms, sections::update_sections))
+            .add_systems(PostTick, propagate_transforms)
             .init_resource::<SmoothMotion>()
             .init_resource::<DrawnTransforms>()
             .add_systems(PreTick, motion::before_tick)
@@ -171,7 +156,6 @@ impl Plugin for ComponentsPlugin {
             .register_component::<MovingOrigin>()
             .with_default::<MovingOrigin>()
             .register_component::<Replicated>()
-            .register_component::<SynchedData>()
             .register_component::<Persistent>()
             .register_component::<OnlyIn>()
             .register_component::<Level>()

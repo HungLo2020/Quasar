@@ -95,7 +95,7 @@ pub struct CellarKey {
 impl Plugin for CellarKey {
     fn build(&self, app: &mut App) {
         let scenes = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes");
-        app.add_plugins((ComponentsPlugin::default(), ScenesPlugin::new(scenes)))
+        app.add_plugins((ComponentsPlugin, ScenesPlugin::new(scenes)))
             .add_plugins((PhysicsPlugin::three_d(), StandardRenderPlugin::default()))
             .add_plugins(SavesPlugin::new(&self.saves).keeping(3))
             .add_plugins(MultiplayerPlugin::default())

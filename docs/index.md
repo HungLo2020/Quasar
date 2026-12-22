@@ -49,9 +49,8 @@ made on.
 [decision record](engine-layer.md),
 [reference fixtures](engine-fixtures.md), [world model](world.md),
 [scenes](scenes.md), [frame composer](render-graph.md),
-[networking](networking.md), [scripting](scripting.md),
-[console, cvars and remote control](tools.md), [editor](editor.md),
-[bridges](bridges.md)
+[networking](networking.md),
+[console, cvars and remote control](tools.md), [editor](editor.md)
 
 **Running a game:** [app runner](app-runner.md),
 [desktop programs](desktop-programs.md),

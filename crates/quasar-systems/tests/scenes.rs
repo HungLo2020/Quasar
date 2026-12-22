@@ -38,7 +38,7 @@ struct Log(Vec<String>);
 /// An app with the scenes `one` and `two`.
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), ScenesPlugin::default()))
+    app.add_plugins((ComponentsPlugin, ScenesPlugin::default()))
         .init_resource::<Log>()
         .add_systems(
             FixedTick,
@@ -506,10 +506,7 @@ fn files_and_the_console() {
         std::fs::write(file, level(name, 0).to_text()).unwrap();
     }
     let mut app = App::new();
-    app.add_plugins((
-        ComponentsPlugin::default(),
-        ScenesPlugin::new(folder.path()),
-    ));
+    app.add_plugins((ComponentsPlugin, ScenesPlugin::new(folder.path())));
     app.world_mut().spawn(Camera::default());
     let mut run = |line: &str| {
         let out = quasar_tools::console::execute(app.world_mut(), line).remove(0);

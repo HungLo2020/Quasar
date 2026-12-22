@@ -549,11 +549,7 @@ mod tests {
         std::fs::write(folder.path().join("m.tilemap.json"), map.to_string()).unwrap();
         let mut app = App::new();
         app.insert_resource(AssetRoot(folder.path().into()));
-        app.add_plugins((
-            ComponentsPlugin::default(),
-            PhysicsPlugin::two_d(),
-            NavigationPlugin,
-        ));
+        app.add_plugins((ComponentsPlugin, PhysicsPlugin::two_d(), NavigationPlugin));
         app.insert_resource(NavigationSettings {
             fixed_delay: 1,
             ..Default::default()

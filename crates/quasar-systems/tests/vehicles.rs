@@ -10,7 +10,7 @@ use std::time::Duration;
 
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), PhysicsPlugin::three_d()));
+    app.add_plugins((ComponentsPlugin, PhysicsPlugin::three_d()));
     app
 }
 

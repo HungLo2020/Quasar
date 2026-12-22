@@ -77,11 +77,7 @@ fn game(folder: &Path) -> App {
     write_map(folder);
     let mut app = App::new();
     app.insert_resource(AssetRoot(folder.into()))
-        .add_plugins((
-            ComponentsPlugin::default(),
-            ScenesPlugin::default(),
-            TileMapPlugin,
-        ))
+        .add_plugins((ComponentsPlugin, ScenesPlugin::default(), TileMapPlugin))
         .register_component::<Bat>()
         .add_plugins(SavesPlugin::new(folder.join("saves")));
     app.world_mut()

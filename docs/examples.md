@@ -31,7 +31,7 @@ screenshots; each README lists its options.
 |---|---|---|
 | [Engine Hello](https://github.com/HungLo2020/Quasar/tree/main/examples/engine-hello) | `engine-hello` | The smallest game on the integrated engine layer, using only the `quasar` umbrella crate |
 | [Editor Hello](https://github.com/HungLo2020/Quasar/tree/main/examples/editor-hello) | `editor-hello`, `editor-hello-editor` | The project template as a workspace member: the game and its own editor binary ([editor guide](editor.md)) |
-| [Host-driven](https://github.com/HungLo2020/Quasar/tree/main/examples/host-driven) | `host-driven` | A legacy-style game that keeps its own loop and storage while driving Quasar's runtime ([bridges](bridges.md)) |
+| [Host-driven](https://github.com/HungLo2020/Quasar/tree/main/examples/host-driven) | `host-driven` | A game that keeps its own loop and storage while driving Quasar's runtime |
 
 ## Desktop programs
 

@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 /// Components that never travel: they are the host's business, or every
 /// computer works them out for itself.
-const AT_HOME: [&str; 11] = [
+const AT_HOME: [&str; 10] = [
     "Agent",
     "Force",
     "Keep",
@@ -33,7 +33,6 @@ const AT_HOME: [&str; 11] = [
     "Replicated",
     "SceneId",
     "Shared",
-    "SynchedData",
     "Velocity",
 ];
 /// Where something is travels on its own.

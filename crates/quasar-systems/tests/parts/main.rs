@@ -230,7 +230,7 @@ fn game(parts: Parts) -> Game {
     let saves = SavesPlugin::new(folder.path().join("saves"));
     app.insert_resource(AssetRoot(folder.path().to_owned()))
         .add_plugins((
-            ComponentsPlugin::default(),
+            ComponentsPlugin,
             ScenesPlugin::new(folder.path()),
             VoxelPlugin,
             match parts.usual_files {
@@ -448,7 +448,7 @@ struct Walk(f32);
 fn shared_game(format: Arc<dyn NetFormat>) -> App {
     let mut app = App::new();
     app.add_plugins((
-        ComponentsPlugin::default(),
+        ComponentsPlugin,
         ScenesPlugin::new("nowhere"),
         MultiplayerPlugin {
             format,
@@ -525,7 +525,7 @@ fn a_network_format_of_its_own_says_the_same() {
 fn what_isnt_there_is_said() {
     let make = |foxes: usize| {
         let mut app = App::new();
-        app.add_plugins(ComponentsPlugin::default());
+        app.add_plugins(ComponentsPlugin);
         for _ in 0..foxes {
             app.world_mut()
                 .spawn((Name::new("fox"), Transform::default()));

@@ -47,10 +47,8 @@ quasar-components = { path = "crates/quasar-components" }
 quasar-world = { path = "crates/quasar-world" }
 quasar-voxel-world = { path = "crates/quasar-voxel-world" }
 quasar-brush = { path = "crates/quasar-brush" }
-quasar-bridge = { path = "crates/quasar-bridge" }
 quasar-render-graph = { path = "crates/quasar-render-graph" }
 quasar-replicate = { path = "crates/quasar-replicate" }
-quasar-script = { path = "crates/quasar-script" }
 quasar-systems = { path = "crates/quasar-systems" }
 quasar = { path = "crates/quasar", default-features = false }
 quasar-math = { path = "crates/quasar-math" }

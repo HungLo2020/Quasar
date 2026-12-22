@@ -7,7 +7,7 @@ use std::time::Duration;
 
 fn app() -> (App, LevelId) {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), WorldPlugin));
+    app.add_plugins((ComponentsPlugin, WorldPlugin));
     let level = app.world_mut().resource_mut::<WorldStreams>().add_level(
         LevelDesc::new("overworld", 16.0, Neighborhood::Columns),
         StreamConfig {

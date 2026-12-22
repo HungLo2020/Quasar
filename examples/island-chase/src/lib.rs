@@ -45,7 +45,7 @@ pub struct IslandChase;
 
 impl Plugin for IslandChase {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ComponentsPlugin::default())
+        app.add_plugins(ComponentsPlugin)
             .insert_resource(AssetRoot(assets()))
             .add_plugins((
                 PhysicsPlugin::two_d(),

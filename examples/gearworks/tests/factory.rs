@@ -70,7 +70,7 @@ fn game(folder: &Path) -> App {
     std::fs::write(folder.join("machines.json"), RULES).unwrap();
     let mut app = App::new();
     app.insert_resource(AssetRoot(folder.to_owned()))
-        .add_plugins((ComponentsPlugin::default(), ScenesPlugin::default()))
+        .add_plugins((ComponentsPlugin, ScenesPlugin::default()))
         .add_plugins(MachinesPlugin)
         .add_plugins(SavesPlugin::new(folder.join("saves")));
     let mut scenes = app.world_mut().resource_mut::<Scenes>();

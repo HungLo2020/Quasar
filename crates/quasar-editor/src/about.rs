@@ -69,7 +69,6 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("Sound", "plays a sound from where it is"),
     ("SoundListener", "whose ears the game is heard with"),
     ("Sprite", "draws a flat picture"),
-    ("SynchedData", "values that other players see"),
     ("Terrain", "hills and plains"),
     ("Text", "words in the world"),
     ("TileMap", "draws a map of tiles"),

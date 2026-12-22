@@ -23,7 +23,7 @@
 //! # let folder = tempfile::tempdir().unwrap();
 //! # let folder = folder.path().join("saves");
 //! let mut app = App::new();
-//! app.add_plugins(ComponentsPlugin::default())
+//! app.add_plugins(ComponentsPlugin)
 //!     .register_component::<Health>()
 //!     .init_resource::<Coins>()
 //!     .add_plugins(SavesPlugin::new(folder).with_resource::<Coins>());

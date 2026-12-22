@@ -36,7 +36,7 @@
 //! }
 //!
 //! let mut app = App::new();
-//! app.add_plugins(ComponentsPlugin::default())
+//! app.add_plugins(ComponentsPlugin)
 //!     .add_behaviour::<Wander, _>(wander)
 //!     .add_behaviour::<Lives, _>(live);
 //! let bat = app.world_mut().spawn((Wander { speed: 0.1 }, Lives { ticks: 3 })).id();

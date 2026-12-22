@@ -34,8 +34,6 @@ pub use quasar_app as app;
 pub use quasar_assets as assets;
 #[cfg(feature = "audio")]
 pub use quasar_audio as audio;
-#[cfg(feature = "bridge")]
-pub use quasar_bridge as bridge;
 #[cfg(feature = "brush")]
 pub use quasar_brush as brush;
 #[cfg(feature = "components")]
@@ -94,8 +92,6 @@ pub use quasar_render_voxel as render_voxel;
 pub use quasar_replicate as replicate;
 #[cfg(feature = "scene")]
 pub use quasar_scene as scene;
-#[cfg(feature = "script")]
-pub use quasar_script as script;
 #[cfg(feature = "sim")]
 pub use quasar_sim as sim;
 #[cfg(feature = "spatial")]
@@ -177,8 +173,8 @@ pub mod prelude {
         AssetRoot, BehaviourAppExt, BehaviourSystems, Behaviours, ComponentsPlugin, Dice,
         DrawnTransforms, Floats, FollowCamera, GlobalTransform, InLevel, InLiquid, KeepsAwake,
         Kind, Level, LevelCommands, Levels, Motion, MovingOrigin, OriginAppExt, OriginMoved,
-        Origins, Persistent, Preloads, Resting, Sectioned, SmoothMotion, Transform, Turn, Turns,
-        ViewedLevel, WorldPosition,
+        Origins, Persistent, Preloads, Resting, SmoothMotion, Transform, Turn, Turns, ViewedLevel,
+        WorldPosition,
     };
     #[cfg(feature = "input")]
     pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};

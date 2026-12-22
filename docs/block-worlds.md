@@ -21,7 +21,7 @@ quasar = { ..., features = ["render", "physics-3d", "input", "voxel-world"] }
 
 ```rust
 app.add_plugins((
-    ComponentsPlugin::default(),
+    ComponentsPlugin,
     StandardRenderPlugin::default(),
     PhysicsPlugin::three_d(),
     VoxelPlugin,

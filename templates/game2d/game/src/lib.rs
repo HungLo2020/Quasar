@@ -39,7 +39,7 @@ pub struct HelloGame;
 
 impl Plugin for HelloGame {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ComponentsPlugin::default());
+        app.add_plugins(ComponentsPlugin);
         app.world_mut()
             .resource_mut::<TypeRegistry>()
             .with_default::<Transform>();

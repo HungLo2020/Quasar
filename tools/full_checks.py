@@ -629,8 +629,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-components --all-features
                     cargo test --locked -p quasar-world --all-features
                     cargo test --locked -p quasar-voxel-world --all-features
-                    cargo test --locked -p quasar-brush -p quasar-bridge -p host-driven -p quasar-replicate -p quasar-script
-                    cargo test --locked -p quasar-script --all-features
+                    cargo test --locked -p quasar-brush -p host-driven -p quasar-replicate
                     cargo test --locked -p quasar-systems --all-features
                     for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap building,physics-2d building,physics-3d particles scenes scene-tools saves save-tools saves,voxel saves,tilemap content content-tools content,voxel content,saves check check,voxel multiplayer multiplayer-tools multiplayer,voxel multiplayer,tilemap multiplayer,terrain sprites sound sound-device ui voxel voxel-tools; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
                     cargo test --locked -p quasar-editor --all-features
@@ -668,7 +667,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             named(
                 "Lint the engine layer crates",
                 """
-                    cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-brush -p quasar-bridge -p quasar-render-graph -p quasar-replicate -p quasar-script -p quasar-systems -p quasar-editor -p quasar-memory -p host-driven -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor --all-targets --all-features -- -D warnings
+                    cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-brush -p quasar-render-graph -p quasar-replicate -p quasar-systems -p quasar-editor -p quasar-memory -p host-driven -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor --all-targets --all-features -- -D warnings
                     cargo clippy --locked -p quasar-ecs -p quasar-runtime --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-editor --all-targets --features content -- -D warnings
                 """,
@@ -721,13 +720,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     echo "$OUT"
                     case "$OUT" in *'"result":"pong"'*) ;; *) kill $PID; exit 1;; esac
                     wait $PID
-                    cargo build --locked -p host-driven
-                    target/debug/host-driven --frames 20 --remote 127.0.0.1:7798 --wait 3 & PID=$!
-                    sleep 1
-                    OUT=$(target/debug/examples/remote 127.0.0.1:7798 '{"cmd":"query","name":"legacy.audit","args":{"store":"chunks"}}')
-                    echo "$OUT"
-                    case "$OUT" in *'"matches":true'*) ;; *) kill $PID; exit 1;; esac
-                    wait $PID
+                    cargo run --locked -p host-driven -- --frames 20
                 """,
             ),
         ],

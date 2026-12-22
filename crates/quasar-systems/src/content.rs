@@ -28,7 +28,7 @@
 //!     .with_file("data/kinds/sheep.json", r#"{"components": {"Walk": {"speed": 1.5}}}"#)
 //!     .with_file("data/kinds/lamb.json", r#"{"like": "sheep", "components": {"Walk": {"speed": 3.0}}}"#);
 //! let mut app = App::new();
-//! app.add_plugins((ComponentsPlugin::default(), ContentPlugin::new().with_pack(base)))
+//! app.add_plugins((ComponentsPlugin, ContentPlugin::new().with_pack(base)))
 //!     .register_component::<Walk>();
 //! let lamb = app.world_mut().spawn((Kind::new("lamb"), Transform::default())).id();
 //! assert_eq!(app.world().get::<Walk>(lamb).unwrap().speed, 3.0);

@@ -34,11 +34,7 @@ fn a_camera_follows_and_stays_in_the_level() {
     write_map(dir.path());
     let mut app = App::new();
     app.insert_resource(AssetRoot(dir.path().into()));
-    app.add_plugins((
-        ComponentsPlugin::default(),
-        TileMapPlugin,
-        FollowCameraPlugin,
-    ));
+    app.add_plugins((ComponentsPlugin, TileMapPlugin, FollowCameraPlugin));
     let world = app.world_mut();
     world.spawn((TileMap::new("level.tilemap.json"), Transform::IDENTITY));
     let player = world.spawn(Transform::from_xyz(-9.0, 0.0, 0.0)).id();

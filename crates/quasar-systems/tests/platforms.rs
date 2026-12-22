@@ -48,7 +48,7 @@ fn game(rows: &[&str]) -> Game {
     write_map(folder.path(), rows);
     let mut app = App::new();
     app.insert_resource(AssetRoot(folder.path().into()));
-    app.add_plugins((ComponentsPlugin::default(), PhysicsPlugin::two_d()));
+    app.add_plugins((ComponentsPlugin, PhysicsPlugin::two_d()));
     let map = (TileMap::new("m.tilemap.json"), Collider::default());
     let map = app.world_mut().spawn(map).id();
     Game {
@@ -239,7 +239,7 @@ fn things_land_on_a_platform_but_pass_from_below() {
 #[test]
 fn colliders_can_be_platforms_and_ladders_in_3d() {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), PhysicsPlugin::three_d()));
+    app.add_plugins((ComponentsPlugin, PhysicsPlugin::three_d()));
     let world = app.world_mut();
     world.spawn((
         Collider::cuboid(10.0, 1.0, 10.0),

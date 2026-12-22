@@ -89,7 +89,7 @@ pub struct Outpost;
 
 impl Plugin for Outpost {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ComponentsPlugin::default())
+        app.add_plugins(ComponentsPlugin)
             .insert_resource(AssetRoot(assets()))
             .insert_resource(ItemKinds::read(assets().join("items.json")).expect("the items"))
             .insert_resource(PieceKinds::read(assets().join("pieces.json")).expect("the pieces"))

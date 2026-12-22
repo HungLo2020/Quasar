@@ -39,7 +39,7 @@
 //! }
 //!
 //! let mut app = App::new();
-//! app.add_plugins((ComponentsPlugin::default(), MultiplayerPlugin::default()));
+//! app.add_plugins((ComponentsPlugin, MultiplayerPlugin::default()));
 //! app.add_player_input::<Steering>()
 //!     .add_request::<Paint>()
 //!     .add_systems(FixedTick, (steer, walk).chain())

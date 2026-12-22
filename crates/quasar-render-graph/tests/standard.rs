@@ -12,7 +12,7 @@ use quasar_runtime::prelude::*;
 
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     let w = app.world_mut();
     // A camera at +Z looking at the origin.
     w.spawn((
@@ -157,7 +157,7 @@ fn draws_gltf_models_from_the_asset_root() {
         )
         .into(),
     ));
-    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     let w = app.world_mut();
     w.spawn((
         Transform::from_xyz(0.0, 0.6, 2.5),
@@ -205,7 +205,7 @@ fn a_missing_file_is_named_and_shows_up_once_it_is_there() {
     std::fs::copy(kit.join("crate-medium.glb"), dir.join("crate.glb")).unwrap();
     let mut app = App::new();
     app.insert_resource(AssetRoot(dir.clone()));
-    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     app.world_mut()
         .spawn((Transform::from_xyz(0.0, 0.6, 2.5), Camera::default()));
     app.world_mut().spawn((
@@ -279,7 +279,7 @@ fn shot(app: &mut App, name: &str, (w, h): (u32, u32)) -> Vec<u8> {
 /// A floor with a few things standing on it, seen from above.
 fn yard(light: Light, at: Transform) -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     let w = app.world_mut();
     w.spawn((
         Transform::from_xyz(0.0, 6.0, 9.0).with_rotation(Quat::from_rotation_x(-0.6)),
@@ -380,7 +380,7 @@ fn bar_folder() -> std::path::PathBuf {
 fn bar(animation: Option<Animation>) -> (App, Entity) {
     let mut app = App::new();
     app.insert_resource(AssetRoot(bar_folder()));
-    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     let w = app.world_mut();
     w.spawn((
         Transform::from_xyz(0.0, 1.0, 5.0),

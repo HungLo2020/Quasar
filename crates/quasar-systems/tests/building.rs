@@ -79,7 +79,7 @@ fn game(physics: PhysicsPlugin) -> Game {
     }
     let mut app = App::new();
     app.insert_resource(AssetRoot(assets.path().to_owned()))
-        .add_plugins((ComponentsPlugin::default(), physics, BuildPlugin))
+        .add_plugins((ComponentsPlugin, physics, BuildPlugin))
         .insert_resource(PieceKinds::from_json(KINDS).unwrap())
         .init_resource::<Log>()
         .add_systems(FixedTick, log.after(BuildSystems::Act));

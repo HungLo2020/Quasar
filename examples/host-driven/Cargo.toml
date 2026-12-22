@@ -5,14 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "A legacy-style game that keeps its own loop and storage (a gentity slot array and a chunk table) while driving Quasar's runtime and exposing that storage to tools: the transitional migration path."
+description = "A game that keeps its own loop and storage while driving Quasar's runtime."
 
 [dependencies]
-quasar-bridge.workspace = true
 quasar-components.workspace = true
 quasar-ecs.workspace = true
 quasar-runtime.workspace = true
-quasar-tools.workspace = true
 quasar-world = { workspace = true, features = ["runtime"] }
-serde.workspace = true
-serde_json.workspace = true

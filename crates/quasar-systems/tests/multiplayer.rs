@@ -123,7 +123,7 @@ fn menu() -> Scene {
 fn game() -> App {
     let mut app = App::new();
     app.add_plugins((
-        ComponentsPlugin::default(),
+        ComponentsPlugin,
         ScenesPlugin::new("nowhere"),
         MultiplayerPlugin::default(),
     ));

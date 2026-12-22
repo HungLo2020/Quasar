@@ -30,7 +30,6 @@ games keep owning ordinary Cargo projects.
 | `quasar-render-graph` | Frame composer, extract step, submit thread | Phase 3 |
 | `quasar-replicate` | Transports, sessions, replication core, codecs, prediction | Phase 4 |
 | `quasar-systems` | Joins physics, pathfinding, building, tile maps, sprite sheets, particles, sound and UI to a game's entities ([Game components](components.md)) | After phase 7 |
-| `quasar-script` | Interface for hosted script VMs | Phase 5 |
 | `quasar-editor` | Undoable scene commands shared by an editor shell on `quasar-ui`, a CLI and remote control | Phase 6 |
 | `quasar-memory` | Generational pools, epoch arenas, scratch vectors, memory budgets, counting allocator (a lower crate, usable alone) | Phase 7 |
 
@@ -123,11 +122,6 @@ through `quasar-sim`.
 * Any schedule can be replaced or wrapped; any built-in plugin left out.
 * Every lower crate stays usable without the runtime.
 
-### Transitional bridges (removed after migration)
-
-* Host-driven stepping.
-* Legacy adapters that let engine tools see a game's old storage.
-
 ## Decisions
 
 | # | Decision | Chosen |
@@ -138,7 +132,7 @@ through `quasar-sim`.
 | 4 | Parity bar during migration | Identical results in verify mode at every step. |
 | 5 | Networking model | One replication core with pluggable wire-protocol codecs. |
 | 6 | Scene format | A Rust builder API first, then a diff-friendly text format. |
-| 7 | Scripting | Rust for all game code, plus a hosted-VM interface for content scripts (Black Ops' GSC files, Minecraft data-pack functions). No built-in scripting language. |
+| 7 | Scripting | Rust for all game code. A game that has an interpreter of its own calls it from a system. |
 | 8 | Render integration level | wgpu level through `vulkanic-gal`; MattMC's `mattmc-gal` retires when its renderer migrates. |
 | 9 | First adopter | Black Ops for the runtime, MattMC for tools and the test harness, both in Phase 1. |
 | 10 | Reference fixtures | Grow `examples/voxel-blocks` (MattMC-shaped) and `examples/nightwatch` (Black Ops-shaped). See `docs/engine-fixtures.md`. |

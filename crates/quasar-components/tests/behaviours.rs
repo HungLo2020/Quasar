@@ -28,8 +28,7 @@ logs!(Eat eat, Sing sing, Walk walk);
 
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins(ComponentsPlugin::default())
-        .init_resource::<Log>();
+    app.add_plugins(ComponentsPlugin).init_resource::<Log>();
     app
 }
 
@@ -312,7 +311,7 @@ fn a_behaviour_comes_from_a_file_by_name() {
 fn in_an_ordered_schedule_the_turns_come_where_the_first_behaviour_was_added() {
     let mut app = App::new();
     app.set_schedule_mode(FixedTick, ScheduleMode::Ordered)
-        .add_plugins(ComponentsPlugin::default())
+        .add_plugins(ComponentsPlugin)
         .init_resource::<Log>()
         .add_systems(FixedTick, |mut log: ResMut<Log>| log.0.push("dawn".into()))
         .add_behaviour::<Eat, _>(eat)

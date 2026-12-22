@@ -89,8 +89,7 @@ pub use quasar_voxel_world::live::{
 
 use quasar_components::render::{Camera, PreviewEye};
 use quasar_components::{
-    AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Sections, Transform,
-    ViewedLevel,
+    AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Transform, ViewedLevel,
 };
 use quasar_ecs::__bevy as bevy_ecs;
 use quasar_ecs::prelude::*;
@@ -127,9 +126,7 @@ pub enum VoxelSystems {
 
 impl Plugin for VoxelPlugin {
     fn build(&self, app: &mut App) {
-        if !app.world().contains_resource::<Sections>() {
-            app.add_plugins(ComponentsPlugin::default());
-        }
+        app.add_plugins(ComponentsPlugin);
         app.init_resource::<TypeRegistry>()
             .init_resource::<AssetRoot>()
             .init_resource::<VoxelTerrains>()

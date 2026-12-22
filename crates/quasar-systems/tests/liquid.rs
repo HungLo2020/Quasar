@@ -41,7 +41,7 @@ fn write_map(folder: &Path, rows: &[&str], infinite: bool) {
 fn game(root: &Path) -> App {
     let mut app = App::new();
     app.insert_resource(AssetRoot(root.into()));
-    app.add_plugins((ComponentsPlugin::default(), PhysicsPlugin::two_d()));
+    app.add_plugins((ComponentsPlugin, PhysicsPlugin::two_d()));
     app
 }
 

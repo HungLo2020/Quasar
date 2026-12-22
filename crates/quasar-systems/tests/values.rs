@@ -32,7 +32,7 @@ fn app(rules: &str) -> (tempfile::TempDir, App, [Entity; 4]) {
     std::fs::write(folder.path().join("planet.json"), rules).unwrap();
     let mut app = App::new();
     app.insert_resource(AssetRoot(folder.path().into()))
-        .add_plugins((ComponentsPlugin::default(), SkyPlugin, TerrainPlugin));
+        .add_plugins((ComponentsPlugin, SkyPlugin, TerrainPlugin));
     app.add_plugins(ValuesPlugin);
     let world = app.world_mut();
     let planet = world.spawn(WorldValues::new("planet.json")).id();

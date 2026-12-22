@@ -692,7 +692,7 @@ fn a_rebuild_keeps_clicks_and_typing() {
 fn art_editor(dir: &std::path::Path) -> Editor {
     use quasar_components::{ComponentsPlugin, Transform};
     let mut app = quasar_runtime::App::new();
-    app.add_plugins(ComponentsPlugin::default());
+    app.add_plugins(ComponentsPlugin);
     app.world_mut()
         .resource_mut::<quasar_reflect::TypeRegistry>()
         .with_default::<Transform>()
@@ -1606,7 +1606,7 @@ fn colours_and_files_are_chosen_and_reset() {
 #[test]
 fn every_component_of_the_engine_says_what_it_is_for() {
     let mut app = quasar_runtime::App::new();
-    app.add_plugins(quasar_components::ComponentsPlugin::default());
+    app.add_plugins(quasar_components::ComponentsPlugin);
     let registry = app.world().resource::<quasar_reflect::TypeRegistry>();
     let names = quasar_editor::Schema::components(registry).into_iter();
     let bare: Vec<_> = names

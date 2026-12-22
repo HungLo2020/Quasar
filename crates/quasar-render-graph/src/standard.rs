@@ -453,15 +453,7 @@ impl StandardRenderPlugin {
 
 impl Plugin for StandardRenderPlugin {
     fn build(&self, app: &mut App) {
-        if !app
-            .world()
-            .contains_resource::<quasar_reflect::TypeRegistry>()
-            || !app
-                .world()
-                .contains_resource::<quasar_components::Sections>()
-        {
-            app.add_plugins(quasar_components::ComponentsPlugin::default());
-        }
+        app.add_plugins(quasar_components::ComponentsPlugin);
         let extra = self.extra.clone();
         app.add_plugins((RenderGraphPlugin, quasar_systems::ui::UiPlugin))
             .init_resource::<AssetRoot>()

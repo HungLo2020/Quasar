@@ -118,7 +118,7 @@ struct Drawn {
 
 impl Plugin for Gearworks {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ComponentsPlugin::default())
+        app.add_plugins(ComponentsPlugin)
             .insert_resource(AssetRoot(assets()))
             .add_plugins((MachinesPlugin, StandardRenderPlugin::default()))
             .init_resource::<Hands>()

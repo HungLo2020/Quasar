@@ -8,7 +8,7 @@ use std::time::Duration;
 
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), ParticlePlugin));
+    app.add_plugins((ComponentsPlugin, ParticlePlugin));
     app
 }
 

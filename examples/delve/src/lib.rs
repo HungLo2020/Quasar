@@ -85,7 +85,7 @@ pub struct Delve;
 
 impl Plugin for Delve {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ComponentsPlugin::default())
+        app.add_plugins(ComponentsPlugin)
             .insert_resource(AssetRoot(assets()))
             .insert_resource(ItemKinds::read(assets().join("items.json")).expect("the items"))
             .add_plugins((

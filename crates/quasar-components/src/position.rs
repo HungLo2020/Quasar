@@ -15,7 +15,7 @@
 //! use quasar_runtime::prelude::*;
 //!
 //! let mut app = App::new();
-//! app.add_plugins(ComponentsPlugin::default());
+//! app.add_plugins(ComponentsPlugin);
 //! let far = DVec3::new(3.0e9, 0.0, 0.5);
 //! let ship = app
 //!     .world_mut()
@@ -168,7 +168,7 @@ pub trait OriginAppExt {
     /// #[derive(Component)]
     /// struct Home(Vec3);
     /// let mut app = App::new();
-    /// app.add_plugins(ComponentsPlugin::default());
+    /// app.add_plugins(ComponentsPlugin);
     /// app.follow_origin(|home: &mut Home, by| home.0 -= by);
     /// ```
     fn follow_origin<C: Component<Mutability = quasar_ecs::component::Mutable>>(

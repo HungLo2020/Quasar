@@ -62,7 +62,7 @@ fn game(root: &Path) -> App {
     let mut app = App::new();
     app.insert_resource(AssetRoot(root.to_path_buf()))
         .add_plugins((
-            ComponentsPlugin::default(),
+            ComponentsPlugin,
             VoxelPlugin,
             SavesPlugin::new(root.join("saves")),
             ContentPlugin::new()

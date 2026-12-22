@@ -26,7 +26,7 @@
 //! }
 //!
 //! let mut app = App::new();
-//! app.add_plugins(ComponentsPlugin::default()).add_systems(FixedTick, door);
+//! app.add_plugins(ComponentsPlugin).add_systems(FixedTick, door);
 //! app.world_mut().spawn(Level::new("cellar"));
 //! let walker = app.world_mut().spawn((Walker, Transform::from_xyz(11.0, 0.0, 0.0))).id();
 //! let lamp = app.world_mut().spawn((Transform::IDENTITY, ChildOf(walker))).id();

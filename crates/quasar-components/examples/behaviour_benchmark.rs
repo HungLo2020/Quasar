@@ -151,7 +151,7 @@ fn by_hand(all: &mut QueryState<Everything<'static>>, order: &[Entity], world: &
 
 fn herd() -> App {
     let mut app = App::new();
-    app.add_plugins(ComponentsPlugin::default())
+    app.add_plugins(ComponentsPlugin)
         .add_behaviour::<Wander, _>(wander)
         .add_behaviour::<Homesick, _>(homesick)
         .add_behaviour::<Walk, _>(walk)

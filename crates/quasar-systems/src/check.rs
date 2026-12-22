@@ -19,7 +19,7 @@
 //!
 //! fn game(speed: fn(u64) -> f32) -> App {
 //!     let mut app = App::new();
-//!     app.add_plugins(quasar_components::ComponentsPlugin::default());
+//!     app.add_plugins(quasar_components::ComponentsPlugin);
 //!     app.world_mut().spawn((Name::new("ball"), Transform::default()));
 //!     app.add_systems(
 //!         FixedTick,

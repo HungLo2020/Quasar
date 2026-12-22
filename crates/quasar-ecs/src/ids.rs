@@ -144,18 +144,6 @@ mod serde_uuid {
     }
 }
 
-impl GameUuid {
-    /// From Java's `(mostSignificantBits, leastSignificantBits)` pair.
-    pub fn from_java(most: i64, least: i64) -> Self {
-        Self(((most as u64 as u128) << 64) | least as u64 as u128)
-    }
-
-    /// Java's `(mostSignificantBits, leastSignificantBits)` pair.
-    pub fn to_java(self) -> (i64, i64) {
-        ((self.0 >> 64) as u64 as i64, self.0 as u64 as i64)
-    }
-}
-
 /// Lookup map for [`GameUuid`].
 #[derive(Resource, Debug, Default)]
 pub struct Uuids {

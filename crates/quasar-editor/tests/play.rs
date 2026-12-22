@@ -55,7 +55,7 @@ fn look(motion: Res<DeviceEvents>, mut q: Query<&mut Transform>) {
 fn editor() -> Editor {
     let make: AppFactory = Arc::new(|| {
         let mut app = App::new();
-        app.add_plugins(ComponentsPlugin::default())
+        app.add_plugins(ComponentsPlugin)
             .add_systems(FixedTick, player)
             .add_systems(Frame, look);
         app
@@ -170,7 +170,7 @@ fn a_crashing_game_stops_play_and_nothing_else() {
 fn a_game_that_cannot_start_is_refused() {
     let make: AppFactory = Arc::new(|| {
         let mut app = App::new();
-        app.add_plugins(ComponentsPlugin::default())
+        app.add_plugins(ComponentsPlugin)
             .add_systems(Startup, || panic!("no such level"));
         app
     });
@@ -331,7 +331,7 @@ fn game_with_states() -> Editor {
     let mut editor = editor();
     let make: AppFactory = Arc::new(|| {
         let mut app = App::new();
-        app.add_plugins(ComponentsPlugin::default())
+        app.add_plugins(ComponentsPlugin)
             .init_state(Screen::Menu)
             .pause_in(Screen::Paused)
             .add_systems(FixedTick, player.run_if(in_state(Screen::Playing)));

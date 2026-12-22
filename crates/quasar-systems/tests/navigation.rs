@@ -9,7 +9,7 @@ use std::time::Duration;
 
 fn app(plugin: PhysicsPlugin) -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), plugin, NavigationPlugin));
+    app.add_plugins((ComponentsPlugin, plugin, NavigationPlugin));
     // So that the tests don't depend on how busy the computer is.
     app.insert_resource(NavigationSettings {
         fixed_delay: 1,

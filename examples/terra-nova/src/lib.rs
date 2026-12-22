@@ -62,7 +62,7 @@ pub struct TerraNova {
 impl Plugin for TerraNova {
     fn build(&self, app: &mut App) {
         let scenes = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes");
-        app.add_plugins((ComponentsPlugin::default(), ScenesPlugin::new(scenes)))
+        app.add_plugins((ComponentsPlugin, ScenesPlugin::new(scenes)))
             .insert_resource(AssetRoot(assets()))
             .add_plugins((PhysicsPlugin::three_d(), StandardRenderPlugin::default()))
             .add_systems(Frame, (look, ride, drive, walk, act, hurry, tell).chain())

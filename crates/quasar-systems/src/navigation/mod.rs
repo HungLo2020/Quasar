@@ -17,7 +17,7 @@
 //!
 //! let mut app = App::new();
 //! app.add_plugins((
-//!     ComponentsPlugin::default(),
+//!     ComponentsPlugin,
 //!     PhysicsPlugin::three_d(),
 //!     NavigationPlugin,
 //! ));

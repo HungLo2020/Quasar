@@ -2167,14 +2167,10 @@ dependencies = [
 name = "host-driven"
 version = "0.2.75"
 dependencies = [
- "quasar-bridge",
  "quasar-components",
  "quasar-ecs",
  "quasar-runtime",
- "quasar-tools",
  "quasar-world",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -2816,7 +2812,6 @@ dependencies = [
  "quasar-replicate",
  "quasar-runtime",
  "quasar-scene",
- "quasar-script",
  "quasar-test",
  "quasar-window",
  "serde",
@@ -3866,7 +3861,6 @@ dependencies = [
  "quasar-app",
  "quasar-assets",
  "quasar-audio",
- "quasar-bridge",
  "quasar-brush",
  "quasar-components",
  "quasar-config",
@@ -3898,7 +3892,6 @@ dependencies = [
  "quasar-replicate",
  "quasar-runtime",
  "quasar-scene",
- "quasar-script",
  "quasar-sim",
  "quasar-spatial",
  "quasar-storage",
@@ -3979,18 +3972,6 @@ dependencies = [
  "serde",
  "symphonia",
  "tempfile",
-]
-
-[[package]]
-name = "quasar-bridge"
-version = "0.2.75"
-dependencies = [
- "quasar-ecs",
- "quasar-runtime",
- "quasar-tools",
- "quasar-world",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -4406,17 +4387,6 @@ dependencies = [
  "quasar-reflect",
  "quasar-runtime",
  "quasar-tools",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "quasar-script"
-version = "0.2.75"
-dependencies = [
- "quasar-ecs",
- "quasar-reflect",
- "quasar-runtime",
  "serde",
  "serde_json",
 ]

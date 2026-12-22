@@ -17,7 +17,7 @@ fn at(x: f32, y: f32, z: f32) -> Transform {
 
 fn app(plugin: PhysicsPlugin) -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), plugin));
+    app.add_plugins((ComponentsPlugin, plugin));
     app
 }
 

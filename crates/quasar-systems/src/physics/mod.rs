@@ -14,7 +14,7 @@
 //! use std::time::Duration;
 //!
 //! let mut app = App::new();
-//! app.add_plugins((ComponentsPlugin::default(), PhysicsPlugin::two_d()));
+//! app.add_plugins((ComponentsPlugin, PhysicsPlugin::two_d()));
 //! app.world_mut().spawn((Collider::rectangle(20.0, 1.0), Transform::IDENTITY));
 //! let crate_ = app
 //!     .world_mut()
