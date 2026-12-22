@@ -47,23 +47,22 @@ mod models;
 mod near;
 #[cfg(any(
     feature = "physics-2d",
-    not(all(feature = "voxel", feature = "terrain"))
+    not(all(feature = "voxel", feature = "terrain", feature = "vehicles"))
 ))]
 mod no_blocks;
-#[cfg(feature = "physics-3d")]
+#[cfg(feature = "vehicles")]
 mod seats;
 #[cfg(feature = "physics-3d")]
 mod three;
 #[cfg(feature = "physics-2d")]
 mod two;
-#[cfg(feature = "physics-3d")]
+#[cfg(feature = "vehicles")]
 mod vehicles;
 
 pub use quasar_components::physics::*;
 
 pub(crate) use crate::global;
 use quasar_components::level::running_levels;
-use quasar_components::vehicle::{ChaseCamera, Seat, Vehicle, Wheel};
 use quasar_components::{
     AssetRoot, GlobalTransform, InLevel, Level, OriginMoved, Resting, propagate_transforms,
 };
@@ -196,7 +195,7 @@ impl Plugin for PhysicsPlugin {
                 PostTick,
                 run.in_set(PhysicsSystems).before(propagate_transforms),
             );
-        #[cfg(feature = "physics-3d")]
+        #[cfg(feature = "vehicles")]
         if self.dimensions == Dimensions::Three {
             seats::add(app);
         }
@@ -244,14 +243,6 @@ impl Plugin for PhysicsPlugin {
             .with_default::<Character>()
             .register_component::<Joint>()
             .with_default::<Joint>()
-            .register_component::<Vehicle>()
-            .with_default::<Vehicle>()
-            .register_component::<Wheel>()
-            .with_default::<Wheel>()
-            .register_component::<Seat>()
-            .with_default::<Seat>()
-            .register_component::<ChaseCamera>()
-            .with_default::<ChaseCamera>()
             .register_resource::<PhysicsSettings>()
             .with_default::<PhysicsSettings>();
     }

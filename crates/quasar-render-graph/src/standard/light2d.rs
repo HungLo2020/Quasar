@@ -6,21 +6,25 @@
 //! or with sharp shadows, and the shapes of what glows. In [`Step::Post`],
 //! before the looks, the scene is multiplied with it. Without a
 //! [`Lighting2d`] it does nothing at all.
+use super::facing::Facing;
 use super::objects::{Image, Pictures};
-use super::particles::{Facing, ParticleFrame};
-use super::{StandardFrame, StandardPart, Step, StepContext, TileMapFrame, TileMapItem};
+use super::particles::ParticleFrame;
+use super::{
+    LIGHTS_2D_ORDER, StandardFrame, StandardPart, StandardParts, Step, StepContext, TileMapFrame,
+    TileMapItem,
+};
 use crate::runtime::Extracted;
 use field::{Blocker, Cells, Region, ray};
 use quasar_components::{
     BlocksLight, DrawnTransforms, GlobalTransform, InLevel, Light2d, LightWalls, Lighting2d,
-    Sprite, ViewedLevel,
+    MotionSystems, Sprite, ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, bind_entries, texture_2d, validation_scope};
 use quasar_math::{Affine2, Affine3A, Mat2, Mat4, Vec2, Vec3};
-use quasar_runtime::FrameTime;
+use quasar_runtime::{App, Extract, FrameTime};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use vulkanic_gal::util::{BufferInitDescriptor, DeviceExt};
 use vulkanic_gal::*;
 
@@ -46,6 +50,15 @@ fn flat(place: &Affine3A) -> Affine2 {
         ),
         translation: Vec3::from(place.translation).truncate(),
     }
+}
+
+/// Draws the light of 2D scenes.
+pub(super) fn install(app: &mut App, parts: &StandardParts, root: &Path) {
+    app.add_systems(Extract, extract_lights_2d.after(MotionSystems));
+    let root = root.to_owned();
+    parts.add(LIGHTS_2D_ORDER, "lights 2d", move |gpu| {
+        Ok(Box::new(Lights2d::new(gpu, root.clone())?))
+    });
 }
 
 /// `Extract`: copies the 2D lights into a [`Light2dFrame`].
@@ -564,7 +577,7 @@ impl Lights2d {
         let Some(particles) = ctx.snapshot.get::<ParticleFrame>() else {
             return;
         };
-        let facing = Facing::new(ctx.view.view_projection, ctx.view.forward);
+        let facing = Facing::new(ctx.view.view_projection);
         for item in particles.0.iter().filter(|p| p.effect.glow) {
             let picture = &item.effect.image;
             if !picture.is_empty() {
@@ -573,7 +586,7 @@ impl Lights2d {
             let picture = self.pictures.get(picture, true).unwrap_or(&self.white);
             let image = self.image(ctx.gpu, &picture.view, true);
             let (vertices, colors, indices) =
-                super::particles::squares(item, &facing, ctx.view.eye);
+                super::particles::squares(item, &facing, ctx.view.eye, ctx.view.forward);
             add(image, (vertices, indices), &|i| colors[i][3].min(1.0));
         }
     }

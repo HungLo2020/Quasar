@@ -13,7 +13,8 @@ cargo run -p delve
 ```
 
 It starts with a [`TileMap`](components.md#tile-maps) and the features
-`tilemap`, `physics-2d`, `navigation` and `render`.
+`tilemap`, `physics-2d`, `navigation` and `render`. Two more are for what some
+worlds have: `lights-2d` for light and darkness, and `liquid` for water and lava.
 
 ## Worlds without an end
 

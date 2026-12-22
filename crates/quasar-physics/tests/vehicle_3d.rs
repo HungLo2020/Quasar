@@ -1,5 +1,5 @@
 //! Vehicles in a world of the game's own, without `quasar-systems`.
-#![cfg(all(feature = "dim3", feature = "dynamics"))]
+#![cfg(feature = "vehicles")]
 use quasar_physics::dim3::{PhysicsWorld, WorldConfig};
 use quasar_physics::rapier3d::prelude::*;
 use quasar_physics::vehicle3::{Controls, Setup, Vehicle, Wheel};

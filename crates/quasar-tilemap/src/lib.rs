@@ -4,6 +4,10 @@ mod chunk;
 mod format;
 mod grid;
 mod io;
+#[cfg(feature = "liquid")]
+mod liquid;
+#[cfg(not(feature = "liquid"))]
+#[path = "no_liquid.rs"]
 mod liquid;
 #[cfg(feature = "render-2d")]
 pub mod render;
@@ -14,7 +18,10 @@ pub use chunk::TileChunk;
 pub use format::*;
 pub use grid::{CHUNK_SIZE, CLIMB, Grid, GridChanges, GridChunk, GridLayer, PLATFORM};
 pub use io::{AssetRoot, load, load_from, parse, to_tiled_json, write_bundle};
-pub use liquid::{LIQUIDS, LiquidChunk, liquids_of};
+pub use liquid::LIQUIDS;
+#[cfg(feature = "liquid")]
+pub use liquid::LiquidChunk;
+#[cfg(feature = "liquid")]
 pub use quasar_liquid::{Layout, Liquid, LiquidKind, LiquidRules, Liquids};
 pub use rules::{Autotile, RULES, Side, Terrain, TerrainTiles, TileLayout, TileRule, TileRules};
 pub use runtime::{Bounds, Cell, EditStats, QueryStats, Runtime, TileEdit};

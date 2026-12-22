@@ -7,9 +7,10 @@ to a game's entities.
 
 | Feature | Adds |
 |---|---|
-| `physics-2d`, `physics-3d` | `physics::PhysicsPlugin`: `Body`, `Collider`, `Character`, `Joint`; in 3D also `Vehicle`, `Seat`, `ChaseCamera` |
+| `physics-2d`, `physics-3d` | `physics::PhysicsPlugin`: `Body`, `Collider`, `Character`, `Joint` |
+| `vehicles` | with it, in 3D: `Vehicle`, `Wheel`, `Seat`, `ChaseCamera` |
 | `navigation` (with a physics feature) | `navigation::NavigationPlugin`: `Agent`, in 3D, seen from above, or jumping and climbing in 2D with gravity |
-| `tilemap` | `tilemap::TileMapPlugin`: `TileMap`, whose tiles are in a `TileGrid`; `TileWorld`, for worlds too big for memory, made by a `TileGenerator`; liquids, and what `Floats` in them. Physics makes its solid tiles solid; the standard renderer draws it. |
+| `tilemap` | `tilemap::TileMapPlugin`: `TileMap`, whose tiles are in a `TileGrid`; `TileWorld`, for worlds too big for memory, made by a `TileGenerator`; with `liquid` also liquids, and what `Floats` in them. Physics makes its solid tiles solid; the standard renderer draws it. |
 | `voxel` | `voxel::VoxelPlugin`: `VoxelWorld`, whose blocks are in a `Voxels`. Physics makes them solid, or moves them as ships of blocks that come apart (`VoxelSplit`); `VoxelGrids` finds the block under a ray; the standard renderer draws them. |
 | `voxel-tools` | the remote query `voxel.inspect`, and what the editor needs to edit block worlds |
 | `sprites` | `sprites::SpritePlugin`: plays the clips of sprite sheets and sends their `AnimationEvent`s. The standard renderer adds it and draws them. |
@@ -36,7 +37,7 @@ quasar-systems = { git = "https://github.com/HungLo2020/Quasar", features = ["ph
 ```
 
 Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate the
-features are `physics-2d`, `physics-3d`, `navigation`, `tilemap`, `voxel-world`, `terrain`, `sky`, `water`, `sound`, `scene`, `saves`, `multiplayer`, `content`, `check` and `game-ui`
+features are `physics-2d`, `physics-3d`, `vehicles`, `navigation`, `tilemap`, `liquid`, `particles`, `voxel-world`, `terrain`, `sky`, `water`, `sound`, `scene`, `saves`, `multiplayer`, `content`, `check` and `game-ui`
 (`quasar::systems`), and the names are in `quasar::prelude`.
 
 Guides: [Game components](../../docs/components.md), [Menus, scenes, levels and saves](../../docs/whole-games.md), [Playing together](../../docs/multiplayer.md), [Content in files](../../docs/content.md), [Swap a part, keep the game exact](../../docs/exact-games.md), [Big 2D worlds](../../docs/tile-worlds.md), [Outdoor worlds](../../docs/outdoor-worlds.md), [Vehicles](../../docs/vehicles.md). All crates: [docs/crates.md](../../docs/crates.md).

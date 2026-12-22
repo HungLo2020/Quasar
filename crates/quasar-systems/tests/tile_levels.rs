@@ -1,5 +1,5 @@
 //! Big tile worlds in games with several levels, saves and things that sleep.
-#![cfg(all(feature = "saves", feature = "tilemap"))]
+#![cfg(all(feature = "liquid", feature = "saves", feature = "tilemap"))]
 use quasar_components::{
     AssetRoot, ComponentsPlugin, Floats, InLevel, InLiquid, Level, LevelCommands, Levels,
     Persistent, Resting, Transform,

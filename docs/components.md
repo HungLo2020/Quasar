@@ -13,6 +13,23 @@ crate's features and add the plugins:
 quasar = { ..., features = ["render", "physics-3d", "sound", "input"] }
 ```
 
+What only some games have is a feature of its own, so the others don't carry it:
+
+| Feature | Components |
+|---|---|
+| `terrain` | `Terrain`, `Foliage`, `LoosePlant` |
+| `sky` | `Sky`, `DayTime`, `Weather` |
+| `water` | `Water` |
+| `tilemap` | `TileMap`, `TileWorld`, `TileViewer` |
+| `liquid` | water and lava in tile maps and blocks |
+| `particles` | `Particles` |
+| `vehicles` | `Vehicle`, `Wheel`, `Seat`, `ChaseCamera` |
+| `lights-2d` | `Lighting2d`, `Light2d`, `BlocksLight` |
+| `voxel-world` | `VoxelWorld` and what belongs to it |
+
+When a scene has one of them and the game was built without its feature, the game
+says so where it prints its problems.
+
 ```rust
 app.add_plugins((
     ComponentsPlugin, // Transform, and smooth movement

@@ -101,6 +101,7 @@ query pipelines and every advanced Rapier feature.
 | `dim2` | yes | Compile Rapier 2D integration |
 | `dim3` | no | Compile Rapier 3D integration (opt in) |
 | `dynamics` | yes | Compile the Quasar fixed-step wrappers and event stepping |
+| `vehicles` | no | `vehicle3`: wheels and tracks for a body, with `dim3` and `dynamics` |
 | `events` | yes | Collect Rapier collision/contact-force events via `std::sync::mpsc` |
 | `model-assets` | no | CPU model bounds, selected structural instances and explicit containing-cylinder fitting (enables dim3) |
 | `spatial` | no | `quasar-spatial` AABB conversion and collider index construction |

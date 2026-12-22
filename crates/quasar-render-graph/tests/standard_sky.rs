@@ -1,5 +1,5 @@
 //! Skies and weather in the standard renderer. Needs a GPU or a software one.
-#![cfg(feature = "standard")]
+#![cfg(all(feature = "standard", feature = "sky"))]
 use quasar_components::render::Projection;
 use quasar_components::{Camera, DayTime, Mesh, Sky, Transform, Weather};
 use quasar_ecs::prelude::*;

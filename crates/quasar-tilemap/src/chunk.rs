@@ -1,8 +1,8 @@
 //! One chunk of a world too big to keep in memory: what a world generator
 //! fills in, and what is saved.
 use crate::grid::{CELLS, CHUNK_SIZE, GridChunk, Info, empty, split};
+use crate::liquid::LiquidChunk;
 use crate::*;
-use quasar_liquid::{FULL, Liquid};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -88,7 +88,7 @@ impl TileChunk {
         let gid = if gid & GID_MASK == 0 { 0 } else { gid };
         let stands = self.info.kind_of(gid);
         if stands != 0 {
-            self.set_liquid(x, y, Liquid::new(stands, FULL));
+            self.pour(x, y, stands);
             return;
         }
         let wrong = match self.info.layers.get(layer) {
@@ -158,12 +158,7 @@ impl TileChunk {
     pub fn lay_over(&mut self, map: &Grid) {
         let over = map.chunk(self.at);
         let places: Vec<_> = self.places().collect();
-        for &(x, y) in &places {
-            let liquid = over.liquid(x, y);
-            if !liquid.is_none() {
-                self.set_liquid(x, y, liquid);
-            }
-        }
+        self.lay_liquid_over(&over);
         for (layer, over) in over.layers.into_iter().enumerate() {
             let Some(over) = over else { continue };
             for &(x, y) in &places {
@@ -255,7 +250,7 @@ impl TileChunk {
     /// About how much memory it takes.
     pub fn bytes(&self) -> usize {
         self.layers.iter().flatten().count() * CELLS * size_of::<u32>()
-            + self.liquid.iter().count() * CELLS * size_of::<Liquid>()
+            + self.liquid.iter().count() * LiquidChunk::BYTES
     }
 }
 

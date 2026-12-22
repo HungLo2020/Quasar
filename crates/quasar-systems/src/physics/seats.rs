@@ -1,10 +1,11 @@
 //! Who sits on a [`Seat`], and cameras that stay behind what moves.
 use super::{Gone, Physics, PhysicsSystems, global};
 use quasar_components::physics::{Body, Collider, ColliderShape};
-use quasar_components::vehicle::{ChaseCamera, Seat, Sitting, Vehicle};
+use quasar_components::vehicle::{ChaseCamera, Seat, Sitting, Vehicle, Wheel};
 use quasar_components::{InLevel, Transform, propagate_transforms};
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, Quat, Vec3};
+use quasar_reflect::TypeRegistry;
 use quasar_runtime::{App, Clock, PostTick};
 
 pub(super) fn add(app: &mut App) {
@@ -16,6 +17,16 @@ pub(super) fn add(app: &mut App) {
             .before(propagate_transforms),
     );
     let world = app.world_mut();
+    world
+        .get_resource_or_init::<TypeRegistry>()
+        .register_component::<Vehicle>()
+        .with_default::<Vehicle>()
+        .register_component::<Wheel>()
+        .with_default::<Wheel>()
+        .register_component::<Seat>()
+        .with_default::<Seat>()
+        .register_component::<ChaseCamera>()
+        .with_default::<ChaseCamera>();
     world.add_observer(|t: On<Add<Sitting>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
     world.add_observer(
         |t: On<Remove<Sitting>>, mut gone: ResMut<Gone>, mut commands: Commands| {

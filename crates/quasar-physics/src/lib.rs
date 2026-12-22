@@ -43,7 +43,7 @@ pub mod dim2;
 pub mod dim3;
 #[cfg(feature = "dim3")]
 mod shapes3;
-#[cfg(all(feature = "dim3", feature = "dynamics"))]
+#[cfg(feature = "vehicles")]
 pub mod vehicle3;
 #[cfg(feature = "voxel")]
 pub mod voxel3;

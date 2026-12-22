@@ -1,5 +1,5 @@
 //! Liquid in tile maps, and what floats on it.
-#![cfg(all(feature = "tilemap", feature = "physics-2d"))]
+#![cfg(all(feature = "liquid", feature = "tilemap", feature = "physics-2d"))]
 use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
 use quasar_runtime::prelude::*;
 use quasar_systems::physics::*;

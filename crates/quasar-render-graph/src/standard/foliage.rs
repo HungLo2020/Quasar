@@ -1,6 +1,6 @@
 //! The built-in part `foliage`: what grows on landscapes.
 use super::models::{Models, SceneModel};
-use super::{StandardPart, Step, StepContext};
+use super::{FOLIAGE_ORDER, StandardPart, StandardParts, Step, StepContext};
 use crate::runtime::Extracted;
 use quasar_assets::model::ModelAlpha;
 use quasar_components::{AssetRoot, DrawnTransforms, GlobalTransform, InLevel, ViewedLevel};
@@ -11,12 +11,13 @@ use quasar_render_3d::{
     FoliageRenderer, FoliageScene, FoliageStats, Pixels, PlantAmount, PlantGroup, PlantLook,
     PlantMesh, PlantPart,
 };
+use quasar_runtime::{App, Extract};
 use quasar_systems::foliage::{
     FoliageQuality, FoliageView, LoosePlant, Plant, PlantFiles, PlantId, PlantKinds, PlantShape,
     TerrainPlants,
 };
-use quasar_systems::sky::SkyNow;
-use quasar_systems::terrain::TerrainLand;
+use quasar_systems::sky::{SkyNow, SkySystems};
+use quasar_systems::terrain::{TerrainLand, TerrainSystems};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -56,6 +57,19 @@ impl FoliageDrawing {
 
 /// The least wind there is: nothing outdoors is ever quite still.
 const BREEZE: f32 = 0.6;
+
+/// Draws what grows on the landscapes of a game.
+pub(super) fn install(app: &mut App, parts: &StandardParts, models: Models) {
+    app.add_systems(
+        Extract,
+        extract_foliage.after(TerrainSystems).after(SkySystems),
+    );
+    let drawing = FoliageDrawing::default();
+    app.insert_resource(drawing.clone());
+    parts.add(FOLIAGE_ORDER, "foliage", move |_| {
+        Ok(Box::new(FoliagePart::new(models.clone(), drawing.clone())))
+    });
+}
 
 /// `Extract`: lists what is seen of foliage in a [`FoliageFrame`].
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]

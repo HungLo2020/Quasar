@@ -631,7 +631,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-voxel-world --all-features
                     cargo test --locked -p host-driven -p quasar-replicate
                     cargo test --locked -p quasar-systems --all-features
-                    for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap particles scenes scene-tools saves save-tools saves,voxel saves,tilemap content content-tools content,voxel content,saves check check,voxel multiplayer multiplayer-tools multiplayer,voxel multiplayer,tilemap multiplayer,terrain sprites sound sound-device ui voxel voxel-tools; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
+                    for f in physics-2d physics-3d vehicles physics-2d,navigation physics-3d,navigation tilemap tilemap,liquid physics-2d,tilemap sprites particles scenes scene-tools saves save-tools saves,voxel saves,tilemap content content-tools content,voxel content,saves check check,voxel multiplayer multiplayer-tools multiplayer,voxel multiplayer,tilemap multiplayer,terrain sprites sound sound-device ui voxel voxel-tools; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
                     cargo test --locked -p quasar-editor --all-features
                     cargo test --locked -p quasar-editor --features terminal --test code_panels -- --ignored
                     cargo test --locked -p quasar-memory --all-features
@@ -674,7 +674,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ),
             named(
                 "Check the umbrella crate's features one at a time",
-                "for f in core math input window app jobs sim config storage desktop-services icons pictures jpeg webp gif bmp document syntax syntax-grammars lsp terminal process assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text system-fonts text-view text-view,ui,render-2d ui game-ui audio mp3 flac aac sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render render,spirv replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
+                "for f in core math input window app jobs sim config storage desktop-services icons pictures jpeg webp gif bmp document syntax syntax-grammars lsp terminal process assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation vehicles animation nav text system-fonts text-view text-view,ui,render-2d ui game-ui audio mp3 flac aac sound net gal frame render-2d render-3d tilemap particles lights-2d terrain sky water voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world render-graph render render,terrain render,sky render,water render,tilemap render,particles render,lights-2d render,tilemap,liquid render,spirv replicate editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
             ),
             named(
                 "Run the engine fixture gates",
@@ -688,7 +688,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo run --locked -p quasar-render-graph --features standard --example own_step -- /tmp/own-step.png
                     cargo test --locked -p voxel-blocks --test editor_stress -- --ignored --nocapture
                     cargo test --locked -p nightwatch --no-default-features --test editor
-                    for f in voxel gui,voxel brush tilemap animation; do cargo clippy --locked -p quasar-editor --all-targets --features $f -- -D warnings || exit 1; done
+                    for f in voxel gui,voxel tilemap animation; do cargo clippy --locked -p quasar-editor --all-targets --features $f -- -D warnings || exit 1; done
                     xvfb-run -a cargo test --locked -p nightwatch --test props -- --include-ignored --nocapture --test-threads=1
                     cargo test --locked -p pong --bin pong scripted
                     cargo run --locked -p voxel-blocks -- --server --autoplay --ticks 200

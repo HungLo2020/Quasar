@@ -134,7 +134,7 @@ quasar-ecs.workspace = true
 quasar-runtime.workspace = true
 quasar-components.workspace = true
 tempfile.workspace = true
-quasar-render-graph = { workspace = true, features = ["standard"] }
+quasar-render-graph = { workspace = true, features = ["standard", "terrain", "water", "liquid", "lights-2d"] }
 quasar-math.workspace = true
 quasar-systems = { workspace = true, features = ["voxel-tools", "terrain"] }
 quasar-voxel.workspace = true

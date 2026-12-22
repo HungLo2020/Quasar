@@ -11,6 +11,8 @@ default = ["dim2", "dynamics", "events"]
 dim2 = ["dep:rapier2d"]
 dim3 = ["dep:rapier3d"]
 dynamics = []
+# Wheels and tracks for a body in 3D.
+vehicles = ["dim3", "dynamics"]
 events = []
 model-assets = ["dim3", "dep:quasar-assets", "quasar-assets/model"]
 spatial = ["dep:quasar-spatial"]

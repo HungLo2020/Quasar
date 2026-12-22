@@ -12,6 +12,9 @@ use super::near::{Mover, Style};
 use super::no_blocks::Blocks;
 #[cfg(not(feature = "terrain"))]
 use super::no_blocks::Blocks as Lands;
+#[cfg(not(feature = "vehicles"))]
+use super::no_blocks::Vehicles;
+#[cfg(feature = "vehicles")]
 use super::vehicles::Vehicles;
 
 const DIM: usize = 3;

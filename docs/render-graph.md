@@ -70,7 +70,9 @@ missing file) are printed once each.
 
 Feature `window` presents the composed frame to the game's window
 (`quasar-runtime`'s `PrimaryWindow`), resizing with it and releasing the
-GPU on suspend. The umbrella crate's `render` feature turns both on:
+GPU on suspend. The umbrella crate's `render` feature turns both on. Landscapes, sky,
+water, tile maps, particles, 2D light and blocks are drawn with
+[features of their own](components.md):
 
 ```rust
 app.insert_resource(AssetRoot("assets".into()))

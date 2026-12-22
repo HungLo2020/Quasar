@@ -18,8 +18,9 @@ cargo run --release -p terra-nova
 | [The sky, days and weather](#the-sky) | `Sky`, `DayTime`, `Weather` | `sky` |
 | [Seas, lakes and rivers](#water) | `Water`, `Floats` | `water` |
 
-`render` turns all three on. A server without graphics takes the ones it needs
-and adds `SkyPlugin` and `WaterPlugin` itself.
+Turn on the ones the game has, beside `render`; `terrain` and `water` bring the
+sky with them. A server without graphics takes them without `render` and adds
+`SkyPlugin` and `WaterPlugin` itself.
 
 ## Land
 

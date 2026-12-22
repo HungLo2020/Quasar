@@ -227,11 +227,13 @@ pub mod prelude {
     pub use quasar_systems::terrain::{
         Terrain, TerrainGenerators, TerrainLand, TerrainPlugin, TerrainView,
     };
+    #[cfg(all(feature = "liquid", feature = "systems", feature = "tilemap"))]
+    pub use quasar_systems::tilemap::{Liquid, LiquidReached, LiquidsMet, TileLiquids};
     #[cfg(all(feature = "systems", feature = "tilemap"))]
     pub use quasar_systems::tilemap::{
-        Liquid, LiquidReached, LiquidTouched, LiquidsMet, TileChunk, TileChunkLoaded,
-        TileChunkUnloaded, TileGenerator, TileGenerators, TileGrid, TileLiquids, TileMap,
-        TileMapFiles, TileMapPlugin, TileViewer, TileWorld, TileWorldState,
+        LiquidTouched, TileChunk, TileChunkLoaded, TileChunkUnloaded, TileGenerator,
+        TileGenerators, TileGrid, TileMap, TileMapFiles, TileMapPlugin, TileViewer, TileWorld,
+        TileWorldState,
     };
     #[cfg(feature = "game-ui")]
     pub use quasar_systems::ui::{UiPlugin, UiScreen, UiSystems};

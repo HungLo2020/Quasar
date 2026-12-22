@@ -25,7 +25,8 @@ features from any renderer, from one extracted snapshot.
   with shadows, animated models and the on-screen UI, with no game code.
   Games add their own drawing to its steps with `standard::StandardParts`,
   or replace any of them (`examples/own_step.rs`).
-* `voxel` (feature): the standard renderer draws `VoxelWorld`s too.
+* `terrain`, `sky`, `water`, `tilemap`, `liquid`, `particles`, `lights-2d`, `voxel`
+  (features): the standard renderer draws these too.
 
 ## Using it
 

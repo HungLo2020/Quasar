@@ -1,8 +1,8 @@
 # Vehicles
 
 Cars, rovers and trucks with springs, engines and brakes; seats to get into;
-and a camera that keeps up. They come with 3D physics (the `physics-3d`
-feature of `quasar` and `PhysicsPlugin::three_d()`), and drive on bodies,
+and a camera that keeps up. Turn on the feature `vehicles` of `quasar`, which brings 3D
+physics with it, and add `PhysicsPlugin::three_d()`. They drive on bodies,
 [landscapes](outdoor-worlds.md) and [blocks](block-worlds.md) alike.
 
 To try one, press G beside the rover in

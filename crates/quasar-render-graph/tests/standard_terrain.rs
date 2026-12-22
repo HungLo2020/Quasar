@@ -1,5 +1,5 @@
 //! Landscapes in the standard renderer. Needs a GPU or a software one.
-#![cfg(feature = "standard")]
+#![cfg(all(feature = "standard", feature = "terrain"))]
 use quasar_components::render::{Light, LightKind, Projection};
 use quasar_components::{Camera, Transform};
 use quasar_ecs::prelude::*;

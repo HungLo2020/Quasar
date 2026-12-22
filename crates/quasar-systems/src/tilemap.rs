@@ -15,14 +15,16 @@
 //!     }
 //! }
 //! ```
+#[cfg(feature = "liquid")]
 mod liquid;
 pub(crate) mod world;
 
+#[cfg(feature = "liquid")]
 pub use liquid::{LiquidReached, LiquidsMet, TileLiquids};
 pub use quasar_components::{Floats, InLiquid, LiquidTouched, TileMap, TileViewer, TileWorld};
-pub use quasar_tilemap::{
-    Autotile, Grid, GridChanges, GridLayer, Liquid, LiquidKind, LiquidRules, TileChunk,
-};
+pub use quasar_tilemap::{Autotile, Grid, GridChanges, GridLayer, TileChunk};
+#[cfg(feature = "liquid")]
+pub use quasar_tilemap::{Liquid, LiquidKind, LiquidRules};
 pub use world::{
     TileChunkLoaded, TileChunkUnloaded, TileGenerator, TileGenerators, TileWorldState,
     TileWorldStats,
@@ -169,10 +171,7 @@ impl TileMapFiles {
             old => {
                 let grid = load(root, &source.path)
                     .and_then(|(map, root)| {
-                        let mut grid = Grid::new(&map, SOLID)?;
-                        if let Some(liquids) = quasar_tilemap::liquids_of(&map, &root)? {
-                            grid = grid.with_liquids(liquids)?;
-                        }
+                        let grid = Grid::new(&map, SOLID)?.with_liquids_of(&map, &root)?;
                         Ok(match Autotile::of(&map, &root)? {
                             Some(rules) => grid.with_rules(rules),
                             None => grid,
@@ -273,23 +272,26 @@ impl Plugin for TileMapPlugin {
             .init_resource::<TileGenerators>()
             .add_message::<TileChunkLoaded>()
             .add_message::<TileChunkUnloaded>()
-            .add_message::<LiquidsMet>()
-            .add_message::<LiquidReached>()
-            .add_message::<LiquidTouched>()
             .add_systems(
                 PreTick,
-                (
-                    load_tile_maps,
-                    world::stream_tile_worlds,
-                    liquid::flow_liquids,
-                    liquid::wet,
-                )
+                (load_tile_maps, world::stream_tile_worlds)
                     .chain()
                     .in_set(TileMapSystems),
             )
             .add_systems(Shutdown, world::save_tile_worlds)
             // For scenes that are shown but not played, as in the editor.
             .add_systems(Extract, load_tile_maps.in_set(TileMapSystems));
+        #[cfg(feature = "liquid")]
+        app.add_message::<LiquidsMet>()
+            .add_message::<LiquidReached>()
+            .add_message::<LiquidTouched>()
+            .add_systems(
+                PreTick,
+                (liquid::flow_liquids, liquid::wet)
+                    .chain()
+                    .in_set(TileMapSystems)
+                    .after(world::stream_tile_worlds),
+            );
     }
 }
 

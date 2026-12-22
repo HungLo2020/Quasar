@@ -97,6 +97,9 @@ impl Cells {
     /// Looks at the tiles again if they or the region changed; returns
     /// whether that makes a difference to the light.
     pub fn update(&mut self, grid: &Grid, region: Region) -> bool {
+        #[cfg(not(feature = "liquid"))]
+        let glows = false;
+        #[cfg(feature = "liquid")]
         let lit = grid.liquid_rules().map_or_else(Vec::new, |rules| {
             let kinds = rules.kinds.values();
             kinds
@@ -108,6 +111,7 @@ impl Cells {
                 })
                 .collect()
         });
+        #[cfg(feature = "liquid")]
         let glows = lit.iter().any(|l| *l != [0.0; 3]);
         let same = self.grid.as_ref().is_some_and(|g| {
             g.same(grid) && (!glows || g.liquid_version() == grid.liquid_version())
@@ -174,8 +178,10 @@ impl Cells {
                 }
             }
         }
+        #[cfg(feature = "liquid")]
         let all = (region.least[1]..region.most[1])
             .flat_map(|y| (region.least[0]..region.most[0]).map(move |x| (x, y)));
+        #[cfg(feature = "liquid")]
         for (i, (x, y)) in all.enumerate().filter(|_| glows) {
             let liquid = grid.liquid(x, y);
             let light_of = lit.get(usize::from(liquid.kind()).wrapping_sub(1));

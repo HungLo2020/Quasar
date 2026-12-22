@@ -15,15 +15,14 @@
 //! - `navigation` (with a physics part): `navigation::NavigationPlugin`
 //! - `particles`: `particles::ParticlePlugin`, which the standard renderer
 //!   adds by itself
-//! - `sprites`: `sprites::SpritePlugin`, which the standard renderer adds by
-//!   itself
+//! - `sprites`: `sprites::SpritePlugin`, and `follow::FollowCameraPlugin` for
+//!   2D cameras, which the standard renderer adds by itself
 //! - `sky`: `sky::SkyPlugin`, for days and weather, which the standard
 //!   renderer adds by itself
 //! - `terrain`: `terrain::TerrainPlugin` with [`foliage`], which the physics and render
 //!   plugins add by themselves
 //! - `tilemap`: `tilemap::TileMapPlugin`, which the physics and render plugins
-//!   add by themselves, and `follow::FollowCameraPlugin` for 2D cameras, which
-//!   the standard renderer adds
+//!   add by themselves
 //! - `ui`: `ui::UiPlugin`, drawn by `quasar-render-graph`'s standard renderer
 //! - `voxel`: `voxel::VoxelPlugin`
 //! - `water`: `water::WaterPlugin`, which the 3D physics and the render
@@ -45,7 +44,7 @@ mod eye;
 mod files;
 #[cfg(feature = "terrain")]
 pub mod foliage;
-#[cfg(feature = "tilemap")]
+#[cfg(any(feature = "sprites", feature = "tilemap"))]
 pub mod follow;
 #[cfg(feature = "multiplayer")]
 pub mod multiplayer;

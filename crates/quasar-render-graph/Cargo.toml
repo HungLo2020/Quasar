@@ -19,7 +19,6 @@ standard = [
     "dep:quasar-render-3d",
     "quasar-render-3d/model-assets",
     "quasar-render-3d/visibility",
-    "quasar-render-3d/terrain",
     "dep:quasar-assets",
     "quasar-assets/gltf",
     "dep:quasar-animation",
@@ -28,8 +27,20 @@ standard = [
     "dep:quasar-systems",
     "dep:quasar-ui",
     "dep:quasar-render-2d",
-    "dep:quasar-tilemap",
 ]
+# With `standard`: also draws these components.
+# Landscapes, and what grows on them in the wind.
+terrain = ["sky", "quasar-systems?/terrain", "quasar-render-3d?/terrain"]
+# The sky, and weather.
+sky = ["quasar-systems?/sky"]
+# Water, which mirrors the sky.
+water = ["sky", "quasar-systems?/water"]
+tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap"]
+# With `tilemap`: also the liquid in tiles.
+liquid = ["quasar-systems?/liquid", "quasar-tilemap?/liquid"]
+particles = ["quasar-systems?/particles"]
+# Light in 2D scenes, which tiles stop and glowing particles give.
+lights-2d = ["tilemap", "particles"]
 # Pictures can be more than PNG: what `quasar-pictures` reads.
 pictures = ["dep:quasar-pictures", "quasar-render-2d?/pictures", "quasar-systems?/pictures"]
 # With `standard`: also draws `VoxelWorld`s, together with everything else.
@@ -61,7 +72,7 @@ quasar-render-3d = { workspace = true, optional = true }
 quasar-assets = { workspace = true, optional = true }
 quasar-animation = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
-quasar-systems = { workspace = true, optional = true, features = ["ui", "tilemap", "particles", "sprites", "terrain", "sky", "water"] }
+quasar-systems = { workspace = true, optional = true, features = ["ui", "sprites"] }
 quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
 quasar-ui = { workspace = true, optional = true }
 quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "text"] }

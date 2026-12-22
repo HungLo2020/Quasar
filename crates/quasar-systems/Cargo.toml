@@ -12,6 +12,8 @@ default = []
 # `Body`, `Collider`, `Character`, `Joint`...
 physics-2d = ["physics", "quasar-physics/dim2"]
 physics-3d = ["physics", "quasar-physics/dim3"]
+# `Vehicle`, `Wheel`, `Seat` and `ChaseCamera`.
+vehicles = ["physics-3d", "quasar-physics/vehicles"]
 # What both have in common; does nothing alone.
 physics = [
     "dep:quasar-physics",
@@ -35,6 +37,8 @@ tilemap = [
     "dep:quasar-world",
     "dep:serde_json",
 ]
+# Liquid that flows through the tiles of `tilemap`.
+liquid = ["quasar-tilemap?/liquid"]
 # `Terrain`: loads landscapes and makes what is seen of them; solid with 3D
 # physics.
 terrain = ["dep:quasar-terrain", "dep:quasar-math", "dep:quasar-jobs"]
@@ -57,8 +61,8 @@ voxel-tools = ["voxel", "dep:quasar-scene", "dep:quasar-tools", "dep:serde_json"
 navigation = ["dep:quasar-nav", "dep:quasar-jobs", "physics", "dep:quasar-core"]
 # `Particles`: smoke, sparks and rain.
 particles = ["dep:quasar-core", "dep:quasar-math", "dep:serde_json"]
-# `Sprite`s from a sheet, and their `Animation`.
-sprites = ["dep:serde_json"]
+# `Sprite`s from a sheet, their `Animation`, and `FollowCamera`.
+sprites = ["dep:quasar-math", "dep:serde_json"]
 
 # `Content`: objects, blocks and other lists from readable files.
 content = ["dep:quasar-config", "dep:serde", "dep:serde_json"]
@@ -189,7 +193,7 @@ required-features = ["multiplayer", "physics-3d", "tilemap", "voxel"]
 
 [[test]]
 name = "vehicles"
-required-features = ["physics-3d"]
+required-features = ["vehicles"]
 
 [[test]]
 name = "parts"
