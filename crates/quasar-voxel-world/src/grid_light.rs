@@ -348,16 +348,16 @@ impl Relative {
             scale,
         }
     }
-    fn to_host(&self, p: DVec3) -> DVec3 {
+    fn in_host(&self, p: DVec3) -> DVec3 {
         self.offset + self.turn * p
     }
-    fn from_host(&self, p: DVec3) -> DVec3 {
+    fn in_grid(&self, p: DVec3) -> DVec3 {
         self.back * (p - self.offset)
     }
     /// The host's cells around a box of cells, both ends included.
     fn host_box(&self, min: IVec3, max: IVec3) -> (IVec3, IVec3) {
         let (min, max) = (min.as_dvec3(), (max + 1).as_dvec3());
-        let middle = self.to_host((min + max) / 2.0);
+        let middle = self.in_host((min + max) / 2.0);
         let half = (max - min) / 2.0;
         let reach = self.turn.x_axis.abs() * half.x
             + self.turn.y_axis.abs() * half.y
@@ -772,7 +772,7 @@ impl<L: ChunkLayout> GridLight<L> {
                 side(4, min.z, max.z),
             );
             let corner = corner.as_dvec3();
-            from.to_host(corner).distance(to.to_host(corner)) > self.slack
+            from.in_host(corner).distance(to.in_host(corner)) > self.slack
         })
     }
 
@@ -796,7 +796,7 @@ impl<L: ChunkLayout> GridLight<L> {
                     for x in from.x..=to.x {
                         let cell = IVec3::new(x, y, z);
                         let found = if points == 1 {
-                            let own = at.from_host(middle(cell)).floor().as_ivec3();
+                            let own = at.in_grid(middle(cell)).floor().as_ivec3();
                             if L::chunk_of(own) != brick.at {
                                 continue;
                             }
@@ -826,7 +826,7 @@ impl<L: ChunkLayout> GridLight<L> {
         for i in 0..points.pow(3) {
             let p = IVec3::new(i % points, i / points % points, i / points.pow(2));
             let p = cell.as_dvec3() + (p.as_dvec3() + 0.5) / f64::from(points);
-            let own = at.from_host(p).floor().as_ivec3();
+            let own = at.in_grid(p).floor().as_ivec3();
             let Some((brick, i)) = self.find(own) else {
                 continue;
             };
@@ -857,7 +857,7 @@ impl<L: ChunkLayout> GridLight<L> {
             let lit = |k: &u16| *k != OUT && self.kinds[usize::from(*k)].cell.emission != [0; 3];
             for (i, kind) in brick.kinds.iter().enumerate().filter(|(_, k)| lit(k)) {
                 let cell = L::origin(brick.at) + L::local(i).as_ivec3();
-                let home = at.to_host(middle(cell)).floor().as_ivec3();
+                let home = at.in_host(middle(cell)).floor().as_ivec3();
                 let to = if self.is_beside(&self.bricks, at, home, cell) {
                     home
                 } else {
@@ -865,7 +865,7 @@ impl<L: ChunkLayout> GridLight<L> {
                     let beside = beside
                         .into_iter()
                         .filter(|c| self.is_beside(&self.bricks, at, *c, cell));
-                    let lamp = at.to_host(middle(cell));
+                    let lamp = at.in_host(middle(cell));
                     beside
                         .min_by(|a, b| {
                             let far = |c: &IVec3| middle(*c).distance_squared(lamp);
@@ -963,7 +963,7 @@ impl<L: ChunkLayout> GridLight<L> {
         outside: [u8; 4],
     ) -> [u8; 4] {
         let max = self.config.max_level;
-        let home = at.to_host(middle(cell)).floor().as_ivec3();
+        let home = at.in_host(middle(cell)).floor().as_ivec3();
         let Some(light) = host.light(home) else {
             return outside;
         };
@@ -971,7 +971,7 @@ impl<L: ChunkLayout> GridLight<L> {
         // Is a wall in the middle of the host's cell? The light is that of
         // a cell beside it on this side of the wall, then.
         let dark = self.lights().any(|l| light[slot(l)] == 0);
-        if dark && at.from_host(middle(home)).floor().as_ivec3() != cell {
+        if dark && at.in_grid(middle(home)).floor().as_ivec3() != cell {
             let stops = host.stops_light(home);
             if stops == [false; 4] {
                 return light;
@@ -993,7 +993,7 @@ impl<L: ChunkLayout> GridLight<L> {
     /// Whether the middle of the host's cell `there` is in `cell`, or in
     /// an open cell right beside it: no wall is between the two.
     fn is_beside(&self, bricks: &[Brick], at: &Relative, there: IVec3, cell: IVec3) -> bool {
-        let own = at.from_host(middle(there)).floor().as_ivec3();
+        let own = at.in_grid(middle(there)).floor().as_ivec3();
         if own == cell {
             return true;
         }
