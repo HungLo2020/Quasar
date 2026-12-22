@@ -314,6 +314,19 @@ impl Vehicles {
 }
 
 impl Car {
+    /// It sleeps where it stands.
+    fn rest(&mut self) {
+        for w in &mut self.wheels {
+            w.state.turning = 0.0;
+            w.state.slip = 0.0;
+        }
+        let on_ground = self.wheels.iter().filter(|w| w.state.ground.is_some());
+        self.state = VehicleState {
+            speed: 0.0,
+            on_ground: on_ground.count() as u32,
+        };
+    }
+
     fn step(&mut self, raw: &mut Raw, gravity: Vec3, h: f32) {
         let Some(body) = raw.bodies.get(self.handle) else {
             return;
@@ -343,6 +356,17 @@ impl Car {
             w.state.steered += (to - w.state.steered).clamp(-by, by);
         }
 
+        // Parked, one look at each wheel's place is enough.
+        let rests = body.is_sleeping() && v.throttle == 0.0 && !self.is_new;
+        if rests
+            && self
+                .wheels
+                .iter()
+                .all(|w| is_there(raw, self.handle, w, up))
+        {
+            self.rest();
+            return;
+        }
         // Standing on the ground.
         let found: Vec<_> = self
             .wheels
@@ -355,13 +379,13 @@ impl Car {
                 None => w.state.ground.is_none(),
             };
             let still = self.wheels.iter().zip(&found).all(same);
-            if still && v.throttle == 0.0 && !self.is_new {
-                for w in &mut self.wheels {
-                    w.state.turning = 0.0;
-                    w.state.slip = 0.0;
+            if still && rests {
+                for (w, found) in self.wheels.iter_mut().zip(&found) {
+                    if let Some(g) = found {
+                        w.state.point = g.point;
+                    }
                 }
-                self.state.speed = 0.0;
-                self.state.on_ground = found.iter().flatten().count() as u32;
+                self.rest();
                 return;
             }
         }
@@ -562,6 +586,30 @@ struct Ground {
     up: f32,
 }
 
+/// What a wheel of `own` stands on: what the car itself collides with.
+fn solid(raw: &Raw, own: RigidBodyHandle) -> QueryFilter<'_> {
+    QueryFilter {
+        flags: QueryFilterFlags::EXCLUDE_SENSORS,
+        exclude_rigid_body: Some(own),
+        groups: raw.bodies.get(own).and_then(|b| {
+            let first = b.colliders().first()?;
+            Some(raw.colliders.get(*first)?.collision_groups())
+        }),
+        ..QueryFilter::default()
+    }
+}
+
+/// Whether the ground is still where the wheel stood on it.
+fn is_there(raw: &Raw, own: RigidBodyHandle, w: &Turning, up: Vec3) -> bool {
+    const ROOM: f32 = 0.02;
+    let ray = Ray::new(w.state.point + up * ROOM, -up);
+    let queries = raw.query_pipeline_with_filter(solid(raw, own));
+    w.state.ground.is_some()
+        && queries
+            .cast_ray(&ray, ROOM * 2.0, true)
+            .is_some_and(|h| h.1 > 0.0)
+}
+
 fn find_ground(
     raw: &Raw,
     own: RigidBodyHandle,
@@ -573,17 +621,7 @@ fn find_ground(
     let steer = Quat::from_rotation_y(-w.state.steered.to_radians());
     let travel = w.wheel.travel;
     let top = middle + turn * w.at + up * travel;
-    let filter = QueryFilter {
-        flags: QueryFilterFlags::EXCLUDE_SENSORS,
-        exclude_rigid_body: Some(own),
-        // As the car itself does.
-        groups: raw.bodies.get(own).and_then(|b| {
-            let first = b.colliders().first()?;
-            Some(raw.colliders.get(*first)?.collision_groups())
-        }),
-        ..QueryFilter::default()
-    };
-    let queries = raw.query_pipeline_with_filter(filter);
+    let queries = raw.query_pipeline_with_filter(solid(raw, own));
     let entity = |handle: ColliderHandle| {
         let collider = raw.colliders.get(handle)?;
         let body = collider.parent().and_then(|b| raw.bodies.get(b));
