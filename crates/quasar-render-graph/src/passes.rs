@@ -32,6 +32,7 @@
 //!             .texture(0, 2, "depth", PassSampler::NEAREST)
 //!             .output("frame"),
 //!     ],
+//!     ..Default::default()
 //! })?;
 //! // Each frame:
 //! passes.set_buffer(gpu, "blur_block", block)?;
@@ -50,7 +51,9 @@
 //!   the SPIR-V is read.
 //! * **Uniforms** are named buffers of raw bytes in the shader's layout
 //!   (std140 for GLSL blocks). A pass can have any number, and passes can
-//!   share one.
+//!   share one. A buffer that the game writes itself is a
+//!   [buffer external](GamePassesDesc::buffer_externals): each run gets the
+//!   part of it to read ([`GamePasses::run_with`]).
 //! * **Externals** are textures that the game owns and gives to each run: the
 //!   frame, its depth, G-buffers, a noise texture. Passes read them and write
 //!   them, so the passes can run anywhere in the frame, as part of a
@@ -108,6 +111,7 @@ pub enum ShaderCode {
 pub struct PassShader {
     pub code: ShaderCode,
     pub entry: String,
+    trusted: bool,
 }
 
 impl PassShader {
@@ -116,19 +120,37 @@ impl PassShader {
         Self {
             code: ShaderCode::SpirV(words),
             entry: "main".into(),
+            trusted: false,
         }
     }
     pub fn wgsl(source: impl Into<String>, entry: impl Into<String>) -> Self {
         Self {
             code: ShaderCode::Wgsl(source.into()),
             entry: entry.into(),
+            trusted: false,
         }
     }
     pub fn module(module: ir::Module, entry: impl Into<String>) -> Self {
         Self {
             code: ShaderCode::Module(Box::new(module)),
             entry: entry.into(),
+            trusted: false,
         }
+    }
+
+    /// Leaves out the checks that are otherwise put into the shader: that it
+    /// stays inside its buffers, textures and arrays, and that its loops end.
+    /// They cost GPU time. The shader is still validated.
+    ///
+    /// # Safety
+    ///
+    /// Whatever the shader is given, it must stay inside its buffers,
+    /// textures and arrays, and its loops must end. One that doesn't can read
+    /// or write other memory, or hang the GPU. Don't use this for shaders
+    /// from people you don't know.
+    pub unsafe fn trusted(mut self) -> Self {
+        self.trusted = true;
+        self
     }
 }
 
@@ -231,8 +253,8 @@ pub enum BindingSource {
     },
     /// A sampler on its own.
     Sampler(PassSampler),
-    /// A buffer of [`GamePassesDesc::buffers`], as a uniform or a storage
-    /// block.
+    /// A buffer of [`GamePassesDesc::buffers`] or
+    /// [`GamePassesDesc::buffer_externals`], as a uniform or a storage block.
     Buffer(String),
 }
 
@@ -495,6 +517,9 @@ pub struct GamePassesDesc {
     pub targets: Vec<PassTarget>,
     pub externals: Vec<PassExternal>,
     pub buffers: Vec<PassBuffer>,
+    /// Names of buffers that the game gives to each run
+    /// ([`GamePasses::run_with`]).
+    pub buffer_externals: Vec<String>,
     /// In the order they run.
     pub passes: Vec<GamePass>,
 }
@@ -614,12 +639,32 @@ impl Target {
     }
 }
 
+/// A buffer, by where it comes from.
+enum PassBlock {
+    Own(Buffer, u32),
+    /// By index.
+    External(usize),
+}
+
+/// A buffer that the game gives, as one pass uses it.
+struct Block {
+    /// The index of the external.
+    external: usize,
+    /// What the shader calls it, for errors.
+    at: String,
+    /// The least number of bytes.
+    needs: u32,
+    uniform: bool,
+}
+
 /// What a bind group entry holds.
 enum Bound {
     /// The `n`th of [`Pass::reads`].
     Texture(usize),
     Sampler(Sampler),
     Buffer(Buffer),
+    /// The `n`th of [`Pass::blocks`].
+    Block(usize),
 }
 
 /// The bindings of one `@group`.
@@ -636,12 +681,27 @@ struct Pass {
     /// The groups that the shaders use, in order.
     groups: Vec<Group>,
     reads: Vec<(TextureRef, Side)>,
+    blocks: Vec<Block>,
     outputs: Vec<TextureRef>,
     vertices: u32,
     step: PassStep,
-    /// Bind groups of the last runs, by the views in them: the two sides of a
+    /// Bind groups of the last runs, by what is in them: the two sides of a
     /// ping-pong target take turns.
-    cached: Vec<(Vec<TextureView>, Vec<BindGroup>)>,
+    cached: Vec<(Given, Vec<BindGroup>)>,
+}
+
+/// What can change in a pass's bind groups from run to run.
+#[derive(PartialEq)]
+struct Given {
+    views: Vec<TextureView>,
+    /// Each buffer with its offset and size.
+    blocks: Vec<(Buffer, u64, u64)>,
+}
+
+/// What the game gave to one run.
+struct Externals<'a> {
+    textures: Vec<Option<&'a TextureView>>,
+    buffers: Vec<Option<BufferSlice<'a>>>,
 }
 
 const CACHED_BIND_GROUPS: usize = 4;
@@ -653,7 +713,8 @@ pub struct GamePasses {
     names: Names,
     targets: Vec<Target>,
     externals: Vec<PassExternal>,
-    buffers: BTreeMap<String, (Buffer, u32)>,
+    buffers: BTreeMap<String, PassBlock>,
+    buffer_externals: Vec<String>,
     passes: Vec<Pass>,
     mips: MipBuilder,
 }
@@ -729,8 +790,15 @@ impl GamePasses {
                 })
             })
             .map_err(|e| error(format!("buffer {}: {e}", b.name)))?;
-            if buffers.insert(b.name.clone(), (buffer, size)).is_some() {
+            let own = PassBlock::Own(buffer, size);
+            if buffers.insert(b.name.clone(), own).is_some() {
                 return Err(error(format!("two buffers are named `{}`", b.name)));
+            }
+        }
+        for (i, name) in desc.buffer_externals.iter().enumerate() {
+            let external = PassBlock::External(i);
+            if buffers.insert(name.clone(), external).is_some() {
+                return Err(error(format!("two buffers are named `{name}`")));
             }
         }
         let mut made = Self {
@@ -748,6 +816,7 @@ impl GamePasses {
                 .collect(),
             externals: desc.externals,
             buffers,
+            buffer_externals: desc.buffer_externals,
             passes: Vec::new(),
             mips: MipBuilder::default(),
         };
@@ -868,6 +937,7 @@ impl GamePasses {
         }
 
         let mut reads: Vec<(TextureRef, Side)> = Vec::new();
+        let mut blocks: Vec<Block> = Vec::new();
         let mut entries: BTreeMap<(u32, u32), (BindGroupLayoutEntry, Bound)> = BTreeMap::new();
         for (stage, visibility) in [
             (&vertex, ShaderStages::VERTEX),
@@ -920,27 +990,40 @@ impl GamePasses {
                         Some(BindingSource::Buffer(name)),
                         resource @ (Resource::Uniform { .. } | Resource::Storage { .. }),
                     ) => {
-                        let (buffer, size) = self
+                        let block = self
                             .buffers
                             .get(name)
                             .ok_or_else(|| what(error(format!("no buffer is named `{name}`"))))?;
-                        let ty = match resource {
-                            Resource::Uniform { size: needs } if needs > *size => {
+                        let (ty, needs) = match resource {
+                            Resource::Uniform { size } => (BufferBindingType::Uniform, size),
+                            Resource::Storage { read_only, size } => {
+                                (BufferBindingType::Storage { read_only }, size)
+                            }
+                            _ => unreachable!("matched above"),
+                        };
+                        let bound = match block {
+                            PassBlock::Own(_, size) if needs > *size => {
                                 return Err(what(error(format!(
                                     "the block has {needs} bytes, buffer `{name}` {size}"
                                 ))));
                             }
-                            Resource::Storage { read_only } => {
-                                BufferBindingType::Storage { read_only }
+                            PassBlock::Own(buffer, _) => Bound::Buffer(buffer.clone()),
+                            PassBlock::External(external) => {
+                                blocks.push(Block {
+                                    external: *external,
+                                    at: format!("`{}` at ({}, {})", used.name, at.0, at.1),
+                                    needs,
+                                    uniform: ty == BufferBindingType::Uniform,
+                                });
+                                Bound::Block(blocks.len() - 1)
                             }
-                            _ => BufferBindingType::Uniform,
                         };
                         let ty = BindingType::Buffer {
                             ty,
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         };
-                        (ty, Bound::Buffer(buffer.clone()))
+                        (ty, bound)
                     }
                     (Some(source), resource) => {
                         return Err(what(error(format!(
@@ -1026,6 +1109,7 @@ impl GamePasses {
             pipeline,
             groups,
             reads,
+            blocks,
             outputs,
             vertices: desc.vertices,
             step: desc.step,
@@ -1110,10 +1194,13 @@ impl GamePasses {
     /// read it. Every pass of the next submitted frame sees them, so passes
     /// that need different values need a buffer each.
     pub fn set_buffer(&self, gpu: &Gpu, name: &str, bytes: &[u8]) -> GraphicsResult<()> {
-        let (buffer, size) = self
-            .buffers
-            .get(name)
-            .ok_or_else(|| error(format!("no buffer is named `{name}`")))?;
+        let (buffer, size) = match self.buffers.get(name) {
+            Some(PassBlock::Own(buffer, size)) => (buffer, size),
+            Some(PassBlock::External(_)) => {
+                return Err(error(format!("buffer `{name}` is the game's to write")));
+            }
+            None => return Err(error(format!("no buffer is named `{name}`"))),
+        };
         if bytes.len() > *size as usize || !bytes.len().is_multiple_of(4) {
             return Err(error(format!(
                 "buffer `{name}`: {} bytes given, it takes up to {size} in fours",
@@ -1149,14 +1236,42 @@ impl GamePasses {
         size: (u32, u32),
         externals: &[(&str, &TextureView)],
     ) -> GraphicsResult<CommandBuffer> {
+        self.run_with(gpu, size, externals, &[])
+    }
+
+    /// Like [`run`](Self::run), with the game's own buffers: `buffers` are
+    /// the parts of them that this run reads (`buffer.slice(256..448)`), by
+    /// the names in [`GamePassesDesc::buffer_externals`].
+    ///
+    /// The bytes are those in the buffer when the commands run, so earlier
+    /// commands of the same submission can write them, and two runs can read
+    /// different parts. A part starts at a multiple of the device's
+    /// `min_uniform_buffer_offset_alignment` (at most 256; storage blocks
+    /// have a limit of their own).
+    pub fn run_with(
+        &mut self,
+        gpu: &Gpu,
+        size: (u32, u32),
+        externals: &[(&str, &TextureView)],
+        buffers: &[(&str, BufferSlice<'_>)],
+    ) -> GraphicsResult<CommandBuffer> {
         self.resize(gpu, size)?;
-        let mut given: Vec<Option<&TextureView>> = vec![None; self.externals.len()];
+        let mut given = Externals {
+            textures: vec![None; self.externals.len()],
+            buffers: vec![None; self.buffer_externals.len()],
+        };
         for (name, view) in externals {
             match self.names.get(name)? {
-                TextureRef::External(i) => given[i] = Some(view),
+                TextureRef::External(i) => given.textures[i] = Some(view),
                 TextureRef::Target(_) => {
                     return Err(error(format!("`{name}` is a target, not an external")));
                 }
+            }
+        }
+        for (name, slice) in buffers {
+            match self.buffers.get(*name) {
+                Some(PassBlock::External(i)) => given.buffers[*i] = Some(*slice),
+                _ => return Err(error(format!("no buffer external is named `{name}`"))),
             }
         }
         for pass in self.passes.iter().filter(|p| p.step.enabled) {
@@ -1165,7 +1280,7 @@ impl GamePasses {
                     let used = pass.reads.iter().map(|r| r.0).chain(pass.outputs.clone());
                     for texture in used {
                         if let TextureRef::External(i) = texture
-                            && given[i].is_none()
+                            && given.textures[i].is_none()
                         {
                             return Err(error(format!(
                                 "external `{}` was not given",
@@ -1173,7 +1288,9 @@ impl GamePasses {
                             )));
                         }
                     }
-                    Ok(())
+                    pass.blocks
+                        .iter()
+                        .try_for_each(|block| self.check_block(gpu, block, &given))
                 })
                 .map_err(|e| error(format!("pass {}: {e}", pass.name)))?;
         }
@@ -1189,16 +1306,44 @@ impl GamePasses {
         })
     }
 
+    /// Checks that a block's buffer was given and fits.
+    fn check_block(&self, gpu: &Gpu, block: &Block, given: &Externals) -> GraphicsResult<()> {
+        let name = &self.buffer_externals[block.external];
+        let Some(slice) = given.buffers[block.external] else {
+            return Err(error(format!("buffer external `{name}` was not given")));
+        };
+        let (at, needs) = (&block.at, block.needs);
+        if slice.size() < u64::from(needs.max(1)) {
+            return Err(error(format!(
+                "{at}: the block has {needs} bytes, the part of `{name}` {}",
+                slice.size()
+            )));
+        }
+        let limits = gpu.device.limits();
+        let align = if block.uniform {
+            limits.min_uniform_buffer_offset_alignment
+        } else {
+            limits.min_storage_buffer_offset_alignment
+        };
+        if !slice.offset().is_multiple_of(u64::from(align)) {
+            return Err(error(format!(
+                "{at}: the part of `{name}` starts at byte {}, which is no multiple of {align}",
+                slice.offset()
+            )));
+        }
+        Ok(())
+    }
+
     /// Records one pass. Names and externals are checked.
     fn record(
         &mut self,
         gpu: &Gpu,
         encoder: &mut CommandEncoder,
         index: usize,
-        externals: &[Option<&TextureView>],
+        given: &Externals,
         written: &mut HashSet<TextureRef>,
     ) {
-        let external = |i: usize| externals[i].expect("checked");
+        let external = |i: usize| given.textures[i].expect("checked");
         let pass = &mut self.passes[index];
         for name in &pass.step.mips {
             let target = &self.targets[self.names.target(name).expect("checked")];
@@ -1217,7 +1362,15 @@ impl GamePasses {
                 TextureRef::External(i) => external(*i).clone(),
             })
             .collect();
-        let groups = match pass.cached.iter().position(|(v, _)| *v == views) {
+        let blocks = pass.blocks.iter().map(|block| {
+            let slice = given.buffers[block.external].expect("checked");
+            (slice.buffer().clone(), slice.offset(), slice.size())
+        });
+        let given = Given {
+            views,
+            blocks: blocks.collect(),
+        };
+        let groups = match pass.cached.iter().position(|(g, _)| *g == given) {
             Some(i) => pass.cached.remove(i).1,
             None => pass
                 .groups
@@ -1229,9 +1382,17 @@ impl GamePasses {
                         .map(|(binding, bound)| BindGroupEntry {
                             binding: *binding,
                             resource: match bound {
-                                Bound::Texture(i) => BindingResource::TextureView(&views[*i]),
+                                Bound::Texture(i) => BindingResource::TextureView(&given.views[*i]),
                                 Bound::Sampler(sampler) => BindingResource::Sampler(sampler),
                                 Bound::Buffer(buffer) => buffer.as_entire_binding(),
+                                Bound::Block(i) => {
+                                    let (buffer, offset, size) = &given.blocks[*i];
+                                    BindingResource::Buffer(BufferBinding {
+                                        buffer,
+                                        offset: *offset,
+                                        size: BufferSize::new(*size),
+                                    })
+                                }
                             },
                         })
                         .collect();
@@ -1286,7 +1447,7 @@ impl GamePasses {
             rp.draw(0..pass.vertices, 0..1);
         }
         pass.cached.truncate(CACHED_BIND_GROUPS - 1);
-        pass.cached.insert(0, (views, groups));
+        pass.cached.insert(0, (given, groups));
 
         written.extend(&pass.outputs);
         for name in &pass.step.flips {

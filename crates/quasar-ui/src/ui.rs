@@ -68,6 +68,12 @@ pub struct UiNode {
     /// Paint clipped by the parent's clip instead of the node's own
     /// rectangle ([`Ui::set_paint_overflow`]). Hit testing is unchanged.
     pub paint_overflow: bool,
+    /// Turns and scales the node and its children
+    /// ([`Ui::set_paint_transform`]).
+    pub paint_transform: Option<crate::PaintTransform>,
+    /// The picture the node and its children show through
+    /// ([`Ui::set_mask`]).
+    pub mask: Option<crate::PaintMask>,
     /// Hovering this node also hovers the interactive nodes under it
     /// ([`Ui::set_hover_pass_through`]).
     pub hover_pass_through: bool,
@@ -124,6 +130,8 @@ impl UiNode {
             drag_source: None,
             drop_target: None,
             paint_overflow: false,
+            paint_transform: None,
+            mask: None,
             hover_pass_through: false,
             text_size: None,
             icon: None,
@@ -278,6 +286,7 @@ pub struct Ui {
     pub(crate) last_pointer: Option<Vec2>,
     pub(crate) pointer_active: bool,
     pub(crate) slider_drag: Option<NodeId>,
+    pub(crate) scroll_held: Option<crate::scroll_bar::Held>,
     pub(crate) text_drag: Option<NodeId>,
     pub(crate) capturing: Option<(NodeId, String)>,
     pub(crate) strings: BTreeMap<String, String>,
@@ -335,6 +344,7 @@ impl Ui {
             last_pointer: None,
             pointer_active: false,
             slider_drag: None,
+            scroll_held: None,
             text_drag: None,
             capturing: None,
             strings: BTreeMap::new(),
@@ -620,6 +630,9 @@ impl Ui {
         if self.capturing.as_ref().is_some_and(|(id, _)| dead(id)) {
             self.capturing = None;
         }
+        if self.scroll_held.is_some_and(|held| dead(&held.node)) {
+            self.scroll_held = None;
+        }
         for capture in &mut self.button_capture {
             if capture.is_some_and(|(id, _)| dead(&id)) {
                 *capture = None;
@@ -710,6 +723,10 @@ impl Ui {
         let pointer_capture = old.pointer_capture.and_then(same);
         let slider_drag = old.slider_drag.and_then(same);
         let text_drag = old.text_drag.and_then(same);
+        let scroll_held = old.scroll_held.and_then(|mut held| {
+            held.node = same(held.node)?;
+            Some(held)
+        });
         let pointer_hover = old.pointer_hover.and_then(same);
         let tooltip_node = old.tooltip_node.and_then(same);
         let select_open = old.select_open.and_then(same);
@@ -783,6 +800,7 @@ impl Ui {
         self.focus_initialized |= old.focus_initialized;
         self.pointer_capture = pointer_capture;
         self.slider_drag = slider_drag;
+        self.scroll_held = scroll_held;
         self.text_drag = text_drag;
         self.pointer_hover = pointer_hover;
         self.tooltip_node = tooltip_node;
@@ -1584,6 +1602,16 @@ impl Ui {
             return frame;
         }
 
+        if let Some(scrolled) = self.drag_scroll_bar(input, &mut frame) {
+            if scrolled {
+                self.layout(viewport, scale, safe_area, measure_in);
+            }
+            self.last_pointer = input.pointer;
+            frame.focus = self.focus;
+            self.animate(dt);
+            return frame;
+        }
+
         if !input.scroll.x.is_finite() || !input.scroll.y.is_finite() {
             // Ignore malformed deltas below.
         } else if input.scroll.x != 0.0 || input.scroll.y != 0.0 {
@@ -2126,11 +2154,10 @@ impl Ui {
         let hold = self.number_hold.map(|hold| hold.wait);
         // A bar without a total moves about 30 times a second.
         let bar = self
-            .layout
-            .iter()
-            .filter(|entry| entry.in_view())
-            .filter_map(|entry| self.nodes.get(&entry.id))
-            .any(|node| matches!(node.widget, Widget::Progress { max, .. } if max <= 0.0))
+            .painted_nodes()
+            .any(
+                |painted| matches!(painted.node.widget, Widget::Progress { max, .. } if max <= 0.0),
+            )
             .then_some(1.0 / 30.0);
         [caret, tooltip, hold, bar]
             .into_iter()
@@ -2346,7 +2373,7 @@ impl Ui {
             .map(|entry| entry.id)
     }
 
-    fn scrollable_at(&self, pointer: Vec2) -> Option<NodeId> {
+    pub(crate) fn scrollable_at(&self, pointer: Vec2) -> Option<NodeId> {
         self.layout
             .iter()
             .rev()
@@ -3130,6 +3157,7 @@ impl LayoutPass<'_> {
             rect,
             clip: own_clip,
             paint_clip,
+            parent_clip: clip,
             layer: node.layer,
         });
         if let Widget::VirtualList {
@@ -3141,14 +3169,7 @@ impl LayoutPass<'_> {
                 Vec2::new(rect.width, *rows as f32 * row_height * self.scale),
             );
         }
-        let content_clip = if matches!(node.widget, Widget::Panel { clip: true, .. })
-            || matches!(
-                node.widget,
-                Widget::Panel {
-                    scrollable: true,
-                    ..
-                }
-            ) {
+        let content_clip = if crate::paint_scope::clips_children(&node.widget) {
             own_clip
         } else {
             clip

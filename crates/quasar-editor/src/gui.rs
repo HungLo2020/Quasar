@@ -399,7 +399,7 @@ impl SolidPass {
 
 /// Clears a viewport target (color and depth) before the game's renderer
 /// draws, so a renderer that draws nothing shows an empty view.
-fn clear_target(gpu: &Gpu, target: &RenderTarget, color: [u8; 4]) -> CommandBuffer {
+pub(crate) fn clear_target(gpu: &Gpu, target: &RenderTarget, color: [u8; 4]) -> CommandBuffer {
     use vulkanic_gal as gal;
     let mut encoder = gpu
         .device
@@ -681,6 +681,8 @@ pub struct WorkbenchView {
     /// Loaded thumbnails: image ID to texture (`None` when the file could
     /// not be read as a PNG).
     thumbs: BTreeMap<u64, Option<quasar_render_2d::TextureId>>,
+    /// Pictures of models, prefabs and other things made for the panel.
+    pictures: crate::asset_pictures::AssetPictures,
     /// Full-size image files (viewport images and panel pictures).
     images: ImageFiles,
     icons: Icons,
@@ -746,6 +748,7 @@ impl WorkbenchView {
             painter: None,
             scene: None,
             thumbs: BTreeMap::new(),
+            pictures: Default::default(),
             images: ImageFiles::default(),
             icons: Icons::default(),
             labels,
@@ -797,6 +800,7 @@ impl WorkbenchView {
         for (id, _) in self.panel_images.drain(..) {
             self.ui.remove_texture(id);
         }
+        self.pictures.files_changed();
         self.images.forget(&mut self.textures);
     }
 
@@ -826,6 +830,26 @@ impl WorkbenchView {
         }
     }
 
+    /// Goes on with the pictures that the asset panel shows of models and
+    /// other things. One that can't be made is left out.
+    fn draw_pictures(
+        &mut self,
+        gpu: &Gpu,
+        bench: &Workbench,
+        editor: &Editor,
+    ) -> Vec<CommandBuffer> {
+        let mut host = crate::asset_pictures::Host {
+            gpu,
+            state: &mut self.state,
+            textures: &mut self.textures,
+            ui: &mut self.ui,
+            zoom: self.zoom,
+            wait: self.still,
+        };
+        let wanted = bench.drawn_thumbnails();
+        (self.pictures.draw(&mut host, editor, &wanted)).unwrap_or_default()
+    }
+
     pub fn set_painter(&mut self, painter: Option<Box<dyn ViewportPainter>>) {
         self.painter = painter;
     }
@@ -851,6 +875,7 @@ impl WorkbenchView {
     /// that fails to build is reported in the viewport instead.
     pub fn set_content(&mut self, gpu: &Gpu, content: &ViewportContent) -> GraphicsResult<()> {
         self.set_painter(content.painter.as_ref().map(|f| f()));
+        self.pictures.set_factory(content.renderer.clone());
         match content.renderer.as_ref().map(|f| f(gpu)).transpose() {
             Ok(renderer) => self.set_renderer(gpu, renderer),
             Err(e) => {
@@ -967,7 +992,6 @@ impl WorkbenchView {
                 commands.extend(renderer.render(gpu, target.target(), &frame)?);
                 bench.set_ui_view(renderer.ui());
                 bench.set_flat_view(renderer.flat());
-                bench.set_loading(renderer.is_loading());
             }
             if !solids.is_empty() {
                 let pass = match layer.solids.as_mut() {
@@ -1013,6 +1037,7 @@ impl WorkbenchView {
         float: Option<u32>,
     ) -> GraphicsResult<Vec<CommandBuffer>> {
         self.load_thumbnails(bench, editor);
+        let mut commands = self.draw_pictures(gpu, bench, editor);
         let (ui, code_node, term_node) = match float {
             Some(id) => {
                 let Some(ui) = bench.float_ui(id) else {
@@ -1039,11 +1064,13 @@ impl WorkbenchView {
             .unwrap_or_default()
             .into_iter()
             .partition(|p| matches!(p, ViewPaint::Solid { .. }));
-        let mut commands = if float.is_none() {
-            self.render_scene(gpu, bench, editor, &solids)
-        } else {
-            Vec::new()
-        };
+        if float.is_none() {
+            commands.extend(self.render_scene(gpu, bench, editor, &solids));
+            let loading = |l: &SceneLayer| l.renderer.as_ref().is_some_and(|r| r.is_loading());
+            bench.set_loading(
+                self.pictures.is_working() || self.scene.as_ref().is_some_and(loading),
+            );
+        }
         let scene = self
             .scene
             .as_ref()
@@ -1240,6 +1267,7 @@ impl WorkbenchView {
 
     /// Frees the game renderer's GPU resources (before the device goes).
     pub fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        (self.pictures).release(gpu, &mut self.state, &mut self.textures)?;
         self.release_scene(gpu)
     }
 }
@@ -1347,6 +1375,10 @@ pub struct WindowOptions {
 
 struct WorkbenchApp {
     watcher: Option<quasar_assets::AssetWatcher>,
+    /// The folder the asset panel showed last, and whether files changed in
+    /// others since it was read.
+    asset_folder: String,
+    changed_elsewhere: bool,
     handle: EditorHandle,
     bench: Workbench,
     control: quasar_runtime::App,
@@ -1957,17 +1989,17 @@ impl Application for WorkbenchApp {
         }
         // Only changes in the folder the asset panel shows matter (an asset
         // root with busy subfolders must not keep the window redrawing).
-        let changed = self.watcher.as_ref().is_some_and(|w| {
-            let batch = w.poll();
-            let editor = self.handle.lock();
-            let folder = editor.state().asset_folder.as_str();
-            !batch.errors.is_empty()
-                || batch.dropped > 0
-                || batch
-                    .paths
-                    .iter()
-                    .any(|p| p.as_str().rsplit_once('/').map_or("", |(parent, _)| parent) == folder)
-        });
+        // The others wait until it shows another one.
+        let folder = self.handle.lock().state().asset_folder.clone();
+        let mut changed =
+            folder != self.asset_folder && std::mem::take(&mut self.changed_elsewhere);
+        if let Some(batch) = self.watcher.as_ref().map(|w| w.poll()) {
+            let parent = |p: &str| p.rsplit_once('/').map_or("", |(parent, _)| parent) == folder;
+            let here = batch.paths.iter().any(|p| parent(p.as_str()));
+            changed |= here || !batch.errors.is_empty() || batch.dropped > 0;
+            self.changed_elsewhere |= !changed && !batch.paths.is_empty();
+        }
+        self.asset_folder = folder;
         if changed {
             self.bench.refresh_assets();
             if let Some(view) = self.view.as_mut() {
@@ -2387,6 +2419,8 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
     quasar_app::run(
         WorkbenchApp {
             watcher: None,
+            asset_folder: String::new(),
+            changed_elsewhere: false,
             handle,
             bench,
             control,

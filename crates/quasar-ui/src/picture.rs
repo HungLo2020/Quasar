@@ -112,11 +112,9 @@ impl Ui {
     /// The pictures of the laid-out nodes that can be seen, in drawing order.
     /// Those scrolled out of view are left out.
     pub fn pictures(&self) -> Vec<WantedPicture> {
-        self.layout_entries()
-            .iter()
-            .filter(|entry| entry.in_view())
-            .filter_map(|entry| {
-                let node = self.nodes.get(&entry.id).filter(|node| node.visible)?;
+        self.painted_nodes()
+            .filter_map(|painted| {
+                let (entry, node) = (painted.entry, painted.node);
                 let picture = node.picture.clone()?;
                 let pixels = |length: f32| length.round().max(1.0) as u32;
                 Some(WantedPicture {

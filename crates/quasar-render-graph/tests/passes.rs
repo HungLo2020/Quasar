@@ -128,6 +128,7 @@ fn pack() -> GamePassesDesc {
                 .clear("frame", color(0.0, 0.0, 1.0, 1.0))
                 .output("frame"),
         ],
+        ..Default::default()
     }
 }
 
@@ -287,6 +288,7 @@ fn the_game_flips_clears_and_blends() {
             show("show_front", Side::Front).output("front"),
             show("show_back", Side::Back).output("back"),
         ],
+        ..Default::default()
     };
     let mut passes = GamePasses::new(&gpu, desc).unwrap();
     let (front, back) = (texture(&gpu, RGBA8), texture(&gpu, RGBA8));
@@ -423,4 +425,108 @@ fn passes_run_between_other_features() {
     .unwrap();
     gpu.queue.submit(commands);
     near(pixel(&gpu, &frame, 5, 5), [191, 128, 0, 255]);
+}
+
+/// A pass that adds a colour from a block to what is in `frame`.
+fn tint(shader: PassShader) -> GamePassesDesc {
+    GamePassesDesc {
+        name: "tint".into(),
+        externals: vec![PassExternal::new("frame", RGBA8)],
+        buffer_externals: vec!["block".into()],
+        passes: vec![
+            GamePass::new("tint", shader)
+                .buffer(0, 0, "block")
+                .blended("frame", BLEND_ADD),
+        ],
+        ..Default::default()
+    }
+}
+
+fn tint_shader(space: &str) -> PassShader {
+    let source = format!(
+        "struct Block {{ colors: array<vec4<f32>, 4>, at: vec4<u32> }}
+         @group(0) @binding(0) var<{space}> block: Block;
+         @fragment fn fs() -> @location(0) vec4<f32> {{ return block.colors[block.at.x]; }}"
+    );
+    PassShader::wgsl(source, "fs")
+}
+
+/// A [`tint_shader`] block that shows its second colour.
+fn tint_block(r: f32, g: f32, b: f32) -> Vec<u8> {
+    let mut colors = [0.0; 16];
+    colors[4..8].copy_from_slice(&[r, g, b, 0.5]);
+    let mut bytes = floats(&colors);
+    bytes.extend([1u32, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()));
+    bytes
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn runs_read_their_own_parts_of_the_games_buffers() {
+    let gpu = Gpu::headless().unwrap();
+    let frame = texture(&gpu, RGBA8);
+    let frame_view = view(&frame);
+    let externals = [("frame", &frame_view)];
+    let buffer = |usage| {
+        gpu.device.create_buffer(&BufferDescriptor {
+            label: Some("blocks"),
+            size: 1024,
+            usage: usage | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    let staging = buffer(BufferUsages::COPY_SRC);
+    let blocks = buffer(BufferUsages::UNIFORM | BufferUsages::STORAGE);
+    gpu.queue
+        .write_buffer(&staging, 256, &tint_block(0.5, 0.0, 0.0));
+    gpu.queue
+        .write_buffer(&staging, 512, &tint_block(0.0, 0.25, 0.0));
+    let size = tint_block(0.0, 0.0, 0.0).len() as u64;
+    let part = |start: u64| blocks.slice(start..start + size);
+
+    // SAFETY: the blocks only ever ask for the second of the four colours.
+    let trusted = unsafe { tint_shader("uniform").trusted() };
+    for shader in [
+        tint_shader("uniform"),
+        tint_shader("storage, read"),
+        trusted,
+    ] {
+        let mut passes = GamePasses::new(&gpu, tint(shader)).unwrap();
+        fill(&gpu, &frame, Color::TRANSPARENT);
+        gpu.queue.write_buffer(&blocks, 0, &[0; 1024]);
+        gpu.queue.submit([]);
+        // Commands of the same submission write the blocks, and both runs
+        // see their own.
+        let mut encoder = gpu.encoder("game");
+        encoder.copy_buffer_to_buffer(&staging, 0, &blocks, 0, 1024);
+        let mut commands = vec![encoder.finish()];
+        for start in [256, 512] {
+            let buffers = [("block", part(start))];
+            commands.push(passes.run_with(&gpu, SIZE, &externals, &buffers).unwrap());
+        }
+        gpu.queue.submit(commands);
+        near(pixel(&gpu, &frame, 8, 4), [128, 64, 0, 255]);
+    }
+
+    let mut passes = GamePasses::new(&gpu, tint(tint_shader("uniform"))).unwrap();
+    let mut fails = |buffers: &[(&str, BufferSlice)], says: &str| {
+        let e = passes
+            .run_with(&gpu, SIZE, &externals, buffers)
+            .expect_err(says)
+            .0;
+        assert!(e.contains(says), "{e:?} does not say {says:?}");
+    };
+    fails(&[], "pass tint: buffer external `block` was not given");
+    fails(
+        &[("block", blocks.slice(256..272))],
+        "`block` at (0, 0): the block has 80 bytes",
+    );
+    fails(&[("block", part(4))], "starts at byte 4");
+    fails(&[("other", part(0))], "`other`");
+    let e = passes.set_buffer(&gpu, "block", &[0; 4]).unwrap_err().0;
+    assert!(e.contains("the game's to write"), "{e}");
+    let mut twice = tint(tint_shader("uniform"));
+    twice.buffers.push(PassBuffer::new("block", 80));
+    let e = GamePasses::new(&gpu, twice).err().unwrap().0;
+    assert!(e.contains("two buffers"), "{e}");
 }
