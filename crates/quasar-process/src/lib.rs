@@ -117,6 +117,15 @@ pub fn ask_to_stop(id: u32) {
     let _ = id;
 }
 
+/// Tells the process group `id` that its terminal is gone (`SIGHUP`), which
+/// also ends shells that ignore being asked. Nothing happens on Windows.
+pub fn hang_up(id: u32) {
+    #[cfg(unix)]
+    signal(id, libc::SIGHUP);
+    #[cfg(not(unix))]
+    let _ = id;
+}
+
 /// Ends the process group `id` at once. On Windows, the process and those
 /// it started.
 pub fn kill_group(id: u32) {

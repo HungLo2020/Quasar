@@ -64,6 +64,7 @@ quasar-document = { path = "crates/quasar-document" }
 quasar-syntax = { path = "crates/quasar-syntax" }
 quasar-process = { path = "crates/quasar-process" }
 quasar-lsp = { path = "crates/quasar-lsp" }
+quasar-terminal = { path = "crates/quasar-terminal" }
 quasar-desktop = { path = "crates/quasar-desktop" }
 vulkanic-gal = { path = "crates/vulkanic-gal", default-features = false }
 winit = "0.30.13"
