@@ -1,883 +1,259 @@
-//! A Language Server Protocol client for the code editor (rust-analyzer
-//! for Rust files): completion, diagnostics, hover, go to definition,
-//! find references and rename.
+//! The code editor's language server: rust-analyzer for the project's Rust
+//! files. It gives completion, problems as you type, hover, go to
+//! definition, references and rename.
 //!
-//! The server runs as a child process speaking JSON-RPC on its standard
-//! input and output; a reader thread hands its messages to
-//! [`pump`], which the window calls every frame. Requests from the window
-//! are answered asynchronously; the `code.*` actions for agents wait for
-//! their answer (a few seconds at most).
+//! The protocol is [`quasar_lsp`]; this decides what the editor does with
+//! the answers. [`pump`], which the window calls every frame, handles those
+//! to keys and the mouse. The `code.*` actions for agents wait for theirs (a
+//! few seconds at most).
 //!
-//! The server is `QUASAR_LSP` (a command line) if set, else
-//! `rust-analyzer` from `PATH` or rustup. Without one the editor still
-//! works; the status line says how to install it.
-use super::buffer::Pos;
-use super::view::{CodeCommand, CodeEditor, Diagnostic, ReplaceEdit, Severity};
+//! The server is `QUASAR_LSP` (a command line) if set, else the installed
+//! rust-analyzer. Without one the editor still works; the status line says
+//! how to install it.
+use super::view::{CodeEditor, Diagnostic};
 use super::workspace::{
-    CodeWorkspace, Completion, CompletionItem, HoverInfo, Problem, SearchHit, SidePane, workspace,
+    CodeWorkspace, Completion, HoverInfo, Problem, SearchHit, SidePane, workspace,
 };
 use crate::{ActionInfo, Editor};
+use quasar_document::{Document, Pos, ReplaceEdit, Selection, TextCommand, expand_snippet};
+use quasar_lsp::{
+    Answer, Client, ClientOptions, CompletionItem, Event, FileChange, LanguageTools, Location,
+    LspError, Position, RequestId, WorkspaceEdit,
+};
+use quasar_syntax::Language;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// What a request was for, to route its answer.
-#[derive(Clone, Debug)]
-enum Pending {
-    Initialize,
-    Completion {
-        path: PathBuf,
-        start: usize,
-    },
-    Hover {
-        path: PathBuf,
-        at: Pos,
-    },
+/// Problems from the language server are marked with this.
+const SOURCE: &str = "rust-analyzer";
+/// More items than anyone looks through.
+const MAX_ITEMS: usize = 400;
+
+/// What a request of the window was for.
+#[derive(Debug)]
+enum Asked {
+    Completion { path: PathBuf, start: usize },
+    Hover { path: PathBuf, at: Pos },
     Definition,
     References,
-    Rename,
-    /// Answered by [`LspClient::request_blocking`].
-    Blocking,
 }
 
-/// Columns the server counts in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Encoding {
-    Utf32,
-    Utf16,
-    Utf8,
+/// The running language server and what the window has asked it.
+#[derive(Debug)]
+pub struct LanguageServer {
+    pub client: Client,
+    asked: BTreeMap<RequestId, Asked>,
 }
 
-/// A running language server.
-pub struct LspClient {
-    child: Option<std::process::Child>,
-    writer: Box<dyn Write + Send>,
-    rx: mpsc::Receiver<Value>,
-    next_id: i64,
-    pending: BTreeMap<i64, Pending>,
-    /// Messages waiting for `initialized`.
-    queue: Vec<Value>,
-    ready: bool,
-    encoding: Encoding,
-    /// Text to send for each changed file, and when it last changed.
-    changes: BTreeMap<PathBuf, (i64, String)>,
-    changed_at: Option<Instant>,
-    /// Files open on the server, with their versions.
-    open: BTreeMap<PathBuf, i64>,
-    /// Progress shown in the status line.
-    pub progress: String,
-    /// Answers to blocking requests, by id.
-    answers: BTreeMap<i64, Value>,
-    /// Whether the server reports when it has finished loading the
-    /// project (rust-analyzer's `experimental/serverStatus`).
-    reports_status: bool,
-    /// The last such report: true once loading and indexing are done.
-    quiescent: Option<bool>,
-}
-
-impl std::fmt::Debug for LspClient {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LspClient")
-            .field("ready", &self.ready)
-            .field("open", &self.open.len())
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for LspClient {
-    fn drop(&mut self) {
-        let _ = self.send(json!({"jsonrpc": "2.0", "id": -1, "method": "shutdown"}));
-        let _ = self.send(json!({"jsonrpc": "2.0", "method": "exit"}));
-        if let Some(mut child) = self.child.take() {
-            // Give it a moment to exit, then make sure.
-            for _ in 0..20 {
-                if child.try_wait().ok().flatten().is_some() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let _ = child.kill();
-            let _ = child.wait();
+impl LanguageServer {
+    pub fn new(client: Client) -> Self {
+        Self {
+            client,
+            asked: BTreeMap::new(),
         }
     }
-}
 
-/// Reads framed JSON-RPC messages from `reader` and sends them on `tx`.
-fn read_loop(reader: impl Read, tx: mpsc::Sender<Value>) {
-    let mut reader = BufReader::new(reader);
-    loop {
-        let mut len = None;
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => return,
-                Ok(_) => {}
-            }
-            let line = line.trim_end();
-            if line.is_empty() {
-                break;
-            }
-            if let Some(v) = line.strip_prefix("Content-Length:") {
-                len = v.trim().parse::<usize>().ok();
-            }
-        }
-        let Some(len) = len else { continue };
-        let mut body = vec![0; len];
-        if reader.read_exact(&mut body).is_err() {
-            return;
-        }
-        if let Ok(v) = serde_json::from_slice(&body)
-            && tx.send(v).is_err()
-        {
-            return;
-        }
-    }
-}
-
-/// Writes one framed message.
-pub fn write_message(w: &mut dyn Write, v: &Value) -> std::io::Result<()> {
-    let body = serde_json::to_vec(v)?;
-    write!(w, "Content-Length: {}\r\n\r\n", body.len())?;
-    w.write_all(&body)?;
-    w.flush()
-}
-
-/// `file://` URI of an absolute path.
-pub fn uri(path: &Path) -> String {
-    let s = path.to_string_lossy().replace('\\', "/");
-    let mut out = String::from("file://");
-    if !s.starts_with('/') {
-        out.push('/');
-    }
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"/-_.~:".contains(&b) {
-            out.push(b as char);
+    fn start(root: &Path) -> Result<Self, String> {
+        let tools = LanguageTools::builtin();
+        let rust = LanguageTools::find(&tools, Path::new("x.rs"), "Rust")
+            .ok_or("Rust has no language server")?;
+        let chosen: Vec<String> = std::env::var("QUASAR_LSP")
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let command = if chosen.is_empty() {
+            rust.server().map_err(|e| {
+                format!("{e} for completion, errors as you type and go to definition")
+            })?
         } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-/// The path of a `file://` URI.
-pub fn path_of(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let bytes = rest.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(b) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16)
-        {
-            out.push(b);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    let s = String::from_utf8(out).ok()?;
-    // `file:///C:/x` on Windows.
-    let s = if s.len() > 3 && s.as_bytes()[2] == b':' && s.starts_with('/') {
-        s[1..].to_owned()
-    } else {
-        s
-    };
-    Some(PathBuf::from(s))
-}
-
-/// Finds the language server command for Rust.
-pub fn find_server() -> Result<Vec<String>, String> {
-    if let Ok(cmd) = std::env::var("QUASAR_LSP") {
-        let parts: Vec<String> = cmd.split_whitespace().map(str::to_owned).collect();
-        if !parts.is_empty() {
-            return Ok(parts);
-        }
-    }
-    let works = |cmd: &str| {
-        std::process::Command::new(cmd)
-            .arg("--version")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    if works("rust-analyzer") {
-        return Ok(vec!["rust-analyzer".into()]);
-    }
-    if let Ok(out) = std::process::Command::new("rustup")
-        .args(["which", "rust-analyzer"])
-        .output()
-        && out.status.success()
-    {
-        let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if works(&path) {
-            return Ok(vec![path]);
-        }
-    }
-    Err("no rust-analyzer: install it with `rustup component add rust-analyzer` for completion, errors as you type and go to definition".into())
-}
-
-impl LspClient {
-    /// Starts `command` in `root` and sends `initialize`.
-    pub fn spawn(command: &[String], root: &Path) -> Result<Self, String> {
-        let (program, args) = command
-            .split_first()
-            .ok_or("empty language server command")?;
-        let mut child = std::process::Command::new(program)
-            .args(args)
-            .current_dir(root)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|e| format!("{program}: {e}"))?;
-        let stdin = child.stdin.take().expect("piped");
-        let stdout = child.stdout.take().expect("piped");
-        let mut client = Self::connect(Box::new(stdin), stdout, root);
-        client.child = Some(child);
-        Ok(client)
-    }
-
-    /// A client over any transport (tests use an in-process server).
-    pub fn connect(
-        writer: Box<dyn Write + Send>,
-        reader: impl Read + Send + 'static,
-        root: &Path,
-    ) -> Self {
-        let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("lsp-reader".into())
-            .spawn(move || read_loop(reader, tx))
-            .expect("spawn a thread");
-        let mut c = Self {
-            child: None,
-            writer,
-            rx,
-            next_id: 1,
-            pending: BTreeMap::new(),
-            queue: Vec::new(),
-            ready: false,
-            encoding: Encoding::Utf16,
-            changes: BTreeMap::new(),
-            changed_at: None,
-            open: BTreeMap::new(),
-            progress: "starting".into(),
-            answers: BTreeMap::new(),
-            reports_status: false,
-            quiescent: None,
+            chosen
         };
-        let params = json!({
-            "processId": std::process::id(),
-            "rootUri": uri(root),
-            "workspaceFolders": [{"uri": uri(root), "name": root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()}],
-            "capabilities": {
-                "general": {"positionEncodings": ["utf-32", "utf-16"]},
-                "window": {"workDoneProgress": true},
-                "textDocument": {
-                    "synchronization": {"didSave": true, "dynamicRegistration": false},
-                    "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["plaintext"]}},
-                    "hover": {"contentFormat": ["plaintext", "markdown"]},
-                    "publishDiagnostics": {"relatedInformation": false},
-                    "definition": {"linkSupport": true},
-                    "references": {},
-                    "rename": {"prepareSupport": false},
-                },
-                "workspace": {"workspaceEdit": {"documentChanges": true}, "configuration": true},
-                "experimental": {"serverStatusNotification": true},
-            },
-            "initializationOptions": {},
-        });
-        let id = c.alloc(Pending::Initialize);
-        let _ =
-            c.send(json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": params}));
-        c
-    }
-
-    fn alloc(&mut self, p: Pending) -> i64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.pending.insert(id, p);
-        id
-    }
-
-    fn send(&mut self, v: Value) -> std::io::Result<()> {
-        write_message(&mut *self.writer, &v)
-    }
-
-    /// Sends now, or after `initialized` for document messages.
-    fn send_or_queue(&mut self, v: Value) {
-        if self.ready {
-            let _ = self.send(v);
-        } else {
-            self.queue.push(v);
-        }
-    }
-
-    fn notify(&mut self, method: &str, params: Value) {
-        self.send_or_queue(json!({"jsonrpc": "2.0", "method": method, "params": params}));
-    }
-
-    fn request(&mut self, method: &str, params: Value, p: Pending) -> i64 {
-        let id = self.alloc(p);
-        self.send_or_queue(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        id
-    }
-
-    pub fn is_ready(&self) -> bool {
-        self.ready
-    }
-
-    fn language_id(file: &CodeEditor) -> &'static str {
-        match file.language() {
-            super::Language::Rust => "rust",
-            super::Language::Toml => "toml",
-            _ => "plaintext",
-        }
-    }
-
-    pub fn did_open(&mut self, file: &CodeEditor) {
-        if file.language() != super::Language::Rust {
-            return;
-        }
-        let version = file.buffer.version() as i64;
-        self.open.insert(file.path.clone(), version);
-        self.notify(
-            "textDocument/didOpen",
-            json!({"textDocument": {"uri": uri(&file.path), "languageId": Self::language_id(file), "version": version, "text": file.buffer.text()}}),
-        );
-    }
-
-    /// Records a change; it is sent shortly (see [`LspClient::flush`]).
-    pub fn did_change(&mut self, file: &CodeEditor) {
-        if !self.open.contains_key(&file.path) {
-            return;
-        }
-        self.changes.insert(
-            file.path.clone(),
-            (file.buffer.version() as i64, file.buffer.text()),
-        );
-        self.changed_at = Some(Instant::now());
-    }
-
-    /// Sends recorded changes (all of them when `now`, else once typing
-    /// paused for 100 ms).
-    pub fn flush(&mut self, now: bool) {
-        if self.changes.is_empty() || !self.ready {
-            return;
-        }
-        if !now
-            && self
-                .changed_at
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(100))
-        {
-            return;
-        }
-        for (path, (version, text)) in std::mem::take(&mut self.changes) {
-            // Versions must increase; buffer versions do.
-            let v = self.open.entry(path.clone()).or_insert(version);
-            *v = (*v + 1).max(version);
-            let version = *v;
-            self.notify(
-                "textDocument/didChange",
-                json!({"textDocument": {"uri": uri(&path), "version": version}, "contentChanges": [{"text": text}]}),
-            );
-        }
-    }
-
-    pub fn did_save(&mut self, file: &CodeEditor) {
-        if self.open.contains_key(&file.path) {
-            self.flush(true);
-            self.notify(
-                "textDocument/didSave",
-                json!({"textDocument": {"uri": uri(&file.path)}}),
-            );
-        }
-    }
-
-    pub fn did_close(&mut self, path: &Path) {
-        if self.open.remove(path).is_some() {
-            self.changes.remove(path);
-            self.notify(
-                "textDocument/didClose",
-                json!({"textDocument": {"uri": uri(path)}}),
-            );
-        }
-    }
-
-    fn position(&self, file: &CodeEditor, p: Pos) -> Value {
-        let line = file.buffer.line(p.line);
-        let character = match self.encoding {
-            Encoding::Utf32 => p.col,
-            Encoding::Utf16 => line.chars().take(p.col).map(char::len_utf16).sum(),
-            Encoding::Utf8 => line.chars().take(p.col).map(char::len_utf8).sum(),
+        let options = ClientOptions {
+            name: "quasar-editor".into(),
+            settings: rust.settings.clone(),
+            initialization_options: rust.initialization_options.clone(),
+            wake: None,
         };
-        json!({"line": p.line, "character": character})
+        Client::start(&command, root, options)
+            .map(Self::new)
+            .map_err(|e| e.to_string())
     }
 
-    /// A server position as a (line, char column) in `lines`.
-    fn pos_from(&self, v: &Value, line_text: impl Fn(usize) -> Option<String>) -> Pos {
-        let line = v["line"].as_u64().unwrap_or(0) as usize;
-        let ch = v["character"].as_u64().unwrap_or(0) as usize;
-        let col = match self.encoding {
-            Encoding::Utf32 => ch,
-            enc => match line_text(line) {
-                Some(text) => {
-                    let mut units = 0;
-                    let mut col = 0;
-                    for c in text.chars() {
-                        if units >= ch {
-                            break;
-                        }
-                        units += if enc == Encoding::Utf16 {
-                            c.len_utf16()
-                        } else {
-                            c.len_utf8()
-                        };
-                        col += 1;
-                    }
-                    col
-                }
-                None => ch,
-            },
-        };
-        Pos::new(line, col)
+    /// Tells the server about a file, when it is one of its own.
+    pub fn open(&mut self, f: &CodeEditor) {
+        if f.language() == Language::RUST {
+            self.client.open(&f.path, "rust", f.document());
+        }
     }
 
-    fn doc_pos(&self, file: &CodeEditor, p: Pos) -> Value {
-        json!({"textDocument": {"uri": uri(&file.path)}, "position": self.position(file, p)})
+    fn ask(&mut self, id: Result<RequestId, LspError>, asked: Asked) {
+        if let Ok(id) = id {
+            self.asked.insert(id, asked);
+        }
     }
 
     /// Asks for completions at the primary cursor.
-    pub fn complete(&mut self, file: &CodeEditor) -> Option<i64> {
-        if !self.open.contains_key(&file.path) {
-            return None;
-        }
-        self.flush(true);
-        let head = file.primary().head;
-        let start = file.word_at(head).start;
-        let params = self.doc_pos(file, file.cursor());
-        Some(self.request(
-            "textDocument/completion",
-            params,
-            Pending::Completion {
-                path: file.path.clone(),
-                start,
-            },
-        ))
-    }
-
-    pub fn hover(&mut self, file: &CodeEditor, at: Pos) -> Option<i64> {
-        if !self.open.contains_key(&file.path) {
-            return None;
-        }
-        self.flush(true);
-        let params = self.doc_pos(file, at);
-        Some(self.request(
-            "textDocument/hover",
-            params,
-            Pending::Hover {
-                path: file.path.clone(),
-                at,
-            },
-        ))
-    }
-
-    pub fn definition(&mut self, file: &CodeEditor) -> Option<i64> {
-        if !self.open.contains_key(&file.path) {
-            return None;
-        }
-        self.flush(true);
-        let params = self.doc_pos(file, file.cursor());
-        Some(self.request("textDocument/definition", params, Pending::Definition))
-    }
-
-    pub fn references(&mut self, file: &CodeEditor) -> Option<i64> {
-        if !self.open.contains_key(&file.path) {
-            return None;
-        }
-        self.flush(true);
-        let mut params = self.doc_pos(file, file.cursor());
-        params["context"] = json!({"includeDeclaration": true});
-        Some(self.request("textDocument/references", params, Pending::References))
-    }
-
-    pub fn rename(&mut self, file: &CodeEditor, new_name: &str) -> Option<i64> {
-        if !self.open.contains_key(&file.path) {
-            return None;
-        }
-        self.flush(true);
-        let mut params = self.doc_pos(file, file.cursor());
-        params["newName"] = json!(new_name);
-        Some(self.request("textDocument/rename", params, Pending::Rename))
-    }
-
-    /// Turns the pending entry for `id` into a blocking one.
-    fn make_blocking(&mut self, id: i64) {
-        self.pending.insert(id, Pending::Blocking);
-    }
-}
-
-/// Converts hover contents to plain text.
-fn hover_text(v: &Value) -> String {
-    let piece = |p: &Value| -> String {
-        match p {
-            Value::String(s) => s.clone(),
-            Value::Object(o) => o
-                .get("value")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
-            _ => String::new(),
-        }
-    };
-    let text = match &v["contents"] {
-        Value::Array(a) => a.iter().map(piece).collect::<Vec<_>>().join("\n\n"),
-        other => piece(other),
-    };
-    // Plain text: drop Markdown code fences (keep their contents), rules
-    // become blank lines, and links keep only their text.
-    let mut out: Vec<String> = Vec::new();
-    for l in text.lines().filter(|l| !l.trim_start().starts_with("```")) {
-        let l = if l.trim() == "---" {
-            String::new()
-        } else {
-            unlink(l)
-        };
-        // At most one blank line in a row.
-        if l.trim().is_empty() && out.last().is_some_and(|p| p.trim().is_empty()) {
-            continue;
-        }
-        out.push(l);
-    }
-    out.join("\n").trim().to_owned()
-}
-
-/// `[text](url)` becomes `text`; other brackets stay.
-fn unlink(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(open) = rest.find('[') {
-        let Some(close) = rest[open..].find("](").map(|c| open + c) else {
-            break;
-        };
-        let Some(end) = rest[close..].find(')').map(|e| close + e) else {
-            break;
-        };
-        out.push_str(&rest[..open]);
-        out.push_str(&rest[open + 1..close]);
-        rest = &rest[end + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Removes snippet syntax (`$0`, `${1:x}` becomes `x`).
-pub fn strip_snippet(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(n) = chars.next() {
-                out.push(n);
-            }
-        } else if c == '$' {
-            if chars.peek() == Some(&'{') {
-                chars.next();
-                while chars.peek().is_some_and(char::is_ascii_digit) {
-                    chars.next();
-                }
-                if chars.peek() == Some(&':') {
-                    chars.next();
-                }
-                let mut depth = 1;
-                for n in chars.by_ref() {
-                    match n {
-                        '{' => depth += 1,
-                        '}' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                    if depth > 0 {
-                        out.push(n);
-                    }
-                }
-            } else {
-                while chars.peek().is_some_and(char::is_ascii_digit) {
-                    chars.next();
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn completion_items(v: &Value) -> Vec<CompletionItem> {
-    let list = match v {
-        Value::Array(a) => a.clone(),
-        Value::Object(o) => o
-            .get("items")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
-    const KINDS: [&str; 26] = [
-        "",
-        "text",
-        "method",
-        "function",
-        "constructor",
-        "field",
-        "variable",
-        "class",
-        "interface",
-        "module",
-        "property",
-        "unit",
-        "value",
-        "enum",
-        "keyword",
-        "snippet",
-        "color",
-        "file",
-        "reference",
-        "folder",
-        "enum member",
-        "constant",
-        "struct",
-        "event",
-        "operator",
-        "type parameter",
-    ];
-    let mut items: Vec<(String, CompletionItem)> = list
-        .iter()
-        .map(|i| {
-            let label = i["label"].as_str().unwrap_or("").to_owned();
-            let insert = i["textEdit"]["newText"]
-                .as_str()
-                .or_else(|| i["insertText"].as_str())
-                .map(strip_snippet)
-                .unwrap_or_default();
-            let sort = i["sortText"].as_str().unwrap_or(&label).to_owned();
-            (
-                sort,
-                CompletionItem {
-                    detail: i["detail"].as_str().unwrap_or("").to_owned(),
-                    kind: KINDS
-                        .get(i["kind"].as_u64().unwrap_or(0) as usize)
-                        .copied()
-                        .unwrap_or("")
-                        .to_owned(),
-                    insert,
-                    label,
-                },
-            )
-        })
-        .collect();
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    items.into_iter().map(|(_, i)| i).take(400).collect()
-}
-
-/// Locations from a definition or references answer.
-fn locations(v: &Value) -> Vec<(PathBuf, Value)> {
-    let one = |l: &Value| -> Option<(PathBuf, Value)> {
-        let uri = l["uri"].as_str().or_else(|| l["targetUri"].as_str())?;
-        let range = if l.get("targetSelectionRange").is_some() {
-            l["targetSelectionRange"].clone()
-        } else {
-            l["range"].clone()
-        };
-        Some((path_of(uri)?, range))
-    };
-    match v {
-        Value::Array(a) => a.iter().filter_map(one).collect(),
-        Value::Object(_) => one(v).into_iter().collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// The text of `line` in `path`: the open buffer, else the file.
-fn line_of(ws: &CodeWorkspace, path: &Path, line: usize) -> Option<String> {
-    match ws.index_of(path) {
-        Some(i) => Some(ws.files[i].buffer.line(line).to_owned()),
-        None => std::fs::read_to_string(path)
-            .ok()?
-            .lines()
-            .nth(line)
-            .map(str::to_owned),
-    }
-}
-
-/// Applies a rename's workspace edit to open (or newly opened) files.
-fn apply_workspace_edit(ws: &mut CodeWorkspace, edit: &Value) -> Result<usize, String> {
-    let mut per_file: BTreeMap<PathBuf, Vec<Value>> = BTreeMap::new();
-    if let Some(changes) = edit["changes"].as_object() {
-        for (u, edits) in changes {
-            if let (Some(p), Some(e)) = (path_of(u), edits.as_array()) {
-                per_file.entry(p).or_default().extend(e.iter().cloned());
-            }
-        }
-    }
-    if let Some(doc_changes) = edit["documentChanges"].as_array() {
-        for d in doc_changes {
-            if let (Some(u), Some(e)) = (d["textDocument"]["uri"].as_str(), d["edits"].as_array())
-                && let Some(p) = path_of(u)
-            {
-                per_file.entry(p).or_default().extend(e.iter().cloned());
-            }
-        }
-    }
-    let mut n = 0;
-    for (path, edits) in per_file {
-        let rel = ws.relative(&path);
-        let i = ws.open(&rel)?;
-        let lsp = ws.lsp.as_ref().ok_or("no language server")?;
-        let replaces: Vec<ReplaceEdit> = edits
+    pub fn complete(&mut self, f: &CodeEditor) {
+        // Only the newest is of use.
+        let old: Vec<RequestId> = self
+            .asked
             .iter()
-            .map(|e| ReplaceEdit {
-                start: lsp.pos_from(&e["range"]["start"], |l| {
-                    Some(ws.files[i].buffer.line(l).to_owned())
-                }),
-                end: lsp.pos_from(&e["range"]["end"], |l| {
-                    Some(ws.files[i].buffer.line(l).to_owned())
-                }),
-                text: e["newText"].as_str().unwrap_or("").to_owned(),
-            })
+            .filter(|(_, a)| matches!(a, Asked::Completion { .. }))
+            .map(|(id, _)| *id)
             .collect();
-        n += replaces.len();
-        ws.edit(i, CodeCommand::Replace { edits: replaces });
+        for id in old {
+            self.asked.remove(&id);
+            self.client.cancel(id);
+        }
+        let id = self
+            .client
+            .complete(&f.path, f.document(), f.primary().head);
+        let asked = Asked::Completion {
+            path: f.path.clone(),
+            start: f.typed_word().0,
+        };
+        self.ask(id, asked);
+    }
+
+    /// Asks what is at `at`.
+    pub fn hover(&mut self, f: &CodeEditor, at: Pos) {
+        let id = self
+            .client
+            .hover(&f.path, f.document(), f.document().offset(at));
+        let path = f.path.clone();
+        self.ask(id, Asked::Hover { path, at });
+    }
+
+    /// Goes to the definition of what is at the cursor, when it is known.
+    pub fn definition(&mut self, f: &CodeEditor) {
+        let id = self
+            .client
+            .definition(&f.path, f.document(), f.primary().head);
+        self.ask(id, Asked::Definition);
+    }
+
+    /// Lists every use of what is at the cursor, when they are known.
+    pub fn references(&mut self, f: &CodeEditor) {
+        let id = self
+            .client
+            .references(&f.path, f.document(), f.primary().head);
+        self.ask(id, Asked::References);
+    }
+}
+
+/// The text of a file: as edited when it is open, else from disk.
+fn text_of<'a>(ws: &'a CodeWorkspace, path: &Path) -> Cow<'a, Document> {
+    match ws.index_of(path) {
+        Some(i) => Cow::Borrowed(ws.files[i].document()),
+        None => Cow::Owned(Document::new(
+            &std::fs::read_to_string(path).unwrap_or_default(),
+        )),
+    }
+}
+
+fn pos_in(document: &Document, p: Position) -> Pos {
+    p.pos(&document.line(p.line))
+}
+
+/// Makes the changes the server asks for, in files that then stay open and
+/// unsaved. Returns how many edits there were.
+fn apply_workspace_edit(ws: &mut CodeWorkspace, edit: &WorkspaceEdit) -> Result<usize, String> {
+    let mut n = 0;
+    for change in &edit.changes {
+        match change {
+            FileChange::Edit { path, edits } => {
+                let i = ws.open(&path.to_string_lossy())?;
+                let d = ws.files[i].document();
+                let edits: Vec<ReplaceEdit> = edits
+                    .iter()
+                    .map(|e| ReplaceEdit {
+                        start: pos_in(d, e.range.start),
+                        end: pos_in(d, e.range.end),
+                        text: e.text.clone(),
+                    })
+                    .collect();
+                n += edits.len();
+                ws.edit(i, TextCommand::Replace { edits });
+            }
+            FileChange::Create { path, .. } => {
+                ws.open(&path.to_string_lossy())?;
+            }
+            FileChange::Rename {
+                from,
+                to,
+                overwrite,
+            } => ws.rename_file(from, to, *overwrite)?,
+            FileChange::Delete { path } => {
+                return Err(format!(
+                    "the change deletes {}; delete it yourself",
+                    ws.relative(path)
+                ));
+            }
+        }
     }
     Ok(n)
 }
 
-/// Handles one message from the server.
-fn handle(ws: &mut CodeWorkspace, msg: Value) {
-    let Some(lsp) = ws.lsp.as_mut() else { return };
-    // A request from the server: answer it.
-    if msg.get("method").is_some() && msg.get("id").is_some() {
-        let id = msg["id"].clone();
-        let result = match msg["method"].as_str().unwrap_or("") {
-            "workspace/configuration" => {
-                let n = msg["params"]["items"].as_array().map_or(0, Vec::len);
-                Value::Array(vec![Value::Null; n])
+/// Takes the language server's problems with one file over.
+fn show_problems(ws: &mut CodeWorkspace, path: &Path) {
+    let Some(lsp) = &ws.lsp else { return };
+    let text = text_of(ws, path);
+    let problems: Vec<Problem> = lsp
+        .client
+        .diagnostics(path)
+        .iter()
+        .map(|d| Problem {
+            path: path.to_path_buf(),
+            diagnostic: Diagnostic {
+                start: pos_in(&text, d.range.start),
+                end: pos_in(&text, d.range.end),
+                severity: d.severity,
+                message: d.message.clone(),
+                source: SOURCE.into(),
+            },
+        })
+        .collect();
+    drop(text);
+    ws.problems
+        .retain(|p| !(p.path == path && p.diagnostic.source == SOURCE));
+    ws.set_problems(problems, "__none__");
+}
+
+fn show_references(ws: &mut CodeWorkspace, locations: &[Location]) {
+    ws.search_hits = locations
+        .iter()
+        .map(|l| {
+            let text = text_of(ws, &l.path);
+            let at = pos_in(&text, l.range.start);
+            SearchHit {
+                path: ws.relative(&l.path),
+                line: at.line,
+                col: at.col,
+                text: text.line(at.line).trim().to_owned(),
             }
-            _ => Value::Null,
-        };
-        let _ = lsp.send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
-        return;
-    }
-    if let Some(method) = msg["method"].as_str() {
-        match method {
-            "textDocument/publishDiagnostics" => {
-                let Some(path) = msg["params"]["uri"].as_str().and_then(path_of) else {
-                    return;
-                };
-                let lsp = ws.lsp.as_ref().expect("checked");
-                let problems: Vec<Problem> = msg["params"]["diagnostics"]
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .map(|d| Problem {
-                                path: path.clone(),
-                                diagnostic: Diagnostic {
-                                    start: lsp
-                                        .pos_from(&d["range"]["start"], |l| line_of(ws, &path, l)),
-                                    end: lsp
-                                        .pos_from(&d["range"]["end"], |l| line_of(ws, &path, l)),
-                                    severity: match d["severity"].as_u64().unwrap_or(1) {
-                                        1 => Severity::Error,
-                                        2 => Severity::Warning,
-                                        3 => Severity::Info,
-                                        _ => Severity::Hint,
-                                    },
-                                    message: d["message"].as_str().unwrap_or("").to_owned(),
-                                    source: "rust-analyzer".into(),
-                                },
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                // Replace this file's language-server problems only.
-                ws.problems
-                    .retain(|p| !(p.path == path && p.diagnostic.source == "rust-analyzer"));
-                ws.set_problems(problems, "__none__");
-            }
-            "experimental/serverStatus" => {
-                let p = &msg["params"];
-                lsp.quiescent = p["quiescent"].as_bool();
-                if p["health"] == "error"
-                    && let Some(m) = p["message"].as_str()
-                {
-                    lsp.progress = m.lines().next().unwrap_or("").to_owned();
-                }
-            }
-            "$/progress" => {
-                let v = &msg["params"]["value"];
-                lsp.progress = match v["kind"].as_str() {
-                    Some("end") => String::new(),
-                    _ => {
-                        let title = v["title"].as_str().unwrap_or("");
-                        let message = v["message"].as_str().unwrap_or("");
-                        match v["percentage"].as_u64() {
-                            Some(p) => format!("{title} {message} {p}%"),
-                            None => format!("{title} {message}"),
-                        }
-                        .trim()
-                        .to_owned()
-                    }
-                };
-            }
-            _ => {}
-        }
-        return;
-    }
-    // A response.
-    let Some(id) = msg["id"].as_i64() else { return };
-    let Some(pending) = lsp.pending.remove(&id) else {
-        return;
-    };
-    let result = msg.get("result").cloned().unwrap_or(Value::Null);
-    match pending {
-        Pending::Initialize => {
-            lsp.encoding = match result["capabilities"]["positionEncoding"].as_str() {
-                Some("utf-32") => Encoding::Utf32,
-                Some("utf-8") => Encoding::Utf8,
-                _ => Encoding::Utf16,
-            };
-            let _ = lsp.send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
-            lsp.reports_status = result["serverInfo"]["name"] == "rust-analyzer";
-            lsp.ready = true;
-            lsp.progress.clear();
-            for m in std::mem::take(&mut lsp.queue) {
-                let _ = lsp.send(m);
-            }
-        }
-        Pending::Blocking => {
-            lsp.answers.insert(id, msg);
-        }
-        Pending::Completion { path, start } => {
-            let items = completion_items(&result);
-            if let Some(i) = ws.index_of(&path)
-                && ws.active == Some(i)
-                && !items.is_empty()
-            {
-                ws.completion = Some(Completion {
-                    items,
-                    selected: 0,
-                    start,
-                });
+        })
+        .collect();
+    ws.search = "references".into();
+    ws.side = SidePane::Search;
+    ws.touch();
+}
+
+fn goto_location(ws: &mut CodeWorkspace, l: &Location) -> Pos {
+    let at = pos_in(&text_of(ws, &l.path), l.range.start);
+    goto(ws, &l.path, at);
+    at
+}
+
+/// Handles the answer to something the window asked.
+fn answered(ws: &mut CodeWorkspace, asked: Asked, answer: Answer) {
+    match (asked, answer) {
+        (Asked::Completion { path, start }, Answer::Completions(list)) => {
+            if ws.active_file().is_some_and(|f| f.path == path) && !list.items.is_empty() {
+                ws.completion = Some(completion(list.items, start));
                 // The answer can come after the word was left (a quote or
                 // `;` typed since): then it opens nothing.
                 if ws.completion_shown() == 0 {
@@ -885,189 +261,149 @@ fn handle(ws: &mut CodeWorkspace, msg: Value) {
                 }
             }
         }
-        Pending::Hover { path, at } => {
-            let text = hover_text(&result);
+        (Asked::Hover { path, at }, Answer::Hover(text)) => {
             if ws.active_file().is_some_and(|f| f.path == path) && !text.is_empty() {
                 ws.hover = Some(HoverInfo { at, text });
             }
         }
-        Pending::Definition => {
-            if let Some((path, range)) = locations(&result).into_iter().next() {
-                let lsp = ws.lsp.as_ref().expect("checked");
-                let at = lsp.pos_from(&range["start"], |l| line_of(ws, &path, l));
-                goto(ws, &path, at);
+        (Asked::Definition, Answer::Locations(l)) => {
+            if let Some(l) = l.first() {
+                goto_location(ws, l);
             }
         }
-        Pending::References => {
-            let hits: Vec<SearchHit> = locations(&result)
-                .into_iter()
-                .map(|(path, range)| {
-                    let lsp = ws.lsp.as_ref().expect("checked");
-                    let at = lsp.pos_from(&range["start"], |l| line_of(ws, &path, l));
-                    SearchHit {
-                        path: ws.relative(&path),
-                        line: at.line,
-                        col: at.col,
-                        text: line_of(ws, &path, at.line)
-                            .unwrap_or_default()
-                            .trim()
-                            .to_owned(),
-                    }
-                })
-                .collect();
-            ws.search = "references".into();
-            ws.search_hits = hits;
-            ws.side = SidePane::Search;
-        }
-        Pending::Rename => {
-            let _ = apply_workspace_edit(ws, &result);
-        }
+        (Asked::References, Answer::Locations(l)) => show_references(ws, &l),
+        _ => {}
     }
+}
+
+fn completion(mut items: Vec<CompletionItem>, start: usize) -> Completion {
+    items.truncate(MAX_ITEMS);
+    Completion {
+        items,
+        selected: 0,
+        start,
+    }
+}
+
+/// Types a completion in place of the word at the cursor, with the edits it
+/// needs elsewhere, such as an import. Its first blank is selected.
+pub fn accept(ws: &mut CodeWorkspace, i: usize, item: &CompletionItem, start: usize) {
+    let f = &ws.files[i];
+    let d = f.document();
+    let head = f.primary().head;
+    let start = item
+        .replace
+        .as_ref()
+        .map_or(start, |r| r.start.offset(d))
+        .min(head);
+    let line = d.line_of(start);
+    let (text, blank) = if item.snippet {
+        let expansion = expand_snippet(&item.insert, &d.indent_of(line), "    ");
+        // Stop 0 is where the cursor goes last.
+        let stops = &expansion.stops;
+        let first = stops
+            .iter()
+            .find(|(n, _)| **n > 0)
+            .or(stops.first_key_value());
+        let blank = first.and_then(|(_, places)| places.first().cloned());
+        (expansion.text, blank)
+    } else {
+        (item.insert.clone(), None)
+    };
+    let blank = blank.unwrap_or(text.len()..text.len());
+    let mut edits = vec![ReplaceEdit {
+        start: d.pos(start),
+        end: d.pos(head),
+        text,
+    }];
+    // The edits before the word move it.
+    let mut at = start;
+    for e in &item.more_edits {
+        let e = e.for_document(d);
+        if e.range.end <= start {
+            at = at + e.text.len() - e.range.len();
+        }
+        edits.push(ReplaceEdit {
+            start: d.pos(e.range.start),
+            end: d.pos(e.range.end),
+            text: e.text,
+        });
+    }
+    ws.edit(i, TextCommand::Replace { edits });
+    ws.files[i].select(vec![Selection {
+        anchor: at + blank.start,
+        head: at + blank.end,
+    }]);
+    ws.touch();
 }
 
 /// Opens `path` at `at` (inside the project; files elsewhere, such as the
 /// standard library, open too).
 pub fn goto(ws: &mut CodeWorkspace, path: &Path, at: Pos) {
     let i = match ws.index_of(path) {
-        Some(i) => {
-            ws.active = Some(i);
-            i
-        }
+        Some(i) => i,
         None => match CodeEditor::open(path) {
-            Ok(mut f) => {
+            Ok(f) => {
                 if let Some(lsp) = &mut ws.lsp {
-                    lsp.did_open(&f);
-                    f.lsp_version = f.buffer.version();
+                    lsp.open(&f);
                 }
                 ws.files.push(f);
-                ws.active = Some(ws.files.len() - 1);
                 ws.files.len() - 1
             }
             Err(_) => return,
         },
     };
-    ws.files[i].run(CodeCommand::Click {
-        line: at.line,
-        col: at.col,
-        clicks: 1,
-        extend: false,
-        add: false,
-    });
-    ws.files[i].center();
+    ws.active = Some(i);
+    ws.files[i].go_to(at);
     ws.touch();
 }
 
-/// Handles waiting server messages and sends typed changes. Returns
-/// whether anything the panel shows changed.
+/// Handles what the server sent. Returns whether anything the panel shows
+/// changed.
 pub fn pump(ws: &mut CodeWorkspace) -> bool {
-    let mut changed = false;
-    loop {
-        let Some(lsp) = ws.lsp.as_mut() else {
-            return changed;
-        };
-        let msg = match lsp.rx.try_recv() {
-            Ok(m) => m,
-            Err(mpsc::TryRecvError::Empty) => break,
-            Err(mpsc::TryRecvError::Disconnected) => {
+    let Some(lsp) = &mut ws.lsp else { return false };
+    let events = lsp.client.poll();
+    let changed = !events.is_empty();
+    for event in events {
+        let Some(lsp) = &mut ws.lsp else { break };
+        match event {
+            Event::Diagnostics(path) => show_problems(ws, &path),
+            Event::Answer(id, answer) => {
+                if let (Some(asked), Ok(answer)) = (lsp.asked.remove(&id), answer) {
+                    answered(ws, asked, answer);
+                }
+            }
+            Event::ApplyEdit(id, edit) => {
+                let applied = apply_workspace_edit(ws, &edit).is_ok();
+                if let Some(lsp) = &mut ws.lsp {
+                    lsp.client.edit_done(id, applied);
+                }
+            }
+            Event::Stopped(_) => {
                 ws.lsp = None;
                 ws.lsp_status = "the language server stopped".into();
-                return true;
             }
-        };
-        handle(ws, msg);
-        changed = true;
-    }
-    if let Some(lsp) = ws.lsp.as_mut() {
-        lsp.flush(false);
+            Event::Ready | Event::Status | Event::Message(..) => {}
+        }
     }
     changed
-}
-
-/// Waits for the answer to request `id`, handling other messages.
-pub fn wait(ws: &mut CodeWorkspace, id: i64, timeout: Duration) -> Result<Value, String> {
-    if let Some(lsp) = ws.lsp.as_mut() {
-        lsp.make_blocking(id);
-    }
-    let deadline = Instant::now() + timeout;
-    loop {
-        let lsp = ws.lsp.as_mut().ok_or("the language server stopped")?;
-        if let Some(answer) = lsp.answers.remove(&id) {
-            if let Some(err) = answer.get("error") {
-                return Err(format!(
-                    "language server: {}",
-                    err["message"].as_str().unwrap_or("error")
-                ));
-            }
-            return Ok(answer.get("result").cloned().unwrap_or(Value::Null));
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            lsp.pending.remove(&id);
-            return Err(
-                "the language server did not answer in time (it may still be indexing)".into(),
-            );
-        }
-        match lsp.rx.recv_timeout(left.min(Duration::from_millis(50))) {
-            Ok(msg) => handle(ws, msg),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                ws.lsp = None;
-                return Err("the language server stopped".into());
-            }
-        }
-    }
 }
 
 /// Starts the language server if there is none yet and a Rust file is
 /// open. Failing to find one is remembered (and shown), not retried.
 pub fn ensure(ws: &mut CodeWorkspace) {
-    if ws.lsp.is_some() || !ws.lsp_status.is_empty() {
+    let rust = |f: &CodeEditor| f.language() == Language::RUST;
+    if ws.lsp.is_some() || !ws.lsp_status.is_empty() || !ws.files.iter().any(rust) {
         return;
     }
-    if !ws
-        .files
-        .iter()
-        .any(|f| f.language() == super::Language::Rust)
-    {
-        return;
-    }
-    match find_server().and_then(|cmd| LspClient::spawn(&cmd, &ws.root)) {
-        Ok(mut client) => {
-            for f in &mut ws.files {
-                client.did_open(f);
-                f.lsp_version = f.buffer.version();
+    match LanguageServer::start(&ws.root) {
+        Ok(mut lsp) => {
+            for f in &ws.files {
+                lsp.open(f);
             }
-            ws.lsp = Some(client);
+            ws.lsp = Some(lsp);
         }
         Err(e) => ws.lsp_status = e,
-    }
-}
-
-/// Waits until the server is initialized and, for rust-analyzer, has
-/// loaded the project (agents' requests).
-fn wait_ready(ws: &mut CodeWorkspace, timeout: Duration) -> Result<(), String> {
-    ensure(ws);
-    let deadline = Instant::now() + timeout;
-    loop {
-        let lsp = ws.lsp.as_mut().ok_or_else(|| ws.lsp_status.clone())?;
-        // Answers before the project has loaded are empty, so agents wait
-        // for that too when the server says when it is done.
-        if lsp.ready && (!lsp.reports_status || lsp.quiescent == Some(true)) {
-            return Ok(());
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err("the language server is still starting".into());
-        }
-        match lsp.rx.recv_timeout(left.min(Duration::from_millis(50))) {
-            Ok(msg) => handle(ws, msg),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                ws.lsp = None;
-                ws.lsp_status = "the language server stopped".into();
-                return Err(ws.lsp_status.clone());
-            }
-        }
     }
 }
 
@@ -1097,18 +433,46 @@ fn prepare(ws: &mut CodeWorkspace, args: &Value) -> Result<usize, String> {
     };
     if let Some(line) = args.get("line").and_then(Value::as_u64) {
         let col = args.get("col").and_then(Value::as_u64).unwrap_or(1).max(1) as usize - 1;
-        ws.files[i].run(CodeCommand::Click {
-            line: line.max(1) as usize - 1,
-            col,
-            clicks: 1,
-            extend: false,
-            add: false,
-        });
+        ws.files[i].go_to(Pos::new(line.max(1) as usize - 1, col));
     }
     Ok(i)
 }
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+
+fn explain(e: LspError) -> String {
+    match e {
+        LspError::Stopped(_) => "the language server stopped".into(),
+        LspError::Refused(why) => format!("language server: {why}"),
+        LspError::TimedOut => {
+            "the language server did not answer in time (it may still be indexing)".into()
+        }
+        LspError::NotOpen => "not a Rust file".into(),
+        e => e.to_string(),
+    }
+}
+
+/// Asks the server about the file and place an action means, and waits for
+/// the answer. Agents wait for the project to be loaded too: before that,
+/// answers are empty.
+fn ask(
+    ws: &mut CodeWorkspace,
+    i: usize,
+    request: impl FnOnce(&mut Client, &CodeEditor) -> Result<RequestId, LspError>,
+) -> Result<Answer, String> {
+    ensure(ws);
+    let lsp = ws.lsp.as_mut().ok_or_else(|| ws.lsp_status.clone())?;
+    lsp.client.wait_until_loaded(TIMEOUT).map_err(|e| match e {
+        LspError::TimedOut => "the language server is still starting".into(),
+        e => explain(e),
+    })?;
+    let id = request(&mut lsp.client, &ws.files[i]).map_err(explain)?;
+    lsp.client.wait(id, TIMEOUT).map_err(explain)
+}
+
+fn unexpected() -> String {
+    "the language server answered something else".into()
+}
 
 pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
     editor.register_action(
@@ -1120,31 +484,20 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
         |editor, args| {
             let ws = workspace(editor);
             let i = prepare(ws, args)?;
-            let blocking = args["wait"].as_bool().unwrap_or(true);
-            if blocking {
-                wait_ready(ws, TIMEOUT)?;
-            } else {
+            if !args["wait"].as_bool().unwrap_or(true) {
                 ensure(ws);
-            }
-            let file = ws.files[i].clone();
-            let id = ws
-                .lsp
-                .as_mut()
-                .ok_or_else(|| ws.lsp_status.clone())?
-                .complete(&file)
-                .ok_or("not a Rust file")?;
-            if !blocking {
+                let lsp = ws.lsp.as_mut().ok_or_else(|| ws.lsp_status.clone())?;
+                lsp.complete(&ws.files[i]);
                 return Ok(Value::Null);
             }
-            let result = wait(ws, id, TIMEOUT)?;
-            let items = completion_items(&result);
-            let start = file.word_at(file.primary().head).start;
-            let typed = file.buffer.slice(start..file.primary().head);
-            let c = Completion {
-                items,
-                selected: 0,
-                start,
+            let answer = ask(ws, i, |c, f| {
+                c.complete(&f.path, f.document(), f.primary().head)
+            })?;
+            let Answer::Completions(found) = answer else {
+                return Err(unexpected());
             };
+            let (start, typed) = ws.files[i].typed_word();
+            let c = completion(found.items, start);
             let list: Vec<Value> = c
                 .filtered(&typed)
                 .iter()
@@ -1165,18 +518,14 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
         |editor, args| {
             let ws = workspace(editor);
             let i = prepare(ws, args)?;
-            wait_ready(ws, TIMEOUT)?;
-            let file = ws.files[i].clone();
-            let at = file.cursor();
-            let id = ws
-                .lsp
-                .as_mut()
-                .ok_or("no language server")?
-                .hover(&file, at)
-                .ok_or("not a Rust file")?;
-            let text = hover_text(&wait(ws, id, TIMEOUT)?);
+            let answer = ask(ws, i, |c, f| {
+                c.hover(&f.path, f.document(), f.primary().head)
+            })?;
+            let Answer::Hover(text) = answer else {
+                return Err(unexpected());
+            };
             ws.hover = (!text.is_empty()).then(|| HoverInfo {
-                at,
+                at: ws.files[i].cursor(),
                 text: text.clone(),
             });
             ws.touch();
@@ -1192,33 +541,21 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
         |editor, args| {
             let ws = workspace(editor);
             let i = prepare(ws, args)?;
-            let blocking = args["wait"].as_bool().unwrap_or(true);
-            if blocking {
-                wait_ready(ws, TIMEOUT)?;
-            } else {
+            if !args["wait"].as_bool().unwrap_or(true) {
                 ensure(ws);
-            }
-            let file = ws.files[i].clone();
-            let id = ws
-                .lsp
-                .as_mut()
-                .ok_or_else(|| ws.lsp_status.clone())?
-                .definition(&file)
-                .ok_or("not a Rust file")?;
-            if !blocking {
+                let lsp = ws.lsp.as_mut().ok_or_else(|| ws.lsp_status.clone())?;
+                lsp.definition(&ws.files[i]);
                 return Ok(Value::Null);
             }
-            let result = wait(ws, id, TIMEOUT)?;
-            let Some((path, range)) = locations(&result).into_iter().next() else {
-                return Err("no definition found".into());
+            let answer = ask(ws, i, |c, f| {
+                c.definition(&f.path, f.document(), f.primary().head)
+            })?;
+            let Answer::Locations(found) = answer else {
+                return Err(unexpected());
             };
-            let at = ws
-                .lsp
-                .as_ref()
-                .ok_or("no language server")?
-                .pos_from(&range["start"], |l| line_of(ws, &path, l));
-            goto(ws, &path, at);
-            Ok(json!({"path": ws.relative(&path), "line": at.line + 1, "col": at.col + 1}))
+            let l = found.first().ok_or("no definition found")?;
+            let at = goto_location(ws, l);
+            Ok(json!({"path": ws.relative(&l.path), "line": at.line + 1, "col": at.col + 1}))
         },
     )?;
     editor.register_action(
@@ -1230,21 +567,13 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
         |editor, args| {
             let ws = workspace(editor);
             let i = prepare(ws, args)?;
-            wait_ready(ws, TIMEOUT)?;
-            let file = ws.files[i].clone();
-            let id = ws
-                .lsp
-                .as_mut()
-                .ok_or("no language server")?
-                .references(&file)
-                .ok_or("not a Rust file")?;
-            let result = wait(ws, id, TIMEOUT)?;
-            let msg = json!({"jsonrpc": "2.0", "id": id, "result": result});
-            // Reuse the window's handling to fill the side list.
-            if let Some(lsp) = ws.lsp.as_mut() {
-                lsp.pending.insert(id, Pending::References);
-            }
-            handle(ws, msg);
+            let answer = ask(ws, i, |c, f| {
+                c.references(&f.path, f.document(), f.primary().head)
+            })?;
+            let Answer::Locations(found) = answer else {
+                return Err(unexpected());
+            };
+            show_references(ws, &found);
             Ok(super::workspace::hits_json(&ws.search_hits))
         },
     )?;
@@ -1260,15 +589,17 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
         |editor, args| {
             let ws = workspace(editor);
             let i = prepare(ws, args)?;
-            wait_ready(ws, TIMEOUT)?;
-            let file = ws.files[i].clone();
             let name = args["name"].as_str().ok_or("name is required")?;
-            let id = ws.lsp.as_mut().ok_or("no language server")?.rename(&file, name).ok_or("not a Rust file")?;
-            let result = wait(ws, id, TIMEOUT)?;
-            if result.is_null() {
+            let answer = ask(ws, i, |c, f| {
+                c.rename(&f.path, f.document(), f.primary().head, name)
+            })?;
+            let Answer::WorkspaceEdit(edit) = answer else {
+                return Err(unexpected());
+            };
+            if edit.is_empty() {
                 return Err("nothing to rename here".into());
             }
-            let n = apply_workspace_edit(ws, &result)?;
+            let n = apply_workspace_edit(ws, &edit)?;
             Ok(json!({"edits": n}))
         },
     )?;
@@ -1278,129 +609,116 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quasar_lsp::{frame, read_message};
+    use std::io::{BufReader, Write};
+    use std::time::Instant;
 
-    #[test]
-    fn uris_round_trip() {
-        let p = Path::new("/home/me/my game/src/lib.rs");
-        let u = uri(p);
-        assert_eq!(u, "file:///home/me/my%20game/src/lib.rs");
-        assert_eq!(path_of(&u).unwrap(), p);
-        assert_eq!(
-            path_of("file:///C:/x/y.rs").unwrap(),
-            PathBuf::from("C:/x/y.rs")
-        );
-    }
-
-    #[test]
-    fn snippets_become_text() {
-        assert_eq!(strip_snippet("spawn(${1:bundle})$0"), "spawn(bundle)");
-        assert_eq!(strip_snippet("vec![$0]"), "vec![]");
-        assert_eq!(strip_snippet("a\\$b"), "a$b");
-    }
-
-    #[test]
-    fn hover_markdown_to_text() {
-        let v = json!({"contents": {"kind": "markdown", "value": "```rust\npub struct Spin\n```\n\nTurns an entity."}});
-        assert_eq!(hover_text(&v), "pub struct Spin\n\nTurns an entity.");
-        let v = json!({"contents": {"kind": "markdown", "value": "```rust\nm::T\n```\n\n---\n\nAdds a [`G`](https://docs.rs/g) and [x]."}});
-        assert_eq!(hover_text(&v), "m::T\n\nAdds a `G` and [x].");
-    }
-
-    /// A tiny in-process language server: answers initialize, completion,
-    /// hover and definition, and publishes one diagnostic on didOpen.
-    fn fake_server(root: &Path) -> LspClient {
-        let (client_read, mut server_write) = std::io::pipe().unwrap();
+    /// A tiny in-process language server: answers completion, hover,
+    /// definition and rename, and reports one problem when a file opens.
+    fn fake_server(root: &Path) -> LanguageServer {
+        let (client_read, mut out) = std::io::pipe().unwrap();
         let (server_read, client_write) = std::io::pipe().unwrap();
         std::thread::spawn(move || {
-            let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || read_loop(server_read, tx));
-            for msg in rx {
-                let id = msg["id"].clone();
-                let reply = |w: &mut std::io::PipeWriter, result: Value| {
-                    let _ =
-                        write_message(w, &json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            let mut input = BufReader::new(server_read);
+            while let Ok(Some(msg)) = read_message(&mut input) {
+                let uri = &msg["params"]["textDocument"]["uri"];
+                let range = |line: u32, from: u32, to: u32| {
+                    json!({"start": {"line": line, "character": from},
+                           "end": {"line": line, "character": to}})
                 };
-                match msg["method"].as_str().unwrap_or("") {
-                    "initialize" => reply(
-                        &mut server_write,
-                        json!({"capabilities": {"positionEncoding": "utf-32"}}),
-                    ),
+                let result = match msg["method"].as_str().unwrap_or("") {
+                    "initialize" => json!({"capabilities": {}}),
                     "textDocument/didOpen" => {
-                        let uri = msg["params"]["textDocument"]["uri"].clone();
-                        let _ = write_message(
-                            &mut server_write,
-                            &json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {
-                                "uri": uri, "diagnostics": [{"range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 8}}, "severity": 1, "message": "bad"}]
-                            }}),
-                        );
+                        let problem = json!({"jsonrpc": "2.0",
+                            "method": "textDocument/publishDiagnostics",
+                            "params": {"uri": uri, "diagnostics": [
+                                {"range": range(0, 4, 8), "severity": 1, "message": "bad"}]}});
+                        let _ = out.write_all(&frame(&problem));
+                        continue;
                     }
-                    "textDocument/completion" => reply(
-                        &mut server_write,
-                        json!({"items": [
-                            {"label": "spin", "kind": 3, "detail": "fn spin()", "insertText": "spin($0)"},
-                            {"label": "spawn", "kind": 3}
-                        ]}),
-                    ),
-                    "textDocument/hover" => reply(
-                        &mut server_write,
-                        json!({"contents": {"kind": "markdown", "value": "fn spin()"}}),
-                    ),
-                    "textDocument/definition" => {
-                        let uri = msg["params"]["textDocument"]["uri"].clone();
-                        reply(
-                            &mut server_write,
-                            json!([{"uri": uri, "range": {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 7}}}]),
-                        )
+                    "textDocument/completion" => json!({"items": [
+                        {"label": "spin", "kind": 3, "detail": "fn spin()",
+                         "insertText": "spin(${1:speed})$0", "insertTextFormat": 2,
+                         "additionalTextEdits": [
+                            {"range": range(0, 0, 0), "newText": "use x::spin;\n"}]},
+                        {"label": "spawn", "kind": 3}
+                    ]}),
+                    "textDocument/hover" => {
+                        json!({"contents": {"kind": "markdown", "value": "fn spin()"}})
                     }
-                    "shutdown" => reply(&mut server_write, Value::Null),
+                    "textDocument/definition" => json!([{"uri": uri, "range": range(1, 3, 7)}]),
+                    "textDocument/rename" => json!({"documentChanges": [
+                        {"textDocument": {"uri": uri, "version": null}, "edits": [
+                            {"range": range(0, 3, 7), "newText": "turn"}]},
+                        {"kind": "rename", "oldUri": uri,
+                         "newUri": uri.as_str().unwrap().replace("lib.rs", "turn.rs")}
+                    ]}),
                     "exit" => return,
-                    _ => {}
-                }
+                    _ if msg["id"].is_null() => continue,
+                    _ => Value::Null,
+                };
+                let answer = json!({"jsonrpc": "2.0", "id": msg["id"], "result": result});
+                let _ = out.write_all(&frame(&answer));
             }
         });
-        LspClient::connect(Box::new(client_write), client_read, root)
+        let client =
+            Client::connect(client_read, client_write, root, ClientOptions::default()).unwrap();
+        LanguageServer::new(client)
+    }
+
+    #[track_caller]
+    fn until(ws: &mut CodeWorkspace, done: impl Fn(&CodeWorkspace) -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !done(ws) {
+            assert!(Instant::now() < deadline);
+            pump(ws);
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     #[test]
     fn talks_to_a_language_server() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("lib.rs"),
-            "fn spin() {}\nfn main() { sp }\n",
-        )
-        .unwrap();
+        let file = dir.path().join("lib.rs");
+        std::fs::write(&file, "fn spin() {}\nfn main() { sp }\n").unwrap();
         let mut ws = CodeWorkspace::new(dir.path());
         ws.lsp = Some(fake_server(dir.path()));
         let i = ws.open("lib.rs").unwrap();
-        wait_ready(&mut ws, TIMEOUT).unwrap();
-        // The queued didOpen went out after initialize; its diagnostic arrives.
-        let deadline = Instant::now() + TIMEOUT;
-        while ws.problems.is_empty() && Instant::now() < deadline {
-            pump(&mut ws);
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        until(&mut ws, |ws| !ws.problems.is_empty());
         assert_eq!(ws.files[i].diagnostics.len(), 1);
         assert_eq!(ws.files[i].diagnostics[0].start, Pos::new(0, 4));
-        ws.files[i].run(CodeCommand::Click {
-            line: 1,
-            col: 14,
-            clicks: 1,
-            extend: false,
-            add: false,
-        });
-        let file = ws.files[i].clone();
-        let id = ws.lsp.as_mut().unwrap().complete(&file).unwrap();
-        let result = wait(&mut ws, id, TIMEOUT).unwrap();
-        let items = completion_items(&result);
+        // What the window asks comes with `pump`.
+        ws.files[i].go_to(Pos::new(1, 14));
+        ws.lsp.as_mut().unwrap().complete(&ws.files[i]);
+        until(&mut ws, |ws| ws.completion_shown() == 2);
+        let c = ws.completion.take().unwrap();
+        let items = c.filtered("sp");
+        let item = (*items.iter().find(|i| i.label == "spin").unwrap()).clone();
+        accept(&mut ws, i, &item, c.start);
         assert_eq!(
-            items.iter().find(|i| i.label == "spin").unwrap().insert,
-            "spin()"
+            ws.files[i].text(),
+            "use x::spin;\nfn spin() {}\nfn main() { spin(speed) }\n"
         );
-        let id = ws.lsp.as_mut().unwrap().definition(&file).unwrap();
-        let result = wait(&mut ws, id, TIMEOUT).unwrap();
-        let (p, range) = locations(&result).remove(0);
-        let at = ws.lsp.as_ref().unwrap().pos_from(&range["start"], |_| None);
-        goto(&mut ws, &p, at);
-        assert_eq!(ws.files[i].cursor(), Pos::new(1, 3));
+        assert_eq!(ws.files[i].selected_text(), "speed");
+        ws.files[i].run(TextCommand::Undo);
+        assert_eq!(ws.files[i].text(), "fn spin() {}\nfn main() { sp }\n");
+        ws.lsp.as_mut().unwrap().hover(&ws.files[i], Pos::new(0, 4));
+        until(&mut ws, |ws| ws.hover.is_some());
+        assert_eq!(ws.hover.as_ref().unwrap().text, "fn spin()");
+        ws.lsp.as_mut().unwrap().definition(&ws.files[i]);
+        until(&mut ws, |ws| ws.files[i].cursor() == Pos::new(1, 3));
+        // An agent waits for its answer. This rename moves the file too.
+        let answer = ask(&mut ws, i, |c, f| {
+            c.rename(&f.path, f.document(), 3, "turn")
+        });
+        let Ok(Answer::WorkspaceEdit(edit)) = answer else {
+            panic!("{answer:?}")
+        };
+        assert_eq!(apply_workspace_edit(&mut ws, &edit), Ok(1));
+        assert!(!file.exists());
+        assert_eq!(ws.files[i].path, dir.path().join("turn.rs"));
+        assert!(ws.files[i].is_dirty());
+        assert!(ws.files[i].text().starts_with("fn turn()"));
+        assert!(ws.lsp.as_ref().unwrap().client.is_open(&ws.files[i].path));
     }
 }

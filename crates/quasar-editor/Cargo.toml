@@ -21,8 +21,8 @@ domain-tools = ["tilemap", "voxel", "brush", "animation"]
 # `quasar-editor` binary counts its allocations
 # (`quasar_memory::CountingAllocator`); see `stats::counting_probe`.
 memory-stats = ["dep:quasar-memory"]
-# The Terminal panel: a shell in a pseudo-terminal (alacritty_terminal).
-terminal = ["dep:alacritty_terminal"]
+# The Terminal panel: a shell in a pseudo-terminal (quasar-terminal).
+terminal = ["dep:quasar-terminal"]
 # The windowed editor and offscreen screenshots (`quasar-editor gui`,
 # `quasar-editor screenshot`).
 gui = [
@@ -60,6 +60,9 @@ gui = [
 [dependencies]
 quasar-scene.workspace = true
 quasar-reflect.workspace = true
+quasar-document.workspace = true
+quasar-lsp.workspace = true
+quasar-syntax.workspace = true
 quasar-ui = { workspace = true, features = ["serde"] }
 quasar-config = { workspace = true, features = ["toml"] }
 quasar-profile.workspace = true
@@ -86,7 +89,7 @@ quasar-tilemap = { workspace = true, optional = true }
 quasar-voxel-world = { workspace = true, optional = true }
 quasar-brush = { workspace = true, optional = true }
 quasar-animation = { workspace = true, optional = true }
-alacritty_terminal = { workspace = true, optional = true }
+quasar-terminal = { workspace = true, optional = true }
 
 [dev-dependencies]
 quasar-test.workspace = true

@@ -1,9 +1,9 @@
 //! Building from the code editor: `cargo check` in the background with
 //! its errors as problems (`build.check`), the finished game in a folder
 //! of its own (`build.game`), and rustfmt (`code.format`).
-use super::buffer::Pos;
-use super::view::{CodeCommand, CodeEditor, Diagnostic, ReplaceEdit, Severity};
+use super::view::{CodeEditor, Diagnostic};
 use super::workspace::{CodeWorkspace, Problem, workspace};
+use super::{Pos, Severity};
 use crate::{ActionInfo, Editor};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -335,7 +335,7 @@ pub fn format_file(file: &mut CodeEditor) -> Result<bool, String> {
         .map_err(|e| {
             format!("rustfmt could not start ({e}); install it with `rustup component add rustfmt`")
         })?;
-    let text = file.buffer.text().replace("\r\n", "\n");
+    let text = file.text();
     child
         .stdin
         .take()
@@ -353,57 +353,7 @@ pub fn format_file(file: &mut CodeEditor) -> Result<bool, String> {
         ));
     }
     let formatted = String::from_utf8_lossy(&out.stdout).into_owned();
-    let Some(edit) = minimal_edit(&text, &formatted) else {
-        return Ok(false);
-    };
-    file.run(CodeCommand::Replace { edits: vec![edit] });
-    Ok(true)
-}
-
-/// One edit turning `old` into `new`, replacing only the lines between
-/// their common first and last lines.
-pub fn minimal_edit(old: &str, new: &str) -> Option<ReplaceEdit> {
-    if old == new {
-        return None;
-    }
-    let a: Vec<&str> = old.split('\n').collect();
-    let b: Vec<&str> = new.split('\n').collect();
-    let mut head = 0;
-    while head < a.len() && head < b.len() && a[head] == b[head] {
-        head += 1;
-    }
-    let mut tail = 0;
-    while tail < a.len() - head
-        && tail < b.len() - head
-        && a[a.len() - 1 - tail] == b[b.len() - 1 - tail]
-    {
-        tail += 1;
-    }
-    let old_end = a.len() - tail;
-    let new_mid = &b[head..b.len() - tail];
-    if old_end < a.len() {
-        // Replace whole lines head..old_end, up to the next kept line.
-        return Some(ReplaceEdit {
-            start: Pos::new(head, 0),
-            end: Pos::new(old_end, 0),
-            text: new_mid.iter().map(|l| format!("{l}\n")).collect(),
-        });
-    }
-    // The change runs to the end of the text.
-    let last = a.len() - 1;
-    let end = Pos::new(last, a[last].chars().count());
-    if head == 0 {
-        return Some(ReplaceEdit {
-            start: Pos::new(0, 0),
-            end,
-            text: new_mid.join("\n"),
-        });
-    }
-    let (start, text) = (
-        Pos::new(head - 1, a[head - 1].chars().count()),
-        new_mid.iter().map(|l| format!("\n{l}")).collect::<String>(),
-    );
-    Some(ReplaceEdit { start, end, text })
+    Ok(file.set_text(&formatted))
 }
 
 fn info(name: &str, description: &str, args: Value) -> ActionInfo {
@@ -501,27 +451,5 @@ mod tests {
         assert_eq!(p[0].path, PathBuf::from("/p/game/src/lib.rs"));
         assert_eq!(p[0].diagnostic.start, Pos::new(2, 4));
         assert_eq!(p[0].diagnostic.message, "cannot find value `x`: not found");
-    }
-
-    #[test]
-    fn minimal_edits() {
-        let e = minimal_edit("a\nb  \nc\n", "a\nb\nc\n").unwrap();
-        assert_eq!(
-            (e.start, e.end, e.text.as_str()),
-            (Pos::new(1, 0), Pos::new(2, 0), "b\n")
-        );
-        let mut f = CodeEditor::new("x.rs", "a\nb  \nc\n");
-        f.run(CodeCommand::Replace { edits: vec![e] });
-        assert_eq!(f.text(), "a\nb\nc\n");
-        let e = minimal_edit("x", "x\n").unwrap();
-        let mut f = CodeEditor::new("x.rs", "x");
-        f.run(CodeCommand::Replace { edits: vec![e] });
-        assert_eq!(f.text(), "x\n");
-        let mut f = CodeEditor::new("x.rs", "x\ny");
-        f.run(CodeCommand::Replace {
-            edits: vec![minimal_edit("x\ny", "x").unwrap()],
-        });
-        assert_eq!(f.text(), "x");
-        assert!(minimal_edit("same", "same").is_none());
     }
 }

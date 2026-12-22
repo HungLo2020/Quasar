@@ -361,7 +361,7 @@ impl Location {
 }
 
 /// Something that can be typed here.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompletionItem {
     pub label: String,
     /// `function`, `struct`, `keyword` and so on, or nothing.

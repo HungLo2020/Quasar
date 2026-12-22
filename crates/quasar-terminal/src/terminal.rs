@@ -631,6 +631,11 @@ impl Terminal {
         self.touch();
     }
 
+    /// Whether a selection was started and not ended.
+    pub fn is_selecting(&self) -> bool {
+        self.selecting
+    }
+
     /// The mouse moved with the button held.
     pub fn select_to(&mut self, line: usize, col: f32) {
         if !self.selecting {

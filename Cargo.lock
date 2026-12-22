@@ -172,7 +172,6 @@ dependencies = [
  "regex-automata",
  "rustix 1.1.5",
  "rustix-openpty",
- "serde",
  "signal-hook",
  "unicode-width",
  "vte",
@@ -4008,16 +4007,17 @@ dependencies = [
 name = "quasar-editor"
 version = "0.2.55"
 dependencies = [
- "alacritty_terminal",
  "quasar-animation",
  "quasar-app",
  "quasar-assets",
  "quasar-brush",
  "quasar-components",
  "quasar-config",
+ "quasar-document",
  "quasar-ecs",
  "quasar-frame",
  "quasar-input",
+ "quasar-lsp",
  "quasar-math",
  "quasar-memory",
  "quasar-profile",
@@ -4027,7 +4027,9 @@ dependencies = [
  "quasar-render-graph",
  "quasar-runtime",
  "quasar-scene",
+ "quasar-syntax",
  "quasar-systems",
+ "quasar-terminal",
  "quasar-test",
  "quasar-text",
  "quasar-tilemap",
@@ -5877,7 +5879,6 @@ dependencies = [
  "cursor-icon",
  "log",
  "memchr",
- "serde",
 ]
 
 [[package]]
