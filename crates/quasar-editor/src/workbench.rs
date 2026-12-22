@@ -400,6 +400,19 @@ enum Drag {
         drag: crate::ui_view::UiDrag,
         click: Option<String>,
     },
+    /// Nodes in the 2D view, and what a click without a move selects.
+    Move {
+        drag: crate::flat::FlatMove,
+        click: Option<String>,
+    },
+    /// A sprite's edges.
+    Size(crate::flat::FlatDrag),
+    /// A box around what to select, and what a click without a move does.
+    Band {
+        start: [f32; 2],
+        additive: bool,
+        click: Option<String>,
+    },
 }
 
 #[derive(Default)]
@@ -470,6 +483,12 @@ pub struct Workbench {
     preview: Option<EditorAction>,
     camera_preview: Option<CameraState>,
     ui_preview: Option<crate::ui_view::UiMove>,
+    flat_view: std::cell::RefCell<crate::flat::FlatView>,
+    size_preview: Option<crate::flat::FlatSize>,
+    /// The flat thing under the pointer.
+    over: Option<String>,
+    /// The other corner of a box that is being dragged.
+    band: Option<[f32; 2]>,
     ui_view: std::cell::RefCell<crate::ui_view::UiView>,
     /// The viewport is still loading what it shows.
     loading: std::cell::Cell<bool>,
@@ -609,6 +628,10 @@ impl Workbench {
             preview: None,
             camera_preview: None,
             ui_preview: None,
+            flat_view: Default::default(),
+            size_preview: None,
+            over: None,
+            band: None,
             ui_view: Default::default(),
             loading: Default::default(),
             hot: None,
@@ -670,6 +693,8 @@ impl Workbench {
         }
         match &self.drag {
             Some(Drag::Camera { .. } | Drag::Gizmo(_)) => return CursorHint::Grabbing,
+            Some(Drag::Move { .. }) => return CursorHint::Move,
+            Some(Drag::Size(drag)) => return edge_cursor(drag.edges()),
             Some(Drag::Asset { active: true, .. }) => return CursorHint::Grabbing,
             Some(Drag::Tool { .. }) => return CursorHint::Crosshair,
             Some(Drag::Ui { drag, .. }) => match drag.edges() {
@@ -677,7 +702,7 @@ impl Workbench {
                 [0, 0] => {}
                 edges => return edge_cursor(edges),
             },
-            Some(Drag::Asset { .. }) | None => {}
+            Some(Drag::Asset { .. } | Drag::Band { .. }) | None => {}
         }
         let Some(p) = self.last_pointer else {
             return CursorHint::Default;
@@ -685,7 +710,11 @@ impl Workbench {
         if self.viewport_rect().is_some_and(|r| r.contains(p)) {
             let edges = (editor.state().primary())
                 .filter(|_| editor.state().tool.is_none() && !plays_in_view(&editor.state().play))
-                .and_then(|id| self.ui_view.borrow().handle(id, [p.x, p.y]));
+                .and_then(|id| {
+                    let at = [p.x, p.y];
+                    let ui = self.ui_view.borrow().handle(id, at);
+                    ui.or_else(|| self.size_handle(editor, id, at))
+                });
             return if self.hot.is_some() {
                 CursorHint::Grab
             } else if let Some(edges) = edges {
@@ -1183,6 +1212,171 @@ impl Workbench {
         self.ui_preview.as_ref()
     }
 
+    /// What a drag that sizes a sprite makes of it so far.
+    pub fn size_preview(&self) -> Option<&crate::flat::FlatSize> {
+        self.size_preview.as_ref()
+    }
+
+    /// Where flat things were last drawn in the 2D view.
+    pub fn flat_view(&self) -> std::cell::Ref<'_, crate::flat::FlatView> {
+        self.flat_view.borrow()
+    }
+
+    /// Tells where flat things are (hosts that draw them).
+    pub fn set_flat_view(&self, view: crate::flat::FlatView) {
+        *self.flat_view.borrow_mut() = view;
+    }
+
+    /// The gizmo of the selection. In the 2D view something flat is moved by
+    /// itself, without arrows.
+    fn gizmo(
+        &self,
+        editor: &Editor,
+        view: &ViewCamera,
+        world: &BTreeMap<String, Xform>,
+    ) -> Option<view::Gizmo> {
+        let gizmo = view::Gizmo::for_editor(editor, view, world)?;
+        let flat = view.mode == ViewMode::TwoD
+            && gizmo.mode == GizmoMode::Move
+            && (gizmo.ids.last()).is_some_and(|id| self.flat_view.borrow().has(id));
+        (!flat).then_some(gizmo)
+    }
+
+    /// Whether the selected sprite has handles to size it.
+    fn sizes(&self, editor: &Editor) -> bool {
+        let state = editor.state();
+        state.play.mode == PlayMode::Stopped
+            && state.gizmo.mode == GizmoMode::Move
+            && state.camera.mode == ViewMode::TwoD
+            && state.tool.is_none()
+            && (state.primary()).is_some_and(|id| !state.locked.iter().any(|l| l == id))
+    }
+
+    fn size_handle(
+        &self,
+        editor: &Editor,
+        id: &str,
+        p: [f32; 2],
+    ) -> Option<crate::flat::FlatEdges> {
+        let view = self.view(editor).filter(|_| self.sizes(editor))?;
+        self.flat_view.borrow().handle(&view, id, p)
+    }
+
+    /// The shown nodes that have only a marker.
+    fn bare(&self, view: &ViewCamera, world: &BTreeMap<String, Xform>) -> BTreeMap<String, Xform> {
+        let mut bare = world.clone();
+        if view.mode == ViewMode::TwoD {
+            let flat = self.flat_view.borrow();
+            bare.retain(|id, _| !flat.has(id));
+        }
+        bare
+    }
+
+    /// What is drawn over the scene: outlines, markers and the gizmo.
+    pub fn overlay_paint(
+        &self,
+        editor: &Editor,
+        view: &ViewCamera,
+        world: &BTreeMap<String, Xform>,
+    ) -> Vec<ViewPaint> {
+        let scene = editor.live_scene().unwrap_or(editor.scene());
+        let selection = &editor.state().selection;
+        let mut out = crate::outlines::paint(editor, view, world);
+        out.extend(view::markers(
+            view,
+            scene,
+            &self.bare(view, world),
+            selection,
+        ));
+        if view.mode == ViewMode::TwoD {
+            out.extend(crate::flat::ranges(scene, view, world, selection));
+            let over = self.over.as_deref().filter(|_| self.drag.is_none());
+            let flat = self.flat_view.borrow();
+            out.extend(flat.paint(view, selection, over, self.sizes(editor)));
+        }
+        if let Some(g) = self.gizmo(editor, view, world) {
+            out.extend(g.paint(view, self.hot));
+        }
+        if let (Some(Drag::Band { start, .. }), Some(to)) = (&self.drag, self.band) {
+            out.extend(crate::flat::band(*start, to));
+        }
+        out
+    }
+
+    /// A press at `p` in the 2D view: takes a sprite's handle, or what is
+    /// there, or starts a box.
+    fn press_flat(&mut self, editor: &mut Editor, view: &ViewCamera, p: [f32; 2], additive: bool) {
+        let world = self.world(editor);
+        let state = editor.state();
+        let primary = state.primary().map(str::to_owned);
+        if !additive
+            && let Some(id) = &primary
+            && let Some(edges) = self.size_handle(editor, id, p)
+        {
+            let flat = self.flat_view.borrow();
+            let drag = flat.begin_size(editor.scene(), id, edges, p);
+            drop(flat);
+            self.drag = drag.map(Drag::Size);
+            return;
+        }
+        let marker = view::pick(view, &self.bare(view, &world), &state.locked, p);
+        let mut here: Vec<String> = marker.into_iter().collect();
+        here.extend(
+            (self.flat_view.borrow().at(view, &state.locked, p))
+                .into_iter()
+                .map(str::to_owned),
+        );
+        if additive {
+            match here.into_iter().next() {
+                Some(id) => self.perform_action(editor, view::click_action(Some(id), true)),
+                None => {
+                    self.drag = Some(Drag::Band {
+                        start: p,
+                        additive,
+                        click: None,
+                    })
+                }
+            }
+            return;
+        }
+        let selected = here.iter().position(|id| state.selection.contains(id));
+        let (taken, click) = if let Some(i) = selected {
+            // What is selected moves from anywhere on it, also behind other
+            // things. Another click goes to what is under it.
+            let next = here[(i + 1) % here.len()].clone();
+            let several = state.selection.len() > 1;
+            let click = if several { here[0].clone() } else { next };
+            (true, Some(click))
+        } else {
+            let top = here.first().cloned();
+            let loose = top.as_ref().is_some_and(|id| {
+                let flat = self.flat_view.borrow();
+                !flat.has(id) || flat.loose(id)
+            });
+            (loose, top)
+        };
+        if !taken {
+            self.drag = Some(Drag::Band {
+                start: p,
+                additive,
+                click,
+            });
+            return;
+        }
+        let click = match selected {
+            Some(_) => click,
+            None => {
+                self.perform_action(editor, view::click_action(click, false));
+                None
+            }
+        };
+        let state = editor.state();
+        let free = |id: &&String| world.contains_key(*id) && !state.locked.contains(id);
+        let ids = state.selection.iter().filter(free).cloned().collect();
+        let drag = self.flat_view.borrow().begin_move(&world, ids, p);
+        self.drag = drag.map(|drag| Drag::Move { drag, click });
+    }
+
     /// A press at `p` on the game's on-screen UI, if it is on it.
     fn press_ui(&mut self, editor: &mut Editor, p: [f32; 2], additive: bool) -> bool {
         let (picked, drag) = {
@@ -1231,6 +1425,14 @@ impl Workbench {
     /// Nodes as the viewport shows them, with a gizmo drag's preview.
     pub fn world(&self, editor: &Editor) -> std::sync::Arc<BTreeMap<String, Xform>> {
         let world = self.shown(editor);
+        if let Some(size) = &self.size_preview
+            && let Some(at) = world.get(&size.id)
+        {
+            let ids = Some(vec![size.id.clone()]);
+            let delta = xform::sub(size.middle, at.translation);
+            let to = EditorAction::Translate { ids, delta };
+            return std::sync::Arc::new(view::preview(editor.scene(), &world, &to));
+        }
         match &self.preview {
             Some(action) => std::sync::Arc::new(view::preview(editor.scene(), &world, action)),
             None => world,
@@ -1263,7 +1465,8 @@ impl Workbench {
     pub fn viewport_paint(&self, editor: &Editor) -> Option<(Rect, Vec<ViewPaint>)> {
         let view = self.view(editor)?;
         let world = self.world(editor);
-        let mut paint = view::paint(editor, &view, &world, self.hot);
+        let mut paint = view::ground_grid(editor, &view);
+        paint.extend(self.overlay_paint(editor, &view, &world));
         paint.extend(self.tool_paint(editor, &view));
         Some((view.rect, paint))
     }
@@ -2255,6 +2458,84 @@ impl Workbench {
                     }
                 }
             }
+            Drag::Move { drag, click } => {
+                let Some(view) = self.view(editor) else {
+                    self.drag = None;
+                    return;
+                };
+                let held = input.active_modifiers();
+                let gizmo = snapping(editor, held);
+                let action = drag.at(&view, p, &gizmo, held.shift);
+                if input.primary_down {
+                    self.preview = action;
+                } else {
+                    self.drag = None;
+                    self.preview = None;
+                    if let Some(action) = action {
+                        self.perform_action(editor, action);
+                    } else if click.is_some() && !drag.moved(p) {
+                        self.perform_action(editor, view::click_action(click, false));
+                    }
+                }
+            }
+            Drag::Size(drag) => {
+                let Some(view) = self.view(editor) else {
+                    self.drag = None;
+                    return;
+                };
+                let held = input.active_modifiers();
+                let gizmo = snapping(editor, held);
+                let to = drag.at(&view, p, &gizmo, held.shift, held.alt);
+                if input.primary_down {
+                    self.size_preview = to;
+                } else {
+                    self.drag = None;
+                    self.size_preview = None;
+                    if let Some(to) = to {
+                        self.perform_action(editor, drag.action(editor.scene(), &to));
+                    }
+                }
+            }
+            Drag::Band {
+                start,
+                additive,
+                click,
+            } => {
+                let moved = crate::flat::moved(start, p);
+                if input.primary_down {
+                    self.band = moved.then_some(p);
+                    return;
+                }
+                self.drag = None;
+                self.band = None;
+                if !moved {
+                    if click.is_some() || !editor.state().selection.is_empty() {
+                        self.perform_action(editor, view::click_action(click, additive));
+                    }
+                    return;
+                }
+                let Some(view) = self.view(editor) else {
+                    return;
+                };
+                let world = self.shown(editor);
+                let locked = &editor.state().locked;
+                let mut ids = self.flat_view.borrow().inside(&view, locked, [start, p]);
+                let within = |v: f32, i: usize| start[i].min(p[i]) <= v && v <= start[i].max(p[i]);
+                for (id, at) in &self.bare(&view, &world) {
+                    let at = view.project(at.translation);
+                    if at.is_some_and(|at| within(at[0], 0) && within(at[1], 1))
+                        && !locked.contains(id)
+                    {
+                        ids.push(id.clone());
+                    }
+                }
+                let mode = if additive {
+                    SelectMode::Add
+                } else {
+                    SelectMode::Replace
+                };
+                self.perform_action(editor, EditorAction::Select { ids, mode });
+            }
             Drag::Camera { pan, start, button } => {
                 let height = self.viewport_rect().map_or(600.0, |r| r.height);
                 let action = view::camera_drag(
@@ -2290,9 +2571,27 @@ impl Workbench {
                 return None;
             }
             let world = self.shown(editor);
-            view::Gizmo::for_editor(editor, &view, &world)?.hit(&view, p)
+            self.gizmo(editor, &view, &world)?.hit(&view, p)
         })();
         self.hot = hot;
+        self.over = (|| {
+            let view = self.view(editor)?;
+            let p = self.pointer(input)?;
+            let state = editor.state();
+            if hot.is_some()
+                || view.mode != ViewMode::TwoD
+                || state.tool.is_some()
+                || self.context.is_some()
+                || plays_in_view(&state.play)
+                || !view.rect.contains(Vec2::new(p[0], p[1]))
+                || self.ui_view.borrow().pick(p, &state.locked).is_some()
+            {
+                return None;
+            }
+            let flat = self.flat_view.borrow();
+            let here = flat.at(&view, &state.locked, p);
+            here.first().map(|id| (*id).to_owned())
+        })();
     }
 
     fn handle(&mut self, editor: &mut Editor, event: &UiEvent, modifiers: quasar_ui::Modifiers) {
@@ -2509,7 +2808,7 @@ impl Workbench {
             }
             PointerButton::Primary => {
                 let world = self.world(editor);
-                if let Some(g) = view::Gizmo::for_editor(editor, &view, &world)
+                if let Some(g) = self.gizmo(editor, &view, &world)
                     && let Some(handle) = g.hit(&view, p)
                 {
                     self.drag = Some(Drag::Gizmo(g.begin(handle, p)));
@@ -2517,6 +2816,10 @@ impl Workbench {
                 }
                 let additive = modifiers.shift || modifiers.control;
                 if self.press_ui(editor, p, additive) {
+                    return;
+                }
+                if view.mode == ViewMode::TwoD {
+                    self.press_flat(editor, &view, p, additive);
                     return;
                 }
                 let picked = view::pick(&view, &world, &editor.state().locked, p);
@@ -3750,6 +4053,13 @@ fn gizmo_mode(mode: GizmoMode) -> EditorAction {
 }
 
 /// The pointer over an edge or a corner of a UI part.
+/// The gizmo's settings, with snapping the other way round while Ctrl is held.
+fn snapping(editor: &Editor, held: quasar_ui::Modifiers) -> crate::GizmoState {
+    let mut gizmo = editor.state().gizmo;
+    gizmo.snap ^= held.control;
+    gizmo
+}
+
 fn edge_cursor(edges: crate::ui_view::UiEdges) -> CursorHint {
     match edges {
         [_, 0] => CursorHint::ResizeHorizontal,

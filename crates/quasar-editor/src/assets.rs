@@ -97,6 +97,17 @@ pub fn tile_width(path: &Path) -> Option<u32> {
     u32::try_from(width.as_u64()?).ok().filter(|w| *w > 0)
 }
 
+/// How wide and high the tile map at `path` is, for tiles one wide.
+pub fn map_shape(path: &Path) -> Option<[f32; 2]> {
+    let map: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let get = |names: [&str; 2]| {
+        let value = names.iter().find_map(|n| map.get(n))?.as_f64()?;
+        Some(value as f32).filter(|v| *v > 0.0)
+    };
+    let shape = get(["tile_height", "tileheight"])? / get(["tile_width", "tilewidth"])?;
+    Some([get(["width"; 2])?, get(["height"; 2])? * shape])
+}
+
 /// An animation clip in a model file.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Clip {

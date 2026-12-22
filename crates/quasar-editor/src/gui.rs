@@ -834,6 +834,7 @@ impl WorkbenchView {
                 camera: crate::scene_view::camera_override(&view, target.size()),
                 world: &world,
                 ui: bench.ui_preview(),
+                size: bench.size_preview(),
                 wait: self.still,
             };
             // Without a game renderer the target only holds the solids,
@@ -846,6 +847,7 @@ impl WorkbenchView {
             if let Some(renderer) = layer.renderer.as_mut() {
                 commands.extend(renderer.render(gpu, target.target(), &frame)?);
                 bench.set_ui_view(renderer.ui());
+                bench.set_flat_view(renderer.flat());
                 bench.set_loading(renderer.is_loading());
             }
             if !solids.is_empty() {
@@ -1036,16 +1038,7 @@ impl WorkbenchView {
                     p.paint(canvas, &view, editor, &world);
                 }
                 draw_view_paint_with(canvas, &tool_paint, &mut |f| images.get(textures, f));
-                let mut overlay = crate::outlines::paint(editor, &view, &world);
-                overlay.extend(crate::view::markers(
-                    &view,
-                    editor.live_scene().unwrap_or(editor.scene()),
-                    &world,
-                    &editor.state().selection,
-                ));
-                if let Some(g) = crate::view::Gizmo::for_editor(editor, &view, &world) {
-                    overlay.extend(g.paint(&view, bench.hot()));
-                }
+                let mut overlay = bench.overlay_paint(editor, &view, &world);
                 overlay.extend(bench.ui_view().paint(&editor.state().selection));
                 draw_view_paint(canvas, &overlay);
                 if let Some(problem) = &problem {
