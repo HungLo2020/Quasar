@@ -842,6 +842,13 @@ inspector, because the other fields don't count then.
 | `material.new {path, like?, node?}` | writes a new material from an example, or from what a node looks like, which then uses the file |
 | `material.set {path?, color?, metal?, roughness?, ...}` | changes any fields of a material |
 
+### Animations of models
+
+A model with clips gets an `Animation` when it is added. Choose the clip in the inspector,
+and press **Preview** there to see it move in the viewport. Change the clip, its speed or
+looping meanwhile, and press **Stop preview** when you have seen enough. The scene and the
+game don't change by it. For scripts: `animation.preview {node?, play?}`.
+
 ### Particle effects
 
 Right-click in Assets and choose **New particle effect…**, and pick an example to start

@@ -17,13 +17,16 @@ use crate::flat::{FlatKind, FlatPart, FlatSize, FlatView, around};
 use crate::ui_view::{UiMove, UiPart, UiView};
 use crate::view::ViewCamera;
 use crate::xform::Xform;
-use quasar_components::render::{Camera, PreviewEye, Projection, Sprite, Text};
+use quasar_components::render::{
+    Animation, AnimationState, Camera, Mesh, PreviewEye, Projection, Shape, Sprite, Text,
+};
 use quasar_components::ui::UiPlace;
 use quasar_components::{GlobalTransform, InLevel, TileMap, Transform, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::{Affine3A, Mat4, Quat, Vec3};
 use quasar_render_graph::runtime::{Extracted, RenderSetup};
+use quasar_render_graph::standard::Models;
 use quasar_render_graph::{CameraOverride, Composer};
 use quasar_runtime::{App, Extract, WindowSize};
 use quasar_scene::ecs::SceneId;
@@ -216,6 +219,8 @@ pub struct GameViewport {
     play: Option<crate::play::PlayFrame>,
     /// The scene's nodes and their entities.
     entities: BTreeMap<String, Entity>,
+    /// Those whose model moves, see [`Editor::animated`].
+    moving: Vec<Entity>,
     /// The `UiPlace` a UI drag previews over, to put it back.
     moved: Option<(Entity, Option<UiPlace>)>,
     ui: UiView,
@@ -254,6 +259,7 @@ impl GameViewport {
             key: None,
             play: None,
             entities: BTreeMap::new(),
+            moving: Vec::new(),
             moved: None,
             ui: UiView::default(),
             sized: None,
@@ -547,6 +553,58 @@ impl GameViewport {
         }
     }
 
+    /// Poses the models that are watched ([`Editor::animated`]), and lets
+    /// those of `before` rest that no longer are. Returns the watched ones.
+    fn animate(
+        world: &mut World,
+        editor: &Editor,
+        entities: &BTreeMap<String, Entity>,
+        before: &[Entity],
+    ) -> Vec<Entity> {
+        /// How long a clip that doesn't loop waits before it starts over.
+        const PAUSE: f32 = 0.7;
+        for entity in before {
+            if let Some(mut state) = world.get_mut::<AnimationState>(*entity) {
+                *state = AnimationState::default();
+            }
+        }
+        let Some(models) = world.get_resource::<Models>().cloned() else {
+            return Vec::new();
+        };
+        let mut moving = Vec::new();
+        for (id, since) in editor.animated() {
+            let Some(&entity) = entities.get(id) else {
+                continue;
+            };
+            let (Some(mesh), Some(animation)) =
+                (world.get::<Mesh>(entity), world.get::<Animation>(entity))
+            else {
+                continue;
+            };
+            let Shape::Model(path) = &mesh.shape else {
+                continue;
+            };
+            let model = models.get(path).ok();
+            let length = |clip: &str| model.as_ref().and_then(|m| m.duration(clip));
+            let mut animation = animation.clone();
+            animation.playing = true;
+            let mut seconds = since.elapsed().as_secs_f32();
+            if !animation.looping
+                && animation.speed != 0.0
+                && let Some(length) = length(&animation.clip)
+            {
+                seconds %= length / animation.speed.abs() + PAUSE;
+            }
+            let mut state = AnimationState::default();
+            state.advance(&animation, seconds, length);
+            if let Some(mut now) = world.get_mut::<AnimationState>(entity) {
+                *now = state;
+                moving.push(entity);
+            }
+        }
+        moving
+    }
+
     /// Runs the game's `Extract` for the editor's camera.
     fn extract(
         &mut self,
@@ -559,6 +617,7 @@ impl GameViewport {
         };
         let world = app.world_mut();
         Self::write_globals(world, frame.world);
+        self.moving = Self::animate(world, frame.editor, &self.entities, &self.moving);
         // The UI fits the viewport as it fits the game's window.
         let (width, height) = target.size();
         let pixels = width as f32 / frame.view.rect.width.max(1.0);
@@ -693,6 +752,54 @@ mod tests {
     use super::*;
     use crate::{CameraState, ViewMode};
     use quasar_ui::Rect;
+
+    #[test]
+    fn a_watched_model_moves_and_rests_again() {
+        let models = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../quasar-assets/tests/fixtures"
+        );
+        let mut world = World::new();
+        world.insert_resource(Models::new(models.into()));
+        let bar = |clip: &str, looping| {
+            let shape = Shape::Model("skinned_bar.gltf".into());
+            let animation = Animation {
+                looping,
+                // A game that starts it later.
+                playing: false,
+                ..Animation::new(clip)
+            };
+            let mesh = Mesh {
+                shape,
+                ..Mesh::default()
+            };
+            (mesh, animation)
+        };
+        let entities: BTreeMap<String, Entity> = [
+            ("bar".to_owned(), world.spawn(bar("bend", true)).id()),
+            ("once".to_owned(), world.spawn(bar("bend", false)).id()),
+            ("other".to_owned(), world.spawn(bar("bend", true)).id()),
+        ]
+        .into();
+        let scene = quasar_scene::Scene::new("level");
+        let mut editor = Editor::new(scene, Arc::new(crate::OpenSchema), models).unwrap();
+        editor.animate("bar", true);
+        editor.animate("once", true);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let moving = GameViewport::animate(&mut world, &editor, &entities, &[]);
+        assert_eq!(moving, [entities["bar"], entities["once"]]);
+        let time = |world: &World, id: &str| {
+            let state = world.get::<AnimationState>(entities[id]).unwrap();
+            (state.time, state.duration > 0.0)
+        };
+        assert!(time(&world, "bar").0 >= 0.03 && time(&world, "bar").1);
+        assert!(time(&world, "once").0 >= 0.03);
+        assert_eq!(time(&world, "other"), (0.0, false));
+        editor.animate("bar", false);
+        let moving = GameViewport::animate(&mut world, &editor, &entities, &moving);
+        assert_eq!(moving, [entities["once"]]);
+        assert_eq!(time(&world, "bar"), (0.0, false));
+    }
 
     /// The matrices put world points on the same pixels as the overlay.
     #[test]

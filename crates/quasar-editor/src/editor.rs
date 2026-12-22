@@ -161,6 +161,8 @@ pub struct Editor {
     /// Why the last play ended by itself, if it did.
     play_error: Option<String>,
     play_starting: bool,
+    /// See [`Editor::animated`].
+    animated: BTreeMap<String, std::time::Instant>,
     /// See [`Editor::try_out`].
     trying: bool,
     play_states: Vec<PlayStates>,
@@ -226,6 +228,7 @@ impl Editor {
             process_play: None,
             play_error: None,
             play_starting: false,
+            animated: BTreeMap::new(),
             trying: false,
             play_states: Vec::new(),
             #[cfg(any(feature = "voxel", feature = "terrain"))]
@@ -632,6 +635,23 @@ impl Editor {
         self.session.clear_redo();
         self.revision += 1;
         Ok(json!({"path": path}))
+    }
+
+    /// The nodes whose model moves in the viewport while the scene is edited,
+    /// and since when.
+    pub fn animated(&self) -> &BTreeMap<String, std::time::Instant> {
+        &self.animated
+    }
+
+    /// Lets the model of `node` move in the viewport, from the start of its
+    /// clip, or rest again.
+    pub fn animate(&mut self, node: &str, play: bool) {
+        if play {
+            (self.animated).insert(node.to_owned(), std::time::Instant::now());
+        } else {
+            self.animated.remove(node);
+        }
+        self.revision += 1;
     }
 
     /// Shows what `request` would change in a document, for as long as a

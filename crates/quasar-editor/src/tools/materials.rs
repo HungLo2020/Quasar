@@ -349,7 +349,7 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
         let new = json!({"path": "materials/new.material.json", "like": "plain", "node": null});
         return vec![
             PanelItem::heading("Materials"),
-            PanelItem::text("Double-click a .material.json in Assets to edit it here,"),
+            PanelItem::text("Double-click one in Assets to change it,"),
             PanelItem::text("or make one:"),
             PanelItem::ask("New material…", act("material.new", new)),
         ];

@@ -6042,6 +6042,11 @@ fn opens_code(request: &ActionRequest) -> bool {
 
 /// Whether something in the scene moves although nothing is played.
 fn moving(editor: &Editor) -> bool {
+    // One that was renamed or deleted is not watched any more.
+    let there = |id: &String| id.contains('/') || editor.scene().node(id).is_some();
+    if editor.animated().keys().any(there) {
+        return true;
+    }
     let hidden = crate::view::id_set(&editor.state().hidden);
     (editor.scene().nodes.iter())
         .filter(|n| !hidden.contains(n.id.as_str()))

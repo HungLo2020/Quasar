@@ -1547,6 +1547,40 @@ fn materials_are_made_in_the_window() {
     assert_eq!((read.material.tiles, read.color[1]), ([3.0, 1.0], 0.5));
 }
 
+#[test]
+fn a_model_plays_its_animation_while_it_is_edited() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut editor = art_editor(dir.path());
+    (editor.add_plugin(quasar_editor::tools::clips::ClipsPlugin)).unwrap();
+    let mut p = Person::with(editor);
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+    let fox = json!({"id": "fox", "components": {"Transform": {}, "Animation": {},
+        "Mesh": {"shape": {"model": "ship.glb"}}}});
+    act("node.create", fox).unwrap();
+    let hero =
+        json!({"id": "hero", "components": {"Transform": {}, "Animation": {}, "Sprite": {}}});
+    act("node.create", hero).unwrap();
+    // A sprite plays by itself.
+    assert!(act("animation.preview", json!({"node": "hero"})).is_err());
+    assert!(act("animation.preview", json!({"node": "nobody"})).is_err());
+    act("select", json!({"ids": ["hero"]})).unwrap();
+    p.wait();
+    assert!(p.bench.part("button:Preview").is_none());
+    let select = ActionRequest::new("select", json!({"ids": ["fox"]}));
+    p.editor.perform(select).unwrap();
+    p.wait();
+    let steps = p.editor.session().undo_len();
+    p.click("button:Preview");
+    assert!(p.editor.animated().contains_key("fox"));
+    // The window goes on drawing.
+    let key = p.bench.paint_key(&p.editor);
+    std::thread::sleep(std::time::Duration::from_millis(70));
+    assert_ne!(p.bench.paint_key(&p.editor), key);
+    p.click("button:Stop preview");
+    assert!(p.editor.animated().is_empty());
+    assert_eq!(p.editor.session().undo_len(), steps);
+}
+
 /// Two boxes and a light in a project with art, the first box selected.
 fn boxes(dir: &std::path::Path) -> Person {
     let mut p = Person::with(art_editor(dir));

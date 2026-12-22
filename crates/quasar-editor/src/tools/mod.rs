@@ -7,6 +7,7 @@
 //! | `sound` | `sounds::SoundsPlugin` | listening to sound files while editing |
 //! | `tools` | `particles::ParticlesPlugin` | particle effects (`.particles.json`): what they look like and how they move |
 //! | `tools` | `materials::MaterialsPlugin` | materials that many things share (`.material.json`): color, metal, roughness, bumps, glow |
+//! | `tools` | `clips::ClipsPlugin` | watching the animations of models while editing |
 //! | `content` | `content::ContentPlugin` | the game's own tables (`quasar_systems::content`): lists them, places kinds |
 //! | `voxel` | `voxel::VoxelPlugin` | block worlds (`VoxelWorld`) and `quasar-voxel-world` structures (`.structure.json`): place, remove, fill, sculpt, copy, stamp |
 //! | `terrain` | `terrain::TerrainPlugin` | landscapes (`Terrain`) and what grows on them (`Foliage`): sculpt, paint, cut holes, sow, clear |
@@ -23,6 +24,8 @@ use serde_json::Value;
 
 #[cfg(feature = "brush")]
 pub mod brush;
+#[cfg(feature = "tools")]
+pub mod clips;
 #[cfg(feature = "content")]
 pub mod content;
 #[cfg(feature = "tools")]
@@ -57,6 +60,8 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
     editor.add_plugin(sprites::SpritesPlugin)?;
     #[cfg(feature = "tools")]
     editor.add_plugin(particles::ParticlesPlugin)?;
+    #[cfg(feature = "tools")]
+    editor.add_plugin(clips::ClipsPlugin)?;
     #[cfg(feature = "tools")]
     if editor.schema().known("Material") {
         editor.add_plugin(materials::MaterialsPlugin)?;
