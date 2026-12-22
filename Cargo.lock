@@ -4186,6 +4186,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "quasar-machines"
+version = "0.2.66"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "quasar-math"
 version = "0.2.66"
 dependencies = [
