@@ -116,3 +116,39 @@ fn water_moves() {
     assert_eq!(grid.frame(set, tile, 700), 4);
     assert_eq!(grid.frame(set, 0, 700), 0);
 }
+
+/// Maps read as if written by hand, and may use pictures of other folders.
+#[test]
+fn saved_maps_are_easy_to_read() {
+    let map = |image: &str| {
+        serde_json::json!({
+            "quasar_version": 1, "tile_width": 8, "tile_height": 8, "width": 3, "height": 2,
+            "tilesets": [{"first_gid": 1, "name": "cave", "image": image, "image_width": 20,
+                "image_height": 9, "tile_width": 8, "tile_height": 8, "columns": 2, "tile_count": 2,
+                "tiles": {"1": {"properties": [{"name": "solid", "type": "bool", "value": true}]}}}],
+            "layers": [{"id": 1, "name": "ground", "content": {"kind": "tiles", "chunks": [
+                {"x": 0, "y": 0, "width": 3, "height": 2, "cells": [1, 2, 0, 2, 2, 1]}]}}]
+        })
+        .to_string()
+    };
+    let dir = std::env::temp_dir().join(format!("quasar-maps-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    let file = dir.join("maps").join("a.tilemap.json");
+    std::fs::write(&file, map("../art/cave.png")).unwrap();
+    let root = quasar_tilemap::AssetRoot::within(&dir, dir.join("maps")).unwrap();
+    let load = |file| quasar_tilemap::load_from(&root, file);
+    let loaded = load(&file).unwrap();
+    let text = String::from_utf8(loaded.canonical_json().unwrap()).unwrap();
+    assert!(
+        text.contains("[\n              1, 2, 0,\n              2, 2, 1\n"),
+        "{text}"
+    );
+    assert!(text.contains("\"parallax\": [1.0, 1.0]"), "{text}");
+    std::fs::write(&file, &text).unwrap();
+    assert_eq!(load(&file).unwrap(), loaded);
+    // Not from its folder alone, nor out of the asset folder.
+    assert!(quasar_tilemap::load(&file).is_err());
+    std::fs::write(&file, map("../../cave.png")).unwrap();
+    assert!(load(&file).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}

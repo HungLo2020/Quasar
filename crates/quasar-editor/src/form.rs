@@ -64,6 +64,17 @@ pub struct Form {
 /// Arguments the window sets itself, never asked in a form.
 const HIDDEN: &[&str] = &["open", "reload", "wait"];
 
+/// Arguments that many actions have, in the order people expect them in.
+const ORDER: &[&str] = &[
+    "image",
+    "tile_width",
+    "tile_height",
+    "width",
+    "height",
+    "margin",
+    "spacing",
+];
+
 impl Form {
     /// A form for `action` from its argument schema. `None` when the action
     /// takes no arguments a form can ask for.
@@ -74,9 +85,13 @@ impl Form {
             .map(|r| r.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
         let mut fields = Vec::new();
-        // Required arguments first, in the schema's order.
+        // Required arguments first, in the order the action names them; the
+        // others as in `ORDER`, then by name.
         let mut keys: Vec<&String> = props.keys().collect();
-        keys.sort_by_key(|k| !required.contains(&k.as_str()));
+        keys.sort_by_key(|k| {
+            let at = |list: &[&str]| list.iter().position(|o| o == k).unwrap_or(list.len());
+            (at(&required), at(ORDER))
+        });
         for key in keys {
             if HIDDEN.contains(&key.as_str()) {
                 continue;
@@ -136,11 +151,15 @@ impl Form {
         if fields.is_empty() {
             return None;
         }
+        // The first sentence says what it does; the rest is for scripts.
+        let about = description.split(". ").next().unwrap_or_default();
+        let about = about.trim_end_matches('.');
+        let about = about.strip_suffix("; undoable").unwrap_or(about);
         Some(Self {
             action: action.to_owned(),
             title: title_of(action),
             button: title_of(action),
-            description: description.to_owned(),
+            description: about.to_owned(),
             fields,
             fixed: Map::new(),
             error: None,
@@ -171,6 +190,23 @@ impl Form {
                 }
                 FormKind::Bool => f.choice = usize::from(value == "true"),
                 _ => f.text = value.to_owned(),
+            }
+        }
+    }
+
+    /// Starts with `args`: a text goes into its field, to be changed. A node
+    /// is what the form is about, so it isn't asked for; nor is what is
+    /// null, which the action then works out.
+    pub fn fill(&mut self, args: &Map<String, Value>) {
+        for (key, value) in args {
+            match value {
+                Value::Null => self.fields.retain(|f| f.key != *key),
+                Value::String(text) if key != "node" => self.set(key, text),
+                Value::Bool(_) | Value::Number(_) => self.set(key, &value.to_string()),
+                _ => {
+                    self.fields.retain(|f| f.key != *key);
+                    self.fixed.insert(key.clone(), value.clone());
+                }
             }
         }
     }
@@ -292,6 +328,14 @@ fn label_of(key: &str) -> String {
 
 /// `code.component.new` → `New component`.
 fn title_of(action: &str) -> String {
+    match action {
+        "asset.sheet" => return "Cut into frames".into(),
+        "asset.rename" => return "Rename or move".into(),
+        "particles.new" => return "New particle effect".into(),
+        "tilemap.new" => return "New tile map".into(),
+        "tilemap.tileset.add" => return "Add tiles".into(),
+        _ => {}
+    }
     let parts: Vec<&str> = action.split('.').collect();
     let words: Vec<&str> = match parts.as_slice() {
         [.., noun, verb] if matches!(*verb, "new" | "open" | "save" | "add" | "create") => {
@@ -315,6 +359,23 @@ mod tests {
         assert_eq!(title_of("scene.open"), "Open scene");
         assert_eq!(title_of("camera.zoom"), "Camera zoom");
         assert_eq!(label_of("default_rust"), "Default rust");
+    }
+
+    #[test]
+    fn a_form_starts_with_what_is_known() {
+        let schema = json!({"properties": {
+            "path": {"type": "string"}, "node": {"type": "string"},
+            "like": {"type": "string", "enum": ["fire", "rain"]}, "flat": {"type": "boolean"}},
+            "required": ["path"]});
+        let about = "Writes an effect; undoable. More for scripts.";
+        let mut form = Form::for_action("particles.new", about, &schema).unwrap();
+        assert_eq!(form.description, "Writes an effect");
+        let args = json!({"path": "a.json", "node": "lamp", "like": "rain", "flat": null});
+        form.fill(args.as_object().unwrap());
+        let shown: Vec<&str> = form.fields.iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(shown, ["path", "like"]);
+        let sent = json!({"path": "a.json", "node": "lamp", "like": "rain"});
+        assert_eq!(form.args().unwrap(), sent);
     }
 
     #[test]

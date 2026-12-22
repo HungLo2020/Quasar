@@ -155,7 +155,8 @@ It is never required: a project made entirely in it is plain Rust, JSON and
 TOML that builds, runs and can be changed without it.
 Everything the window does is a named action that the command line, remote
 control, action scripts and an MCP server for AI agents can do too; play mode,
-an asset browser, domain tools (tile maps, block worlds and structures with sculpt, copy and stamp tools, brush maps,
+an asset browser, domain tools (tile maps, sprite sheets, particle effects, block worlds and structures
+with sculpt, copy and stamp tools, brush maps,
 animation clips) and plugins are included. Play runs the code you just wrote,
 and projects share their builds, so another one like it opens in seconds. See [docs/editor.md](docs/editor.md).
 Controller support is available through `quasar-input`'s optional
@@ -214,7 +215,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.70`, with workspace package versions set to `0.2.70`.
+release is `v0.2.71`, with workspace package versions set to `0.2.71`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain

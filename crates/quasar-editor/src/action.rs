@@ -106,6 +106,34 @@ pub enum EditorAction {
         #[serde(default)]
         parent: Option<String>,
     },
+    #[serde(rename = "prefab.save")]
+    PrefabSave {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        replace: bool,
+    },
+    #[serde(rename = "prefab.open")]
+    PrefabOpen {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    #[serde(rename = "prefab.close")]
+    PrefabClose {},
+    #[serde(rename = "prefab.unpack")]
+    PrefabUnpack {
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+    },
+    #[serde(rename = "prefab.apply")]
+    PrefabApply {
+        #[serde(default)]
+        id: Option<String>,
+    },
     #[serde(rename = "node.delete")]
     NodeDelete {
         #[serde(default)]
@@ -243,6 +271,8 @@ pub enum EditorAction {
     },
     #[serde(rename = "asset.rename")]
     AssetRename { from: String, to: String },
+    #[serde(rename = "asset.delete")]
+    AssetDelete { path: String },
     #[serde(rename = "asset.instance")]
     AssetInstance {
         path: String,
@@ -479,6 +509,9 @@ impl EditorAction {
                 | Self::NodeAdd { .. }
                 | Self::NodeRename { .. }
                 | Self::NodePaste { .. }
+                | Self::PrefabSave { .. }
+                | Self::PrefabUnpack { .. }
+                | Self::PrefabApply { .. }
                 | Self::NodeDelete { .. }
                 | Self::NodeDuplicate { .. }
                 | Self::NodeReparent { .. }
@@ -814,6 +847,43 @@ pub fn catalog() -> Vec<ActionInfo> {
             true,
         ),
         info(
+            "prefab.save",
+            "Makes a prefab of a node and all under it: writes them to the asset `path` (prefabs/ID.scene.json; a path that ends in / is a folder) and puts an instance of it in their place. Undo brings the nodes back and leaves the file.",
+            object(
+                json!({"id": {"type": "string"}, "path": {"type": "string"},
+                       "replace": {"type": "boolean", "description": "write over a file that is there"}}),
+                &[],
+            ),
+            true,
+        ),
+        info(
+            "prefab.open",
+            "Opens the prefab of a node, or the one at the asset `path`, to change it everywhere. Saves the open scene first.",
+            object(
+                json!({"id": {"type": "string"}, "path": {"type": "string"}}),
+                &[],
+            ),
+            false,
+        ),
+        info(
+            "prefab.close",
+            "Saves the prefab that prefab.open opened, and goes back to the scene before.",
+            object(json!({}), &[]),
+            false,
+        ),
+        info(
+            "prefab.unpack",
+            "Makes ordinary nodes of prefabs, with the changes made to them.",
+            object(json!({"ids": ids()}), &[]),
+            true,
+        ),
+        info(
+            "prefab.apply",
+            "Writes the changes that one instance has into its prefab, for all of them.",
+            object(json!({"id": {"type": "string"}}), &[]),
+            true,
+        ),
+        info(
             "node.delete",
             "Removes nodes and everything under them.",
             object(json!({"ids": ids()}), &[]),
@@ -1035,6 +1105,12 @@ pub fn catalog() -> Vec<ActionInfo> {
                 &["from", "to"],
             ),
             true,
+        ),
+        info(
+            "asset.delete",
+            "Deletes an asset file: moves it to `.quasar/trash` in the project, and says how many places in scenes still use it.",
+            object(json!({"path": {"type": "string"}}), &["path"]),
+            false,
         ),
         info(
             "asset.instance",

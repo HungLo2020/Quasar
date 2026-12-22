@@ -229,7 +229,19 @@ impl Workbench {
                     keep_local: false,
                 },
             ),
-            None if drag.active => {}
+            None if drag.active => {
+                let at = Vec2::new(p[0], p[1]);
+                if self.part("assets").is_some_and(|r| r.contains(at)) {
+                    let folder = editor.state().asset_folder.trim_matches('/');
+                    let path = (!folder.is_empty()).then(|| format!("{folder}/"));
+                    let save = EditorAction::PrefabSave {
+                        id: None,
+                        path,
+                        replace: false,
+                    };
+                    self.perform_action(editor, save);
+                }
+            }
             None => {
                 if let Some(id) = drag.click {
                     self.select(editor, vec![id], SelectMode::Replace);
@@ -402,6 +414,36 @@ impl Workbench {
                 MenuItem::new("Delete", act_text(EditorAction::NodeDelete { ids: None }))
                     .shortcut("Del")
                     .icon("delete"),
+            ]);
+            let node = state.primary().and_then(|id| editor.scene().node(id));
+            if node.is_some_and(|n| n.instance.is_some()) {
+                let open = EditorAction::PrefabOpen {
+                    id: None,
+                    path: None,
+                };
+                items.extend([
+                    MenuItem::new("Open prefab", act_text(open))
+                        .icon("open")
+                        .separated(),
+                    MenuItem::new(
+                        "Unpack prefab",
+                        act_text(EditorAction::PrefabUnpack { ids: None }),
+                    ),
+                ]);
+            } else {
+                let save = EditorAction::PrefabSave {
+                    id: None,
+                    path: None,
+                    replace: false,
+                };
+                items.push(
+                    MenuItem::new("Save as prefab", act_text(save))
+                        .icon("package")
+                        .enabled(ids.len() == 1)
+                        .separated(),
+                );
+            }
+            items.extend([
                 MenuItem::new("Focus", act_text(EditorAction::CameraFocus { ids: None }))
                     .shortcut("F")
                     .separated(),

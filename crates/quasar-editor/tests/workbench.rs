@@ -850,7 +850,11 @@ fn models_and_pictures_are_placed_by_dragging() {
     // A project that says how big a pixel is gets its pictures that size.
     let project = "pixels_per_unit = 32\npixel_art = true";
     let project = quasar_editor::Project::from_toml(dir.path(), project).unwrap();
+    let cameras = |n: &quasar_scene::Node| n.components.contains_key("Camera");
+    assert!(!p.editor.scene().nodes.iter().any(cameras));
     p.editor.set_pictures(project.pictures);
+    // It is a flat game, so its scenes start in the 2D view.
+    assert_eq!(p.editor.state().camera.mode, ViewMode::TwoD);
     for (file, id) in [("sign.png", "small"), ("sign.sprites.json", "frame")] {
         let add = json!({"path": file, "id": id});
         p.editor
@@ -1149,6 +1153,253 @@ fn particles_keep_the_window_going() {
     assert_eq!(a, b);
 }
 
+/// A picture becomes a sheet with clips, by pointer and keys alone.
+#[cfg(feature = "tools")]
+#[test]
+fn sprite_sheets_are_made_in_the_window() {
+    use quasar_editor::tools::sprites::{SheetDoc, SpritesPlugin};
+    let dir = tempfile::tempdir().unwrap();
+    let mut editor = art_editor(dir.path());
+    editor.add_plugin(SpritesPlugin).unwrap();
+    let mut p = Person::with(editor);
+    p.screen = Rect::new(0.0, 0.0, 1800.0, 1800.0);
+    p.wait();
+    let choose = |p: &mut Person, asset: &str, item: &str| {
+        let at = p.at(asset);
+        p.press(at, PointerButton::Secondary);
+        p.release(at, PointerButton::Secondary);
+        let at = p.bench.menu_item_point(item).expect(item);
+        p.click_at(at);
+    };
+    choose(&mut p, "asset:sign.png", "Cut into frames…");
+    // The form comes with a guess: squares as high as the strip.
+    p.click("button:form submit");
+    let sheet = |p: &Person| {
+        let (_, doc) = p.editor.active_as::<SheetDoc>().expect("a sheet is open");
+        doc.sheet.clone()
+    };
+    assert_eq!(sheet(&p).frame, [32, 32]);
+
+    // Smaller frames: the clip of all frames stays one.
+    p.type_into("field:sprites.frames:width", "16");
+    p.type_into("field:sprites.frames:height", "16");
+    assert_eq!(sheet(&p).clips[0].1.frames, [0, 1, 2, 3, 4, 5, 6, 7]);
+
+    // A clip of three frames, one of which tells the game something.
+    p.click("button:+ Clip");
+    p.type_into("field:sprites.clip.set:name", "run");
+    p.type_into("field:sprites.clip.set:fps", "12");
+    p.click("tile:sprites.frame.add:5");
+    p.click("tile:sprites.frame.add:6");
+    p.type_into("field:sprites.frame.set:event", "step");
+    p.click("button:Earlier");
+    let run = |p: &Person| sheet(p).clips[1].clone();
+    let (name, clip) = run(&p);
+    assert_eq!((name.as_str(), clip.fps), ("run", 12.0));
+    assert_eq!(clip.frames, [0, 6, 5]);
+    assert_eq!(clip.events.get(&1).map(String::as_str), Some("step"));
+
+    // Times, and taking a frame out.
+    p.type_into("field:sprites.frame.set:seconds", "0.5");
+    assert_eq!(run(&p).1.times.len(), 3);
+    p.click("button:Remove frame");
+    let clip = run(&p).1;
+    assert_eq!((clip.frames.len(), clip.times.len()), (2, 1));
+    assert!(clip.events.is_empty());
+    p.key("ctrl+z");
+    assert_eq!(run(&p).1.frames, [0, 6, 5]);
+
+    // The file reads as if written by hand.
+    p.click("button:Save");
+    let text = std::fs::read_to_string(dir.path().join("sign.sprites.json")).unwrap();
+    assert!(text.contains("\"frame\": [16, 16]"), "{text}");
+    assert!(text.contains("\"all\": { \"frames\": [0, 1, 2, 3, 4, 5, 6, 7] }"));
+    assert!(text.contains("\"run\": { \"frames\": [0, 6, 5], \"fps\": 12, \"times\""));
+    let read: quasar_components::SpriteSheet = serde_json::from_str(&text).unwrap();
+    assert_eq!(read, sheet(&p));
+
+    // Onto a node that shows something else.
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+    act("asset.instance", json!({"path": "sign.png", "id": "hero"})).unwrap();
+    act("sprites.use", json!({"clip": "run"})).unwrap();
+    // What can't be is refused, and changes nothing.
+    assert!(act("sprites.frames", json!({"width": 100})).is_err());
+    assert!(act("sprites.frame.add", json!({"frame": 8})).is_err());
+    assert!(act("sprites.clip.add", json!({"name": "run"})).is_err());
+    assert_eq!(
+        p.editor.scene().get("hero:Sprite.image"),
+        Some(&json!("sign.sprites.json"))
+    );
+    assert_eq!(
+        p.editor.scene().get("hero:Animation.clip"),
+        Some(&json!("run"))
+    );
+
+    // A deleted file is kept aside, and says what still needs it.
+    let delete = ActionRequest::new("asset.delete", json!({"path": "sign.sprites.json"}));
+    let gone = p.editor.perform(delete).unwrap();
+    assert_eq!(gone["uses"], 1);
+    assert!(!dir.path().join("sign.sprites.json").exists());
+    let kept = dir.path().join(gone["moved_to"].as_str().unwrap());
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), text);
+}
+
+#[cfg(all(feature = "tools", feature = "tilemap"))]
+#[test]
+fn tile_maps_are_made_in_the_window() {
+    use quasar_editor::tools::tilemap::{Place, TileMapDoc, TilemapPlugin, tile_of};
+    let dir = tempfile::tempdir().unwrap();
+    let mut editor = art_editor(dir.path());
+    editor.add_plugin(TilemapPlugin).unwrap();
+    let mut p = Person::with(editor);
+    p.screen = Rect::new(0.0, 0.0, 1800.0, 1800.0);
+    p.wait();
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+
+    // A map in a folder, with tiles of a picture outside of it.
+    let args =
+        json!({"path": "levels/one", "image": "sign.png", "tile_width": 16, "tile_height": 16});
+    let made = act("tilemap.new", args.clone()).unwrap();
+    assert_eq!(made["path"], "levels/one.tilemap.json");
+    assert!(act("tilemap.new", args).is_err(), "never over another");
+    act(
+        "asset.instance",
+        json!({"path": made["path"], "id": "level"}),
+    )
+    .unwrap();
+    act("select", json!({"ids": ["level"]})).unwrap();
+    act("tilemap.edit", json!({})).unwrap();
+    act("panel.open", json!({"panel": "Tiles"})).unwrap();
+    p.wait();
+    let map = |p: &Person| {
+        let (_, doc) = p.editor.active_as::<TileMapDoc>().expect("a map is open");
+        assert!(doc.images.iter().all(Option::is_some));
+        doc.map.clone()
+    };
+    assert_eq!(map(&p).tilesets[0].image, "../sign.png");
+    assert_eq!(map(&p).tilesets[0].tile_count, 8);
+
+    // Which tiles are solid is a click on them.
+    p.click("button:Solid");
+    p.click("tile:tilemap.property:3");
+    let solid = |p: &Person| {
+        let tiles = &map(p).tilesets[0].tiles;
+        tiles.get(&2).is_some_and(|t| !t.properties.is_empty())
+    };
+    assert!(solid(&p));
+    p.click("tile:tilemap.property:3");
+    assert!(!solid(&p));
+    p.click("tile:tilemap.property:3");
+    p.click("button:Paint with");
+    p.click("tile:tool.set:3");
+
+    // A second layer, renamed.
+    p.click("button:+ Tile layer");
+    assert_eq!(map(&p).layers.len(), 2);
+    p.type_into("field:tilemap.layer:name", "back");
+    let names: Vec<String> = map(&p).layers.iter().map(|l| l.name.clone()).collect();
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&"back".to_owned()), "{names:?}");
+
+    // The brush works where the node has the map: here tiles are half as
+    // large and the map is moved.
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+    act(
+        "edit",
+        json!({"op": "set_field", "address": "level:TileMap.tile_size", "value": 0.5}),
+    )
+    .unwrap();
+    act(
+        "edit",
+        json!({"op": "set_field", "address": "level:Transform.translation", "value": [10.0, 4.0, 0.0]}),
+    )
+    .unwrap();
+    let place = Place::of(&p.editor);
+    assert_eq!(place.node.as_deref(), Some("level"));
+    let tile = tile_of(&place, ViewMode::TwoD, [11.2, 3.9, 0.0]);
+    assert_eq!(tile, [2, 0]);
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+    act("tilemap.paint", json!({"cells": [[2, 0], [3, 0]]})).unwrap();
+
+    // Tiles in use stay; others can go.
+    act("tilemap.tileset.add", json!({"image": "sign.png"})).unwrap();
+    assert!(act("tilemap.tileset.remove", json!({"tileset": 0})).is_err());
+    act("tilemap.tileset.remove", json!({"tileset": 1})).unwrap();
+    act("doc.save", json!({})).unwrap();
+    let text = std::fs::read_to_string(dir.path().join("levels/one.tilemap.json")).unwrap();
+    assert!(text.lines().all(|l| l.len() < 200), "{text}");
+}
+
+#[cfg(feature = "tools")]
+#[test]
+fn particle_effects_are_made_in_the_window() {
+    use quasar_editor::tools::particles::{EffectDoc, ParticlesPlugin};
+    let dir = tempfile::tempdir().unwrap();
+    let mut editor = art_editor(dir.path());
+    editor.add_plugin(ParticlesPlugin).unwrap();
+    let mut p = Person::with(editor);
+    p.screen = Rect::new(0.0, 0.0, 1400.0, 2400.0);
+    p.wait();
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+
+    // An effect that is made on a node moves into a file.
+    act("view.mode", json!({"mode": "two_d"})).unwrap();
+    let own = json!({"id": "lamp", "components": {"Transform": {}, "Particles": {"effect": {"rate": 7.0}}}});
+    act("node.create", own).unwrap();
+    let new = json!({"path": "effects/lamp", "node": "lamp"});
+    act("particles.new", new).unwrap();
+    let file = p.editor.scene().get("lamp:Particles.file");
+    assert_eq!(file, Some(&json!("effects/lamp.particles.json")));
+    let file = dir.path().join("effects/lamp.particles.json");
+    let read = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(read, "{\n  \"rate\": 7\n}\n");
+
+    // One from an example is made for the view that is open.
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+    act("particles.new", json!({"path": "fire", "like": "fire"})).unwrap();
+    act("doc.open", json!({"path": "fire.particles.json"})).unwrap();
+    act("panel.open", json!({"panel": "Particles"})).unwrap();
+    p.wait();
+    let parts = |p: &Person| {
+        let (_, doc) = p
+            .editor
+            .active_as::<EffectDoc>()
+            .expect("an effect is open");
+        doc.parts.clone()
+    };
+    assert!(parts(&p).len() == 3 && parts(&p).iter().all(|e| e.flat));
+    p.click("button:Part 2");
+    p.type_into("field:particles.set:rate", "12.5");
+    assert_eq!(parts(&p)[1].rate, 12.5);
+    let colors = parts(&p)[1].colors.len();
+    p.click("button:+ Color");
+    assert_eq!(parts(&p)[1].colors.len(), colors + 1);
+    p.click("button:Behind");
+    assert_eq!(parts(&p)[0].rate, 12.5);
+    p.click("button:Remove part");
+    assert!(parts(&p).len() == 2 && parts(&p).iter().all(|e| e.rate != 12.5));
+    p.key("ctrl+z");
+    assert_eq!(parts(&p).len(), 3);
+
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+    let color = json!({"at": 0, "color": [1.0, 0.5, 0.0, 1.0]});
+    act("particles.color.set", color).unwrap();
+    // What can't be is refused.
+    assert!(act("particles.set", json!({"part": 3, "rate": 1})).is_err());
+    assert!(act("particles.set", json!({"life": [1]})).is_err());
+    assert!(act("particles.color.remove", json!({"at": 99})).is_err());
+    assert!(act("particles.new", json!({"path": "fire"})).is_err());
+    assert!(act("particles.new", json!({"path": "x", "like": "soup"})).is_err());
+    assert_eq!(parts(&p)[0].colors[0], [1.0, 0.5, 0.0, 1.0]);
+
+    // It reads back as it is.
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+    act("doc.save", json!({})).unwrap();
+    act("doc.close", json!({"path": "fire.particles.json"})).unwrap();
+    act("doc.open", json!({"path": "fire.particles.json"})).unwrap();
+    assert_eq!(parts(&p)[0].rate, 12.5);
+}
+
 /// Two boxes and a light in a project with art, the first box selected.
 fn boxes(dir: &std::path::Path) -> Person {
     let mut p = Person::with(art_editor(dir));
@@ -1247,6 +1498,25 @@ fn colours_and_files_are_chosen_and_reset() {
         "{red}"
     );
     assert_eq!(red[3], json!(1.0));
+    // What is behind it stays as it is, also when the whole click comes at
+    // once.
+    let unlit = p.at("field:one:Mesh.unlit");
+    assert!(picker.contains(unlit));
+    p.click_at(unlit);
+    let both = ButtonState {
+        down: false,
+        pressed: true,
+        released: true,
+    };
+    p.frame(
+        UiInput {
+            pointer: Some(unlit),
+            ..UiInput::default()
+        }
+        .with_button(PointerButton::Primary, both),
+    );
+    p.frame(UiInput::default());
+    assert_eq!(get(&p, "one:Mesh.unlit"), None);
     // A click elsewhere closes it, and the button takes the colour back.
     p.click("viewport");
     assert!(!p.bench.picker_open());
@@ -1259,6 +1529,28 @@ fn colours_and_files_are_chosen_and_reset() {
     p.click("file:one:Mesh.texture");
     p.type_into("input:add", "si");
     assert_eq!(get(&p, "one:Mesh.texture"), Some(json!("sign.png")));
+    // A picture on a sprite that was a plain rectangle brings its size, and
+    // one undo takes both back.
+    let plain = json!({"id": "flat", "components": {"Transform": {}, "Sprite": {"tint": [0.2, 0.4, 1.0, 1.0]}}});
+    p.editor
+        .perform(ActionRequest::new("node.create", plain))
+        .unwrap();
+    p.frame(UiInput::default());
+    p.select_row("flat");
+    p.click("file:flat:Sprite.image");
+    p.type_into("input:add", "si");
+    assert_eq!(get(&p, "flat:Sprite.image"), Some(json!("sign.png")));
+    assert_eq!(get(&p, "flat:Sprite.size"), Some(json!([2.0, 1.0])));
+    assert_eq!(
+        get(&p, "flat:Sprite.tint"),
+        Some(json!([1.0, 1.0, 1.0, 1.0]))
+    );
+    p.key("ctrl+z");
+    assert_eq!(
+        get(&p, "flat:Sprite.tint"),
+        Some(json!([0.2, 0.4, 1.0, 1.0]))
+    );
+    p.select_row("one");
     p.click("file:one:Mesh.texture");
     p.key("escape");
     assert!(!p.bench.add_open());
@@ -1300,4 +1592,44 @@ fn components_are_copied_between_nodes() {
     assert_eq!(color, Some(json!([0.25, 0.8, 0.8, 1.0])));
     menu(&mut p, "Mesh", "Remove Mesh");
     assert!(p.editor.scene().get("two:Mesh").is_none());
+}
+
+#[test]
+fn a_prefab_is_changed_in_the_inspector_and_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = boxes(dir.path());
+    let level = json!({"path": dir.path().join("level.scene.json")});
+    p.editor
+        .perform(ActionRequest::new("scene.save", level))
+        .unwrap();
+    p.key("ctrl+z");
+    p.key("ctrl+shift+z");
+    // "Save as prefab" from the row's menu.
+    let row = p.bench.tree_row_point("one").unwrap();
+    p.press(row, PointerButton::Secondary);
+    p.release(row, PointerButton::Secondary);
+    let item = p.bench.menu_item_point("Save as prefab").unwrap();
+    p.click_at(item);
+    assert!(dir.path().join("prefabs/one.scene.json").is_file());
+    // The node inside is folded until it is clicked, and a change to it is
+    // a change to this one only.
+    assert!(p.bench.part("field:one/one:Mesh.color").is_none());
+    p.click("head:+one/one");
+    assert!(p.bench.part("reset:one/one:Mesh.color").is_none());
+    p.type_into("field:one/one:Mesh.color", "0.25");
+    let overrides = |p: &Person| {
+        let node = p.editor.scene().node("one").unwrap();
+        node.instance.as_ref().unwrap().overrides.clone()
+    };
+    let made = overrides(&p);
+    assert_eq!(made["one:Mesh.color"], json!([0.25, 0.8, 0.8, 1.0]));
+    p.click("reset:one/one:Mesh.color");
+    assert!(overrides(&p).is_empty());
+    // Open shows the prefab, and the button above the tree goes back.
+    p.click("button:prefab Open");
+    assert!(p.editor.scene_before().is_some());
+    p.click("button:Back");
+    assert!(p.editor.scene_before().is_none());
+    p.click("button:prefab Unpack");
+    assert!(p.editor.scene().node("one").unwrap().instance.is_none());
 }

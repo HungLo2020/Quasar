@@ -98,7 +98,20 @@ impl Adding {
         let typed = self.text.trim().to_ascii_lowercase();
         let mut found: Vec<(u8, Choice)> = match &self.what {
             What::Node { .. } => {
-                let kinds = kinds::matching(editor.schema().as_ref(), &self.text);
+                let mut kinds = kinds::matching(editor.schema().as_ref(), &self.text);
+                // What is made for the view that is open comes first.
+                let flat = editor.state().camera.mode == ViewMode::TwoD;
+                if flat && typed.is_empty() {
+                    let order = ["2D", "On screen", "Effects", "Basics"];
+                    let rank = |k: &&Kind| order.iter().position(|g| *g == k.group);
+                    kinds.sort_by_key(|k| rank(k).unwrap_or(order.len()));
+                } else if flat {
+                    // Of two characters, the one for this view.
+                    let here = |k: &Kind| k.group == "2D" && fit(k.name, &typed).is_some();
+                    kinds.sort_by_key(|k| !here(k));
+                } else if !typed.is_empty() {
+                    kinds.sort_by_key(|k| k.group == "2D");
+                }
                 return kinds.into_iter().map(Choice::Kind).collect();
             }
             What::Component => {

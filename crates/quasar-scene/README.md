@@ -22,6 +22,7 @@ feature instantiates scenes into a `quasar-ecs` world through
   Overrides are keyed by `child/path` IDs relative to the instance and a
   `Component.field` path. `Scene::flatten` expands everything into
   `FlatNode`s whose IDs are `instance/child` paths, so IDs stay portable.
+  `Scene::apply_overrides` writes an instance's changes into the prefab.
 
 ```rust
 use quasar_scene::{Scene, NoAssets};

@@ -60,6 +60,10 @@ pub struct DocumentKind {
     /// File name suffix, such as `.brushmap.json` or `.tmj`.
     pub suffix: String,
     pub load: DocumentLoader,
+    /// The panel to show when one is opened in the window.
+    pub panel: Option<String>,
+    /// The scene shows unsaved changes, see [`DocumentKind::live`].
+    pub live: bool,
 }
 
 impl DocumentKind {
@@ -72,7 +76,25 @@ impl DocumentKind {
             name: name.into(),
             suffix: suffix.into(),
             load: Arc::new(load),
+            panel: None,
+            live: false,
         }
+    }
+
+    /// For files that `quasar-systems` reads, such as tile maps: the scene
+    /// that is being edited, and the game that is played in the editor, show
+    /// what is not saved yet.
+    #[must_use]
+    pub fn live(mut self) -> Self {
+        self.live = true;
+        self
+    }
+
+    /// Names the panel that edits these documents.
+    #[must_use]
+    pub fn with_panel(mut self, panel: impl Into<String>) -> Self {
+        self.panel = Some(panel.into());
+        self
     }
 }
 
@@ -165,6 +187,7 @@ pub struct RecoveryInfo {
 
 struct Open {
     kind: String,
+    live: bool,
     file: PathBuf,
     doc: Box<dyn Document>,
     /// Operations applied since opening, minus those undone.
@@ -272,7 +295,41 @@ pub(crate) fn save(file: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| e.message)
 }
 
+/// Lets the game's systems read `content` in place of `file`.
+fn draft(file: &Path, content: Option<Vec<u8>>) {
+    #[cfg(any(
+        feature = "content",
+        feature = "gui",
+        feature = "terrain",
+        feature = "voxel"
+    ))]
+    quasar_systems::drafts::set(file, content);
+    #[cfg(not(any(
+        feature = "content",
+        feature = "gui",
+        feature = "terrain",
+        feature = "voxel"
+    )))]
+    let _ = (file, content);
+}
+
+impl Drop for Documents {
+    fn drop(&mut self) {
+        for open in self.open.values().filter(|o| o.live) {
+            draft(&open.file, None);
+        }
+    }
+}
+
 impl Documents {
+    /// Shows the scene the document's unsaved changes, or its file again.
+    fn show(&self, path: &str) {
+        if let Some(open) = self.open.get(path).filter(|o| o.live) {
+            let unsaved = open.depth != open.saved;
+            draft(&open.file, unsaved.then(|| open.doc.save().ok()).flatten());
+        }
+    }
+
     pub fn register(&mut self, kind: DocumentKind) -> Result<(), String> {
         if self.kinds.iter().any(|k| k.name == kind.name) {
             return Err(format!("document kind '{}' exists", kind.name));
@@ -384,6 +441,7 @@ impl Documents {
             path.clone(),
             Open {
                 kind: kind.name,
+                live: kind.live,
                 disk: Some(stamp_of(&file, &bytes)),
                 file,
                 doc,
@@ -408,6 +466,7 @@ impl Documents {
             return Ok(undo);
         }
         open.depth += if forward { 1 } else { -1 };
+        self.show(path);
         Ok(undo)
     }
 
@@ -453,6 +512,7 @@ impl Documents {
             {
                 remove_recovery(dir, p);
             }
+            self.show(p);
         }
         Ok(paths)
     }
@@ -467,6 +527,9 @@ impl Documents {
             .open
             .remove(&path)
             .ok_or_else(|| format!("'{path}' is not open"))?;
+        if open.live {
+            draft(&open.file, None);
+        }
         // A copy an earlier editor left stays until it is recovered or
         // discarded; this editor's own copy goes with the changes.
         if open.recovery.is_none()
@@ -576,6 +639,7 @@ impl Documents {
             open.disk = Some(stamp_of(&open.file, bytes));
             open.conflict = false;
         }
+        self.show(path);
         self.forget_steps(path);
         Ok(())
     }

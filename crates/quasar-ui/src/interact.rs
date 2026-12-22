@@ -119,7 +119,8 @@ impl Ui {
     /// Opts a node into pointer events ([`UiEvent::PointerPressed`],
     /// [`UiEvent::PointerReleased`], [`UiEvent::Dragged`],
     /// [`UiEvent::Scrolled`], hover enter/leave and double-clicks for every
-    /// button). [`Widget::Custom`] nodes always report them.
+    /// button). [`Widget::Custom`] nodes always report them. A press on the
+    /// node does not reach a button or field behind it.
     pub fn set_pointer_events(&mut self, id: NodeId, enabled: bool) -> UiResult<()> {
         self.node_mut(id)?.pointer_events = enabled;
         Ok(())

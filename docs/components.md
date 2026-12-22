@@ -151,7 +151,8 @@ Frames are counted from 0 at the top left, row by row. `margin` and `spacing`
 are for sheets with pixels around or between them, `times` gives every frame its
 own number of seconds, and `areas` lists frames that differ in size.
 [`SpriteSheet`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-components/src/sprites.rs)
-explains every field. `smooth: false` keeps pixel art sharp. Without an
+explains every field. The editor makes sheets and clips [by hand](editor.md#sprite-sheets).
+`smooth: false` keeps pixel art sharp. Without an
 `Animation`, `frame` says which frame to show.
 
 `play`, `play_once` and `AnimationState` work as they do for models; only
@@ -188,7 +189,9 @@ plays while you edit, and a changed file shows within a second.
 ```
 
 draws a map made with [Tiled](https://www.mapeditor.org/) (`.tmj`) or in the
-[editor](editor.md) (`.tilemap.json`), its top left corner at the entity.
+[editor](editor.md#tile-maps) (`.tilemap.json`), its top left corner at the entity.
+Pictures of tiles are named from the map's folder and may be anywhere in the asset
+folder (`../pictures/tiles.png`).
 With a `Collider` beside it (feature `physics-2d` or `physics-3d`), tiles stop
 what moves if they, or their whole layer, have the boolean property `solid`.
 Neighbouring solid tiles are joined, so nothing gets caught on the edges
@@ -262,7 +265,8 @@ commands.spawn((Particles::once("effects/explosion.particles.json"), place)); //
 
 `playing` turns one on and off. Particles are only for show: they don't bump
 into anything, and a server without a renderer doesn't move them. The editor
-plays them while you edit, and shows a changed file within a second.
+plays them while you edit, shows a changed file within a second, and has
+[a panel](editor.md#particle-effects) to make them, with examples.
 
 ## Fog, bloom and colors
 

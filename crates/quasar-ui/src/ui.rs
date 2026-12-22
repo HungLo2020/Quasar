@@ -2277,7 +2277,18 @@ impl Ui {
     }
 
     fn interactive_at(&self, pointer: Vec2) -> Option<NodeId> {
-        self.interactive_stack_at(pointer).next()
+        let id = self.interactive_stack_at(pointer).next()?;
+        // A node that asked for the pointer takes it from what is behind it,
+        // but not from the button that it is a part of.
+        let covered = (self.layout.iter().rev())
+            .take_while(|entry| entry.id != id)
+            .filter(|e| e.clip.contains(pointer) && e.rect.contains(pointer))
+            .filter_map(|entry| self.nodes.get(&entry.id))
+            .any(|n| {
+                (n.pointer_events && !n.hover_pass_through && n.visible && n.enabled)
+                    && !self.is_descendant_or_self(n.id, id)
+            });
+        (!covered).then_some(id)
     }
 
     /// Interactive nodes under `pointer`, topmost first.

@@ -60,11 +60,10 @@ impl Gains {
             return;
         }
         self.left = ramp;
-        for source in 0..2 {
-            for output in 0..MAX_OUTPUT_CHANNELS {
-                self.step[source][output] =
-                    (target[source][output] - self.current[source][output]) / ramp as f32;
-            }
+        let now = self.current.iter().flatten();
+        let steps = self.step.iter_mut().flatten();
+        for ((step, now), target) in steps.zip(now).zip(target.iter().flatten()) {
+            *step = (target - now) / ramp as f32;
         }
     }
     pub(super) fn fade_out(&mut self, ramp: usize) {

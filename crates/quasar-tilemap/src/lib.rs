@@ -7,12 +7,13 @@ mod io;
 mod liquid;
 #[cfg(feature = "render-2d")]
 pub mod render;
+mod rows;
 mod rules;
 mod runtime;
 pub use chunk::TileChunk;
 pub use format::*;
 pub use grid::{CHUNK_SIZE, CLIMB, Grid, GridChanges, GridChunk, GridLayer, PLATFORM};
-pub use io::{AssetRoot, load, parse, to_tiled_json, write_bundle};
+pub use io::{AssetRoot, load, load_from, parse, to_tiled_json, write_bundle};
 pub use liquid::{LIQUIDS, LiquidChunk, liquids_of};
 pub use quasar_liquid::{Layout, Liquid, LiquidKind, LiquidRules, Liquids};
 pub use rules::{Autotile, RULES, Side, Terrain, TerrainTiles, TileLayout, TileRule, TileRules};

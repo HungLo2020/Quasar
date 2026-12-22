@@ -75,7 +75,7 @@ mp3 = ["audio", "quasar-audio/mp3"]
 flac = ["audio", "quasar-audio/flac"]
 aac = ["audio", "quasar-audio/aac"]
 # The Sound component.
-sound = ["audio", "systems", "quasar-systems/sound-device"]
+sound = ["audio", "systems", "quasar-systems/sound-device", "quasar-editor?/sound"]
 net = ["dep:quasar-net"]
 gal = ["dep:vulkanic-gal"]
 frame = ["dep:quasar-frame"]

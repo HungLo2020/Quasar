@@ -2,6 +2,7 @@
 //! value, the colour picker, and taking changes back.
 use super::*;
 use crate::assets::is_picture;
+use crate::editor::prefabs::{component_of, overrides_of};
 use quasar_ui::{ColorPicker, Icon, PointerButton};
 use std::collections::BTreeSet;
 
@@ -36,6 +37,29 @@ fn changed_from(editor: &Editor, component: &str, full: &Value, path: &str) -> O
     (!choices::same(choices::at(full, field)?, default)).then(|| choices::tidy(default.clone()))
 }
 
+/// `command` as a change to a prefab instance, when it is for a node inside
+/// one (`crate1/box`).
+fn through_prefab(editor: &Editor, command: EditCommand) -> EditCommand {
+    match command {
+        EditCommand::SetField { address, value } => {
+            let inside = address.split_once(':').and_then(|(id, path)| {
+                let (instance, inner) = id.split_once('/')?;
+                let there = editor.scene().node(id).is_none();
+                there.then(|| (instance.to_owned(), format!("{inner}:{path}")))
+            });
+            match inside {
+                Some((id, key)) => EditCommand::SetOverride {
+                    id,
+                    key,
+                    value: Some(value),
+                },
+                None => EditCommand::SetField { address, value },
+            }
+        }
+        other => other,
+    }
+}
+
 /// `command` for every selected node that has the component, when several
 /// nodes are selected. Of a few numbers only those that changed are written,
 /// so moving nodes up leaves them where they are sideways.
@@ -46,17 +70,23 @@ fn for_selection(editor: &Editor, command: EditCommand) -> EditCommand {
     let Some((id, path)) = address.split_once(':') else {
         return command;
     };
-    let others = editor.state().selection.iter().filter(|o| *o != id);
+    if editor.scene().node(id).is_none() {
+        // It is inside a prefab.
+        return through_prefab(editor, command);
+    }
+    let selection = &editor.state().selection;
+    let nodes = xform::Finder::new(editor.scene(), selection.len());
+    let others = selection.iter().filter(|o| *o != id);
     let (component, field) = path.split_once('.').unwrap_or((path, ""));
     let now = |id: &str| {
-        let value = editor.scene().node(id)?.components.get(component)?;
+        let value = nodes.get(id)?.components.get(component)?;
         let full = choices::complete(editor.schema(), component, value);
         choices::at(&full, field).cloned()
     };
     let old = now(id).map(choices::tidy);
     let mut commands = Vec::new();
     for other in others {
-        let node = editor.scene().node(other);
+        let node = nodes.get(other);
         if node.is_none_or(|n| !n.components.contains_key(component)) {
             continue;
         }
@@ -77,11 +107,22 @@ fn for_selection(editor: &Editor, command: EditCommand) -> EditCommand {
             value,
         });
     }
-    if commands.is_empty() {
-        return command;
+    commands.insert(0, command.clone());
+    // A picture on a plain sprite brings its size.
+    if let (true, Some(image)) = (
+        path == "Sprite.image",
+        value.as_str().filter(|i| !i.is_empty()),
+    ) {
+        let ids = commands.iter().filter_map(|c| match c {
+            EditCommand::SetField { address, .. } => address.split(':').next(),
+            _ => None,
+        });
+        commands = ids.flat_map(|id| editor.show_picture(id, image)).collect();
     }
-    commands.insert(0, command);
-    EditCommand::Batch { commands }
+    match commands.len() {
+        1 => command,
+        _ => EditCommand::Batch { commands },
+    }
 }
 
 /// The edit that puts `value` in the inspector field at `path`, for every
@@ -110,6 +151,14 @@ impl Workbench {
         value: &PropertyValue,
         last: bool,
     ) {
+        // A field of a plugin's panel asks for its action.
+        if let Some((request, key)) = self.parts.fields.get(path) {
+            let request = field_request(request, key, value).filter(|_| last);
+            if let Some(request) = request {
+                self.perform(editor, request);
+            }
+            return;
+        }
         let Some(command) = property_edit(editor, path, value) else {
             return;
         };
@@ -155,6 +204,9 @@ impl Workbench {
         {
             let component = component.clone();
             if *button == PointerButton::Secondary {
+                if component.contains([OPENED, ':']) {
+                    return true;
+                }
                 let origin = self.node_rect(*id).unwrap_or(self.rect);
                 let at = Vec2::new(origin.x + position.x, origin.y + position.y);
                 self.open_component_menu(editor, &component, at);
@@ -205,10 +257,23 @@ impl Workbench {
     /// Puts the field at `path` back to its default.
     fn reset_property(&mut self, editor: &mut Editor, path: &str) {
         let address = path.split('#').next().unwrap_or(path).to_owned();
+        if let Some((id, field)) = address.split_once(':') {
+            let clear = overrides_of(editor, id, field).into_iter();
+            let clear = clear.map(|key| EditCommand::SetOverride {
+                id: id.split('/').next().unwrap_or(id).to_owned(),
+                key,
+                value: None,
+            });
+            let clear: Vec<_> = clear.collect();
+            if !clear.is_empty() {
+                self.perform_edits(editor, clear);
+                return;
+            }
+        }
         let default = (|| {
             let (id, field) = address.split_once(':')?;
             let component = field.split('.').next()?;
-            let value = editor.scene().node(id)?.components.get(component)?;
+            let value = &component_of(editor, id, component)?;
             let full = choices::complete(editor.schema(), component, value);
             changed_from(editor, component, &full, path)
         })();
@@ -361,6 +426,7 @@ pub(super) fn build_picker(
         false,
     );
     let _ = ui.set_style(panel, Some(popup_style(ui.theme())));
+    let _ = ui.set_pointer_events(panel, true);
     picking.picker.build(ui, panel, WIDTH, row).ok()?;
     Some(panel)
 }
@@ -412,11 +478,11 @@ pub(super) fn build_inspector(
         let s = if others == 1 { "" } else { "s" };
         note(&format!("and {others} more node{s}: changes go to all"));
     }
-    if let Some(instance) = &node.instance {
-        note(&format!("instance of {}", instance.scene));
-    }
     if live.is_some() {
         note("Live values from the play world (stop to edit)");
+    }
+    if let Some(instance) = &node.instance {
+        build_prefab(ui, content, instance, parts, cmd, row);
     }
     let label_width = (width * 0.32).clamp(64.0, 130.0);
     let name_row = add(ui, content, hstack(4.0, Edges::ZERO), line);
@@ -432,45 +498,18 @@ pub(super) fn build_inspector(
         text_input(&node.name, "display name"),
         LayoutItem::fill(),
     ));
+    let mut fields = Fields {
+        ui,
+        content,
+        editor,
+        parts,
+        cmd,
+        look,
+        live: live.is_some(),
+        label_width,
+    };
     for (component, value) in in_order(components) {
-        add(ui, content, Widget::Spacer, fixed(1.0, 2.0));
-        let folded = look.folded.contains(component);
-        build_head(ui, content, component, folded, parts, cmd, row);
-        if folded {
-            continue;
-        }
-        // Fields the scene file leaves out still show, with the defaults the
-        // game will use (editing one writes it to the file).
-        let filled;
-        let value = match editor.schema().default_value(component) {
-            Some(default) if live.is_none() => {
-                filled = if editor.schema().normalize(component, value).is_some() {
-                    choices::complete(editor.schema(), component, value)
-                } else {
-                    choices::with_defaults(default, value)
-                };
-                &filled
-            }
-            _ => value,
-        };
-        let mut rows = property_rows(editor.schema(), &id, component, value);
-        if component == "Animation" {
-            clip_choices(editor, &id, &mut rows);
-        }
-        if live.is_none() {
-            for row in &mut rows {
-                row.modified = changed_from(editor, component, value, &row.path).is_some();
-            }
-        }
-        if let Ok(grid) = PropertyGrid::build(ui, content, rows, label_width, row) {
-            parts.grids.push(grid);
-        }
-        for (name, build) in &editor.plugins().inspectors {
-            if name == component {
-                let items = build(editor, &id, value);
-                plugin_items(ui, content, &items, parts, cmd, row);
-            }
-        }
+        fields.component(&id, component, value);
     }
     if !editor.schema().components().is_empty() {
         add(ui, content, Widget::Spacer, fixed(1.0, 6.0));
@@ -480,6 +519,203 @@ pub(super) fn build_inspector(
         accent_button(ui, b);
         parts.named.push(("button:Add component".into(), b));
     }
+    if live.is_none() && node.instance.is_some() {
+        add(ui, content, Widget::Spacer, fixed(1.0, 6.0));
+        let text = label("In this prefab", TextStyle::Small);
+        add(ui, content, text, line);
+        let mut fields = Fields {
+            ui,
+            content,
+            editor,
+            parts,
+            cmd,
+            look,
+            live: false,
+            label_width,
+        };
+        fields.prefab(&id);
+    }
+}
+
+/// Builds the fields of components.
+struct Fields<'a> {
+    ui: &'a mut Ui,
+    content: NodeId,
+    editor: &'a Editor,
+    parts: &'a mut Parts,
+    cmd: &'a mut dyn FnMut(&mut Parts, Command) -> ActionId,
+    look: &'a Look<'a>,
+    /// Whether these are the values of a game that is played.
+    live: bool,
+    label_width: f32,
+}
+
+impl Fields<'_> {
+    fn component(&mut self, id: &str, component: &str, value: &Value) {
+        let (editor, row) = (self.editor, self.look.row);
+        add(self.ui, self.content, Widget::Spacer, fixed(1.0, 2.0));
+        let inside = editor.scene().node(id).is_none();
+        let head = Head {
+            key: if inside {
+                format!("{id}:{component}")
+            } else {
+                component.to_owned()
+            },
+            title: component,
+            icon: crate::marks::icon(&quasar_scene::Node {
+                components: [(component.to_owned(), json!({}))].into(),
+                ..Default::default()
+            }),
+            depth: usize::from(inside),
+            removable: !inside,
+        };
+        let folded = self.look.folded.contains(&head.key);
+        build_head(
+            self.ui,
+            self.content,
+            &head,
+            folded,
+            self.parts,
+            self.cmd,
+            row,
+        );
+        if folded {
+            return;
+        }
+        // Fields the scene file leaves out still show, with the defaults the
+        // game will use (editing one writes it to the file).
+        let filled;
+        let value = match editor.schema().default_value(component) {
+            Some(default) if !self.live => {
+                filled = if editor.schema().normalize(component, value).is_some() {
+                    choices::complete(editor.schema(), component, value)
+                } else {
+                    choices::with_defaults(default, value)
+                };
+                &filled
+            }
+            _ => value,
+        };
+        let mut rows = property_rows(editor.schema(), id, component, value);
+        if component == "Animation" {
+            clip_choices(editor, id, &mut rows);
+        }
+        for row in &mut rows {
+            row.modified = if inside {
+                let address = row.path.split('#').next().unwrap_or_default();
+                let field = address.split_once(':').map_or("", |(_, field)| field);
+                !overrides_of(editor, id, field).is_empty()
+            } else {
+                !self.live && changed_from(editor, component, value, &row.path).is_some()
+            };
+        }
+        if let Ok(grid) = PropertyGrid::build(self.ui, self.content, rows, self.label_width, row) {
+            self.parts.grids.push(grid);
+        }
+        if inside {
+            return;
+        }
+        for (name, build) in &editor.plugins().inspectors {
+            if name == component {
+                let items = build(editor, id, value);
+                plugin_items(self.ui, self.content, &items, self.parts, self.cmd, row);
+            }
+        }
+    }
+
+    /// The nodes inside the prefab that `id` is, each folded until it is
+    /// opened.
+    fn prefab(&mut self, id: &str) {
+        for node in self.editor.inside_prefab(id).iter().take(INSIDE) {
+            let head = Head {
+                key: format!("{OPENED}{}", node.path),
+                title: node.path.split_once('/').map_or("", |(_, inner)| inner),
+                icon: crate::marks::icon(&quasar_scene::Node {
+                    components: node.components.clone(),
+                    ..Default::default()
+                }),
+                depth: 0,
+                removable: false,
+            };
+            let opened = self.look.folded.contains(&head.key);
+            add(self.ui, self.content, Widget::Spacer, fixed(1.0, 2.0));
+            build_head(
+                self.ui,
+                self.content,
+                &head,
+                !opened,
+                self.parts,
+                self.cmd,
+                self.look.row,
+            );
+            if opened {
+                for (component, value) in in_order(&node.components) {
+                    self.component(&node.path, component, value);
+                }
+            }
+        }
+    }
+}
+
+/// How many nodes of a prefab the inspector lists at most.
+const INSIDE: usize = 64;
+/// Starts the key of a band that is folded until it is clicked.
+const OPENED: char = '+';
+
+/// What a node that is a prefab can do.
+fn build_prefab(
+    ui: &mut Ui,
+    content: NodeId,
+    instance: &quasar_scene::Instance,
+    parts: &mut Parts,
+    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
+    row: f32,
+) {
+    let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
+    let changes = instance.overrides.len();
+    let text = match changes {
+        0 => format!("Prefab {}", instance.scene),
+        1 => format!("Prefab {}, 1 change", instance.scene),
+        n => format!("Prefab {}, {n} changes", instance.scene),
+    };
+    add(ui, content, label(&text, TextStyle::Small), line);
+    let band = add(ui, content, hstack(4.0, Edges::ZERO), line);
+    let open = EditorAction::PrefabOpen {
+        id: None,
+        path: None,
+    };
+    let buttons = [
+        ("Open", open, "Change the prefab, for all that use it"),
+        (
+            "Unpack",
+            EditorAction::PrefabUnpack { ids: None },
+            "Make ordinary nodes of it",
+        ),
+        (
+            "Apply",
+            EditorAction::PrefabApply { id: None },
+            "Write the changes made here into the prefab, for all that use it",
+        ),
+    ];
+    for (name, action, tip) in buttons {
+        let a = cmd(parts, Command::Act(action.into()));
+        let b = add(ui, band, button(name, a), LayoutItem::fill());
+        let _ = ui.set_tooltip(b, Some(quasar_ui::Tooltip::text(tip)));
+        if name == "Apply" && changes == 0 {
+            let _ = ui.set_enabled(b, false);
+        }
+        parts.named.push((format!("button:prefab {name}"), b));
+    }
+}
+
+/// The band above some fields.
+struct Head<'a> {
+    /// What [`Look::folded`] knows it by.
+    key: String,
+    title: &'a str,
+    icon: &'static str,
+    depth: usize,
+    removable: bool,
 }
 
 /// The band above a component's fields: a click folds them away, and a
@@ -487,7 +723,7 @@ pub(super) fn build_inspector(
 fn build_head(
     ui: &mut Ui,
     content: NodeId,
-    component: &str,
+    of: &Head<'_>,
     folded: bool,
     parts: &mut Parts,
     cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
@@ -501,14 +737,14 @@ fn build_head(
     let head = add(
         ui,
         band,
-        hstack(4.0, Edges::new(4.0, 0.0, 2.0, 0.0)),
+        hstack(4.0, Edges::new(4.0 + 10.0 * of.depth as f32, 0.0, 2.0, 0.0)),
         LayoutItem::fill(),
     );
     let _ = ui.set_style(head, Some(NodeStyle::transparent()));
     let _ = ui.set_pointer_events(head, true);
-    let _ = ui.set_key(head, Some(format!("head:{component}")));
-    if let Some(about) = crate::about::about(component) {
-        let tip = quasar_ui::Tooltip::text(format!("{component}: {about}"));
+    let _ = ui.set_key(head, Some(format!("head:{}", of.key)));
+    if let Some(about) = crate::about::about(of.title) {
+        let tip = quasar_ui::Tooltip::text(format!("{}: {about}", of.title));
         let _ = ui.set_tooltip(head, Some(tip));
     }
     let middle = quasar_ui::Align::Center;
@@ -517,32 +753,27 @@ fn build_head(
     } else {
         "chevron-down"
     };
-    let node = quasar_scene::Node {
-        components: [(component.to_owned(), json!({}))].into(),
-        ..Default::default()
-    };
-    let looks = [
-        (arrow, 14.0, theme.dim_text),
-        (crate::marks::icon(&node), 14.0, theme.accent),
-    ];
+    let looks = [(arrow, 14.0, theme.dim_text), (of.icon, 14.0, theme.accent)];
     for (name, size, color) in looks {
         let icon = Icon::new(name).sized(size).tinted(color);
         let place = fixed(size + 2.0, row - 4.0).with_align(middle);
         let node = add(ui, head, label("", TextStyle::Body), place);
         let _ = ui.set_icon(node, Some(icon));
     }
-    let text = label(component, TextStyle::Body);
+    let text = label(of.title, TextStyle::Body);
     add(ui, head, text, LayoutItem::fill().with_align(middle));
-    let a = cmd(parts, Command::RemoveComponent(component.to_owned()));
-    let place = fixed(24.0, row - 4.0).with_align(middle);
-    let b = add(ui, band, button("", a), place);
-    let _ = ui.set_icon(b, Some(Icon::new("close").sized(12.0)));
-    flat_button(ui, b);
-    let tip = quasar_ui::Tooltip::text(format!("Remove {component}"));
-    let _ = ui.set_tooltip(b, Some(tip));
-    parts.named.push((format!("button:remove {component}"), b));
-    parts.named.push((format!("head:{component}"), head));
-    parts.heads.push((head, component.to_owned()));
+    if of.removable {
+        let a = cmd(parts, Command::RemoveComponent(of.title.to_owned()));
+        let place = fixed(24.0, row - 4.0).with_align(middle);
+        let b = add(ui, band, button("", a), place);
+        let _ = ui.set_icon(b, Some(Icon::new("close").sized(12.0)));
+        flat_button(ui, b);
+        let tip = quasar_ui::Tooltip::text(format!("Remove {}", of.title));
+        let _ = ui.set_tooltip(b, Some(tip));
+        parts.named.push((format!("button:remove {}", of.title), b));
+    }
+    parts.named.push((format!("head:{}", of.key), head));
+    parts.heads.push((head, of.key.clone()));
 }
 
 /// Where a component declares its fields, for showing them in that order.
@@ -857,7 +1088,7 @@ fn choice_edit(
 ) -> Option<(String, Value)> {
     let (id, path) = address.split_once(':')?;
     let (component, field) = path.split_once('.').unwrap_or((path, ""));
-    let value = editor.scene().node(id)?.components.get(component)?;
+    let value = &component_of(editor, id, component)?;
     let (field, value) = choices::choose(editor.schema(), component, value, field, option, data)?;
     let dot = if field.is_empty() { "" } else { "." };
     Some((format!("{id}:{component}{dot}{field}"), value))
@@ -879,7 +1110,7 @@ pub(super) fn asset_edit(
         PropertyValue::Text(_) => {
             let (id, path) = address.split_once(':')?;
             let (component, field) = path.split_once('.').unwrap_or((path, ""));
-            let current = editor.scene().node(id)?.components.get(component)?;
+            let current = &component_of(editor, id, component)?;
             let full = choices::complete(editor.schema(), component, current);
             let accepts = |new: &Value| {
                 choices::with(&full, field, new.clone())
@@ -906,7 +1137,8 @@ pub fn property_request(
     path: &str,
     value: &PropertyValue,
 ) -> Option<ActionRequest> {
-    property_command(editor, path, value).map(|c| EditorAction::Edit(c).into())
+    let command = property_command(editor, path, value)?;
+    Some(EditorAction::Edit(through_prefab(editor, command)).into())
 }
 
 fn property_command(editor: &Editor, path: &str, value: &PropertyValue) -> Option<EditCommand> {
@@ -928,7 +1160,7 @@ fn property_command(editor: &Editor, path: &str, value: &PropertyValue) -> Optio
         && let Some((id, field)) = list.split_once(':')
         && let Some((component, field)) = field.split_once('.')
     {
-        let now = editor.scene().node(id)?.components.get(component)?;
+        let now = &component_of(editor, id, component)?;
         let full = choices::complete(editor.schema(), component, now);
         let value = choices::with(choices::at(&full, field)?, index, json!(on))?;
         let address = list.to_owned();

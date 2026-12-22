@@ -489,6 +489,13 @@ impl EditSession {
         }
     }
 
+    fn exists(&self, id: &str) -> bool {
+        match &self.ids {
+            Some(ids) => ids.contains(id),
+            None => self.scene.node(id).is_some(),
+        }
+    }
+
     fn index(&mut self, id: &str) -> Result<usize, EditError> {
         let nodes = &self.scene.nodes;
         let (before, after) = nodes.split_at(self.near.min(nodes.len()));
@@ -496,7 +503,7 @@ impl EditSession {
             .iter()
             .position(|n| n.id == id)
             .map(|i| i + before.len())
-            .or_else(|| before.iter().position(|n| n.id == id))
+            .or_else(|| before.iter().rposition(|n| n.id == id))
             .ok_or_else(|| EditError::NoNode(id.to_owned()))?;
         self.near = found;
         Ok(found)
@@ -722,15 +729,13 @@ impl EditSession {
             }
             EditCommand::AddNode { id, parent, name } => {
                 self.structural = true;
-                let taken = match &self.ids {
-                    Some(ids) => ids.contains(id),
-                    None => self.scene.node(id).is_some(),
-                };
-                if id.is_empty() || id.contains(['/', ':']) || taken {
+                if id.is_empty() || id.contains(['/', ':']) || self.exists(id) {
                     return Err(EditError::BadId(id.clone()));
                 }
-                if let Some(p) = parent {
-                    self.index(p)?;
+                if let Some(p) = parent
+                    && !self.exists(p)
+                {
+                    return Err(EditError::NoNode(p.clone()));
                 }
                 self.scene.nodes.push(Node {
                     id: id.clone(),
@@ -746,8 +751,10 @@ impl EditSession {
             }
             EditCommand::RemoveNode { id } => self.remove_nodes(&[id]),
             EditCommand::Reparent { id, parent } => {
-                if let Some(p) = parent {
-                    self.index(p)?;
+                if let Some(p) = parent
+                    && !self.exists(p)
+                {
+                    return Err(EditError::NoNode(p.clone()));
                 }
                 let parent = parent.clone();
                 self.edit_node(id, |n| {

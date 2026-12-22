@@ -41,6 +41,7 @@ pub mod building;
 pub mod check;
 #[cfg(feature = "content")]
 pub mod content;
+pub mod drafts;
 #[cfg(any(feature = "terrain", feature = "values"))]
 mod eye;
 #[cfg(any(

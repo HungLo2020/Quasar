@@ -70,6 +70,44 @@ pub const KINDS: &[Kind] = &[
     kind("Physics", "trigger", "Trigger area", "notices what is in it (Touching), and stops nothing",
         r#"{"Transform": {"translation": [0, 1, 0]},
             "Collider": {"shape": {"kind": "box", "size": [2, 2, 2]}, "trigger": true}}"#),
+    kind("2D", "camera2d", "2D camera", "what the player sees",
+        r#"{"Transform": {"translation": [0, 0, 100]},
+            "Camera": {"projection": {"kind": "orthographic", "height": 12}}}"#),
+    kind("2D", "sprite", "Sprite", "a picture, or a plain rectangle",
+        r#"{"Transform": {}, "Sprite": {}}"#),
+    kind("2D", "tilemap", "Tile map", "a level painted with tiles",
+        r#"{"Transform": {}, "TileMap": {}, "Collider": {}}"#),
+    kind("2D", "block2d", "Solid block", "a rectangle that stays where it is",
+        r#"{"Transform": {}, "Sprite": {"size": [4, 1], "tint": [0.45, 0.5, 0.58, 1]}, "Collider": {}}"#),
+    kind("2D", "crate2d", "2D crate", "falls and can be pushed",
+        r#"{"Transform": {}, "Sprite": {"tint": [0.72, 0.5, 0.3, 1]}, "Collider": {}, "Body": {}}"#),
+    kind("2D", "character2d", "2D character", "walks and jumps when your code says so",
+        r#"{"Transform": {}, "Sprite": {"size": [0.8, 1.6], "tint": [0.35, 0.6, 1, 1], "layer": 5},
+            "Collider": {"shape": {"kind": "capsule", "radius": 0.4, "height": 1.6}}, "Character": {}}"#),
+    kind("2D", "trigger2d", "2D trigger area", "notices what is in it (Touching)",
+        r#"{"Transform": {}, "Collider": {"shape": {"kind": "box", "size": [2, 2, 1]}, "trigger": true}}"#),
+    kind("2D", "light2d", "2D light", "a lamp for a dark scene (Lighting2d)",
+        r#"{"Transform": {}, "Light2d": {}}"#),
+    kind("On screen", "panel", "Panel", "puts what is in it in a row or a column",
+        r#"{"UiPlace": {"offset": [16, 16]}, "UiPanel": {}}"#),
+    kind("On screen", "menu", "Menu", "a panel that keys and gamepads work in",
+        r#"{"UiPlace": {"anchor": "center"}, "UiPanel": {"menu": true}}"#),
+    kind("On screen", "label", "Label", "words: a score, a title",
+        r#"{"UiPlace": {}, "UiLabel": {"text": "Label"}}"#),
+    kind("On screen", "button", "Button", "tells your code its action when it is clicked",
+        r#"{"UiPlace": {}, "UiButton": {"text": "Button", "action": "button"}}"#),
+    kind("On screen", "picture", "Picture", "a picture on the screen",
+        r#"{"UiPlace": {"size": [64, 64]}, "UiPicture": {}}"#),
+    kind("On screen", "bar", "Bar", "how full something is: health, progress",
+        r#"{"UiPlace": {"size": [160, 16]}, "UiBar": {"value": 0.7}}"#),
+    kind("On screen", "slider", "Slider", "a number to set by dragging",
+        r#"{"UiPlace": {"size": [160, 20]}, "UiSlider": {"action": "slider"}}"#),
+    kind("On screen", "toggle", "Toggle", "on or off",
+        r#"{"UiPlace": {}, "UiToggle": {"text": "Toggle", "action": "toggle"}}"#),
+    kind("On screen", "choice", "Choice", "one of a few words",
+        r#"{"UiPlace": {}, "UiChoice": {"options": ["Easy", "Normal", "Hard"], "action": "choice"}}"#),
+    kind("On screen", "textbox", "Text box", "words the player types",
+        r#"{"UiPlace": {"size": [200, 32]}, "UiTextBox": {"hint": "Your name", "action": "textbox"}}"#),
     kind("Effects", "particles", "Particles", "sparks, smoke or rain",
         r#"{"Transform": {}, "Particles": {}}"#),
     kind("Effects", "sound", "Sound", "heard from where it is",
@@ -184,7 +222,12 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), KINDS.len());
         for kind in KINDS {
-            assert!(kind.components().contains_key(TRANSFORM), "{}", kind.id);
+            let place = if kind.group == "On screen" {
+                "UiPlace"
+            } else {
+                TRANSFORM
+            };
+            assert!(kind.components().contains_key(place), "{}", kind.id);
             assert!(kind.fits(&OpenSchema));
             for name in kind.components().keys() {
                 assert!(

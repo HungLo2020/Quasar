@@ -2,6 +2,7 @@
 //! every action. The window, the command line, action scripts and remote
 //! control all drive an [`Editor`] through [`Editor::perform`].
 mod nodes;
+pub(crate) mod prefabs;
 
 use crate::Placeable;
 use crate::action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog};
@@ -154,6 +155,8 @@ pub struct Editor {
     /// Bumped when the shown scene is replaced (opened, or captured from
     /// the running game); see [`Editor::scene_key`].
     scene_epoch: u64,
+    /// The scenes that prefabs were opened from, the last one last.
+    before: Vec<prefabs::Before>,
     process_play: Option<Box<dyn PlayHost>>,
     /// Why the last play ended by itself, if it did.
     play_error: Option<String>,
@@ -216,6 +219,7 @@ impl Editor {
             screenshot: None,
             revision: 0,
             live: None,
+            before: Vec::new(),
             scene_epoch: 0,
             process_play: None,
             play_error: None,
@@ -256,9 +260,39 @@ impl Editor {
     }
 
     /// Sets [`pictures`](Self::pictures); a project's come from its
-    /// `quasar.toml`.
+    /// `quasar.toml`. With pixels to a unit the game is a flat one, so a
+    /// scene that has no camera yet shows in the 2D view.
     pub fn set_pictures(&mut self, pictures: crate::project::Pictures) {
         self.pictures = pictures;
+        let camera = |n: &quasar_scene::Node| n.components.contains_key("Camera");
+        if pictures.pixels_per_unit.is_some() && !self.scene().nodes.iter().any(camera) {
+            self.state.camera.mode = ViewMode::TwoD;
+        }
+    }
+
+    /// The edits that show the picture or sprite sheet `image` on the
+    /// `Sprite` of node `id`. One that was a plain rectangle so far gets the
+    /// size of the picture and its own colors.
+    pub fn show_picture(&self, id: &str, image: &str) -> Vec<EditCommand> {
+        let mut fields = vec![("image", json!(image))];
+        let old = self
+            .scene()
+            .node(id)
+            .and_then(|n| n.components.get("Sprite"));
+        let plain = old.is_some_and(|s| s["image"].as_str().is_none_or(str::is_empty));
+        let size = crate::assets::shown_size(&self.assets_root.join(image));
+        if let (true, Some((w, h))) = (plain, size) {
+            fields.push(("size", json!(self.pictures.size(w, h))));
+            fields.push(("tint", json!([1.0, 1.0, 1.0, 1.0])));
+            if self.pictures.pixel_art {
+                fields.push(("smooth", json!(false)));
+            }
+        }
+        let set = |(field, value)| EditCommand::SetField {
+            address: format!("{id}:Sprite.{field}"),
+            value,
+        };
+        fields.into_iter().map(set).collect()
     }
 
     /// Sets where recovery copies go (`None` turns autosave off).
@@ -382,6 +416,7 @@ impl Editor {
         .map_err(|e| format!("recovery copy: {e}"))?;
         session.mark_unsaved();
         self.session = session;
+        self.before.clear();
         self.scene_epoch += 1;
         self.state.selection.clear();
         self.scene_recovery = None;
@@ -1274,6 +1309,36 @@ impl Editor {
                 }
                 Ok(json!({"open": open, "files": files}))
             }
+            A::AssetDelete { path } => {
+                let path = refs::clean_asset_path(&path)?;
+                let file = self.assets_root.join(&path);
+                if !file.is_file() {
+                    return Err(format!("no asset file '{path}'"));
+                }
+                if self.state.scene_path.as_deref() == Some(file.as_path()) {
+                    return Err(format!("'{path}' is the open scene"));
+                }
+                let uses = refs::references(self.scene(), &path).len()
+                    + (self.scene_files().iter())
+                        .filter_map(|f| std::fs::read_to_string(f).ok())
+                        .filter_map(|text| Scene::from_text(&text).ok())
+                        .map(|scene| refs::references(&scene, &path).len())
+                        .sum::<usize>();
+                let root = self.project_root().unwrap_or(&self.assets_root).to_owned();
+                let trash = root.join(".quasar").join("trash");
+                std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
+                let name = path.replace('/', "~");
+                let free = |i: &u32| !trash.join(format!("{i}-{name}")).exists();
+                let name = format!("{}-{name}", (1..).find(free).unwrap_or(0));
+                if self.docs.is_open(&path) {
+                    self.docs.close(&path, true)?;
+                }
+                std::fs::rename(&file, trash.join(&name))
+                    .map_err(|e| format!("delete {path}: {e}"))?;
+                self.revision += 1;
+                let to = format!(".quasar/trash/{name}");
+                Ok(json!({"path": path, "moved_to": to, "uses": uses}))
+            }
             A::AssetRename { from, to } => {
                 let (from, to) = (refs::clean_asset_path(&from)?, refs::clean_asset_path(&to)?);
                 if refs::renamed(&to, &from, &from).is_some() {
@@ -1332,7 +1397,7 @@ impl Editor {
                 let path = refs::clean_asset_path(&path)?;
                 let kind = Placeable::of(&path).ok_or_else(|| {
                     format!(
-                        "'{path}' can't be added to a scene: only models (.glb, .gltf), pictures (.png), sprite sheets (.sprites.json), tile maps (.tmj, .tilemap.json), effects (.particles.json), materials (.material.json) and scenes (.scene.json) can"
+                        "'{path}' can't be added to a scene: only models (.glb, .gltf), pictures (.png), sprite sheets (.sprites.json), tile maps (.tmj, .tilemap.json), effects (.particles.json), materials (.material.json), sounds and scenes (.scene.json) can"
                     )
                 })?;
                 let mut plays = false;
@@ -1356,6 +1421,7 @@ impl Editor {
                         }
                         Some(("TileMap", fields))
                     }
+                    Placeable::Sound => Some(("Sound", json!({"file": path}))),
                     Placeable::Particles => Some(("Particles", json!({"file": path}))),
                     Placeable::Material => {
                         if !self.schema.known("Material") {
@@ -1370,17 +1436,7 @@ impl Editor {
                     }
                     Placeable::Sheet => {
                         let file = self.assets_root.join(&path);
-                        let frame = std::fs::read(&file)
-                            .ok()
-                            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                            .map(|sheet| sheet["frame"].clone());
-                        let side = |i: usize| {
-                            frame
-                                .as_ref()
-                                .and_then(|f| f[i].as_u64())
-                                .and_then(|n| u32::try_from(n).ok())
-                        };
-                        let (w, h) = (side(0).unwrap_or(1), side(1).unwrap_or(1));
+                        let (w, h) = crate::assets::shown_size(&file).unwrap_or((1, 1));
                         if crate::assets::clips(&file).is_ok_and(|c| !c.is_empty()) {
                             plays = self.schema.known("Animation");
                         }
@@ -1496,6 +1552,11 @@ impl Editor {
             | A::NodePaste { .. }
             | A::NodeDuplicate { .. }
             | A::NodeReparent { .. } => self.arrange(action),
+            A::PrefabSave { .. }
+            | A::PrefabOpen { .. }
+            | A::PrefabClose {}
+            | A::PrefabUnpack { .. }
+            | A::PrefabApply { .. } => self.prefab(action),
             A::Translate { ref ids, .. } | A::Rotate { ref ids, .. } | A::Scale { ref ids, .. } => {
                 self.transform_edit(ids.clone(), |_, _, x, parent| {
                     action.transform(x, parent);

@@ -117,8 +117,10 @@ pixel_art = true       # keep pixels sharp instead of blending between them
 ```
 
 A picture of 16 by 24 pixels is then 1 by 1.5 units, and tiles of 16 pixels
-are one unit wide, so all art fits together. Without `pixels_per_unit` every
-picture is one unit tall.
+are one unit wide, so all art fits together. A new scene of such a project
+opens in the 2D view. Without `pixels_per_unit` every picture is one unit tall.
+A sprite that was a plain rectangle takes the size of the first picture it is
+given.
 
 **The first project takes a few minutes, the next ones much less.** The
 first build compiles Quasar and everything under it. The project's
@@ -330,7 +332,9 @@ an empty scene, and says what is wrong; the file is not touched.
 
 - **Add** (or Shift+A) lists things that work as they are: shapes, a camera,
   lights, a sky, a floor and walls to stand on, a crate that falls, a
-  character, a trigger area, particles, sounds. Type to search, choose with
+  character, a trigger area, particles, sounds. For 2D there are sprites, a
+  tile map, a camera and more, and for the screen labels, buttons, bars and
+  menus; in the 2D view they come first. Type to search, choose with
   the arrow keys and Enter. The new thing stands on what is in the middle of
   the view. **Add inside** (Ctrl+Shift+A, or right-click) puts it into the
   selected node.
@@ -381,6 +385,36 @@ for what the scene file leaves out.
 
 All of it is the `edit` action, so scripts and agents do the same:
 `edit {"op": "set_field", "address": "lamp:Light.intensity", "value": 3}`.
+
+### Prefabs
+
+A prefab is a scene that other scenes use as one node: make a crate once, put
+it down a hundred times, and change all of them in one place.
+
+- **Make one**: right-click a node and choose **Save as prefab**, or drag its
+  row onto the Assets panel, into the folder that it shows. The node and
+  everything in it go to `prefabs/ID.scene.json`, and an instance takes their
+  place. A plain group
+  saves just what is in it.
+- **Use it** by dragging the file from Assets into the view, or by copying the
+  node.
+- **Change one**: the inspector lists the nodes inside a prefab. Click one for
+  its fields. What you change there is for this instance only and gets an arrow
+  that takes it back.
+- **Change all**: **Apply** writes the changes of this instance into the
+  prefab. **Open** opens the prefab itself; **Back to ...** above the tree saves
+  it and returns to your scene.
+- **Unpack** makes ordinary nodes of it again.
+
+Undo brings the scene back, not the prefab's file.
+
+| Action | What it does |
+|---|---|
+| `prefab.save {id?, path?, replace?}` | makes a prefab of a node and what is in it; a `path` that ends in `/` is a folder; `replace` writes over a file |
+| `prefab.open {id?, path?}`, `prefab.close` | opens a prefab, and goes back to the scene before |
+| `prefab.apply {id?}` | writes the changes of one instance into the prefab |
+| `prefab.unpack {ids?}` | makes ordinary nodes of prefabs |
+| `edit {"op": "set_override", "id": "crate1", "key": "lid:Mesh.color", "value": [1, 0, 0, 1]}` | changes one instance (`null` takes it back) |
 
 ### The viewport
 
@@ -642,11 +676,16 @@ agent alike:
 
 | Action | What it does |
 |---|---|
-| `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, a picture (`.png`) a `Sprite` one unit tall in its own proportions (or as `pixels_per_unit` in `quasar.toml` says), a sprite sheet (`.sprites.json`) a `Sprite` with an `Animation`, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a material (`.material.json`) a ball made of it, a scene a prefab instance |
+| `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, a picture (`.png`) a `Sprite` one unit tall in its own proportions (or as `pixels_per_unit` in `quasar.toml` says), a sprite sheet (`.sprites.json`) a `Sprite` with an `Animation`, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a sound a `Sound`, a material (`.material.json`) a ball made of it, a scene a prefab instance |
 | `asset.references {path}` | every component field, instance and override in the open scene and in the project's other scene files that names `path` (or a file inside the folder `path`), as an asset reference or as plain text (`Mesh.texture`) |
 | `asset.clips {path}` | the clips in a model or [sprite sheet](components.md#sprite-sheets), and how long each is |
 | `asset.sheet {path, width, height, margin?, spacing?}` | makes a sprite sheet of a picture: writes a `.sprites.json` beside it, with the size of a frame and one clip of all frames |
 | `asset.rename {from, to}` | renames a file or folder on disk and rewrites every reference to it: other scene files are rewritten on disk, and the open scene changes as one undoable edit. It refuses a missing source, an existing target and a folder moved into itself |
+| `asset.delete {path}` | moves a file out of the asset folder to `.quasar/trash` and says how many places still use it |
+
+Right-click a tile for what can be done with it: edit, add to the scene, cut a picture
+into frames, listen to a sound, rename, find uses, delete. The menu also makes new tile maps
+and particle effects in the open folder. A double-click opens what the editor can edit.
 
 Dropping a tile is one of these actions: in the viewport it is
 `asset.instance` at the point under the cursor, standing on what is there, on a
@@ -673,9 +712,15 @@ editor, from `cli::Context::setup`). A plugin can add:
   scene edits and document edits in the order they happened. `doc.open`,
   `doc.edit`, `doc.save`, `doc.close` and `doc.list` work on any kind;
   `Ctrl+S` saves the scene and every changed document (see *Autosave,
-  recovery and outside changes* below);
+  recovery and outside changes* below). A kind can name the panel that
+  opens with it (`with_panel`). With `live()` the scene shows its unsaved
+  changes, for files that `quasar-systems` reads: it writes them to
+  `quasar_systems::drafts`;
 - **panels**: dock tabs (beside the Console) built from the editor's
-  state, whose buttons perform actions;
+  state, whose buttons and fields perform actions. `PanelItem` has texts,
+  buttons, fields for numbers, words and colors, pictures (also moving
+  ones), rows, columns and grids, and a button that asks for the rest of an
+  action's arguments first;
 - **viewport tools**: toolbar buttons (`tool.select`) that turn one pointer
   gesture (press, drag, release, with Shift and Ctrl) into one action, and
   draw their document in the viewport; settings such as the brush tile go
@@ -688,7 +733,9 @@ A project's editor gets the ones it enables automatically.
 
 | Feature | Files | Actions | Tool |
 |---|---|---|---|
-| `tilemap` | `.tmj` (Tiled), `.tilemap.json` | `tilemap.paint`, `.erase`, `.fill`, `.flood`, `.pick`, `.select`, `.copy`, `.delete`, `.layer`, `.layer.add`, `.layer.remove`, `.layer.move`, `.object.add`, `.object.set`, `.object.remove`, `.property`, `.info` (see below) | Paint, Erase, Rect, Fill, Pick and Select modes; in Paint, drag paints, Shift erases, Ctrl+drag fills a rectangle |
+| `tools` | `.sprites.json`, `.particles.json` | `sprites.*`, `particles.*` (see below) | the Sprites and Particles panels |
+| `sound` | sound files | `sound.play`, `sound.stop` | Listen |
+| `tilemap` | `.tmj` (Tiled), `.tilemap.json` | `tilemap.*` (see below) | the Tiles panel and brush |
 | `voxel` | a scene's [block worlds](block-worlds.md#in-the-editor) (`.world.json`) and `.structure.json` (`quasar_voxel_world::structure`) | `voxel.open`, `voxel.create`, `voxel.place`, `voxel.remove`, `voxel.fill`, `voxel.sculpt`, `voxel.restore`, `voxel.copy`, `voxel.stamp`, `voxel.inspect` | Voxel: click places against a face, Shift+click removes, drag fills a box, Ctrl+drag clears one. Sculpt: drag stamps a sphere or cube brush along the pointer (mode add, remove, paint or smooth; Shift removes, Ctrl smooths). Copy: drag over an area. Stamp: click to put it down |
 | `terrain` | the ground and plants of a scene's [landscapes](outdoor-worlds.md#in-the-editor) (`.terrain.json`, `.plants.json`) | `terrain.open`, `terrain.sculpt`, `terrain.plant`, `terrain.inspect` | Sculpt: drag raises, lowers, flattens, smooths, roughens, paints, cuts or fills; Shift does the opposite, Ctrl smooths. Plant: drag sows, Shift clears |
 | `brush` | `quasar-brush` maps (`.brush.json`, or `doc.open` with `kind: "brush-map"`) | `brush.create`, `brush.add`, `brush.move`, `brush.resize`, `brush.delete`, `brush.set`, `brush.insert` | drag adds a box, click selects, Shift+drag moves, Ctrl+click deletes |
@@ -732,43 +779,99 @@ stamps it into the game's world (`Voxels::stamp`), and
 from `tests/editor/outpost.actions` and traces it like the compound.
 `QUASAR_BLESS=1` rewrites the committed files after a script changes.
 
+### Sprite sheets
+
+Right-click a picture in Assets and choose **Cut into frames…**, or use the button
+under a `Sprite` in the inspector. That writes a `.sprites.json` beside the picture
+and opens it in the **Sprites** panel. Later, double-click the sheet to open it again.
+
+- **Clips** are the animations. Choose one to see it move, and give it a name and
+  how many frames a second it plays.
+- **Frames of** a clip, in order. Click one to select it, and move or remove it.
+  **Tells the game** is the name of an [event](components.md#sprite-sheets), such as `step`.
+- **All frames** shows the whole picture. Set the size of a frame there, and click a
+  frame to add it to the clip.
+- **Play on** puts the sheet and the clip on the selected node.
+
+| Action | What it does |
+|---|---|
+| `sprites.frames {width?, height?, margin?, spacing?, columns?, count?}` | how the picture is cut |
+| `sprites.clip.add {name?, frames?, fps?}`, `.clip.set`, `.clip.remove` | the clips |
+| `sprites.frame.add {clip?, frame, at?}`, `.frame.remove`, `.frame.move`, `.frame.set {at, event?, seconds?}` | the frames of a clip |
+| `sprites.select {clip?, at?}`, `sprites.use {node?, clip?}` | selects, and shows it on a node |
+
+### Particle effects
+
+Right-click in Assets and choose **New particle effect…**, and pick an example to start
+from: fire, smoke, sparks, an explosion, dust, magic, rain or snow. Made while the 2D
+view is open, it is one for 2D. **Add to scene** in the **Particles** panel puts it in the
+middle of the view, where it plays while you change it.
+
+An effect has parts, such as the smoke and the flames of a fire. The panel shows the
+fields of one: when particles appear, their way and their look
+([what each does](components.md#particles)). A `Particles` that has its effect in the scene
+itself gets a button that moves it into a file.
+
+| Action | What it does |
+|---|---|
+| `particles.new {path, like?, node?, flat?}` | writes a new effect from an example, or from what a node has |
+| `particles.set {part?, rate?, life?, size?, ...}` | changes any fields of a part |
+| `particles.color.add`, `.color.set {at, color}`, `.color.remove {at}` | the colors one after another |
+| `particles.part.add {like?}`, `.part.remove`, `.part.move {to}`, `particles.select {part}` | the parts |
+
+### Sounds
+
+Double-click a sound in Assets to hear it, or press **Listen** under a `Sound` in the
+inspector, which plays it as loud and as high as it is set there. Drag one into the
+scene to add it. For scripts: `sound.play {path, volume?, pitch?}` and `sound.stop`.
+
 ### Tile maps
 
-Open a map with `doc.open {"path": "maps/level.tmj"}` (or double-click it
-in Assets) and choose the **Tiles** tool. The **Tiles** panel has:
+Choose **Add > Tile map** and then **New tile map…** in the inspector, or right-click in
+Assets. Give it a picture of tiles and their size, and paint: the map grows as far as you
+do. A map with a `width` and a `height` keeps its size. Double-click a map in Assets to
+paint it later, or press **Edit tiles** under a `TileMap`.
 
-- **modes**: Paint (a drag paints the brush; Shift erases, Ctrl+drag fills
-  a rectangle), Erase, Rect, Fill (bucket fill of the connected area), Pick
-  (eyedropper) and Select; Flip X, Flip Y and Rotate set the brush's flip
-  flags;
-- **terrain**: in a map with [tiles that pick their own edges](tile-worlds.md#edges-that-fit),
-  painting, filling and erasing make them fit; `tilemap.paint`, `.fill` and `.flood` take a
-  `terrain` instead of a tile;
-- **selection**: Copy makes the selected tiles a multi-tile stamp that
-  Paint places whole; Delete clears them;
-- **layers**, top first: show or hide each, choose the one the brush
-  paints, move a layer up; `tilemap.layer` changes opacity, offset,
-  parallax and tint, `tilemap.layer.add` and `.remove` edit the list;
-- **palette**: the tileset's tiles as pictures, a page of 48 at a time,
-  with one button per tileset when there are several;
-- **view**: all layers or only the brush's layer, the collision overlay
-  (tiles or layers whose `solid`, `collides` or `collision` property is
-  true, or the brush's `collision_property`), object outlines with names
-  (triggers, objects of class `trigger` or with a true `trigger`
-  property, in orange), animated tiles, and a parallax preview that
-  scrolls each layer against the camera by its parallax factor.
+The brush paints where the node has the map, moved and sized as it is, and the scene
+shows every stroke at once. The **Tiles** panel has:
 
-In 2D the viewport draws the tileset images with each layer's opacity,
-tint and offset, culled to the visible tiles. In 3D it draws outlines of
-the brush layer's tiles. Objects are added and changed with
-`tilemap.object.*` (positions and sizes in pixels, as in the file), and
-custom properties of the map, a layer (`layer:<id>`), a tileset
-(`tileset:<index>`), a tile (`tile:<gid>`) or an object
-(`object:<layer>:<id>`) with `tilemap.property` (a null value removes one).
-`tilemap.info` tells an agent what is at a cell or what a tile is. Every
-edit is undoable and validated by `quasar-tilemap` before it is kept; the
-document's raw `set` operation (JSON Pointer edits of the canonical map) is
-there for anything the named actions don't cover.
+- **the brush**: Brush (a drag paints, Shift erases, Ctrl+drag fills a rectangle), Erase,
+  Rectangle, Fill (the connected area), Pick (takes the tile under the pointer) and Select.
+  Flip X, Flip Y and Rotate turn the tile;
+- **selection**: Copy makes the selected tiles a stamp that Brush places whole; Delete
+  clears them;
+- **layers**, the front one first. Choose the one to paint on, hide, rename, move, add
+  and remove them, and set how see-through they are, how far they are shifted and how much
+  they follow the camera (parallax). **All of it is solid** makes a whole layer stop things;
+- **tiles**: click one to paint with it. With **Solid**, **Platform** or **Ladder** chosen
+  above them, a click says instead which tiles stop what moves, are stood on but jumped
+  through, or can be climbed. **+ Tiles from a picture…** adds more; all tiles of a map have
+  the same size;
+- **shown while painting**: what is solid, and objects with their names (triggers in
+  orange).
+
+In a map with [tiles that pick their own edges](tile-worlds.md#edges-that-fit), painting,
+filling and erasing make them fit.
+
+| Action | What it does |
+|---|---|
+| `tilemap.new {path, image?, tile_width?, tile_height?, width?, height?, margin?, spacing?, node?}` | writes a new map, and shows it on `node` |
+| `tilemap.edit {node?}` | opens the map a node shows and takes up the brush |
+| `tilemap.tileset.add {image, margin?, spacing?}`, `.tileset.remove {tileset}` | the pictures the tiles are from |
+| `tilemap.paint {cells, gid?}`, `.erase`, `.fill`, `.flood`, `.pick` | tiles; the first ones take a `terrain` instead of a tile |
+| `tilemap.select`, `.copy`, `.delete` | the selection |
+| `tilemap.layer`, `.layer.add`, `.layer.remove`, `.layer.move` | layers, with their opacity, offset, parallax and tint |
+| `tilemap.object.add`, `.object.set`, `.object.remove` | objects; places and sizes are in pixels, as in the file |
+| `tilemap.property {target, name, value}` | a property of the map, a layer (`layer:<id>`), a tileset (`tileset:<index>`), a tile (`tile:<gid>`) or an object (`object:<layer>:<id>`); null removes it |
+| `tilemap.info` | what is at a cell, or what a tile is |
+
+Every edit can be undone and is checked by `quasar-tilemap` before it is kept. The
+document's raw `set` operation (JSON Pointer edits of the map) is there for anything else.
+Saved `.tilemap.json` files have a line for each row of tiles.
+
+A map that no node shows is drawn by the editor, at the origin with tiles one unit wide. In
+the 3D view only outlines of its tiles are drawn. Isometric and hexagonal maps are not
+supported.
 
 ### Autosave, recovery and outside changes
 
@@ -797,9 +900,6 @@ when the document has no unsaved changes. Under unsaved changes it is a
 conflict: the status bar says so, `doc.save` refuses to overwrite the other
 program's change, and the panel offers **Take the file's** (`doc.reload`)
 or **Keep mine** (`doc.save {force: true}`).
-
-Limitations: tile images are drawn in 2D only; isometric and hexagonal maps
-are not supported by `quasar-tilemap`.
 
 ### Screen readers
 
