@@ -16,6 +16,9 @@ to a game's entities.
 | `sprites` | `sprites::SpritePlugin`: plays the clips of sprite sheets and sends their `AnimationEvent`s. The standard renderer adds it and draws them. |
 | `particles` | `particles::ParticlePlugin`: `Particles`. The standard renderer adds and draws it. |
 | `sound`, `sound-device` | `sound::SoundPlugin`: `Sound`, heard on the computer's speakers with `sound-device` |
+| `scenes` | `scenes::ScenesPlugin`: `Scenes`, which goes from one scene file to the next, loading in the background, and `LoadingState` |
+| `saves` | `saves::SavesPlugin`: `Saves`, save slots with everything that is `Persistent`, and `Sleepers`, what sleeps while its part of the world is unloaded |
+| `scene-tools`, `save-tools` | both for the editor and remote control |
 | `ui` | `ui::UiPlugin`: `UiPanel`, `UiButton` and the rest, and `UiSlots`, which move the items of an `Inventory`. The standard renderer of `quasar-render-graph` adds and draws it. |
 
 None is on by default.
@@ -28,7 +31,7 @@ quasar-systems = { git = "https://github.com/HungLo2020/Quasar", features = ["ph
 ```
 
 Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate the
-features are `physics-2d`, `physics-3d`, `navigation`, `tilemap`, `voxel-world`, `sound` and `game-ui`
+features are `physics-2d`, `physics-3d`, `navigation`, `tilemap`, `voxel-world`, `sound`, `scene`, `saves` and `game-ui`
 (`quasar::systems`), and the names are in `quasar::prelude`.
 
-Guide: [Game components](../../docs/components.md), [Big 2D worlds](../../docs/tile-worlds.md). All crates: [docs/crates.md](../../docs/crates.md).
+Guides: [Game components](../../docs/components.md), [Menus, scenes, levels and saves](../../docs/whole-games.md), [Big 2D worlds](../../docs/tile-worlds.md). All crates: [docs/crates.md](../../docs/crates.md).

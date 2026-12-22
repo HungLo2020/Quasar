@@ -30,6 +30,7 @@ app.add_plugins((
 | Physics | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
 | Finding a way | `Agent` |
 | Items and building | `Inventory`, `Piece` |
+| Places and saved games | `Level`, `Persistent`, `Keep`, `KeepsAwake`, `MovingOrigin`, `WorldPosition` ([guide](whole-games.md)) |
 | Sound | `Sound`, `SoundListener` |
 | On-screen UI | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiSlot`, `UiSlots`, `UiTip` |
 
@@ -49,6 +50,9 @@ In a scene file, fields that are left out have their usual value:
 
 `cargo editor schema` lists every component with its fields and their usual
 values, for scripts and AI agents.
+
+For a menu, a pause, several scenes and saved games, go on with
+[Menus, scenes, levels and saves](whole-games.md).
 
 ## Smooth movement
 

@@ -370,6 +370,10 @@ ten points. A part inside a column, row or grid is placed by its panel, so there
 only the handles do something. Each drag is one `edit` of `UiPlace`, undone in
 one step. View > Game UI (`view.ui {"shown": false}`) gets it out of the way.
 
+A scene with several [levels](whole-games.md#several-places-at-once) shows one
+at a time: the one that the selected node is in. View > Level: ... picks one
+(`view.level {"level": "cellar"}`, nothing for the main level).
+
 ### The game's renderer in the viewport
 
 A new project needs no rendering code: the scene's `Camera`, `Mesh`,
@@ -632,6 +636,10 @@ the editor's camera instead, as do the Game view / Scene view buttons).
 The game has the keyboard and mouse, marked by a blue outline, until you
 click outside it (`play.focus {focused}`); F1 and F5 to F8 stay with the
 editor. A game that captures the cursor gets it, and raw mouse motion.
+A game with [states](whole-games.md#states) has a menu of them in the toolbar,
+such as `State: Playing + Paused`: choose one to go there, or lay one on top
+(`play.state {"set": "Menu"}`, `{"push": "Paused"}`, `{"leave": "Paused"}`).
+The scene view shows the level of the selected node.
 A game that panics or quits ends play with the reason on the status line,
 in `editor.state` (`play_error`) and in the log; the editor and the scene
 are not touched.

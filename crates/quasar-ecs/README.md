@@ -21,6 +21,9 @@ on its own (see `docs/engine-layer.md`):
   recycled within a session, unlike ECS entity handles.
 * `slots`: fixed-capacity slot pools with stable slot numbers and
   slot-order iteration, like Black Ops' `gentities`.
+* `states`: what the game is doing (in a menu, playing, paused), with states
+  that lie on top of each other, `OnEnter`, `OnExit` and `in_state`
+  ([guide](../../docs/whole-games.md#states)).
 
 ```rust
 use quasar_ecs::prelude::*;

@@ -24,6 +24,10 @@ can plan the ticks itself with a `FramePlanner` resource (a
 `TickPlanner`), for example to tick on exactly the frames a reference
 implementation's timer does.
 
+A change of [state](../../docs/whole-games.md#states) that was asked for
+happens before the next tick, or at the end of the frame. `App::init_state`
+adds a kind of state, and `App::pause_in` stops the clock while one is on.
+
 ## Input and files
 
 Every app has an `Input` resource, in a window or not. `VirtualInput` plays

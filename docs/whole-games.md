@@ -1,0 +1,258 @@
+# Menus, scenes, levels and saves
+
+What turns a scene that moves into a whole game: a menu, a loading screen, a
+pause, going from place to place, and going on tomorrow where you stopped
+today. Quasar has each of these as a part you add. Take the ones you need.
+
+| You want | Use |
+|---|---|
+| A menu, a pause, a game-over screen | [states](#states) |
+| To go from one scene file to the next, with a loading bar | [scenes](#going-from-scene-to-scene) |
+| Another dimension, a house behind a door, two planets | [levels](#several-places-at-once) |
+| Saved games | [saves](#saved-games) |
+| Creatures all over a big world | [sleeping](#things-that-sleep) |
+| Worlds a billion units wide | [a moving origin](#very-far-away) |
+
+Two samples use all of it. Begin with the small one:
+
+```sh
+cargo run -p cellar-key      # about 300 lines: menu, two scenes, a cellar, saves
+cargo run -p voxel-blocks    # a block game: a list of worlds, a second dimension, creatures
+```
+
+They need the feature `scene` of the `quasar` crate, and `saves` for saved games.
+`use quasar::prelude::*` has nearly everything named here.
+
+## States
+
+A state says what the game is doing. Name them in an enum:
+
+```rust
+#[derive(States, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Screen { Menu, Loading, Playing, Paused }
+
+app.init_state(Screen::Menu)
+    .pause_in(Screen::Paused)                                       // time stands still
+    .add_systems(FixedTick, walk.run_if(in_state(Screen::Playing)))
+    .add_systems(OnEnter(Screen::Menu), show_worlds)
+    .add_systems(OnExit(Screen::Playing), stop_music);
+```
+
+Change it from any system:
+
+```rust
+fn keys(input: Res<Input>, now: Res<State<Screen>>, mut next: ResMut<NextState<Screen>>) {
+    if input.0.pressed(Key::Escape) {
+        match now.get() {
+            Screen::Playing => next.push(Screen::Paused),  // on top: Playing goes on below
+            Screen::Paused => next.pop(),
+            _ => {}
+        }
+    }
+}
+```
+
+* `set` ends all states and begins one. `push` puts one on top, and `pop` takes
+  it away again. While the pause menu is on top, `in_state(Screen::Playing)` is
+  still true and nothing of the game is gone. `on_top(..)` asks for the topmost.
+* `OnlyIn::state(Screen::Playing)` on an entity takes it away when that state
+  ends.
+* A change happens before the next tick, or at the end of the frame, never in
+  the middle of either.
+* A game can have several kinds of state, each an enum of its own.
+
+## Going from scene to scene
+
+`ScenesPlugin::new("scenes")` finds the [scene files](scenes.md) `scenes/*.scene.json`. Then ask
+for one by its name:
+
+```rust
+fn next_level(mut scenes: ResMut<Scenes>) {
+    scenes.open("cave");   // instead of all that is there
+    // scenes.add("house");   beside it
+    // scenes.close("house");
+}
+```
+
+The scene and the pictures, models and sounds in it are read in the background
+while the game goes on. Then it appears all at once, and a `SceneReady` message
+says so. The player goes along with a `Keep` component:
+
+```rust
+fn arrive(mut ready: MessageReader<SceneReady>, places: Query<&Transform, Without<Player>>,
+          mut players: Query<&mut Transform, With<Player>>) {
+    for scene in ready.read() {
+        if let Some(at) = scene.node("entrance").and_then(|e| places.get(e).ok()) {
+            for mut player in &mut players { player.translation = at.translation; }
+        }
+    }
+}
+```
+
+Menus are scenes too, and a loading screen needs one line of code:
+
+```rust
+app.add_state_scene(Screen::Menu, "menu")          // there as long as the state is
+    .add_state_scene(Screen::Loading, "loading")
+    .add_plugins(LoadingState::new(Screen::Loading, Screen::Playing, Screen::Menu));
+```
+
+`LoadingState` goes on to `Playing` when everything is there, and back to `Menu`
+if it can't be loaded. `scenes.progress()` is for a bar, from 0 to 1. It waits
+for the blocks around the player by itself; your own generator can take part
+with `wait_for`. `scenes.close_all()` clears the world on the way back to the
+menu, also of what was spawned while playing.
+
+A button in a scene sends a `UiAction` with the name you give it: see
+[on-screen UI](components.md#on-screen-ui).
+
+## Several places at once
+
+An entity with a `Level` is a place of its own, and all that is below it is in
+it. In a scene file:
+
+```json
+{"id": "cellar", "components": {"Transform": {}, "Level": {"name": "cellar", "gravity": [0, -9.8, 0]}}},
+{"id": "floor", "parent": "cellar", "components": {"Transform": {}, "Mesh": {}, "Collider": {}}}
+```
+
+Things in different levels never meet, even at the same spot: each level has
+its own physics, light, sound, fog, block and tile worlds, and ways for
+creatures to find. All of them run at once, so a cat can walk down to the
+cellar and come back while the player is elsewhere. What is below no level is in the main one.
+
+```rust
+fn door(touching: Query<(&Doorway, &Touching)>, levels: Levels, mut commands: Commands) {
+    for (door, who) in &touching {
+        let Some(level) = levels.find(&door.to) else { continue };
+        for entity in who.iter() {
+            commands.entity(*entity).move_to_level(level, Transform::from_translation(door.out));
+        }
+    }
+}
+```
+
+What it carries comes along, and so does its speed.
+
+* The screen shows the level that the camera is in, and you hear that one.
+* `"rests": true` makes a level stand still while no camera, `VoxelViewer`,
+  `TileViewer` or `KeepsAwake` is in it. Queries leave out what rests; add
+  `Allow<Resting>` to find it anyway.
+* `gravity` is the level's own; without it the level has the usual one.
+* `InLevel` on every entity says where it is. A system that compares places
+  should compare that too.
+
+## Saved games
+
+```rust
+app.add_plugins(
+    SavesPlugin::new(paths.save)        // a folder
+        .keeping(3)                     // the last three of every game
+        .with_resource::<TimeOfDay>(),  // saved along
+);
+```
+
+Put `Persistent` on what is progress: the player, a chest, a door that can be
+open. It is saved with everything below it. So are the scenes that are open,
+and the blocks and tiles that were changed. The rest comes from the scene files
+again, so a game that is updated also changes in old saves.
+
+```rust
+saves.start("first", "My world");    // a new game in a slot
+saves.save();                        // now
+saves.autosave = Some(Duration::from_secs(300));
+saves.load("first");
+saves.leave();                       // back in the menu
+for game in saves.list() { /* game.info.name, .played, .details; game.picture() */ }
+```
+
+Saving doesn't stop the game: it only takes note of what is there, and writes in the
+background. `GameSaved`, `GameLoaded` and `SaveFailed` messages tell how it
+went. To save once more on the way out, call `save`, wait until `is_saving()`
+is false, and `leave` then. `save_now` and `load_now` (in
+`quasar::systems::saves`) are for tests and tools.
+
+A picture of the game is saved with it, for the list. `saves.details` takes a few words of
+your own for that list, such as the day.
+
+A save is a folder of text you can read:
+
+```text
+saves/first/000007/
+  world.json            open scenes, resources, entities
+  blocks/…  tiles/…     what was dug and built, by place
+  things/main/0.-1.jsonl   what lives there, one on each line
+  picture.png
+  save.json             name, time played; written last
+```
+
+Each save is a new folder beside the ones before, and only counts when it is
+complete. If the computer goes off in the middle, the one before is still
+there, and `load` takes it by itself. Files that didn't change are shared
+between them.
+
+**When your components change.** A new field takes its `#[serde(default)]`, and
+components that are gone are left out. For anything else, count up a version
+and say how to bring old entities along:
+
+```rust
+SavesPlugin::new(folder).with_version(2).upgrade_entities(1, |components| {
+    if let Some(speed) = components.remove("Speed") {
+        components.insert("Walker".into(), json!({"speed": speed}));
+    }
+})
+```
+
+A save of a newer version of the game is refused, not damaged.
+
+**Links between entities.** An `Entity` is another one after loading. Remember a
+`GameUuid` instead, which every `Persistent` entity has, and ask `Uuids` for the
+entity.
+
+## Things that sleep
+
+In a level with a `VoxelWorld` or `TileWorld`, what is `Persistent` goes to
+sleep when the ground below it unloads and wakes when that comes back. Asleep
+it is a line of text, not an entity, and far away only in the save. So a world
+can be full of creatures, and only those near a player cost time. None gets lost or doubled, also not when the game
+is saved in between.
+
+* Players, cameras, viewers and what has a `KeepsAwake` never sleep.
+* In other levels nothing sleeps unless you set `Sleepers::beyond`, the
+  distance.
+* A system that has to count all of something must keep the count itself:
+  those asleep are in no query.
+
+`voxel-blocks` is held to this at every release: 1,056 creatures over the whole
+way through a loaded world, saved every four seconds, no tick over 40 ms, and
+all of them there at the end.
+
+## Very far away
+
+`Transform` holds 32-bit numbers, which get coarse far from zero: at 100,000
+units everything moves in steps of a hundredth. Put a `MovingOrigin` on the
+player, and zero follows them:
+
+```json
+{"id": "ship", "components": {"MovingOrigin": {}, "WorldPosition": [3.0e9, 0, 0.5], "Transform": {}}}
+```
+
+* `WorldPosition` is where something really is. Give it to what starts far
+  away. Scene files, saves and block coordinates always mean this one.
+* `Origins::to_world` and `to_local` go from one to the other.
+* A place that you keep in a component of your own has to move along:
+  `app.follow_origin(|home: &mut Home, by| home.0 -= by)`. Everything else can
+  listen for `OriginMoved`.
+* On a server with players far apart in one level, only what is near the first
+  of them has fine numbers.
+
+Games that don't use it pay nothing.
+
+## In the editor
+
+All of it is in scene files, so the [editor](editor.md) opens it. Selecting a node
+shows the level it is in, and so does View > Level. While you play, the toolbar
+has a menu of the game's states: see how the pause menu looks without looking for
+the key. For agents and scripts that is `view.level level=cellar` and
+`play.state push=Paused`; a running game takes `states` and `state` over
+[remote control](tools.md).

@@ -631,6 +631,8 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     xvfb-run -a cargo run --locked -p quasar-editor --features gui -- gui --scene /tmp/quasar-editor-smoke.scene.json --frames 30
                     cargo test --locked -p island-chase -- --include-ignored --test-threads=1
                     cargo clippy --locked -p island-chase --all-targets -- -D warnings
+                    cargo test --locked -p cellar-key -- --include-ignored --test-threads=1
+                    cargo clippy --locked -p cellar-key --all-targets -- -D warnings
                     cargo test --locked -p delve -- --include-ignored --test-threads=1
                     cargo clippy --locked -p delve --all-targets -- -D warnings
                     cargo test --locked -p outpost -- --include-ignored --test-threads=1

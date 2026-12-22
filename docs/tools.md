@@ -45,7 +45,10 @@ The command table is in the `quasar_tools::remote` module documentation.
 Requests run at the start of a frame, never mid-tick; `step` answers after
 the ticks ran, so a client can freeze the clock and drive the simulation
 tick by tick. Games add their own queries with `add_remote_query`. The
-socket has no authentication: bind to `127.0.0.1`.
+socket has no authentication: bind to `127.0.0.1`. `states` tells what
+[states](whole-games.md#states) the game is in, and `state` changes them:
+`{"cmd":"state","push":"Paused"}`, or `set` or `leave`. The console has `state`
+for both.
 
 ```sh
 cargo run -p quasar-tools --example remote -- 127.0.0.1:7777 \

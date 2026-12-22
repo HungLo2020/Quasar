@@ -74,6 +74,9 @@ anything. Spawned entities get a `SceneId` with their path, a `Name`, and a
 `SceneId` and its registered components back into a flat scene (paths use
 `~` in place of `/` as node IDs).
 
+To go from one scene to the next while a game runs, use `Scenes`:
+[Going from scene to scene](whole-games.md#going-from-scene-to-scene).
+
 ## Headless editing
 
 ```

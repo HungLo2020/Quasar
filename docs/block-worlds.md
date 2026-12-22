@@ -247,8 +247,8 @@ brush stroke a few. A test holds the editor to that at every release.
 ## Putting a large game together
 
 [Voxel Blocks](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-blocks)
-is a block game with a world 384 blocks high, colored light, flowing water, plants, data packs,
-a server and multiplayer. It has no loop, chunk loading, meshing or drawing
+is a block game with a menu, saved worlds, a second dimension, creatures, a world 384 blocks high, colored
+light, flowing water, plants, data packs, a server and multiplayer. It has no loop, chunk loading, meshing or drawing
 code. What is in it is a good map for a game of any kind:
 
 1. **One plugin is the game.** `VoxelBlocks` in
@@ -267,12 +267,20 @@ code. What is in it is a good map for a game of any kind:
    `FixedTick`, `garden_and_water` lets water flow after loading, `night_falls`
    changes the components of the light. State is in components and resources,
    where the editor and tests see it.
-5. **An editor of its own.** Three lines in
+5. **Screens are states and scenes.** The menu, the loading bar and the pause
+   are a scene file each, shown by a line of code
+   ([`menu.rs`](https://github.com/HungLo2020/Quasar/blob/main/examples/voxel-blocks/src/menu.rs)).
+6. **The engine keeps the worlds.** What is `Persistent` is saved, and creatures
+   sleep with the ground below them. The second dimension is a `Level` in the
+   scene, with a block world of its own.
+7. **An editor of its own.** Three lines in
    [`editor/src/main.rs`](https://github.com/HungLo2020/Quasar/blob/main/examples/voxel-blocks/editor/src/main.rs)
    and a `quasar.toml`. The game never contains it.
-6. **Limits that are checked.** `budgets.json` has the time and memory the
+8. **Limits that are checked.** `budgets.json` has the time and memory the
    game may use, and golden pictures how it must look.
 
-Quasar takes on more of what large games need step by step. Levels, save
-files, and multiplayer as components come next:
+[Menus, scenes, levels and saves](whole-games.md) explains 5 and 6.
+
+Quasar takes on more of what large games need step by step. Multiplayer as
+components comes next:
 [#259](https://github.com/HungLo2020/Quasar/issues/259).

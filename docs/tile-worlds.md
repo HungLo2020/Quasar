@@ -54,12 +54,14 @@ chunk it touches; what falls outside is passed over.
 * `TileGrid` works as for any map. Places that aren't loaded have no tiles and
   can't be changed; `is_loaded` tells.
 * Chunks that were changed are saved in the folder `saves`, one readable JSON
-  file each, and nothing else is. Without `saves`, changes last until the game
-  ends.
+  file each, and nothing else is. Leave `saves` empty in a game with
+  [save slots](whole-games.md#saved-games): the changes are part of its saves
+  then. Without either, they last until the game ends.
 * The messages `TileChunkLoaded` and `TileChunkUnloaded` are the time to put
   creatures and chests there. `TileWorldState` has numbers and problems.
-* What moves where nothing is loaded falls out of the world: keep creatures
-  near a viewer, or give them one.
+* What moves where nothing is loaded falls out of the world. In a game with
+  saves, mark creatures `Persistent`, and they [sleep](whole-games.md#things-that-sleep)
+  until their tiles are back. Otherwise keep them near a viewer, or give them one.
 
 ## Edges that fit
 

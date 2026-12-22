@@ -19,6 +19,10 @@ so tools, scenes, streaming and replication can work with any game.
 * `voxel`: `VoxelWorld`, a world of blocks, with `VoxelViewer` and
   `VoxelOutline`; run by `quasar-systems` and drawn by the standard renderer.
 * `liquid`: `Floats` and `InLiquid`, for what swims in the liquids of tile maps.
+* `level`: `Level`, a place of its own such as another dimension; `InLevel`,
+  `ViewedLevel` and what lets levels rest.
+* `position`: `MovingOrigin` and `WorldPosition`, for accurate places very far
+  away.
 * `physics`: `Body`, `Collider`, `Character`, `Joint`..., moved by
   `quasar-systems`.
 * `items`: `Inventory`, stacks of items in slots, and `ItemKinds`.
@@ -43,4 +47,4 @@ quasar-components = { git = "https://github.com/HungLo2020/Quasar" }
 
 Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `components` feature (`quasar::components`).
 
-Guide: [Game components](../../docs/components.md). All crates: [docs/crates.md](../../docs/crates.md).
+Guides: [Game components](../../docs/components.md), [Menus, scenes, levels and saves](../../docs/whole-games.md). All crates: [docs/crates.md](../../docs/crates.md).
