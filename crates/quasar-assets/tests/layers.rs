@@ -372,7 +372,7 @@ fn the_worker_changes_packs_too() {
     let mut listed = server.run(|server| server.list("lang", true)).unwrap();
     assert_eq!(listed.wait(LONG).unwrap().unwrap().unwrap().len(), 1);
     // The answer comes once.
-    assert!(listed.try_take().unwrap().is_err());
+    assert!(listed.wait(LONG).unwrap().is_err());
 }
 
 #[cfg(feature = "hot-reload")]
