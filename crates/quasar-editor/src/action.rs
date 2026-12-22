@@ -695,6 +695,10 @@ pub struct ActionInfo {
     pub args: Value,
     /// Undoable scene edit.
     pub edits_scene: bool,
+    /// While a panel's field for it is dragged or its color is picked, the
+    /// open document already shows the change, see [`Self::with_trial`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trial: bool,
 }
 
 fn ids() -> Value {
@@ -719,7 +723,16 @@ impl ActionInfo {
             description: description.into(),
             args,
             edits_scene,
+            trial: false,
         }
+    }
+
+    /// For an action that only calls [`crate::Editor::edit_document`], and is
+    /// quick: it is tried out while a panel's field for it is dragged.
+    #[must_use]
+    pub fn with_trial(mut self) -> Self {
+        self.trial = true;
+        self
     }
 }
 
@@ -729,6 +742,7 @@ fn info(name: &str, description: &str, args: Value, edits_scene: bool) -> Action
         description: description.into(),
         args,
         edits_scene,
+        trial: false,
     }
 }
 

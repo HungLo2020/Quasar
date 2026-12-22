@@ -736,13 +736,14 @@ editor, from `cli::Context::setup`). A plugin can add:
   `Ctrl+S` saves the scene and every changed document (see *Autosave,
   recovery and outside changes* below). A kind can name the panel that
   opens with it (`with_panel`). With `live()` the scene shows its unsaved
-  changes, for files that `quasar-systems` reads: it writes them to
+  changes, for files that `quasar-systems` or the standard renderer reads: it writes them to
   `quasar_systems::drafts`;
 - **panels**: dock tabs (beside the Console) built from the editor's
   state, whose buttons and fields perform actions. `PanelItem` has texts,
   buttons, fields for numbers, words and colors, pictures (also moving
   ones), rows, columns and grids, and a button that asks for the rest of an
-  action's arguments first;
+  action's arguments first. An action with `ActionInfo::with_trial` already
+  shows in the scene while a field for it is dragged;
 - **viewport tools**: toolbar buttons (`tool.select`) that turn one pointer
   gesture (press, drag, release, with Shift and Ctrl) into one action, and
   draw their document in the viewport; settings such as the brush tile go
@@ -755,7 +756,7 @@ A project's editor gets the ones it enables automatically.
 
 | Feature | Files | Actions | Tool |
 |---|---|---|---|
-| `tools` | `.sprites.json`, `.particles.json` | `sprites.*`, `particles.*` (see below) | the Sprites and Particles panels |
+| `tools` | `.sprites.json`, `.particles.json`, `.material.json` | `sprites.*`, `particles.*`, `material.*` (see below) | the Sprites, Particles and Material panels |
 | `sound` | sound files | `sound.play`, `sound.stop` | Listen |
 | `tilemap` | `.tmj` (Tiled), `.tilemap.json` | `tilemap.*` (see below) | the Tiles panel and brush |
 | `voxel` | a scene's [block worlds](block-worlds.md#in-the-editor) (`.world.json`) and `.structure.json` (`quasar_voxel_world::structure`) | `voxel.open`, `voxel.create`, `voxel.place`, `voxel.remove`, `voxel.fill`, `voxel.sculpt`, `voxel.restore`, `voxel.copy`, `voxel.stamp`, `voxel.inspect` | Voxel: click places against a face, Shift+click removes, drag fills a box, Ctrl+drag clears one. Sculpt: drag stamps a sphere or cube brush along the pointer (mode add, remove, paint or smooth; Shift removes, Ctrl smooths). Copy: drag over an area. Stamp: click to put it down |
@@ -821,6 +822,25 @@ and opens it in the **Sprites** panel. Later, double-click the sheet to open it 
 | `sprites.clip.add {name?, frames?, fps?}`, `.clip.set`, `.clip.remove` | the clips |
 | `sprites.frame.add {clip?, frame, at?}`, `.frame.remove`, `.frame.move`, `.frame.set {at, event?, seconds?}` | the frames of a clip |
 | `sprites.select {clip?, at?}`, `sprites.use {node?, clip?}` | selects, and shows it on a node |
+
+### Materials
+
+A material file (`.material.json`) is what many things are made of: change it, and all
+of them change. Right-click in Assets and choose **New material…**, and pick an example to
+start from: plastic, wood, stone, steel, gold and others. Or make an object look right in
+the inspector and press **Save as a file…** under its `Material`: its color, glow and
+picture move to the file too.
+
+Drag a material from Assets onto an object to make the object of it. Double-click it, or
+press **Edit material** in the inspector, to change it in the **Material** panel
+([what each field does](realistic-lighting.md#materials)). The scene follows while you
+drag a number or pick a color. An object that uses a file shows only that file in the
+inspector, because the other fields don't count then.
+
+| Action | What it does |
+|---|---|
+| `material.new {path, like?, node?}` | writes a new material from an example, or from what a node looks like, which then uses the file |
+| `material.set {path?, color?, metal?, roughness?, ...}` | changes any fields of a material |
 
 ### Particle effects
 

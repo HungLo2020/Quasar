@@ -1445,6 +1445,108 @@ fn particle_effects_are_made_in_the_window() {
     assert_eq!(parts(&p)[0].rate, 12.5);
 }
 
+#[test]
+fn materials_are_made_in_the_window() {
+    use quasar_editor::tools::materials::{MaterialDoc, MaterialsPlugin};
+    let dir = tempfile::tempdir().unwrap();
+    let mut editor = art_editor(dir.path());
+    editor.add_plugin(MaterialsPlugin).unwrap();
+    let mut p = Person::with(editor);
+    p.screen = Rect::new(0.0, 0.0, 1400.0, 1600.0);
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+
+    // What a node looks like moves into a file, and it stays as it was.
+    let lamp = json!({"id": "lamp", "components": {"Transform": {},
+        "Mesh": {"shape": "cube", "color": [1.0, 0.5, 0.0, 1.0], "emissive": [0.1, 0.0, 0.0]},
+        "Material": {"metal": 1.0, "roughness": 0.2}}});
+    act("node.create", lamp).unwrap();
+    let steps = p.editor.session().undo_len();
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+    act(
+        "material.new",
+        json!({"path": "materials/lamp", "node": "lamp"}),
+    )
+    .unwrap();
+    let file = dir.path().join("materials/lamp.material.json");
+    let read = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        read,
+        "{\n  \"color\": [1, 0.5, 0, 1],\n  \"emissive\": [0.1, 0, 0],\n  \"metal\": 1,\n  \"roughness\": 0.2\n}\n"
+    );
+    assert_eq!(p.editor.session().undo_len(), steps + 1);
+    let get = |p: &Person, field: &str| p.editor.scene().get(field).cloned();
+    assert_eq!(get(&p, "lamp:Mesh.color"), Some(json!([1, 1, 1, 1])));
+
+    // Only the file counts now, so the inspector shows nothing else, and
+    // opens it.
+    let select = ActionRequest::new("select", json!({"ids": ["lamp"]}));
+    p.editor.perform(select).unwrap();
+    p.wait();
+    let rough = "handle:lamp:Material.roughness@0";
+    assert!(p.bench.part(rough).is_none());
+    assert!(p.bench.part("file:lamp:Material.file").is_some());
+    p.click("button:Edit material");
+    p.wait();
+    let now = |p: &Person| {
+        let (_, doc) = p.editor.active_as::<MaterialDoc>().expect("it is open");
+        doc.material.clone()
+    };
+    p.type_into("field:material.set:metal", "0.5");
+    assert_eq!(now(&p).material.metal, 0.5);
+
+    // While a number is dragged the material shows it, as one step.
+    let from = p.at("handle:material.set:roughness@0");
+    p.press(from, PointerButton::Primary);
+    let held = ButtonState {
+        down: true,
+        pressed: false,
+        released: false,
+    };
+    let mut before = now(&p).material.roughness;
+    for x in [10.0, 20.0, 30.0] {
+        let to = Vec2::new(from.x + x, from.y);
+        let input = UiInput {
+            pointer: Some(to),
+            ..UiInput::default()
+        };
+        p.frame(input.with_button(PointerButton::Primary, held));
+        let shown = now(&p).material.roughness;
+        assert!(shown > before, "{shown} after {before}");
+        before = shown;
+    }
+    p.release(Vec2::new(from.x + 30.0, from.y), PointerButton::Primary);
+    assert_eq!(now(&p).material.roughness, before);
+    p.key("ctrl+z");
+    let undone = now(&p).material;
+    assert_eq!((undone.roughness, undone.metal), (0.2, 0.5));
+
+    // A picture is chosen from a list.
+    p.click("file:material.set:texture");
+    p.type_into("input:add", "si");
+    assert_eq!(now(&p).texture, "sign.png");
+
+    let mut act = |a: &str, args| p.editor.perform(ActionRequest::new(a, args));
+    act(
+        "material.set",
+        json!({"normal_strength": 2, "tiles": [3, 1]}),
+    )
+    .unwrap();
+    // What can't be is refused.
+    assert!(act("material.set", json!({"tiles": [1]})).is_err());
+    assert!(act("material.set", json!({"metal": "much"})).is_err());
+    assert!(act("material.new", json!({"path": "materials/lamp"})).is_err());
+    assert!(act("material.new", json!({"path": "x", "node": "lamp"})).is_err());
+    assert!(act("material.new", json!({"path": "x", "like": "soup"})).is_err());
+    assert!(!dir.path().join("x.material.json").exists());
+    act("material.new", json!({"path": "gold", "like": "gold"})).unwrap();
+    act("doc.save", json!({})).unwrap();
+    let path = json!({"path": "materials/lamp.material.json"});
+    act("doc.close", path.clone()).unwrap();
+    act("doc.open", path).unwrap();
+    let read = now(&p);
+    assert_eq!((read.material.tiles, read.color[1]), ([3.0, 1.0], 0.5));
+}
+
 /// Two boxes and a light in a project with art, the first box selected.
 fn boxes(dir: &std::path::Path) -> Person {
     let mut p = Person::with(art_editor(dir));

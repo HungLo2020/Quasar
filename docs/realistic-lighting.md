@@ -86,7 +86,7 @@ A `.material.json` in the asset folder is a material that many things share, wit
 Its `color` multiplies that of the mesh, its `texture` is for meshes that have none, and its `emissive` adds to theirs.
 Change the file, and everything made of it changes within a second, in the running game and in the editor. In the editor,
 drag the file from the assets onto an object, in the viewport or the scene tree, to make it of that. Dropped beside
-everything, it is a ball to look at.
+everything, it is a ball to look at. [The Material panel](editor.md#materials) makes and changes these files.
 
 ### Models
 

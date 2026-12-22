@@ -171,6 +171,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         args: json!({"type": "object", "properties": {
             "scene": {"type": ["string", "null"], "description": "file in the project"}}}),
         edits_scene: false,
+        trial: false,
     };
     editor.register_action(info, |editor, args| {
         let root = editor.project_root().ok_or("no project is open")?;
