@@ -10,7 +10,7 @@ use crate::paint_scope::PaintScopes;
 use crate::theme::Color;
 use crate::{Blend, PaintMatrix, Rect as UiRect, TextMeasure, Ui, Vec2};
 use quasar_render_2d::{
-    BlendMode, Canvas, Color as RenderColor, Mask, QuadMask, Rect, Sprite, TextureId, Transform2D,
+    BlendMode, Canvas, Color as RenderColor, Mask, MaskId, Rect, Sprite, TextureId, Transform2D,
 };
 use std::collections::BTreeMap;
 
@@ -27,7 +27,7 @@ pub struct UiRenderer {
     clips: Vec<Rect>,
     /// What the canvas had before each push.
     transforms: Vec<Transform2D>,
-    masks: Vec<Option<QuadMask>>,
+    masks: Vec<Option<MaskId>>,
     blends: Vec<BlendMode>,
     #[cfg(feature = "icons")]
     pub(crate) icons: crate::icon::IconTextures,

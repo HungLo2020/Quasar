@@ -31,15 +31,14 @@ struct Output {
     // Normalized texture coordinate interpolated from the corners
     // (Filter::NearestSampled and LinearSampled).
     @location(6) uv: vec2<f32>,
-    // The mask, when effects.y has one.
-    @location(7) @interpolate(flat) mask_origin_x: vec4<f32>,
-    @location(8) @interpolate(flat) mask_axis_y: vec2<f32>,
-    @location(9) @interpolate(flat) mask_source: vec4<f32>,
 }
 // How much the mask lets through at a point of the canvas.
-fn mask_alpha(logical: vec2<f32>, origin_x: vec4<f32>, y: vec2<f32>, source: vec4<f32>, coverage: bool) -> f32 {
-    let d = logical - origin_x.xy;
-    let x = origin_x.zw;
+fn mask_alpha(logical: vec2<f32>, number: u32, coverage: bool) -> f32 {
+    let entry = &quads[frame.order.z + number - 1u];
+    let d = logical - (*entry).origin_x.xy;
+    let x = (*entry).origin_x.zw;
+    let y = (*entry).axis_y;
+    let source = (*entry).source;
     let det = x.x * y.y - x.y * y.x;
     if abs(det) < 1e-12 { return 0.; }
     let uv = vec2((d.x * y.y - d.y * y.x) / det, (x.x * d.y - x.y * d.x) / det);
@@ -81,16 +80,8 @@ fn mask_alpha(logical: vec2<f32>, origin_x: vec4<f32>, y: vec2<f32>, source: vec
         let position = frame.origin.xy + logical;
         clip = vec2(position.x * (2. / frame.origin.z) - 1., -(position.y * (2. / frame.origin.w) - 1.));
     }
-    var out = Output(vec4(clip, 0., 1.), q.color * unpack4x8unorm(corner),
-        q.clip, q.effects, q.origin_x, q.axis_y, q.source, uv, vec4(0.), vec2(0.), vec4(0.));
-    let mask_number = q.effects.y >> 16u;
-    if mask_number != 0u {
-        let through = quads[frame.order.z + mask_number - 1u];
-        out.mask_origin_x = through.origin_x;
-        out.mask_axis_y = through.axis_y;
-        out.mask_source = through.source;
-    }
-    return out;
+    return Output(vec4(clip, 0., 1.), q.color * unpack4x8unorm(corner),
+        q.clip, q.effects, q.origin_x, q.axis_y, q.source, uv);
 }
 @fragment fn fragment(input: Output) -> @location(0) vec4<f32> {
     // The quad position is solved from the pixel centre exactly as the CPU
@@ -129,9 +120,10 @@ fn mask_alpha(logical: vec2<f32>, origin_x: vec4<f32>, y: vec2<f32>, source: vec
     if color.a * 255. + 0.00001 < f32(input.effects.y & 255u) { discard; }
     if (input.effects.y & 256u) != 0u && color.a <= 0. { discard; }
     var shown = 1.;
-    if (input.effects.y >> 16u) != 0u {
+    let mask_number = input.effects.y >> 16u;
+    if mask_number != 0u {
         let coverage = (input.effects.y & (1u << 12u)) != 0u;
-        shown = mask_alpha(logical, input.mask_origin_x, input.mask_axis_y, input.mask_source, coverage);
+        shown = mask_alpha(logical, mask_number, coverage);
         if shown <= 0. { discard; }
     }
     // `Weight` in canvas.rs.

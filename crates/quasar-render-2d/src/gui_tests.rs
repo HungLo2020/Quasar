@@ -425,7 +425,8 @@ fn a_mask_shows_what_its_picture_covers() {
     canvas.set_transform(Transform2D::rotation(1.0));
     canvas.rect(all, Color::WHITE);
     let quad = canvas.quads().last().unwrap();
-    assert_eq!(quad.mask.unwrap().origin, [8.0, 8.0]);
+    assert_eq!(quad.mask, placed);
+    assert_eq!(canvas.masks().last().unwrap().origin, [8.0, 8.0]);
 
     // In every mode, no trace is left outside, and full strength inside.
     let factors = BlendMode::Alpha.factors().unwrap();
@@ -488,7 +489,7 @@ fn appended_canvases_bring_their_masks() {
     let origins: Vec<_> = whole
         .quads()
         .iter()
-        .map(|q| q.mask.unwrap().origin)
+        .map(|q| whole.masks()[q.mask.unwrap().0 as usize].origin)
         .collect();
     assert_eq!(origins, [[20.0, 0.0], [14.0, 0.0]]);
 }

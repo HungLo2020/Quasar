@@ -163,8 +163,8 @@ pub fn rasterize_with_passes(
                 {
                     continue;
                 }
-                let shown = match &q.mask {
-                    Some(mask) => mask_alpha(mask, textures, [px, py])?,
+                let shown = match q.mask {
+                    Some(mask) => mask_alpha(&canvas.masks[mask.0 as usize], textures, [px, py])?,
                     None => 1.0,
                 };
                 if shown <= 0.0 {
