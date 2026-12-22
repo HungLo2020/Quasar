@@ -9,13 +9,14 @@ use quasar_components::multiplayer::{
     EachPlayer, Elsewhere, Mine, Owner, PlayerId, Replica, Shared,
 };
 use quasar_components::{Origins, Resting, Transform};
+use quasar_core::FxHashMap;
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_net::{AnyAddr, AnyTransport};
 use quasar_reflect::{TypeRegistry, reflect_remove, reflect_set_resource};
 use quasar_replicate::{Channel, Client, EndpointConfig, Event, LinkStats};
 use quasar_scene::ecs::SceneId;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 /// What another player sees and hears with is not for us.
 const SENSES: [&str; 7] = [
@@ -37,8 +38,8 @@ pub(super) struct Joined {
     round: u32,
     me: Option<PlayerId>,
     /// The trees of [`Shared`] entities, by the first one.
-    trees: HashMap<NetworkId, Vec<NetworkId>>,
-    ids: HashMap<NetworkId, Entity>,
+    trees: FxHashMap<NetworkId, Vec<NetworkId>>,
+    ids: FxHashMap<NetworkId, Entity>,
     clock: Clock,
     /// Our own ticks.
     tick: u32,
@@ -65,8 +66,8 @@ impl Joined {
             stage: Stage::Calling,
             round: 0,
             me: None,
-            trees: HashMap::new(),
-            ids: HashMap::new(),
+            trees: FxHashMap::default(),
+            ids: FxHashMap::default(),
             clock: Clock::default(),
             tick: 0,
             inputs: VecDeque::new(),
@@ -101,6 +102,12 @@ impl Joined {
         self.client.update(now).map_err(|e| e.to_string())?;
         for event in self.client.take_events() {
             match event {
+                Event::Disconnected(_, why) if why == "timed out" => {
+                    return Err(match self.stage {
+                        Stage::Calling => "nobody answers there".into(),
+                        _ => "the host doesn't answer any more".into(),
+                    });
+                }
                 Event::Disconnected(_, why) => return Err(why),
                 Event::Message { payload, .. } => match payload.split_first() {
                     Some((&wire::MOVES, rest)) => {

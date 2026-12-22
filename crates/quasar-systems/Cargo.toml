@@ -59,7 +59,7 @@ saves = ["scenes", "dep:quasar-storage", "dep:quasar-math"]
 # Saving and loading from the console and remote control.
 save-tools = ["saves", "scene-tools"]
 # `Multiplayer`: `Shared` things and a player for everyone who joins.
-multiplayer = ["saves", "dep:quasar-net", "dep:quasar-replicate", "dep:postcard"]
+multiplayer = ["saves", "dep:quasar-core", "dep:quasar-net", "dep:quasar-replicate", "dep:postcard"]
 # Hosting and joining from the console and remote control.
 multiplayer-tools = ["multiplayer", "scene-tools"]
 

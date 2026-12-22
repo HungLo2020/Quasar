@@ -23,6 +23,8 @@ so tools, scenes, streaming and replication can work with any game.
   `ViewedLevel` and what lets levels rest.
 * `position`: `MovingOrigin` and `WorldPosition`, for accurate places very far
   away.
+* `multiplayer`: `Shared`, `EachPlayer`, `Owner`, `SeenByOthers`, for games with
+  friends, run by `quasar-systems`.
 * `physics`: `Body`, `Collider`, `Character`, `Joint`..., moved by
   `quasar-systems`.
 * `items`: `Inventory`, stacks of items in slots, and `ItemKinds`.

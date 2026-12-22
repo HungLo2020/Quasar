@@ -745,3 +745,55 @@ fn a_saved_game_has_everyone_in_it() {
     assert_eq!(health(&mut party, bob, 2), 3);
     assert_eq!(health(&mut party, bob, 1), 1);
 }
+
+/// What a crowd costs. Prints it with `--release -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures"]
+fn a_crowd() {
+    #[derive(Component)]
+    struct Restless(f32);
+    let mut host = game();
+    host.world_mut().resource_mut::<Scenes>().open("town");
+    step(&mut host, 3);
+    for i in 0..4000 {
+        let place = Vec3::new((i % 64) as f32, 0.0, (i / 64) as f32);
+        let mut one = host.world_mut().spawn((
+            Shared::default(),
+            Health(i),
+            Transform::from_translation(place),
+        ));
+        if i % 4 == 0 {
+            one.insert(Restless(i as f32));
+        }
+    }
+    host.add_systems(FixedTick, |mut all: Query<(&mut Transform, &Restless)>| {
+        for (mut at, restless) in &mut all {
+            at.translation.x += (at.translation.z + restless.0).sin() * 0.05;
+        }
+    });
+    let time = |app: &mut App, ticks: u32| {
+        let start = std::time::Instant::now();
+        step(app, ticks);
+        start.elapsed().as_secs_f64() * 1e3 / f64::from(ticks)
+    };
+    let alone = time(&mut host, 100);
+    let mut party = Party::new(LinkConditions::default(), host);
+    for i in 0..4 {
+        party.join(&format!("guest {i}"), game());
+    }
+    party.arrive();
+    party.run(60);
+    let (mut hosting, mut joined) = (0.0, 0.0);
+    for _ in 0..300 {
+        party.network.step();
+        hosting += time(&mut party.apps[0], 1) / 300.0;
+        for app in &mut party.apps[1..] {
+            joined += time(app, 1) / 1200.0;
+        }
+    }
+    let (sent, _) = party.world(0).resource::<Multiplayer>().traffic();
+    println!(
+        "4000 shared, 1000 moving, 4 guests: tick alone {alone:.2} ms, hosting {hosting:.2} ms, joined {joined:.2} ms, {} kB/s to each",
+        sent / 4000
+    );
+}

@@ -12,6 +12,7 @@ today. Quasar has each of these as a part you add. Take the ones you need.
 | Saved games | [saves](#saved-games) |
 | Creatures all over a big world | [sleeping](#things-that-sleep) |
 | Worlds a billion units wide | [a moving origin](#very-far-away) |
+| Friends who join | [Playing together](multiplayer.md) |
 
 Two samples use all of it. Begin with the small one:
 

@@ -365,6 +365,7 @@ fn who_plays(multiplayer: Res<Multiplayer>, mut labels: Query<(&Name, &mut UiLab
             let names: Vec<&str> = multiplayer.players().values().map(String::as_str).collect();
             format!("Friends join at {at}\n{}", names.join(", "))
         }
+        _ if multiplayer.is_joined() => "The host saves this world".into(),
         (None, Some(problem)) => problem.to_owned(),
         _ => String::new(),
     };

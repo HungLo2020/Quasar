@@ -1,7 +1,7 @@
 # Cellar Key
 
 A tiny game that is whole: a menu, a loading bar, a pause, two scenes, a cellar
-that is a place of its own, and saved games. Find the key in the cellar, and get
+that is a place of its own, saved games, and friends who join. Find the key in the cellar, and get
 out through the garden. Read it to see how the parts of a game on Quasar go together.
 
 ```sh
@@ -10,6 +10,10 @@ cargo run -p cellar-key -- --saves /tmp/cellar-key    # another folder for its s
 ```
 
 W, A, S, D or the arrows walk, and Escape pauses. Everything else is a button.
+
+To play together, press Escape and "Let friends join". It shows an address, which
+the others type into their main menu. On one computer, start the game twice and
+join `127.0.0.1`.
 
 | File | What is in it |
 |---|---|
@@ -28,10 +32,15 @@ To look for in the code:
   the pocket.
 * **Saves.** The player, the key and the cat are `Persistent`. That is all it
   takes: load, and the cat is where it was.
+* **Friends.** The player has an `EachPlayer`, and the key and the cat a `Shared`.
+  `steer` says where your player wants to go, `walk` goes there, and the
+  rules run where `decides` says so.
 
 ```sh
-cargo test -p cellar-key     # plays it from the menu to the end, saves and loads
+cargo test -p cellar-key     # plays it from the menu to the end, saves and loads,
+                             # and again with two players over a bad line
 ```
 
-Guide: [Menus, scenes, levels and saves](../../docs/whole-games.md). All examples:
+Guide: [Menus, scenes, levels and saves](../../docs/whole-games.md) and
+[Playing together](../../docs/multiplayer.md). All examples:
 [docs/examples.md](../../docs/examples.md).

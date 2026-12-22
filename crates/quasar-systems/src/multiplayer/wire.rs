@@ -322,12 +322,12 @@ mod tests {
             id: NetworkId(i),
             at: Transform {
                 translation: Vec3::new(i as f32, -0.5, 1e4),
-                rotation: if i % 3 == 0 {
+                rotation: if i.is_multiple_of(3) {
                     Quat::IDENTITY
                 } else {
                     Quat::from_rotation_y(i as f32)
                 },
-                scale: if i % 5 == 0 {
+                scale: if i.is_multiple_of(5) {
                     Vec3::splat(2.0)
                 } else {
                     Vec3::ONE

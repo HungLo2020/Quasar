@@ -273,14 +273,18 @@ code. What is in it is a good map for a game of any kind:
 6. **The engine keeps the worlds.** What is `Persistent` is saved, and creatures
    sleep with the ground below them. The second dimension is a `Level` in the
    scene, with a block world of its own.
-7. **An editor of its own.** Three lines in
+7. **Friends build along.** The player has an `EachPlayer` and the block worlds a
+   `Shared`. Who joins makes the land itself and gets only what was built. What
+   a player does in a tick is one component, `Steering`.
+8. **An editor of its own.** Three lines in
    [`editor/src/main.rs`](https://github.com/HungLo2020/Quasar/blob/main/examples/voxel-blocks/editor/src/main.rs)
    and a `quasar.toml`. The game never contains it.
-8. **Limits that are checked.** `budgets.json` has the time and memory the
+9. **Limits that are checked.** `budgets.json` has the time and memory the
    game may use, and golden pictures how it must look.
 
-[Menus, scenes, levels and saves](whole-games.md) explains 5 and 6.
+[Menus, scenes, levels and saves](whole-games.md) explains 5 and 6, and
+[Playing together](multiplayer.md) 7.
 
-Quasar takes on more of what large games need step by step. Multiplayer as
-components comes next:
+Quasar takes on more of what large games need step by step. Behaviours in
+an order you can read come next:
 [#259](https://github.com/HungLo2020/Quasar/issues/259).

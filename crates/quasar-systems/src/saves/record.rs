@@ -147,6 +147,7 @@ pub fn is_loose(world: &World, entity: Entity) -> bool {
 }
 
 /// The record of an entity that is part of another one.
+#[cfg(feature = "multiplayer")]
 pub fn write_part(world: &World, entity: Entity) -> Record {
     write_with_children(world, entity)
 }
@@ -260,6 +261,7 @@ impl<'a> Placer<'a> {
     /// The same for something that isn't to be saved. Returns it and what is
     /// below it, in the order of the record; what the scene had there and
     /// the record has not is gone.
+    #[cfg(feature = "multiplayer")]
     pub fn place_all(&mut self, world: &mut World, record: Record) -> Vec<Entity> {
         let mut all = Vec::new();
         self.place_below(world, record, None, &mut all);

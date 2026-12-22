@@ -375,12 +375,15 @@ pub struct Played(pub u64);
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Night(pub bool);
 
+type Joined = (With<Mine>, Without<Player>);
+type Ours = (With<Player>, Without<Elsewhere>);
+
 /// Gives a world that has started the rules of this game, and our player at
 /// someone else's what the host keeps to itself.
 fn prepare(
     game: Res<Game>,
     worlds: Query<(Entity, &VoxelWorld), Added<Voxels>>,
-    joined: Query<(Entity, &Transform), (With<Mine>, Without<Player>)>,
+    joined: Query<(Entity, &Transform), Joined>,
     mut commands: Commands,
 ) {
     for (world, settings) in &worlds {
@@ -417,7 +420,7 @@ fn land(
 
 /// Follows our player from level to level.
 fn find_home(
-    players: Query<(Entity, &InLevel), (With<Player>, Without<Elsewhere>)>,
+    players: Query<(Entity, &InLevel), Ours>,
     worlds: Query<(Entity, &InLevel), With<Rules>>,
     home: Option<Res<Home>>,
     mut commands: Commands,

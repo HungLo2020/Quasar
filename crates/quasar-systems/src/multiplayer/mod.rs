@@ -66,6 +66,11 @@
 //! the rest ([`Ask`]). The host looks whether that is allowed.
 
 mod follow;
+// Without blocks and tiles there is no ground to tell of.
+#[cfg_attr(
+    not(any(feature = "voxel", feature = "tilemap")),
+    allow(dead_code, unused_variables, unused_mut)
+)]
 mod ground;
 mod host;
 mod joined;

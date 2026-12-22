@@ -6,6 +6,7 @@ use crate::saves::record::{self, Record};
 use crate::scenes::{Opened, Scenes};
 use quasar_components::multiplayer::{EachPlayer, Owner, PlayerId, Shared};
 use quasar_components::{GlobalTransform, InLevel, Level, Motion, Origins, Resting, Transform};
+use quasar_core::{FxHashMap, FxHashSet};
 use quasar_ecs::archetype::ArchetypeId;
 use quasar_ecs::change_detection::Tick;
 use quasar_ecs::component::ComponentId;
@@ -16,7 +17,7 @@ use quasar_net::AnyTransport;
 use quasar_reflect::{TypeRegistry, reflect_get, reflect_resource};
 use quasar_replicate::{Channel, ConnectionId, EndpointConfig, Event, LinkStats, Server};
 use quasar_runtime::Clock;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -64,13 +65,13 @@ pub(super) struct Host {
     /// Ticks since hosting began.
     tick: u32,
     last_run: Tick,
-    things: HashMap<Entity, Known>,
-    trees: HashMap<NetworkId, Vec<NetworkId>>,
+    things: FxHashMap<Entity, Known>,
+    trees: FxHashMap<NetworkId, Vec<NetworkId>>,
     /// The components to share of each archetype.
-    parts: HashMap<ArchetypeId, Parts>,
+    parts: FxHashMap<ArchetypeId, Parts>,
     /// How many types there were when `parts` was made.
     types: usize,
-    resources: HashMap<String, String>,
+    resources: FxHashMap<String, String>,
     grounds: Grounds,
 }
 
@@ -82,9 +83,9 @@ struct Peer {
     /// It was told everything there is.
     complete: bool,
     /// The [`Shared`] entities it has.
-    known: HashSet<NetworkId>,
+    known: FxHashSet<NetworkId>,
     /// The blocks and tiles it has.
-    ground: HashMap<NetworkId, ground::Known>,
+    ground: FxHashMap<NetworkId, ground::Known>,
     line: VecDeque<(u32, Input)>,
     newest: u32,
     used: u32,
@@ -95,7 +96,7 @@ struct Peer {
 struct Known {
     archetype: ArchetypeId,
     /// By name: the hash of its value.
-    said: HashMap<Arc<str>, u64>,
+    said: FxHashMap<Arc<str>, u64>,
     moved: u32,
     jumps: u8,
     on: Option<Entity>,
@@ -146,11 +147,11 @@ impl Host {
             open: Vec::new(),
             tick: 0,
             last_run: Tick::new(0),
-            things: HashMap::new(),
-            trees: HashMap::new(),
-            parts: HashMap::new(),
+            things: FxHashMap::default(),
+            trees: FxHashMap::default(),
+            parts: FxHashMap::default(),
             types: 0,
-            resources: HashMap::new(),
+            resources: FxHashMap::default(),
             grounds: Grounds::default(),
         }
     }
@@ -229,8 +230,8 @@ impl Host {
             name,
             ready: false,
             complete: false,
-            known: HashSet::new(),
-            ground: HashMap::new(),
+            known: FxHashSet::default(),
+            ground: FxHashMap::default(),
             line: VecDeque::new(),
             newest: 0,
             used: 0,
@@ -352,7 +353,7 @@ impl Host {
             self.grounds.look(world, &roots, self.tick);
             self.send_resources(world);
             let conns: Vec<ConnectionId> = self.peers.keys().copied().collect();
-            let mut written = HashMap::new();
+            let mut written = FxHashMap::default();
             for conn in conns {
                 if self.peers[&conn].ready {
                     self.tell_one(world, conn, &roots, &changes, &mut written, settings);
@@ -460,7 +461,7 @@ impl Host {
         &mut self,
         world: &mut World,
         roots: &[Root],
-    ) -> HashMap<NetworkId, Vec<Thing>> {
+    ) -> FxHashMap<NetworkId, Vec<Thing>> {
         let this_run = world.increment_change_tick();
         let last_run = std::mem::replace(&mut self.last_run, this_run);
         let types = world.resource::<TypeRegistry>().len();
@@ -468,17 +469,21 @@ impl Host {
             self.types = types;
             self.parts.clear();
         }
-        let mut changes: HashMap<NetworkId, Vec<Thing>> = HashMap::new();
-        let mut trees = HashMap::with_capacity(roots.len());
+        let mut changes: FxHashMap<NetworkId, Vec<Thing>> = FxHashMap::default();
+        let mut trees = FxHashMap::with_capacity_and_hasher(roots.len(), Default::default());
         for root in roots {
             let mut news = Vec::new();
-            let ids: Vec<NetworkId> = root.all.iter().map(|(_, id)| *id).collect();
-            let before = self.trees.remove(&root.id);
-            if let Some(before) = &before
-                && *before != ids
-            {
-                self.regrow(world, root, before, &ids, &mut news);
-            }
+            let ids = || root.all.iter().map(|(_, id)| *id);
+            let ids = match self.trees.remove(&root.id) {
+                Some(before) if before.iter().copied().eq(ids()) => before,
+                before => {
+                    let ids: Vec<NetworkId> = ids().collect();
+                    if let Some(before) = before {
+                        self.regrow(world, root, &before, &ids, &mut news);
+                    }
+                    ids
+                }
+            };
             for (entity, id) in &root.all {
                 self.look_at(world, root, *entity, *id, [last_run, this_run], &mut news);
             }
@@ -488,7 +493,7 @@ impl Host {
             trees.insert(root.id, ids);
         }
         self.trees = trees;
-        let there: HashSet<Entity> = roots.iter().flat_map(|r| &r.all).map(|(e, _)| *e).collect();
+        let there: FxHashSet<Entity> = roots.iter().flat_map(|r| &r.all).map(|(e, _)| *e).collect();
         self.things.retain(|e, _| there.contains(e));
         changes
     }
@@ -505,7 +510,7 @@ impl Host {
         for gone in before.iter().filter(|id| !now.contains(id)) {
             news.push(Thing::Gone(*gone));
         }
-        let mut told: HashSet<NetworkId> = before.iter().copied().collect();
+        let mut told: FxHashSet<NetworkId> = before.iter().copied().collect();
         for (entity, id) in &root.all {
             if told.contains(id) {
                 continue;
@@ -539,7 +544,7 @@ impl Host {
         let is_new = !self.things.contains_key(&entity);
         let known = self.things.entry(entity).or_insert_with(|| Known {
             archetype,
-            said: HashMap::new(),
+            said: FxHashMap::default(),
             moved: self.tick,
             jumps,
             on,
@@ -601,8 +606,8 @@ impl Host {
         world: &World,
         conn: ConnectionId,
         roots: &[Root],
-        changes: &HashMap<NetworkId, Vec<Thing>>,
-        written: &mut HashMap<NetworkId, Thing>,
+        changes: &FxHashMap<NetworkId, Vec<Thing>>,
+        written: &mut FxHashMap<NetworkId, Thing>,
         settings: &MultiplayerSettings,
     ) {
         let backlog = self.server.backlog(conn);
@@ -626,7 +631,7 @@ impl Host {
             (_, Some(reach)) => f64::from(reach),
             _ => f64::MAX,
         };
-        let mut near = HashSet::with_capacity(peer.known.len());
+        let mut near = FxHashSet::with_capacity_and_hasher(peer.known.len(), Default::default());
         let mut new: Vec<(f64, &Root)> = Vec::new();
         for root in roots {
             let away = away(root);
@@ -714,6 +719,7 @@ impl Host {
         let origins = world.get_resource::<Origins>();
         for root in roots.iter().filter(|r| peer.known.contains(&r.id)) {
             let own = root.owner == Some(peer.player);
+            let mut level = None;
             for (i, (entity, id)) in root.all.iter().enumerate() {
                 // What is below a player's own things is up to them.
                 if own && i > 0 {
@@ -740,7 +746,8 @@ impl Host {
                     None => *at,
                 };
                 let open = loose || is_in_the_open(world, *entity);
-                let level = wire::level_number(level_name(world, root.level));
+                let level =
+                    *level.get_or_insert_with(|| wire::level_number(level_name(world, root.level)));
                 // Below something, places are small numbers.
                 let key = if open { level } else { u32::MAX };
                 let part = from.entry(key).or_insert_with(|| MovedFrom {

@@ -2,9 +2,9 @@
 //! gets only what is different.
 use super::host::Root;
 use quasar_components::GlobalTransform;
+use quasar_core::{FxHashMap, FxHashSet};
 use quasar_ecs::prelude::*;
 use quasar_math::{DVec3, Vec3};
-use std::collections::{HashMap, HashSet};
 
 /// Where something in the ground is: a chunk of blocks or tiles.
 type Chunk = [i32; 3];
@@ -12,7 +12,7 @@ type Chunk = [i32; 3];
 /// What the players were told about the ground (at the host).
 #[derive(Default)]
 pub struct Grounds {
-    of: HashMap<NetworkId, Ground>,
+    of: FxHashMap<NetworkId, Ground>,
 }
 
 struct Ground {
@@ -34,7 +34,7 @@ enum Kind {
 /// What one player knows of one ground.
 #[derive(Default)]
 pub struct Known {
-    chunks: HashMap<Chunk, u64>,
+    chunks: FxHashMap<Chunk, u64>,
 }
 
 /// So near, in chunks, everything is told before someone starts to play.
@@ -55,7 +55,7 @@ impl Grounds {
 
     /// Looks for what changed since the last tick.
     pub fn look(&mut self, world: &mut World, roots: &[Root], tick: u32) {
-        let mut there = HashSet::new();
+        let mut there = FxHashSet::default();
         for root in roots {
             for (entity, id) in &root.all {
                 let is_same = self.of.get(id).is_some_and(|g| g.entity == *entity);
@@ -84,8 +84,8 @@ impl Grounds {
     pub fn tell(
         &self,
         world: &World,
-        known: &mut HashMap<NetworkId, Known>,
-        roots: &HashSet<NetworkId>,
+        known: &mut FxHashMap<NetworkId, Known>,
+        roots: &FxHashSet<NetworkId>,
         eye: Option<Vec3>,
     ) -> News {
         let mut news = News {
@@ -96,7 +96,8 @@ impl Grounds {
         for (id, ground) in self.of.iter().filter(|(_, g)| roots.contains(&g.root)) {
             let known = known.entry(*id).or_default();
             let mut texts = Vec::new();
-            news.is_there &= match &ground.kind {
+            #[allow(unreachable_patterns)]
+            let is_there = match &ground.kind {
                 #[cfg(feature = "voxel")]
                 Kind::Blocks(told) => {
                     let voxels = world.get::<crate::voxel::Voxels>(ground.entity);
@@ -117,7 +118,9 @@ impl Grounds {
                         eye.and_then(|eye| tiles::chunk_at(world, ground.entity, &ground.at, eye));
                     tiles.tell(known, eye, &mut texts)
                 }
+                _ => true,
             };
+            news.is_there &= is_there;
             news.texts.extend(texts.into_iter().map(|t| (*id, t)));
         }
         news
@@ -247,7 +250,7 @@ mod blocks {
     #[derive(Default)]
     pub struct Told {
         version: Option<u64>,
-        chunks: HashMap<Chunk, Cells>,
+        chunks: FxHashMap<Chunk, Cells>,
         /// What changed in this tick, for those who know the rest.
         news: BTreeMap<Chunk, String>,
     }
