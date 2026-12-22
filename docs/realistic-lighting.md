@@ -124,7 +124,8 @@ all count. After a change it takes a moment to settle, much as eyes do.
 | `spacing` | how far apart the points are where light is looked for, in units. Smaller shows more detail and reaches less far | 2 |
 | `area` | the size of the box around the entity that it covers. All zero follows the camera: 24 by 10 by 24 points | 0, 0, 0 |
 
-* One per scene, and it needs a `Lighting3d`. Outside of its reach the light is even, as it is without it.
+* One per scene, and it needs a `Lighting3d`. The editor draws the box of its `area` while it is selected. Outside of its
+  reach the light is even, as it is without it.
 * Light bounces off solid meshes, models without bones and landscapes, and off things that glow by their `emissive`.
   Characters, plants and water are lit by it but give nothing back. Block worlds have their own light and take no part.
 * Make walls thicker than a tenth of the `spacing`, or light seeps through, and give small rooms a `spacing` of a third of

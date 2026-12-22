@@ -35,6 +35,8 @@ const KINDS: &[(&str, &str)] = &[
     ("Particles", "particles"),
     ("Sound", "sound"),
     ("Sky", "sun"),
+    ("Lighting3d", "sun"),
+    ("BouncedLight", "light"),
     ("DayTime", "clock"),
     ("Look", "image"),
     ("Level", "home"),
@@ -189,6 +191,24 @@ impl<'a> Marks<'a> {
         }
     }
 
+    /// The box that a selected `BouncedLight` covers, which doesn't turn and
+    /// grow with its node.
+    fn reach(&self, node: Option<&Node>, x: &Xform) -> Vec<ViewPaint> {
+        let Some(light) = node.and_then(|n| n.components.get("BouncedLight")) else {
+            return Vec::new();
+        };
+        let area: V3 = xform::read_n(light.get("area"), [0.0; 3]);
+        if area == [0.0; 3] {
+            return Vec::new();
+        }
+        let ends = (area.map(|a| a * -0.5), area.map(|a| a * 0.5));
+        let at = Xform {
+            translation: x.translation,
+            ..Xform::IDENTITY
+        };
+        shapes::outline(self.view, ends, &at, 1.0, LINK)
+    }
+
     /// Everything, from back to front.
     pub fn paint(&self) -> Vec<ViewPaint> {
         let mut out = Vec::new();
@@ -216,6 +236,7 @@ impl<'a> Marks<'a> {
         for id in selection {
             if let Some(x) = self.world.get(id) {
                 out.extend(self.around(id, x));
+                out.extend(self.reach(index.get(id.as_str()).copied(), x));
             }
         }
         // Far to near, selected last, so near and selected ones are on top.

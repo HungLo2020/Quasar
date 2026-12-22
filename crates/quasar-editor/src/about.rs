@@ -12,6 +12,10 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("Animation", "plays a clip of the model or sprite sheet"),
     ("BlocksLight", "throws shadows in 2D light"),
     ("Body", "moves and falls by physics"),
+    (
+        "BouncedLight",
+        "light from walls and floors onto what is beside them",
+    ),
     ("Camera", "a view into the world"),
     (
         "Character",
