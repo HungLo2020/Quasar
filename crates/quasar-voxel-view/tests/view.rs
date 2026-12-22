@@ -749,3 +749,36 @@ fn face_groups_face_the_camera_only_from_their_side() {
     assert!(!up.faces_camera(Vec3::new(8.0, 4.0, 8.0)), "edge-on");
     assert!(any.faces_camera(Vec3::new(8.0, -100.0, 8.0)));
 }
+
+#[test]
+fn the_frustum_agrees_with_testing_each_plane() {
+    use quasar_spatial::{Aabb, ClipDepth, Frustum};
+    let eye = Vec3::new(8.0, 200.5, -3.0);
+    let projection = quasar_math::perspective(1.2, 1.6, 0.05, 600.0).unwrap();
+    let (mut seen, mut hidden) = (0, 0);
+    for look in [
+        Vec3::new(1.0, -0.25, 0.35),
+        Vec3::NEG_X,
+        Vec3::new(-0.3, 0.9, -0.6),
+        Vec3::Z,
+    ] {
+        let view = quasar_math::look_at(eye, eye + look, Vec3::Y).unwrap();
+        let matrix = projection * view;
+        // No range limit: only the planes decide.
+        let chunks = ChunkFrustum::new(matrix, 16, eye, f32::INFINITY);
+        let planes = Frustum::from_view_projection(
+            matrix.as_dmat4().to_cols_array_2d(),
+            ClipDepth::ZeroToOne,
+        )
+        .unwrap();
+        for i in 0..40 * 24 * 40 {
+            let chunk = IVec3::new(i % 40 - 20, i / 1600, i / 40 % 40 - 20);
+            let min = chunk.as_dvec3() * 16.0;
+            let aabb = Aabb::new(min.to_array(), (min + 16.0).to_array()).unwrap();
+            let expected = planes.intersects_aabb(&aabb);
+            assert_eq!(chunks.contains(chunk), expected, "{chunk}, looking {look}");
+            *(if expected { &mut seen } else { &mut hidden }) += 1;
+        }
+    }
+    assert!(seen > 1000 && hidden > 1000, "{seen} seen, {hidden} hidden");
+}

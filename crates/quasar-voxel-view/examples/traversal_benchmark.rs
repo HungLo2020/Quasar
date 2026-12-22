@@ -14,9 +14,11 @@
 //! same with everything about a section in one record, neighbour links
 //! included, and no hashing at all. The "cheap policy" cases replace the
 //! frustum by a few integer sums, so that the walk itself is what's measured.
+//! The "no lookup" cases take each section's coordinates from the graph
+//! instead of the game's data. "one visit" is the fixed cost of a traversal.
 //! Both must visit the same sections in the same order. Prints JSON; with
-//! `--check`, exits non-zero when the visits differ or the graph is more
-//! than 1.3x slower (medians, run in alternating order; it is 1.0x to 1.15x
+//! `--check`, exits non-zero when the visits differ, one visit takes over 2 us
+//! or the graph is more than 1.3x slower (medians, run in alternating order; it is 1.0x to 1.15x
 //! on a quiet machine). The full checks also run it with
 //! `CARGO_PROFILE_RELEASE_LTO=off`, the build in which hooks that are not
 //! inlined show most.
@@ -60,6 +62,16 @@ enum Ground {
     Caves,
     /// None: every step down is refused.
     Sealed,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// Frustum and distance, on coordinates read through the payload.
+    Lookup,
+    /// The same, on the coordinates the graph passes.
+    Plain,
+    /// Integer sums, on coordinates read through the payload.
+    Cheap,
 }
 
 fn slot_of(half: i32, c: IVec3) -> Option<u32> {
@@ -143,32 +155,39 @@ fn exits(entered: u8, mask: Connectivity, chunk: IVec3, camera: IVec3) -> u8 {
     open & outward(chunk, camera)
 }
 
-/// The game policy over the graph: payload = section slot.
-struct Policy<'a, S> {
+/// The game policy over the graph: payload = section slot. With `LOOKUP`, a
+/// section's coordinates come from the game's data, else from the graph.
+struct Policy<'a, S, const LOOKUP: bool> {
     world: &'a World,
     sees: S,
     camera: IVec3,
 }
 
-impl<S: Fn(IVec3) -> bool> TraversalPolicy for Policy<'_, S> {
+impl<S, const LOOKUP: bool> Policy<'_, S, LOOKUP> {
+    #[inline]
+    fn at(&self, chunk: IVec3, payload: u32) -> IVec3 {
+        if LOOKUP {
+            self.world.coords[payload as usize]
+        } else {
+            chunk
+        }
+    }
+}
+
+impl<S: Fn(IVec3) -> bool, const LOOKUP: bool> TraversalPolicy for Policy<'_, S, LOOKUP> {
     fn face_order(&self) -> [Face; 6] {
         ORDER
     }
     #[inline]
-    fn admit_with(&self, _: IVec3, payload: u32) -> bool {
-        (self.sees)(self.world.coords[payload as usize])
+    fn admit_with(&self, chunk: IVec3, payload: u32) -> bool {
+        (self.sees)(self.at(chunk, payload))
     }
     fn admit_seed_with(&self, _: IVec3, _: u32) -> bool {
         true
     }
     #[inline]
-    fn exits_with(&self, _: IVec3, payload: u32, entered: u8, _: u8, mask: Connectivity) -> u8 {
-        exits(
-            entered,
-            mask,
-            self.world.coords[payload as usize],
-            self.camera,
-        )
+    fn exits_with(&self, chunk: IVec3, payload: u32, entered: u8, _: u8, mask: Connectivity) -> u8 {
+        exits(entered, mask, self.at(chunk, payload), self.camera)
     }
     fn accumulate_entries(&self) -> bool {
         true
@@ -270,12 +289,16 @@ struct Case {
     reference_ms: f64,
 }
 
-fn measure(world: &World, camera: IVec3, sees: impl Fn(IVec3) -> bool + Copy) -> Case {
+fn measure<const LOOKUP: bool>(
+    world: &World,
+    camera: IVec3,
+    sees: impl Fn(IVec3) -> bool + Copy,
+) -> Case {
     let mut graph = VisibilityGraph::new();
     for (i, (&c, &mask)) in world.coords.iter().zip(&world.masks).enumerate() {
         graph.set_with(c, mask, i as u32);
     }
-    let policy = Policy {
+    let policy = Policy::<_, LOOKUP> {
         world,
         sees,
         camera,
@@ -317,23 +340,25 @@ fn main() {
     let check = std::env::args().any(|a| a == "--check");
     let mut ok = true;
     let mut cases = Vec::new();
-    for (name, half, ground, cheap) in [
-        ("open", 32, Ground::Solid, false),
-        ("caves", 32, Ground::Caves, false),
-        ("sealed", 32, Ground::Sealed, false),
-        ("small", 16, Ground::Solid, false),
-        ("open, cheap policy", 32, Ground::Solid, true),
-        ("sealed, cheap policy", 32, Ground::Sealed, true),
-        ("small, cheap policy", 16, Ground::Solid, true),
+    for (name, half, ground, kind) in [
+        ("open", 32, Ground::Solid, Kind::Lookup),
+        ("caves", 32, Ground::Caves, Kind::Lookup),
+        ("sealed", 32, Ground::Sealed, Kind::Lookup),
+        ("small", 16, Ground::Solid, Kind::Lookup),
+        ("open, no lookup", 32, Ground::Solid, Kind::Plain),
+        ("small, no lookup", 16, Ground::Solid, Kind::Plain),
+        ("open, cheap policy", 32, Ground::Solid, Kind::Cheap),
+        ("sealed, cheap policy", 32, Ground::Sealed, Kind::Cheap),
+        ("small, cheap policy", 16, Ground::Solid, Kind::Cheap),
     ] {
         let world = world(half, ground);
         // Camera: above the ground in the open case, inside it for caves.
         let height = if ground == Ground::Caves { 4.5 } else { 12.5 };
         let eye = Vec3::new(8.0, height * EDGE as f32, 8.0);
         let camera = (eye / EDGE as f32).floor().as_ivec3();
-        let case = if cheap {
+        let case = if kind == Kind::Cheap {
             // Half the horizon, in whole sections.
-            measure(&world, camera, |c: IVec3| {
+            measure::<true>(&world, camera, |c: IVec3| {
                 let d = c - camera;
                 d.x * d.x + d.z * d.z <= 32 * 32 && 2 * d.x + d.z >= -2
             })
@@ -341,7 +366,12 @@ fn main() {
             let view = look_at(eye, eye + Vec3::new(1.0, -0.25, 0.35), Vec3::Y).unwrap();
             let projection = perspective(70f32.to_radians(), 16.0 / 9.0, 0.05, 600.0).unwrap();
             let frustum = ChunkFrustum::new(projection * view, EDGE, eye, 600.0);
-            measure(&world, camera, |c| frustum.contains(c))
+            let sees = |c| frustum.contains(c);
+            if kind == Kind::Lookup {
+                measure::<true>(&world, camera, sees)
+            } else {
+                measure::<false>(&world, camera, sees)
+            }
         };
         let ratio = case.graph_ms / case.reference_ms;
         ok &= case.same_visits && ratio <= 1.3;
@@ -351,9 +381,25 @@ fn main() {
             case.visits, case.same_visits, case.graph_ms, case.reference_ms
         ));
     }
+    // What a traversal costs before its first visit: only the camera's
+    // section is seen, in a small world.
+    let world = world(16, Ground::Solid);
+    let camera = IVec3::new(0, 12, 0);
+    let one = measure::<true>(&world, camera, |c| c == camera);
+    ok &= one.same_visits && one.visits == 1 && one.graph_ms <= 0.002;
+    cases.push(format!(
+        "{{\"case\":\"one visit\",\"visits\":{},\"same_visits\":{},\"graph_ns\":{:.0},\
+         \"reference_ns\":{:.0}}}",
+        one.visits,
+        one.same_visits,
+        one.graph_ms * 1e6,
+        one.reference_ms * 1e6
+    ));
     println!("[{}]", cases.join(",\n "));
     if check && !ok {
-        eprintln!("traversal benchmark: visits differ or the graph is over 1.3x the reference");
+        eprintln!(
+            "traversal benchmark: visits differ, the graph is over 1.3x the reference, or one visit takes over 2 us"
+        );
         std::process::exit(1);
     }
 }
