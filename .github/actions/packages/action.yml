@@ -1,0 +1,40 @@
+name: Install system packages
+description: >-
+  Installs Ubuntu packages from a cache of downloads. Ubuntu's servers can be so
+  slow that this took a job up to 16 minutes. Only runs on main save the cache,
+  once a week.
+inputs:
+  packages:
+    description: Names, separated by spaces or lines
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: week
+      shell: bash
+      run: |
+        mkdir -p ~/apt-archives/partial
+        echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/apt-archives/*.deb
+        key: apt-${{ steps.week.outputs.week }}
+        restore-keys: apt-
+    - shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      # A server that says nothing for 15 seconds is asked again.
+      run: |
+        apt=(sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15
+          -o "Dir::Cache::archives=$HOME/apt-archives" -o APT::Keep-Downloaded-Packages=true)
+        "${apt[@]}" update
+        "${apt[@]}" install -y --no-install-recommends $PACKAGES
+        sudo chown -R "$USER" ~/apt-archives
+    - if: github.ref == 'refs/heads/main' && github.workflow == 'Full checks' && steps.cache.outputs.cache-hit != 'true'
+      # Several jobs may try at once; the first one wins.
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: ~/apt-archives/*.deb
+        key: apt-${{ steps.week.outputs.week }}

@@ -54,7 +54,9 @@ jobs:
           components: rustfmt, clippy
       - &packages
         name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev libasound2-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libvulkan-dev libudev-dev
+        uses: ./.github/actions/packages
+        with:
+          packages: pkg-config libxkbcommon-dev libasound2-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libvulkan-dev libudev-dev
       - &cache
         uses: Swatinem/rust-cache@v2
         with:

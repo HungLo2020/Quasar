@@ -675,7 +675,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p quasar-runtime --no-default-features
                     cargo test --locked -p quasar-workspace-checks
                 """,
-                3,
+                4,
             ),
             named(
                 "Test and lint the game systems",
@@ -688,7 +688,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p quasar-terrain
                     cargo test --locked -p quasar-machines
                 """,
-                4.5,
+                6,
             ),
             named(
                 "Test the editor",
@@ -698,7 +698,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     xvfb-run -a cargo test --locked -p quasar-editor --all-features --test gui --test golden -- --include-ignored --test-threads=1
                     xvfb-run -a cargo run --locked -p quasar-editor --features gui -- gui --scene /tmp/quasar-editor-smoke.scene.json --frames 30
                 """,
-                2.5,
+                3.5,
             ),
             named(
                 "Test and lint the example games",
@@ -718,14 +718,14 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p outpost -- --include-ignored --test-threads=1
                     cargo clippy --locked -p outpost --all-targets -- -D warnings
                 """,
-                5.5,
+                7,
             ),
             named(
                 "Test the render graph",
                 """
                     xvfb-run -a cargo test --locked -p quasar-render-graph --all-features -- --include-ignored --test-threads=1
                 """,
-                4,
+                3.5,
             ),
             named(
                 "Lint the engine layer crates",

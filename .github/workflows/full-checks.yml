@@ -94,10 +94,11 @@ jobs:
           - { name: gpu-composition, cache: gpu, args: -s gpu-composition, save: true }
           - { name: voxel 1/2, cache: voxel, args: -s voxel --shard 1/2, save: true }
           - { name: voxel 2/2, cache: voxel, args: -s voxel --shard 2/2 }
-          - { name: engine 1/4, cache: engine, args: -s engine --shard 1/4, save: true }
-          - { name: engine 2/4, cache: engine, args: -s engine --shard 2/4 }
-          - { name: engine 3/4, cache: engine, args: -s engine --shard 3/4 }
-          - { name: engine 4/4, cache: engine, args: -s engine --shard 4/4 }
+          - { name: engine 1/5, cache: engine, args: -s engine --shard 1/5, save: true }
+          - { name: engine 2/5, cache: engine, args: -s engine --shard 2/5 }
+          - { name: engine 3/5, cache: engine, args: -s engine --shard 3/5 }
+          - { name: engine 4/5, cache: engine, args: -s engine --shard 4/5 }
+          - { name: engine 5/5, cache: engine, args: -s engine --shard 5/5 }
           - { name: budgets 1/4, cache: budgets, args: -s budgets --shard 1/4, save: true }
           - { name: budgets 2/4, cache: budgets, args: -s budgets --shard 2/4 }
           - { name: budgets 3/4, cache: budgets, args: -s budgets --shard 3/4 }
@@ -111,13 +112,13 @@ jobs:
         with:
           components: rustfmt, clippy, rust-analyzer
       - name: Install system packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libxkbcommon-dev libxkbcommon-x11-0 libasound2-dev libwayland-dev \
-            libx11-dev libxrandr-dev libxi-dev libxcursor-dev libvulkan-dev libudev-dev \
-            mesa-vulkan-drivers libegl1 libgles2 libgl1-mesa-dri \
-            dbus xvfb x11-utils xdotool x11-xkb-utils \
+        uses: ./.github/actions/packages
+        with:
+          packages: >-
+            pkg-config libxkbcommon-dev libxkbcommon-x11-0 libasound2-dev libwayland-dev
+            libx11-dev libxrandr-dev libxi-dev libxcursor-dev libvulkan-dev libudev-dev
+            mesa-vulkan-drivers libegl1 libgles2 libgl1-mesa-dri
+            dbus xvfb x11-utils xdotool x11-xkb-utils
             pulseaudio pulseaudio-utils
       - uses: Swatinem/rust-cache@v2
         with:

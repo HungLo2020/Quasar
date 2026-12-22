@@ -24,7 +24,7 @@ and never releases.
 
 ## How the full checks are split
 
-`tools/full_checks.py` lists the steps by section. The workflow runs 15 jobs
+`tools/full_checks.py` lists the steps by section. The workflow runs 16 jobs
 side by side, one for each part of a large section and one for the small ones:
 
 | Job | Command |
@@ -33,7 +33,7 @@ side by side, one for each part of a large section and one for the small ones:
 | desktop 1/3 to 3/3 | `python3 tools/full_checks.py -s desktop --shard K/3` |
 | gpu-composition | `python3 tools/full_checks.py -s gpu-composition` |
 | voxel 1/2, 2/2 | `python3 tools/full_checks.py -s voxel --shard K/2` |
-| engine 1/4 to 4/4 | `python3 tools/full_checks.py -s engine --shard K/4` |
+| engine 1/5 to 5/5 | `python3 tools/full_checks.py -s engine --shard K/5` |
 | budgets 1/4 to 4/4 | `python3 tools/full_checks.py -s budgets --shard K/4` |
 
 `--shard K/N` runs part K of N equally long parts. Each step says about how many
@@ -47,7 +47,8 @@ Each step builds what it needs, so a part runs on its own. Jobs cache their
 dependency builds (`Swatinem/rust-cache`, saved from `main` only), build without
 debug info, and run with `--keep-going`, so one run reports every failing step.
 GitHub keeps 10 GB of caches for the repository, so jobs that build much the
-same share one. To reproduce a failing job locally, run its command from the
+same share one. Ubuntu packages are kept there too
+(`.github/actions/packages`), because their servers can be very slow. To reproduce a failing job locally, run its command from the
 table.
 
 Programs that ship are measured as they ship, with link-time optimisation. The
