@@ -408,6 +408,30 @@ fn characters_walk_climb_jump_and_push() {
     });
 }
 
+/// Wherever they land on it, and however large it is.
+#[test]
+fn characters_stand_on_a_very_large_floor() {
+    both(|mut app, d| {
+        for (i, size) in [600.0, 1000.0, 4000.0].into_iter().enumerate() {
+            let y = i as f32 * 100.0;
+            let floor = Collider::cuboid(size, 1.0, size);
+            app.world_mut().spawn((floor, at(0.0, y - 0.5, 0.0)));
+            let players: Vec<Entity> = (0..150)
+                .map(|i| {
+                    let from = (i as f32 / 150.0 - 0.5) * 0.9 * size;
+                    let place = at(from, y + 1.2 + (i % 60) as f32 * 0.07, from * -0.53);
+                    let player = (Character::default(), Collider::capsule(0.35, 1.8), place);
+                    app.world_mut().spawn(player).id()
+                })
+                .collect();
+            ticks(&mut app, 40);
+            for player in players {
+                near(place(&app, player).y, y + 0.9, 0.03, d);
+            }
+        }
+    });
+}
+
 #[test]
 fn characters_climb_slopes_that_are_not_too_steep() {
     for (degrees, climbs) in [(30.0_f32, true), (60.0, false)] {

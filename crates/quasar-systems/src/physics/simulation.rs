@@ -11,7 +11,7 @@ use quasar_components::physics::{
     Velocity,
 };
 use quasar_components::render::{Mesh, Shape, Sprite};
-use quasar_components::{GlobalTransform, InLevel, Transform};
+use quasar_components::{GlobalTransform, InLevel, Sitting, Transform};
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
 use rapier::control::{
@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 /// The entity a body or collider belongs to.
-fn entity(user_data: u128) -> Option<Entity> {
+pub(super) fn entity(user_data: u128) -> Option<Entity> {
     // What is above it tells what kind of collider it is.
     Entity::try_from_bits(user_data as u64)
 }
@@ -146,6 +146,8 @@ pub(super) struct Simulation {
     blocks: Blocks,
     /// Landscapes.
     lands: Lands,
+    /// What drives.
+    vehicles: Vehicles,
     /// Bodies that wait for the ground around them to load, or for the
     /// origin to come nearer.
     held: BTreeSet<Entity>,
@@ -251,6 +253,12 @@ impl Simulation {
             let _ = self.world.set_gravity(config.gravity);
             let _ = self.world.set_step_config(config.step);
         }
+        self.vehicles.follow(world, self.level, |e| {
+            let entry = self.bodies.get(&e);
+            entry
+                .filter(|b| b.kind == BodyKind::Dynamic)
+                .map(|b| b.handle)
+        });
         self.follow_blocks(world, gravity, dt);
         let lifts = self.drive(world, gravity, dt);
         let walkers: Vec<Entity> = self
@@ -278,10 +286,12 @@ impl Simulation {
             for walk in &mut walks {
                 self.step_walk(walk, gravity, h, &mut touched);
             }
+            self.vehicles.step(self.world.raw_mut(), gravity, h);
             self.world.step_fixed();
         }
         self.world.drain_events();
         self.write(world);
+        self.vehicles.write(world);
         for walk in walks {
             if let Some(mut state) = world.get_mut::<CharacterState>(walk.entity) {
                 state.set_if_neq(CharacterState {
@@ -317,7 +327,10 @@ impl Simulation {
             if !known && alive.is_none() {
                 continue;
             }
-            let has_body = alive.is_some_and(|e| e.contains::<Body>() || e.contains::<Character>());
+            // Who sits is moved with the seat, and in nobody's way.
+            let sits = alive.is_some_and(|e| e.contains::<Sitting>());
+            let has_body = !sits
+                && alive.is_some_and(|e| e.contains::<Body>() || e.contains::<Character>());
             if !has_body {
                 self.posts.remove(e);
             }
@@ -341,6 +354,19 @@ impl Simulation {
                     }
                 }
             }
+            if sits {
+                let mut own = BTreeSet::new();
+                below(world, *e, &mut own, &mut BTreeSet::new());
+                for own in own {
+                    if let Some(entry) = self.colliders.remove(&own) {
+                        self.remove(&entry);
+                    }
+                }
+                continue;
+            }
+            if has_body && !self.bodies.contains_key(e) {
+                self.place_body(world, *e, world.get::<Character>(*e).is_some());
+            }
             if !alive.is_some_and(|e| e.contains::<Joint>())
                 && let Some(entry) = self.joints.remove(e)
             {
@@ -354,6 +380,7 @@ impl Simulation {
         let changed: Vec<(Entity, bool)> = world
             .query_filtered::<(Entity, &InLevel, Has<Character>), (
                 Or<(With<Body>, With<Character>)>,
+                Without<Sitting>,
                 Or<(
                     // What another computer moves is only in the way here.
                     Added<Replica>,
@@ -413,7 +440,7 @@ impl Simulation {
         );
         // Files that were missing may have arrived.
         colliders.extend(self.failed.keys());
-        colliders.retain(|e| self.is_here(world, *e));
+        colliders.retain(|e| self.is_here(world, *e) && !sits(world, *e));
         let mut weigh = BTreeSet::new();
         for e in colliders {
             weigh.extend(self.place_collider(world, e, root));
@@ -516,6 +543,9 @@ impl Simulation {
                 min = min.min(vec3(around.mins));
                 max = max.max(vec3(around.maxs));
             }
+            let wheels = Vec3::splat(self.vehicles.reach(*e));
+            min = min.min(entry.place.at - wheels);
+            max = max.max(entry.place.at + wheels);
             movers.push(Mover {
                 entity: *e,
                 center: entry.place.at,
@@ -1211,6 +1241,7 @@ impl Simulation {
         // step late; it is carried below instead, so Rapier sees no bodies.
         let queries = QueryPipeline {
             bodies: &self.nothing,
+            dispatcher: &Nearby,
             ..raw.query_pipeline_with_filter(filter)
         };
         let step = character.step_height.max(0.0);
@@ -1647,6 +1678,12 @@ fn below(
             stack.extend(children.iter());
         }
     }
+}
+
+/// Whether an entity, or what it is on, sits on a seat.
+fn sits(world: &World, e: Entity) -> bool {
+    let mut above = std::iter::successors(Some(e), |e| world.get::<ChildOf>(*e).map(ChildOf::parent));
+    above.any(|e| world.get::<Sitting>(e).is_some())
 }
 
 fn name(world: &World, e: Entity) -> String {

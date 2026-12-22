@@ -12,6 +12,7 @@ use super::near::{Mover, Style};
 use super::no_blocks::Blocks;
 #[cfg(not(feature = "terrain"))]
 use super::no_blocks::Blocks as Lands;
+use super::vehicles::Vehicles;
 
 const DIM: usize = 3;
 
@@ -113,3 +114,4 @@ fn tile(x: i32, y: i32) -> rapier::parry::math::IVector {
 }
 
 include!("simulation.rs");
+include!("large.rs");

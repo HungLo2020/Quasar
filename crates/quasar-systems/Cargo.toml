@@ -169,3 +169,7 @@ required-features = ["navigation", "particles", "physics-3d", "save-tools", "vox
 [[test]]
 name = "multiplayer"
 required-features = ["multiplayer", "physics-3d", "tilemap", "voxel"]
+
+[[test]]
+name = "vehicles"
+required-features = ["physics-3d"]
