@@ -146,6 +146,10 @@ pub struct Lighting3d {
     pub sky_light: f32,
     /// How strongly smooth things mirror what is around them.
     pub reflections: f32,
+    /// How much of what the camera sees they mirror, from 0 to 1. What it
+    /// doesn't see comes from a [`ReflectionProbe`] or the sky. Off at
+    /// [`LookQuality::Low`](crate::LookQuality).
+    pub screen_reflections: f32,
     /// How dark corners, creases and the places under things get, where light
     /// from around doesn't reach; 0 to 1. Light that comes straight from a
     /// lamp or the sun stays. Off at [`LookQuality::Low`](crate::LookQuality).
@@ -242,6 +246,7 @@ impl Default for Lighting3d {
         Self {
             sky_light: 1.0,
             reflections: 1.0,
+            screen_reflections: 1.0,
             occlusion: 1.0,
             occlusion_reach: 1.0,
             tone: ToneCurve::Natural,

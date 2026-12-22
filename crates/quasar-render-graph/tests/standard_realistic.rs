@@ -524,3 +524,50 @@ fn a_mirror_in_a_room_shows_the_room() {
     let away = picture(&mut { away }, "mirror-away");
     assert_eq!(pixel(&away, left.0, left.1), pixel(&sky, left.0, left.1));
 }
+
+#[test]
+fn a_polished_floor_shows_what_stands_on_it() {
+    let scene = |screen_reflections: f32, roughness: f32| {
+        let camera = Transform::from_xyz(0.0, 1.5, 6.0).looking_at(Vec3::new(0.0, 0.7, 0.0));
+        let mut app = app_at(camera, 0.6);
+        let w = app.world_mut();
+        w.spawn(Lighting3d {
+            screen_reflections,
+            occlusion: 0.0,
+            ..Default::default()
+        });
+        w.spawn((
+            Mesh {
+                shape: Shape::Plane,
+                color: [0.95, 0.95, 0.95, 1.0],
+                ..Default::default()
+            },
+            Material::metal(roughness),
+            Transform::default().with_scale(Vec3::splat(30.0)),
+        ));
+        w.spawn((
+            Mesh {
+                color: [0.1, 0.1, 0.1, 1.0],
+                emissive: [0.9, 0.1, 0.05],
+                ..Default::default()
+            },
+            Transform::from_xyz(0.0, 1.0, 0.0).with_scale(Vec3::new(1.5, 2.0, 1.0)),
+        ));
+        app
+    };
+    let shot = |name: &str, screen, roughness| {
+        picture(&mut scene(screen, roughness), &format!("floor-{name}"))
+    };
+    let (off, on) = (shot("off", 0.0, 0.0), shot("on", 1.0, 0.0));
+    let rough = shot("rough", 1.0, 0.8);
+    let red = |p: &[u8], x, y| {
+        let [r, g, _] = pixel(p, x, y);
+        r - g
+    };
+    // Below the box, and beside its reflection.
+    assert!(red(&off, 80, 95) < 10);
+    assert!(red(&on, 80, 95) > 100, "{:?}", pixel(&on, 80, 95));
+    assert!(red(&on, 25, 95) < 10);
+    assert_eq!(pixel(&on, 25, 95), pixel(&off, 25, 95));
+    assert!(red(&rough, 80, 95) < 10);
+}

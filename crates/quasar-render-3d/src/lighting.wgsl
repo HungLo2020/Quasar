@@ -27,7 +27,7 @@ struct Light { positionKind: vec4<f32>, directionRange: vec4<f32>, colorIntensit
 // (-1 to 1), where the picture was taken (w: its layer), and one over how far
 // inside the edges it fades in (w: strength).
 struct Room { inside: array<vec4<f32>, 3>, place: vec4<f32>, fade: vec4<f32> }
-struct Lights { ambient: vec4<f32>, eye: vec4<f32>, info: vec4<f32>, fog: vec4<f32>, fogRange: vec4<f32>, fogHeight: vec4<f32>, toon: vec4<f32>, clusterOrigin: vec4<f32>, clusterDims: vec4<f32>, indirect: vec4<f32>, bounce: array<vec4<f32>, 3>, roomInfo: vec4<f32>, rooms: array<Room, 8>, lights: array<Light> }
+struct Lights { ambient: vec4<f32>, eye: vec4<f32>, info: vec4<f32>, fog: vec4<f32>, fogRange: vec4<f32>, fogHeight: vec4<f32>, toon: vec4<f32>, clusterOrigin: vec4<f32>, clusterDims: vec4<f32>, indirect: vec4<f32>, bounce: array<vec4<f32>, 3>, roomInfo: vec4<f32>, rooms: array<Room, 8>, seen: mat4x4<f32>, lights: array<Light> }
 struct Shadow { viewProjection: mat4x4<f32>, settings: vec4<f32>, sampling: vec4<f32> }
 struct Shadows { info: vec4<f32>, maps: array<Shadow> }
 @group(0) @binding(3) var<storage,read> lighting: Lights;

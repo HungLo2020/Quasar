@@ -25,6 +25,7 @@ mod program;
 mod props;
 mod records;
 mod screen;
+mod screen_reflections;
 mod shadows;
 mod skinning;
 mod sky;
@@ -88,6 +89,7 @@ pub use records::{
     RecordRenderer, RecordStats, RecordVertices,
 };
 pub use screen::{EdgeSettings, GodRaySource, GodRays, ScreenEffects};
+pub use screen_reflections::{ScreenReflections, ScreenReflectionsBinding};
 pub use shadows::{
     PreparedShadows, ShadowBinding, ShadowCaster, ShadowConfig, ShadowFilter, ShadowRenderState3D,
     ShadowSettings, ShadowStats, ShadowTarget, ShadowView,

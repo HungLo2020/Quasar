@@ -140,7 +140,7 @@ Shaderc compilation. [Migration](history/native-wgpu-migration.md) describes nat
   `IndirectLight::bounced`. It rests while nothing changes.
 - `Tonemap::Neutral` leaves what a screen can show as it is and only fits in what is brighter.
 - `FULL_LIGHTING_WGSL` has all of it for your own shaders. `LIGHTING_WGSL` has the same functions without the
-  bindings 24 to 27, with even ambient light.
+  bindings 24 to 28, with even ambient light.
 
 The [standard renderer](realistic-lighting.md) does this with a few components.
 

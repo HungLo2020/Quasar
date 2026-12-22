@@ -611,6 +611,7 @@ impl BouncedLightRenderer {
         let own = IndirectLight {
             bounced: Some(field.binding(1.0)),
             rooms: Vec::new(),
+            screen: None,
             ..indirect.clone()
         };
         let lighting = Lighting {
@@ -658,7 +659,7 @@ impl BouncedLightRenderer {
         let found = storage(gpu, "bounce light found", looking as u64 * RAYS * 16);
         let around = views(&own);
         checked(gpu, || {
-            let [a, b, c, d] = around.bindings();
+            let [a, b, c, d, e] = around.bindings();
             let entries = [
                 (0, looks.as_entire_binding()),
                 (1, self.shapes.nodes.as_entire_binding()),
@@ -672,6 +673,7 @@ impl BouncedLightRenderer {
                 b,
                 c,
                 d,
+                e,
             ];
             let group = |layout: usize, entries: &[BindGroupEntry<'_>]| {
                 gpu.device.create_bind_group(&BindGroupDescriptor {

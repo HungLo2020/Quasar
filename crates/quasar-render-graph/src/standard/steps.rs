@@ -9,6 +9,7 @@
 //! Parts are registered in [`StandardParts`], which is also how a game
 //! replaces one of Quasar's parts or turns it off.
 use super::probes::{Probes, ROOMS};
+use super::screen::Screen;
 use super::surroundings::Around;
 use super::{StandardFrame, light_of, lighting_of, shadows};
 use super::{bounced, occlusion};
@@ -430,6 +431,7 @@ pub struct StandardFeature {
     around: Around,
     bounced: bounced::Bounced,
     probes: Probes,
+    screen: Screen,
     /// For targets that come without a depth.
     depth: Option<vulkanic_gal::Texture>,
     problems: Vec<String>,
@@ -445,6 +447,7 @@ impl StandardFeature {
             around: Around::default(),
             bounced: Default::default(),
             probes: Default::default(),
+            screen: Default::default(),
             depth: None,
             problems: Vec::new(),
         }
@@ -539,6 +542,7 @@ impl RenderFeature for StandardFeature {
         self.parts.iter().any(|b| b.enabled && b.part.is_loading())
             || self.bounced.is_loading()
             || self.probes.is_loading()
+            || self.screen.loading
     }
 
     fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {
@@ -634,6 +638,7 @@ impl RenderFeature for StandardFeature {
         if let Some(indirect) = &mut indirect {
             indirect.bounced = light;
             indirect.rooms = self.probes.rooms(ctx.snapshot, view.eye);
+            indirect.screen = self.screen.before(ctx.snapshot, &scene);
         }
         commands.extend(work);
 
@@ -690,6 +695,7 @@ impl RenderFeature for StandardFeature {
         if let Some(side) = probes.next(gpu, frame, &view, &lights, settled, loading)? {
             let plain = indirect.clone().map(|indirect| IndirectLight {
                 rooms: Vec::new(),
+                screen: None,
                 ambient_alpha: false,
                 ..indirect
             });
@@ -750,6 +756,8 @@ impl RenderFeature for StandardFeature {
         for part in &mut parts {
             part.draw(Step::AfterSolid, step!(&scene, &scene, shadows, &[]))?;
         }
+        let work = self.screen.after(gpu, &scene, view.view_projection)?;
+        commands.extend(work);
 
         // See-through things of all parts, far to near.
         let mut things: Vec<(SeeThrough, (usize, usize))> = Vec::new();

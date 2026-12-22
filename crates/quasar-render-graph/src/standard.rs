@@ -51,6 +51,7 @@ mod occlusion;
 mod pack;
 mod particles;
 mod probes;
+mod screen;
 mod shadows;
 mod sky;
 mod sprites;

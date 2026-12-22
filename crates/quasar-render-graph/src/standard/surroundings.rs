@@ -95,6 +95,7 @@ impl Around {
             reflections: least(lighting.reflections),
             bounced: None,
             rooms: Vec::new(),
+            screen: None,
             ambient_alpha: shade,
         };
         Ok((Some(light), work))

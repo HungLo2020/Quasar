@@ -24,7 +24,7 @@ pub const LIGHTING_WGSL: &str = concat!(
 );
 /// [`LIGHTING_WGSL`] with the light of an [`IndirectLight`](crate::IndirectLight):
 /// the sky and rooms mirrored in things, and bounced light. It has four more
-/// bindings in group 0, 24 to 27, which [`LitGroup`](crate::LitGroup) binds.
+/// bindings in group 0, 24 to 28, which [`LitGroup`](crate::LitGroup) binds.
 pub const FULL_LIGHTING_WGSL: &str = concat!(
     include_str!("lighting.wgsl"),
     include_str!("octahedron.wgsl"),

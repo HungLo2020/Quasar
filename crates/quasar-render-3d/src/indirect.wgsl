@@ -5,6 +5,8 @@
 @group(0) @binding(25) var surroundings_sampler: sampler;
 @group(0) @binding(26) var bounced_light: texture_2d<f32>;
 @group(0) @binding(27) var bounced_distance: texture_2d<f32>;
+// The last frame, and how far away everything in it was in the alpha.
+@group(0) @binding(28) var last_frame: texture_2d<f32>;
 
 // Sharp at level 0, rougher up to level 4; level 5 is what a matte surface
 // facing `dir` gets.
@@ -87,6 +89,69 @@ fn rooms_mirrored(position:vec3<f32>,dir:vec3<f32>,roughness:f32)->vec4<f32> {
     }
     return vec4<f32>(color,covered);
 }
+// What the last frame shows in the direction `dir` from `position`, and how
+// sure that is.
+fn screen_mirrored(position:vec3<f32>,n:vec3<f32>,dir:vec3<f32>,view:vec3<f32>,roughness:f32)->vec4<f32> {
+    let nothing=vec4<f32>(0.);
+    // What faces away from the camera, and so what rays towards it hit, was
+    // not seen.
+    let toward=1.-smoothstep(0.25,0.75,dot(dir,view));
+    let wanted=lighting.roomInfo.y*toward*(1.-smoothstep(0.3,0.5,roughness));
+    if wanted<=0. {return nothing;}
+    let from_here=lighting.seen*vec4<f32>(position,1.);
+    if from_here.w<=0. {return nothing;}
+    let start=from_here+lighting.seen*vec4<f32>(n*(from_here.w*0.004+0.002),0.);
+    let along=lighting.seen*vec4<f32>(dir,0.);
+    // Up to just in front of the camera.
+    var far=lighting.roomInfo.w;
+    if along.w<0. {far=min(far,start.w*0.95/-along.w);}
+    let end=start+along*far;
+    let a=start.xyz/start.w;let b=end.xyz/end.w;
+    var line=b.xy-a.xy;
+    // Up to the edge of the picture.
+    let exits=(octa_sign3(vec3<f32>(line,1.)).xy-a.xy)/select(line,vec2<f32>(1e-6),abs(line)<vec2<f32>(1e-6));
+    let whole=clamp(min(exits.x,exits.y),0.,1.);
+    let size=vec2<f32>(textureDimensions(last_frame));
+    let steps=min(lighting.roomInfo.z,max(ceil(length(line*whole*size*0.5)),1.));
+    let near_w=1./start.w;let far_w=1./end.w;
+    var before=0.;var before_away=start.w;
+    for(var i=1.;i<=steps;i+=1.) {
+        var here=whole*i/steps;
+        var away=1./mix(near_w,far_w,here);
+        var seen=last_away(a.xy+line*here,size);
+        let deep=0.05+seen*0.04;
+        if seen<=max(away,before_away)&&seen+deep>=min(away,before_away) {
+            var low=before;
+            for(var k=0;k<5;k++) {
+                let middle=(low+here)*0.5;
+                let w=1./mix(near_w,far_w,middle);
+                if last_away(a.xy+line*middle,size)<=w {here=middle;} else {low=middle;}
+            }
+            away=1./mix(near_w,far_w,here);
+            seen=last_away(a.xy+line*here,size);
+            if abs(away-seen)<deep {
+                let at=a.xy+line*here;
+                let edge=1.-abs(at);
+                let sure=smoothstep(0.,0.15,min(edge.x,edge.y));
+                // The part of the picture that a rough surface mirrors.
+                let place=position+dir*(far*here*away/end.w);
+                let wide=distance(place,position)*roughness*roughness*size.y/away;
+                let level=min(log2(max(wide,1.)),f32(textureNumLevels(last_frame)-1u));
+                let uv=at*vec2<f32>(0.5,-0.5)+0.5;
+                let sharp=textureSampleLevel(last_frame,surroundings_sampler,uv,floor(level)).rgb;
+                let soft=textureSampleLevel(last_frame,surroundings_sampler,uv,ceil(level)).rgb;
+                let color=mix(sharp,soft,fract(level));
+                return vec4<f32>(color,sure*wanted);
+            }
+        }
+        before=here;before_away=away;
+    }
+    return nothing;
+}
+fn last_away(at:vec2<f32>,size:vec2<f32>)->f32 {
+    let pixel=clamp((at*vec2<f32>(0.5,-0.5)+0.5)*size,vec2<f32>(0.),size-1.);
+    return textureLoad(last_frame,vec2<i32>(pixel),0).a;
+}
 fn octa_sign3(v:vec3<f32>)->vec3<f32> {return select(vec3<f32>(-1.),vec3<f32>(1.),v>=vec3<f32>(0.));}
 
 fn light_around(base:vec3<f32>,n:vec3<f32>,geometric_normal:vec3<f32>,position:vec3<f32>,view:vec3<f32>,shading:f32,specular:vec4<f32>,open:f32)->vec3<f32> {
@@ -114,6 +179,10 @@ fn light_around(base:vec3<f32>,n:vec3<f32>,geometric_normal:vec3<f32>,position:v
     if lighting.roomInfo.x>0.5 {
         let room=rooms_mirrored(position,dir,roughness);
         shown=mix(shown,room.rgb/max(room.a,1e-4),room.a);
+    }
+    if lighting.roomInfo.y>0. {
+        let seen=screen_mirrored(position,geometric_normal,dir,view,roughness);
+        shown=mix(shown,seen.rgb,seen.a);
     }
     let mirrored=mirrored_part(specular,nv);
     // Not out of the ground, nor out of deep creases.

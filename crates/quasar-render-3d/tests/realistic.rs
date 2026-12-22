@@ -195,6 +195,7 @@ fn a_uniform_surrounding_hides_a_white_ball() {
         reflections: 1.,
         bounced: None,
         rooms: Vec::new(),
+        screen: None,
         ambient_alpha: false,
     };
     let lighting = Lighting {
@@ -255,6 +256,7 @@ fn smooth_metal_mirrors_the_sky_and_rough_metal_blurs_it() {
         reflections: 1.,
         bounced: None,
         rooms: Vec::new(),
+        screen: None,
         ambient_alpha: false,
     };
     // Where the ball is tilted by 45 degrees, it mirrors what is beside it.
@@ -382,6 +384,7 @@ fn light_bounces() {
         reflections: 1.0,
         bounced: None,
         rooms: Vec::new(),
+        screen: None,
         ambient_alpha: false,
     };
     let grid = BounceGrid {
