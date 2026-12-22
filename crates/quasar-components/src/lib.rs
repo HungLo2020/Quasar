@@ -24,6 +24,8 @@
 //!   `quasar-systems`.
 //! * [`navigation`]: what finds its own way (`Agent`), moved by
 //!   `quasar-systems`.
+//! * [`particles`]: smoke, sparks and rain (`Particles`), simulated by
+//!   `quasar-systems` and drawn by the standard render plugin.
 //! * [`assets`]: where the game's asset files are.
 //!
 //! [`ComponentsPlugin`] registers the types and adds transform propagation
@@ -32,6 +34,7 @@
 pub mod assets;
 pub mod motion;
 pub mod navigation;
+pub mod particles;
 pub mod physics;
 pub mod render;
 pub mod replication;
@@ -45,6 +48,7 @@ pub mod ui;
 pub use assets::AssetRoot;
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
+pub use particles::{ParticleEffect, Particles};
 pub use render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
 };

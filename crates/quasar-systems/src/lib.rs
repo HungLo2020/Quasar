@@ -8,6 +8,8 @@
 //! - `physics-2d`, `physics-3d`: `physics::PhysicsPlugin`
 //! - `sound` (heard with `sound-device`): `sound::SoundPlugin`
 //! - `navigation` (with a physics part): `navigation::NavigationPlugin`
+//! - `particles`: `particles::ParticlePlugin`, which the standard renderer
+//!   adds by itself
 //! - `tilemap`: `tilemap::TileMapPlugin`, which the physics and render plugins
 //!   add by themselves
 //! - `ui`: `ui::UiPlugin`, drawn by `quasar-render-graph`'s standard renderer
@@ -17,6 +19,8 @@
     any(feature = "physics-2d", feature = "physics-3d")
 ))]
 pub mod navigation;
+#[cfg(feature = "particles")]
+pub mod particles;
 #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
 pub mod physics;
 #[cfg(feature = "sound")]

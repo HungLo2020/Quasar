@@ -41,6 +41,10 @@ pub struct SurfaceMaterial {
     /// Per-texel glow: `lit.emissive` times this map.
     pub emissive_map: Option<EmissiveMap>,
     pub receives_shadows: bool,
+    /// How it combines with what is behind it; `None` is
+    /// [`BlendMode::Alpha`] for a transparent material and no blending for
+    /// an opaque one.
+    pub blend: Option<BlendMode>,
 }
 impl From<LitMaterial> for SurfaceMaterial {
     fn from(lit: LitMaterial) -> Self {
@@ -49,6 +53,7 @@ impl From<LitMaterial> for SurfaceMaterial {
             normal_map: None,
             emissive_map: None,
             receives_shadows: true,
+            blend: None,
         }
     }
 }
@@ -144,7 +149,7 @@ impl SurfaceRenderState3D {
                 normal: d.material.normal_map.as_ref(),
                 emissive: d.material.emissive_map.as_ref(),
                 receives_shadows: d.material.receives_shadows,
-                blend: None,
+                blend: d.material.blend,
             })
             .collect();
         self.lit.core.prepare(

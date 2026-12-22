@@ -26,9 +26,10 @@ use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4 as GMat4, Vec3};
 use quasar_render_3d::{
-    Attenuation, ColorSpace, LightCookie, Lighting, LitCamera3D, LitMaterial, MAX_INSTANCES, Mat4,
-    Material, Mesh as GpuMesh, MeshData, MeshFacePolicy, PassOptions, ShadingModel, SkinnedCrowd,
-    SkinningPass, SubmissionConfig, SurfaceDraw3D, SurfaceRenderState3D, UploadedModel,
+    Attenuation, BlendMode, ColorSpace, LightCookie, Lighting, LitCamera3D, LitMaterial,
+    MAX_INSTANCES, Mat4, Material, Mesh as GpuMesh, MeshData, MeshFacePolicy, PassOptions,
+    ShadingModel, SkinnedCrowd, SkinningPass, SubmissionConfig, SurfaceDraw3D,
+    SurfaceRenderState3D, UploadedModel,
 };
 use quasar_runtime::{App, Extract, Frame, Plugin, WindowSize};
 use std::collections::HashMap;
@@ -38,11 +39,13 @@ use std::time::Instant;
 use vulkanic_gal::CommandBuffer;
 
 mod models;
+mod particles;
 mod shadows;
 mod tilemap;
 mod ui;
 
 pub use models::{Models, SceneModel};
+pub use particles::{ParticleFrame, ParticleItem, extract_particles};
 pub use tilemap::{TileMapFrame, TileMapItem, extract_tile_maps};
 pub use ui::{UI_ORDER, UiFeature, extract_ui};
 
@@ -274,10 +277,12 @@ impl Plugin for StandardRenderPlugin {
                     extract_tile_maps
                         .after(MotionSystems)
                         .after(quasar_systems::tilemap::TileMapSystems),
+                    extract_particles.after(quasar_systems::particles::ParticleSystems),
                     extract_ui,
                 ),
             );
         quasar_systems::tilemap::TileMapPlugin::ensure(app);
+        quasar_systems::particles::ParticlePlugin::ensure(app);
         let root = app.world().resource::<AssetRoot>().0.clone();
         let models = Models::new(root.clone());
         app.insert_resource(models.clone())
@@ -484,6 +489,9 @@ pub struct StandardFeature {
     /// Unlit meshes, sprites and text (a second pass).
     unlit: SurfaceRenderState3D,
     tiles: tilemap::TileMaps,
+    particles: particles::ParticleMeshes,
+    /// What a particle without a picture looks like.
+    dot: Image,
     sharp: vulkanic_gal::Sampler,
     shapes: HashMap<String, GpuMesh>,
     /// Sprites and text: a double-sided quad.
@@ -611,6 +619,8 @@ impl StandardFeature {
     /// Shares its model files with the game's world.
     pub fn with_models(gpu: &Gpu, root: PathBuf, library: Models) -> GraphicsResult<Self> {
         let (texture, view) = quasar_frame::rgba8_texture(gpu, "standard white", 1, 1, &[255; 4])?;
+        let (dot, dot_view) =
+            quasar_frame::rgba8_texture(gpu, "standard dot", 64, 64, &particles::dot(64))?;
         let quad = MeshData::plane(0.5, 0.5, 1).transformed(Mat4::from_glam(
             GMat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
         ));
@@ -631,6 +641,12 @@ impl StandardFeature {
             shadows: shadows::Shadows::default(),
             unlit: SurfaceRenderState3D::new(gpu, 1, 0)?,
             tiles: tilemap::TileMaps::default(),
+            particles: particles::ParticleMeshes::default(),
+            dot: Image {
+                _texture: dot,
+                view: dot_view,
+                size: (64, 64),
+            },
             sharp: gpu.device.create_sampler(&vulkanic_gal::SamplerDescriptor {
                 label: Some("sharp pixels"),
                 ..Default::default()
@@ -834,6 +850,12 @@ impl RenderFeature for StandardFeature {
                 }
             }
         }
+        let effects = ctx.snapshot.get::<ParticleFrame>();
+        self.particles
+            .prepare(gpu, effects, view.view_projection, view.eye, view.forward)?;
+        for item in effects.into_iter().flat_map(|e| &e.0) {
+            self.ensure_image(gpu, &item.effect.image);
+        }
         // Poses: each entity gets a slot among those with the same model.
         let mut commands = Vec::new();
         let mut poses: HashMap<&str, Vec<Vec<[[f32; 4]; 4]>>> = HashMap::new();
@@ -995,6 +1017,7 @@ impl RenderFeature for StandardFeature {
             mesh: &'a GpuMesh,
             model: Mat4,
             material: Material,
+            blend: Option<BlendMode>,
             layer: i32,
             depth: f32,
         }
@@ -1009,6 +1032,7 @@ impl RenderFeature for StandardFeature {
                         transparent: m.mesh.color[3] < 1.0,
                         ..Material::textured(texture(&m.mesh.texture))
                     },
+                    blend: None,
                     layer: 0,
                     depth: depth(&m.world),
                 });
@@ -1030,6 +1054,7 @@ impl RenderFeature for StandardFeature {
                     depth_write: false,
                     ..Material::textured(texture(&sp.image))
                 },
+                blend: None,
                 layer: sp.layer,
                 depth: depth(&s.world),
             });
@@ -1040,7 +1065,29 @@ impl RenderFeature for StandardFeature {
                 depth: depth(&t.model.0),
                 model: t.model,
                 material: t.material,
+                blend: None,
                 layer: t.layer,
+            });
+        }
+        for p in self.particles.draws() {
+            let picture = if p.image.is_empty() {
+                &self.dot.view
+            } else {
+                texture(p.image)
+            };
+            let mut place = [[0.0; 4]; 4];
+            place[3][..3].copy_from_slice(&p.at);
+            unlit.push(Unlit {
+                mesh: p.mesh,
+                model: Mat4::from_glam(GMat4::IDENTITY),
+                material: Material {
+                    transparent: true,
+                    depth_write: false,
+                    ..Material::textured(picture)
+                },
+                blend: Some(p.blend),
+                layer: p.layer,
+                depth: depth(&place),
             });
         }
         for t in &frame.texts {
@@ -1061,6 +1108,7 @@ impl RenderFeature for StandardFeature {
                     depth_write: false,
                     ..Material::textured(&image.view)
                 },
+                blend: None,
                 layer: i32::MAX,
                 depth: depth(&t.world),
             });
@@ -1086,6 +1134,7 @@ impl RenderFeature for StandardFeature {
                     lit.shading = ShadingModel::Unlit;
                     let mut material: quasar_render_3d::SurfaceMaterial = lit.into();
                     material.receives_shadows = false;
+                    material.blend = u.blend;
                     SurfaceDraw3D {
                         mesh: u.mesh,
                         model: u.model,
@@ -1130,6 +1179,7 @@ impl RenderFeature for StandardFeature {
             }
         }
         self.tiles.release(gpu)?;
+        self.particles.release(gpu)?;
         self.images.clear();
         self.texts.clear();
         self.lit.release(gpu)?;
