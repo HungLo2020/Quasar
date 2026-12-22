@@ -247,6 +247,34 @@ impl Voxels {
         }
     }
 
+    /// What it takes to make a chunk like it is now out of how it was
+    /// `before`; without that, all that is in it. Nothing if it isn't loaded
+    /// and nobody ever changed it.
+    pub fn difference(&self, chunk: IVec3, before: Option<&Chunk<Cube16>>) -> VoxelChanges {
+        let schema = self.volume().schema().clone();
+        let mut out = Writer::new(&schema, self.blocks(), self.channels().block.index());
+        let Some(now) = self.volume().chunk(chunk) else {
+            return out.changes;
+        };
+        for (index, def) in schema.channels().iter().enumerate() {
+            if def.derived {
+                continue;
+            }
+            let coarse = (1u32 << def.shift) - 1;
+            let cell = |i| {
+                let at = place(i);
+                let value = now.get_raw_local(&schema, index, at);
+                let was = before.map(|b| b.get_raw_local(&schema, index, at));
+                // One cell stands for all that share the value.
+                let counts = (at.x | at.y | at.z) & coarse == 0 && was != Some(value);
+                counts.then_some(value)
+            };
+            let mut cells: Vec<_> = (0..Cube16::VOLUME).map(cell).collect();
+            out.write(chunk, index, &mut cells);
+        }
+        out.changes
+    }
+
     /// What puts `seen` back, given what changed in order.
     pub(super) fn undo_of(&self, seen: &[Change]) -> VoxelChanges {
         let schema = self.volume().schema().clone();

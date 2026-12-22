@@ -39,6 +39,7 @@ use quasar_audio::{
     StreamSource, VoiceHandle, VoiceStatus, evaluate_spatial,
 };
 use quasar_components::assets::ReadAhead;
+use quasar_components::multiplayer::Elsewhere;
 use quasar_components::render::{Camera, Projection};
 use quasar_components::{
     AssetRoot, DrawnTransforms, GlobalTransform, InLevel, Preloads, ViewedLevel,
@@ -541,8 +542,11 @@ fn spatial((position, reach): ([f32; 3], f32)) -> SpatialConfig {
 /// Where the game is heard from, and whether it is flat: then how far
 /// something is in front of the camera doesn't matter.
 fn ears(
-    listeners: &Query<(Entity, &GlobalTransform, &InLevel), With<SoundListener>>,
-    cameras: &Query<(Entity, &Camera, &GlobalTransform, &InLevel)>,
+    listeners: &Query<
+        (Entity, &GlobalTransform, &InLevel),
+        (With<SoundListener>, Without<Elsewhere>),
+    >,
+    cameras: &Query<(Entity, &Camera, &GlobalTransform, &InLevel), Without<Elsewhere>>,
     drawn: Option<&DrawnTransforms>,
     level: InLevel,
 ) -> (Listener, bool) {
@@ -589,8 +593,11 @@ fn play(
         Option<&GlobalTransform>,
         Option<&InLevel>,
     )>,
-    listeners: Query<(Entity, &GlobalTransform, &InLevel), With<SoundListener>>,
-    cameras: Query<(Entity, &Camera, &GlobalTransform, &InLevel)>,
+    listeners: Query<
+        (Entity, &GlobalTransform, &InLevel),
+        (With<SoundListener>, Without<Elsewhere>),
+    >,
+    cameras: Query<(Entity, &Camera, &GlobalTransform, &InLevel), Without<Elsewhere>>,
 ) {
     let sounds = &mut *sounds;
     if entities.is_empty() && sounds.output.is_none() {

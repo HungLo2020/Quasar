@@ -226,3 +226,151 @@ impl Transport for MemoryTransport {
         Ok(state.inboxes[self.address].pop_front())
     }
 }
+
+/// The address of a peer of an [`AnyTransport`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AnyAddr {
+    /// On an IP network.
+    Net(SocketAddr),
+    /// A number: a [`MemoryNetwork`] endpoint, or a platform's user ID.
+    Number(u64),
+}
+
+impl From<SocketAddr> for AnyAddr {
+    fn from(addr: SocketAddr) -> Self {
+        Self::Net(addr)
+    }
+}
+
+impl From<usize> for AnyAddr {
+    fn from(index: usize) -> Self {
+        Self::Number(index as u64)
+    }
+}
+
+impl TryFrom<AnyAddr> for SocketAddr {
+    type Error = AnyAddr;
+    fn try_from(addr: AnyAddr) -> Result<Self, AnyAddr> {
+        match addr {
+            AnyAddr::Net(addr) => Ok(addr),
+            AnyAddr::Number(_) => Err(addr),
+        }
+    }
+}
+
+impl TryFrom<AnyAddr> for usize {
+    type Error = AnyAddr;
+    fn try_from(addr: AnyAddr) -> Result<Self, AnyAddr> {
+        match addr {
+            AnyAddr::Number(n) => usize::try_from(n).map_err(|_| addr),
+            AnyAddr::Net(_) => Err(addr),
+        }
+    }
+}
+
+/// What [`AnyTransport`] needs of the transport in it.
+trait Carrier: Send + Sync {
+    fn send(&mut self, to: AnyAddr, bytes: &[u8]) -> io::Result<()>;
+    fn recv(&mut self) -> io::Result<Option<(AnyAddr, Vec<u8>)>>;
+}
+
+struct Carried<T>(T);
+
+impl<T> Carrier for Carried<T>
+where
+    T: Transport + Send + Sync,
+    T::Addr: Into<AnyAddr> + TryFrom<AnyAddr>,
+{
+    fn send(&mut self, to: AnyAddr, bytes: &[u8]) -> io::Result<()> {
+        let wrong = |_| io::Error::new(io::ErrorKind::InvalidInput, "an address of another kind");
+        self.0.send(&to.try_into().map_err(wrong)?, bytes)
+    }
+    fn recv(&mut self) -> io::Result<Option<(AnyAddr, Vec<u8>)>> {
+        let next = self.0.recv()?;
+        Ok(next.map(|(from, bytes)| (from.into(), bytes)))
+    }
+}
+
+/// Any [`Transport`], chosen while the program runs: UDP for one game and
+/// a platform's relay for the next.
+pub struct AnyTransport(Box<dyn Carrier>);
+
+impl AnyTransport {
+    pub fn new<T>(transport: T) -> Self
+    where
+        T: Transport + Send + Sync + 'static,
+        T::Addr: Into<AnyAddr> + TryFrom<AnyAddr>,
+    {
+        Self(Box::new(Carried(transport)))
+    }
+}
+
+impl Transport for AnyTransport {
+    type Addr = AnyAddr;
+    fn send(&mut self, to: &AnyAddr, bytes: &[u8]) -> io::Result<()> {
+        self.0.send(*to, bytes)
+    }
+    fn recv(&mut self) -> io::Result<Option<(AnyAddr, Vec<u8>)>> {
+        self.0.recv()
+    }
+}
+
+/// A [`Transport`] over a bad line: what it receives comes late, or not at
+/// all. For trying out how a game feels to someone far away.
+pub struct Delayed<T: Transport> {
+    transport: T,
+    delay: std::time::Duration,
+    jitter: std::time::Duration,
+    loss: f32,
+    random: u64,
+    waiting: Vec<(std::time::Instant, T::Addr, Vec<u8>)>,
+}
+
+impl<T: Transport> Delayed<T> {
+    /// Everything takes `delay` and up to `jitter` longer, and `loss` of it
+    /// (0 to 1) never arrives.
+    pub fn new(
+        transport: T,
+        delay: std::time::Duration,
+        jitter: std::time::Duration,
+        loss: f32,
+    ) -> Self {
+        Self {
+            transport,
+            delay,
+            jitter,
+            loss,
+            random: 0x9e37_79b9_7f4a_7c15,
+            waiting: Vec::new(),
+        }
+    }
+
+    fn chance(&mut self) -> f32 {
+        self.random ^= self.random >> 12;
+        self.random ^= self.random << 25;
+        self.random ^= self.random >> 27;
+        (self.random.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
+impl<T: Transport> Transport for Delayed<T> {
+    type Addr = T::Addr;
+    fn send(&mut self, to: &T::Addr, bytes: &[u8]) -> io::Result<()> {
+        self.transport.send(to, bytes)
+    }
+    fn recv(&mut self) -> io::Result<Option<(T::Addr, Vec<u8>)>> {
+        let now = std::time::Instant::now();
+        while let Some((from, bytes)) = self.transport.recv()? {
+            if self.chance() >= self.loss {
+                let late = self.delay + self.jitter.mul_f32(self.chance());
+                self.waiting.push((now + late, from, bytes));
+            }
+        }
+        let due = |w: &(std::time::Instant, _, _)| w.0 <= now;
+        let next = self.waiting.iter().position(due);
+        Ok(next.map(|i| {
+            let (_, from, bytes) = self.waiting.remove(i);
+            (from, bytes)
+        }))
+    }
+}

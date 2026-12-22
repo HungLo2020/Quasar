@@ -37,6 +37,7 @@ use quasar_ecs::prelude::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::any::TypeId;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -113,6 +114,7 @@ impl fmt::Debug for Prepared {
 pub struct Registration {
     name: String,
     type_name: &'static str,
+    type_id: TypeId,
     kind: Kind,
     get: Getter,
     set: Setter,
@@ -132,6 +134,11 @@ impl Registration {
     /// The full Rust type name.
     pub fn type_name(&self) -> &'static str {
         self.type_name
+    }
+
+    /// The type, for looking it up in a world.
+    pub fn type_id(&self) -> TypeId {
+        self.type_id
     }
 
     /// Component or resource.
@@ -219,6 +226,7 @@ impl TypeRegistry {
         self.insert(Registration {
             name: name.to_owned(),
             type_name: std::any::type_name::<C>(),
+            type_id: TypeId::of::<C>(),
             kind: Kind::Component,
             get: |world, entity| {
                 let c = world.get::<C>(entity?)?;
@@ -271,6 +279,7 @@ impl TypeRegistry {
         self.insert(Registration {
             name: name.to_owned(),
             type_name: std::any::type_name::<R>(),
+            type_id: TypeId::of::<R>(),
             kind: Kind::Resource,
             get: |world, _| {
                 let r = world.get_resource::<R>()?;

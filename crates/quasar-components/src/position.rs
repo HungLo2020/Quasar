@@ -46,6 +46,7 @@
 //! grids of any usual size stay where they are.
 use crate::level::{InLevel, Level, Resting};
 use crate::motion;
+use crate::multiplayer::Elsewhere;
 use crate::transform::{GlobalTransform, Transform, propagate};
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
@@ -205,7 +206,7 @@ impl OriginAppExt for App {
 /// [`propagate_transforms`](crate::propagate_transforms) does it first.
 pub(crate) fn sync(world: &mut World) {
     // Who starts far away is never seen at a coarse place.
-    let mut new = world.query::<(Entity, &WorldPosition, &Synced, &MovingOrigin, &InLevel)>();
+    let mut new = world.query_filtered::<(Entity, &WorldPosition, &Synced, &MovingOrigin, &InLevel), Without<Elsewhere>>();
     let mut new: Vec<(Entity, InLevel, DVec3, MovingOrigin)> = new
         .iter(world)
         .filter(|(_, _, synced, ..)| matches!(synced, Synced::New))
@@ -291,12 +292,19 @@ fn is_in_the_open(world: &World, parent: Option<&ChildOf>) -> bool {
 pub struct OriginSystems;
 
 pub(crate) fn follow(world: &mut World) {
-    let mut all = world.query::<(Entity, &MovingOrigin, &InLevel, &GlobalTransform)>();
-    let mut far: Vec<(Entity, InLevel, Option<DVec3>)> = all
+    let mut all = world.query::<(
+        Entity,
+        &MovingOrigin,
+        &InLevel,
+        &GlobalTransform,
+        Has<Elsewhere>,
+    )>();
+    // Our own player first, then those of others.
+    let mut far: Vec<((bool, Entity), InLevel, Option<DVec3>)> = all
         .iter(world)
-        .map(|(e, origin, level, at)| {
+        .map(|(e, origin, level, at, elsewhere)| {
             let at = at.translation().as_dvec3();
-            (e, *level, origin.is_far(at).then_some(at))
+            ((elsewhere, e), *level, origin.is_far(at).then_some(at))
         })
         .collect();
     far.sort_by_key(|(e, ..)| *e);

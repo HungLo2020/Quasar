@@ -55,6 +55,7 @@ use crate::physics::{
 };
 use map::{Fit, Ground, Map, Route, flatten, raise};
 use quasar_components::level::running_levels;
+use quasar_components::multiplayer::Replica;
 use quasar_components::{InLevel, Level, OriginMoved, Transform, propagate_transforms};
 use quasar_ecs::prelude::*;
 use quasar_jobs::{JobError, JobHandle};
@@ -406,7 +407,7 @@ fn run(world: &mut World) {
     let gravity = world.resource::<PhysicsSettings>().gravity;
     let jobs = world.resource::<EngineJobs>().clone();
     let mut found: BTreeMap<InLevel, Vec<(Entity, Agent)>> = BTreeMap::new();
-    let mut agents = world.query::<(Entity, &InLevel, &Agent)>();
+    let mut agents = world.query_filtered::<(Entity, &InLevel, &Agent), Without<Replica>>();
     for (e, level, agent) in agents.iter(world) {
         found.entry(*level).or_default().push((e, agent.clone()));
     }

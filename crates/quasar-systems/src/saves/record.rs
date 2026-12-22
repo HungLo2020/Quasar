@@ -1,8 +1,11 @@
 //! Entities as text and back.
 use super::Upgrades;
 use crate::scenes::{Made, OfScene};
-use quasar_components::{GlobalTransform, InLevel, Level, Origins, Persistent, Transform};
+use quasar_components::{
+    EachPlayer, GlobalTransform, InLevel, Level, Origins, Persistent, Resting, Transform,
+};
 use quasar_ecs::prelude::*;
+use quasar_ecs::query::Allow;
 use quasar_math::DVec3;
 use quasar_reflect::{TypeRegistry, reflect_entity};
 use quasar_scene::ecs::SceneId;
@@ -132,6 +135,22 @@ pub fn write(world: &World, entity: Entity) -> Record {
     record
 }
 
+/// Whether it hangs on something that has no name anywhere else.
+#[cfg(feature = "multiplayer")]
+pub fn is_loose(world: &World, entity: Entity) -> bool {
+    world.get::<ChildOf>(entity).is_some_and(|p| {
+        let parent = p.parent();
+        world.get::<Level>(parent).is_none()
+            && world.get::<GameUuid>(parent).is_none()
+            && node_of(world, parent).is_none()
+    })
+}
+
+/// The record of an entity that is part of another one.
+pub fn write_part(world: &World, entity: Entity) -> Record {
+    write_with_children(world, entity)
+}
+
 fn write_with_children(world: &World, entity: Entity) -> Record {
     let mut components = reflect_entity(world, entity);
     for name in SKIPPED {
@@ -183,7 +202,7 @@ impl Record {
 
 /// The level with that name.
 pub fn level_called(world: &mut World, name: &str) -> Option<Entity> {
-    let mut levels = world.query::<(Entity, &Level)>();
+    let mut levels = world.query_filtered::<(Entity, &Level), Allow<Resting>>();
     let mut levels = levels.iter(world);
     levels.find(|(_, l)| l.name == name).map(|(e, _)| e)
 }
@@ -200,7 +219,7 @@ pub struct Placer<'a> {
 
 impl<'a> Placer<'a> {
     pub fn new(world: &mut World, problems: &'a mut Vec<String>) -> Self {
-        let mut nodes = world.query::<(Entity, &OfScene, &SceneId)>();
+        let mut nodes = world.query_filtered::<(Entity, &OfScene, &SceneId), Allow<Resting>>();
         let nodes = nodes.iter(world).map(|(e, scene, node)| {
             let node = Node {
                 scene: scene.0.to_string(),
@@ -230,7 +249,7 @@ impl<'a> Placer<'a> {
     /// Makes the entity of a record, or changes the node that it is.
     pub fn place(&mut self, world: &mut World, record: Record) -> Entity {
         let above = record.on.clone();
-        let entity = self.place_below(world, record, None);
+        let entity = self.place_below(world, record, None, &mut Vec::new());
         world.entity_mut(entity).insert(Persistent);
         if above.is_none() && world.get::<ChildOf>(entity).is_some() {
             world.entity_mut(entity).remove::<ChildOf>();
@@ -238,7 +257,35 @@ impl<'a> Placer<'a> {
         entity
     }
 
-    fn place_below(&mut self, world: &mut World, record: Record, on: Option<Entity>) -> Entity {
+    /// The same for something that isn't to be saved. Returns it and what is
+    /// below it, in the order of the record; what the scene had there and
+    /// the record has not is gone.
+    pub fn place_all(&mut self, world: &mut World, record: Record) -> Vec<Entity> {
+        let mut all = Vec::new();
+        self.place_below(world, record, None, &mut all);
+        let mut extra = Vec::new();
+        for entity in &all {
+            let children = world.get::<Children>(*entity).into_iter().flatten();
+            let is_extra = |c: &&Entity| {
+                !all.contains(c)
+                    && world.get::<SceneId>(**c).is_some()
+                    && world.get::<Level>(**c).is_none()
+            };
+            extra.extend(children.filter(is_extra).copied());
+        }
+        for entity in extra {
+            world.entity_mut(entity).despawn();
+        }
+        all
+    }
+
+    fn place_below(
+        &mut self,
+        world: &mut World,
+        record: Record,
+        on: Option<Entity>,
+        all: &mut Vec<Entity>,
+    ) -> Entity {
         let there = record.from.as_ref().and_then(|n| self.nodes.get(n));
         let mut entity = match there.copied() {
             Some(entity) => world.entity_mut(entity),
@@ -246,6 +293,7 @@ impl<'a> Placer<'a> {
         };
         let id = entity.id();
         self.used.insert(id);
+        all.push(id);
         if let Some(from) = record.from
             && there.is_none()
         {
@@ -271,7 +319,7 @@ impl<'a> Placer<'a> {
             let _ = quasar_reflect::reflect_remove(world, id, name);
         }
         for child in record.children {
-            self.place_below(world, child, Some(id));
+            self.place_below(world, child, Some(id), all);
         }
         id
     }
@@ -288,7 +336,8 @@ impl<'a> Placer<'a> {
         let parent = match on {
             Above::Id(id) => world.resource::<Uuids>().get(*id),
             Above::Node(node) => self.nodes.get(node).copied().or_else(|| {
-                let mut nodes = world.query::<(Entity, &OfScene, &SceneId)>();
+                let mut nodes =
+                    world.query_filtered::<(Entity, &OfScene, &SceneId), Allow<Resting>>();
                 let mut nodes = nodes.iter(world);
                 let it = nodes.find(|(_, s, n)| *s.0 == *node.scene && n.0 == node.node);
                 it.map(|(e, ..)| e)
@@ -316,7 +365,9 @@ impl<'a> Placer<'a> {
         while let Some(entity) = left.pop() {
             if self.used.contains(&entity) {
                 left.extend(world.get::<Children>(entity).into_iter().flatten());
-            } else if world.get::<Level>(entity).is_none() {
+            } else if world.get::<Level>(entity).is_none()
+                && world.get::<EachPlayer>(entity).is_none()
+            {
                 gone.push(entity);
             }
         }

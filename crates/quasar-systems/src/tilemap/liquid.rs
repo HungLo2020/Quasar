@@ -1,5 +1,6 @@
 //! Liquid in tile maps that flows while the game plays.
 use super::*;
+use quasar_components::multiplayer::Replica;
 use quasar_components::physics::{Collider, ColliderShape};
 use quasar_components::{Floats, InLevel, InLiquid, Sprite};
 use quasar_ecs::message::MessageWriter;
@@ -64,7 +65,7 @@ impl TileLiquids {
 #[allow(clippy::type_complexity)]
 pub(super) fn flow_liquids(
     clock: Option<Res<Clock>>,
-    mut maps: Query<(Entity, &mut TileGrid, Option<&mut TileLiquids>)>,
+    mut maps: Query<(Entity, &mut TileGrid, Option<&mut TileLiquids>), Without<Replica>>,
     orphans: Query<Entity, (With<TileLiquids>, Without<TileGrid>)>,
     mut met: MessageWriter<LiquidsMet>,
     mut reached: MessageWriter<LiquidReached>,

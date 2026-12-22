@@ -12,7 +12,7 @@ use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_jobs::JobHandle;
 use quasar_math::DVec3;
-use quasar_runtime::EngineJobs;
+use quasar_runtime::{EngineJobs, Role};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -597,8 +597,12 @@ pub(super) fn roots(world: &mut World) -> Vec<Entity> {
     let mut roots = Vec::new();
     'all: for (entity, parent) in all.iter(world) {
         let mut next = parent.map(ChildOf::parent);
+        if is_guest(world, entity) {
+            continue;
+        }
         while let Some(above) = next {
-            if world.get::<Persistent>(above).is_some() {
+            // Those of players who joined are saved by their names.
+            if world.get::<Persistent>(above).is_some() || is_guest(world, above) {
                 continue 'all;
             }
             next = world.get::<ChildOf>(above).map(ChildOf::parent);
@@ -606,6 +610,16 @@ pub(super) fn roots(world: &mut World) -> Vec<Entity> {
         roots.push(entity);
     }
     roots
+}
+
+#[cfg(feature = "multiplayer")]
+fn is_guest(world: &World, entity: Entity) -> bool {
+    world.get::<crate::multiplayer::Guest>(entity).is_some()
+}
+
+#[cfg(not(feature = "multiplayer"))]
+fn is_guest(_: &World, _: Entity) -> bool {
+    false
 }
 
 /// What never sleeps, with all that it hangs on.
@@ -636,6 +650,9 @@ pub(super) fn sleepless(world: &mut World) -> HashSet<Entity> {
 /// Puts to sleep what has lost its ground, and wakes up what got it back.
 pub(super) fn sleep_and_wake(world: &mut World) {
     super::end(world);
+    if world.get_resource::<Role>() == Some(&Role::Client) {
+        return;
+    }
     let ground = Ground::of(world);
     let levels: Vec<InLevel> = ground.names.keys().copied().collect();
     if !levels.iter().any(|l| ground.is_big(*l)) {

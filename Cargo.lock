@@ -4441,6 +4441,7 @@ name = "quasar-systems"
 version = "0.2.62"
 dependencies = [
  "hound",
+ "postcard",
  "quasar-assets",
  "quasar-audio",
  "quasar-components",
@@ -4450,9 +4451,11 @@ dependencies = [
  "quasar-jobs",
  "quasar-math",
  "quasar-nav",
+ "quasar-net",
  "quasar-physics",
  "quasar-pictures",
  "quasar-reflect",
+ "quasar-replicate",
  "quasar-runtime",
  "quasar-scene",
  "quasar-storage",

@@ -294,7 +294,7 @@ impl<T: Transport> Server<T> {
         }
     }
 
-    /// Bytes queued on `conn`'s reliable channel and not yet acknowledged.
+    /// How many packets of `conn`'s reliable channel are not yet acknowledged.
     pub fn backlog(&self, conn: ConnectionId) -> usize {
         self.connections
             .get(&conn)
@@ -303,7 +303,9 @@ impl<T: Transport> Server<T> {
 
     pub fn disconnect(&mut self, conn: ConnectionId, reason: &str) {
         if let Some(c) = self.connections.remove(&conn) {
-            let _ = self.transport.send(&c.addr, &header(DISCONNECT));
+            let mut bye = header(DISCONNECT);
+            Writer(&mut bye).str(reason.get(..200).unwrap_or(reason));
+            let _ = self.transport.send(&c.addr, &bye);
             self.events
                 .push(Event::Disconnected(conn, reason.to_owned()));
         }
@@ -524,9 +526,10 @@ impl<T: Transport> Client<T> {
                 Some(DISCONNECT) => {
                     if let ClientState::Connected(id) = self.state {
                         self.conn = None;
-                        self.state = ClientState::Disconnected("server closed".into());
-                        self.events
-                            .push(Event::Disconnected(id, "server closed".into()));
+                        let why = r.str().filter(|why| !why.is_empty());
+                        let why = why.unwrap_or_else(|| "server closed".into());
+                        self.state = ClientState::Disconnected(why.clone());
+                        self.events.push(Event::Disconnected(id, why));
                     }
                 }
                 _ => {}

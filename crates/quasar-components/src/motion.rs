@@ -44,6 +44,7 @@ pub struct MotionSystems;
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Motion {
     before: Option<Transform>,
+    jumps: u8,
 }
 
 impl Motion {
@@ -63,6 +64,13 @@ impl Motion {
     /// ```
     pub fn jump(&mut self) {
         self.before = None;
+        self.jumps = self.jumps.wrapping_add(1);
+    }
+
+    /// How often it jumped, from 255 on to 0 again: another number than
+    /// before means that it did.
+    pub fn jumps(&self) -> u8 {
+        self.jumps
     }
 
     /// All numbers got smaller by `by`; the entity didn't move.

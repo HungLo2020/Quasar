@@ -4,6 +4,7 @@
 
 use super::models::{Hull, Hulls};
 use super::{Pair, PhysicsSettings, Place, RayHit, close, data, global, is_ladder, step_length};
+use quasar_components::multiplayer::{Mine, Replica};
 use quasar_physics::{StepConfig, WorldConfig};
 use quasar_components::physics::{
     Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint, JointKind,
@@ -330,6 +331,9 @@ impl Simulation {
             .query_filtered::<(Entity, &InLevel, Has<Character>), (
                 Or<(With<Body>, With<Character>)>,
                 Or<(
+                    // What another computer moves is only in the way here.
+                    Added<Replica>,
+                    Added<Mine>,
                     Changed<InLevel>,
                     Changed<Body>,
                     Added<Character>,
@@ -502,7 +506,9 @@ impl Simulation {
             kind: BodyKind::Static,
             ..Body::default()
         });
-        let kind = if character {
+        let follows = world.get::<Replica>(e).is_some();
+        let character = character && !follows;
+        let kind = if character || follows && body.kind == BodyKind::Dynamic {
             BodyKind::Kinematic
         } else {
             body.kind
@@ -984,6 +990,7 @@ impl Simulation {
                 continue;
             };
             let velocity = world.get::<Velocity>(*e).copied().unwrap_or_default();
+            let follows = world.get::<Replica>(*e).is_some();
             if entry.kind == BodyKind::Dynamic {
                 if velocity != entry.velocity
                     && velocity.linear.is_finite()
@@ -1034,7 +1041,8 @@ impl Simulation {
                 .map(|g| g.0.to_scale_rotation_translation())
                 .unwrap_or_default();
             let mut to = Place { at, turn };
-            if velocity != Velocity::default()
+            if !follows
+                && velocity != Velocity::default()
                 && velocity.linear.is_finite()
                 && velocity.angular.is_finite()
             {

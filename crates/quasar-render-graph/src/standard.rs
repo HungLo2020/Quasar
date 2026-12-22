@@ -23,6 +23,7 @@
 //! drawn and kept until the feature is released.
 use crate::runtime::{Extracted, RenderGraphPlugin, RenderSetup};
 use crate::{CameraOverride, Composer};
+use quasar_components::multiplayer::Elsewhere;
 use quasar_components::render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Sprite, Text,
 };
@@ -142,7 +143,7 @@ pub fn extract_standard(
     mut out: ResMut<Extracted>,
     drawn: Option<Res<DrawnTransforms>>,
     viewed: Option<Res<ViewedLevel>>,
-    cameras: Query<(Entity, &Camera, &GlobalTransform, &InLevel)>,
+    cameras: Query<(Entity, &Camera, &GlobalTransform, &InLevel), Without<Elsewhere>>,
     meshes: Query<(
         Entity,
         &Mesh,
