@@ -30,10 +30,7 @@ pub use graph::{DistanceGraph, LevelChange, Ticket, TicketId, TicketKind, Update
 pub use region::{RegionShape, RegionStore};
 #[cfg(feature = "runtime")]
 pub use runtime::{SOURCE_TICKET, StreamingSource, WorldPlugin, WorldStreams, update_streaming};
-pub use store::{
-    CellCodec, CellStore, DirStore, JsonCodec, MemoryStore, Persistence, StoreError, sync_dir,
-    write_atomic,
-};
+pub use store::{CellCodec, CellStore, DirStore, JsonCodec, MemoryStore, Persistence, StoreError};
 pub use stream::{
     Budget, Residency, StatusLadder, StreamConfig, StreamPlan, StreamStats, Streamer,
 };

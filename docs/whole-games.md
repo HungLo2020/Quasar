@@ -224,6 +224,8 @@ can be full of creatures, and only those near a player cost time. None gets lost
 is saved in between.
 
 * Players, cameras, viewers and what has a `KeepsAwake` never sleep.
+* A ship made of blocks sleeps with all of its blocks, once there is no ground
+  below any part of it.
 * In other levels nothing sleeps unless you set `Sleepers::beyond`, the
   distance.
 * A system that has to count all of something must keep the count itself:
