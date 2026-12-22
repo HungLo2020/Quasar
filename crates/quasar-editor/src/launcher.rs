@@ -228,6 +228,7 @@ impl Launcher {
             name: Some(self.name.trim().to_owned()).filter(|n| !n.is_empty()),
             quasar: Some(parse_source(&self.source)),
             no_git: false,
+            kind: newproject::Starter::default(),
         })?;
         self.recent.touch(&made.root);
         self.selected = 0;
