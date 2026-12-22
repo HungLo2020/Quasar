@@ -46,17 +46,19 @@ fn for_selection(editor: &Editor, command: EditCommand) -> EditCommand {
     let Some((id, path)) = address.split_once(':') else {
         return command;
     };
-    let others = editor.state().selection.iter().filter(|o| *o != id);
+    let selection = &editor.state().selection;
+    let nodes = xform::Finder::new(editor.scene(), selection.len());
+    let others = selection.iter().filter(|o| *o != id);
     let (component, field) = path.split_once('.').unwrap_or((path, ""));
     let now = |id: &str| {
-        let value = editor.scene().node(id)?.components.get(component)?;
+        let value = nodes.get(id)?.components.get(component)?;
         let full = choices::complete(editor.schema(), component, value);
         choices::at(&full, field).cloned()
     };
     let old = now(id).map(choices::tidy);
     let mut commands = Vec::new();
     for other in others {
-        let node = editor.scene().node(other);
+        let node = nodes.get(other);
         if node.is_none_or(|n| !n.components.contains_key(component)) {
             continue;
         }
