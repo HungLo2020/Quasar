@@ -90,6 +90,8 @@ quasar-test.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan"] }
 quasar-render-2d.workspace = true
 quasar-ecs.workspace = true
+quasar-runtime.workspace = true
+quasar-components.workspace = true
 tempfile.workspace = true
 quasar-voxel-world.workspace = true
 quasar-tilemap.workspace = true
