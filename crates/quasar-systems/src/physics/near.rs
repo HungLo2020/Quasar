@@ -1,21 +1,12 @@
 //! What ground is made for near the things that move, in 3D.
 use quasar_ecs::prelude::*;
-use quasar_math::Vec3;
 use quasar_physics::rapier3d::dynamics::CoefficientCombineRule;
 use quasar_physics::rapier3d::geometry::{
     ActiveCollisionTypes, ColliderBuilder, InteractionGroups, SharedShape,
 };
 
-/// Something that moves, as large as everything it may reach in this tick.
-#[allow(dead_code)] // Without voxel worlds and landscapes nothing asks.
-pub(super) struct Mover {
-    pub entity: Entity,
-    pub center: Vec3,
-    pub min: Vec3,
-    pub max: Vec3,
-    /// It rests. Its size may be missing then, where it is known already.
-    pub asleep: bool,
-}
+/// Something that moves near the ground.
+pub(super) type Mover = quasar_physics::dim3::Mover<Entity>;
 
 /// How all ground feels.
 pub(super) struct Style {

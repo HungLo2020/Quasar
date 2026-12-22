@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 #[cfg(feature = "physics-2d")]
 #[allow(dead_code)]
 pub(super) struct Mover {
-    pub entity: Entity,
+    pub id: Entity,
     pub center: Vec3,
     pub min: Vec3,
     pub max: Vec3,

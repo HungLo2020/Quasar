@@ -555,7 +555,7 @@ impl Simulation {
             let asleep = body.is_sleeping() && set == entry.velocity;
             if asleep && !lands && self.blocks.knows(*e) {
                 let (center, min, max) = (entry.place.at, entry.place.at, entry.place.at);
-                movers.push(Mover { entity: *e, center, min, max, asleep });
+                movers.push(Mover { id: *e, center, min, max, asleep });
                 continue;
             }
             let mut speed = set.linear.abs().max(vec3(body.linvel()).abs());
@@ -577,7 +577,7 @@ impl Simulation {
             min = min.min(entry.place.at - wheels);
             max = max.max(entry.place.at + wheels);
             movers.push(Mover {
-                entity: *e,
+                id: *e,
                 center: entry.place.at,
                 min: min - reach,
                 max: max + reach,

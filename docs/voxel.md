@@ -560,10 +560,9 @@ lit identically. `OverlayBox` draws selection outlines and ghost previews.
 
 ## Adapters
 
-- **Physics** (`quasar-physics`, feature `voxel`): `VoxelColliders` builds
-  merged-box compounds for cubic grids and trimeshes for density volumes, as
-  static colliders or as dynamic rigid bodies per grid. `apply_dirty`
-  rebuilds only the edited chunks.
+- **Physics** (`quasar-physics`, feature `voxel`): `VoxelGrid` is ground or a
+  ship of blocks to collide with, with rays and weight. `smooth_trimesh` makes
+  the shape of smooth ground. See [Voxel world](physics.md#voxel-world).
 - **Navigation** (`quasar-nav`, feature `voxel`): `walkable_grid` and
   `occupancy_grid` extract pathfinding grids. `sync_changes` updates them
   from edit events.

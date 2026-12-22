@@ -3,9 +3,10 @@
 use crate::GeometryUpdate;
 use crate::content::ShipContent;
 use quasar_math::{DQuat, DVec3, IVec3, Vec3};
-use quasar_physics::dim3::RigidPose3;
-use quasar_physics::rapier3d::pipeline::PhysicsWorld as RapierWorld;
-use quasar_physics::voxel3::VoxelColliders;
+use quasar_physics::rapier3d::prelude::{
+    ColliderBuilder, PhysicsWorld as RapierWorld, Pose, RigidBodyBuilder, RigidBodyHandle,
+};
+use quasar_physics::voxel3::{Cell, EDGE, Solid, VoxelGrid, VoxelMass, set_weight};
 use quasar_voxel::{
     AIR, BlockChannels, ChannelId, Cube16, EditBatch, EditOptions, Face, Grid, GridId, GridKind,
     GridTransform, Orientation, RayHit, Schema, Snapshot, StorageKind, TieBreak, Volume,
@@ -22,7 +23,8 @@ pub const SHIP_CELL: f64 = 2.5;
 
 pub struct Ship {
     pub grid: Grid<Cube16>,
-    pub colliders: VoxelColliders,
+    pub body: RigidBodyHandle,
+    solid: VoxelGrid<()>,
     meshed: BTreeSet<(i32, i32, i32)>,
     dirty: BTreeSet<(i32, i32, i32)>,
 }
@@ -42,6 +44,24 @@ impl Ship {
             }
         }
         n
+    }
+
+    /// Tells physics what is solid in some chunks now, and what it weighs.
+    fn update_solid(&mut self, world: &mut RapierWorld, block: ChannelId<u16>, chunks: &[IVec3]) {
+        for &c in chunks {
+            let volume = &self.grid.volume;
+            let cell = |at| match volume.get(block, c * EDGE + at) {
+                AIR => Cell::Open,
+                _ => Cell::Full,
+            };
+            let mut weight = VoxelMass::default();
+            weight.add_chunk(c, |at| (cell(at), 1.0));
+            self.solid.set_chunk(c, Solid::of(cell), weight, false);
+        }
+        self.solid.build(world, |_| false, ColliderBuilder::new);
+        if let Some(body) = world.bodies.get_mut(self.body) {
+            set_weight(body, &world.colliders, self.solid.weight());
+        }
     }
 }
 
@@ -66,14 +86,6 @@ pub struct Fleet {
 
 fn key(c: IVec3) -> (i32, i32, i32) {
     (c.x, c.y, c.z)
-}
-
-fn pose_of(transform: &GridTransform) -> RigidPose3 {
-    let q = transform.rotation.as_quat();
-    RigidPose3 {
-        translation: transform.position.as_vec3().to_array(),
-        rotation: [q.x, q.y, q.z, q.w],
-    }
 }
 
 impl Fleet {
@@ -111,31 +123,25 @@ impl Fleet {
         angvel: Vec3,
     ) -> usize {
         let id = self.allocate();
-        let mut colliders =
-            VoxelColliders::dynamic_body(world, SHIP_CELL as f32, pose_of(&transform))
-                .expect("ship body");
-        if let Some(body) = colliders.body().and_then(|b| world.bodies.get_mut(b))
-            as Option<&mut quasar_physics::rapier3d::dynamics::RigidBody>
-        {
-            body.set_linvel(linvel, true);
-            body.set_angvel(angvel, true);
-        }
-        let dirty: BTreeSet<_> = volume.chunk_coords().into_iter().map(key).collect();
-        let block = self.ch.block;
-        for c in &dirty {
-            colliders.rebuild_cubic(world, &volume, block, IVec3::new(c.0, c.1, c.2), |b| {
-                b != AIR
-            });
-        }
+        let pose = Pose::from_parts(transform.position.as_vec3(), transform.rotation.as_quat());
+        let body = world.insert_body(RigidBodyBuilder::dynamic().pose(pose));
+        let chunks = volume.chunk_coords();
         let grid = Grid::new(id, volume, SHIP_CELL)
             .with_transform(transform)
             .with_kind(GridKind::Dynamic);
-        self.ships.push(Ship {
+        let mut ship = Ship {
             grid,
-            colliders,
+            body,
+            solid: VoxelGrid::on_body(Vec3::splat(SHIP_CELL as f32), body, Pose::IDENTITY),
             meshed: BTreeSet::new(),
-            dirty,
-        });
+            dirty: chunks.iter().copied().map(key).collect(),
+        };
+        ship.update_solid(world, self.ch.block, &chunks);
+        // The speed of its middle, which its weight decides.
+        let body = &mut world.bodies[body];
+        body.set_linvel(linvel, true);
+        body.set_angvel(angvel, true);
+        self.ships.push(ship);
         self.ships.len() - 1
     }
 
@@ -228,17 +234,10 @@ impl Fleet {
     /// Copies body poses into grid transforms.
     pub fn sync_poses(&mut self, world: &RapierWorld) {
         for ship in &mut self.ships {
-            let pose = ship.colliders.grid_pose(world);
-            let r = pose.rotation;
+            let pose = world.bodies[ship.body].position();
             ship.grid.transform = GridTransform::new(
-                DVec3::from(pose.translation.map(f64::from)),
-                DQuat::from_xyzw(
-                    f64::from(r[0]),
-                    f64::from(r[1]),
-                    f64::from(r[2]),
-                    f64::from(r[3]),
-                )
-                .normalize(),
+                pose.translation.as_dvec3(),
+                pose.rotation.as_dquat().normalize(),
             );
         }
     }
@@ -314,11 +313,8 @@ impl Fleet {
             return false;
         }
         let result = s.grid.volume.apply(&batch, EditOptions::default());
-        for c in &result.dirty {
-            s.dirty.insert(key(*c));
-            s.colliders
-                .rebuild_cubic(world, &s.grid.volume, self.ch.block, *c, |b| b != AIR);
-        }
+        s.dirty.extend(result.dirty.iter().copied().map(key));
+        s.update_solid(world, self.ch.block, &result.dirty);
         true
     }
 
@@ -339,21 +335,16 @@ impl Fleet {
         let mut batch = EditBatch::new();
         content.catalog.remove(&mut batch, &s.grid.volume, ch, cell);
         let result = s.grid.volume.apply(&batch, EditOptions::default());
-        for c in &result.dirty {
-            s.dirty.insert(key(*c));
-            s.colliders
-                .rebuild_cubic(world, &s.grid.volume, ch.block, *c, |b| b != AIR);
-        }
+        s.dirty.extend(result.dirty.iter().copied().map(key));
+        s.update_solid(world, ch.block, &result.dirty);
         let solid = |v: &Volume<Cube16>, p: IVec3| v.get(ch.block, p) != AIR;
         let connected =
             |v: &Volume<Cube16>, p: IVec3, f: Face| content.catalog.connected(v, ch, p, f);
         let Some(split) = split_check(&s.grid.volume, &removed, 1 << 20, solid, connected) else {
             return true;
         };
-        let (linvel, angvel) = s.colliders.body().and_then(|b| world.bodies.get(b)).map_or(
-            (Vec3::ZERO, Vec3::ZERO),
-            |b: &quasar_physics::rapier3d::dynamics::RigidBody| (b.linvel(), b.angvel()),
-        );
+        let body = &world.bodies[s.body];
+        let (linvel, angvel) = (body.linvel(), body.angvel());
         let centroid = |cells: &[IVec3]| {
             cells.iter().map(|c| c.as_dvec3() + 0.5).sum::<DVec3>() / cells.len() as f64
         };
@@ -383,10 +374,7 @@ impl Fleet {
                 .iter()
                 .map(|c| IVec3::new(c.0, c.1, c.2))
                 .collect();
-            for c in dirty {
-                ship.colliders
-                    .rebuild_cubic(world, &ship.grid.volume, ch.block, c, |b| b != AIR);
-            }
+            ship.update_solid(world, ch.block, &dirty);
         }
         for (piece, linvel, angvel) in pieces {
             self.add_ship(world, piece, transform, linvel, angvel);
