@@ -1,6 +1,6 @@
 //! Which shadow maps a frame needs: cascades that follow the camera for
 //! directional lights, one map for a spot light, six for a point light.
-use super::{LightItem, View};
+use super::{LightItem, SceneView, ShadowMap};
 use quasar_components::render::LightKind;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::glam::camera::rh::proj::directx::{orthographic, perspective};
@@ -45,8 +45,8 @@ fn resolution(maps: usize) -> u32 {
 
 /// The maps for `lights` seen through `view`: sunlight first, then the
 /// lights nearest to the camera, as many as fit.
-pub(super) fn plan(lights: &[LightItem], view: &View) -> Vec<Map> {
-    let eye = Vec3::from(view.eye);
+pub(super) fn plan(lights: &[LightItem], view: &SceneView) -> Vec<Map> {
+    let eye = view.eye;
     let mut order: Vec<(usize, f32)> = lights
         .iter()
         .enumerate()
@@ -128,8 +128,8 @@ fn local(light: usize, l: &LightItem, direction: Vec3, angle: f32, size: f32) ->
 /// Slices the camera's view by distance and fits a square map around each
 /// slice. The squares keep their size and move in whole texels, so shadow
 /// edges stay still while the camera moves.
-fn cascades(light: usize, l: &LightItem, view: &View, size: f32, out: &mut Vec<Map>) {
-    let eye = Vec3::from(view.eye);
+fn cascades(light: usize, l: &LightItem, view: &SceneView, size: f32, out: &mut Vec<Map>) {
+    let eye = view.eye;
     let inverse = view.view_projection.inverse();
     let corner = |x: f32, y: f32, z: f32| {
         let p = inverse * Vec4::new(x, y, z, 1.0);
@@ -207,7 +207,6 @@ impl Shadows {
         gpu: &Gpu,
         maps: &[Map],
         casters: &[ShadowCaster<'_>],
-        samplers: impl FnOnce(&mut ShadowRenderState3D) -> GraphicsResult<()>,
     ) -> GraphicsResult<PreparedShadows> {
         let resolution = resolution(maps.len());
         // Sizes in steps, so lights coming and going rarely make new maps.
@@ -240,7 +239,6 @@ impl Shadows {
             self.state = Some((state, target));
         }
         let (state, target) = self.state.as_mut().expect("just made");
-        samplers(state)?;
         let views: Vec<ShadowView<'_>> = maps
             .iter()
             .map(|m| ShadowView {
@@ -251,6 +249,22 @@ impl Shadows {
             })
             .collect();
         state.prepare_into(gpu, &views, target)
+    }
+
+    /// The maps the last [`Self::prepare`] drew for `maps`, for others to
+    /// draw into as well.
+    pub fn maps(&self, maps: &[Map]) -> Vec<ShadowMap> {
+        let Some((_, target)) = &self.state else {
+            return Vec::new();
+        };
+        let map = |(i, m): (usize, &Map)| {
+            Some(ShadowMap {
+                light: m.light,
+                view_projection: m.view_projection,
+                depth: target.layer_view(i)?.clone(),
+            })
+        };
+        maps.iter().enumerate().filter_map(map).collect()
     }
 
     pub fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
@@ -266,10 +280,10 @@ mod tests {
     use super::*;
     use quasar_components::render::Light;
 
-    fn view(eye: Vec3, forward: Vec3) -> View {
-        View {
+    fn view(eye: Vec3, forward: Vec3) -> SceneView {
+        SceneView {
             view_projection: perspective(1.0, 1.5, 0.1, 500.0) * look_to(eye, forward, Vec3::Y),
-            eye: eye.to_array(),
+            eye,
             clear: [0.0; 4],
             ambient: [0.3; 3],
             forward,
@@ -303,17 +317,17 @@ mod tests {
         let maps = plan(&[sun], &v);
         assert_eq!(maps.len(), CASCADES);
         for d in [0.2, 1.0, 5.0, 20.0, 40.0, 59.0] {
-            let p = Vec3::from(v.eye) + v.forward * d;
+            let p = v.eye + v.forward * d;
             assert!(maps.iter().any(|m| inside(m, p)), "{d} units away");
         }
         // Something high above the view still casts into it.
-        let p = Vec3::from(v.eye) + v.forward * 5.0 - Vec3::from(sun.direction) * 300.0;
+        let p = v.eye + v.forward * 5.0 - Vec3::from(sun.direction) * 300.0;
         assert!(inside(&maps[1], p));
         // The camera moves; a map moves by whole texels, so a world point
         // stays at the same place within its texel.
-        let moved = View {
-            eye: (Vec3::from(v.eye) + Vec3::new(0.013, 0.0, 0.021)).to_array(),
-            ..view(Vec3::from(v.eye) + Vec3::new(0.013, 0.0, 0.021), v.forward)
+        let moved = SceneView {
+            eye: v.eye + Vec3::new(0.013, 0.0, 0.021),
+            ..view(v.eye + Vec3::new(0.013, 0.0, 0.021), v.forward)
         };
         let again = plan(&[sun], &moved);
         for (a, b) in maps.iter().zip(&again) {

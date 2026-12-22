@@ -1,18 +1,19 @@
 //! Draws tile maps: a mesh for every chunk of every layer that is in view,
 //! made again when a tile in it changes.
-use super::{GpuMesh, Image, order};
-use crate::pipeline::read_png;
+use super::objects::{Image, Pictures, Placed, draw, surface, unlit};
+use super::{SeeThrough, StandardPart, Step, StepContext, order};
 use quasar_components::{DrawnTransforms, GlobalTransform, TileMap};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4 as GMat4, Vec3, Vec4};
-use quasar_render_3d::{Mat4, Material, MeshFacePolicy, Vertex};
+use quasar_render_3d::{
+    Mat4, Material, Mesh as GpuMesh, MeshFacePolicy, SurfaceRenderState3D, Vertex,
+};
 use quasar_runtime::FrameTime;
 use quasar_systems::tilemap::{Grid, TileGrid};
 use quasar_tilemap::{CHUNK_SIZE, FLIP_X, FLIP_Y, TRANSPOSE, Tileset};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::time::Instant;
 
 /// A tile map to draw.
 #[derive(Clone, Debug)]
@@ -70,32 +71,18 @@ struct Drawn {
 
 type Key = (Entity, usize, (i32, i32));
 
-/// A chunk in view, ready to draw.
-pub(super) struct TileDraw<'a> {
-    pub mesh: &'a GpuMesh,
-    pub model: Mat4,
-    pub material: Material,
-    pub layer: i32,
-}
-
-/// One [`TileDraw`] by where its parts are kept.
-struct Shown {
-    key: Key,
-    model: GMat4,
-    tint: [f32; 4],
-    layer: i32,
-    smooth: bool,
-}
-
-/// The pictures and meshes of tile maps on the GPU.
-#[derive(Default)]
+/// Draws a [`TileMapFrame`].
 pub(super) struct TileMaps {
+    surface: SurfaceRenderState3D,
+    /// Doesn't blend between pixels.
+    sharp: vulkanic_gal::Sampler,
+    /// For a picture that is missing.
+    white: Image,
     chunks: HashMap<Key, Drawn>,
-    /// By path, and whether they are smoothed.
-    pictures: HashMap<(String, bool), Result<Image, Instant>>,
-    shown: Vec<Shown>,
+    pictures: Pictures,
+    /// The chunks in view, further layers of a map first.
+    shown: Vec<(SeeThrough, Placed)>,
     frame: u64,
-    pub problems: Vec<String>,
 }
 
 /// Frames a chunk is kept after it was last seen.
@@ -161,15 +148,24 @@ fn corners(gid: u32, [left, top, right, bottom]: [f32; 4]) -> [[f32; 2]; 4] {
 }
 
 impl TileMaps {
+    pub fn new(gpu: &Gpu, root: PathBuf) -> GraphicsResult<Self> {
+        Ok(Self {
+            surface: surface(gpu)?,
+            sharp: gpu.device.create_sampler(&vulkanic_gal::SamplerDescriptor {
+                label: Some("sharp pixels"),
+                ..Default::default()
+            }),
+            white: Image::new(gpu, "tiles white", (1, 1), &[255; 4])?,
+            chunks: HashMap::new(),
+            pictures: Pictures::new(root),
+            shown: Vec::new(),
+            frame: 0,
+        })
+    }
+
     /// Makes ready what is in view.
-    pub fn prepare(
-        &mut self,
-        gpu: &Gpu,
-        frame: &TileMapFrame,
-        root: &std::path::Path,
-        view_projection: GMat4,
-        eye: [f32; 3],
-    ) -> GraphicsResult<()> {
+    fn arrange(&mut self, frame: &TileMapFrame, ctx: &StepContext<'_>) -> GraphicsResult<()> {
+        let gpu = ctx.gpu;
         self.frame += 1;
         self.shown.clear();
         for item in &frame.0 {
@@ -181,9 +177,12 @@ impl TileMaps {
             if !(unit.is_finite() && unit != 0.0 && world.is_finite()) {
                 continue;
             }
+            for set in item.grid.tilesets() {
+                self.pictures.need(gpu, &path(item, set), item.map.smooth);
+            }
             // The camera's place on the map, which layers that are further
             // away follow.
-            let camera = world.inverse().transform_point3(Vec3::from_array(eye));
+            let camera = world.inverse().transform_point3(ctx.view.eye);
             for (index, layer) in item.grid.layers().iter().enumerate() {
                 if !layer.visible || layer.opacity <= 0.0 {
                     continue;
@@ -213,22 +212,33 @@ impl TileMaps {
                     let model = world * GMat4::from_translation(corner + moved);
                     let size = CHUNK_SIZE as f32;
                     let (w, h) = (size * wide, -size * high);
-                    if !in_view(view_projection * model, [0.0, 0.0], [w, h]) {
+                    if !in_view(ctx.view.view_projection * model, [0.0, 0.0], [w, h]) {
                         continue;
                     }
                     let key = (item.entity, index, at);
                     self.mesh(gpu, item, key, chunk.version(), chunk.cells())?;
-                    self.shown.push(Shown {
-                        key,
-                        model,
-                        tint,
+                    let at = SeeThrough {
                         layer: item.map.layer.saturating_add(index as i32),
-                        smooth: item.map.smooth,
-                    });
+                        distance: ctx.view.distance(world.w_axis.truncate()),
+                    };
+                    let parts = self.chunks.get(&key).map_or(&[][..], |c| &c.parts);
+                    for part in parts {
+                        let picture = self.pictures.get(&part.picture, item.map.smooth);
+                        let material = Material {
+                            tint,
+                            transparent: true,
+                            depth_write: false,
+                            ..Material::textured(&picture.unwrap_or(&self.white).view)
+                        };
+                        let placed = Placed {
+                            mesh: part.mesh.clone(),
+                            model: Mat4::from_glam(model),
+                            material: unlit(material),
+                            casts_shadow: false,
+                        };
+                        self.shown.push((at, placed));
+                    }
                 }
-            }
-            for set in item.grid.tilesets() {
-                self.picture(gpu, root, &path(item, set), item.map.smooth);
             }
         }
         let now = self.frame;
@@ -237,39 +247,13 @@ impl TileMaps {
                 part.mesh.release(gpu)?;
             }
         }
+        for (picture, smooth) in self.pictures.all() {
+            if !smooth {
+                self.surface
+                    .set_texture_sampler(gpu, picture, &self.sharp, false)?;
+            }
+        }
         Ok(())
-    }
-
-    /// The sampled pictures, for the pass that draws them.
-    pub fn pictures(&self) -> impl Iterator<Item = (&vulkanic_gal::TextureView, bool)> {
-        self.pictures
-            .iter()
-            .filter_map(|((_, smooth), p)| Some((&p.as_ref().ok()?.view, *smooth)))
-    }
-
-    /// What to draw, further layers of a map first.
-    pub fn draws<'a>(
-        &'a self,
-        white: &'a vulkanic_gal::TextureView,
-    ) -> impl Iterator<Item = TileDraw<'a>> {
-        self.shown.iter().flat_map(move |s| {
-            let parts = self.chunks.get(&s.key).map_or(&[][..], |c| &c.parts);
-            parts.iter().filter_map(move |part| {
-                let picture = self.pictures.get(&(part.picture.clone(), s.smooth))?;
-                let view = picture.as_ref().map_or(white, |p| &p.view);
-                Some(TileDraw {
-                    mesh: &part.mesh,
-                    model: Mat4::from_glam(s.model),
-                    material: Material {
-                        tint: s.tint,
-                        transparent: true,
-                        depth_write: false,
-                        ..Material::textured(view)
-                    },
-                    layer: s.layer,
-                })
-            })
-        })
     }
 
     fn mesh(
@@ -357,44 +341,47 @@ impl TileMaps {
         }
         Ok(())
     }
+}
 
-    fn picture(&mut self, gpu: &Gpu, root: &std::path::Path, path: &str, smooth: bool) {
-        let key = (path.to_owned(), smooth);
-        match self.pictures.get(&key) {
-            Some(Err(at)) if at.elapsed() >= super::models::RETRY => {}
-            Some(_) => return,
-            None => {}
-        }
-        let loaded = read_png(&root.join(path)).and_then(|(w, h, rgba)| {
-            let (texture, view) =
-                quasar_frame::rgba8_texture(gpu, path, w, h, &rgba).map_err(|e| e.to_string())?;
-            Ok(Image {
-                _texture: texture,
-                view,
-                size: (w, h),
-            })
-        });
-        let own = format!("{path}: ");
-        self.problems.retain(|p| !p.starts_with(&own));
-        let picture = loaded.map_err(|e| {
-            if !self.pictures.contains_key(&key) {
-                eprintln!("standard renderer: {e}");
-            }
-            self.problems.push(own + &e);
-            Instant::now()
-        });
-        self.pictures.insert(key, picture);
+impl StandardPart for TileMaps {
+    fn name(&self) -> &str {
+        "tile maps"
     }
 
-    pub fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+    fn problems(&self) -> &[String] {
+        &self.pictures.problems
+    }
+
+    fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
+        if step == Step::Prepare {
+            let empty = TileMapFrame::default();
+            self.arrange(ctx.snapshot.get().unwrap_or(&empty), ctx)?;
+        }
+        Ok(())
+    }
+
+    fn see_through(&self, _view: &super::SceneView) -> Vec<SeeThrough> {
+        self.shown.iter().map(|(at, _)| *at).collect()
+    }
+
+    fn draw_see_through(
+        &mut self,
+        items: &[usize],
+        ctx: &mut StepContext<'_>,
+    ) -> GraphicsResult<()> {
+        let draws: Vec<_> = items.iter().map(|&i| self.shown[i].1.draw()).collect();
+        draw(&mut self.surface, &draws, ctx)
+    }
+
+    fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        self.shown.clear();
         for (_, mut chunk) in self.chunks.drain() {
             for part in &mut chunk.parts {
                 part.mesh.release(gpu)?;
             }
         }
         self.pictures.clear();
-        self.shown.clear();
-        Ok(())
+        self.surface.release(gpu)
     }
 }
 

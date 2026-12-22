@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 ///
 /// What they are like is set right here in [`effect`](Self::effect), or in
 /// a file that any number of entities share. The file is JSON with the
-/// same fields, or a list of such effects that belong together: the flames,
-/// sparks and smoke of a fire.
+/// same fields, or a list of such effects that belong together: the smoke,
+/// flames and sparks of a fire, each drawn over the one before.
 ///
 /// ```
 /// use quasar_components::particles::Particles;

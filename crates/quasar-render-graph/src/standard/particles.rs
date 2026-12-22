@@ -2,13 +2,18 @@
 //! squares that face the camera, sorted among sprites and see-through
 //! shapes like one of them.
 
+use super::objects::{Image, Pictures, Placed, draw, surface, unlit};
+use super::{SceneView, SeeThrough, StandardPart, Step, StepContext};
 use crate::runtime::Extracted;
 use quasar_components::GlobalTransform;
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4, Vec3, Vec4};
-use quasar_render_3d::{BlendMode, Mesh as GpuMesh, MeshFacePolicy, Vertex};
+use quasar_render_3d::{
+    BlendMode, Mat4 as Mat, Material, Mesh as GpuMesh, MeshFacePolicy, SurfaceRenderState3D, Vertex,
+};
 use quasar_systems::particles::{Particle, ParticleEffect, ParticleState, Particles, size_of};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// The particles of one effect, in the world.
@@ -129,83 +134,114 @@ fn squares(item: &ParticleItem, facing: &Facing, eye: Vec3) -> Shape {
     (vertices, colors, indices)
 }
 
-struct Drawn {
-    mesh: GpuMesh,
-    image: String,
-    glow: bool,
-    layer: i32,
-    at: [f32; 3],
+/// Draws a [`ParticleFrame`].
+pub(super) struct ParticlePart {
+    surface: SurfaceRenderState3D,
+    /// What a particle without a picture looks like.
+    dot: Image,
+    pictures: Pictures,
+    effects: Vec<(SeeThrough, Placed)>,
 }
 
-/// The meshes of this frame's particles.
-#[derive(Default)]
-pub struct ParticleMeshes {
-    drawn: Vec<Drawn>,
-}
-
-/// What to draw for one effect.
-pub struct ParticleDraw<'a> {
-    pub mesh: &'a GpuMesh,
-    pub image: &'a str,
-    pub blend: BlendMode,
-    pub layer: i32,
-    pub at: [f32; 3],
-}
-
-impl ParticleMeshes {
-    pub fn prepare(
-        &mut self,
-        gpu: &Gpu,
-        frame: Option<&ParticleFrame>,
-        view_projection: Mat4,
-        eye: [f32; 3],
-        forward: Vec3,
-    ) -> GraphicsResult<()> {
-        self.release(gpu)?;
-        let facing = Facing::new(view_projection, forward);
-        for item in frame.into_iter().flat_map(|f| &f.0) {
-            let (vertices, colors, indices) = squares(item, &facing, eye.into());
-            if indices.is_empty() {
-                continue;
-            }
-            let mut mesh = GpuMesh::upload_colored(gpu, &vertices, &colors, &indices)?;
-            mesh.set_face_policy(MeshFacePolicy::DoubleSided);
-            self.drawn.push(Drawn {
-                mesh,
-                image: item.effect.image.clone(),
-                glow: item.effect.glow,
-                layer: item.effect.layer,
-                at: item.at,
-            });
-        }
-        Ok(())
-    }
-
-    pub fn draws(&self) -> impl Iterator<Item = ParticleDraw<'_>> {
-        self.drawn.iter().map(|d| ParticleDraw {
-            mesh: &d.mesh,
-            image: &d.image,
-            blend: if d.glow {
-                BlendMode::Additive
-            } else {
-                BlendMode::Alpha
-            },
-            layer: d.layer,
-            at: d.at,
+impl ParticlePart {
+    pub fn new(gpu: &Gpu, root: PathBuf) -> GraphicsResult<Self> {
+        Ok(Self {
+            surface: surface(gpu)?,
+            dot: Image::new(gpu, "particle dot", (64, 64), &dot(64))?,
+            pictures: Pictures::new(root),
+            effects: Vec::new(),
         })
     }
 
-    pub fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
-        for mut drawn in self.drawn.drain(..) {
-            drawn.mesh.release(gpu)?;
+    fn clear(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        for (_, mut placed) in self.effects.drain(..) {
+            placed.mesh.release(gpu)?;
         }
         Ok(())
+    }
+
+    /// Makes the meshes of this frame.
+    fn arrange(&mut self, frame: &ParticleFrame, ctx: &StepContext<'_>) -> GraphicsResult<()> {
+        let facing = Facing::new(ctx.view.view_projection, ctx.view.forward);
+        for item in &frame.0 {
+            let (vertices, colors, indices) = squares(item, &facing, ctx.view.eye);
+            if indices.is_empty() {
+                continue;
+            }
+            let effect = &item.effect;
+            let picture = if effect.image.is_empty() {
+                &self.dot
+            } else {
+                self.pictures.need(ctx.gpu, &effect.image, true);
+                let picture = self.pictures.get(&effect.image, true);
+                picture.unwrap_or(&self.dot)
+            };
+            let mut material = unlit(Material {
+                transparent: true,
+                depth_write: false,
+                ..Material::textured(&picture.view)
+            });
+            material.blend = effect.glow.then_some(BlendMode::Additive);
+            let mut mesh = GpuMesh::upload_colored(ctx.gpu, &vertices, &colors, &indices)?;
+            mesh.set_face_policy(MeshFacePolicy::DoubleSided);
+            let at = SeeThrough {
+                layer: effect.layer,
+                distance: ctx.view.distance(item.at.into()),
+            };
+            let placed = Placed {
+                mesh,
+                model: Mat::from_glam(Mat4::IDENTITY),
+                material,
+                casts_shadow: false,
+            };
+            self.effects.push((at, placed));
+        }
+        Ok(())
+    }
+}
+
+impl StandardPart for ParticlePart {
+    fn name(&self) -> &str {
+        "particles"
+    }
+
+    fn problems(&self) -> &[String] {
+        &self.pictures.problems
+    }
+
+    fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
+        if step == Step::Prepare {
+            self.clear(ctx.gpu)?;
+            if let Some(frame) = ctx.snapshot.get::<ParticleFrame>() {
+                self.arrange(frame, ctx)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn see_through(&self, _view: &SceneView) -> Vec<SeeThrough> {
+        self.effects.iter().map(|(at, _)| *at).collect()
+    }
+
+    fn draw_see_through(
+        &mut self,
+        items: &[usize],
+        ctx: &mut StepContext<'_>,
+    ) -> GraphicsResult<()> {
+        let draws: Vec<_> = items.iter().map(|&i| self.effects[i].1.draw()).collect();
+        draw(&mut self.surface, &draws, ctx)
+    }
+
+    fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        self.clear(gpu)?;
+        self.pictures.clear();
+        self.surface.release(gpu)
     }
 }
 
 /// A soft round dot of `size` by `size` pixels, for effects without a
 /// picture.
-pub fn dot(size: u32) -> Vec<u8> {
+fn dot(size: u32) -> Vec<u8> {
     let half = size as f32 / 2.0;
     (0..size * size)
         .flat_map(|i| {
