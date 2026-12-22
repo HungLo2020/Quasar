@@ -239,12 +239,17 @@ pub struct ModelMaterial {
     pub metallic_roughness_texture: Option<usize>,
     pub emissive_texture: Option<usize>,
     pub occlusion_texture: Option<usize>,
+    /// How much of `occlusion_texture` counts, from 0 to 1.
+    pub occlusion_strength: f32,
     pub name: String,
     pub base_color: [f32; 4],
     pub base_texture: Option<usize>,
     pub normal_texture: Option<usize>,
     pub normal_scale: f32,
     pub emissive: [f32; 3],
+    /// How many times brighter `emissive` is in light that isn't cut off at
+    /// white (KHR_materials_emissive_strength).
+    pub emissive_strength: f32,
     pub metallic: f32,
     pub roughness: f32,
     pub alpha: ModelAlpha,
@@ -257,6 +262,9 @@ impl ModelMaterial {
         let unit = |v: f32| v.is_finite() && (0. ..=1.).contains(&v);
         if !self.base_color.iter().copied().all(unit)
             || !self.emissive.iter().all(|v| v.is_finite() && *v >= 0.)
+            || !self.emissive_strength.is_finite()
+            || self.emissive_strength < 0.
+            || !unit(self.occlusion_strength)
             || !unit(self.metallic)
             || !unit(self.roughness)
             || !unit(self.alpha_cutoff)
@@ -295,12 +303,14 @@ impl Default for ModelMaterial {
             metallic_roughness_texture: None,
             emissive_texture: None,
             occlusion_texture: None,
+            occlusion_strength: 1.,
             name: "default".into(),
             base_color: [1.; 4],
             base_texture: None,
             normal_texture: None,
             normal_scale: 1.,
             emissive: [0.; 3],
+            emissive_strength: 1.,
             metallic: 1.,
             roughness: 1.,
             alpha: ModelAlpha::Opaque,

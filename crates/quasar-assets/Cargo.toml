@@ -27,7 +27,7 @@ voxel = ["dep:quasar-voxel", "quasar-voxel/serde", "dep:quasar-math", "dep:serde
 quasar-voxel = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "extensions", "KHR_materials_unlit", "KHR_texture_transform"], optional = true }
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "extensions", "KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_texture_transform"], optional = true }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"], optional = true }
 base64 = { version = "0.22", optional = true }
 percent-encoding = { version = "2", optional = true }

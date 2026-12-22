@@ -20,7 +20,7 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) screen: vec2<f32> 
     if sky_has_picture() {
         let across = atan2(dir.z, dir.x) / 6.2831853 + 0.5 + sky.drifted.z / 6.2831853;
         let down = acos(clamp(dir.y, -1.0, 1.0)) / 3.14159265;
-        color = textureSampleLevel(picture, around, vec2<f32>(across, down), 0.0).rgb * sky.drifted.w;
+        color = sky_decoded(textureSampleLevel(picture, around, vec2<f32>(across, down), 0.0).rgb) * sky.drifted.w;
         color = mix(color, sky_decoded(sky.haze.rgb), sky.haze.w);
     } else {
         color = sky_air(dir);

@@ -233,7 +233,10 @@ fn shade(in: VertexOutput, front: bool) -> vec4<f32> {
     if (in.smooth_surface == 1u) {
         albedo = mix(smooth0, smooth1, in.blend);
     }
-    albedo = albedo * in.tint;
+    // Undecoded colours are decoded here where the scene wants linear light.
+    let undecoded = frame.fog_range.w > 0.5;
+    if (undecoded) { albedo = vec4<f32>(chosen_color(albedo.rgb), albedo.a); }
+    albedo = albedo * vec4<f32>(chosen_color(in.tint.rgb), in.tint.a);
     let record = materials[in.material0];
     if ((record.flags & 1u) != 0u && albedo.a < record.cutoff) { discard; }
     let ao = mix(1.0 - frame.shading.x, 1.0, in.ao);
@@ -241,13 +244,15 @@ fn shade(in: VertexOutput, front: bool) -> vec4<f32> {
     if (frame.shading.y > 0.5) {
         let level = max(in.light.x, in.light.y * frame.shading.z);
         var light = level * level;
-        // Undecoded colours are lit as the eye sees it.
-        if (frame.fog_range.w > 0.5) { light = encode_srgb(vec3<f32>(light)).x; }
+        // Colours that stay undecoded are lit as the eye sees it.
+        if (undecoded && !decodes_colors()) { light = encode_srgb(vec3<f32>(light)).x; }
         brightness = mix(frame.fog_range.z, 1.0, light);
     }
     let base = albedo.rgb * ao * brightness;
     var result = lit_color(base, n, n, in.position, frame.shading.w, frame.specular, true);
-    result += emission(in.material0, in.uv, in.local, n, in.smooth_surface == 1u);
+    var glow = emission(in.material0, in.uv, in.local, n, in.smooth_surface == 1u);
+    if (undecoded) { glow = chosen_color(glow); }
+    result += glow;
     result = apply_fog(result, in.position);
     if (output_srgb()) { result = encode_srgb(result); }
     var alpha = albedo.a;
@@ -290,7 +295,7 @@ fn vs_overlay(@builtin(vertex_index) vertex: u32) -> LineOutput {
 
 @fragment
 fn fs_overlay(in: LineOutput) -> @location(0) vec4<f32> {
-    var c = in.color.rgb;
+    var c = chosen_color(in.color.rgb);
     if (output_srgb()) { c = encode_srgb(c); }
     return vec4<f32>(c, in.color.a);
 }

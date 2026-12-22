@@ -4795,6 +4795,8 @@ const BUILT_IN_COMPONENTS: &[&str] = &[
     "Persistent",
     "Camera",
     "Mesh",
+    "Material",
+    "Lighting3d",
     "Sprite",
     "TileMap",
     "TileWorld",

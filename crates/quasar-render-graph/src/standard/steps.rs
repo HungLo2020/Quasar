@@ -8,13 +8,16 @@
 //!
 //! Parts are registered in [`StandardParts`], which is also how a game
 //! replaces one of Quasar's parts or turns it off.
-use super::{StandardFrame, light_of, shadows};
+use super::surroundings::Around;
+use super::{StandardFrame, light_of, lighting_of, shadows};
 use crate::{FeatureContext, FeatureOutput, FeatureStats, RenderFeature, RenderSnapshot};
+use quasar_components::Lighting3d;
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::{Mat4 as GMat4, Vec3};
 use quasar_render_3d::{
-    ColorSpace, Light, Lighting, LitCamera3D, Mat4, ShadowBinding, ShadowCaster,
+    ColorSpace, IndirectLight, Light, Lighting, LitCamera3D, Mat4, ShadowBinding, ShadowCaster,
+    SkyScene, chosen_light,
 };
 use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -59,9 +62,9 @@ pub struct SceneView {
     pub eye: Vec3,
     /// Where it looks, as a unit vector.
     pub forward: Vec3,
-    /// The camera's clear colour.
+    /// The camera's clear colour, as it looks on a screen.
     pub clear: [f32; 4],
-    /// The camera's ambient light.
+    /// The camera's ambient light, as it looks on a screen.
     pub ambient: [f32; 3],
 }
 
@@ -119,6 +122,9 @@ pub struct StepContext<'f> {
     /// In [`Step::Post`], where a part with its own scene target draws its
     /// result. The same as `target` otherwise.
     pub output: &'f RenderTarget,
+    /// Light from all around, from [`Step::Solid`] on, in a scene with
+    /// `Lighting3d`.
+    pub indirect: Option<&'f IndirectLight>,
     commands: &'f mut Vec<CommandBuffer>,
     stats: &'f mut FeatureStats,
 }
@@ -142,7 +148,23 @@ impl StepContext<'_> {
             ambient: self.view.ambient,
             lights: self.lights,
             output_color_space: ColorSpace::Linear,
-            ..Default::default()
+            decode_colors: self.realistic().is_some(),
+            indirect: self.indirect,
+        }
+    }
+
+    /// The scene's `Lighting3d`, if it has one. The target then holds light
+    /// instead of colors as they look on a screen, so a part that draws with
+    /// its own shaders decodes its colors ([`Self::light`]).
+    pub fn realistic(&self) -> Option<&Lighting3d> {
+        lighting_of(self.snapshot)
+    }
+
+    /// A color that someone chose, as the target needs it.
+    pub fn light(&self, color: [f32; 3]) -> [f32; 3] {
+        match self.realistic() {
+            Some(_) => chosen_light(color),
+            None => color,
         }
     }
 }
@@ -155,6 +177,15 @@ pub struct SeeThrough {
     pub layer: i32,
     /// Within a layer, far draws before near: [`SceneView::distance`].
     pub distance: f32,
+}
+
+/// A sky that lights a scene with `Lighting3d` and mirrors in it.
+#[derive(Clone, Debug)]
+pub struct SceneSky {
+    pub scene: SkyScene,
+    /// The picture that is drawn instead of its colors, once around and from
+    /// top to bottom.
+    pub picture: Option<TextureView>,
 }
 
 /// Something that draws in a standard frame. Everything but
@@ -192,6 +223,14 @@ pub trait StandardPart: Any {
     /// there is one). The part clears it in [`Step::Prepare`]. Block worlds
     /// write to it; models do not yet.
     fn normals(&self) -> Option<TextureView> {
+        None
+    }
+
+    /// The sky this part draws, for the light and the reflections of a scene
+    /// with `Lighting3d`. Called after [`Step::Prepare`]; the first part that
+    /// has one counts.
+    fn sky(&self, ctx: &StepContext<'_>) -> Option<SceneSky> {
+        let _ = ctx;
         None
     }
 
@@ -369,6 +408,7 @@ pub struct StandardFeature {
     shadows: shadows::Shadows,
     /// For the maps that parts bring.
     own_shadows: Vec<shadows::OwnMap>,
+    around: Around,
     /// For targets that come without a depth.
     depth: Option<vulkanic_gal::Texture>,
     problems: Vec<String>,
@@ -381,6 +421,7 @@ impl StandardFeature {
             parts: Vec::new(),
             shadows: shadows::Shadows::default(),
             own_shadows: Vec::new(),
+            around: Around::default(),
             depth: None,
             problems: Vec::new(),
         }
@@ -489,7 +530,10 @@ impl RenderFeature for StandardFeature {
         let aspect = ctx.target.width as f32 / ctx.target.height.max(1) as f32;
         let view = super::view_of(ctx.snapshot, frame, aspect);
         let items = super::lights_of(frame);
-        let lights: Vec<Light> = items.iter().map(light_of).collect();
+        let lights: Vec<Light> = {
+            let realistic = lighting_of(ctx.snapshot).is_some();
+            items.iter().map(|l| light_of(l, realistic)).collect()
+        };
 
         // Targets nest: the first part's post step draws the last output.
         let mut targets = vec![output];
@@ -511,6 +555,7 @@ impl RenderFeature for StandardFeature {
         let mut commands = Vec::new();
         let mut stats = FeatureStats::default();
         let mut normals: Option<TextureView> = None;
+        let mut indirect: Option<IndirectLight> = None;
         macro_rules! step {
             ($target:expr, $output:expr, $shadows:expr, $maps:expr) => {
                 &mut StepContext {
@@ -522,6 +567,7 @@ impl RenderFeature for StandardFeature {
                     shadows: $shadows,
                     shadow_maps: $maps,
                     normals: normals.as_ref(),
+                    indirect: indirect.as_ref(),
                     target: $target,
                     output: $output,
                     commands: &mut commands,
@@ -534,6 +580,15 @@ impl RenderFeature for StandardFeature {
         }
 
         normals = parts.iter().find_map(|p| p.normals());
+        let sky = {
+            let ctx = step!(&scene, &scene, None, &[]);
+            let wanted = ctx.realistic().is_some();
+            parts.iter().filter(|_| wanted).find_map(|p| p.sky(ctx))
+        };
+        let lit = lighting_of(ctx.snapshot);
+        let (around, work) = self.around.update(gpu, lit, sky, view.ambient, ctx.frame)?;
+        indirect = around;
+        commands.extend(work);
 
         // Shadows: meshes through one pass, then parts with their own.
         let casters: Vec<ShadowCaster<'_>> =
@@ -574,7 +629,13 @@ impl RenderFeature for StandardFeature {
             }
         }
 
-        commands.push(clear(gpu, &scene, view.clear));
+        let mut color = view.clear;
+        if lit.is_some() {
+            let [r, g, b, a] = color;
+            let [r, g, b] = chosen_light([r, g, b]);
+            color = [r, g, b, a];
+        }
+        commands.push(clear(gpu, &scene, color));
         for part in &mut parts {
             part.draw(Step::Solid, step!(&scene, &scene, shadows, &[]))?;
         }

@@ -169,7 +169,12 @@ impl ParticlePart {
     fn arrange(&mut self, frame: &ParticleFrame, ctx: &StepContext<'_>) -> GraphicsResult<()> {
         let facing = Facing::new(ctx.view.view_projection, ctx.view.forward);
         for item in &frame.0 {
-            let (vertices, colors, indices) = squares(item, &facing, ctx.view.eye);
+            let (vertices, mut colors, indices) = squares(item, &facing, ctx.view.eye);
+            for color in &mut colors {
+                let [r, g, b, a] = *color;
+                let [r, g, b] = ctx.light([r, g, b]);
+                *color = [r, g, b, a];
+            }
             if indices.is_empty() {
                 continue;
             }

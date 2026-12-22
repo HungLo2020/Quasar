@@ -41,7 +41,8 @@ fn safe_normal(v:vec3<f32>) -> vec3<f32> {
 fn decode_srgb(c:vec3<f32>)->vec3<f32> {return mix(c/12.92,pow((c+0.055)/1.055,vec3<f32>(2.4)),step(vec3<f32>(0.04045),c));}
 fn encode_srgb(value:vec3<f32>)->vec3<f32> {let c=max(value,vec3<f32>(0.));return mix(c*12.92,1.055*pow(c,vec3<f32>(1./2.4))-0.055,step(vec3<f32>(0.0031308),c));}
 // A color as someone chose it on a screen, as light.
-fn chosen_color(c:vec3<f32>)->vec3<f32> {if lighting.info.w<0.5 {return c;}return decode_srgb(max(c,vec3<f32>(0.)));}
+fn decodes_colors()->bool {return lighting.info.w>0.5;}
+fn chosen_color(c:vec3<f32>)->vec3<f32> {if !decodes_colors() {return c;}return decode_srgb(max(c,vec3<f32>(0.)));}
 // How much of the light of the last `lit_surface` was ambient.
 var<private> ambient_share: f32 = 1.;
 // The alpha of a solid thing.

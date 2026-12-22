@@ -68,6 +68,7 @@ impl UploadedTexture {
             TextureWrap::Repeat => AddressMode::Repeat,
             TextureWrap::Mirror => AddressMode::MirrorRepeat,
         };
+        let smooth = [Some(sampler.min), Some(sampler.mag), sampler.mip];
         let native_sampler = gpu.device.create_sampler(&SamplerDescriptor {
             label: Some("model sampler"),
             min_filter: filter(sampler.min),
@@ -79,6 +80,12 @@ impl UploadedTexture {
             lod_max_clamp: if sampler.mip.is_some() { 32. } else { 0. },
             address_mode_u: wrap(sampler.wrap_u),
             address_mode_v: wrap(sampler.wrap_v),
+            // Floors stay sharp into the distance.
+            anisotropy_clamp: if smooth == [Some(TextureFilter::Linear); 3] {
+                8
+            } else {
+                1
+            },
             ..Default::default()
         });
         Ok(Self {
@@ -102,13 +109,58 @@ impl UploadedTexture {
         Ok(())
     }
 }
-/// Classic shading is an explicit approximation of glTF metallic/roughness
-/// PBR: metal-roughness maps count with their average, and occlusion maps and
-/// maps placed differently from the base texture are left out.
+/// What becomes of glTF's metallic/roughness materials.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaterialConversion {
+    /// Only unlit materials load.
     RejectPbr,
+    /// Classic shading that comes near: metal-roughness maps count with their
+    /// average, and occlusion maps and maps placed differently from the base
+    /// texture are left out.
     ClassicApproximation,
+    /// [`ShadingModel::Realistic`] with all maps, for scenes in linear light
+    /// (`Lighting::decode_colors`). Maps placed differently from the base
+    /// texture are left out.
+    Realistic,
+}
+/// One picture for a [`FinishMap`] out of pictures of how open places are
+/// (its red is used), how rough (green) and how metallic (blue). Gray
+/// pictures work for each, as do ones that hold several. `None` without any.
+pub fn finish_image(
+    occlusion: Option<&ModelImage>,
+    roughness: Option<&ModelImage>,
+    metal: Option<&ModelImage>,
+) -> Option<ModelImage> {
+    let from = [occlusion, roughness, metal]
+        .map(|i| i.filter(|i| i.rgba.len() >= i.width as usize * i.height as usize * 4));
+    let width = from.iter().flatten().map(|i| i.width).max()?;
+    let height = from.iter().flatten().map(|i| i.height).max()?;
+    let mut rgba = vec![255; width as usize * height as usize * 4];
+    for (c, image) in from.iter().enumerate() {
+        let Some(image) = image else { continue };
+        let row = |y: u32| (y * image.height / height * image.width) as usize;
+        for y in 0..height {
+            let row = row(y);
+            let line = &mut rgba[(y * width) as usize * 4..][..width as usize * 4];
+            for (x, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = x * image.width as usize / width as usize;
+                pixel[c] = image.rgba[(row + x) * 4 + c];
+            }
+        }
+    }
+    Some(ModelImage {
+        width,
+        height,
+        rgba,
+    })
+}
+/// The nearest classic shading to a realistic material: the color and the
+/// strength of its highlight.
+pub fn classic_shine(color: [f32; 3], metallic: f32, roughness: f32) -> ([f32; 3], f32) {
+    (
+        color.map(|c| 0.04 * (1. - metallic) + c * metallic),
+        (2. / roughness.max(0.05).powi(4) - 2.).clamp(1., 8192.),
+    )
 }
 #[derive(Clone, Copy, Debug)]
 pub struct ModelUploadOptions {
@@ -221,9 +273,15 @@ impl UploadedModel {
             if options.material_conversion == MaterialConversion::RejectPbr {
                 reject_pbr(m)?;
             }
-            for t in [m.base_texture, m.normal_texture, m.emissive_texture]
-                .into_iter()
-                .flatten()
+            for t in [
+                m.base_texture,
+                m.normal_texture,
+                m.emissive_texture,
+                m.occlusion_texture,
+                m.metallic_roughness_texture,
+            ]
+            .into_iter()
+            .flatten()
             {
                 if t >= model.textures.len() || model.textures[t].image >= model.images.len() {
                     return Err(error("invalid model texture/image index"));
@@ -245,7 +303,10 @@ impl UploadedModel {
             texture_upload_bytes: 0,
             mesh_upload_bytes: mesh_bytes,
         };
+        let realistic = options.material_conversion == MaterialConversion::Realistic;
         let uploaded = (|| {
+            // By the pictures of openness and of metal and roughness.
+            let mut finishes: BTreeMap<[Option<usize>; 2], usize> = BTreeMap::new();
             let mut images: BTreeMap<(usize, bool), usize> = BTreeMap::new();
             for (index, m) in model.materials.iter().enumerate() {
                 if !used.contains(&index) {
@@ -283,6 +344,34 @@ impl UploadedModel {
                     }
                 }
             }
+            for m in used
+                .iter()
+                .map(|&i| &model.materials[i])
+                .filter(|_| realistic)
+            {
+                let from = [m.occlusion_texture, m.metallic_roughness_texture];
+                if finishes.contains_key(&from) || from == [None; 2] {
+                    continue;
+                }
+                let [occlusion, metal] =
+                    from.map(|t| t.map(|t| &model.images[model.textures[t].image]));
+                let Some(image) = finish_image(occlusion, metal, metal) else {
+                    continue;
+                };
+                let sampler = from.iter().flatten().next_back();
+                let gpu = UploadedTexture::upload(
+                    gal,
+                    &image,
+                    model.textures[*sampler.expect("one is there")].sampler,
+                    MipColor::Linear,
+                    options
+                        .max_texture_bytes
+                        .saturating_sub(result.texture_upload_bytes),
+                )?;
+                result.texture_upload_bytes += gpu.upload_bytes;
+                finishes.insert(from, result.textures.len());
+                result.textures.push(gpu);
+            }
             let white = UploadedTexture::upload(
                 gal,
                 &ModelImage {
@@ -290,10 +379,8 @@ impl UploadedModel {
                     height: 1,
                     rgba: vec![255; 4],
                 },
-                ModelSampler {
-                    mip: None,
-                    ..ModelSampler::default()
-                },
+                // Other maps of a material without a picture go by it.
+                ModelSampler::default(),
                 MipColor::Linear,
                 options
                     .max_texture_bytes
@@ -309,7 +396,6 @@ impl UploadedModel {
                     .map_or(result.textures[white_index].view(), |t| {
                         result.textures[images[&(t, false)]].view()
                     });
-                let (metallic, roughness) = average_metal(model, m);
                 let mut lit = LitMaterial::textured(view);
                 lit.base.tint = m.base_color;
                 if m.alpha == ModelAlpha::Opaque {
@@ -325,13 +411,20 @@ impl UploadedModel {
                 lit.emissive = m.emissive;
                 lit.shading = if m.unlit {
                     ShadingModel::Unlit
+                } else if realistic {
+                    ShadingModel::Realistic
                 } else {
                     ShadingModel::BlinnPhong
                 };
                 lit.texture_color_space = ColorSpace::Srgb;
-                lit.specular =
-                    std::array::from_fn(|i| 0.04 * (1. - metallic) + m.base_color[i] * metallic);
-                lit.shininess = (2. / roughness.max(0.05).powi(4) - 2.).clamp(1., 8192.);
+                if realistic {
+                    lit.emissive = m.emissive.map(|c| c * m.emissive_strength);
+                    (lit.metallic, lit.roughness) = (m.metallic, m.roughness);
+                } else {
+                    let (metallic, roughness) = average_metal(model, m);
+                    let [r, g, b, _] = m.base_color;
+                    (lit.specular, lit.shininess) = classic_shine([r, g, b], metallic, roughness);
+                }
                 let mut material = SurfaceMaterial::from(lit);
                 let normal = m.normal_texture.filter(|_| m.normal_uv == m.base_uv);
                 material.normal_map = normal.map(|t| NormalMap {
@@ -344,6 +437,11 @@ impl UploadedModel {
                     .emissive_texture
                     .filter(|_| m.emissive_uv == m.base_uv)
                     .map(|t| EmissiveMap::new(result.textures[images[&(t, false)]].view()));
+                let finish = [m.occlusion_texture, m.metallic_roughness_texture];
+                material.finish_map = finishes.get(&finish).map(|i| FinishMap {
+                    texture_view: result.textures[*i].view().clone(),
+                    occlusion: m.occlusion_strength,
+                });
                 let vertices: Vec<_> = p
                     .vertices
                     .iter()

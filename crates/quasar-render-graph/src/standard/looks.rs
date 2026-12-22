@@ -9,7 +9,7 @@ use super::{SceneView, StandardPart, Step, StepContext};
 use crate::runtime::Extracted;
 use crate::{FeatureContext, RenderSnapshot};
 use quasar_components::{
-    GlobalTransform, InLevel, Look, LookQuality, Origins, ToneCurve, ViewedLevel,
+    GlobalTransform, InLevel, Lighting3d, Look, LookQuality, Origins, ToneCurve, ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
@@ -73,6 +73,17 @@ fn nothing() -> SceneLook {
     }
 }
 
+/// The film curve makes light of a middle strength this much brighter.
+const FILM_EXPOSURE: f32 = 0.75;
+
+fn tonemap(tone: ToneCurve) -> Tonemap {
+    match tone {
+        ToneCurve::None => Tonemap::None,
+        ToneCurve::Soft => Tonemap::Reinhard,
+        ToneCurve::Film => Tonemap::Aces,
+    }
+}
+
 /// A look in the renderer's terms, with every number made a sensible one.
 /// Its `ambient` is a factor.
 fn scene_look(look: &Look, quality: LookQuality) -> SceneLook {
@@ -103,11 +114,7 @@ fn scene_look(look: &Look, quality: LookQuality) -> SceneLook {
             shafts: 0,
         }),
         exposure: least(look.exposure, 1e-3),
-        tonemap: match look.tone {
-            ToneCurve::None => Tonemap::None,
-            ToneCurve::Soft => Tonemap::Reinhard,
-            ToneCurve::Film => Tonemap::Aces,
-        },
+        tonemap: tonemap(look.tone),
         bloom: BloomSettings {
             enabled: true,
             threshold: least(look.bloom_from, 0.0),
@@ -226,9 +233,22 @@ impl StepContext<'_> {
 
 /// The settings of the pass that finishes the picture, or `None` when they
 /// would change nothing.
-fn post(look: &SceneLook) -> Option<PostSettings> {
+fn post(look: &SceneLook, lighting: Option<&Lighting3d>) -> Option<PostSettings> {
     let mut post = look.post_settings();
-    // The frame is linear with a look as it is without one.
+    if let Some(lighting) = lighting {
+        // What was drawn is light, and a screen wants colors.
+        if post.tonemap == Tonemap::None {
+            post.tonemap = tonemap(lighting.tone);
+        }
+        if post.tonemap == Tonemap::Aces {
+            // So that what is neither bright nor dark keeps its color.
+            post.exposure *= FILM_EXPOSURE;
+        }
+        post.output = OutputEncoding::Srgb;
+        post.bloom.enabled = post.bloom.intensity > 0.0;
+        return Some(post);
+    }
+    // The frame stays as it was drawn.
     post.output = OutputEncoding::Linear;
     let same = post.exposure == 1.0
         && post.tonemap == Tonemap::None
@@ -257,8 +277,9 @@ impl StandardPart for Looks {
     }
 
     fn scene_target(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<Option<RenderTarget>> {
+        let lighting = super::lighting_of(ctx.snapshot);
         let look = look_at(ctx.snapshot, super::eye_of(ctx.snapshot));
-        self.used = look.as_ref().and_then(post).is_some();
+        self.used = lighting.is_some() || look.is_some_and(|l| post(&l, None).is_some());
         if !self.used {
             self.scene = None;
             return Ok(None);
@@ -278,9 +299,10 @@ impl StandardPart for Looks {
         let (Step::AfterSolid | Step::Post, true) = (step, self.used) else {
             return Ok(());
         };
-        let (Some(look), Some(scene)) = (ctx.look(), &self.scene) else {
+        let Some(scene) = &self.scene else {
             return Ok(());
         };
+        let look = ctx.look().unwrap_or_else(nothing);
         if step == Step::AfterSolid {
             if look.edges.is_none() && look.god_rays.is_none() {
                 return Ok(());
@@ -291,7 +313,13 @@ impl StandardPart for Looks {
             };
             let camera = ctx.view.lit_camera();
             if let Some(edges) = &look.edges {
-                ctx.submit(effects.prepare_edges(ctx.gpu, scene, camera, edges)?);
+                let [r, g, b, a] = edges.color;
+                let [r, g, b] = ctx.light([r, g, b]);
+                let edges = EdgeSettings {
+                    color: [r, g, b, a],
+                    ..*edges
+                };
+                ctx.submit(effects.prepare_edges(ctx.gpu, scene, camera, &edges)?);
             }
             let sun = ctx.lights.iter().find_map(|l| match l {
                 Light::Directional {
@@ -304,7 +332,7 @@ impl StandardPart for Looks {
             if let (Some(rays), Some((direction, color, intensity))) = (look.god_rays, sun) {
                 let rays = GodRays {
                     source: GodRaySource::Direction(direction),
-                    color,
+                    color: ctx.light(color),
                     intensity: rays.intensity * intensity,
                     ..rays
                 };
@@ -312,7 +340,7 @@ impl StandardPart for Looks {
             }
             return Ok(());
         }
-        let Some(settings) = post(&look) else {
+        let Some(settings) = post(&look, ctx.realistic()) else {
             return Ok(());
         };
         let chain = match &mut self.chain {
@@ -346,7 +374,7 @@ mod tests {
             let look = scene_look(&Look::default(), quality);
             assert!(look.fog.is_none());
             assert_eq!(look.ambient, [1.0; 3]);
-            assert!(post(&look).is_none());
+            assert!(post(&look, None).is_none());
         }
     }
 
@@ -370,7 +398,7 @@ mod tests {
             ..Default::default()
         };
         let look = scene_look(&look, LookQuality::High);
-        let settings = post(&look).unwrap();
+        let settings = post(&look, None).unwrap();
         assert!(settings.validate().is_ok(), "{settings:?}");
         let fog = look.fog.unwrap();
         assert!(fog.end > fog.start);

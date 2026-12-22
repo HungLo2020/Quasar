@@ -293,9 +293,14 @@ impl GltfLoader {
             let base = pbr.base_color_texture();
             let normal = material.normal_texture();
             let emissive = material.emissive_texture();
+            let occlusion = material.occlusion_texture();
+            let metal = pbr.metallic_roughness_texture();
             if base.as_ref().is_some_and(|t| t.tex_coord() != 0)
                 || normal.as_ref().is_some_and(|t| t.tex_coord() != 0)
                 || emissive.as_ref().is_some_and(|t| t.tex_coord() != 0)
+                || (self.lenient
+                    && (occlusion.as_ref().is_some_and(|t| t.tex_coord() != 0)
+                        || metal.as_ref().is_some_and(|t| t.tex_coord() != 0)))
             {
                 if !self.lenient {
                     return Err(error("only TEXCOORD_0 is supported"));
@@ -308,6 +313,8 @@ impl GltfLoader {
             let base = base.filter(|t| t.tex_coord() == 0);
             let normal = normal.filter(|t| t.tex_coord() == 0);
             let emissive = emissive.filter(|t| t.tex_coord() == 0);
+            let occlusion = occlusion.filter(|t| t.tex_coord() == 0);
+            let metal = metal.filter(|t| t.tex_coord() == 0);
             let base_uv = if let Some(t) = base.as_ref().and_then(|t| t.texture_transform()) {
                 if t.tex_coord().is_some_and(|set| set != 0) {
                     return Err(error("texture transform requires TEXCOORD_0"));
@@ -347,6 +354,7 @@ impl GltfLoader {
                 normal_texture: normal.as_ref().map(|t| t.texture().index()),
                 normal_scale: normal.map_or(1., |t| t.scale()),
                 emissive: material.emissive_factor(),
+                emissive_strength: material.emissive_strength().unwrap_or(1.),
                 metallic: pbr.metallic_factor(),
                 roughness: pbr.roughness_factor(),
                 alpha: match material.alpha_mode() {
@@ -359,12 +367,11 @@ impl GltfLoader {
                 unlit: material.unlit(),
                 base_uv,
                 normal_uv: UvTransform::default(),
-                metallic_roughness_texture: pbr
-                    .metallic_roughness_texture()
-                    .map(|t| t.texture().index()),
+                metallic_roughness_texture: metal.map(|t| t.texture().index()),
                 emissive_texture: emissive.map(|t| t.texture().index()),
                 emissive_uv,
-                occlusion_texture: material.occlusion_texture().map(|t| t.texture().index()),
+                occlusion_strength: occlusion.as_ref().map_or(1., |t| t.strength()),
+                occlusion_texture: occlusion.map(|t| t.texture().index()),
             };
             m.validate()?;
             model.materials.push(m);

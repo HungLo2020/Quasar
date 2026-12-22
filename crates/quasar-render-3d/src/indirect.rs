@@ -196,8 +196,8 @@ fn smooth(gpu: &Gpu) -> Sampler {
 #[derive(Clone, Copy, Debug)]
 pub enum SkyLight<'a> {
     /// A sky, with the picture it is drawn with, if any. Its soft light is
-    /// scaled so that all of it together is as bright as `ambient`; 0 leaves
-    /// it as bright as it is.
+    /// scaled so that all of it together is `ambient`; zero leaves it as it
+    /// is.
     Sky {
         scene: &'a SkyScene,
         picture: Option<&'a TextureView>,
@@ -379,7 +379,6 @@ impl SurroundingsRenderer {
 
     /// Makes the pictures of the sky.
     pub fn sky(&self, gpu: &Gpu, light: SkyLight<'_>) -> CommandBuffer {
-        let luminance = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         let (scene, picture, make) = match light {
             SkyLight::Sky {
                 scene,
@@ -387,10 +386,12 @@ impl SurroundingsRenderer {
                 ambient,
                 ground,
             } => {
+                let [r, g, b] = ambient;
+                let scaled = f32::from(u8::from(ambient != [0.0; 3]));
                 let make = [
-                    [0.0, 0.0, 1.0, luminance(ambient)],
+                    [0.0, 0.0, 1.0, scaled],
                     [0.0, 0.0, 0.0, ground.clamp(0.0, 1.0)],
-                    [0.0; 4],
+                    [r, g, b, 0.0],
                 ];
                 (scene.bytes(picture.is_some()), picture, make)
             }

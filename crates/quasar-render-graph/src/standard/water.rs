@@ -239,7 +239,7 @@ impl StandardPart for WaterPart {
         let high = frame.quality == WaterQuality::High;
         let fog = ctx.fog();
         let sky = match sky_of(ctx.snapshot) {
-            Some(sky) => scene_of(sky, fog.as_ref()),
+            Some(sky) => scene_of(sky, fog.as_ref(), ctx.realistic().is_some()),
             None => {
                 let [r, g, b, _] = ctx.view.clear;
                 SkyScene {
@@ -247,6 +247,7 @@ impl StandardPart for WaterPart {
                     horizon: [r, g, b],
                     haze: [r, g, b],
                     light: Vec3::Y,
+                    decode_colors: ctx.realistic().is_some(),
                     ..SkyScene::default()
                 }
             }

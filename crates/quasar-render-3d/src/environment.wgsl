@@ -1,10 +1,10 @@
 // Makes pictures of surroundings, after `octahedron.wgsl` and `sky.wgsl`.
 struct Make {
-    // Size of the square, roughness, whether there is a sky, brightness that
-    // light from all around has together.
+    // Size of the square, roughness, whether there is a sky, whether light
+    // from all around is scaled to be `below` together.
     info: vec4<f32>,
-    // From above, and from below; w of the first: how much of the horizon
-    // the ground mirrors.
+    // Without a sky: from above, and from below. w of the first: how bright
+    // the ground is, next to the horizon.
     above: vec4<f32>,
     below: vec4<f32>,
 }
@@ -44,7 +44,7 @@ fn from_source(dir: vec3<f32>, level: f32) -> vec3<f32> {
         if sky_has_picture() {
             let across = atan2(dir.z, dir.x) / (2.0 * PI) + 0.5 + sky.drifted.z / (2.0 * PI);
             let down = acos(clamp(dir.y, -1.0, 1.0)) / PI;
-            color = min(textureSampleLevel(picture, around, vec2<f32>(across, down), 0.0).rgb * sky.drifted.w, vec3<f32>(64.0));
+            color = min(sky_decoded(textureSampleLevel(picture, around, vec2<f32>(across, down), 0.0).rgb) * sky.drifted.w, vec3<f32>(64.0));
             color = mix(color, sky_decoded(sky.haze.rgb), sky.haze.w);
         } else {
             color = sky_decoded(sky_soft(up, 4));
@@ -131,10 +131,9 @@ fn spread(i: u32, count: u32) -> vec2<f32> {
             sum += color * toward; total += toward;
         }
     }
-    var scale = 1.0;
+    var scale = vec3<f32>(1.0);
     if make.info.w > 0.0 {
-        let mean = dot(all / every, vec3<f32>(0.2126, 0.7152, 0.0722));
-        scale = make.info.w / max(mean, 1e-5);
+        scale = make.below.rgb / max(all / every, vec3<f32>(1e-5));
     }
-    textureStore(out, id.xy, vec4<f32>(sum / max(total, 1e-5) * scale, scale));
+    textureStore(out, id.xy, vec4<f32>(sum / max(total, 1e-5) * scale, 1.0));
 }

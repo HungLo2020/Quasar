@@ -1,13 +1,15 @@
 //! The built-in part `objects`: meshes, models and text.
+use super::material::{self, Materials, as_light, tint_of};
 use super::models::{self, Models};
 use super::{SceneModel, SeeThrough, StandardFrame, StandardPart, Step, StepContext};
 use crate::pipeline::read_picture;
+use quasar_components::MaterialFile;
 use quasar_components::render::Shape;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4 as GMat4, Vec3};
 use quasar_render_3d::{
-    BlendMode, LitMaterial, MAX_INSTANCES, Mat4, Material, Mesh as GpuMesh, MeshData,
-    MeshFacePolicy, PassOptions, ShadingModel, ShadowCaster, SkinnedCrowd, SkinningPass,
+    BlendMode, LitMaterial, MAX_INSTANCES, Mat4, Material, MaterialConversion, Mesh as GpuMesh,
+    MeshData, MeshFacePolicy, PassOptions, ShadingModel, ShadowCaster, SkinnedCrowd, SkinningPass,
     SubmissionConfig, SurfaceDraw3D, SurfaceMaterial, SurfaceRenderState3D, UploadedModel,
 };
 use std::collections::HashMap;
@@ -178,6 +180,9 @@ pub(super) struct Objects {
     card: GpuMesh,
     white: Image,
     images: HashMap<String, Option<Image>>,
+    materials: Materials,
+    /// Whether models have the materials of a scene with `Lighting3d`.
+    realistic: bool,
     library: Models,
     models: HashMap<String, Option<DrawnModel>>,
     skinning: Option<SkinningPass>,
@@ -187,6 +192,8 @@ pub(super) struct Objects {
     /// second, so a file added or fixed later shows up.
     failed: HashMap<String, Instant>,
     /// Problems loading assets, printed once each.
+    own_problems: Vec<String>,
+    /// These, and those with materials.
     problems: Vec<String>,
 }
 
@@ -296,6 +303,8 @@ impl Objects {
         let mut card = GpuMesh::upload(gpu, &quad.vertices, &quad.indices)?;
         card.set_face_policy(MeshFacePolicy::DoubleSided);
         Ok(Self {
+            materials: Materials::new(root.clone()),
+            realistic: false,
             root,
             surface: surface(gpu)?,
             solid: Vec::new(),
@@ -310,14 +319,15 @@ impl Objects {
             texts: HashMap::new(),
             fonts: None,
             failed: HashMap::new(),
+            own_problems: Vec::new(),
             problems: Vec::new(),
         })
     }
 
     fn problem(&mut self, message: String) {
-        if !self.problems.contains(&message) {
+        if !self.own_problems.contains(&message) {
             eprintln!("standard renderer: {message}");
-            self.problems.push(message);
+            self.own_problems.push(message);
         }
     }
 
@@ -337,14 +347,14 @@ impl Objects {
         match result {
             Ok(t) => {
                 if self.failed.remove(path).is_some() {
-                    self.problems.retain(|p| !p.starts_with(&own));
+                    self.own_problems.retain(|p| !p.starts_with(&own));
                 }
                 Some(t)
             }
             Err(e) => {
                 let message = own.clone() + &e;
-                if !self.problems.contains(&message) {
-                    self.problems.retain(|p| !p.starts_with(&own));
+                if !self.own_problems.contains(&message) {
+                    self.own_problems.retain(|p| !p.starts_with(&own));
                     self.problem(message);
                 }
                 self.failed.insert(path.to_owned(), Instant::now());
@@ -353,16 +363,32 @@ impl Objects {
         }
     }
 
-    fn shape_key(shape: &Shape) -> String {
-        format!("{shape:?}")
+    fn shape_key(shape: &Shape, tiles: [f32; 2]) -> String {
+        format!("{shape:?} {tiles:?}")
     }
 
-    fn ensure_shape(&mut self, gpu: &Gpu, shape: &Shape) -> GraphicsResult<()> {
-        let key = Self::shape_key(shape);
+    /// Forgets the models, whose materials depend on how the scene is lit.
+    fn drop_models(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        for (_, model) in self.models.drain() {
+            if let Some(mut m) = model {
+                for (_, mut crowd) in m.crowds.drain() {
+                    crowd.release(gpu)?;
+                }
+                m.uploaded.release(gpu)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_shape(&mut self, gpu: &Gpu, shape: &Shape, tiles: [f32; 2]) -> GraphicsResult<()> {
+        let key = Self::shape_key(shape, tiles);
         if self.shapes.contains_key(&key) {
             return Ok(());
         }
-        if let Some(data) = shape_data(shape) {
+        if let Some(mut data) = shape_data(shape) {
+            for v in &mut data.vertices {
+                v.uv = [v.uv[0] * tiles[0], v.uv[1] * tiles[1]];
+            }
             let mut mesh = GpuMesh::upload(gpu, &data.vertices, &data.indices)?;
             if matches!(shape, Shape::Plane | Shape::Quad) {
                 mesh.set_face_policy(MeshFacePolicy::DoubleSided);
@@ -403,7 +429,11 @@ impl Objects {
                 gpu,
                 scene.data(),
                 quasar_render_3d::ModelUploadOptions {
-                    material_conversion: quasar_render_3d::MaterialConversion::ClassicApproximation,
+                    material_conversion: if self.realistic {
+                        MaterialConversion::Realistic
+                    } else {
+                        MaterialConversion::ClassicApproximation
+                    },
                     ..Default::default()
                 },
             )
@@ -483,14 +513,37 @@ impl Objects {
         let gpu = ctx.gpu;
         self.solid.clear();
         self.see_through.clear();
+        let realistic = ctx.realistic().is_some();
+        if realistic != self.realistic {
+            self.drop_models(gpu)?;
+            self.realistic = realistic;
+        }
+        // What has a material, or is lit as in the world, gets pictures that
+        // repeat and stay calm in the distance.
+        let mut looks = Vec::with_capacity(frame.meshes.len());
         for m in &frame.meshes {
-            match &m.mesh.shape {
-                Shape::Model(path) => self.ensure_model(gpu, path),
-                shape => self.ensure_shape(gpu, shape)?,
+            let look = match &m.material {
+                Some(material) => Some(self.materials.resolve(material)),
+                None => realistic.then(MaterialFile::default),
+            };
+            let texture = match &look {
+                Some(look) if m.mesh.texture.is_empty() => look.texture.clone(),
+                _ => m.mesh.texture.clone(),
+            };
+            match (&m.mesh.shape, &look) {
+                (Shape::Model(path), _) => self.ensure_model(gpu, path),
+                (shape, None) => self.ensure_shape(gpu, shape, [1.0; 2])?,
+                (shape, Some(look)) => {
+                    self.ensure_shape(gpu, shape, material::tiles(&look.material))?;
+                }
             }
-            if !m.mesh.texture.is_empty() {
-                self.ensure_image(gpu, &m.mesh.texture);
+            if let Some(look) = &look {
+                self.materials
+                    .load(gpu, &mut self.surface, &look.material, &texture);
+            } else if !texture.is_empty() {
+                self.ensure_image(gpu, &texture);
             }
+            looks.push((look, texture));
         }
         for t in &frame.texts {
             self.ensure_text(gpu, &t.text.text);
@@ -521,7 +574,7 @@ impl Objects {
                 Vec::new()
             });
         }
-        self.problems
+        self.own_problems
             .retain(|p| !p.contains(NO_CLIP) || unknown.contains(p));
         for message in unknown {
             self.problem(message);
@@ -549,7 +602,10 @@ impl Objects {
                 .map_or(&self.white.view, |i| &i.view)
         };
         let mut placed: Vec<Placed> = Vec::new();
-        for (m, slot) in frame.meshes.iter().zip(&slots) {
+        for ((m, slot), (look, picture)) in frame.meshes.iter().zip(&slots).zip(&looks) {
+            // What the entity's own material says, for models.
+            let own = look.as_ref().filter(|_| m.material.is_some());
+            let more = look.as_ref().map_or([1.0; 4], |l| l.color);
             let world = Mat4(m.world);
             match &m.mesh.shape {
                 Shape::Model(path) => {
@@ -563,8 +619,18 @@ impl Objects {
                         if m.mesh.unlit {
                             material.lit.shading = ShadingModel::Unlit;
                         }
-                        for (c, k) in material.lit.base.tint.iter_mut().zip(m.mesh.color) {
+                        let tint = tint_of(&m.mesh, more, realistic);
+                        for (c, k) in material.lit.base.tint.iter_mut().zip(tint) {
                             *c *= k;
+                        }
+                        if let Some(own) = own {
+                            let [r, g, b, _] = material.lit.base.tint;
+                            self.materials.apply(
+                                &mut material,
+                                &own.material,
+                                [r, g, b],
+                                realistic,
+                            );
                         }
                         material.receives_shadows = m.mesh.shadows;
                         placed.push(Placed {
@@ -576,24 +642,45 @@ impl Objects {
                     }
                 }
                 shape => {
-                    let Some(mesh) = self.shapes.get(&Self::shape_key(shape)) else {
+                    let tiles = look
+                        .as_ref()
+                        .map_or([1.0; 2], |l| material::tiles(&l.material));
+                    let Some(mesh) = self.shapes.get(&Self::shape_key(shape, tiles)) else {
                         continue;
                     };
-                    let mut base = Material::textured(texture(&m.mesh.texture));
-                    base.transparent = m.mesh.color[3] < 1.0;
-                    base.tint = m.mesh.color;
-                    let material = if m.mesh.unlit {
+                    let color: [f32; 4] = std::array::from_fn(|i| m.mesh.color[i] * more[i]);
+                    let mut base = Material::textured(match look {
+                        Some(_) => {
+                            let picture = self.materials.color(picture);
+                            picture.unwrap_or(&self.white.view)
+                        }
+                        None => texture(picture),
+                    });
+                    base.transparent = color[3] < 1.0;
+                    base.tint = color;
+                    let mut material = if m.mesh.unlit {
                         unlit(base)
                     } else {
-                        base.tint = m.mesh.color.map(|c| c.max(0.0));
-                        base.tint[3] = m.mesh.color[3].clamp(0.0, 1.0);
+                        base.tint = color.map(|c| c.max(0.0));
+                        base.tint[3] = color[3].clamp(0.0, 1.0);
                         let mut lit = LitMaterial::textured(&base.texture_view);
                         lit.base = base;
                         lit.emissive = m.mesh.emissive.map(|c| c.max(0.0));
+                        if let Some(look) = look {
+                            for (c, more) in lit.emissive.iter_mut().zip(look.emissive) {
+                                *c += more.max(0.0);
+                            }
+                        }
                         let mut material: SurfaceMaterial = lit.into();
                         material.receives_shadows = m.mesh.shadows;
                         material
                     };
+                    if let Some(look) = look {
+                        let [r, g, b, _] = color;
+                        let to = &mut material;
+                        self.materials
+                            .apply(to, &look.material, [r, g, b], realistic);
+                    }
                     placed.push(Placed {
                         mesh: mesh.clone(),
                         model: world,
@@ -672,6 +759,19 @@ pub(super) fn draw(
         fog.scattering = 0.0;
     }
     surface.set_fog(fog)?;
+    let light: Vec<_> = ctx.realistic().map_or(Vec::new(), |_| {
+        let draws = draws.iter().map(|d| {
+            let mut material = d.material.clone();
+            as_light(&mut material.lit, material.emissive_map.as_mut());
+            SurfaceDraw3D {
+                mesh: d.mesh,
+                model: d.model,
+                material,
+            }
+        });
+        draws.collect()
+    });
+    let draws = if light.is_empty() { draws } else { &light };
     let prepared = surface.prepare(
         ctx.gpu,
         ctx.target,
@@ -700,7 +800,12 @@ impl StandardPart for Objects {
         match step {
             Step::Prepare => {
                 let empty = StandardFrame::default();
-                self.arrange(ctx.snapshot.get().unwrap_or(&empty), ctx)
+                self.arrange(ctx.snapshot.get().unwrap_or(&empty), ctx)?;
+                let all = || self.own_problems.iter().chain(&self.materials.problems);
+                if !all().eq(&self.problems) {
+                    self.problems = all().cloned().collect();
+                }
+                Ok(())
             }
             Step::Solid => {
                 let draws: Vec<_> = self.solid.iter().map(Placed::draw).collect();
@@ -738,14 +843,8 @@ impl StandardPart for Objects {
             mesh.release(gpu)?;
         }
         self.card.release(gpu)?;
-        for (_, model) in self.models.drain() {
-            if let Some(mut m) = model {
-                for (_, mut crowd) in m.crowds.drain() {
-                    crowd.release(gpu)?;
-                }
-                m.uploaded.release(gpu)?;
-            }
-        }
+        self.drop_models(gpu)?;
+        self.materials.clear();
         self.images.clear();
         self.texts.clear();
         self.surface.release(gpu)

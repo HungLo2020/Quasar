@@ -54,7 +54,10 @@ pub use lit_group::LitGroup;
 pub use look::SceneLook;
 pub use math::Mat4;
 #[cfg(feature = "model-assets")]
-pub use model_assets::{MaterialConversion, ModelUploadOptions, UploadedModel, UploadedTexture};
+pub use model_assets::{
+    MaterialConversion, ModelUploadOptions, UploadedModel, UploadedTexture, classic_shine,
+    finish_image,
+};
 pub use models::{ModelBuffer, ModelDraws, ModelId, ModelRange, VertexLayout};
 pub use outline::{MAX_OUTLINE_STYLES, OutlineDraw, OutlineRenderer, OutlineStyle};
 pub use particles::{Particle, ParticleBurst, ParticleCamera, ParticleSettings, ParticleSystem};
