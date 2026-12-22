@@ -111,7 +111,7 @@ game semantics.
 | `Panel` | Stack/grid/absolute container, padding, clipping, scrolling | no |
 | `Label` | Literal or localized text with `Body`/`Heading`/`Small`/`Dim` style | no |
 | `Button` | Keyboard activation or pointer release over original target | yes |
-| `Slider` | Bounded, stepped float value | yes |
+| `Slider` | Bounded, stepped float value; `SliderOptions` for its text and keys | yes |
 | `Checkbox` | Boolean toggle | yes |
 | `Select` | One-of-many choice; a click opens a drop-down of its options (mouse, arrows, Enter, Escape) | yes |
 | `Tabs` | One-of-many tab row | yes |
@@ -318,6 +318,7 @@ claim. Layout is O(nodes) per update and allocates only event/measure buffers.
 | `tests/layout.rs` | Stack/grid/absolute layout, DPI and safe area, scrolling/clipping, mouse and keyboard actions, sliders/checkboxes/lists/text fields, modal focus trapping and rebinding isolation, localization and contrast |
 | `tests/integration.rs` | `quasar-input` adapter, config value round-trip, bounded interaction sequences |
 | `tests/interaction.rs` | Immediate focus, mouse/keyboard switching, release/cancel behavior, hidden/disabled targets, tab hit testing, text focus and consumed-frame stationary clicks/slider drags |
+| `tests/overflow_and_sliders.rs` | Labels that slide or are cut, sliders with one text in the middle, their editing state, key step and pictures |
 | `tests/text.rs` | Styled/fallback shaping, caret-to-hit consistency, grapheme editing, selection, scrolling and IME preedit |
 | `src/render2d.rs` tests | Slider value precision derived from the configured step |
 | `tests/pointer.rs` | Every pointer button, modifiers, double clicks, hover/scroll events, custom nodes (hit test, focus, clipping, paint slots) and list double-click |

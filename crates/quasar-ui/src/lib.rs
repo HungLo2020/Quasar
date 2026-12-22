@@ -54,6 +54,7 @@ mod locale;
 mod math;
 pub mod menu;
 mod number;
+mod overflow;
 mod paint;
 mod paint_scope;
 mod picture;
@@ -62,6 +63,7 @@ pub mod property;
 mod scroll_bar;
 mod section;
 mod shorten;
+mod slider;
 mod sprite;
 mod text_area;
 mod theme;
@@ -87,6 +89,7 @@ pub use line::{
 pub use list_rows::{ListRow, ListRowPart};
 pub use locale::{LocaleError, Localization, StringTable};
 pub use math::{Edges, Rect, Vec2};
+pub use overflow::{SlideOffset, TextOverflow, slide_back_and_forth};
 pub use paint::{PaintCommand, PaintSink};
 pub use paint_scope::{Blend, PaintMask, PaintMatrix, PaintTransform, PaintedNode, PlacedMask};
 pub use picture::{Picture, PictureFit, PictureProgress, WantedPicture};
@@ -95,6 +98,7 @@ pub use pointer::{
     DropTarget, FnClipboard, MemoryClipboard, Modifiers, PointerButton, Tooltip, TooltipPlacement,
 };
 pub use shorten::{shorten_lines, shorten_text};
+pub use slider::{SliderKeys, SliderOptions};
 pub use sprite::{SliceMode, SlicePiece, SpriteSlice, SpriteStyle, ThemeSprites, nine_slice};
 pub use theme::{Color, SelectionStyle, TextStyle, Theme};
 pub use ui::{

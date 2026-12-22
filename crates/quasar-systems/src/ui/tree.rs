@@ -4,8 +4,8 @@ use super::{ROW_HEIGHT, UiEntities};
 use quasar_components::ui::*;
 use quasar_ecs::prelude::*;
 use quasar_ui::{
-    ActionId, Align, Anchor, Edges, Layer, LayoutItem, Length, NodeId, PanelLayout, StackDirection,
-    TextMeasure, TextStyle, Theme, Ui, UiText, Vec2, Widget,
+    ActionId, Align, Anchor, Edges, Layer, LayoutItem, Length, NodeId, PanelLayout, SliderKeys,
+    SliderOptions, StackDirection, TextMeasure, TextStyle, Theme, Ui, UiText, Vec2, Widget,
 };
 use std::collections::HashMap;
 
@@ -345,6 +345,18 @@ fn natural(kind: &Kind, measure: &dyn TextMeasure, image: impl Fn(&str) -> Vec2)
     })
 }
 
+fn slider_options(slider: &UiSlider) -> SliderOptions {
+    let step = slider.key_step;
+    SliderOptions {
+        keys: match slider.edit_first {
+            true => SliderKeys::WhileEditing { on_focus: false },
+            false => SliderKeys::Always,
+        },
+        key_step: (step.is_finite() && step > 0.0).then_some(step),
+        ..SliderOptions::default()
+    }
+}
+
 fn widget(entity: Entity, kind: &Kind) -> Widget {
     let plain = |text: &str| UiText::literal(text);
     match kind {
@@ -485,6 +497,9 @@ pub fn build(
         let _ = ui.set_enabled(id, spec.kind.enabled());
         let _ = ui.set_paint_overflow(id, true);
         let _ = ui.set_content_size(id, natural);
+        if let Kind::Slider(s) = &spec.kind {
+            let _ = ui.set_slider(id, slider_options(s));
+        }
         let size = match &spec.kind {
             Kind::Label(l) => Some(l.size),
             Kind::TextBox(t) => Some(t.size),

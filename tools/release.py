@@ -9,12 +9,13 @@ release page from the version's changelog section. docs/releasing.md has the
 whole flow.
 
     python3 tools/release.py plan                 # version, and whether HEAD is a release to publish
+    python3 tools/release.py checked --workflow ci.yml   # whether that workflow passed on HEAD before
     python3 tools/release.py wait --sha SHA       # every other workflow run on SHA passed
     python3 tools/release.py publish --version X.Y.Z --sha SHA
     python3 tools/release.py self-test
 
-`plan` writes `version=` and `release=` to $GITHUB_OUTPUT when it is set.
-`wait` and `publish` call the GitHub API through `gh` (GH_TOKEN).
+`plan` writes `version=`, `release=` and `checked=` to $GITHUB_OUTPUT when it
+is set, and `checked` writes `checked=`. `plan`, `checked`, `wait` and `publish` call the GitHub API through `gh` (GH_TOKEN).
 """
 from __future__ import annotations
 
@@ -90,17 +91,41 @@ def latest_runs(runs: list[dict]) -> list[dict]:
     return list(newest.values())
 
 
-def passed_before(runs: list[dict], own_run: str) -> bool:
-    """Whether Full checks already passed on the very same commit, on the
+def passed_before(runs: list[dict], own_run: str, workflow: str = "full-checks.yml") -> bool:
+    """Whether `workflow` already passed on the very same commit, on the
     branch it was checked on. Runs that a pull request started don't count:
     its author decides what they do."""
     return any(
-        run["path"].split("@")[0] == ".github/workflows/full-checks.yml"
+        run["path"].split("@")[0] == f".github/workflows/{workflow}"
         and run["event"] in ("push", "workflow_dispatch")
         and run["conclusion"] == "success"
         and str(run["id"]) != own_run
         for run in runs
     )
+
+
+def checked_before(workflow: str) -> bool:
+    """Whether this run was started by a push of a commit that `workflow`
+    passed on before. Any other run was asked for, so it checks."""
+    if os.environ.get("GITHUB_EVENT_NAME") != "push":
+        return False
+    data = gh_api(f"repos/{REPO}/actions/runs?head_sha={git('rev-parse', 'HEAD')}&per_page=100") or {}
+    return passed_before(data.get("workflow_runs", []), os.environ.get("GITHUB_RUN_ID", ""), workflow)
+
+
+def write_outputs(**outputs: str) -> None:
+    """Hands values to the workflow's later jobs."""
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.writelines(f"{name}={value}\n" for name, value in outputs.items())
+
+
+def checked(args: argparse.Namespace) -> int:
+    before = str(checked_before(args.workflow)).lower()
+    print(f"{args.workflow} passed on this commit before: {before}")
+    write_outputs(checked=before)
+    return 0
 
 
 def plan(_: argparse.Namespace) -> int:
@@ -114,6 +139,8 @@ def plan(_: argparse.Namespace) -> int:
         release, why = True, "dry run: the release job runs but creates nothing"
     elif tag_exists(tag):
         release, why = False, f"{tag} already exists"
+    elif os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+        release, why = False, "the daily run never releases"
     elif not on_main:
         release, why = False, "not on main"
     elif forced:
@@ -122,15 +149,9 @@ def plan(_: argparse.Namespace) -> int:
         release, why = True, f"release commit: {subject!r}"
     else:
         release, why = False, f"not a release commit ({subject!r})"
-    checked = False
-    if release and not dry_run and not forced:
-        data = gh_api(f"repos/{REPO}/actions/runs?head_sha={git('rev-parse', 'HEAD')}&per_page=100") or {}
-        checked = passed_before(data.get("workflow_runs", []), os.environ.get("GITHUB_RUN_ID", ""))
-    print(f"version {version}; release: {str(release).lower()} ({why}); checked before: {str(checked).lower()}")
-    output = os.environ.get("GITHUB_OUTPUT")
-    if output:
-        with open(output, "a", encoding="utf-8") as handle:
-            handle.write(f"version={version}\nrelease={str(release).lower()}\nchecked={str(checked).lower()}\n")
+    before = str(checked_before("full-checks.yml")).lower()
+    print(f"version {version}; release: {str(release).lower()} ({why}); checked before: {before}")
+    write_outputs(version=version, release=str(release).lower(), checked=before)
     return 0
 
 
@@ -241,6 +262,8 @@ def self_test(_: argparse.Namespace) -> int:
     assert not passed_before([run], "7")
     for other in ({"event": "pull_request"}, {"conclusion": "failure"}, {"path": ".github/workflows/ci.yml"}):
         assert not passed_before([run | other], "8")
+    assert not passed_before([run], "8", "ci.yml")
+    assert passed_before([run | {"path": ".github/workflows/ci.yml@refs/heads/x"}], "8", "ci.yml")
     print("release.py self-test passed")
     return 0
 
@@ -249,6 +272,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("plan").set_defaults(func=plan)
+    c = sub.add_parser("checked")
+    c.add_argument("--workflow", required=True, help="file name of the workflow, such as ci.yml")
+    c.set_defaults(func=checked)
     w = sub.add_parser("wait")
     w.add_argument("--sha", required=True)
     w.add_argument("--exclude-run", default="")

@@ -1,6 +1,7 @@
 //! Save slots, and what happens to them when things go wrong.
 use quasar_storage::slots::{SaveInfo, Slots};
 use std::fs;
+use std::path::Path;
 
 fn slots() -> (tempfile::TempDir, Slots) {
     let folder = tempfile::tempdir().unwrap();
@@ -97,4 +98,196 @@ fn files_go_on_in_the_next_copy() {
     slots.delete("a").unwrap();
     let saved = slots.newest("b").unwrap().unwrap();
     assert_eq!(fs::read(saved.path.join("land/1.json")).unwrap(), b"hills");
+}
+
+/// A slot can be a folder that the game keeps other files in.
+#[test]
+fn files_of_the_game_stay() {
+    let (_folder, slots) = slots();
+    let world = slots.root().join("world");
+    let own = ["level.dat", "12/a", "000001/a", "000003/a", ".deleted-it/a"];
+    for file in own {
+        let file = world.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "mine").unwrap();
+    }
+    let all_there = || own.iter().all(|f| world.join(f).exists());
+    assert_eq!(slots.newest("world").unwrap(), None);
+    for text in ["one", "two", "three"] {
+        save(&slots, "world", "World", text, 1);
+        assert!(all_there());
+    }
+    assert_eq!(text(&slots, "world"), "three");
+
+    // Neither is a save, but both are from here.
+    let mut half = slots.begin("world", None).unwrap();
+    half.write("world.json", b"half").unwrap();
+    std::mem::forget(half);
+    fs::create_dir(world.join(".deleted-000002")).unwrap();
+    slots.delete("world").unwrap();
+    assert!(all_there());
+    assert_eq!(fs::read_dir(&world).unwrap().count(), own.len());
+    assert!(slots.list().unwrap().is_empty());
+    assert!(slots.delete("nothing").is_err());
+
+    save(&slots, "alone", "Alone", "one", 1);
+    slots.delete("alone").unwrap();
+    assert!(!slots.root().join("alone").exists());
+}
+
+#[test]
+fn a_format_cannot_write_over_the_files_that_make_a_save() {
+    let (_folder, slots) = slots();
+    let mut copy = slots.begin("a", None).unwrap();
+    for file in ["save.json", "Save.json", "unfinished"] {
+        assert!(copy.write(file, b"{}").is_err(), "{file}");
+    }
+}
+
+fn worlds() -> (tempfile::TempDir, Slots) {
+    let folder = tempfile::tempdir().unwrap();
+    let slots = Slots::new(folder.path()).in_place(".quasar");
+    fs::create_dir(folder.path().join("north")).unwrap();
+    fs::write(folder.path().join("north/level.dat"), "mine").unwrap();
+    (folder, slots)
+}
+
+/// Every file in a slot with its text, but for those of the save itself.
+fn all_files(slots: &Slots) -> Vec<(String, String)> {
+    fn add(folder: &Path, name: &str, all: &mut Vec<(String, String)>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            let name = format!("{name}{}", entry.file_name().display());
+            if entry.path().is_dir() {
+                add(&entry.path(), &format!("{name}/"), all);
+            } else if name != ".quasar/save.json" {
+                all.push((name, fs::read_to_string(entry.path()).unwrap()));
+            }
+        }
+    }
+    let mut all = Vec::new();
+    add(&slots.root().join("north"), "", &mut all);
+    all.sort();
+    all
+}
+
+fn commit(slots: &Slots, files: &[(&str, &str)], gone: &[&str]) {
+    let base = slots.newest("north").unwrap().map(|s| s.path);
+    let mut copy = slots.begin("north", base.as_deref()).unwrap();
+    for (file, text) in files {
+        copy.write(file, text.as_bytes()).unwrap();
+    }
+    copy.reuse_rest(|f| !gone.contains(&f)).unwrap();
+    copy.finish(SaveInfo::new("North"), 3).unwrap();
+}
+
+fn expect(slots: &Slots, files: &[(&str, &str)]) {
+    let files = files.iter().map(|(f, t)| ((*f).into(), (*t).into()));
+    assert_eq!(all_files(slots), files.collect::<Vec<_>>());
+}
+
+#[test]
+fn a_save_in_place() {
+    let (_folder, slots) = worlds();
+    assert_eq!(slots.newest("north").unwrap(), None);
+    commit(
+        &slots,
+        &[("a/1", "one"), ("a/2", "two"), ("picture.png", "p")],
+        &[],
+    );
+    let level = ("level.dat", "mine");
+    let picture = (".quasar/picture.png", "p");
+    expect(&slots, &[picture, ("a/1", "one"), ("a/2", "two"), level]);
+    let saved = slots.newest("north").unwrap().unwrap();
+    assert_eq!(fs::read(saved.picture().unwrap()).unwrap(), b"p");
+
+    // Only what changed is touched.
+    let time = || {
+        fs::metadata(saved.path.join("a/2"))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let before = time();
+    commit(&slots, &[("a/1", "new"), ("b/c/3", "three")], &[]);
+    assert_eq!(time(), before);
+    commit(&slots, &[], &["b/c/3"]);
+    expect(&slots, &[picture, ("a/1", "new"), ("a/2", "two"), level]);
+    assert!(!saved.path.join("b").exists());
+    assert_eq!(slots.list().unwrap().len(), 1);
+    assert_eq!(slots.copies("north").unwrap().len(), 1);
+
+    // A file of the game is not written over, and the save stays.
+    let mut copy = slots.begin("north", Some(&saved.path)).unwrap();
+    copy.write("level.dat", b"yours").unwrap();
+    assert!(copy.write(".quasar/save.json", b"").is_err());
+    copy.reuse_rest(|_| true).unwrap();
+    let e = copy.finish(SaveInfo::new("North"), 1).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    expect(&slots, &[picture, ("a/1", "new"), ("a/2", "two"), level]);
+
+    slots.copy("north", "south", "South").unwrap();
+    let south = slots.newest("south").unwrap().unwrap();
+    assert_eq!(fs::read(south.path.join("a/1")).unwrap(), b"new");
+    assert!(south.picture().is_some());
+
+    fs::write(saved.path.join("a/1"), "").unwrap();
+    assert!(slots.is_damaged("north").unwrap());
+    // Still the only one there is.
+    assert!(slots.newest("north").unwrap().is_some());
+    assert!(slots.check("north", "new").is_ok());
+    for bad in ["level.dat", ".quasar/x", "../x"] {
+        assert!(slots.check("north", bad).is_err(), "{bad}");
+    }
+    slots.delete("north").unwrap();
+    expect(&slots, &[level]);
+    slots.delete("south").unwrap();
+    assert!(!slots.root().join("south").exists());
+}
+
+/// Stopped after any number of steps, it is the save before or the new one.
+#[test]
+fn a_save_in_place_is_cut_short() {
+    let new = [("a/1", "new"), ("b/3", "three")];
+    for steps in 0..6 {
+        let (_folder, slots) = worlds();
+        commit(&slots, &[("a/1", "one"), ("a/2", "two")], &[]);
+        let north = slots.root().join("north");
+        let own = north.join(".quasar");
+        // Another slot gives what `next.json` says.
+        let (_other, done) = worlds();
+        commit(&done, &[("a/1", "one"), ("a/2", "two")], &[]);
+        commit(&done, &new, &["a/2"]);
+
+        let mut copy = slots.begin("north", Some(&north)).unwrap();
+        for (file, text) in new {
+            copy.write(file, text.as_bytes()).unwrap();
+        }
+        std::mem::forget(copy);
+        let to = own.join("next.json");
+        let step: [&dyn Fn(); 5] = [
+            &|| {
+                fs::copy(done.root().join("north/.quasar/save.json"), &to).unwrap();
+            },
+            &|| fs::rename(own.join("new/a/1"), north.join("a/1")).unwrap(),
+            &|| {
+                fs::create_dir(north.join("b")).unwrap();
+                fs::rename(own.join("new/b/3"), north.join("b/3")).unwrap();
+            },
+            &|| fs::remove_file(north.join("a/2")).unwrap(),
+            &|| fs::rename(&to, own.join("save.json")).unwrap(),
+        ];
+        step[..steps].iter().for_each(|step| step());
+
+        let level = ("level.dat", "mine");
+        let saved = slots.newest("north").unwrap().expect("one or the other");
+        if steps == 0 {
+            assert_eq!(saved.info.files.len(), 2);
+            commit(&slots, &[], &[]);
+            expect(&slots, &[("a/1", "one"), ("a/2", "two"), level]);
+        } else {
+            commit(&slots, &[], &[]);
+            expect(&slots, &[("a/1", "new"), ("b/3", "three"), level]);
+        }
+    }
 }

@@ -1,5 +1,6 @@
 //! What the files of a save look like.
 use super::sleep::Region;
+use quasar_ecs::prelude::GameUuid;
 #[cfg(feature = "voxel")]
 use quasar_voxel_world::live::VoxelChanges;
 use std::path::Path;
@@ -28,6 +29,8 @@ pub enum SavePart {
     Land { terrain: String, at: [i32; 2] },
     /// The plants that were changed there.
     Plants { terrain: String, at: [i32; 2] },
+    /// One thing that the game saves [itself](super::ThingSaves).
+    Thing { id: GameUuid },
 }
 
 impl SavePart {
@@ -48,6 +51,7 @@ impl SavePart {
                 format!("tiles/{}/{}.{}.json", map, at[0], at[1])
             }
             Self::Land { terrain, at } => format!("land/{terrain}/{}.{}.json", at[0], at[1]),
+            Self::Thing { id } => format!("things/{:x}.json", id.0),
             Self::Plants { terrain, at } => format!("plants/{terrain}/{}.{}.json", at[0], at[1]),
         }
     }
@@ -71,6 +75,10 @@ impl SavePart {
         let name = name.to_owned();
         match (kind, at) {
             ("blocks", Some(at)) => Some(Self::Blocks { world: name, at }),
+            ("things", None) => {
+                let id = GameUuid(u128::from_str_radix(&name, 16).ok()?);
+                Some(Self::Thing { id })
+            }
             ("tiles", at) => Some(Self::Tiles { map: name, at }),
             ("land", Some(at)) => Some(Self::Land { terrain: name, at }),
             ("plants", Some(at)) => Some(Self::Plants { terrain: name, at }),
@@ -265,6 +273,7 @@ mod tests {
                 terrain: "hill".into(),
                 at: [-2, 1],
             },
+            SavePart::Thing { id: GameUuid(30) },
         ] {
             assert_eq!(SavePart::of(&part.file()), Some(part));
         }

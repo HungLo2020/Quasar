@@ -134,7 +134,7 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
 | `Panel` | Stack/grid/absolute container; padding, clip, scroll | no |
 | `Label` | Literal/localized text; `Body`/`Heading`/`Small`/`Dim` | no |
 | `Button` | Keyboard activation or pointer release over original target → `Pressed(ActionId)` | yes |
-| `Slider` | Bounded/stepped float; drag and arrow keys → `Changed` | yes |
+| `Slider` | Bounded/stepped float; drag and arrow keys → `Changed` (see [Sliders](#sliders)) | yes |
 | `Checkbox` | Boolean toggle → `Changed(Bool)` | yes |
 | `Select` | One-of-many choice with a chevron; a click or Enter opens a drop-down of its options (mouse, arrows, Enter, Escape) → `Changed(UInt)`; `Ui::open_select`, `set_open_select`, `select_option_rect` | yes |
 | `Tabs` | One-of-many tab row → `Changed(UInt)` | yes |
@@ -237,6 +237,34 @@ geometry.
 most `lines` lines and ends in "…" when text is left over. `List` rows shorten
 the same way. For text a game draws itself, `shorten_text` and `shorten_lines`
 return the cut text.
+
+### Text that is too long for its widget
+
+A button, tab, checkbox or slider paints its text over its edge when it has no
+room. `Ui::set_text_overflow` changes that for one node:
+
+- `TextOverflow::slide(margin)` slides the text to its end and back inside the
+  widget. For another movement, `TextOverflow::Slide` takes a function from
+  seconds and the length that doesn't fit to how far the text has moved.
+- `TextOverflow::Shorten { margin }` cuts it and ends it in "…".
+
+Text that fits looks the same as without either. `Ui::next_change` counts a
+text that slides as something that moves.
+
+### Sliders
+
+`ThemeSprites` has pictures for the track and the handle in every state
+(`slider_track`, `slider_handle`) and the size of the handle
+(`slider_handle_size`). `Ui::set_slider` gives one slider `SliderOptions`:
+
+- `centered` shows only the label, in the middle. The game words it, such as
+  "Music: 50%", and sets it again with `Ui::set_text` when the value changes.
+- `keys: SliderKeys::WhileEditing { on_focus }` lets Left and Right move the
+  focus until Enter or Space starts editing. The same keys, or moving on, end it.
+  With `on_focus`, a click or Tab on the slider starts it too.
+  `Ui::slider_editing` tells which one is edited. Its handle has the focused
+  picture meanwhile, and before that the track has.
+- `key_step` is how far a key press moves the value. A drag still snaps to `step`.
 
 ### Reflowing grids
 

@@ -515,6 +515,8 @@ To show something else, change the component: `label.text = "Score 10".into()`,
 * A panel with `menu` takes over while it is shown: arrow keys, Tab, Enter and
   a gamepad work its controls, the mouse cursor is let go, and the game gets no
   input except Escape and the gamepad's Start.
+* On a page of sliders, `UiSlider.edit_first` lets the arrow keys move on until
+  Enter or Space is pressed on one. `key_step` is how far a key press moves it.
 * A click on the UI does not reach the game. `UiScreen` tells what is going on:
   `pointer_over()`, `typing()`, `menu()`.
 * Systems in the `Input` schedule that read input themselves run `after(UiSystems)`.

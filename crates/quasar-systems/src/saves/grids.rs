@@ -249,12 +249,37 @@ pub(super) fn name_grids(world: &mut World) {
         .filter(|(_, w)| w.whole)
         .map(|(e, _)| e)
         .collect();
-    let is_saved = |e: &Entity| {
-        let above = |e: &Entity| world.get::<ChildOf>(*e).map(ChildOf::parent);
-        super::name_in_save(world, *e).is_none()
-            && std::iter::successors(Some(*e), above).any(|e| world.get::<Persistent>(e).is_some())
-    };
+    let is_saved =
+        |e: &Entity| super::name_in_save(world, *e).is_none() && is_below_persistent(world, *e);
     let nameless: Vec<Entity> = nameless.into_iter().filter(is_saved).collect();
+    super::give_ids(world, nameless.into_iter());
+}
+
+fn is_below_persistent(world: &World, entity: Entity) -> bool {
+    let above = |e: &Entity| world.get::<ChildOf>(*e).map(ChildOf::parent);
+    std::iter::successors(Some(entity), above).any(|e| world.get::<Persistent>(e).is_some())
+}
+
+/// Whether it is a whole grid that is no part of the game's save: it is
+/// neither in a scene nor in something that is saved.
+pub(super) fn is_apart(world: &World, grid: Entity) -> bool {
+    world.get::<VoxelWorld>(grid).is_some_and(|w| w.whole)
+        && world.get::<crate::scenes::OfScene>(grid).is_none()
+        && !is_below_persistent(world, grid)
+}
+
+/// The same for the whole grids in one thing.
+pub(super) fn name_grids_in(world: &mut World, thing: Entity) {
+    let mut nameless = Vec::new();
+    let mut left = vec![thing];
+    while let Some(entity) = left.pop() {
+        if world.get::<VoxelWorld>(entity).is_some_and(|w| w.whole)
+            && super::name_in_save(world, entity).is_none()
+        {
+            nameless.push(entity);
+        }
+        left.extend(world.get::<Children>(entity).into_iter().flatten());
+    }
     super::give_ids(world, nameless.into_iter());
 }
 
