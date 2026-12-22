@@ -1337,10 +1337,11 @@ impl Editor {
                 let path = refs::clean_asset_path(&path)?;
                 let kind = Placeable::of(&path).ok_or_else(|| {
                     format!(
-                        "'{path}' can't be added to a scene: only models (.glb, .gltf), pictures (.png), sprite sheets (.sprites.json), tile maps (.tmj, .tilemap.json), effects (.particles.json) and scenes (.scene.json) can"
+                        "'{path}' can't be added to a scene: only models (.glb, .gltf), pictures (.png), sprite sheets (.sprites.json), tile maps (.tmj, .tilemap.json), effects (.particles.json), materials (.material.json) and scenes (.scene.json) can"
                     )
                 })?;
                 let mut plays = false;
+                let mut material = None;
                 let sprite = |w, h| {
                     let size = self.pictures.size(w, h);
                     let mut fields = json!({"image": path, "size": size});
@@ -1361,6 +1362,17 @@ impl Editor {
                         Some(("TileMap", fields))
                     }
                     Placeable::Particles => Some(("Particles", json!({"file": path}))),
+                    Placeable::Material => {
+                        if !self.schema.known("Material") {
+                            return Err(format!("this game has no Material for '{path}'"));
+                        }
+                        material = Some(json!({"file": path}));
+                        // White, to show the material as it is.
+                        Some((
+                            "Mesh",
+                            json!({"shape": "sphere", "color": [1.0, 1.0, 1.0, 1.0]}),
+                        ))
+                    }
                     Placeable::Sheet => {
                         let file = self.assets_root.join(&path);
                         let frame = std::fs::read(&file)
@@ -1435,6 +1447,14 @@ impl Editor {
                         id: id.clone(),
                         component: "Animation".into(),
                         value: self.schema.default_value("Animation").unwrap_or(json!({})),
+                    });
+                }
+                if let Some(fields) = material {
+                    let default = self.schema.default_value("Material");
+                    commands.push(EditCommand::SetComponent {
+                        id: id.clone(),
+                        component: "Material".into(),
+                        value: crate::choices::with_defaults(default.unwrap_or(json!({})), &fields),
                     });
                 }
                 // Models and pictures need a place to be drawn at.

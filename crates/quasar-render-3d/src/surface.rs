@@ -34,12 +34,23 @@ impl EmissiveMap {
         }
     }
 }
+/// How metallic, rough and open a [`ShadingModel::Realistic`] surface is,
+/// per texel, in the layout of glTF: openness (ambient occlusion) in red,
+/// roughness in green, metal in blue. It scales the material's own values.
+/// Not color data: never decoded. Sampled with the base texture's UVs.
+#[derive(Clone, Debug)]
+pub struct FinishMap {
+    pub texture_view: TextureView,
+    /// How much of the openness counts, from 0 to 1.
+    pub occlusion: f32,
+}
 #[derive(Clone, Debug)]
 pub struct SurfaceMaterial {
     pub lit: LitMaterial,
     pub normal_map: Option<NormalMap>,
     /// Per-texel glow: `lit.emissive` times this map.
     pub emissive_map: Option<EmissiveMap>,
+    pub finish_map: Option<FinishMap>,
     pub receives_shadows: bool,
     /// How it combines with what is behind it; `None` is
     /// [`BlendMode::Alpha`] for a transparent material and no blending for
@@ -52,6 +63,7 @@ impl From<LitMaterial> for SurfaceMaterial {
             lit,
             normal_map: None,
             emissive_map: None,
+            finish_map: None,
             receives_shadows: true,
             blend: None,
         }
@@ -148,6 +160,7 @@ impl SurfaceRenderState3D {
                 lit: Some(&d.material.lit),
                 normal: d.material.normal_map.as_ref(),
                 emissive: d.material.emissive_map.as_ref(),
+                finish: d.material.finish_map.as_ref(),
                 receives_shadows: d.material.receives_shadows,
                 blend: d.material.blend,
             })
@@ -183,6 +196,7 @@ impl SurfaceRenderState3D {
         if shadows.is_some_and(|s| s.records.len() > self.max_shadows)
             || materials.iter().any(|m| {
                 !m.lit.valid()
+                    || (m.finish_map.as_ref()).is_some_and(|f| !(0. ..=1.).contains(&f.occlusion))
                     || m.normal_map.as_ref().is_some_and(|n| {
                         !n.strength.is_finite()
                             || !(0. ..=8.).contains(&n.strength)

@@ -10,11 +10,20 @@ struct Sky {
     haze: vec4<f32>,       // w: how much haze covers the horizon
     cloud_bright: vec4<f32>, // w: how much clouds cover
     cloud_dark: vec4<f32>,   // w: number of bodies
-    light: vec4<f32>,      // toward the light; w: 1 if there is a picture
+    light: vec4<f32>,      // toward the light; w: 1 if there is a picture, plus 2 to decode
     drifted: vec4<f32>,    // clouds x, z; turn; brightness of the picture
     bodies: array<SkyBody, 6>,
 }
 
+// A color as it looks on a screen, as light if that is asked for. Brighter
+// ones than a screen has keep how much brighter they are.
+fn sky_decoded(color: vec3<f32>) -> vec3<f32> {
+    if sky.light.w < 1.5 { return color; }
+    let most = max(max(color.r, color.g), max(color.b, 1.0));
+    let c = max(color, vec3<f32>(0.0)) / most;
+    return most * mix(c / 12.92, pow((c + 0.055) / 1.055, vec3<f32>(2.4)), step(vec3<f32>(0.04045), c));
+}
+fn sky_has_picture() -> bool { return (u32(sky.light.w) & 1u) != 0u; }
 fn sky_hash2(p: vec2<f32>) -> f32 {
     var q = fract(vec3<f32>(p.xyx) * 0.1031);
     q += dot(q, q.yzx + 33.33);

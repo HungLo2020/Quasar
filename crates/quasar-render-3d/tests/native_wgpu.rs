@@ -94,6 +94,7 @@ fn native_lighting_normals_and_shadow_maps_change_expected_pixels() {
         ambient: [0.05; 3],
         lights: &lights,
         output_color_space: ColorSpace::Linear,
+        ..Default::default()
     };
     let baseline = target
         .render(&gpu, |gpu, target| {

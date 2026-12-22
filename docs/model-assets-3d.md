@@ -116,9 +116,10 @@ renderer, frame runner, asset server or GPU cache creation.
 `ModelUploadOptions` bounds mesh and texture payload bytes. The default material
 conversion rejects non-unlit PBR materials; choose `ClassicApproximation`
 explicitly to map base color, emission and approximate metallic/roughness
-response into classic surface shading. Metallic/roughness, emissive and occlusion
-texture maps are rejected by that adapter. Base and normal UV transforms must
-agree for its single-UV vertex path. This avoids silently advertising PBR support.
+response into classic surface shading: metallic/roughness maps count with their
+average, and occlusion maps are left out. `Realistic` keeps the materials as
+they are, with all maps, for [`ShadingModel::Realistic`](lighting-3d.md#realistic-materials).
+Maps with another UV transform than the base texture are left out.
 
 Opaque materials ignore sampled alpha; mask materials share cutoff/opacity with
 shadow casters; blend materials retain caller ordering and disable depth writes.

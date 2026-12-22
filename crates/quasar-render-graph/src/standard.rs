@@ -28,7 +28,8 @@ use quasar_components::render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Sprite, Text,
 };
 use quasar_components::{
-    DrawnTransforms, GlobalTransform, InLevel, MotionSystems, Preloads, SmoothMotion, ViewedLevel,
+    DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material, MotionSystems, Preloads,
+    SmoothMotion, ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -42,6 +43,7 @@ use std::sync::Arc;
 mod foliage;
 mod light2d;
 mod looks;
+mod material;
 mod models;
 mod objects;
 mod pack;
@@ -50,6 +52,7 @@ mod shadows;
 mod sky;
 mod sprites;
 mod steps;
+mod surroundings;
 mod terrain;
 mod tilemap;
 mod ui;
@@ -65,7 +68,7 @@ pub use pack::{PackFrame, extract_pack};
 pub use particles::{ParticleFrame, ParticleItem, extract_particles};
 pub use sky::{SkyFrame, extract_sky};
 pub use steps::{
-    SceneView, SeeThrough, ShadowMap, StandardFeature, StandardPart, StandardParts, Step,
+    SceneSky, SceneView, SeeThrough, ShadowMap, StandardFeature, StandardPart, StandardParts, Step,
     StepContext,
 };
 pub use terrain::{TerrainDrawing, TerrainFrame, TerrainItem, extract_terrains};
@@ -93,6 +96,8 @@ pub struct MeshItem {
     pub world: [[f32; 4]; 4],
     /// Where its animation is, for a model with an [`Animation`].
     pub animation: Option<AnimationState>,
+    /// What it is made of.
+    pub material: Option<Material>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -129,6 +134,8 @@ pub struct StandardFrame {
     pub sprites: Vec<SpriteItem>,
     pub lights: Vec<LightItem>,
     pub texts: Vec<TextItem>,
+    /// How the scene is lit, if as in the real world.
+    pub lighting: Option<Lighting3d>,
 }
 
 fn cols(g: &GlobalTransform) -> [[f32; 4]; 4] {
@@ -163,12 +170,14 @@ pub fn extract_standard(
             &GlobalTransform,
             &InLevel,
             Option<(&Animation, &AnimationState)>,
+            Option<&Material>,
         ),
         Shown,
     >,
     sprites: Query<(Entity, &Sprite, &GlobalTransform, &InLevel), Shown>,
     lights: Query<(Entity, &Light, &GlobalTransform, &InLevel)>,
     texts: Query<(Entity, &Text, &GlobalTransform, &InLevel), Shown>,
+    lighting: Query<(Entity, &Lighting3d, &InLevel)>,
     root: Res<AssetRoot>,
     mut sheets: ResMut<SpriteSheets>,
     sky: Res<SkyNow>,
@@ -197,8 +206,8 @@ pub fn extract_standard(
             }),
         meshes: meshes
             .iter()
-            .filter(|(_, _, g, l, _)| here(l) && has_size(g))
-            .map(|(e, m, g, _, animation)| MeshItem {
+            .filter(|(_, _, g, l, ..)| here(l) && has_size(g))
+            .map(|(e, m, g, _, animation, material)| MeshItem {
                 mesh: m.clone(),
                 world: cols(&at(e, g)),
                 animation: animation.map(|(a, state)| {
@@ -209,6 +218,7 @@ pub fn extract_standard(
                         AnimationState::at(a.clip.clone(), 0.0)
                     }
                 }),
+                material: material.cloned(),
             })
             .collect(),
         sprites: sprites
@@ -254,6 +264,11 @@ pub fn extract_standard(
                 world: cols(&at(e, g)),
             })
             .collect(),
+        lighting: lighting
+            .iter()
+            .filter(|(.., level)| here(level))
+            .min_by_key(|(e, ..)| *e)
+            .map(|(_, l, _)| *l),
     };
     // Query order is archetype order; draw in a stable order.
     frame.meshes.sort_by(|a, b| order(&a.world, &b.world));
@@ -647,8 +662,20 @@ fn camera_view(
     }
 }
 
-fn light_of(item: &LightItem) -> quasar_render_3d::Light {
+/// How a scene is lit, if as in the real world.
+fn lighting_of<'a>(snapshot: &'a crate::RenderSnapshot<'_>) -> Option<&'a Lighting3d> {
+    snapshot.get::<StandardFrame>()?.lighting.as_ref()
+}
+
+/// A light in the renderer's terms, in a scene that is lit as the real world
+/// is or not.
+fn light_of(item: &LightItem, realistic: bool) -> quasar_render_3d::Light {
     let l = item.light;
+    let attenuation = if realistic {
+        Attenuation::InverseSquare
+    } else {
+        Attenuation::Smooth
+    };
     let color = l.color.map(|c| c.max(0.0));
     let intensity = l.intensity.max(0.0);
     let range = l.range.max(0.01);
@@ -663,7 +690,7 @@ fn light_of(item: &LightItem) -> quasar_render_3d::Light {
             color,
             intensity,
             range,
-            attenuation: Attenuation::Smooth,
+            attenuation,
         },
         LightKind::Spot => {
             let outer = (l.angle.clamp(1.0, 179.0) / 2.0).to_radians();
@@ -675,7 +702,7 @@ fn light_of(item: &LightItem) -> quasar_render_3d::Light {
                 range,
                 inner_angle: outer * 0.8,
                 outer_angle: outer,
-                attenuation: Attenuation::Smooth,
+                attenuation,
                 cookie: LightCookie::NONE,
             }
         }

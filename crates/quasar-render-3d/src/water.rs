@@ -199,7 +199,7 @@ impl WaterRenderer {
             ],
         });
         let source = format!(
-            "{LIGHTING_WGSL}\n{SKY_WGSL}\n{}",
+            "{FULL_LIGHTING_WGSL}\n{SKY_WGSL}\n{}",
             include_str!("water.wgsl")
         );
         let one = |label, format| {

@@ -5,6 +5,8 @@ use super::*;
 pub const DEFAULT_LIT_FRAGMENT_SHADER: &str = concat!(
     "diagnostic(off, derivative_uniformity);\n",
     include_str!("lighting.wgsl"),
+    include_str!("octahedron.wgsl"),
+    include_str!("indirect.wgsl"),
     include_str!("surface_body.frag.wgsl")
 );
 
@@ -14,8 +16,20 @@ pub const DEFAULT_LIT_FRAGMENT_SHADER: &str = concat!(
 /// `lit_color`, `safe_normal`, sRGB helpers and `output_srgb`. Other
 /// renderers include it (after any `diagnostic` directive) and bind
 /// [`encode_lighting`] / [`ShadowBinding::records_bytes`] data so they light
-/// identically to render-3d meshes.
-pub const LIGHTING_WGSL: &str = include_str!("lighting.wgsl");
+/// identically to render-3d meshes, but for light from the surroundings:
+/// that needs [`FULL_LIGHTING_WGSL`].
+pub const LIGHTING_WGSL: &str = concat!(
+    include_str!("lighting.wgsl"),
+    include_str!("indirect_none.wgsl")
+);
+/// [`LIGHTING_WGSL`] with the light of an [`IndirectLight`](crate::IndirectLight):
+/// the sky and rooms mirrored in things, and bounced light. It has four more
+/// bindings in group 0, 24 to 27, which [`LitGroup`](crate::LitGroup) binds.
+pub const FULL_LIGHTING_WGSL: &str = concat!(
+    include_str!("lighting.wgsl"),
+    include_str!("octahedron.wgsl"),
+    include_str!("indirect.wgsl")
+);
 /// Group-0 binding of the lights storage buffer in [`LIGHTING_WGSL`].
 pub const LIGHTS_BINDING: u32 = 3;
 /// Group-0 binding of the shadow depth array.
@@ -353,7 +367,7 @@ pub fn encode_lighting(
 }
 
 /// Floats in the lights header before the light array.
-const LIGHT_HEADER_FLOATS: usize = 36;
+const LIGHT_HEADER_FLOATS: usize = 36 + crate::indirect::HEADER_FLOATS;
 
 /// [`encode_lighting`] with explicit fog and clustering options.
 pub fn encode_lighting_with(
@@ -380,12 +394,20 @@ pub fn encode_lighting_with(
     }
     let grid = cluster_lights(lighting.lights, camera.position, &options.clusters)?;
     let fog = options.fog;
-    let fog_color = fog.map_or([0.; 3], |f| f.color);
+    let light = |c| {
+        if lighting.decode_colors {
+            chosen_light(c)
+        } else {
+            c
+        }
+    };
+    let fog_color = light(fog.map_or([0.; 3], |f| f.color));
+    let ambient = light(lighting.ambient);
     let mut values = Vec::with_capacity(LIGHT_HEADER_FLOATS + 16 * (lighting.lights.len() + 1));
     values.extend([
-        lighting.ambient[0],
-        lighting.ambient[1],
-        lighting.ambient[2],
+        ambient[0],
+        ambient[1],
+        ambient[2],
         0.,
         camera.position[0],
         camera.position[1],
@@ -394,7 +416,7 @@ pub fn encode_lighting_with(
         lighting.lights.len() as f32,
         f32::from(lighting.output_color_space == ColorSpace::Srgb),
         f32::from(grid.is_some()),
-        0.,
+        f32::from(lighting.decode_colors),
         fog_color[0],
         fog_color[1],
         fog_color[2],
@@ -440,8 +462,12 @@ pub fn encode_lighting_with(
         ]),
         None => values.extend([0., 0., 0., 1., 0., 0., 0., 0.]),
     }
-    for light in lighting.lights {
-        values.extend(light.encoded()?);
+    values.extend(crate::indirect::header(lighting.indirect));
+    for l in lighting.lights {
+        let mut record = l.encoded()?;
+        let color = light([record[8], record[9], record[10]]);
+        record[8..11].copy_from_slice(&color);
+        values.extend(record);
     }
     if let Some(grid) = grid {
         let globals = grid.globals.len() as u32;
@@ -485,17 +511,22 @@ pub enum ShadingModel {
     /// Cel shading: light quantised into [`ToonSettings::bands`] with a
     /// hard specular highlight and an optional rim.
     Toon,
+    /// Physically based: [`LitMaterial::metallic`] and
+    /// [`LitMaterial::roughness`] decide how it shines. The metallic and
+    /// roughness model of glTF, with GGX highlights.
+    Realistic,
 }
 
 impl ShadingModel {
     /// The value lit shaders read (0 unlit, 1 diffuse, 2 Blinn-Phong,
-    /// 3 toon).
+    /// 3 toon, 4 realistic).
     pub const fn code(self) -> f32 {
         match self {
             Self::Unlit => 0.,
             Self::Diffuse => 1.,
             Self::BlinnPhong => 2.,
             Self::Toon => 3.,
+            Self::Realistic => 4.,
         }
     }
 }
@@ -806,6 +837,13 @@ pub struct Lighting<'a> {
     pub lights: &'a [Light],
     /// Use Linear for HDR/composition targets; encode only the final display pass.
     pub output_color_space: ColorSpace,
+    /// Light, ambient and fog colors are as they look on a screen
+    /// ([`chosen_light`] decodes them), and so are the colors of what else a
+    /// pass draws, as far as its own documentation says so.
+    pub decode_colors: bool,
+    /// Light from the sky, from rooms and bounced off the scene, in place of
+    /// `ambient`. Passes that can't show it use `ambient`.
+    pub indirect: Option<&'a crate::IndirectLight>,
 }
 impl Default for Lighting<'_> {
     fn default() -> Self {
@@ -813,8 +851,24 @@ impl Default for Lighting<'_> {
             ambient: [0.03; 3],
             lights: &[],
             output_color_space: ColorSpace::Linear,
+            decode_colors: false,
+            indirect: None,
         }
     }
+}
+/// The light of a color as it looks on a screen (sRGB). Brighter ones than a
+/// screen has keep how much brighter they are.
+pub fn chosen_light(color: [f32; 3]) -> [f32; 3] {
+    let most = color.into_iter().fold(1f32, f32::max);
+    color.map(|c| {
+        let c = c.max(0.) / most;
+        let light = if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        };
+        light * most
+    })
 }
 /// Classic material parameters. Base tint, emissive and specular colors are linear.
 /// Texture decoding is explicit; alpha is never gamma-corrected.
@@ -824,6 +878,13 @@ pub struct LitMaterial {
     pub shading: ShadingModel,
     pub specular: [f32; 3],
     pub shininess: f32,
+    /// [`ShadingModel::Realistic`]: 1 is bare metal, 0 anything else.
+    pub metallic: f32,
+    /// [`ShadingModel::Realistic`]: 0 is a mirror, 1 is chalk.
+    pub roughness: f32,
+    /// [`ShadingModel::Realistic`]: how much of light from straight ahead is
+    /// mirrored where there is no metal. Most things: 0.04.
+    pub reflectance: f32,
     pub emissive: [f32; 3],
     pub alpha_cutoff: f32,
     pub texture_color_space: ColorSpace,
@@ -835,17 +896,26 @@ impl LitMaterial {
             shading: ShadingModel::BlinnPhong,
             specular: [0.2; 3],
             shininess: 32.,
+            metallic: 0.,
+            roughness: 0.6,
+            reflectance: 0.04,
             emissive: [0.; 3],
             alpha_cutoff: 0.,
             texture_color_space: ColorSpace::Linear,
         }
     }
     pub(crate) fn parameters(&self) -> [f32; 12] {
+        let shine = if self.shading == ShadingModel::Realistic {
+            [self.metallic, self.roughness, self.reflectance, 0.]
+        } else {
+            let [r, g, b] = self.specular;
+            [r, g, b, self.shininess]
+        };
         [
-            self.specular[0],
-            self.specular[1],
-            self.specular[2],
-            self.shininess,
+            shine[0],
+            shine[1],
+            shine[2],
+            shine[3],
             self.emissive[0],
             self.emissive[1],
             self.emissive[2],
@@ -861,7 +931,11 @@ impl LitMaterial {
         ]
     }
     pub(crate) fn valid(&self) -> bool {
+        let part = |v: f32| (0. ..=1.).contains(&v);
         positive_rgb(self.specular)
+            && part(self.metallic)
+            && part(self.roughness)
+            && part(self.reflectance)
             && positive_rgb([self.base.tint[0], self.base.tint[1], self.base.tint[2]])
             && (0. ..=1.).contains(&self.base.tint[3])
             && positive_rgb(self.emissive)
@@ -1018,11 +1092,13 @@ impl LitRenderState3D {
         self.core.outputs = outputs;
         Ok(())
     }
+    /// The lights of the next pass; what is around goes with them.
     pub(crate) fn light_bytes(
-        &self,
+        &mut self,
         camera: LitCamera3D,
         lighting: Lighting<'_>,
     ) -> GraphicsResult<Vec<u8>> {
+        self.core.around = lighting.indirect.map(crate::indirect::views);
         encode_lighting_with(camera, lighting, self.max_lights, &self.options)
     }
     /// Fog for every later pass of this state (opaque and transparent):
@@ -1093,6 +1169,7 @@ impl LitRenderState3D {
                 lit: Some(&d.material),
                 normal: None,
                 emissive: None,
+                finish: None,
                 receives_shadows: false,
                 blend: None,
             })

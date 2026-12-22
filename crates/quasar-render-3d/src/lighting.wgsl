@@ -4,7 +4,12 @@
 // by render-3d's lit/surface shader and by other renderers (voxels) so every
 // pass lights identically.
 //
-// `Lights.info`: x = light count, y = encode sRGB, z = clustered, w = unused.
+// `Lights.info`: x = light count, y = encode sRGB, z = clustered, w = 1 when
+// colors that people chose (`chosen_color`) are decoded to linear light.
+// `indirect`: x = 1 when light comes from the surroundings instead of
+// `ambient`, y its strength, z that of reflections, w = 1 when solid things
+// write how much of their light is ambient as alpha (`solid_alpha`).
+// What reads those is in `indirect_none.wgsl` or `indirect.wgsl`.
 // `fog`: rgb colour, a = enabled; `fogRange`: x start, y end (metres from the
 // eye), z distance fog on. `fogHeight`: x base height, y density, z falloff,
 // w scattering. `toon`: x bands, y softness, z rim, w shaft steps.
@@ -18,7 +23,11 @@
 // (start word, count) pair, then the index lists. Fragments outside the grid
 // shade every light, so clustering never changes the result.
 struct Light { positionKind: vec4<f32>, directionRange: vec4<f32>, colorIntensity: vec4<f32>, coneAttenuation: vec4<f32> }
-struct Lights { ambient: vec4<f32>, eye: vec4<f32>, info: vec4<f32>, fog: vec4<f32>, fogRange: vec4<f32>, fogHeight: vec4<f32>, toon: vec4<f32>, clusterOrigin: vec4<f32>, clusterDims: vec4<f32>, lights: array<Light> }
+// A box with a picture of its surroundings: rows of the matrix into the box
+// (-1 to 1), where the picture was taken (w: its layer), and one over how far
+// inside the edges it fades in (w: strength).
+struct Room { inside: array<vec4<f32>, 3>, place: vec4<f32>, fade: vec4<f32> }
+struct Lights { ambient: vec4<f32>, eye: vec4<f32>, info: vec4<f32>, fog: vec4<f32>, fogRange: vec4<f32>, fogHeight: vec4<f32>, toon: vec4<f32>, clusterOrigin: vec4<f32>, clusterDims: vec4<f32>, indirect: vec4<f32>, bounce: array<vec4<f32>, 3>, roomInfo: vec4<f32>, rooms: array<Room, 8>, lights: array<Light> }
 struct Shadow { viewProjection: mat4x4<f32>, settings: vec4<f32>, sampling: vec4<f32> }
 struct Shadows { info: vec4<f32>, maps: array<Shadow> }
 @group(0) @binding(3) var<storage,read> lighting: Lights;
@@ -31,6 +40,46 @@ fn safe_normal(v:vec3<f32>) -> vec3<f32> {
 }
 fn decode_srgb(c:vec3<f32>)->vec3<f32> {return mix(c/12.92,pow((c+0.055)/1.055,vec3<f32>(2.4)),step(vec3<f32>(0.04045),c));}
 fn encode_srgb(value:vec3<f32>)->vec3<f32> {let c=max(value,vec3<f32>(0.));return mix(c*12.92,1.055*pow(c,vec3<f32>(1./2.4))-0.055,step(vec3<f32>(0.0031308),c));}
+// A color as someone chose it on a screen, as light.
+fn decodes_colors()->bool {return lighting.info.w>0.5;}
+fn chosen_color(c:vec3<f32>)->vec3<f32> {if !decodes_colors() {return c;}return decode_srgb(max(c,vec3<f32>(0.)));}
+// How much of the light of the last `lit_surface` was ambient.
+var<private> ambient_share: f32 = 1.;
+// The alpha of a solid thing.
+fn solid_alpha()->f32 {if lighting.indirect.w<0.5 {return 1.;}return ambient_share;}
+fn brightness(c:vec3<f32>)->f32 {return dot(c,vec3<f32>(0.2126,0.7152,0.0722));}
+// How much of light from everywhere a surface mirrors: factors of its
+// reflectance and of white (Karis, "Physically Based Shading on Mobile").
+fn mirrored_share(roughness:f32,n_dot_v:f32)->vec2<f32> {
+    let r=roughness*vec4<f32>(-1.,-0.0275,-0.572,0.022)+vec4<f32>(1.,0.0425,1.04,-0.04);
+    let a=min(r.x*r.x,exp2(-9.28*n_dot_v))*r.x+r.y;
+    return vec2<f32>(-1.04,1.04)*a+r.zw;
+}
+// The part of light from all around that is mirrored.
+fn mirrored_part(specular:vec4<f32>,n_dot_v:f32)->vec3<f32> {
+    let share=mirrored_share(clamp(specular.a,0.,1.),n_dot_v);
+    // What a rough surface sends to itself comes out later.
+    return (specular.rgb*share.x+share.y)*(1.+specular.rgb*(1./max(share.x+share.y,0.1)-1.));
+}
+// The part that never gets to the color below: what a plastic mirrors.
+fn kept_out(specular:vec4<f32>,n_dot_v:f32)->vec3<f32> {
+    return mirrored_part(vec4<f32>(min(specular.rgb,vec3<f32>(0.08)),specular.a),n_dot_v);
+}
+// GGX highlight for `specular` = reflectance at right angles and roughness,
+// in units where a white matte surface facing the light gives 1.
+fn glossy(n:vec3<f32>,l:vec3<f32>,view:vec3<f32>,specular:vec4<f32>)->array<vec3<f32>,2> {
+    let h=safe_normal(l+view);let nl=clamp(dot(n,l),0.,1.);let nv=max(dot(n,view),1e-3);
+    let nh=clamp(dot(n,h),0.,1.);let lh=clamp(dot(l,h),0.,1.);
+    let roughness=clamp(specular.a,0.045,1.);let a=roughness*roughness;let a2=a*a;
+    let d=nh*nh*(a2-1.)+1.;let spread=a2/(d*d);
+    let shade=0.5/max(nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2),1e-5);
+    let glance=pow(1.-lh,5.)*clamp(50.*specular.g,0.,1.);
+    let f=mix(specular.rgb,vec3<f32>(1.),glance);
+    let lost=mix(min(specular.rgb,vec3<f32>(0.08)),vec3<f32>(1.),glance);
+    let share=mirrored_share(roughness,nv);
+    let again=1.+specular.rgb*(1./max(share.x+share.y,0.1)-1.);
+    return array<vec3<f32>,2>(f*spread*shade*nl*again,lost);
+}
 fn shadow_visibility(light_index:i32,n:vec3<f32>,position:vec3<f32>,receives:bool)->f32 {
     if !receives {return 1.;}
     for(var j=0;j<i32(shadows.info.x);j++) {
@@ -117,7 +166,7 @@ fn light_response(i:i32,base:vec3<f32>,n:vec3<f32>,geometric_normal:vec3<f32>,po
     }
     let diffuse=max(dot(n,l),0.);
     let radiance=light.colorIntensity.rgb*light.colorIntensity.a;
-    if shading>2.5 {
+    if shading>2.5 && shading<3.5 {
         // Toon: quantise the light reaching the surface (diffuse, falloff
         // and shadow together) so shadows fall on band edges too.
         let amount=diffuse*attenuation*shadow_visibility(i,geometric_normal,position,receives);
@@ -128,18 +177,36 @@ fn light_response(i:i32,base:vec3<f32>,n:vec3<f32>,geometric_normal:vec3<f32>,po
         }
         return response;
     }
+    if shading>3.5 {
+        if diffuse<=0. {return vec3<f32>(0.);}
+        let shine=glossy(n,l,view,specular);
+        return (base*(1.-shine[1])*diffuse+shine[0])*radiance*attenuation*shadow_visibility(i,geometric_normal,position,receives);
+    }
     var response=base*diffuse;
     if shading>1.5 && diffuse>0. {response+=specular.rgb*pow(max(dot(n,safe_normal(l+view)),0.),specular.a);}
     return response*radiance*attenuation*shadow_visibility(i,geometric_normal,position,receives);
 }
 // Forward shading of `base` at `position` with shading normal `n` and
 // geometric normal `geometric_normal` (for shadow bias). `shading`: 0 unlit,
-// 1 diffuse, 2 Blinn-Phong, 3 toon; `specular` = rgb + shininess.
+// 1 diffuse, 2 Blinn-Phong, 3 toon, 4 realistic; `specular` = rgb +
+// shininess, or for 4 reflectance + roughness, with `base` only what is matte.
 fn lit_color(base:vec3<f32>,n:vec3<f32>,geometric_normal:vec3<f32>,position:vec3<f32>,shading:f32,specular:vec4<f32>,receives:bool)->vec3<f32> {
+    return lit_surface(base,n,geometric_normal,position,shading,specular,receives,1.);
+}
+// `lit_color` where only the part `open` of light from around arrives.
+fn lit_surface(base:vec3<f32>,n:vec3<f32>,geometric_normal:vec3<f32>,position:vec3<f32>,shading:f32,specular:vec4<f32>,receives:bool,open:f32)->vec3<f32> {
+    ambient_share=0.;
     if shading<=0.5 {return base;}
     let view=safe_normal(lighting.eye.xyz-position);
-    var result=base*lighting.ambient.rgb;
-    if shading>2.5 && lighting.toon.z>0. {
+    let around=light_around(base,n,geometric_normal,position,view,shading,specular,open);
+    let result=around+direct_light(base,n,geometric_normal,position,view,shading,specular,receives);
+    ambient_share=clamp(brightness(around)/max(brightness(result),1e-5),0.,1.);
+    return result;
+}
+// What all lights add up to.
+fn direct_light(base:vec3<f32>,n:vec3<f32>,geometric_normal:vec3<f32>,position:vec3<f32>,view:vec3<f32>,shading:f32,specular:vec4<f32>,receives:bool)->vec3<f32> {
+    var result=vec3<f32>(0.);
+    if shading>2.5 && shading<3.5 && lighting.toon.z>0. {
         result+=base*lighting.toon.z*smoothstep(0.55,0.8,1.-max(dot(n,view),0.));
     }
     if lighting.info.z>0.5 {
@@ -234,7 +301,7 @@ fn scatter_light(i:i32,position:vec3<f32>,dither:f32,optical_depth:f32)->vec3<f3
 // Fog over a lit colour (linear, before any sRGB encode).
 fn apply_fog(color:vec3<f32>,position:vec3<f32>)->vec3<f32> {
     if lighting.fog.a<0.5 {return color;}
-    let f=fog_amount(position);
+    let f=fog_amount(position);ambient_share*=1.-f;
     var result=mix(color,lighting.fog.rgb,f);
     let scattering=lighting.fogHeight.w;
     if scattering>0. && f>1e-4 {

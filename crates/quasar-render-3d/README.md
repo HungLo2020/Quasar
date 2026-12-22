@@ -54,6 +54,7 @@ let prepared = renderer.prepare(
     Lighting {
         ambient: [0.03, 0.04, 0.06], lights: &lights,
         output_color_space: ColorSpace::Linear,
+        ..Default::default()
     },
     &[LitDraw3D {
         mesh: &mesh, model: Mat4::IDENTITY,
@@ -74,6 +75,12 @@ See [3D lighting architecture](../../docs/lighting-3d.md) for shader extension,
 color space, bounded resources, depth transitions, validation and the staged
 capability matrix. [Nightwatch](../../examples/nightwatch/README.md) demonstrates
 lit world/weapon passes, native GPU passes and a 2D HUD on one device/frame.
+
+## Realistic materials
+
+`ShadingModel::Realistic` shades metal and roughness as they are in the real world, per pixel with a `FinishMap`.
+`SurroundingsRenderer` turns a sky, or a cube picture of a room, into soft light and reflections for
+`Lighting::indirect`. See [realistic materials](../../docs/lighting-3d.md#realistic-materials).
 
 ## Optional shadows and normal maps
 

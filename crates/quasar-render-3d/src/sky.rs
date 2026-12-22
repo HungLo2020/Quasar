@@ -50,6 +50,9 @@ pub struct SkyScene {
     pub turn: f32,
     /// How bright the picture is, if [`SkyRenderer::set_picture`] gave one.
     pub picture_light: f32,
+    /// The colors are as they look on a screen, and it is drawn as light
+    /// ([`chosen_light`]).
+    pub decode_colors: bool,
 }
 
 impl SkyScene {
@@ -66,7 +69,10 @@ impl SkyScene {
             with(self.haze, self.covered.clamp(0.0, 1.0)),
             with(self.cloud_colors[0], self.clouds.clamp(0.0, 1.0)),
             with(self.cloud_colors[1], count as f32),
-            with(self.light.to_array(), f32::from(u8::from(picture))),
+            with(
+                self.light.to_array(),
+                f32::from(u8::from(picture)) + if self.decode_colors { 2.0 } else { 0.0 },
+            ),
             [
                 self.drifted[0],
                 self.drifted[1],
@@ -242,6 +248,11 @@ impl SkyRenderer {
     pub fn set_picture(&mut self, gpu: &Gpu, picture: Option<Pixels<'_>>) -> GraphicsResult<()> {
         self.picture = picture.map(|p| one_picture(gpu, p)).transpose()?;
         Ok(())
+    }
+
+    /// The picture it draws, if it has one.
+    pub fn picture(&self) -> Option<&TextureView> {
+        self.picture.as_ref()
     }
 
     pub fn draw(

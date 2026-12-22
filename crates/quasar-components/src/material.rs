@@ -1,0 +1,162 @@
+//! What things are made of, and light as in the real world.
+use crate::Transform;
+use crate::look::ToneCurve;
+use quasar_ecs::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// The end of the name of a material's file, a [`MaterialFile`].
+pub const MATERIAL: &str = ".material.json";
+
+/// What a [`Mesh`](crate::Mesh) is made of: metal or not, polished or rough,
+/// with the bumps and patterns of its pictures. Its color and picture are the
+/// mesh's.
+///
+/// In a scene with [`Lighting3d`] materials look as in the real world.
+/// Without it, one roughness and metal for the whole thing comes near.
+///
+/// A glTF model has materials of its own; this changes them all.
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Material {
+    /// A [`MaterialFile`] in the asset folder (`.material.json`), for a
+    /// material that several things share. What is below doesn't count then.
+    pub file: String,
+    /// 1 is bare metal, 0 is anything else. In between is for dust and rust.
+    pub metal: f32,
+    /// 0 is a mirror, 0.3 is polished, 1 is chalk.
+    pub roughness: f32,
+    /// A picture of bumps (a normal map, as OpenGL and glTF have them).
+    pub normal_map: String,
+    /// How high the bumps look, up to 8.
+    pub normal_strength: f32,
+    /// How rough each place is: a gray picture, or the green in one that
+    /// holds several maps. Scales `roughness`, so set that to 1 for what the
+    /// picture says.
+    pub roughness_map: String,
+    /// Where there is metal: a gray picture, or the blue in one that holds
+    /// several maps. Scales `metal`.
+    pub metal_map: String,
+    /// Where little light gets, such as creases: a gray picture, or the red
+    /// in one that holds several maps.
+    pub occlusion_map: String,
+    /// Where and in which color it glows. Scales the mesh's `emissive`.
+    pub glow_map: String,
+    /// How often its pictures repeat across a shape, each way.
+    pub tiles: [f32; 2],
+    /// Leaves out what is less opaque than this, from 0 to 1: 0.5 for leaves
+    /// and fences.
+    pub cutout: f32,
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Self {
+            file: String::new(),
+            metal: 0.0,
+            roughness: 0.6,
+            normal_map: String::new(),
+            normal_strength: 1.0,
+            roughness_map: String::new(),
+            metal_map: String::new(),
+            occlusion_map: String::new(),
+            glow_map: String::new(),
+            tiles: [1.0; 2],
+            cutout: 0.0,
+        }
+    }
+}
+
+impl Material {
+    /// Bare metal in the mesh's color.
+    pub fn metal(roughness: f32) -> Self {
+        Self {
+            metal: 1.0,
+            roughness,
+            ..Self::default()
+        }
+    }
+
+    /// Something that isn't metal: plastic, wood, stone.
+    pub fn rough(roughness: f32) -> Self {
+        Self {
+            roughness,
+            ..Self::default()
+        }
+    }
+
+    /// The material in a file.
+    pub fn file(path: impl Into<String>) -> Self {
+        Self {
+            file: path.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A material that several things share, in a readable `.material.json` in
+/// the asset folder: the fields of [`Material`], and the color and picture.
+///
+/// ```
+/// let oak: quasar_components::MaterialFile = serde_json::from_str(
+///     r#"{ "texture": "oak.png", "normal_map": "oak_bumps.png", "roughness": 0.7 }"#,
+/// ).unwrap();
+/// assert_eq!(oak.material.roughness, 0.7);
+/// ```
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaterialFile {
+    /// Multiplies the color of the mesh.
+    pub color: [f32; 4],
+    /// For meshes without a picture of their own.
+    pub texture: String,
+    /// Adds to the light the mesh gives off.
+    pub emissive: [f32; 3],
+    #[serde(flatten)]
+    pub material: Material,
+}
+
+impl Default for MaterialFile {
+    fn default() -> Self {
+        Self {
+            color: [1.0; 4],
+            texture: String::new(),
+            emissive: [0.0; 3],
+            material: Material::default(),
+        }
+    }
+}
+
+/// Lights a 3D scene as in the real world. There is one for the whole scene,
+/// on any entity; without it the scene is drawn in the classic, simpler way.
+///
+/// * [`Material`]s and glTF models show metal, roughness and all their maps.
+/// * Light comes from all around: the [`Sky`](crate::Sky) lights what faces
+///   it and mirrors in smooth things. Without a sky, light and reflections
+///   are the camera's `ambient`.
+/// * Light adds up as it does in the world, and what is too bright for the
+///   screen fades to white.
+/// * Lamps get weaker with the square of the distance: their `intensity` is
+///   how bright they are one unit away. A lamp for a room needs around 5 to
+///   20.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
+#[serde(default)]
+pub struct Lighting3d {
+    /// How strong the light from all around is.
+    pub sky_light: f32,
+    /// How strongly smooth things mirror what is around them.
+    pub reflections: f32,
+    /// How bright colors are fit to the screen. A [`Look`](crate::Look) with
+    /// a curve of its own wins.
+    pub tone: ToneCurve,
+}
+
+impl Default for Lighting3d {
+    fn default() -> Self {
+        Self {
+            sky_light: 1.0,
+            reflections: 1.0,
+            tone: ToneCurve::Natural,
+        }
+    }
+}

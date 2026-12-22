@@ -95,12 +95,15 @@ fn grown(in: In, kind: Kind) -> f32 {
     out.normal = turned(turn, in.normal);
     // No two are of quite the same color.
     let own = in.from_own.y;
-    var color = in.color.rgb * kind.color.rgb;
+    // With a picture, the color of the shape only tints it.
+    var own_color = in.color.rgb;
+    if in.look < 0x10000u { own_color = chosen_color(own_color); }
+    var color = own_color * chosen_color(kind.color.rgb);
     if (in.look & 0x100u) != 0u {
         let which = i32(own * 97.0) % 5;
-        color = in.color.rgb * array<vec3<f32>, 5>(
+        color = own_color * chosen_color(array<vec3<f32>, 5>(
             vec3<f32>(0.85, 0.85, 0.8), vec3<f32>(0.85, 0.55, 0.04), vec3<f32>(0.7, 0.05, 0.06),
-            vec3<f32>(0.3, 0.12, 0.65), vec3<f32>(0.8, 0.25, 0.45))[which];
+            vec3<f32>(0.3, 0.12, 0.65), vec3<f32>(0.8, 0.25, 0.45))[which]);
     } else if in.look < 0x10000u {
         let warm = fract(own * 13.7);
         color *= mix(vec3<f32>(0.78, 0.85, 0.8), vec3<f32>(1.3, 1.12, 0.9), warm);
@@ -128,5 +131,6 @@ fn picture(in: Out) -> vec4<f32> {
     var normal = normalize(in.normal);
     if !front && (in.look & 0x200u) != 0u { normal = -normal; }
     let lit = lit_color(color.rgb, normal, normal, in.position, 1.0, vec4<f32>(0.0), true);
-    return vec4<f32>(apply_fog(lit, in.position), 1.0);
+    let color_out = apply_fog(lit, in.position);
+    return vec4<f32>(color_out, solid_alpha());
 }

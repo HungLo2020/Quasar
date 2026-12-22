@@ -1979,6 +1979,7 @@ impl VoxelRenderer {
                         ambient: [0.0; 3],
                         lights: &[],
                         output_color_space: ColorSpace::Linear,
+                        ..Default::default()
                     },
                     self.config.max_lights,
                     &options,

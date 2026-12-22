@@ -30,6 +30,8 @@ pub enum Placeable {
     TileMap,
     /// Particle effects (`.particles.json`): a node with `Particles`.
     Particles,
+    /// A material (`.material.json`): a ball with a `Material`.
+    Material,
 }
 
 impl Placeable {
@@ -48,6 +50,8 @@ impl Placeable {
             Some(Self::TileMap)
         } else if path.ends_with(".particles.json") {
             Some(Self::Particles)
+        } else if path.ends_with(".material.json") {
+            Some(Self::Material)
         } else {
             None
         }
@@ -176,7 +180,9 @@ pub fn model_triangles(path: &Path) -> Result<Vec<[[f32; 3]; 3]>, String> {
             }
         };
         order
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| Some([*points.get(t[0])?, *points.get(t[1])?, *points.get(t[2])?]))
             .collect()
     };

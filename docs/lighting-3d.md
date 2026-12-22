@@ -44,8 +44,7 @@ retain their shader behavior, 160-byte draw payload and no light-buffer cost.
 
 Normal maps and directional/spotlight shadow maps are available through the
 additive [surface/shadow path](shadows-3d.md), leaving this lit ABI unchanged.
-Authored tangents, metallic/roughness PBR, lightmaps/probes, HDR exposure/tonemapping,
-clustered assignment and postprocessing remain future stages. This milestone does not add dynamic 2D lighting. The optional fragment
+[Realistic materials](#realistic-materials) are one more shading model. This milestone does not add dynamic 2D lighting. The optional fragment
 shader extension allows custom shading now; custom resource layouts or additional
 passes use direct GAL composition instead of being silently forced into the
 built-in material layout.
@@ -112,12 +111,33 @@ Lit and surface shading share the same WGSL binding layout:
 | 4 / 20 | Normal texture / sampler |
 | 5 / 21 | Shadow depth array / comparison sampler |
 | 6 | Shadow header and six-vec4 records |
+| 22, 23 | Glow texture; finish texture (openness, roughness, metal) |
+| 24 / 25 | Surroundings, an array of octahedral pictures / sampler |
+| 26, 27 | Bounced light and how far it sees |
 | 7 | Draw storage, 208 bytes per lit/surface instance |
 
 Vertex outputs are UV (location 0), world position (1), normal (2), and flat
 instance index (7). Fragment output is location 0. The checked-in WGSL is the
 authoritative resource/record interface. There is no runtime GLSL rewriting or
 Shaderc compilation. [Migration](history/native-wgpu-migration.md) describes native APIs.
+
+## Realistic materials
+
+`ShadingModel::Realistic` is GGX with metal and roughness, for `LitRenderState3D` and `SurfaceRenderState3D`:
+
+- `LitMaterial::metallic`, `roughness` and `reflectance` replace `specular` and `shininess`. A `FinishMap` on a
+  `SurfaceMaterial` has them for each pixel, with openness; `finish_image` packs separate pictures into one.
+- `Lighting::indirect` is light from all around, an `IndirectLight`. `SurroundingsRenderer` makes it of a `SkyScene` (or of
+  an even color), and `room` of a cube picture for reflections indoors: rougher and rougher copies, and the soft
+  light. Without it, `ambient` is the same from every side.
+- `Lighting::decode_colors` takes the ambient light, the lights, the fog, and the colors in landscapes, plants, water and
+  sky as they look on a screen, and shades in linear light. Finish such a picture with `OutputEncoding::Srgb`.
+  `chosen_light` converts a color of yours.
+- `Tonemap::Neutral` leaves what a screen can show as it is and only fits in what is brighter.
+- `FULL_LIGHTING_WGSL` has all of it for your own shaders. `LIGHTING_WGSL` has the same functions without the
+  bindings 24 to 27, with even ambient light.
+
+The [standard renderer](realistic-lighting.md) does this with two components.
 
 ## Validation
 

@@ -69,6 +69,7 @@ made on.
 
 **Rendering and UI:** [indexed 2D rendering and tilemaps](retro-rendering.md),
 [instancing and visibility](render-submission.md),
+[realistic materials and light](realistic-lighting.md),
 [3D lighting and materials](lighting-3d.md), [shadows](shadows-3d.md),
 [3D effects](effects-3d.md), [models](model-assets-3d.md),
 [text](text.md), [UI](ui.md), [graphics profiling](profiling.md)

@@ -1,0 +1,333 @@
+//! Scenes with `Lighting3d`: materials and light as in the real world.
+#![cfg(feature = "standard")]
+use quasar_components::render::{Camera, Light, LightKind, Mesh, Shape, Sprite, Text};
+use quasar_components::{AssetRoot, Lighting3d, Material, Sky, ToneCurve, Transform};
+use quasar_math::{Quat, Vec3};
+use quasar_render_graph::standard::{StandardRenderPlugin, screenshot};
+use quasar_runtime::prelude::*;
+use std::path::{Path, PathBuf};
+
+const SIZE: (u32, u32) = (160, 120);
+
+fn app_at(camera: Transform, ambient: f32) -> App {
+    let mut app = App::new();
+    app.add_plugins(StandardRenderPlugin::default());
+    app.world_mut().spawn((
+        Camera {
+            clear_color: [0.1, 0.2, 0.4, 1.0],
+            ambient: [ambient; 3],
+            ..Default::default()
+        },
+        camera,
+    ));
+    app
+}
+
+fn picture_of(app: &mut App, name: &str, size: (u32, u32)) -> Vec<u8> {
+    let rgba = screenshot(app, size).unwrap();
+    if let Some(folder) = std::env::var_os("QUASAR_TEST_PICTURES") {
+        quasar_frame::Image::new(size.0, size.1, rgba.clone())
+            .unwrap()
+            .write_png(Path::new(&folder).join(format!("realistic-{name}.png")))
+            .unwrap();
+    }
+    rgba
+}
+
+fn picture(app: &mut App, name: &str) -> Vec<u8> {
+    picture_of(app, name, SIZE)
+}
+
+fn pixel(rgba: &[u8], x: u32, y: u32) -> [i32; 3] {
+    let i = ((y * SIZE.0 + x) * 4) as usize;
+    [rgba[i], rgba[i + 1], rgba[i + 2]].map(i32::from)
+}
+
+/// A folder for this test's files.
+fn folder(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("realistic-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn write(folder: &Path, name: &str, size: (u32, u32), rgba: Vec<u8>) {
+    let image = quasar_frame::Image::new(size.0, size.1, rgba).unwrap();
+    image.write_png(folder.join(name)).unwrap();
+}
+
+/// Colors that no light changes are the same in both ways of drawing, all the
+/// way from the component to the screen.
+#[test]
+#[ignore = "needs a GPU"]
+fn colors_stay_what_they_were_chosen_to_be() {
+    let folder = folder("colors");
+    write(&folder, "gray.png", (1, 1), vec![90, 140, 200, 255]);
+    let scene = |realistic: bool| {
+        let mut app = App::new();
+        app.insert_resource(AssetRoot(folder.clone()));
+        app.add_plugins(StandardRenderPlugin::default());
+        let w = app.world_mut();
+        w.spawn((
+            Camera {
+                clear_color: [0.1, 0.2, 0.4, 1.0],
+                ..Default::default()
+            },
+            Transform::from_xyz(0.0, 0.0, 6.0),
+        ));
+        let mut card = |x: f32, y: f32, mesh: Mesh| {
+            w.spawn((mesh, Transform::from_xyz(x, y, 0.0)));
+        };
+        let plain = Mesh {
+            shape: Shape::Quad,
+            unlit: true,
+            ..Default::default()
+        };
+        card(
+            -2.0,
+            1.0,
+            Mesh {
+                color: [0.7, 0.4, 0.1, 1.0],
+                ..plain.clone()
+            },
+        );
+        card(
+            0.0,
+            1.0,
+            Mesh {
+                texture: "gray.png".into(),
+                color: [1.0, 0.8, 0.6, 1.0],
+                ..plain
+            },
+        );
+        w.spawn((
+            Sprite {
+                image: "gray.png".into(),
+                tint: [0.9, 0.5, 0.9, 1.0],
+                ..Default::default()
+            },
+            Transform::from_xyz(2.0, 1.0, 0.0),
+        ));
+        w.spawn((
+            Text {
+                text: "Hm".into(),
+                size: 2.0,
+                color: [0.3, 0.9, 0.6, 1.0],
+            },
+            Transform::from_xyz(-3.0, -1.0, 0.0),
+        ));
+        if realistic {
+            w.spawn(Lighting3d {
+                tone: ToneCurve::None,
+                ..Default::default()
+            });
+        }
+        picture(
+            &mut app,
+            if realistic {
+                "colors"
+            } else {
+                "colors-classic"
+            },
+        )
+    };
+    let (classic, realistic) = (scene(false), scene(true));
+    let _ = std::fs::remove_dir_all(&folder);
+    assert_eq!(pixel(&classic, 45, 43), [178, 102, 26]);
+    for (x, y) in [(45, 43), (80, 43), (114, 43), (3, 3), (33, 75)] {
+        let (a, b) = (pixel(&classic, x, y), pixel(&realistic, x, y));
+        let near = a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 5);
+        assert!(near, "at {x} {y}: {a:?} became {b:?}");
+    }
+}
+
+/// Balls from smooth to rough, metal behind plastic, under a sky.
+#[test]
+#[ignore = "needs a GPU"]
+fn balls_under_a_sky() {
+    let camera = Transform::from_xyz(0.0, 2.2, 7.5).with_rotation(Quat::from_rotation_x(-0.2));
+    let mut app = app_at(camera, 0.3);
+    let w = app.world_mut();
+    w.spawn((Sky::default(), Transform::IDENTITY));
+    w.spawn(Lighting3d::default());
+    w.spawn((
+        Mesh {
+            shape: Shape::Plane,
+            color: [0.55, 0.5, 0.45, 1.0],
+            ..Default::default()
+        },
+        Material::rough(0.8),
+        Transform::IDENTITY.with_scale(Vec3::splat(60.0)),
+    ));
+    for i in 0..7 {
+        let roughness = i as f32 / 6.0;
+        for (z, metal, color) in [
+            (0.0, 1.0, [1.0, 0.78, 0.4, 1.0]),
+            (1.6, 0.0, [0.75, 0.1, 0.1, 1.0]),
+        ] {
+            w.spawn((
+                Mesh {
+                    shape: Shape::Sphere,
+                    color,
+                    ..Default::default()
+                },
+                Material {
+                    metal,
+                    roughness,
+                    ..Default::default()
+                },
+                Transform::from_xyz((i as f32 - 3.0) * 1.2, 0.5 + 0.6 * metal, z),
+            ));
+        }
+    }
+    let size = (960, 540);
+    let big = picture_of(&mut app, "balls", size);
+    assert_eq!(big.len(), 960 * 540 * 4);
+}
+
+/// Bricks: their color, bumps, and openness, roughness and metal in one.
+fn write_bricks(folder: &Path) {
+    let size = 128u32;
+    let height = |x: i32, y: i32| {
+        let (x, y) = (x.rem_euclid(128), y.rem_euclid(128));
+        let x = (x + (y / 32 % 2) * 32) % 64;
+        let edge = x.min(63 - x).min((y % 32).min(31 - y % 32));
+        (edge as f32 / 4.0).clamp(0.0, 1.0)
+    };
+    let mut pictures = [const { Vec::new() }; 3];
+    for y in 0..size as i32 {
+        for x in 0..size as i32 {
+            let h = height(x, y);
+            let brick = h > 0.4;
+            let color = if brick {
+                [150, 70, 50]
+            } else {
+                [150, 145, 135]
+            };
+            pictures[0].extend([color[0], color[1], color[2], 255]);
+            let slope = |a: f32, b: f32| ((a - b) * 0.5 * 127.0 + 128.0) as u8;
+            pictures[1].extend([
+                slope(height(x - 1, y), height(x + 1, y)),
+                // Up in the picture is up in the bumps.
+                slope(height(x, y + 1), height(x, y - 1)),
+                230,
+                255,
+            ]);
+            pictures[2].extend([
+                (120.0 + 135.0 * h) as u8,
+                if brick { 90 } else { 250 },
+                0,
+                255,
+            ]);
+        }
+    }
+    for (name, rgba) in ["bricks", "bumps", "finish"].iter().zip(pictures) {
+        write(folder, &format!("{name}.png"), (size, size), rgba);
+    }
+}
+
+/// A corner of a room with a lamp, in both ways of drawing.
+fn room(folder: &Path, realistic: bool, floor: Material) -> App {
+    let mut app = App::new();
+    app.insert_resource(AssetRoot(folder.to_owned()));
+    app.add_plugins(StandardRenderPlugin::default());
+    let w = app.world_mut();
+    w.spawn((
+        Camera {
+            ambient: [0.25; 3],
+            ..Default::default()
+        },
+        Transform::from_xyz(0.0, 1.6, 4.5).with_rotation(Quat::from_rotation_x(-0.15)),
+    ));
+    if realistic {
+        w.spawn(Lighting3d::default());
+    }
+    w.spawn((
+        Light {
+            kind: LightKind::Point,
+            color: [1.0, 0.8, 0.55],
+            intensity: if realistic { 6.0 } else { 1.0 },
+            range: 12.0,
+            ..Default::default()
+        },
+        Transform::from_xyz(1.6, 2.2, 1.0),
+    ));
+    w.spawn((
+        Mesh {
+            shape: Shape::Plane,
+            color: [1.0; 4],
+            ..Default::default()
+        },
+        floor,
+        Transform::IDENTITY.with_scale(Vec3::splat(8.0)),
+    ));
+    w.spawn((
+        Mesh {
+            shape: Shape::Quad,
+            texture: "bricks.png".into(),
+            color: [1.0; 4],
+            ..Default::default()
+        },
+        Material {
+            tiles: [4.0, 2.0],
+            roughness: 1.0,
+            ..bumpy()
+        },
+        Transform::from_xyz(0.0, 2.0, -2.0).with_scale(Vec3::new(8.0, 4.0, 1.0)),
+    ));
+    for (x, material) in [(-1.2, Material::metal(0.15)), (0.4, Material::rough(0.35))] {
+        w.spawn((
+            Mesh {
+                shape: Shape::Sphere,
+                color: [0.9, 0.85, 0.8, 1.0],
+                ..Default::default()
+            },
+            material,
+            Transform::from_xyz(x, 0.6, 0.0).with_scale(Vec3::splat(1.2)),
+        ));
+    }
+    app
+}
+
+fn bumpy() -> Material {
+    Material {
+        normal_map: "bumps.png".into(),
+        roughness_map: "finish.png".into(),
+        metal_map: "finish.png".into(),
+        occlusion_map: "finish.png".into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_material_file_and_its_pictures() {
+    let folder = folder("room");
+    write_bricks(&folder);
+    let text = r#"{ "texture": "bricks.png", "color": [0.9, 0.9, 1, 1],
+        "normal_map": "bumps.png", "roughness": 0.4, "tiles": [6, 6] }"#;
+    std::fs::write(folder.join("floor.material.json"), text).unwrap();
+    let mut both = [false, true].map(|realistic| {
+        let mut app = room(&folder, realistic, Material::file("floor.material.json"));
+        let name = if realistic { "room" } else { "room-classic" };
+        picture(&mut app, name)
+    });
+    let _ = std::fs::remove_dir_all(&folder);
+    let bright = |p: &[u8], x, y| pixel(p, x, y).iter().sum::<i32>();
+    for picture in &mut both {
+        // Bricks and what is between them, on the wall and on the floor.
+        for (row, columns) in [(20, 40..120), (110, 20..140)] {
+            let row: Vec<i32> = columns.map(|x| pixel(picture, x, row)[2]).collect();
+            let (least, most) = (row.iter().min().unwrap(), row.iter().max().unwrap());
+            assert!(*most > least + 15, "no bricks: {row:?}");
+        }
+    }
+    let [classic, realistic] = &both;
+    // Metal has no color of its own: it is dark but for the lamp in it.
+    let (metal, plastic) = ((55, 72), (92, 67));
+    assert!(bright(classic, metal.0, metal.1) > 250);
+    assert!(bright(realistic, metal.0, metal.1) < 250);
+    assert!(bright(realistic, plastic.0, plastic.1) > 400);
+    let lamp = (58..70).flat_map(|x| (54..66).map(move |y| (x, y)));
+    let lamp = lamp.map(|(x, y)| bright(realistic, x, y)).max();
+    assert!(lamp > Some(500), "{lamp:?}");
+}

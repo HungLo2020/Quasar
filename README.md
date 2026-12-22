@@ -212,7 +212,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.68`, with workspace package versions set to `0.2.68`.
+release is `v0.2.69`, with workspace package versions set to `0.2.69`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain
@@ -254,6 +254,9 @@ can record native work alongside both renderers. See the
 [VulkanicGAL README](crates/vulkanic-gal/README.md).
 [Native validation and performance](docs/history/native-wgpu-validation.md) records the
 workspace/GPU checks, paired baseline measurements and platform limitations.
+
+For metal, reflections of the sky and light that adds up as in the real world, add one component:
+[Realistic materials and light](docs/realistic-lighting.md).
 
 For opt-in per-pixel 3D lighting, classic/unlit materials and custom fragment
 shaders, directional/spotlight shadows and normal maps, see

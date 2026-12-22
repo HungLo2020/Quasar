@@ -375,6 +375,8 @@ impl ShadowRenderState3D {
         let sampler = gpu.device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
+            address_mode_u: AddressMode::Repeat,
+            address_mode_v: AddressMode::Repeat,
             ..Default::default()
         });
         Ok(Self {

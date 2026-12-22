@@ -1,7 +1,7 @@
 //! The built-in parts `sky` and `weather`: what is behind everything, and
 //! what falls out of it.
 use super::particles::Facing;
-use super::{SceneView, ShadowMap, StandardPart, Step, StepContext};
+use super::{SceneSky, SceneView, ShadowMap, StandardPart, Step, StepContext};
 use crate::RenderSnapshot;
 use crate::pipeline::read_picture;
 use crate::runtime::Extracted;
@@ -69,7 +69,7 @@ pub(super) fn haze(sky: &SkyNow) -> Option<Fog> {
 
 /// The colors behind everything, in the renderer's terms. `fog` is what the
 /// scene is drawn in, which may come from an area the camera is in.
-pub(super) fn scene_of(sky: &SkyNow, fog: Option<&Fog>) -> SkyScene {
+pub(super) fn scene_of(sky: &SkyNow, fog: Option<&Fog>, realistic: bool) -> SkyScene {
     let fog = fog.filter(|f| f.end.is_finite());
     SkyScene {
         top: sky.top,
@@ -97,6 +97,7 @@ pub(super) fn scene_of(sky: &SkyNow, fog: Option<&Fog>) -> SkyScene {
         light: sky.light.map_or(Vec3::Y, |l| -l.direction),
         turn: sky.turn,
         picture_light: sky.picture_light,
+        decode_colors: realistic,
     }
 }
 
@@ -163,6 +164,13 @@ impl StandardPart for SkyPart {
         &self.problems
     }
 
+    fn sky(&self, ctx: &StepContext<'_>) -> Option<SceneSky> {
+        Some(SceneSky {
+            scene: scene_of(sky_of(ctx.snapshot)?, ctx.fog().as_ref(), true),
+            picture: self.renderer.picture().cloned(),
+        })
+    }
+
     fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
         let Some(sky) = sky_of(ctx.snapshot) else {
             return Ok(());
@@ -170,7 +178,7 @@ impl StandardPart for SkyPart {
         match step {
             Step::Prepare => self.read(ctx.gpu, &sky.picture),
             Step::AfterSolid if ctx.target.depth.is_some() => {
-                let scene = scene_of(sky, ctx.fog().as_ref());
+                let scene = scene_of(sky, ctx.fog().as_ref(), ctx.realistic().is_some());
                 let commands = self.renderer.draw(
                     ctx.gpu,
                     ctx.target,
@@ -287,7 +295,10 @@ impl StandardPart for WeatherPart {
             }
             Step::AfterSeeThrough if ctx.target.depth.is_some() => {
                 let facing = Facing::new(ctx.view.view_projection, ctx.view.forward);
-                for falling in falling(sky, ctx.view) {
+                for mut falling in falling(sky, ctx.view) {
+                    let [r, g, b, a] = falling.color;
+                    let [r, g, b] = ctx.light([r, g, b]);
+                    falling.color = [r, g, b, a];
                     let commands = self.renderer.draw(
                         ctx.gpu,
                         ctx.target,

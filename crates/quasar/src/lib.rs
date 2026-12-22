@@ -151,6 +151,8 @@ pub mod prelude {
     #[cfg(feature = "render")]
     pub use quasar_components::look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
     #[cfg(feature = "render")]
+    pub use quasar_components::material::{Lighting3d, Material, MaterialFile};
+    #[cfg(feature = "render")]
     pub use quasar_components::particles::{ParticleEffect, Particles};
     #[cfg(any(feature = "render", feature = "sprites"))]
     pub use quasar_components::render::{

@@ -540,6 +540,7 @@ impl Graphics {
                     ambient: [0.03, 0.035, 0.05],
                     lights: &lights,
                     output_color_space: quasar_render_3d::ColorSpace::Linear,
+                    ..Default::default()
                 },
                 &draws,
                 None,
@@ -555,6 +556,7 @@ impl Graphics {
             ambient: [0.0; 3],
             lights: &lights,
             output_color_space: quasar_render_3d::ColorSpace::Linear,
+            ..Default::default()
         };
         let fog = self
             .fog

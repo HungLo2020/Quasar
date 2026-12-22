@@ -2,7 +2,7 @@
 //! with shaders of their own.
 use super::*;
 
-/// Binds what [`LIGHTING_WGSL`](crate::LIGHTING_WGSL) reads as group 0. A
+/// Binds what [`FULL_LIGHTING_WGSL`](crate::FULL_LIGHTING_WGSL) reads as group 0. A
 /// shader that begins with that source calls `lit_color` and `apply_fog`,
 /// keeps its own things in the groups after it, and is lit like everything
 /// else.
@@ -10,6 +10,7 @@ pub struct LitGroup {
     layout: BindGroupLayout,
     sampler: Sampler,
     empty: TextureView,
+    nothing_around: indirect::Views,
 }
 
 impl LitGroup {
@@ -28,25 +29,29 @@ impl LitGroup {
         let layout = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("scene lights"),
             entries: &[
-                buffer(LIGHTS_BINDING),
-                BindGroupLayoutEntry {
-                    binding: SHADOW_TEXTURE_BINDING,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Texture {
-                        sample_type: TextureSampleType::Depth,
-                        view_dimension: TextureViewDimension::D2Array,
-                        multisampled: false,
+                &[
+                    buffer(LIGHTS_BINDING),
+                    BindGroupLayoutEntry {
+                        binding: SHADOW_TEXTURE_BINDING,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Texture {
+                            sample_type: TextureSampleType::Depth,
+                            view_dimension: TextureViewDimension::D2Array,
+                            multisampled: false,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                buffer(SHADOW_RECORDS_BINDING),
-                BindGroupLayoutEntry {
-                    binding: SHADOW_SAMPLER_BINDING,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Sampler(SamplerBindingType::Comparison),
-                    count: None,
-                },
-            ],
+                    buffer(SHADOW_RECORDS_BINDING),
+                    BindGroupLayoutEntry {
+                        binding: SHADOW_SAMPLER_BINDING,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Sampler(SamplerBindingType::Comparison),
+                        count: None,
+                    },
+                ][..],
+                &indirect::layout(),
+            ]
+            .concat(),
         });
         let empty = texture_2d(
             d,
@@ -58,6 +63,7 @@ impl LitGroup {
         )?;
         Ok(Self {
             layout,
+            nothing_around: indirect::Views::nothing(gpu)?,
             sampler: d.create_sampler(&SamplerDescriptor {
                 label: Some("shadows"),
                 mag_filter: FilterMode::Linear,
@@ -89,6 +95,8 @@ impl LitGroup {
             fog,
             ..Default::default()
         };
+        let around = lighting.indirect.map(indirect::views);
+        let around = around.as_ref().unwrap_or(&self.nothing_around);
         let lights = lighting.lights.len();
         let lights = encode_lighting_with(camera, lighting, lights, &options)?;
         let none = ShadowBinding {
@@ -108,18 +116,22 @@ impl LitGroup {
         Ok(gpu.device.create_bind_group(&BindGroupDescriptor {
             label: Some("scene lights"),
             layout: &self.layout,
-            entries: &bind_entries([
-                (LIGHTS_BINDING, lights.as_entire_binding()),
-                (
-                    SHADOW_TEXTURE_BINDING,
-                    BindingResource::TextureView(&shadows.view),
-                ),
-                (SHADOW_RECORDS_BINDING, records.as_entire_binding()),
-                (
-                    SHADOW_SAMPLER_BINDING,
-                    BindingResource::Sampler(&self.sampler),
-                ),
-            ]),
+            entries: &[
+                &bind_entries([
+                    (LIGHTS_BINDING, lights.as_entire_binding()),
+                    (
+                        SHADOW_TEXTURE_BINDING,
+                        BindingResource::TextureView(&shadows.view),
+                    ),
+                    (SHADOW_RECORDS_BINDING, records.as_entire_binding()),
+                    (
+                        SHADOW_SAMPLER_BINDING,
+                        BindingResource::Sampler(&self.sampler),
+                    ),
+                ])[..],
+                &bind_entries(around.bindings()),
+            ]
+            .concat(),
         }))
     }
 }

@@ -1,7 +1,7 @@
 //! Draws the squares of a `quasar-terrain` landscape (feature `terrain`).
 use crate::lit_group::LitGroup;
 use crate::picture_array::{Pixels, picture_array};
-use crate::{Fog, LIGHTING_WGSL, Lighting, LitCamera3D, ShadowBinding};
+use crate::{FULL_LIGHTING_WGSL, Fog, Lighting, LitCamera3D, ShadowBinding};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries, texture_2d};
 use quasar_math::{Mat4, Vec3, Vec4};
 use quasar_terrain::{Drawn, Grounds, MAX_GROUNDS, TILE, Tile};
@@ -240,7 +240,7 @@ impl TerrainRenderer {
         });
         let list = indices();
         let bytes: Vec<u8> = list.iter().flat_map(|i| i.to_ne_bytes()).collect();
-        let source = format!("{LIGHTING_WGSL}\n{}", include_str!("terrain.wgsl"));
+        let source = format!("{FULL_LIGHTING_WGSL}\n{}", include_str!("terrain.wgsl"));
         Ok(Self {
             lights: LitGroup::new(gpu)?,
             layout,
@@ -545,7 +545,7 @@ impl TerrainRenderer {
         let nothing = Lighting {
             ambient: [0.0; 3],
             lights: &[],
-            output_color_space: crate::ColorSpace::Linear,
+            ..Lighting::default()
         };
         let lights = self.lights.bind(gpu, camera, nothing, None, None)?;
         let which = usize::from(front);

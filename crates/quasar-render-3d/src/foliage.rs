@@ -3,7 +3,7 @@ use crate::foliage_shapes::{PlantMesh, WHITE};
 use crate::lit_group::LitGroup;
 use crate::picture_array::{Pixels, picture_array};
 use crate::terrain::in_view;
-use crate::{Fog, LIGHTING_WGSL, Lighting, LitCamera3D, ShadowBinding};
+use crate::{FULL_LIGHTING_WGSL, Fog, Lighting, LitCamera3D, ShadowBinding};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries};
 use quasar_math::{Mat4, Vec3};
 use quasar_terrain::{MAX_PLANTS, Plant};
@@ -191,7 +191,7 @@ impl FoliageRenderer {
                 ),
             ],
         });
-        let source = format!("{LIGHTING_WGSL}\n{}", include_str!("foliage.wgsl"));
+        let source = format!("{FULL_LIGHTING_WGSL}\n{}", include_str!("foliage.wgsl"));
         Ok(Self {
             lights: LitGroup::new(gpu)?,
             layout,
@@ -508,7 +508,7 @@ impl FoliageRenderer {
         let nothing = Lighting {
             ambient: [0.0; 3],
             lights: &[],
-            output_color_space: crate::ColorSpace::Linear,
+            ..Lighting::default()
         };
         let lights = self.lights.bind(gpu, camera, nothing, None, None)?;
         let pipeline = self.depth.as_ref().expect("made above");

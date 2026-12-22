@@ -66,6 +66,7 @@ impl Bench {
                                 ambient: [0.; 3],
                                 lights,
                                 output_color_space: ColorSpace::Linear,
+                                ..Default::default()
                             },
                             draws,
                             None,

@@ -50,6 +50,8 @@ pub const KINDS: &[Kind] = &[
             "Light": {"kind": "spot"}}"#),
     kind("Lights and sky", "sky", "Sky", "a sky with clouds",
         r#"{"Transform": {}, "Sky": {}}"#),
+    kind("Lights and sky", "lighting", "Realistic light", "makes metal, reflections and light look real in the whole scene",
+        r#"{"Transform": {}, "Lighting3d": {}}"#),
     kind("Physics", "floor", "Floor", "a flat ground to stand on",
         r#"{"Transform": {"scale": [20, 1, 20]}, "Mesh": {"shape": "plane", "color": [0.35, 0.4, 0.36, 1]},
             "Collider": {}}"#),
@@ -105,7 +107,10 @@ impl Kind {
     /// Whether it doesn't matter where it is, or it is best in the middle of
     /// the world.
     pub(crate) fn anywhere(&self) -> bool {
-        matches!(self.id, "node" | "sun" | "sky" | "floor" | "water")
+        matches!(
+            self.id,
+            "node" | "sun" | "sky" | "lighting" | "floor" | "water"
+        )
     }
 
     /// Whether the project has all its components.

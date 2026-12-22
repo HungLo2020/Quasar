@@ -88,6 +88,7 @@ nav:
   - Rendering and UI:
       - Indexed 2D and tilemaps: retro-rendering.md
       - Instancing and visibility: render-submission.md
+      - Realistic materials and light: realistic-lighting.md
       - 3D lighting and materials: lighting-3d.md
       - Shadows: shadows-3d.md
       - 3D effects: effects-3d.md

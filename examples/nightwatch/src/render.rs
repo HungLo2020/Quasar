@@ -405,6 +405,7 @@ impl Graphics {
                 ambient: [0.035, 0.045, 0.065],
                 lights: &lights,
                 output_color_space: ColorSpace::Srgb,
+                ..Default::default()
             },
             &draws,
             shadow_frame.as_ref().map(PreparedShadows::binding),
@@ -473,6 +474,7 @@ impl Graphics {
                 ambient: [0.08, 0.09, 0.12],
                 lights: &gun_lights,
                 output_color_space: ColorSpace::Srgb,
+                ..Default::default()
             },
             &draws,
             None,
