@@ -97,6 +97,7 @@ pub use pointer::{
     ActiveTooltip, ButtonState, Clipboard, CursorHint, DoubleClick, DragPayload, DragState,
     DropTarget, FnClipboard, MemoryClipboard, Modifiers, PointerButton, Tooltip, TooltipPlacement,
 };
+pub use scroll_bar::{ScrollBar, ScrollBarPlace, ShownScrollBar};
 pub use shorten::{shorten_lines, shorten_text};
 pub use slider::{SliderKeys, SliderOptions};
 pub use sprite::{SliceMode, SlicePiece, SpriteSlice, SpriteStyle, ThemeSprites, nine_slice};

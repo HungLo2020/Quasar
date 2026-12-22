@@ -64,6 +64,8 @@ pub struct UiNode {
     pub text_overflow: crate::TextOverflow,
     /// How a slider looks and takes keys ([`Ui::set_slider`]).
     pub slider: crate::SliderOptions,
+    /// The scroll bar of its own ([`Ui::set_scroll_bar`]).
+    pub scroll_bar: Option<crate::ScrollBar>,
     pub tooltip: Option<Tooltip>,
     /// Payload this node starts dragging with.
     pub drag_source: Option<DragPayload>,
@@ -132,6 +134,7 @@ impl UiNode {
             sprites: None,
             text_overflow: crate::TextOverflow::Keep,
             slider: crate::SliderOptions::default(),
+            scroll_bar: None,
             tooltip: None,
             drag_source: None,
             drop_target: None,
@@ -296,6 +299,8 @@ pub struct Ui {
     /// A text slides, so the next frame looks different.
     pub(crate) sliding: bool,
     pub(crate) scroll_held: Option<crate::scroll_bar::Held>,
+    /// Whether any node has had a scroll bar of its own.
+    pub(crate) own_scroll_bars: bool,
     pub(crate) text_drag: Option<NodeId>,
     pub(crate) capturing: Option<(NodeId, String)>,
     pub(crate) strings: BTreeMap<String, String>,
@@ -356,6 +361,7 @@ impl Ui {
             slider_editing: None,
             sliding: false,
             scroll_held: None,
+            own_scroll_bars: false,
             text_drag: None,
             capturing: None,
             strings: BTreeMap::new(),

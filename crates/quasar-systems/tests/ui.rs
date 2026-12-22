@@ -512,6 +512,55 @@ fn a_panel_scrolls_and_clips_what_does_not_fit() {
     assert_eq!(seen(&app).actions.len(), 1);
 }
 
+#[test]
+fn a_scroll_bar_shows_over_the_contents_and_can_be_dragged() {
+    let mut app = app();
+    let w = app.world_mut();
+    let color = [0.0, 0.5, 0.0, 1.0];
+    let list = UiPanel {
+        scroll: true,
+        scroll_bar: 8.0,
+        scroll_bar_color: color,
+        padding: 0.0,
+        gap: 0.0,
+        ..UiPanel::default()
+    };
+    let list = w
+        .spawn((list, UiPlace::default().with_size(200.0, 100.0)))
+        .id();
+    let place = UiPlace::default().with_size(200.0, 50.0);
+    let rows: Vec<Entity> = (0..10)
+        .map(|i| {
+            let button = UiButton::new(format!("{i}"), format!("{i}"));
+            w.spawn((button, place, ChildOf(list))).id()
+        })
+        .collect();
+    // It is the last thing drawn: 24 of 100 points, at the right edge.
+    let drawing = drawn(&mut app);
+    let UiShape::Box {
+        rect: thumb,
+        color: shown,
+        ..
+    } = drawing.shapes.last().unwrap().shape
+    else {
+        panic!("a bar");
+    };
+    let expected = Rect::new(192.0, 0.0, 8.0, 24.0);
+    assert_eq!((thumb, shown), (expected, color));
+    play(&mut app, "cursor 196 10; mousedown left");
+    play(&mut app, "cursor 196 86");
+    play(&mut app, "mouseup left");
+    assert_eq!(rect(&mut app, rows[9]).y, 50.0);
+    assert!(seen(&app).actions.is_empty());
+    // Without anything to scroll there is none.
+    for row in &rows[1..] {
+        app.world_mut().despawn(*row);
+    }
+    let drawing = drawn(&mut app);
+    let is_bar = |s: &UiShapeItem| matches!(s.shape, UiShape::Box { color: c, .. } if c == color);
+    assert!(!drawing.shapes.iter().any(is_bar));
+}
+
 /// A 3 by 5 PNG file (its header; nothing reads the rest).
 fn png(path: &std::path::Path, width: u32, height: u32) {
     let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();

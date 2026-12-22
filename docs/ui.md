@@ -118,6 +118,11 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
   panels, lists and virtual lists that hold more than fits show a scroll bar
   over their right edge, to drag or to click beside. `Ui::scroll_bar_at` tells
   whether a point is on one.
+- `Ui::set_scroll_bar` gives one of them a `ScrollBar` of its own: where it
+  stands (from the right edge, or beside a column in the middle), pictures for
+  the track and the thumb, the shortest thumb, and whether a press beside the
+  thumb brings it there (`jumps`) or only takes hold of it.
+  A game that paints its nodes itself finds them in `Ui::shown_scroll_bars`.
 - Panels with `scrollable` clamp `scroll` to the content extent and report
   `content_size`, measured without the current scroll, so the range is the
   same wherever the panel is scrolled; scrolling never grows unbounded memory.
@@ -191,6 +196,13 @@ geometry.
   the removed widget reads `Ui::focus_anchor()` itself. A game that builds a
   fresh `Ui` instead carries `old.focus_memory()` over with
   `new.set_focus_anchor(..)`.
+- `Ui::set_tooltip` shows more about a node under the pointer, and with
+  `Tooltip::on_focus` also about the one with the focus while keys or a
+  controller are used. It stays in the window: `TooltipPlacement` says beside
+  what. With `Tooltip::with_size` the game draws it, in the `rect` of
+  `Ui::active_tooltip`. For a tooltip that belongs to no node, such as one for a
+  slot in a grid that the game draws, `TooltipPlacement::place` gives the place
+  alone.
 - Selection feedback changes in the same update as navigation, without fading
   the previous focus border. Mouse movement selects hovered menu controls;
   keyboard/controller navigation suppresses hover until the mouse moves again

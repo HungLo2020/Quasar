@@ -148,6 +148,7 @@ pub struct PlacedMask {
 
 /// A node that shows, and what the nodes around it do to what it paints: for
 /// a game that paints its nodes itself ([`Ui::painted_nodes`]).
+#[derive(Clone)]
 pub struct PaintedNode<'a> {
     pub node: &'a UiNode,
     /// Its rectangle here is the one before turning.
@@ -275,6 +276,7 @@ impl Turned {
 }
 
 /// Where one node paints.
+#[derive(Clone)]
 pub(crate) struct PaintPlace {
     turned: Option<Turned>,
     /// What the node is cut off at, before turning.

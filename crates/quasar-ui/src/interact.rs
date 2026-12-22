@@ -5,7 +5,7 @@
 use crate::math::{Rect, Vec2};
 use crate::pointer::{
     ActiveTooltip, Clipboard, DoubleClick, DragPayload, DragState, DropTarget, PointerButton,
-    Tooltip, TooltipPlacement,
+    Tooltip,
 };
 use crate::sprite::SpriteStyle;
 use crate::widget::*;
@@ -571,14 +571,19 @@ impl Ui {
                 })
             })
         };
-        if hovered != self.tooltip_node {
-            self.tooltip_node = hovered;
+        let focused = self
+            .focus
+            .filter(|_| !busy && !self.pointer_active)
+            .and_then(|id| Some((id, self.nodes.get(&id)?.tooltip.as_ref()?.on_focus?)));
+        let shown = focused.map(|(id, _)| id).or(hovered);
+        if shown != self.tooltip_node {
+            self.tooltip_node = shown;
             self.tooltip_time = 0.0;
             self.active_tooltip = None;
         } else {
             self.tooltip_time += dt;
         }
-        let (Some(id), Some(pointer)) = (hovered, pointer) else {
+        let Some(id) = shown else {
             self.active_tooltip = None;
             return;
         };
@@ -596,62 +601,46 @@ impl Ui {
             .max_width
             .filter(|width| width.is_finite() && *width > 0.0)
             .map_or(f32::INFINITY, |width| width * scale);
-        let size = self.theme.size(TextStyle::Body) * scale;
-        let layout = layout_rich(
-            &tooltip.content,
-            |text| self.resolve_text(text).to_owned(),
-            |run| measure.measure_style(run, TextStyle::Body, size).x,
-            size,
-            scale,
-            wrap,
+        let own = tooltip.size.filter(|size| size.finite());
+        let size = own.map_or_else(
+            || {
+                let size = self.theme.size(TextStyle::Body) * scale;
+                let layout = layout_rich(
+                    &tooltip.content,
+                    |text| self.resolve_text(text).to_owned(),
+                    |run| measure.measure_style(run, TextStyle::Body, size).x,
+                    size,
+                    scale,
+                    wrap,
+                );
+                let padding = self.theme.padding * scale * 2.0;
+                Vec2::new(layout.size.x + padding, layout.size.y + padding)
+            },
+            |own| Vec2::new(own.x.max(0.0) * scale, own.y.max(0.0) * scale),
         );
-        let padding = self.theme.padding * scale;
-        let width = layout.size.x + padding * 2.0;
-        let height = layout.size.y + padding * 2.0;
         let viewport = self.viewport;
-        let (mut x, mut y) = match tooltip.placement {
-            TooltipPlacement::FollowCursor { offset } => {
-                let mut x = pointer.x + offset.x * scale;
-                let mut y = pointer.y + offset.y * scale;
-                // Flip to the other side of the cursor before clamping.
-                if x + width > viewport.right() {
-                    x = pointer.x - offset.x * scale - width;
-                }
-                if y + height > viewport.bottom() {
-                    y = pointer.y - offset.y * scale - height;
-                }
-                (x, y)
-            }
-            TooltipPlacement::Below { gap } => {
-                let below = anchor.bottom() + gap * scale;
-                let y = if below + height > viewport.bottom() {
-                    anchor.y - gap * scale - height
-                } else {
-                    below
-                };
-                (anchor.x, y)
-            }
-            TooltipPlacement::Right { gap } => {
-                let right = anchor.right() + gap * scale;
-                let x = if right + width > viewport.right() {
-                    anchor.x - gap * scale - width
-                } else {
-                    right
-                };
-                (x, anchor.y)
+        let (placement, at) = match (focused, pointer) {
+            (None, Some(pointer)) => (tooltip.placement, pointer),
+            // Beside a pointer that isn't there: that is its middle.
+            (focused, _) => {
+                let middle = Vec2::new(
+                    anchor.x + anchor.width * 0.5,
+                    anchor.y + anchor.height * 0.5,
+                );
+                (focused.map_or(tooltip.placement, |f| f.1), middle)
             }
         };
-        x = x.min(viewport.right() - width).max(viewport.x);
-        y = y.min(viewport.bottom() - height).max(viewport.y);
+        let mut rect = placement.place(at, anchor, size, viewport, scale);
         if let Some(grid) = self.pixel_grid {
             let origin = Vec2::new(viewport.x, viewport.y);
-            x = snap(x, origin.x, grid as f32);
-            y = snap(y, origin.y, grid as f32);
+            rect.x = snap(rect.x, origin.x, grid as f32);
+            rect.y = snap(rect.y, origin.y, grid as f32);
         }
         self.active_tooltip = Some(ActiveTooltip {
             node: id,
-            rect: Rect::new(x, y, width, height),
+            rect,
             content: tooltip.content,
+            is_own: own.is_some(),
             wrap,
         });
     }

@@ -511,6 +511,82 @@ fn tooltips_can_sit_below_their_node() {
     assert_eq!(tip.rect.y, rect(&ui, id).bottom() + 2.0);
 }
 
+#[test]
+fn a_tooltip_shows_for_the_focus_and_leaves_the_drawing_to_the_game() {
+    let mut ui = Ui::new(Theme::modern());
+    let root = ui.add_root(
+        Widget::Panel {
+            layout: PanelLayout::Absolute,
+            padding: Edges::ZERO,
+            clip: false,
+            scrollable: false,
+        },
+        LayoutItem::fill(),
+        Layer::Normal,
+        false,
+    );
+    let button = |ui: &mut Ui, text: &str, y: f32| {
+        let widget = Widget::Button {
+            text: UiText::literal(text),
+            action: None,
+        };
+        let mut item = LayoutItem::size(Length::Fixed(80.0), Length::Fixed(20.0));
+        item.offset = Vec2::new(10.0, y);
+        ui.add_child(root, widget, item).unwrap()
+    };
+    let one = button(&mut ui, "one", 10.0);
+    let other = button(&mut ui, "other", 40.0);
+    let size = Vec2::new(50.0, 30.0);
+    let tip = Tooltip::text("Five apples").with_delay(0.0).with_size(size);
+    let below = TooltipPlacement::Below { gap: 4.0 };
+    ui.set_tooltip(one, Some(tip.clone().on_focus(below)))
+        .unwrap();
+    ui.set_tooltip(other, Some(tip)).unwrap();
+    update(&mut ui, UiInput::default());
+    ui.focus(Some(one));
+    update(&mut ui, UiInput::default());
+    let shown = ui.active_tooltip().unwrap();
+    assert_eq!((shown.node, shown.is_own), (one, true));
+    let at = rect(&ui, one);
+    let expected = Rect::new(at.x, at.bottom() + 4.0, size.x, size.y);
+    assert_eq!(shown.rect, expected);
+    // The game draws it.
+    let covers =
+        |c: &PaintCommand| matches!(c, PaintCommand::Rect { rect, .. } if *rect == expected);
+    assert!(!ui.paint_list(&MonospaceMeasure).iter().any(covers));
+
+    // The other one has none for the focus.
+    ui.focus(Some(other));
+    update(&mut ui, UiInput::default());
+    assert!(ui.active_tooltip().is_none());
+    // With the mouse, what is under it counts.
+    ui.focus(Some(one));
+    let c = center(&ui, other);
+    update(&mut ui, UiInput::default().with_pointer(c.x, c.y));
+    let shown = ui.active_tooltip().unwrap();
+    assert_eq!(shown.node, other);
+    assert_eq!((shown.rect.x, shown.rect.y), (c.x + 12.0, c.y + 12.0));
+}
+
+#[test]
+fn tooltips_flip_or_slide_at_the_edge() {
+    let window = Rect::new(0.0, 0.0, 200.0, 100.0);
+    let size = Vec2::new(60.0, 40.0);
+    let offset = Vec2::new(6.0, -6.0);
+    let place = |placement: TooltipPlacement, x: f32, y: f32| {
+        let rect = placement.place(Vec2::new(x, y), Rect::ZERO, size, window, 2.0);
+        (rect.x, rect.y)
+    };
+    let slides = TooltipPlacement::BesideCursor { offset };
+    assert_eq!(place(slides, 50.0, 50.0), (62.0, 38.0));
+    assert_eq!(place(slides, 50.0, 90.0), (62.0, 60.0));
+    assert_eq!(place(slides, 180.0, 5.0), (108.0, 0.0));
+    let flips = TooltipPlacement::FollowCursor {
+        offset: Vec2::new(6.0, 6.0),
+    };
+    assert_eq!(place(flips, 50.0, 90.0), (62.0, 38.0));
+}
+
 // ---- #63 drag and drop ----
 
 fn slot() -> Widget {

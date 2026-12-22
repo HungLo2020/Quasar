@@ -4,8 +4,9 @@ use super::{ROW_HEIGHT, UiEntities};
 use quasar_components::ui::*;
 use quasar_ecs::prelude::*;
 use quasar_ui::{
-    ActionId, Align, Anchor, Edges, Layer, LayoutItem, Length, NodeId, PanelLayout, SliderKeys,
-    SliderOptions, StackDirection, TextMeasure, TextStyle, Theme, Ui, UiText, Vec2, Widget,
+    ActionId, Align, Anchor, Edges, Layer, LayoutItem, Length, NodeId, PanelLayout, ScrollBar,
+    SliderKeys, SliderOptions, StackDirection, TextMeasure, TextStyle, Theme, Ui, UiText, Vec2,
+    Widget,
 };
 use std::collections::HashMap;
 
@@ -497,6 +498,11 @@ pub fn build(
         let _ = ui.set_enabled(id, spec.kind.enabled());
         let _ = ui.set_paint_overflow(id, true);
         let _ = ui.set_content_size(id, natural);
+        if let Kind::Panel(p) = &spec.kind
+            && p.scroll_bar > 0.0
+        {
+            let _ = ui.set_scroll_bar(id, Some(ScrollBar::new(p.scroll_bar)));
+        }
         if let Kind::Slider(s) = &spec.kind {
             let _ = ui.set_slider(id, slider_options(s));
         }

@@ -468,6 +468,23 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// The bar of a panel that scrolls, over what is in it.
+    pub fn scroll_bar(
+        &mut self,
+        panel: &UiPanel,
+        bar: &quasar_ui::ShownScrollBar,
+        painted: PaintedNode<'a>,
+        mask: Option<UiMask>,
+        blend: UiBlend,
+    ) {
+        (self.at, self.mask, self.blend) = (Some(painted), mask, blend);
+        let color = shade(
+            panel.scroll_bar_color,
+            if bar.is_active { 0.14 } else { 0.0 },
+        );
+        self.fill(bar.thumb, color, panel.scroll_bar / 2.0);
+    }
+
     /// Items that were picked up, in front of everything.
     pub fn held(&mut self, slot: &Shown, rect: Rect, count: u32) {
         self.items(slot, rect, count, 1.0);
@@ -502,13 +519,9 @@ impl<'a> Painter<'a> {
             return;
         }
         // On the right of it, or else on the left.
-        let mut x = beside.right();
-        if x + width > screen.right() {
-            x = beside.x - width;
-        }
-        let x = x.min(screen.right() - width).max(screen.x);
-        let y = beside.y.min(screen.bottom() - height).max(screen.y);
-        let rect = Rect::new(x, y, width, height);
+        let place = quasar_ui::TooltipPlacement::Right { gap: 0.0 };
+        let rect = place.place(Vec2::ZERO, beside, Vec2::new(width, height), screen, s);
+        let (x, y) = (rect.x, rect.y);
         self.fill(rect, [0.05, 0.06, 0.08, 0.96], 6.0);
         self.push(UiShape::Border {
             rect,

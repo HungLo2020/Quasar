@@ -165,6 +165,11 @@ pub struct UiPanel {
     pub slice: f32,
     /// Contents that do not fit can be scrolled.
     pub scroll: bool,
+    /// Width of the bar at the right edge that shows how far it is scrolled
+    /// and can be dragged, in points. 0 is none.
+    pub scroll_bar: f32,
+    /// The colour of that bar.
+    pub scroll_bar_color: [f32; 4],
     /// Takes over while it is shown: the arrow keys, Tab and Enter work its
     /// controls, and neither the game nor other parts of the UI get input.
     pub menu: bool,
@@ -185,6 +190,8 @@ impl Default for UiPanel {
             image: String::new(),
             slice: 0.0,
             scroll: false,
+            scroll_bar: 0.0,
+            scroll_bar_color: [1.0, 1.0, 1.0, 0.35],
             menu: false,
         }
     }

@@ -1541,7 +1541,7 @@ impl Ui {
         if self.select_open.is_some() {
             return;
         }
-        if let Some(tooltip) = &self.active_tooltip {
+        if let Some(tooltip) = self.active_tooltip.as_ref().filter(|t| !t.is_own) {
             let scale = self.scale;
             let theme = &self.theme;
             match theme.sprites.tooltip.for_state(true, false, false, false) {

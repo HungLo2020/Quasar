@@ -474,6 +474,10 @@ against an edge, a corner or the middle (`anchor`), moved from there by
 `offset`. What is below a `UiPanel` in the scene goes inside that panel, in a
 column, a row, a grid, or freely placed.
 
+A panel with `scroll` lets the mouse wheel move what does not fit in it. Its
+`scroll_bar` (a width in points) adds a bar at the right edge to drag, in
+`scroll_bar_color`.
+
 Sizes are in points. A 1280 by 720 window has one pixel to a point and the UI
 grows and shrinks with the window; change that with `UiSettings`.
 
