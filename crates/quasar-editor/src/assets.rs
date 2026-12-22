@@ -11,6 +11,9 @@ pub struct AssetEntry {
     pub scene: bool,
 }
 
+/// How the name of a sprite sheet file ends.
+pub const SHEET: &str = ".sprites.json";
+
 /// What an asset becomes when it is added to a scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placeable {
@@ -20,6 +23,9 @@ pub enum Placeable {
     Model,
     /// A picture (`.png`): a node with a `Sprite`.
     Picture,
+    /// A sprite sheet (`.sprites.json`): a node with a `Sprite`, and an
+    /// `Animation` when it has clips.
+    Sheet,
     /// A tile map (`.tmj`, `.tilemap.json`): a node with a `TileMap`.
     TileMap,
     /// Particle effects (`.particles.json`): a node with `Particles`.
@@ -36,6 +42,8 @@ impl Placeable {
             Some(Self::Model)
         } else if path.ends_with(".png") {
             Some(Self::Picture)
+        } else if path.ends_with(SHEET) {
+            Some(Self::Sheet)
         } else if path.ends_with(".tmj") || path.ends_with(".tilemap.json") {
             Some(Self::TileMap)
         } else if path.ends_with(".particles.json") {
@@ -84,9 +92,71 @@ fn gltf_json(path: &Path) -> Result<serde_json::Value, String> {
     serde_json::from_slice(&json).map_err(|e| format!("not a glTF model: {e}"))
 }
 
-/// The animation clips in the model (`.glb`, `.gltf`) at `path`, in the
-/// file's order.
+/// A sprite sheet file.
+#[cfg(feature = "tools")]
+pub fn sheet(path: &Path) -> Result<quasar_components::SpriteSheet, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    serde_json::from_str(&text).map_err(|e| format!("not a sprite sheet: {e}"))
+}
+
+/// Writes a sheet of all frames of the picture `path` in `root` beside it.
+/// Returns the sheet's path and how many frames it has.
+#[cfg(feature = "tools")]
+pub fn make_sheet(
+    root: &Path,
+    path: &str,
+    frame: [u32; 2],
+    margin: u32,
+    spacing: u32,
+) -> Result<(String, u32), String> {
+    use quasar_components::{SpriteClip, SpriteSheet};
+    let (width, height) = png_size(&root.join(path)).ok_or_else(|| format!("{path}: not a PNG"))?;
+    let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+    let file = format!("{stem}{SHEET}");
+    if root.join(&file).exists() {
+        return Err(format!("{file} is there already"));
+    }
+    let mut sheet = SpriteSheet {
+        image: path.to_owned(),
+        frame,
+        margin,
+        spacing,
+        ..Default::default()
+    };
+    sheet.fit([width, height])?;
+    let count = sheet.count;
+    let mut json = format!(
+        "{{\n  \"image\": {},\n  \"frame\": [{}, {}],\n",
+        serde_json::json!(path),
+        frame[0],
+        frame[1]
+    );
+    for (name, value) in [("margin", margin), ("spacing", spacing)] {
+        if value > 0 {
+            json += &format!("  \"{name}\": {value},\n");
+        }
+    }
+    let all: Vec<String> = (0..count).map(|i| i.to_string()).collect();
+    json += &format!(
+        "  \"clips\": {{\n    \"all\": {{ \"frames\": [{}], \"fps\": {} }}\n  }}\n}}\n",
+        all.join(", "),
+        SpriteClip::default().fps
+    );
+    std::fs::write(root.join(&file), json).map_err(|e| format!("{file}: {e}"))?;
+    Ok((file, count))
+}
+
+/// The animation clips in the model (`.glb`, `.gltf`) or sprite sheet
+/// (`.sprites.json`) at `path`, in the file's order.
 pub fn clips(path: &Path) -> Result<Vec<Clip>, String> {
+    #[cfg(feature = "tools")]
+    if path.to_string_lossy().ends_with(SHEET) {
+        let clip = |(name, clip): (String, quasar_components::SpriteClip)| Clip {
+            name,
+            seconds: clip.duration().into(),
+        };
+        return Ok(sheet(path)?.clips.into_iter().map(clip).collect());
+    }
     let model = gltf_json(path)?;
     let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
     let clip = |clip: &serde_json::Value| {

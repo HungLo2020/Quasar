@@ -10,7 +10,7 @@ description = "Quasar's optional editor: scene edits as validated, undoable comm
 [features]
 default = []
 # Remote-control and console commands over a quasar-runtime world.
-tools = ["dep:quasar-tools", "dep:quasar-runtime", "dep:quasar-ecs", "quasar-scene/ecs"]
+tools = ["dep:quasar-tools", "dep:quasar-runtime", "dep:quasar-ecs", "dep:quasar-components", "quasar-scene/ecs"]
 # Domain tools (editor plugins for Quasar content kinds); see src/tools.
 tilemap = ["dep:quasar-tilemap"]
 voxel = ["dep:quasar-voxel-world"]

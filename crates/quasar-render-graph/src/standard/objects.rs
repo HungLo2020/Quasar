@@ -1,4 +1,4 @@
-//! The built-in part `objects`: meshes, models, sprites and text.
+//! The built-in part `objects`: meshes, models and text.
 use super::models::{self, Models};
 use super::{SceneModel, SeeThrough, StandardFrame, StandardPart, Step, StepContext};
 use crate::pipeline::read_png;
@@ -20,7 +20,7 @@ use vulkanic_gal::CommandBuffer;
 pub(super) struct Image {
     _texture: vulkanic_gal::Texture,
     pub view: vulkanic_gal::TextureView,
-    size: (u32, u32),
+    pub size: (u32, u32),
 }
 
 impl Image {
@@ -167,14 +167,14 @@ impl Placed {
     }
 }
 
-/// Draws a [`StandardFrame`]'s meshes, sprites and texts.
+/// Draws a [`StandardFrame`]'s meshes and texts.
 pub(super) struct Objects {
     root: PathBuf,
     surface: SurfaceRenderState3D,
     solid: Vec<Placed>,
     see_through: Vec<(SeeThrough, Placed)>,
     shapes: HashMap<String, GpuMesh>,
-    /// Sprites and text: a double-sided quad.
+    /// Text: a double-sided quad.
     card: GpuMesh,
     white: Image,
     images: HashMap<String, Option<Image>>,
@@ -492,9 +492,6 @@ impl Objects {
                 self.ensure_image(gpu, &m.mesh.texture);
             }
         }
-        for s in &frame.sprites {
-            self.ensure_image(gpu, &s.sprite.image);
-        }
         for t in &frame.texts {
             self.ensure_text(gpu, &t.text.text);
         }
@@ -620,7 +617,7 @@ impl Objects {
             }
         }
 
-        // Sprites and text: cards that let what is behind them through.
+        // Text: cards that let what is behind them through.
         let card = |world: &[[f32; 4]; 4], local: GMat4, tint, image: &_, layer| {
             let world = GMat4::from_cols_array_2d(world);
             let at = SeeThrough {
@@ -640,16 +637,6 @@ impl Objects {
             };
             (at, placed)
         };
-        for s in &frame.sprites {
-            let sp = &s.sprite;
-            let scale = GMat4::from_scale(Vec3::new(
-                sp.size[0] * if sp.flip_x { -1.0 } else { 1.0 },
-                sp.size[1] * if sp.flip_y { -1.0 } else { 1.0 },
-                1.0,
-            ));
-            self.see_through
-                .push(card(&s.world, scale, sp.tint, texture(&sp.image), sp.layer));
-        }
         for t in &frame.texts {
             let Some(Some(image)) = self.texts.get(&t.text.text) else {
                 continue;

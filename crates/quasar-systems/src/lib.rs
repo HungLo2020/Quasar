@@ -10,10 +10,14 @@
 //! - `navigation` (with a physics part): `navigation::NavigationPlugin`
 //! - `particles`: `particles::ParticlePlugin`, which the standard renderer
 //!   adds by itself
+//! - `sprites`: `sprites::SpritePlugin`, which the standard renderer adds by
+//!   itself
 //! - `tilemap`: `tilemap::TileMapPlugin`, which the physics and render plugins
 //!   add by themselves
 //! - `ui`: `ui::UiPlugin`, drawn by `quasar-render-graph`'s standard renderer
 
+#[cfg(any(feature = "particles", feature = "sprites"))]
+mod files;
 #[cfg(all(
     feature = "navigation",
     any(feature = "physics-2d", feature = "physics-3d")
@@ -25,6 +29,8 @@ pub mod particles;
 pub mod physics;
 #[cfg(feature = "sound")]
 pub mod sound;
+#[cfg(feature = "sprites")]
+pub mod sprites;
 #[cfg(feature = "tilemap")]
 pub mod tilemap;
 #[cfg(feature = "ui")]

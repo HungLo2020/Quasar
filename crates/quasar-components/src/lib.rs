@@ -44,6 +44,7 @@ pub mod replication;
 pub mod save;
 pub mod sections;
 pub mod sound;
+pub mod sprites;
 pub mod tilemap;
 pub mod transform;
 pub mod ui;
@@ -59,6 +60,7 @@ pub use render::{
 pub use replication::{DataValue, Replicated, SynchedData, TrackedBy};
 pub use save::{Persistent, SavedEntity, load_entities, save_entities};
 pub use sections::{SectionKey, SectionMember, Sectioned, Sections};
+pub use sprites::{AnimationEvent, SpriteClip, SpriteSheet};
 pub use tilemap::TileMap;
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
 

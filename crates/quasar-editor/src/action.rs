@@ -160,6 +160,17 @@ pub enum EditorAction {
     AssetReferences { path: String },
     #[serde(rename = "asset.clips")]
     AssetClips { path: String },
+    /// Writes a sprite sheet file beside a picture.
+    #[serde(rename = "asset.sheet")]
+    AssetSheet {
+        path: String,
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        margin: u32,
+        #[serde(default)]
+        spacing: u32,
+    },
     #[serde(rename = "asset.rename")]
     AssetRename { from: String, to: String },
     #[serde(rename = "asset.instance")]
@@ -801,8 +812,21 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "asset.clips",
-            "Lists the animation clips in a model file: the names `Animation.clip` takes, and how long each is.",
+            "Lists the animation clips in a model or sprite sheet: the names `Animation.clip` takes, and how long each is.",
             object(json!({"path": {"type": "string"}}), &["path"]),
+            false,
+        ),
+        info(
+            "asset.sheet",
+            "Makes a sprite sheet of a picture (.png): writes a .sprites.json beside it with the size of a frame, and one clip of all frames to start from. Add it to the scene as a Sprite.",
+            object(
+                json!({"path": {"type": "string", "description": "the picture"},
+                    "width": {"type": "integer", "description": "of a frame, in pixels"},
+                    "height": {"type": "integer", "description": "of a frame, in pixels"},
+                    "margin": {"type": "integer", "description": "pixels around all frames"},
+                    "spacing": {"type": "integer", "description": "pixels between frames"}}),
+                &["path", "width", "height"],
+            ),
             false,
         ),
         info(
@@ -816,7 +840,7 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "asset.instance",
-            "Adds a node for an asset: a model (.glb, .gltf) as a Mesh, a picture (.png) as a Sprite, a scene as a prefab instance; optionally under `parent` and at world position `at`. Selects it.",
+            "Adds a node for an asset: a model (.glb, .gltf) as a Mesh, a picture (.png) or sprite sheet (.sprites.json) as a Sprite, a tile map as a TileMap, an effect as Particles, a scene as a prefab instance; optionally under `parent` and at world position `at`. Selects it.",
             object(
                 json!({"path": {"type": "string"}, "id": {"type": "string"}, "parent": {"type": "string"}, "at": vec3("world position")}),
                 &["path"],
