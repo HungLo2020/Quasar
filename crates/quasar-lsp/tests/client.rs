@@ -418,7 +418,12 @@ fn trouble_is_reported_and_nothing_hangs() {
     };
     let (mut c, seen) = connect(1, options);
     c.wait_until_loaded(LONG).unwrap();
-    assert!(woken.load(Ordering::SeqCst) > 0);
+    // It is woken just after the message can be read.
+    let start = std::time::Instant::now();
+    while woken.load(Ordering::SeqCst) == 0 {
+        assert!(start.elapsed() < LONG, "never woken");
+        std::thread::yield_now();
+    }
     let id = c.request("test/refuse", Value::Null).unwrap();
     assert_eq!(c.wait(id, LONG), Err(LspError::Refused("no".into())));
     let id = c.request("test/silent", Value::Null).unwrap();
