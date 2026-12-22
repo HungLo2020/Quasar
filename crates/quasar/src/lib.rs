@@ -185,14 +185,6 @@ pub mod prelude {
     #[cfg(feature = "render")]
     pub use quasar_render_graph::standard::StandardRenderPlugin;
     pub use quasar_runtime::prelude::*;
-    #[cfg(all(
-        feature = "building",
-        any(feature = "physics-2d", feature = "physics-3d")
-    ))]
-    pub use quasar_systems::building::{
-        Aim, BuildAction, BuildMode, BuildPlugin, BuildSystems, Built, Piece, PieceKind,
-        PieceKinds, Unbuilt,
-    };
     #[cfg(feature = "content")]
     pub use quasar_systems::content::{Content, ContentPlugin};
     #[cfg(feature = "terrain")]

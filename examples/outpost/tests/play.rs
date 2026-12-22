@@ -1,4 +1,5 @@
 //! Plays the game with the keys, the mouse and a gamepad.
+use outpost::building::*;
 use outpost::{Door, Loot, Menu, Player, Source};
 use quasar::math::{Quat, Vec3};
 use quasar::prelude::*;

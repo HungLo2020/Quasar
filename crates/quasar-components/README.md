@@ -36,8 +36,6 @@ so tools, scenes, streaming and replication can work with any game.
 * `vehicle`: `Vehicle`, `Wheel`, `Seat` and `Sitting`, `ChaseCamera`, moved by
   `quasar-systems` with 3D physics.
 * `items`: `Inventory`, stacks of items in slots, and `ItemKinds`.
-* `building`: `Piece` and `PieceKinds`, what players put together, built by
-  `quasar-systems`.
 * `navigation`: `Agent`, which finds its own way, steered by
   `quasar-systems`.
 * `sound`: `Sound`, played by `quasar-systems`.

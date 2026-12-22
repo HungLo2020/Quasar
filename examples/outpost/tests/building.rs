@@ -1,10 +1,7 @@
-//! Pieces that snap together, in 3D and 2D.
-use quasar_components::render::{Mesh, Sprite};
-use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
-use quasar_math::{Quat, Vec3};
-use quasar_runtime::prelude::*;
-use quasar_systems::building::*;
-use quasar_systems::physics::*;
+//! Pieces that snap together.
+use outpost::building::*;
+use quasar::math::{Quat, Vec3};
+use quasar::prelude::*;
 use std::time::Duration;
 
 const KINDS: &str = r#"{
@@ -67,7 +64,7 @@ fn log(mut log: ResMut<Log>, mut built: MessageReader<Built>, mut gone: MessageR
         .extend(built.map(|m| format!("+{}{}", m.kind, undo(m.undo))));
 }
 
-fn game(physics: PhysicsPlugin) -> Game {
+fn game() -> Game {
     let assets = tempfile::tempdir().unwrap();
     for (name, size) in [
         ("floor", [4.0, 0.2, 4.0]),
@@ -79,19 +76,15 @@ fn game(physics: PhysicsPlugin) -> Game {
     }
     let mut app = App::new();
     app.insert_resource(AssetRoot(assets.path().to_owned()))
-        .add_plugins((ComponentsPlugin, physics, BuildPlugin))
+        .add_plugins((ComponentsPlugin, PhysicsPlugin::three_d(), BuildPlugin))
         .insert_resource(PieceKinds::from_json(KINDS).unwrap())
         .init_resource::<Log>()
         .add_systems(FixedTick, log.after(BuildSystems::Act));
     app.startup();
-    Game {
+    let mut game = Game {
         app,
         _assets: assets,
-    }
-}
-
-fn game_3d() -> Game {
-    let mut game = game(PhysicsPlugin::three_d());
+    };
     let land = Collider::cuboid(100.0, 1.0, 100.0);
     let place = Transform::from_xyz(0.0, -0.5, 0.0);
     game.app.world_mut().spawn((land, place));
@@ -165,7 +158,7 @@ fn near(a: Vec3, b: impl Into<Vec3>) {
 
 #[test]
 fn a_small_base_snaps_together() {
-    let mut game = game_3d();
+    let mut game = game();
     let first = game.place("floor", 0.0, 0.0, 0.0);
     near(game.at(first), [0.0, 0.0, 0.0]);
     // The next one joins its edge, a bit off or not.
@@ -198,7 +191,7 @@ fn a_small_base_snaps_together() {
 
 #[test]
 fn nothing_fits_inside_something_else() {
-    let mut game = game_3d();
+    let mut game = game();
     let chest = game.place("chest", 0.0, 0.0, 0.0);
     let ghost = game.hold("chest", 0.6, 0.0, 0.0).unwrap();
     let Some(BuildProblem::Overlaps(what)) = ghost.problem else {
@@ -228,7 +221,7 @@ fn nothing_fits_inside_something_else() {
 
 #[test]
 fn slopes_walls_and_what_holds_it_up() {
-    let mut game = game_3d();
+    let mut game = game();
     let problem = |g: Option<Ghost>| g.unwrap().problem;
     let slope = |degrees: f32| Quat::from_rotation_z(degrees.to_radians()) * Vec3::Y;
     let point = Vec3::new(30.0, 0.0, 0.0);
@@ -256,7 +249,7 @@ fn slopes_walls_and_what_holds_it_up() {
 
 #[test]
 fn a_grid_like_that_of_blocks() {
-    let mut game = game_3d();
+    let mut game = game();
     let mut build = game.build();
     build.grid = Vec3::ONE;
     build.grid_offset = Vec3::new(0.5, 0.0, 0.5);
@@ -283,7 +276,7 @@ fn a_grid_like_that_of_blocks() {
 
 #[test]
 fn on_a_coarse_grid_it_still_stands_on_the_land() {
-    let mut game = game_3d();
+    let mut game = game();
     let step = (
         Collider::cuboid(4.0, 1.0, 4.0),
         Transform::from_xyz(22.0, 0.5, 0.0),
@@ -298,7 +291,7 @@ fn on_a_coarse_grid_it_still_stands_on_the_land() {
 
 #[test]
 fn remove_and_undo() {
-    let mut game = game_3d();
+    let mut game = game();
     let chest = game.place("chest", 0.0, 0.0, 0.0);
     game.place("chest", 3.0, 0.0, 0.0);
     // Pointed at from above.
@@ -348,7 +341,7 @@ fn the_game_has_a_say() {
     fn pay(mut built: MessageReader<Built>, mut wood: ResMut<Wood>) {
         wood.0 -= 5 * built.read().count() as u32;
     }
-    let mut game = game_3d();
+    let mut game = game();
     game.app
         .insert_resource(Wood(8))
         .add_systems(
@@ -366,7 +359,7 @@ fn the_game_has_a_say() {
 
 #[test]
 fn the_preview_shows_but_does_nothing() {
-    let mut game = game_3d();
+    let mut game = game();
     game.hold("chest", 0.0, 0.0, 0.0);
     game.ticks(2);
     let colors = game.build().colors;
@@ -407,8 +400,7 @@ fn the_preview_shows_but_does_nothing() {
 
 #[test]
 fn a_piece_someone_looks_at_through_a_camera() {
-    use quasar_components::render::Camera;
-    let mut game = game_3d();
+    let mut game = game();
     let place = Transform::from_xyz(0.0, 2.0, 6.0);
     let look = place.with_rotation(Quat::from_rotation_x(-0.5));
     game.app.world_mut().spawn((Camera::default(), look));
@@ -423,44 +415,4 @@ fn a_piece_someone_looks_at_through_a_camera() {
     game.build().reach = 3.0;
     game.ticks(1);
     assert_eq!(game.build().ghost, None);
-}
-
-#[test]
-fn a_flat_game_builds_on_a_grid() {
-    let mut game = game(PhysicsPlugin::two_d());
-    let mut kinds = game.app.world_mut().resource_mut::<PieceKinds>();
-    let hut = r#"{ "hut": {"size": [2, 2, 1], "scene": "hut.scene.json"},
-        "beam": {"size": [3, 1, 1], "sockets": [
-            {"at": [1.5, 0, 0], "turn": 0, "kind": "end", "takes": ["end"]},
-            {"at": [-1.5, 0, 0], "turn": 180, "kind": "end", "takes": ["end"]}]} }"#;
-    *kinds = PieceKinds::from_json(hut).unwrap();
-    let scene = r#"{"format": 1, "name": "hut", "nodes": [{"id": "hut", "components": {
-        "Transform": {}, "Sprite": {"size": [2, 2]}, "Collider": {} }}]}"#;
-    let root = game.app.world().resource::<AssetRoot>().0.clone();
-    std::fs::write(root.join("hut.scene.json"), scene).unwrap();
-    game.build().grid = Vec3::ONE;
-    let hut = game.place("hut", 5.2, 2.8, 0.0);
-    near(game.at(hut), [5.0, 3.0, 0.0]);
-    assert_eq!(game.build().target, Some(hut));
-    let ghost = game.hold("hut", 5.9, 3.0, 0.0).unwrap();
-    assert!(matches!(ghost.problem, Some(BuildProblem::Overlaps(_))));
-    assert_eq!(game.hold("hut", 7.1, 3.0, 0.0).unwrap().problem, None);
-    // Turned by a quarter, a beam takes up another box.
-    let fits = |g: Option<Ghost>| g.unwrap().problem.is_none();
-    assert!(!fits(game.hold("beam", 7.0, 3.0, 0.0)));
-    game.build().turn = 90.0;
-    assert!(fits(game.hold("beam", 7.0, 3.0, 0.0)));
-    let world = game.app.world_mut();
-    let shown = world.query::<&Sprite>().iter(world).count();
-    assert_eq!(shown, 2);
-    // A beam that stands there already; the next goes on where it ends.
-    let beam = Piece {
-        kind: "beam".into(),
-    };
-    let up = Transform::from_xyz(20.0, 0.0, 0.0)
-        .with_rotation(Quat::from_rotation_z(90_f32.to_radians()));
-    game.app.world_mut().spawn((beam, up));
-    game.ticks(1);
-    let ghost = game.hold("beam", 20.3, 1.9, 0.0).unwrap();
-    near(ghost.at, [20.0, 3.0, 0.0]);
 }

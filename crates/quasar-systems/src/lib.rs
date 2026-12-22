@@ -13,7 +13,6 @@
 //! - `scenes`: `scenes::ScenesPlugin`
 //! - `sound` (heard with `sound-device`): `sound::SoundPlugin`
 //! - `navigation` (with a physics part): `navigation::NavigationPlugin`
-//! - `building` (with a physics part): `building::BuildPlugin`
 //! - `particles`: `particles::ParticlePlugin`, which the standard renderer
 //!   adds by itself
 //! - `sprites`: `sprites::SpritePlugin`, which the standard renderer adds by
@@ -31,11 +30,6 @@
 //! - `water`: `water::WaterPlugin`, which the 3D physics and the render
 //!   plugin add by themselves
 
-#[cfg(all(
-    feature = "building",
-    any(feature = "physics-2d", feature = "physics-3d")
-))]
-pub mod building;
 #[cfg(feature = "check")]
 pub mod check;
 #[cfg(feature = "content")]
@@ -46,7 +40,6 @@ mod eye;
 #[cfg(any(
     feature = "particles",
     feature = "sprites",
-    feature = "building",
     feature = "sky",
     feature = "values",
     feature = "terrain"

@@ -5,6 +5,9 @@
 //! recipes and pieces are JSON files in `assets`, and each piece is a scene
 //! of its own. The code here has what is left: walking, taking, making, and
 //! what a piece costs.
+pub mod building;
+
+use building::*;
 use quasar::input::{Button, GamepadAxis, GamepadButton};
 use quasar::math::{Quat, Vec3};
 use quasar::prelude::*;

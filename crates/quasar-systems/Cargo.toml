@@ -59,9 +59,6 @@ voxel-tools = ["voxel", "dep:quasar-scene", "dep:quasar-tools", "dep:serde_json"
 navigation = ["dep:quasar-nav", "dep:quasar-jobs", "physics", "dep:quasar-core"]
 # `Particles`: smoke, sparks and rain.
 particles = ["dep:quasar-core", "dep:quasar-math", "dep:serde_json"]
-# `BuildPlugin`: previews, snaps and places pieces. Needs one of the physics
-# parts.
-building = ["physics", "dep:quasar-scene", "dep:serde_json"]
 # `Sprite`s from a sheet, and their `Animation`.
 sprites = ["dep:serde_json"]
 
@@ -135,10 +132,6 @@ tempfile.workspace = true
 [[test]]
 name = "content"
 required-features = ["content-tools", "save-tools", "voxel"]
-
-[[test]]
-name = "building"
-required-features = ["building", "physics-2d", "physics-3d"]
 
 [[test]]
 name = "slots"

@@ -56,7 +56,6 @@
 
 pub mod assets;
 pub mod behaviour;
-pub mod building;
 pub mod follow;
 pub mod items;
 pub mod kind;
@@ -90,7 +89,6 @@ pub use assets::{AssetRoot, Preloads};
 pub use behaviour::{
     BehaviourAppExt, BehaviourCost, BehaviourInfo, BehaviourSystems, Behaviours, Dice, Turn, Turns,
 };
-pub use building::{Piece, PieceKind, PieceKinds, Socket, Surface};
 pub use follow::FollowCamera;
 pub use items::{DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems};
 pub use kind::Kind;
@@ -213,8 +211,6 @@ impl Plugin for ComponentsPlugin {
             .with_default::<TileViewer>()
             .register_component::<Particles>()
             .with_default::<Particles>()
-            .register_component::<Piece>()
-            .with_default::<Piece>()
             .register_component::<Inventory>()
             .with_default::<Inventory>()
             .register_component::<Look>()

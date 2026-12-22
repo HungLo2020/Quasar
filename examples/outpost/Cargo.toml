@@ -8,9 +8,10 @@ publish.workspace = true
 description = "A small 3D building game: gather, craft, and snap floors, walls and doors together"
 
 [dependencies]
-quasar = { path = "../../crates/quasar", default-features = false, features = ["desktop", "multi_threaded", "components", "math", "scene", "input", "physics-3d", "building", "render", "png", "vulkan"] }
+quasar = { path = "../../crates/quasar", default-features = false, features = ["desktop", "multi_threaded", "components", "math", "scene", "input", "physics-3d", "render", "png", "vulkan"] }
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 quasar = { path = "../../crates/quasar", default-features = false, features = ["test"] }

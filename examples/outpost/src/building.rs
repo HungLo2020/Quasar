@@ -9,9 +9,8 @@
 //! says when to pay.
 //!
 //! ```
-//! use quasar_ecs::prelude::*;
-//! use quasar_runtime::{App, FixedTick};
-//! use quasar_systems::building::*;
+//! use outpost::building::*;
+//! use quasar::prelude::*;
 //!
 //! #[derive(Resource)]
 //! struct Wood(u32);
@@ -33,22 +32,118 @@
 //! ));
 //! ```
 //!
-//! It works with the [`Physics`] of the last tick, in 2D and 3D: what has a
-//! collider is in the way.
-pub use quasar_components::building::{Piece, PieceKind, PieceKinds, Socket, Surface};
+//! It works with the [`Physics`] of the last tick: what has a collider is in
+//! the way.
+use quasar::components::level::move_to_level;
+use quasar::ecs::prelude::*;
+use quasar::math::{DVec3, Quat, Vec3};
+use quasar::prelude::*;
+use quasar::scene::ecs::SceneId;
+use quasar::scene::{AssetResolver, DirAssets, FlatNode};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
-use crate::files::Files;
-use crate::physics::{Dimensions, Physics};
-use quasar_components::level::move_to_level;
-use quasar_components::physics::{Body, Character};
-use quasar_components::render::{Camera, Mesh, Shape, Sprite};
-use quasar_components::{AssetRoot, GlobalTransform, InLevel, Origins, Transform};
-use quasar_ecs::prelude::*;
-use quasar_math::{DVec3, Quat, Vec3};
-use quasar_runtime::{App, FixedTick, Input, Plugin, WindowSize};
-use quasar_scene::ecs::SceneId;
-use quasar_scene::{AssetResolver, DirAssets, FlatNode};
-use std::collections::HashSet;
+/// A place on a piece where another one joins it. Two that join meet face to
+/// face: they are at the same point and face opposite ways.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Socket {
+    /// Where it is, from the piece's origin.
+    pub at: [f32; 3],
+    /// Which way it faces, in degrees: 0 is along Z and 90 along X.
+    pub turn: f32,
+    /// What it is ("floor edge", "wall foot"), for the `takes` of others.
+    pub kind: String,
+    /// The kinds of socket that may join here when this piece stands
+    /// already.
+    pub takes: Vec<String>,
+    /// What joins with this one may be turned by steps of this many degrees.
+    /// 0 is only the one way.
+    pub spin: f32,
+}
+
+/// What a piece can stand on or hang from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Surface {
+    Floor,
+    Wall,
+    Ceiling,
+}
+
+/// Something to build.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PieceKind {
+    /// What players call it.
+    pub name: String,
+    /// A scene in the asset folder with what it looks like and its
+    /// `Collider`s. Its origin is in the middle of the bottom. Empty is for games that build it themselves, such as
+    /// a block or a tile: see `Built`.
+    pub scene: String,
+    /// The box it needs for itself: width, height and depth.
+    pub size: [f32; 3],
+    /// The middle of that box. Without it, it stands on the origin.
+    pub center: Option<[f32; 3]>,
+    pub sockets: Vec<Socket>,
+    /// It only goes where it joins another piece.
+    pub needs_socket: bool,
+    /// What it goes on. On a wall it faces away from it.
+    pub on: Vec<Surface>,
+    /// The steepest floor it stands on, in degrees.
+    pub slope: f32,
+    /// There has to be something below it, unless it joins another piece.
+    pub support: bool,
+}
+
+impl Default for PieceKind {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            scene: String::new(),
+            size: [1.0; 3],
+            center: None,
+            sockets: Vec::new(),
+            needs_socket: false,
+            on: vec![Surface::Floor],
+            slope: 35.0,
+            support: false,
+        }
+    }
+}
+
+/// Everything there is to build, by name (a resource).
+#[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PieceKinds(pub BTreeMap<String, PieceKind>);
+
+impl PieceKinds {
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        serde_json::from_str(json).map_err(|e| e.to_string())
+    }
+
+    /// Reads a JSON file: an object with a [`PieceKind`] for each name.
+    pub fn read(path: impl AsRef<Path>) -> Result<Self, String> {
+        let path = path.as_ref();
+        std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|json| Self::from_json(&json))
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn get(&self, kind: &str) -> Option<&PieceKind> {
+        self.0.get(kind)
+    }
+}
+
+/// A piece that stands in the world. What it looks like is below it.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Piece {
+    /// Its name in [`PieceKinds`].
+    pub kind: String,
+}
 
 /// How many steps can be undone.
 const HISTORY: usize = 200;
@@ -68,7 +163,8 @@ pub enum BuildSystems {
 
 impl Plugin for BuildPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<BuildMode>()
+        app.init_resource::<TypeRegistry>()
+            .init_resource::<BuildMode>()
             .init_resource::<PieceKinds>()
             .init_resource::<AssetRoot>()
             .init_resource::<Workshop>()
@@ -85,6 +181,10 @@ impl Plugin for BuildPlugin {
                         .after(BuildSystems::Aim),
                 ),
             );
+        app.world_mut()
+            .resource_mut::<TypeRegistry>()
+            .register_component::<Piece>()
+            .with_default::<Piece>();
     }
 }
 
@@ -151,12 +251,11 @@ pub struct Ghost {
 pub struct BuildMode {
     /// Its name in [`PieceKinds`]. `None` is not building.
     pub piece: Option<String>,
-    /// Turned by so many degrees: around Y, or around Z in a 2D game.
+    /// Turned by so many degrees: around Y.
     pub turn: f32,
     /// Places are multiples of this in each direction; 0 is anywhere. To
     /// build along the tiles of a map or the blocks of a world, set it to
-    /// their size, and `grid_offset` to half of that for X and Z (X and Y in
-    /// a 2D game), where their middles are.
+    /// their size, and `grid_offset` to half of that for X and Z, where their middles are.
     pub grid: Vec3,
     pub grid_offset: Vec3,
     /// A piece joins another one if the player points this near to where they
@@ -279,7 +378,8 @@ struct Step {
 /// What building remembers between ticks.
 #[derive(Resource, Default)]
 struct Workshop {
-    scenes: Files<Vec<FlatNode>>,
+    /// `None` is one that can't be used.
+    scenes: HashMap<String, Option<Vec<FlatNode>>>,
     todo: Vec<BuildAction>,
     history: Vec<Step>,
     /// The preview: what it shows, and its entities. The first is the root.
@@ -300,16 +400,6 @@ struct Site<'a> {
     world: &'a World,
     level: InLevel,
     physics: &'a Physics,
-    flat: bool,
-}
-
-fn is_flat(physics: &Physics) -> bool {
-    match physics.dimensions() {
-        #[cfg(feature = "physics-2d")]
-        Dimensions::Two => true,
-        #[cfg(feature = "physics-3d")]
-        Dimensions::Three => false,
-    }
 }
 
 impl<'a> Site<'a> {
@@ -319,7 +409,6 @@ impl<'a> Site<'a> {
             world,
             level,
             physics,
-            flat: is_flat(physics),
         })
     }
 
@@ -345,18 +434,9 @@ impl<'a> Site<'a> {
     }
 
     fn center(&self, kind: &PieceKind) -> Vec3 {
-        let standing = if self.flat { 0.0 } else { kind.size[1] / 2.0 };
+        let standing = kind.size[1] / 2.0;
         kind.center
             .map_or(Vec3::new(0.0, standing, 0.0), Vec3::from_array)
-    }
-
-    /// Around the axis pieces are turned by.
-    fn turned(&self, degrees: f32) -> Quat {
-        if self.flat {
-            Quat::from_rotation_z(degrees.to_radians())
-        } else {
-            Quat::from_rotation_y(degrees.to_radians())
-        }
     }
 
     /// What is in the way of a piece.
@@ -369,9 +449,6 @@ impl<'a> Site<'a> {
             let found = self.physics.within_box(at + turn * center, half, turn);
             found.into_iter()
         };
-        if self.flat {
-            return look(center, half).next();
-        }
         // The land is not even: it may reach into the lower half.
         let quarter = Vec3::new(half.x, half.y / 2.0, half.z);
         let up = Vec3::Y * quarter.y;
@@ -400,6 +477,11 @@ impl<'a> Site<'a> {
         };
         Some((hit.collider, spot))
     }
+}
+
+/// Pieces are turned around Y.
+fn turned(degrees: f32) -> Quat {
+    Quat::from_rotation_y(degrees.to_radians())
 }
 
 /// The nearest multiple of `step`, shifted by `offset`.
@@ -495,27 +577,7 @@ fn find_place(
     let kinds = site.world.resource::<PieceKinds>();
     let kind = build.piece.as_ref().and_then(|name| kinds.get(name));
     // What the player looks at.
-    let spot = if site.flat {
-        // The point itself, on the plane of the game.
-        let point = if way.z.abs() > 1e-6 {
-            from - way * (from.z / way.z)
-        } else {
-            from
-        };
-        let point = Vec3::new(point.x, point.y, 0.0);
-        let there = site.physics.within(point, 0.01);
-        build.target = there.into_iter().find_map(|e| site.piece(e));
-        let near = build.builder.and_then(|b| {
-            let place = site.world.get::<GlobalTransform>(b)?.translation();
-            Some(place.truncate().distance(point.truncate()) <= build.reach)
-        });
-        if near == Some(false) {
-            build.target = None;
-            return;
-        }
-        let normal = Vec3::Y;
-        Some(Spot { point, normal })
-    } else if let Aim::At { point, normal } = build.aim {
+    let spot = if let Aim::At { point, normal } = build.aim {
         let hit = site.cast(from, way, 0.05, build.builder);
         build.target = hit.and_then(|(e, _)| site.piece(e));
         Some(Spot { point, normal })
@@ -574,7 +636,7 @@ fn find_place(
             build.ghost = Some(Ghost {
                 level: site.level,
                 at: line_end,
-                turn: site.turned(build.turn),
+                turn: turned(build.turn),
                 joins: None,
                 problem: Some(BuildProblem::NeedsSocket),
             });
@@ -619,11 +681,7 @@ fn on_surface(
             (offset - origin[axis]).rem_euclid(step) as f32
         }
     }));
-    let turn = site.turned(build.turn);
-    if site.flat {
-        let snap = |axis: usize| round_to(spot.point[axis], grid[axis], offset[axis]);
-        return (Vec3::new(snap(0), snap(1), 0.0), turn, None);
-    }
+    let turn = turned(build.turn);
     let half = Vec3::from_array(kind.size) / 2.0;
     let center = site.center(kind);
     let normal = spot.normal;
@@ -735,14 +793,14 @@ fn joins(
             {
                 // Face to face, or turned from there as far as it may.
                 let facing = theirs.turn + 180.0 - ours.turn;
-                let wanted = site.turned(build.turn);
+                let wanted = turned(build.turn);
                 let step = theirs.spin.max(ours.spin);
                 let ways = if step > 0.0 {
                     (360.0 / step).round().clamp(1.0, 360.0) as u32
                 } else {
                     1
                 };
-                let turns = (0..ways).map(|i| its_turn * site.turned(facing + i as f32 * step));
+                let turns = (0..ways).map(|i| its_turn * turned(facing + i as f32 * step));
                 let off = |turn: &Quat| turn.angle_between(wanted);
                 let Some(turn) = turns.min_by(|a, b| off(a).total_cmp(&off(b))) else {
                     continue;
@@ -938,19 +996,21 @@ impl Workshop {
 
     /// The entities of a piece's scene.
     fn nodes(&mut self, world: &World, scene: &str) -> Option<&[FlatNode]> {
-        let root = world.resource::<AssetRoot>().0.clone();
-        let assets = DirAssets(root.clone());
-        let nodes = self.scenes.get(&root, scene, "pieces", |_| {
-            let scene = assets.scene(scene).map_err(|e| e.to_string())?;
-            scene.flatten(&assets).map_err(|e| e.to_string())
-        });
-        nodes.map(Vec::as_slice)
+        let read = || {
+            let assets = DirAssets(world.resource::<AssetRoot>().0.clone());
+            let nodes = assets.scene(scene).and_then(|s| s.flatten(&assets));
+            nodes
+                .inspect_err(|e| eprintln!("pieces: {scene}: {e}"))
+                .ok()
+        };
+        let nodes = self.scenes.entry(scene.to_owned()).or_insert_with(read);
+        nodes.as_deref()
     }
 }
 
 /// Spawns nodes below `root`. Returns their entities.
 fn hang(world: &mut World, root: Entity, nodes: &[FlatNode]) -> Result<Vec<Entity>, String> {
-    let spawned = quasar_scene::ecs::spawn(world, nodes).map_err(|e| e.to_string())?;
+    let spawned = quasar::scene::ecs::spawn(world, nodes).map_err(|e| e.to_string())?;
     let mut all = Vec::with_capacity(nodes.len());
     for node in nodes {
         let entity = spawned.entities[&node.path];
@@ -1006,11 +1066,6 @@ fn preview(world: &mut World) {
             {
                 mesh.color = color;
             }
-            if let Some(mut sprite) = world.get_mut::<Sprite>(*entity)
-                && sprite.tint != color
-            {
-                sprite.tint = color;
-            }
         }
         if let Some(mut place) = world.get_mut::<Transform>(entities[0]) {
             place.translation = ghost.at;
@@ -1032,33 +1087,18 @@ impl Workshop {
         let mut all = vec![root];
         if kind.scene.is_empty() {
             // A box of its size.
-            let flat = world.get_resource::<Physics>().is_some_and(is_flat);
-            let standing = if flat { 0.0 } else { kind.size[1] / 2.0 };
-            let center = kind.center.unwrap_or([0.0, standing, 0.0]);
-            let mut place = Transform {
+            let center = kind.center.unwrap_or([0.0, kind.size[1] / 2.0, 0.0]);
+            let place = Transform {
                 translation: Vec3::from_array(center),
+                scale: Vec3::from_array(kind.size),
                 ..Transform::default()
             };
-            let mut child = world.spawn(ChildOf(root));
-            if flat {
-                child.insert(Sprite {
-                    size: [kind.size[0], kind.size[1]],
-                    layer: i32::MAX / 2,
-                    ..Sprite::default()
-                });
-            } else {
-                place.scale = Vec3::from_array(kind.size);
-                child.insert(Mesh {
-                    shape: Shape::Cube,
-                    ..Mesh::default()
-                });
-            }
-            child.insert(place);
+            let child = world.spawn((ChildOf(root), place, Mesh::default()));
             all.push(child.id());
         } else {
             for node in &mut nodes {
                 node.name.clear();
-                let looks = ["Transform", "Mesh", "Sprite"];
+                let looks = ["Transform", "Mesh"];
                 node.components.retain(|c, _| looks.contains(&c.as_str()));
             }
             match hang(world, root, &nodes) {
