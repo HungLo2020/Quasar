@@ -187,36 +187,26 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p quasar-math --all-features
                     cargo test --locked -p quasar-core --features serde
                     cargo test --locked -p quasar-storage
-                    cargo clippy --locked -p quasar-storage --all-targets -- -D warnings
                     cargo test --locked -p quasar-desktop
                     dbus-run-session --config-file crates/quasar-desktop/tests/bus.conf -- env QUASAR_DBUS_TESTS=1 cargo test --locked -p quasar-desktop --test portal
-                    cargo clippy --locked -p quasar-desktop --all-targets -- -D warnings
                     cargo test --locked -p quasar-icons
                     cargo test --locked -p quasar-pictures
                     cargo test --locked -p quasar-pictures --all-features --test formats
-                    cargo clippy --locked -p quasar-pictures --all-targets --all-features -- -D warnings
                     cargo test --locked -p quasar-document -p quasar-syntax -p quasar-process -p quasar-lsp -p quasar-terminal
                     cargo test --locked -p quasar-syntax --all-features
                     cargo test --locked -p quasar-text-view
                     cargo test --locked -p quasar-text-view --all-features
-                    cargo clippy --locked -p quasar-text-view --all-targets --all-features -- -D warnings
                     cargo run --release --locked -p quasar-text-view --example large_file -- --check
                     cargo test --locked -p quasar-lsp --test rust_analyzer -- --ignored
-                    cargo clippy --locked -p quasar-document -p quasar-syntax -p quasar-process -p quasar-lsp -p quasar-terminal --all-targets -- -D warnings
-                    cargo clippy --locked -p quasar-syntax --all-targets --all-features -- -D warnings
                     cargo test --locked -p quasar-ui --features pictures --test pictures
                     cargo test --locked -p picture-shelf --no-default-features
-                    cargo clippy --locked -p picture-shelf --all-targets --no-default-features -- -D warnings
                     cargo test --locked -p desktop-notes --no-default-features
-                    cargo clippy --locked -p desktop-notes --all-targets --no-default-features -- -D warnings
-                    cargo clippy --locked -p quasar-icons --all-targets -- -D warnings
                     cargo test --locked -p quasar-sim --features serde --test rng
                     cargo test --locked -p quasar-frame --features png --test image
                     cargo test --locked -p quasar-ui --features math,render2d
                     cargo test --locked -p quasar-assets --features gltf
                     cargo test --locked -p quasar-assets --features bundle --test bundle --test stream
                     cargo test --locked -p quasar-assets --features bundle-lz4 --test bundle
-                    cargo clippy --locked -p quasar-assets --all-targets --features bundle-lz4 -- -D warnings
                     cargo test --locked -p quasar-physics
                     cargo test --locked -p quasar-physics --features dim3
                     cargo test --locked -p quasar-physics --no-default-features --features dim2
@@ -245,6 +235,22 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p falling-sand --no-default-features
                     cargo test --locked -p physics-playground
                     cargo test --locked -p physics-playground --no-default-features
+                """,
+                6,
+            ),
+            named(
+                "Lint optional feature layers",
+                """
+                    cargo clippy --locked -p quasar-storage --all-targets -- -D warnings
+                    cargo clippy --locked -p quasar-desktop --all-targets -- -D warnings
+                    cargo clippy --locked -p quasar-pictures --all-targets --all-features -- -D warnings
+                    cargo clippy --locked -p quasar-text-view --all-targets --all-features -- -D warnings
+                    cargo clippy --locked -p quasar-document -p quasar-syntax -p quasar-process -p quasar-lsp -p quasar-terminal --all-targets -- -D warnings
+                    cargo clippy --locked -p quasar-syntax --all-targets --all-features -- -D warnings
+                    cargo clippy --locked -p picture-shelf --all-targets --no-default-features -- -D warnings
+                    cargo clippy --locked -p desktop-notes --all-targets --no-default-features -- -D warnings
+                    cargo clippy --locked -p quasar-icons --all-targets -- -D warnings
+                    cargo clippy --locked -p quasar-assets --all-targets --features bundle-lz4 -- -D warnings
                     cargo check --locked -p quasar-window --features diagnostics
                     cargo check --locked -p quasar-audio --features diagnostics
                     cargo check --locked -p quasar-frame --features diagnostics
@@ -287,7 +293,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo clippy --locked -p physics-playground --all-targets -- -D warnings
                     cargo clippy --locked -p physics-playground --all-targets --no-default-features -- -D warnings
                 """,
-                5,
+                3,
             ),
             named(
                 "Run native X11 identity and resize tests",
@@ -609,7 +615,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     CARGO_PROFILE_RELEASE_LTO=false cargo test --locked --release -p voxel-blocks
                     CARGO_PROFILE_RELEASE_LTO=false cargo test --locked --release -p voxel-drift
                 """,
-                4,
+                6,
             ),
             named(
                 "Check voxel core layers have no graphics dependencies",

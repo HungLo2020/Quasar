@@ -4,8 +4,8 @@ Three GitHub Actions workflows check every commit on `main`:
 
 | Workflow | File | What it runs | Time |
 |---|---|---|---|
-| Check | `.github/workflows/ci.yml` | fmt, changelog check, workspace clippy and tests on Linux; compile checks on Windows and macOS; memory budgets on pull requests (Full checks has them otherwise) | about 12 minutes |
-| Full checks | `.github/workflows/full-checks.yml` | every section of `tools/full_checks.py` in parallel jobs, then the release job | about 10 minutes (17 when its build caches are cold), release job included |
+| Check | `.github/workflows/ci.yml` | fmt, changelog check, workspace clippy and tests on Linux; compile checks on Windows and macOS; memory budgets on pull requests (Full checks has them otherwise) | 16 minutes with empty build caches |
+| Full checks | `.github/workflows/full-checks.yml` | every section of `tools/full_checks.py` in parallel jobs, then the release job | 20 minutes with empty build caches, less with full ones |
 | Wiki Pages | `.github/workflows/wiki-pages.yml` | builds and publishes this wiki (only when `docs/` changes) | about 1 minute |
 
 **Full checks is the release gate.** It runs the feature-permutation checks,
@@ -20,19 +20,20 @@ workflow again when it is pushed to `main`: the **Plan** job finds the earlier
 run on the very same commit and the rest is skipped. A pull request's runs
 don't count for this. Runs started by hand always check everything, and so does
 the daily run of Full checks on `main`, which also refreshes the build caches
-and never releases.
+and never releases. So a release that was checked on its branch is out a few
+minutes after it is pushed to `main`.
 
 ## How the full checks are split
 
-`tools/full_checks.py` lists the steps by section. The workflow runs 16 jobs
+`tools/full_checks.py` lists the steps by section. The workflow runs 18 jobs
 side by side, one for each part of a large section and one for the small ones:
 
 | Job | Command |
 |---|---|
 | headless, audio, 2D and wiki | `python3 tools/full_checks.py -s headless -s audio-native -s retro-2d -s wiki` |
-| desktop 1/3 to 3/3 | `python3 tools/full_checks.py -s desktop --shard K/3` |
+| desktop 1/4 to 4/4 | `python3 tools/full_checks.py -s desktop --shard K/4` |
 | gpu-composition | `python3 tools/full_checks.py -s gpu-composition` |
-| voxel 1/2, 2/2 | `python3 tools/full_checks.py -s voxel --shard K/2` |
+| voxel 1/3 to 3/3 | `python3 tools/full_checks.py -s voxel --shard K/3` |
 | engine 1/5 to 5/5 | `python3 tools/full_checks.py -s engine --shard K/5` |
 | budgets 1/4 to 4/4 | `python3 tools/full_checks.py -s budgets --shard K/4` |
 

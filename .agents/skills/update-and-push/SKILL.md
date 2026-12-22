@@ -143,7 +143,7 @@ python3 tools/release.py self-test
 
 (`cargo check` already ran in step 3b.) To reproduce a CI failure locally, run
 the failing job's command, for example
-`python3 tools/full_checks.py -s desktop --shard 2/3 --keep-going`.
+`python3 tools/full_checks.py -s desktop --shard 2/4 --keep-going`.
 Check `git status` afterwards and leave ignored artifacts such as `target/`,
 `dist/`, and `data/` out of the commit.
 

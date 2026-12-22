@@ -87,12 +87,14 @@ jobs:
           # tools/full_checks.py --self-test reads this list, and fails if a
           # step is in no job.
           - { name: "headless, audio, 2D and wiki", cache: small, args: -s headless -s audio-native -s retro-2d -s wiki, save: true }
-          - { name: desktop 1/3, cache: workspace, args: -s desktop --shard 1/3, save: true }
-          - { name: desktop 2/3, cache: desktop, args: -s desktop --shard 2/3, save: true }
-          - { name: desktop 3/3, cache: desktop, args: -s desktop --shard 3/3 }
+          - { name: desktop 1/4, cache: workspace, args: -s desktop --shard 1/4, save: true }
+          - { name: desktop 2/4, cache: desktop, args: -s desktop --shard 2/4, save: true }
+          - { name: desktop 3/4, cache: desktop, args: -s desktop --shard 3/4 }
+          - { name: desktop 4/4, cache: desktop, args: -s desktop --shard 4/4 }
           - { name: gpu-composition, cache: gpu, args: -s gpu-composition, save: true }
-          - { name: voxel 1/2, cache: voxel, args: -s voxel --shard 1/2, save: true }
-          - { name: voxel 2/2, cache: voxel, args: -s voxel --shard 2/2 }
+          - { name: voxel 1/3, cache: voxel, args: -s voxel --shard 1/3, save: true }
+          - { name: voxel 2/3, cache: voxel, args: -s voxel --shard 2/3 }
+          - { name: voxel 3/3, cache: voxel, args: -s voxel --shard 3/3 }
           - { name: engine 1/5, cache: engine, args: -s engine --shard 1/5, save: true }
           - { name: engine 2/5, cache: engine, args: -s engine --shard 2/5 }
           - { name: engine 3/5, cache: engine, args: -s engine --shard 3/5 }
