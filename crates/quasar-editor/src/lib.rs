@@ -44,6 +44,7 @@ pub mod code_panel;
 pub mod command;
 pub mod docs;
 pub mod editor;
+pub mod flat;
 pub mod form;
 #[cfg(feature = "gui")]
 pub mod gui;

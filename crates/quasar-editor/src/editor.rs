@@ -195,9 +195,11 @@ impl Editor {
         let session = EditSession::new(scene, schema.clone(), DirAssets(assets_root.clone()))
             .map_err(|e| e.to_string())?;
         let recovery = assets_root.join(".quasar-recovery");
+        let mut state = EditorState::default();
+        crate::flat::look_at(session.scene(), &mut state.camera);
         Ok(Self {
             session,
-            state: EditorState::default(),
+            state,
             schema,
             assets_root,
             project_root: None,
@@ -1579,6 +1581,17 @@ impl Editor {
             A::CameraFocus { ids } => {
                 let ids = self.ids(ids)?;
                 let world = xform::world_transforms(self.scene());
+                if self.state.camera.mode == crate::ViewMode::TwoD {
+                    let extent = crate::flat::extent(self.scene(), &self.assets_root, &ids);
+                    let [low, high] = extent.ok_or("nothing to focus on")?;
+                    let cam = &mut self.state.camera;
+                    cam.target[0] = (low[0] + high[0]) / 2.0;
+                    cam.target[1] = (low[1] + high[1]) / 2.0;
+                    // The viewport is wider than high.
+                    let size = (high[1] - low[1]).max((high[0] - low[0]) / 1.5);
+                    cam.height = (size * 1.4).max(4.0);
+                    return self.bump();
+                }
                 let points: Vec<_> = if ids.is_empty() {
                     world.values().map(|x| x.translation).collect()
                 } else {
@@ -1933,6 +1946,9 @@ impl Editor {
 
     fn open_session(&mut self, session: EditSession, path: Option<PathBuf>) {
         self.drop_scene_copy();
+        if path.is_none() || path != self.state.scene_path {
+            crate::flat::look_at(session.scene(), &mut self.state.camera);
+        }
         self.session = session;
         self.scene_epoch += 1;
         self.state.scene_path = path;

@@ -289,6 +289,27 @@ Delete, Esc, W / E / R (gizmo mode), F (focus), F5 to F8 (play controls),
 Ctrl+Shift+P or F1 (command palette). Your own bindings come first (see
 below).
 
+### The 2D view
+
+A scene whose camera is a 2D one (orthographic, looking along -Z) opens in the
+2D view, and the **2D** and **3D** buttons change it at any time. In it, sprites, texts and
+tile maps are what you see:
+
+- **Click** a picture to select it. What is in front comes first; click again
+  for what is under it. A tile map is only where it has tiles, and a camera is
+  the edge of its frame. Shift or Ctrl adds to the selection.
+- **Drag** to move it, or everything that is selected. Shift keeps to one
+  direction. With **Snap** on (or Ctrl held), an edge or the middle comes to
+  rest on the grid, so things of any size fit against each other.
+- **Handles** at the edges and corners of a sprite change its `size`; the
+  opposite edge stays. Shift keeps its proportions, Alt its middle.
+- **Drag from an empty place** draws a box that selects what it touches.
+- The frame of each camera shows what a 16:9 window shows of the scene. A
+  selected light or sound shows how far it reaches.
+
+For scripts: moving is `transform.translate`, and sizing is one `edit` of
+`Sprite.size` and `Transform.translation`.
+
 ### Arranging panels
 
 Every panel sits in a dock (`quasar_ui::dock::DockArea`, the same one games
