@@ -60,8 +60,8 @@ every workflow passed. If a check fails, fix it and push the fix with a
 subject that again starts with `Release Quasar X.Y.Z` (for example
 `Release Quasar X.Y.Z (retry: fix clippy)`): that commit is checked and
 released instead. A commit with any other subject is checked but never
-released. Release commits get their own concurrency group, so a later push
-never replaces a release run that is waiting to start.
+released. Release commits get their own concurrency group in the Check and Full
+checks workflows, so a later push never cancels or replaces a release's runs.
 
 To release by hand instead, open **Actions → Full checks → Run workflow**
 on `main` and tick **release**: the chosen commit is checked and, if its
