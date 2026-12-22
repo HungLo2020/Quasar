@@ -41,6 +41,14 @@ impl Transform {
         }
     }
 
+    /// A translation.
+    pub fn from_translation(translation: Vec3) -> Self {
+        Self {
+            translation,
+            ..Self::IDENTITY
+        }
+    }
+
     /// Sets the rotation.
     pub fn with_rotation(mut self, rotation: Quat) -> Self {
         self.rotation = rotation;

@@ -133,6 +133,8 @@ pub mod prelude {
     pub use quasar_components::{
         AssetRoot, ComponentsPlugin, GlobalTransform, Motion, Sectioned, SmoothMotion, Transform,
     };
+    #[cfg(feature = "input")]
+    pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};
     #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
     pub use quasar_physics::ecs::{
         Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint,
