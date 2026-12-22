@@ -9,7 +9,9 @@ stream, which LOD to show, and where geometry lives on the GPU.
   returned with each visit) with frustum and range tests, over chunk
   nodes linked to their face neighbours (about 0.5 ms for 11,000 visible
   chunks; `examples/traversal_benchmark.rs` compares it with a hand-written
-  slot-linked traversal: 0.9x to 1.1x its time).
+  slot-linked traversal: 0.9x to 1.1x its time, and
+  `examples/streaming_walk_benchmark.rs` looks for long steps while chunks
+  stream).
 * `streaming`: ordered load/unload plans around viewers with budgets.
 * `far`: level-of-detail tiles that double in size per level, covering the
   ground beyond the loaded area without overlap or holes, with pluggable

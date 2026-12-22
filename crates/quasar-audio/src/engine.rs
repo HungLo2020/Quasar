@@ -1,12 +1,15 @@
-//! Optional real-time output through the system's sound server or CPAL.
+//! Real-time output: through the system's sound server or CPAL (feature
+//! `native`), or silent.
 //!
 //! The audio callback owns the mixer, drains a bounded lock-free command queue,
 //! renders exact frames and updates atomics for the control thread. It never
 //! opens files, decodes, allocates command storage or waits on a mutex.
 
+#[cfg(feature = "native")]
 mod cpal;
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "freebsd")))]
 mod pulse;
+mod silent;
 
 use crate::error::{AudioError, AudioResult};
 use crate::mixer::{
@@ -27,7 +30,7 @@ use std::{
     },
 };
 
-/// Native backend configuration. `None` sample rate/channels select the device
+/// Output configuration. `None` sample rate/channels select the device
 /// default; requests that cannot be matched fail rather than silently changing
 /// the requested format.
 #[derive(Debug, Clone)]
@@ -53,6 +56,10 @@ pub struct EngineConfig {
     pub limiter: Option<crate::LimiterConfig>,
     /// Which system to play through.
     pub backend: AudioBackend,
+    /// Whether [`AudioEngine::open_or_default`] and
+    /// [`AudioEngine::reopen`] go on with the silent output
+    /// ([`AudioBackend::Silent`]) when no device opens.
+    pub silent_fallback: bool,
 }
 impl Default for EngineConfig {
     fn default() -> Self {
@@ -67,6 +74,7 @@ impl Default for EngineConfig {
             gain_ramp_frames: 0,
             limiter: None,
             backend: AudioBackend::Auto,
+            silent_fallback: false,
         }
     }
 }
@@ -85,25 +93,37 @@ pub enum AudioBackend {
     /// The platform's own interface through CPAL: WASAPI, Core Audio or
     /// ALSA.
     Cpal,
+    /// No device: sounds are mixed at a device's pace and dropped, so voices
+    /// end, streams are read and [`AudioEngine::play_at`] counts as usual.
+    /// Opens no sound library, takes any device name and works without the
+    /// `native` feature, for tests, build machines and headless tools.
+    Silent,
 }
 impl AudioBackend {
-    /// Lists the output devices.
+    /// Lists the output devices. Without the `native` feature there are
+    /// none but the silent one.
     pub fn devices(self) -> AudioResult<Vec<DeviceInfo>> {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if self == Self::Silent {
+            return Ok(vec![silent::device()]);
+        }
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "freebsd")))]
         match (self, pulse::devices()) {
             (Self::Cpal, _) => {}
             (Self::Auto, Err(_)) => {}
             (_, result) => return result,
         }
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-        if self == Self::Pulse {
-            return Ok(Vec::new());
+        #[cfg(feature = "native")]
+        if self != Self::Pulse {
+            return cpal::devices();
         }
-        cpal::devices()
+        Ok(Vec::new())
     }
     /// The device that plays when none is named, or `None` without one.
     pub fn default_device(self) -> Option<DeviceInfo> {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if self == Self::Silent {
+            return Some(silent::device());
+        }
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "freebsd")))]
         if self != Self::Cpal {
             match pulse::default_device() {
                 Ok(device) => return device,
@@ -111,10 +131,11 @@ impl AudioBackend {
                 Err(_) => {}
             }
         }
-        if self == Self::Pulse {
-            return None;
+        #[cfg(feature = "native")]
+        if self != Self::Pulse {
+            return cpal::default_device();
         }
-        cpal::default_device()
+        None
     }
 }
 
@@ -202,6 +223,7 @@ struct Shared {
     current: Mutex<String>,
 }
 impl Shared {
+    #[cfg(feature = "native")]
     fn lose_device(&self, error: String) {
         self.device_lost.store(true, Ordering::Release);
         *self
@@ -342,17 +364,34 @@ impl AudioEngine {
     }
     /// Opens the named device, or the default output if that fails, for
     /// example because the device was unplugged. [`device`](Self::device)
-    /// tells which it is.
+    /// tells which it is. With [`EngineConfig::silent_fallback`] the last
+    /// resort is the silent output instead of an error.
     pub fn open_or_default(device_name: Option<&str>, config: EngineConfig) -> AudioResult<Self> {
         validate_engine_config(&config)?;
-        match Self::open_internal(device_name, config.clone()) {
-            Err(_) if device_name.is_some() => {
-                let mut engine = Self::open_internal(None, config)?;
-                engine.requested = device_name.map(str::to_owned);
-                Ok(engine)
-            }
-            result => result,
+        let mut opened = Self::open_internal(device_name, config.clone());
+        if opened.is_err() && device_name.is_some() {
+            opened = Self::open_internal(None, config.clone());
         }
+        if opened.is_err() && config.silent_fallback {
+            opened = Self::silent(config.clone());
+        }
+        let mut engine = opened?;
+        // What to look for when it is opened again.
+        engine.requested = device_name.map(str::to_owned);
+        engine.config = config;
+        Ok(engine)
+    }
+    /// Opens the silent output ([`AudioBackend::Silent`]): the same engine at
+    /// the same pace, without a device. 48 kHz stereo in blocks of 10 ms
+    /// unless the configuration says otherwise.
+    pub fn silent(config: EngineConfig) -> AudioResult<Self> {
+        Self::open(
+            None,
+            EngineConfig {
+                backend: AudioBackend::Silent,
+                ..config
+            },
+        )
     }
     /// Opens a device and attaches an explicit diagnostics handle, capturing both
     /// startup failures and subsequent command/device failure paths.
@@ -392,14 +431,13 @@ impl AudioEngine {
                     receiver,
                     thread_token,
                 ) {
-                    Ok((stream, shared)) => {
+                    Ok((output, shared)) => {
                         if startup_sender.send(Ok(shared)).is_err() {
                             return;
                         }
                         // Keep the stream and its callback alive on this
                         // thread until the handle is dropped.
-                        let _ = shutdown_receiver.recv();
-                        drop(stream);
+                        output.play_until(&shutdown_receiver);
                     }
                     Err(error) => {
                         let _ = startup_sender.send(Err(error));
@@ -485,6 +523,10 @@ impl AudioEngine {
     /// The system it plays through, never [`AudioBackend::Auto`].
     pub fn backend(&self) -> AudioBackend {
         self.shared.backend
+    }
+    /// Whether it plays to nobody ([`AudioBackend::Silent`]).
+    pub fn is_silent(&self) -> bool {
+        self.shared.backend == AudioBackend::Silent
     }
     /// Plays immediately.
     pub fn play(
@@ -784,13 +826,24 @@ fn validate_engine_config(config: &EngineConfig) -> AudioResult<()> {
 
 /// An open output. Dropping it stops the callback.
 enum Output {
-    Cpal {
-        _stream: ::cpal::Stream,
-    },
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    Pulse {
-        _stream: pulse::Stream,
-    },
+    #[cfg(feature = "native")]
+    Cpal { _stream: ::cpal::Stream },
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "freebsd")))]
+    Pulse { _stream: pulse::Stream },
+    /// Boxed: a mixer is large.
+    Silent(Box<Playing>),
+}
+impl Output {
+    /// Plays until `shutdown` gets a message or closes.
+    fn play_until(self, shutdown: &Receiver<()>) {
+        match self {
+            Self::Silent(playing) => silent::run(*playing, shutdown),
+            #[cfg(feature = "native")]
+            _ => {
+                let _ = shutdown.recv();
+            }
+        }
+    }
 }
 
 fn open_device(
@@ -804,22 +857,39 @@ fn open_device(
         receiver,
         token,
     };
+    if config.backend == AudioBackend::Silent {
+        let (playing, shared) = silent::open(&start)?;
+        return Ok((Output::Silent(Box::new(playing)), shared));
+    }
+    open_native(device_name, &start)
+}
+
+#[cfg(feature = "native")]
+fn open_native(device_name: Option<&str>, start: &Start<'_>) -> AudioResult<(Output, Arc<Shared>)> {
+    let backend = start.config.backend;
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    if config.backend != AudioBackend::Cpal {
-        match pulse::open(device_name, &start) {
+    if backend != AudioBackend::Cpal {
+        match pulse::open(device_name, start) {
             Ok((stream, shared)) => return Ok((Output::Pulse { _stream: stream }, shared)),
             // No sound server, or a name of the other system's.
-            Err(error) if config.backend == AudioBackend::Pulse => return Err(error),
+            Err(error) if backend == AudioBackend::Pulse => return Err(error),
             Err(_) => {}
         }
     }
-    if config.backend == AudioBackend::Pulse {
+    if backend == AudioBackend::Pulse {
         return Err(AudioError::Unsupported(
             "PulseAudio is only available on Linux and FreeBSD".into(),
         ));
     }
-    let (stream, shared) = cpal::open(device_name, &start)?;
+    let (stream, shared) = cpal::open(device_name, start)?;
     Ok((Output::Cpal { _stream: stream }, shared))
+}
+
+#[cfg(not(feature = "native"))]
+fn open_native(_: Option<&str>, _: &Start<'_>) -> AudioResult<(Output, Arc<Shared>)> {
+    Err(AudioError::Unsupported(
+        "playing through a device needs quasar-audio's `native` feature".into(),
+    ))
 }
 
 /// What a backend needs to start a mixer on the device it opened.
