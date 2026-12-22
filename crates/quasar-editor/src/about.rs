@@ -31,7 +31,6 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("FollowCamera", "a 2D camera comes after what it is in"),
     ("Force", "pushes a body all the time"),
     ("GameUuid", "an identity that no other object has"),
-    ("Inventory", "slots with items in them"),
     ("Joint", "ties a body to what is above it"),
     ("Keep", "stays when another scene opens"),
     ("KeepsAwake", "keeps its level going when nobody is there"),
@@ -84,7 +83,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("UiPlace", "where a part of the screen is, and how large"),
     ("UiSlider", "a handle to drag"),
     ("UiSlot", "a box with a picture and a number"),
-    ("UiSlots", "the slots of an inventory"),
+    ("UiSlots", "slots with pictures and numbers to drag"),
     ("UiTextBox", "a line to type in"),
     ("UiTip", "shows more while the mouse is on it"),
     ("UiToggle", "a switch"),
@@ -97,7 +96,6 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("Weather", "rain, snow, storm or clear sky"),
     ("Wheel", "a wheel of a vehicle"),
     ("WorldPosition", "where it is in its level, exactly"),
-    ("WorldValues", "named numbers of a world or an area"),
 ];
 
 /// What `component` is for, if it is one of Quasar's.

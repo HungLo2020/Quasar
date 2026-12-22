@@ -1,12 +1,11 @@
 //! Items in slots: a backpack, a chest, a hotbar.
 //!
-//! What an item is and does belongs to the game, which calls it by a name.
 //! An [`Inventory`] keeps stacks of them, and none of its functions lose or
 //! copy any: what does not fit comes back. [`ItemKinds`] says what an item
 //! looks like and how many fit in a slot.
 //!
 //! ```
-//! use quasar_components::items::*;
+//! use outpost::items::*;
 //!
 //! let kinds = ItemKinds::from_json(r#"{
 //!     "wood": { "name": "Wood", "image": "items/wood.png", "stack": 50 }
@@ -17,10 +16,11 @@
 //! assert_eq!(left, Some(ItemStack::new("wood", 20)));
 //!
 //! let mut chest = Inventory::new(20);
-//! backpack.move_to(0, &mut chest, 0..20, 30, &kinds);
+//! backpack.move_to(0, &mut chest, 0..20, 30, false, &kinds);
 //! assert_eq!((backpack.count("wood"), chest.count("wood")), (70, 30));
 //! ```
-use quasar_ecs::prelude::*;
+use quasar::ecs::prelude::*;
+use quasar::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -154,6 +154,7 @@ impl ItemKinds {
 /// Slots with items in them.
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[require(UiStacks)]
 pub struct Inventory {
     /// How many slots there are.
     pub size: u32,
@@ -328,20 +329,22 @@ impl Inventory {
     }
 
     /// Moves up to `count` items of `slot` into some slots of another
-    /// inventory. A whole stack moved to one slot that has something else in
-    /// it changes places with that. Returns how many went.
+    /// inventory. With `swap`, a whole stack moved to one slot that has
+    /// something else in it changes places with that. Returns how many went.
     pub fn move_to(
         &mut self,
         slot: u32,
         to: &mut Inventory,
         slots: Range<u32>,
         count: u32,
+        swap: bool,
         kinds: &ItemKinds,
     ) -> u32 {
         let Some(from) = self.get(slot).cloned() else {
             return 0;
         };
-        if slots.len() == 1
+        if swap
+            && slots.len() == 1
             && let Some(there) = to.get(slots.start).cloned()
             && self.swaps(slot, &from, to, slots.start, &there, count, kinds)
         {
@@ -362,12 +365,14 @@ impl Inventory {
         slot: u32,
         slots: Range<u32>,
         count: u32,
+        swap: bool,
         kinds: &ItemKinds,
     ) -> u32 {
         let Some(from) = self.get(slot).cloned() else {
             return 0;
         };
-        if slots.len() == 1
+        if swap
+            && slots.len() == 1
             && slots.start != slot
             && let Some(there) = self.get(slots.start).cloned()
             && self.swaps(slot, &from, self, slots.start, &there, count, kinds)
@@ -403,47 +408,45 @@ impl Inventory {
     }
 }
 
-/// Moves items from one slot to others (a message). The slots of the
-/// on-screen UI send it, and so can a game, a script or an AI. `UiPlugin`
-/// does what it says; a server without a UI calls [`MoveItems::apply`].
-#[derive(Message, Clone, Debug, PartialEq, Eq)]
-pub struct MoveItems {
-    /// Entities with an [`Inventory`]; both may be the same.
-    pub from: Entity,
-    pub slot: u32,
-    pub to: Entity,
-    /// Where they may go. One slot with something else in it changes places.
-    pub slots: Range<u32>,
-    /// At most this many.
-    pub count: u32,
-}
-
-impl MoveItems {
-    /// Moves the items. Returns how many went.
-    pub fn apply(&self, inventories: &mut Query<&mut Inventory>, kinds: &ItemKinds) -> u32 {
-        let slots = self.slots.clone();
-        if self.from == self.to {
-            let Ok(mut inventory) = inventories.get_mut(self.from) else {
-                return 0;
-            };
-            return inventory.move_within(self.slot, slots, self.count, kinds);
+/// `Input`, after the UI: moves what someone drags from slot to slot.
+pub fn carry(
+    mut moves: MessageReader<UiStackMove>,
+    mut inventories: Query<&mut Inventory>,
+    kinds: Res<ItemKinds>,
+) {
+    for wish in moves.read() {
+        let (slot, slots, count, swap) = (wish.slot, wish.slots.clone(), wish.count, wish.swap);
+        if wish.to == Some(wish.from) {
+            if let Ok(mut inventory) = inventories.get_mut(wish.from) {
+                inventory.move_within(slot, slots, count, swap, &kinds);
+            }
+        } else if let Some(to) = wish.to
+            && let Ok([mut from, mut to]) = inventories.get_many_mut([wish.from, to])
+        {
+            from.move_to(slot, &mut to, slots, count, swap, &kinds);
         }
-        let Ok([mut from, mut to]) = inventories.get_many_mut([self.from, self.to]) else {
-            return 0;
-        };
-        from.move_to(self.slot, &mut to, slots, self.count, kinds)
     }
 }
 
-/// Someone dragged items out of the UI (a message). They are still in their
-/// slot: a game that lets things be thrown away takes them with
-/// [`Inventory::take`] and puts them in the world.
-#[derive(Message, Clone, Debug, PartialEq, Eq)]
-pub struct DropItems {
-    /// The entity with the [`Inventory`].
-    pub from: Entity,
-    pub slot: u32,
-    pub count: u32,
+/// End of `Frame`: what the slots on the screen look like.
+pub fn show(
+    kinds: Res<ItemKinds>,
+    mut inventories: Query<(&Inventory, &mut UiStacks), Changed<Inventory>>,
+) {
+    for (inventory, mut shown) in &mut inventories {
+        let slots = (0..inventory.size).map(|i| inventory.get(i));
+        let look = |stack: &ItemStack| {
+            let kind = kinds.get(&stack.item).cloned().unwrap_or_default();
+            UiStack {
+                count: stack.count,
+                tip: UiTip::new(kinds.name(&stack.item), kind.tip),
+                image: kind.image,
+                area: kind.area,
+                smooth: kind.smooth,
+            }
+        };
+        shown.0 = slots.map(|s| s.map(look)).collect();
+    }
 }
 
 #[cfg(test)]
@@ -491,14 +494,14 @@ mod tests {
     fn whole_stacks_change_places() {
         let kinds = kinds();
         let mut bag = Inventory::new(3).with([stack("wood", 9), stack("axe", 1)]);
-        assert_eq!(bag.move_within(0, 1..2, 9, &kinds), 9);
+        assert_eq!(bag.move_within(0, 1..2, 9, true, &kinds), 9);
         assert_eq!(bag.get(1), Some(&stack("wood", 9)));
         // Half of a stack can't.
-        assert_eq!(bag.move_within(1, 0..1, 4, &kinds), 0);
+        assert_eq!(bag.move_within(1, 0..1, 4, true, &kinds), 0);
         // To itself.
-        assert_eq!(bag.move_within(1, 1..2, 9, &kinds), 0);
+        assert_eq!(bag.move_within(1, 1..2, 9, true, &kinds), 0);
         let mut chest = Inventory::new(1).with([stack("ore", 7)]);
-        assert_eq!(bag.move_to(0, &mut chest, 0..1, 1, &kinds), 1);
+        assert_eq!(bag.move_to(0, &mut chest, 0..1, 1, true, &kinds), 1);
         assert_eq!((bag.count("ore"), chest.count("axe")), (7, 1));
     }
 
@@ -511,15 +514,15 @@ mod tests {
             .with_only(1, ["ore"])
             .with_only(2, nothing);
         let mut bag = Inventory::new(2).with([stack("wood", 4), stack("ore", 60)]);
-        assert_eq!(bag.move_to(0, &mut furnace, 1..2, 4, &kinds), 0);
-        assert_eq!(bag.move_to(0, &mut furnace, 0..3, 4, &kinds), 4);
-        assert_eq!(bag.move_to(1, &mut furnace, 0..3, 60, &kinds), 50);
+        assert_eq!(bag.move_to(0, &mut furnace, 1..2, 4, true, &kinds), 0);
+        assert_eq!(bag.move_to(0, &mut furnace, 0..3, 4, true, &kinds), 4);
+        assert_eq!(bag.move_to(1, &mut furnace, 0..3, 60, true, &kinds), 50);
         assert_eq!(furnace.get(2), None);
         // The ore has nowhere to go back to where it would change places.
         furnace.stacks.resize(3, None);
         furnace.stacks[2] = Some(stack("axe", 1));
-        assert_eq!(bag.move_to(1, &mut furnace, 2..3, 10, &kinds), 0);
-        assert_eq!(furnace.move_to(2, &mut bag, 0..2, 1, &kinds), 1);
+        assert_eq!(bag.move_to(1, &mut furnace, 2..3, 10, true, &kinds), 0);
+        assert_eq!(furnace.move_to(2, &mut bag, 0..2, 1, true, &kinds), 1);
     }
 
     /// Any moves at all: nothing is lost, copied, or stacked too high.
@@ -545,10 +548,10 @@ mod tests {
             let (slot, first, count) = (random(7), random(7), random(60));
             let slots = first..first + 1 + random(2) * random(6);
             moved += u64::from(if a == b {
-                all[a].move_within(slot, slots, count, &kinds)
+                all[a].move_within(slot, slots, count, true, &kinds)
             } else {
                 let [a, b] = all.get_disjoint_mut([a, b]).unwrap();
-                a.move_to(slot, b, slots, count, &kinds)
+                a.move_to(slot, b, slots, count, true, &kinds)
             });
             let total = |item| all.iter().map(|i| i.count(item)).sum::<u32>();
             assert_eq!([total("wood"), total("axe"), total("ore")], [27, 2, 83]);

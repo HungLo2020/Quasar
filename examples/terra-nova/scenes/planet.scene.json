@@ -28,7 +28,7 @@
         },
         "DayTime": {"hour": 9.0, "day_length": 600},
         "Weather": {"lasts": [60, 150], "change": 15, "seed": 3},
-        "WorldValues": {"rules": "planet.values.json"},
+        "WorldValues": {},
         "Persistent": null
       }
     },

@@ -485,7 +485,6 @@ impl Plugin for StandardRenderPlugin {
         quasar_systems::terrain::TerrainPlugin::ensure(app);
         SkyPlugin::ensure(app);
         quasar_systems::water::WaterPlugin::ensure(app);
-        quasar_systems::values::ValuesPlugin::ensure(app);
         quasar_systems::particles::ParticlePlugin::ensure(app);
         quasar_systems::sprites::SpritePlugin::ensure(app);
         let root = app.world().resource::<AssetRoot>().0.clone();

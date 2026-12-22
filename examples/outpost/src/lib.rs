@@ -6,8 +6,10 @@
 //! of its own. The code here has what is left: walking, taking, making, and
 //! what a piece costs.
 pub mod building;
+pub mod items;
 
 use building::*;
+use items::*;
 use quasar::input::{Button, GamepadAxis, GamepadButton};
 use quasar::math::{Quat, Vec3};
 use quasar::prelude::*;
@@ -105,7 +107,8 @@ impl Plugin for Outpost {
             .init_resource::<LookingAt>()
             .init_resource::<Menu>()
             .add_systems(Startup, begin)
-            .add_systems(Frame, (look, choose, act, menu, make, hint).chain())
+            .add_systems(InputSchedule, carry.after(UiSystems))
+            .add_systems(Frame, (look, choose, act, menu, make, hint, show).chain())
             .add_systems(
                 FixedTick,
                 (
@@ -120,6 +123,8 @@ impl Plugin for Outpost {
             .resource_mut::<TypeRegistry>()
             .register_component::<Player>()
             .with_default::<Player>()
+            .register_component::<Inventory>()
+            .with_default::<Inventory>()
             .register_component::<Source>()
             .with_default::<Source>()
             .register_component::<Door>()
@@ -469,12 +474,12 @@ fn loot(stack: ItemStack, at: Vec3) -> impl Bundle {
 
 /// `FixedTick`: what is dragged out of the menu lands in front of the player.
 fn throw(
-    mut drops: MessageReader<DropItems>,
+    mut drops: MessageReader<UiStackMove>,
     mut inventories: Query<&mut Inventory>,
     players: Query<&GlobalTransform, With<Player>>,
     mut commands: Commands,
 ) {
-    for drop in drops.read() {
+    for drop in drops.read().filter(|d| d.to.is_none()) {
         let stack = inventories
             .get_mut(drop.from)
             .ok()

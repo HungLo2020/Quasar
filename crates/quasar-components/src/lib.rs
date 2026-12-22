@@ -33,8 +33,6 @@
 //!   `quasar-systems`.
 //! * [`terrain`]: large smooth landscapes (`Terrain`, `Foliage`), run by
 //!   `quasar-systems`.
-//! * [`values`]: worlds that change bit by bit (`WorldValues`), run by
-//!   `quasar-systems`.
 //! * [`sky`]: the sky, the time of day and the weather (`Sky`, `DayTime`,
 //!   `Weather`), run by `quasar-systems`.
 //! * [`water`]: seas, lakes and rivers (`Water`), run by `quasar-systems`.
@@ -57,7 +55,6 @@
 pub mod assets;
 pub mod behaviour;
 pub mod follow;
-pub mod items;
 pub mod kind;
 pub mod level;
 pub mod light2d;
@@ -80,7 +77,6 @@ pub mod terrain;
 pub mod tilemap;
 pub mod transform;
 pub mod ui;
-pub mod values;
 pub mod vehicle;
 pub mod voxel;
 pub mod water;
@@ -90,7 +86,6 @@ pub use behaviour::{
     BehaviourAppExt, BehaviourCost, BehaviourInfo, BehaviourSystems, Behaviours, Dice, Turn, Turns,
 };
 pub use follow::FollowCamera;
-pub use items::{DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems};
 pub use kind::Kind;
 pub use level::{InLevel, KeepsAwake, Level, LevelCommands, Levels, Resting, ViewedLevel};
 pub use light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
@@ -115,7 +110,6 @@ pub use sprites::{AnimationEvent, SpriteClip, SpriteSheet};
 pub use terrain::{Foliage, FoliageQuality, LoosePlant, Terrain};
 pub use tilemap::{TileMap, TileViewer, TileWorld};
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
-pub use values::{StageReached, ValueMove, WorldValues};
 pub use vehicle::{ChaseCamera, Seat, Sitting, Vehicle, VehicleState, Wheel, WheelState};
 pub use voxel::{VoxelViewer, VoxelWorld};
 pub use water::{Water, WaterQuality};
@@ -193,8 +187,6 @@ impl Plugin for ComponentsPlugin {
             .with_default::<LoosePlant>()
             .register_resource::<FoliageQuality>()
             .with_default::<FoliageQuality>()
-            .register_component::<WorldValues>()
-            .with_default::<WorldValues>()
             .register_component::<Sky>()
             .with_default::<Sky>()
             .register_component::<DayTime>()
@@ -211,8 +203,6 @@ impl Plugin for ComponentsPlugin {
             .with_default::<TileViewer>()
             .register_component::<Particles>()
             .with_default::<Particles>()
-            .register_component::<Inventory>()
-            .with_default::<Inventory>()
             .register_component::<Look>()
             .with_default::<Look>()
             .register_component::<ShaderPack>()

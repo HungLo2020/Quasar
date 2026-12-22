@@ -19,8 +19,7 @@ so tools, scenes, streaming and replication can work with any game.
 * `liquid`: `Floats` and `InLiquid`, for what swims in water and in the
   liquids of tile maps.
 * `terrain`: `Terrain`, a landscape, with `Foliage` and `LoosePlant`; `sky`: `Sky`,
-  `DayTime`, `Weather` and `Wind`; `water`: `Water`; `values`: `WorldValues`, numbers that
-  change slowly and take other fields along.
+  `DayTime`, `Weather` and `Wind`; `water`: `Water`.
 * `level`: `Level`, a place of its own such as another dimension; `InLevel`,
   `ViewedLevel` and what lets levels rest.
 * `position`: `MovingOrigin` and `WorldPosition`, for accurate places very far
@@ -35,7 +34,6 @@ so tools, scenes, streaming and replication can work with any game.
   `quasar-systems`.
 * `vehicle`: `Vehicle`, `Wheel`, `Seat` and `Sitting`, `ChaseCamera`, moved by
   `quasar-systems` with 3D physics.
-* `items`: `Inventory`, stacks of items in slots, and `ItemKinds`.
 * `navigation`: `Agent`, which finds its own way, steered by
   `quasar-systems`.
 * `sound`: `Sound`, played by `quasar-systems`.

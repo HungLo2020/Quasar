@@ -1256,6 +1256,7 @@ version = "0.2.75"
 dependencies = [
  "quasar",
  "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -5711,6 +5712,7 @@ version = "0.2.75"
 dependencies = [
  "quasar",
  "serde",
+ "serde_json",
  "tempfile",
 ]
 

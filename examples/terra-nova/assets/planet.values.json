@@ -1,5 +1,4 @@
 {
-  "format": 1,
   "values": {"life": {"range": [0, 1]}},
   "links": [
     {"value": "life", "entity": "sky", "field": "Sky.day.top",

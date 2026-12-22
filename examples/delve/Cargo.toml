@@ -10,6 +10,7 @@ description = "A small 2D digging game: a big generated world, light and darknes
 [dependencies]
 quasar = { path = "../../crates/quasar", default-features = false, features = ["desktop", "multi_threaded", "core", "components", "math", "scene", "input", "tilemap", "physics-2d", "navigation", "game-ui", "render", "png", "vulkan"] }
 serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 quasar = { path = "../../crates/quasar", default-features = false, features = ["test"] }

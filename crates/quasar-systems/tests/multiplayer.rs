@@ -694,19 +694,18 @@ fn everyone_digs_in_the_same_ground() {
 }
 
 /// Holes, hills and felled trees, those of before and those of now; and the
-/// hour and the values of the world.
-#[cfg(all(feature = "terrain", feature = "sky", feature = "values"))]
+/// hour.
+#[cfg(all(feature = "terrain", feature = "sky"))]
 #[test]
 fn everyone_is_on_the_same_land() {
-    use quasar_components::{DayTime, WorldValues};
+    use quasar_components::DayTime;
     use quasar_systems::foliage::TerrainPlants;
     use quasar_systems::physics::PhysicsPlugin;
     use quasar_systems::sky::SkyPlugin;
     use quasar_systems::terrain::{Brush, Stroke, TerrainLand};
-    use quasar_systems::values::ValuesPlugin;
     let make = || {
         let mut app = game();
-        app.add_plugins((PhysicsPlugin::three_d(), SkyPlugin, ValuesPlugin));
+        app.add_plugins((PhysicsPlugin::three_d(), SkyPlugin));
         let scene = Scene::builder("planet")
             .node("land", |n| {
                 n.component("Transform", at(0.0, 0.0, 0.0))
@@ -716,7 +715,6 @@ fn everyone_is_on_the_same_land() {
             })
             .node("air", |n| {
                 n.component("DayTime", json!({"hour": 6.0, "day_length": 240.0}))
-                    .component("WorldValues", json!({}))
                     .component("Shared", json!({}))
             })
             .node("player", |n| {
@@ -775,10 +773,9 @@ fn everyone_is_on_the_same_land() {
     assert!(plants(&mut party, 0).remove(first));
     let second = plants(&mut party, 0).add(tree, [-900.0, 8.0], 0.0, 1.0);
     let world = party.world(0);
-    let mut air = world.query::<(&mut DayTime, &mut WorldValues)>();
-    let (mut day, mut values) = air.single_mut(world).unwrap();
+    let mut air = world.query::<&mut DayTime>();
+    let mut day = air.single_mut(world).unwrap();
     day.hour = 15.0;
-    values.set("heat", 40.0);
     party.run(60);
     for i in [0, ann] {
         for (x, is) in [(0.0, -5.0), (900.0, 7.0), (5000.0, 0.0)] {
@@ -786,10 +783,9 @@ fn everyone_is_on_the_same_land() {
         }
         assert!(!has(&mut party, i, first) && has(&mut party, i, second.unwrap()));
         let world = party.world(i);
-        let mut air = world.query::<(&DayTime, &WorldValues)>();
-        let (day, values) = air.single(world).unwrap();
+        let mut air = world.query::<&DayTime>();
+        let day = air.single(world).unwrap();
         assert!((day.hour - 15.0).abs() < 0.5, "{} at {i}", day.hour);
-        assert_eq!(values.get("heat"), 40.0, "at {i}");
     }
 }
 

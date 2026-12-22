@@ -17,10 +17,9 @@ cargo run --release -p terra-nova
 | [Land](#land) and [plants](#plants) | `Terrain`, `Foliage`, `LoosePlant` | `terrain` |
 | [The sky, days and weather](#the-sky) | `Sky`, `DayTime`, `Weather` | `sky` |
 | [Seas, lakes and rivers](#water) | `Water`, `Floats` | `water` |
-| [Worlds that change](#worlds-that-change) | `WorldValues` | `values` |
 
-`render` turns all four on. A server without graphics takes the ones it needs
-and adds `SkyPlugin`, `WaterPlugin` and `ValuesPlugin` itself.
+`render` turns all three on. A server without graphics takes the ones it needs
+and adds `SkyPlugin` and `WaterPlugin` itself.
 
 ## Land
 
@@ -176,48 +175,22 @@ tells how deep something is in, and `LiquidTouched` that it went in or came out.
 
 ## Worlds that change
 
-`WorldValues` are numbers that change slowly, such as heat, oxygen or how alive a planet
-is. A file says what follows them:
-
-```json
-{ "id": "planet", "components": { "WorldValues": { "rules": "planet.values.json" } } }
-```
-
-```json
-{ "format": 1,
-  "values": { "life": { "range": [0, 1] } },
-  "links": [
-    { "value": "life", "entity": "sky", "field": "Sky.day.top",
-      "points": [[0, [0.3, 0.17, 0.1]], [0.45, [0.09, 0.27, 0.6]]] },
-    { "value": "life", "entity": "sea", "field": "Transform.translation.1", "points": [[0.2, -120], [0.6, 0]] },
-    { "value": "life", "entity": "land", "field": "Terrain.amounts.grass", "points": [[0.45, 0], [0.8, 1]] },
-    { "value": "life", "entity": "land", "field": "Foliage.amounts.tree", "points": [[0.65, 0], [1, 1]] },
-    { "value": "life", "entity": "sky", "field": "Weather.random",
-      "points": [[0, ["clear", "dust"]], [0.25, ["clear", "rain"]]] } ],
-  "stages": [ { "name": "First rain", "value": "life", "at": 0.25 } ] }
-```
-
-* `entity` is the `name` of a node, and `field` is any field of any component, your own too. Without
-  an `entity` it is a resource, or on the entity with the values.
-* Numbers and colors go smoothly from point to point. Anything else changes when its point is reached.
-* Grass and trees come one by one, in patches, and go the same way.
-* `values.grow("life", 0.001)` changes it every second, `go_to("life", 1.0, 300.0)` takes five minutes for it, and
-  `set` does it at once.
-* A `StageReached` message comes when a stage is reached, and again when it is lost.
-
-For a garden in the desert, use a second one with a `radius`. It changes the values around it, and
-`ValuesAt` tells a system what they are at a place. A link with `"seen": true` follows the
-value where the camera is.
+Every field of these components may change while the game runs: the colors of the sky,
+`Transform` of the sea, `Terrain.amounts` and `Foliage.amounts`. Grass and trees come one by one, in
+patches, and go the same way. [Terra Nova](https://github.com/HungLo2020/Quasar/tree/main/examples/terra-nova)
+turns a bare planet green like that. Its
+[src/values.rs](https://github.com/HungLo2020/Quasar/blob/main/examples/terra-nova/src/values.rs) lets one number
+change many fields, as a file says, and is there to copy.
 
 ## Levels, saved games and far places
 
-* Each [level](whole-games.md#several-places-at-once) has its own land, sky, wind, water and values. One sees those
-  where the camera is. `waters.level(l)`, `values.level(l)` and `wind.level(l)` ask about another one.
+* Each [level](whole-games.md#several-places-at-once) has its own land, sky, wind and water. One sees those
+  where the camera is. `waters.level(l)` and `wind.level(l)` ask about another one.
 * [Saved games](whole-games.md#saved-games) hold what was dug, painted, felled and planted, by themselves. Put
-  `Persistent` on the node with the `DayTime`, `Weather` and `WorldValues`, so that they are saved too.
+  `Persistent` on the node with the `DayTime` and `Weather`, so that they are saved too.
 * Land and waves stay where they are when a [`MovingOrigin`](whole-games.md#very-far-away) moves.
 * Friends who [play together](multiplayer.md) stand on the same land: put `Shared` on the node with the `Terrain`, and on
-  the one with the `DayTime`, `Weather` and `WorldValues`. The host digs and fells; the others ask it to.
+  the one with the `DayTime` and `Weather`. The host digs and fells; the others ask it to.
 
 ## In the editor
 

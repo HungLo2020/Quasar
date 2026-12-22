@@ -30,6 +30,7 @@ What is a file and what is code:
   pieces snap together. Each piece is a scene in
   [assets/pieces](assets/pieces/wall.scene.json).
 * [src/lib.rs](src/lib.rs): walking, taking, making, and what a piece costs.
+* [src/items.rs](src/items.rs): the backpack, the chests, and what fits where.
 * [src/building.rs](src/building.rs): where a piece would go, what is in the way,
   and snapping pieces together.
 * [assets/generate.py](assets/generate.py) draws the pictures of the items.
@@ -39,6 +40,6 @@ cargo test -p outpost                      # builds a hut and fills a chest
 cargo test -p outpost -- --include-ignored # also draws it (needs a GPU)
 ```
 
-Guide: [Items and slots](../../docs/components.md#items-and-slots) and
+Guide: [Slots to drag from](../../docs/components.md#slots-to-drag-from) and
 [Building](BUILDING.md). All examples:
 [docs/examples.md](../../docs/examples.md).

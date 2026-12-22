@@ -85,7 +85,7 @@ pub(super) struct Painter<'a> {
     /// Whether the focused control is marked.
     pub mark_focus: bool,
     /// Items that are not drawn in their slot.
-    pub held: Option<super::HeldItems>,
+    pub held: Option<super::HeldStack>,
     pub shapes: Vec<UiShapeItem>,
     clip: Rect,
 }

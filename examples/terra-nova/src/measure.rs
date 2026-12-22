@@ -2,6 +2,7 @@
 //! and without a window. `budgets.json` says how long it may take.
 use crate::Player;
 use crate::land::Planet;
+use crate::values::WorldValues;
 use quasar::math::Vec3;
 use quasar::prelude::*;
 use quasar::terrain::TerrainShape;

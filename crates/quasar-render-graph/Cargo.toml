@@ -61,7 +61,7 @@ quasar-render-3d = { workspace = true, optional = true }
 quasar-assets = { workspace = true, optional = true }
 quasar-animation = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
-quasar-systems = { workspace = true, optional = true, features = ["ui", "tilemap", "particles", "sprites", "terrain", "sky", "water", "values"] }
+quasar-systems = { workspace = true, optional = true, features = ["ui", "tilemap", "particles", "sprites", "terrain", "sky", "water"] }
 quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
 quasar-ui = { workspace = true, optional = true }
 quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "text"] }

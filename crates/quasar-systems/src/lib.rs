@@ -17,7 +17,6 @@
 //!   adds by itself
 //! - `sprites`: `sprites::SpritePlugin`, which the standard renderer adds by
 //!   itself
-//! - `values`: `values::ValuesPlugin`, for worlds that change bit by bit.
 //! - `sky`: `sky::SkyPlugin`, for days and weather, which the standard
 //!   renderer adds by itself
 //! - `terrain`: `terrain::TerrainPlugin` with [`foliage`], which the physics and render
@@ -35,13 +34,12 @@ pub mod check;
 #[cfg(feature = "content")]
 pub mod content;
 pub mod drafts;
-#[cfg(any(feature = "terrain", feature = "values"))]
+#[cfg(feature = "terrain")]
 mod eye;
 #[cfg(any(
     feature = "particles",
     feature = "sprites",
     feature = "sky",
-    feature = "values",
     feature = "terrain"
 ))]
 mod files;
@@ -76,8 +74,6 @@ pub mod terrain;
 pub mod tilemap;
 #[cfg(feature = "ui")]
 pub mod ui;
-#[cfg(feature = "values")]
-pub mod values;
 #[cfg(feature = "voxel")]
 pub mod voxel;
 #[cfg(feature = "water")]

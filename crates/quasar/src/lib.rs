@@ -136,10 +136,6 @@ pub use vulkanic_gal as gal;
 /// The runtime prelude (which includes the ECS prelude), plus the tools and
 /// test harness when enabled.
 pub mod prelude {
-    #[cfg(feature = "components")]
-    pub use quasar_components::items::{
-        DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems,
-    };
     #[cfg(feature = "render")]
     pub use quasar_components::light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
     #[cfg(feature = "render")]
@@ -161,8 +157,8 @@ pub mod prelude {
     #[cfg(feature = "game-ui")]
     pub use quasar_components::ui::{
         UiAction, UiActionKind, UiAlign, UiAnchor, UiBar, UiButton, UiChoice, UiLabel, UiLayout,
-        UiPanel, UiPicture, UiPlace, UiSettings, UiSlider, UiSlot, UiSlots, UiTextBox, UiTip,
-        UiToggle,
+        UiPanel, UiPicture, UiPlace, UiSettings, UiSlider, UiSlot, UiSlots, UiStack, UiStackMove,
+        UiStacks, UiTextBox, UiTip, UiToggle,
     };
     #[cfg(feature = "physics-3d")]
     pub use quasar_components::vehicle::{
@@ -241,10 +237,6 @@ pub mod prelude {
     };
     #[cfg(feature = "game-ui")]
     pub use quasar_systems::ui::{UiPlugin, UiScreen, UiSystems};
-    #[cfg(feature = "values")]
-    pub use quasar_systems::values::{
-        StageReached, ValueMove, ValueRules, ValuesAt, ValuesPlugin, WorldValues,
-    };
     #[cfg(feature = "voxel-world")]
     pub use quasar_systems::voxel::{
         BlockSet, VoxelLoading, VoxelOutline, VoxelPlugin, VoxelProblem, VoxelSetup, VoxelSystems,

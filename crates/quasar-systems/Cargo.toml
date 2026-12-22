@@ -40,8 +40,6 @@ tilemap = [
 terrain = ["dep:quasar-terrain", "dep:quasar-math", "dep:quasar-jobs"]
 # `Sky`, `DayTime` and `Weather`.
 sky = ["dep:quasar-math", "dep:serde_json"]
-# `WorldValues`: worlds that change bit by bit.
-values = ["dep:quasar-math", "dep:serde", "dep:serde_json"]
 # `Water`: waves, and what floats on them with 3D physics.
 water = ["dep:quasar-math"]
 # `VoxelWorld`: blocks that load, light and mesh around the camera.
@@ -155,11 +153,7 @@ required-features = ["physics-3d", "voxel"]
 
 [[test]]
 name = "outdoors"
-required-features = ["physics-3d", "save-tools", "sky", "terrain", "values", "water"]
-
-[[test]]
-name = "values"
-required-features = ["values", "sky", "water", "terrain"]
+required-features = ["physics-3d", "save-tools", "sky", "terrain", "water"]
 
 [[test]]
 name = "foliage"

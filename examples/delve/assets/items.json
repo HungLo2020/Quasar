@@ -8,9 +8,7 @@
       0,
       16,
       16
-    ],
-    "smooth": false,
-    "stack": 1
+    ]
   },
   "dirt": {
     "name": "Dirt",
@@ -21,9 +19,7 @@
       0,
       16,
       16
-    ],
-    "smooth": false,
-    "stack": 999
+    ]
   },
   "stone": {
     "name": "Stone",
@@ -34,9 +30,7 @@
       0,
       16,
       16
-    ],
-    "smooth": false,
-    "stack": 999
+    ]
   },
   "copper": {
     "name": "Copper",
@@ -47,9 +41,7 @@
       0,
       16,
       16
-    ],
-    "smooth": false,
-    "stack": 999
+    ]
   },
   "crystal": {
     "name": "Crystal",
@@ -60,9 +52,7 @@
       0,
       16,
       16
-    ],
-    "smooth": false,
-    "stack": 999
+    ]
   },
   "platform": {
     "name": "Platform",
@@ -73,9 +63,7 @@
       0,
       16,
       16
-    ],
-    "smooth": false,
-    "stack": 999
+    ]
   },
   "ladder": {
     "name": "Ladder",
@@ -86,9 +74,7 @@
       0,
       16,
       16
-    ],
-    "smooth": false,
-    "stack": 999
+    ]
   },
   "torch": {
     "name": "Torch",
@@ -99,8 +85,6 @@
       0,
       16,
       16
-    ],
-    "smooth": false,
-    "stack": 999
+    ]
   }
 }

@@ -1,11 +1,11 @@
-//! Taking items out of slots and putting them into others, and the tips.
+//! Taking stacks out of slots and putting them into others, and the tips.
 //!
 //! What is picked up stays in its slot until it is put down. So nothing is
-//! lost when a menu closes in between, and only a [`MoveItems`] ever changes
-//! an inventory.
+//! lost when a menu closes in between. Nothing here changes a stack: the game
+//! does what a [`UiStackMove`] asks for.
 use super::tree::{Kind, Spec};
 use super::{UiEntities, UiScreen};
-use quasar_components::items::{DropItems, Inventory, ItemKinds, ItemStack, MoveItems};
+use quasar_components::ui::{UiStack, UiStackMove};
 use quasar_ecs::prelude::*;
 use quasar_ui::{Modifiers, NodeId, PointerButton, UiInputEvent, UiKey, Vec2};
 use std::ops::Range;
@@ -13,27 +13,22 @@ use std::ops::Range;
 /// How long the mouse is on something before its tip shows, in seconds.
 const TIP_DELAY: f32 = 0.35;
 
-/// A slot of an entity's [`Inventory`].
+/// A slot of an entity's [`UiStacks`](quasar_components::ui::UiStacks).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotAt {
     pub entity: Entity,
     pub slot: u32,
 }
 
-/// Items on their way: they are drawn at the mouse, not in their slot.
+/// A stack on its way: it is drawn at the mouse, not in its slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HeldItems {
+pub struct HeldStack {
     pub from: SlotAt,
     pub count: u32,
+    /// How many there were in the slot when last looked at.
+    there: u32,
     /// The button that took them is still down.
     pub(super) dragged: bool,
-}
-
-/// What the slots want done.
-#[derive(Debug, Default)]
-pub(super) struct Wishes {
-    pub moves: Vec<MoveItems>,
-    pub drops: Vec<DropItems>,
 }
 
 /// What is at a point.
@@ -74,13 +69,13 @@ impl Touch {
     }
 }
 
-fn stack<'a>(entities: &'a UiEntities, at: SlotAt) -> Option<&'a ItemStack> {
-    entities.inventory(at.entity)?.get(at.slot)
+fn stack<'a>(entities: &'a UiEntities, at: SlotAt) -> Option<&'a UiStack> {
+    entities.stacks(at.entity)?.get(at.slot)
 }
 
 impl UiScreen {
-    /// The items someone has picked up and not put down yet.
-    pub fn held(&self) -> Option<HeldItems> {
+    /// The stack someone has picked up and not put down yet.
+    pub fn held(&self) -> Option<HeldStack> {
         self.held
     }
 
@@ -126,7 +121,7 @@ impl UiScreen {
         Hit::Nothing
     }
 
-    /// The slot of an inventory the keyboard is on.
+    /// The slot the keyboard is on.
     pub(super) fn focused_slot(&self) -> Option<SlotAt> {
         match &self.spec(self.ui.focused()?)?.kind {
             Kind::Slot(s) => s.at,
@@ -139,11 +134,13 @@ impl UiScreen {
         self.specs.get(index)
     }
 
-    /// Lets go of what is not there any more.
+    /// Lets go of what is not there any more: put down, or taken away.
     pub(super) fn check_held(&mut self, entities: &UiEntities) {
         let Some(held) = &mut self.held else { return };
         let there = stack(entities, held.from).map_or(0, |s| s.count);
-        held.count = held.count.min(there);
+        let gone = held.there.saturating_sub(there);
+        held.count = held.count.saturating_sub(gone).min(there);
+        held.there = there;
         let from = held.from;
         let count = held.count;
         let shown = (self.specs.iter().enumerate()).any(|(i, s)| {
@@ -154,7 +151,13 @@ impl UiScreen {
         }
     }
 
-    fn touch(&mut self, at: SlotAt, how: Touch, entities: &UiEntities, wishes: &mut Wishes) {
+    fn touch(
+        &mut self,
+        at: SlotAt,
+        how: Touch,
+        entities: &UiEntities,
+        wishes: &mut Vec<UiStackMove>,
+    ) {
         let Some(held) = self.held else {
             let Some(there) = stack(entities, at) else {
                 return;
@@ -162,51 +165,44 @@ impl UiScreen {
             let count = match how {
                 Touch::Whole => there.count,
                 Touch::Part => there.count.div_ceil(2),
-                Touch::Send => return self.send(at, there, entities, wishes),
+                Touch::Send => return self.send(at, there.count, wishes),
             };
-            self.held = Some(HeldItems {
+            self.held = Some(HeldStack {
                 from: at,
                 count,
+                there: there.count,
                 dragged: false,
             });
             return;
         };
-        let mut put = |slots, count| {
-            wishes.moves.push(MoveItems {
-                from: held.from.entity,
-                slot: held.from.slot,
-                to: at.entity,
-                slots,
-                count,
-            });
-        };
-        let slots = at.slot..at.slot + 1;
-        if how != Touch::Part {
-            self.held = None;
-            if at != held.from {
-                put(slots, held.count);
-            }
+        if at == held.from {
+            let count = if how == Touch::Part {
+                held.count - 1
+            } else {
+                0
+            };
+            self.held = (count > 0).then_some(HeldStack { count, ..held });
             return;
         }
-        if at != held.from {
-            let fits = stack(entities, held.from).is_some_and(|s| {
-                let to = entities.inventory(at.entity);
-                to.is_some_and(|to| to.room(at.slot, s, entities.kinds()) > 0)
-            });
-            if !fits {
-                return;
-            }
-            put(slots, 1);
-        }
-        self.held = (held.count > 1).then_some(HeldItems {
-            count: held.count - 1,
-            ..held
+        let whole = how != Touch::Part;
+        wishes.push(UiStackMove {
+            from: held.from.entity,
+            slot: held.from.slot,
+            to: Some(at.entity),
+            slots: at.slot..at.slot + 1,
+            count: if whole { held.count } else { 1 },
+            swap: whole,
         });
+        // One of them is still held until it is gone from its slot: the game
+        // may not take it there.
+        if whole {
+            self.held = None;
+        }
     }
 
     /// To the other groups of slots on the screen: those of other
-    /// inventories first.
-    fn send(&self, at: SlotAt, stack: &ItemStack, entities: &UiEntities, wishes: &mut Wishes) {
+    /// entities first.
+    fn send(&self, at: SlotAt, count: u32, wishes: &mut Vec<UiStackMove>) {
         /// The slots of one entity of the UI.
         struct Group {
             by: Entity,
@@ -232,20 +228,14 @@ impl UiScreen {
         }
         groups.retain(|g| g.of != at.entity || !g.slots.contains(&at.slot));
         groups.sort_by_key(|g| g.of == at.entity);
-        for group in groups {
-            let room = |to: &Inventory, slot| to.room(slot, stack, entities.kinds()) > 0;
-            // Something else in the way must not change places with it.
-            let to = entities.inventory(group.of);
-            if to.is_some_and(|to| group.slots.clone().any(|s| room(to, s))) {
-                wishes.moves.push(MoveItems {
-                    from: at.entity,
-                    slot: at.slot,
-                    to: group.of,
-                    slots: group.slots,
-                    count: stack.count,
-                });
-            }
-        }
+        wishes.extend(groups.into_iter().map(|group| UiStackMove {
+            from: at.entity,
+            slot: at.slot,
+            to: Some(group.of),
+            slots: group.slots,
+            count,
+            swap: false,
+        }));
     }
 
     /// Does what `events` do to slots, and takes out those that are only for
@@ -255,8 +245,8 @@ impl UiScreen {
         events: &mut Vec<UiInputEvent>,
         modifiers: Modifiers,
         entities: &UiEntities,
-    ) -> Wishes {
-        let mut wishes = Wishes::default();
+    ) -> Vec<UiStackMove> {
+        let mut wishes = Vec::new();
         let mut pointer = self.ui.pointer();
         events.retain(|event| {
             match event {
@@ -293,7 +283,7 @@ impl UiScreen {
         pressed: bool,
         modifiers: Modifiers,
         entities: &UiEntities,
-        wishes: &mut Wishes,
+        wishes: &mut Vec<UiStackMove>,
     ) {
         let how = match button {
             PointerButton::Primary if modifiers.shift => Touch::Send,
@@ -325,16 +315,18 @@ impl UiScreen {
             Hit::Ui => {}
             Hit::Nothing => {
                 if let Some(held) = before {
-                    let count = if how == Touch::Part { 1 } else { held.count };
-                    wishes.drops.push(DropItems {
+                    let whole = how != Touch::Part;
+                    wishes.push(UiStackMove {
                         from: held.from.entity,
                         slot: held.from.slot,
-                        count,
+                        to: None,
+                        slots: 0..0,
+                        count: if whole { held.count } else { 1 },
+                        swap: false,
                     });
-                    self.held = (held.count > count).then_some(HeldItems {
-                        count: held.count - count,
-                        ..held
-                    });
+                    if whole {
+                        self.held = None;
+                    }
                 }
             }
         }
@@ -377,18 +369,5 @@ impl UiScreen {
         let of = self.tip.of.filter(|_| self.tip.time >= TIP_DELAY)?;
         let mut specs = self.specs.iter();
         specs.position(|s| (s.entity, s.part) == of)
-    }
-}
-
-/// `Input`, after the UI: moves items.
-pub(super) fn move_items(
-    mut moves: MessageReader<MoveItems>,
-    mut inventories: Query<&mut Inventory>,
-    kinds: Option<Res<ItemKinds>>,
-) {
-    let none = ItemKinds::default();
-    let kinds = kinds.as_deref().unwrap_or(&none);
-    for wish in moves.read() {
-        wish.apply(&mut inventories, kinds);
     }
 }

@@ -17,7 +17,6 @@ to a game's entities.
 | `terrain` | `terrain::TerrainPlugin`: `Terrain`, whose ground is in a `TerrainLand`, and `Foliage`, whose plants are in a `TerrainPlants`. Physics makes both solid. |
 | `sky` | `sky::SkyPlugin`: `Sky`, `DayTime` and `Weather`, and the `Wind` |
 | `water` | `water::WaterPlugin`: `Water`, and what `Floats` in it; `Waters` answers how deep it is |
-| `values` | `values::ValuesPlugin`: `WorldValues`, and the fields of other components that follow them |
 | `sound`, `sound-device` | `sound::SoundPlugin`: `Sound`, heard on the computer's speakers with `sound-device` |
 | `scenes` | `scenes::ScenesPlugin`: `Scenes`, which goes from one scene file to the next, loading in the background, and `LoadingState` |
 | `saves` | `saves::SavesPlugin`: `Saves`, save slots with everything that is `Persistent`, and `Sleepers`, what sleeps while its part of the world is unloaded |
@@ -25,7 +24,7 @@ to a game's entities.
 | `content` | `content::ContentPlugin`: `Content`, objects (`Kind`), blocks and other lists from the files of packs, read again when they change |
 | `check` | `check::SideBySide` and `check::CheckPlugin`: compare a game with another version of it, or with a recording, after every tick |
 | `scene-tools`, `content-tools`, `save-tools`, `multiplayer-tools` | the same for the editor and remote control |
-| `ui` | `ui::UiPlugin`: `UiPanel`, `UiButton` and the rest, and `UiSlots`, which move the items of an `Inventory`. The standard renderer of `quasar-render-graph` adds and draws it. |
+| `ui` | `ui::UiPlugin`: `UiPanel`, `UiButton` and the rest, and `UiSlots`, whose pictures can be dragged. The standard renderer of `quasar-render-graph` adds and draws it. |
 
 None is on by default.
 
@@ -37,7 +36,7 @@ quasar-systems = { git = "https://github.com/HungLo2020/Quasar", features = ["ph
 ```
 
 Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate the
-features are `physics-2d`, `physics-3d`, `navigation`, `tilemap`, `voxel-world`, `terrain`, `sky`, `water`, `values`, `sound`, `scene`, `saves`, `multiplayer`, `content`, `check` and `game-ui`
+features are `physics-2d`, `physics-3d`, `navigation`, `tilemap`, `voxel-world`, `terrain`, `sky`, `water`, `sound`, `scene`, `saves`, `multiplayer`, `content`, `check` and `game-ui`
 (`quasar::systems`), and the names are in `quasar::prelude`.
 
 Guides: [Game components](../../docs/components.md), [Menus, scenes, levels and saves](../../docs/whole-games.md), [Playing together](../../docs/multiplayer.md), [Content in files](../../docs/content.md), [Swap a part, keep the game exact](../../docs/exact-games.md), [Big 2D worlds](../../docs/tile-worlds.md), [Outdoor worlds](../../docs/outdoor-worlds.md), [Vehicles](../../docs/vehicles.md). All crates: [docs/crates.md](../../docs/crates.md).

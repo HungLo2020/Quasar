@@ -46,11 +46,8 @@ mod tree;
 
 pub use draw::{UiDrawing, UiShape, UiShapeItem};
 pub use font::{DEFAULT_FONT, LINE_HEIGHT, UiFont, layout as layout_text};
-pub use quasar_components::items::{
-    DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems,
-};
 pub use quasar_components::ui::*;
-pub use slots::{HeldItems, SlotAt};
+pub use slots::{HeldStack, SlotAt};
 
 use font::Measure;
 use quasar_components::{AssetRoot, InLevel, ViewedLevel};
@@ -97,12 +94,8 @@ impl Plugin for UiPlugin {
             .init_resource::<UiSettings>()
             .init_resource::<UiScreen>()
             .add_message::<UiAction>()
-            .add_message::<MoveItems>()
-            .add_message::<DropItems>()
-            .add_systems(
-                InputSchedule,
-                (respond, slots::move_items).chain().in_set(UiSystems),
-            );
+            .add_message::<UiStackMove>()
+            .add_systems(InputSchedule, respond.in_set(UiSystems));
         let mut registry = app.world_mut().resource_mut::<TypeRegistry>();
         macro_rules! register {
             ($($c:ty),*) => {$(
@@ -143,8 +136,7 @@ pub struct UiEntities<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>,
     children: Query<'w, 's, &'static Children>,
     tips: Query<'w, 's, &'static UiTip>,
-    inventories: Query<'w, 's, (Entity, Option<&'static Name>, &'static Inventory)>,
-    kinds: Option<Res<'w, ItemKinds>>,
+    stacks: Query<'w, 's, (Entity, Option<&'static Name>, &'static UiStacks)>,
 }
 
 impl UiEntities<'_, '_> {
@@ -155,20 +147,15 @@ impl UiEntities<'_, '_> {
         level == InLevel::MAIN || self.viewed.as_deref().is_none_or(|v| v.level() == level)
     }
 
-    fn inventory(&self, entity: Entity) -> Option<&Inventory> {
-        self.inventories.get(entity).ok().map(|(_, _, i)| i)
+    fn stacks(&self, entity: Entity) -> Option<&UiStacks> {
+        self.stacks.get(entity).ok().map(|(_, _, s)| s)
     }
 
-    /// The entity with this name that has an inventory.
-    fn inventory_of(&self, name: &str) -> Option<Entity> {
-        let mut all = self.inventories.iter();
+    /// The entity with this name that has [`UiStacks`].
+    fn stacks_of(&self, name: &str) -> Option<Entity> {
+        let mut all = self.stacks.iter();
         all.find(|(_, n, _)| n.is_some_and(|n| n.as_str() == name))
             .map(|(e, ..)| e)
-    }
-
-    fn kinds(&self) -> &ItemKinds {
-        static NONE: ItemKinds = ItemKinds(BTreeMap::new());
-        self.kinds.as_deref().unwrap_or(&NONE)
     }
 }
 
@@ -225,7 +212,7 @@ pub struct UiScreen {
     pointer_over: bool,
     /// The mouse is free and on the screen.
     pointer_over_any: bool,
-    held: Option<HeldItems>,
+    held: Option<HeldStack>,
     tip: slots::Tip,
     /// The keyboard was used last, not the mouse.
     keys: bool,
@@ -649,7 +636,7 @@ impl UiScreen {
         captured: bool,
         dt: f32,
         entities: &UiEntities,
-    ) -> (Vec<UiEvent>, slots::Wishes) {
+    ) -> (Vec<UiEvent>, Vec<UiStackMove>) {
         let menu = self.ui.modal().is_some();
         let list = self.ui.open_select().is_some();
         let before = self.ui.focused();
@@ -838,7 +825,7 @@ fn respond(
     window: Option<Res<WindowState>>,
     mut requests: Option<ResMut<WindowRequests>>,
     mut actions: MessageWriter<UiAction>,
-    (mut moves, mut drops): (MessageWriter<MoveItems>, MessageWriter<DropItems>),
+    mut moves: MessageWriter<UiStackMove>,
 ) {
     let screen = &mut *screen;
     let size = screen_size(size.as_deref(), &settings);
@@ -854,8 +841,7 @@ fn respond(
     } else {
         let dt = time.delta.as_secs_f32();
         let (events, wishes) = screen.input(&mut input.0, captured, dt, &set.p0());
-        moves.write_batch(wishes.moves);
-        drops.write_batch(wishes.drops);
+        moves.write_batch(wishes);
         let (sliders, toggles, boxes, choices) = &mut set.p1();
         for event in events {
             let (entity, kind) = match event {

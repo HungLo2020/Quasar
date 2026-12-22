@@ -36,6 +36,7 @@
 //! ```
 use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 /// The part of the screen (or of a [`UiLayout::Free`] panel) something is
 /// placed against.
@@ -613,11 +614,11 @@ impl UiTip {
 }
 
 /// A box with a picture and a number: something to craft or buy, or one slot
-/// of an [`Inventory`](crate::items::Inventory).
+/// of an entity's [`UiStacks`].
 ///
 /// Alone it is a button: it shows `image` and `count`, and a click sends a
-/// [`UiAction`]. With an `inventory` it shows what is in that `slot`, which
-/// can be dragged to other slots; see [`UiSlots`].
+/// [`UiAction`]. With `stacks` it shows what is in that `slot`, which can be
+/// dragged to other slots; see [`UiSlots`].
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSlot {
@@ -631,8 +632,8 @@ pub struct UiSlot {
     pub count: u32,
     /// The name the game knows it by: see [`UiAction::clicked`].
     pub action: String,
-    /// The name of the entity with the inventory. May be empty.
-    pub inventory: String,
+    /// The name of the entity with the [`UiStacks`]. May be empty.
+    pub stacks: String,
     /// That entity itself, instead of its name.
     #[serde(skip)]
     pub entity: Option<Entity>,
@@ -659,7 +660,7 @@ impl Default for UiSlot {
             smooth: true,
             count: 1,
             action: String::new(),
-            inventory: String::new(),
+            stacks: String::new(),
             entity: None,
             slot: 0,
             selected: false,
@@ -681,18 +682,78 @@ impl UiSlot {
             ..Self::default()
         }
     }
-    /// A slot of an entity's inventory.
-    pub fn of(inventory: Entity, slot: u32) -> Self {
+    /// A slot of an entity's [`UiStacks`].
+    pub fn of(stacks: Entity, slot: u32) -> Self {
         Self {
-            entity: Some(inventory),
+            entity: Some(stacks),
             slot,
             ..Self::default()
         }
     }
 }
 
-/// Slots of an [`Inventory`](crate::items::Inventory), in rows: a backpack,
-/// a chest, a hotbar.
+/// What a slot shows: a picture and a number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiStack {
+    /// A `.png` in the asset folder. Without one the first letters of the
+    /// tip's title are shown.
+    pub image: String,
+    /// As in [`UiPicture::area`].
+    pub area: [f32; 4],
+    /// As in [`UiPicture::smooth`].
+    pub smooth: bool,
+    /// Shown in the corner if it is more than 1.
+    pub count: u32,
+    /// Shown while the mouse is on the slot.
+    pub tip: UiTip,
+}
+
+impl Default for UiStack {
+    fn default() -> Self {
+        Self {
+            image: String::new(),
+            area: [0.0; 4],
+            smooth: true,
+            count: 1,
+            tip: UiTip::default(),
+        }
+    }
+}
+
+/// What is in an entity's slots, for [`UiSlots`] to show: one entry for each
+/// slot, `None` for an empty one.
+///
+/// The game fills it from what it keeps itself: items, spells, cards. When
+/// someone drags a stack, the UI changes nothing; it sends a [`UiStackMove`].
+#[derive(Component, Clone, Debug, Default, PartialEq)]
+pub struct UiStacks(pub Vec<Option<UiStack>>);
+
+impl UiStacks {
+    /// What is in a slot.
+    pub fn get(&self, slot: u32) -> Option<&UiStack> {
+        self.0.get(slot as usize)?.as_ref().filter(|s| s.count > 0)
+    }
+}
+
+/// Someone wants to move what is in a slot (a message). The game does it, if
+/// its rules allow it.
+#[derive(Message, Clone, Debug, PartialEq, Eq)]
+pub struct UiStackMove {
+    /// The entity with the [`UiStacks`].
+    pub from: Entity,
+    pub slot: u32,
+    /// Where to; it may be the same entity. `None` is out of the UI, to
+    /// throw it away.
+    pub to: Option<Entity>,
+    /// Any of these slots there.
+    pub slots: Range<u32>,
+    /// At most this many.
+    pub count: u32,
+    /// It may change places with something else that is there.
+    pub swap: bool,
+}
+
+/// Slots of an entity's [`UiStacks`], in rows: a backpack, a chest, a hotbar.
 ///
 /// With the mouse, drag a stack or click it and click where it should go.
 /// The right button takes half, and puts down one. Shift-click sends a stack
@@ -702,8 +763,8 @@ impl UiSlot {
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSlots {
-    /// The name of the entity with the inventory.
-    pub inventory: String,
+    /// The name of the entity with the [`UiStacks`].
+    pub stacks: String,
     /// That entity itself, instead of its name: the chest just opened.
     #[serde(skip)]
     pub entity: Option<Entity>,
@@ -728,7 +789,7 @@ pub struct UiSlots {
 impl Default for UiSlots {
     fn default() -> Self {
         Self {
-            inventory: String::new(),
+            stacks: String::new(),
             entity: None,
             first: 0,
             count: 0,
@@ -744,18 +805,18 @@ impl Default for UiSlots {
 }
 
 impl UiSlots {
-    /// The inventory of the entity with this name.
-    pub fn new(inventory: impl Into<String>, columns: u32) -> Self {
+    /// The slots of the entity with this name.
+    pub fn new(stacks: impl Into<String>, columns: u32) -> Self {
         Self {
-            inventory: inventory.into(),
+            stacks: stacks.into(),
             columns,
             ..Self::default()
         }
     }
-    /// An entity's inventory.
-    pub fn of(inventory: Entity, columns: u32) -> Self {
+    /// An entity's slots.
+    pub fn of(stacks: Entity, columns: u32) -> Self {
         Self {
-            entity: Some(inventory),
+            entity: Some(stacks),
             columns,
             ..Self::default()
         }
