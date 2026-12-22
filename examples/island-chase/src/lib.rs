@@ -40,6 +40,7 @@ pub struct Quest {
 }
 
 /// The game, without its scene.
+#[derive(Clone)]
 pub struct IslandChase;
 
 impl Plugin for IslandChase {
