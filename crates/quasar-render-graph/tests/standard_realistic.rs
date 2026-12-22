@@ -454,6 +454,7 @@ fn lit_room(bounced: Option<BouncedLight>) -> App {
 }
 
 #[test]
+#[ignore = "needs a GPU"]
 fn light_bounces_off_walls() {
     let around = BouncedLight::default();
     let room = BouncedLight {
@@ -514,6 +515,7 @@ fn mirrored(probes: &[(ReflectionProbe, Vec3)]) -> App {
 }
 
 #[test]
+#[ignore = "needs a GPU"]
 fn a_mirror_in_a_room_shows_the_room() {
     let room = ReflectionProbe {
         size: [6.0, 3.0, 8.0],
@@ -540,6 +542,7 @@ fn a_mirror_in_a_room_shows_the_room() {
 }
 
 #[test]
+#[ignore = "needs a GPU"]
 fn a_polished_floor_shows_what_stands_on_it() {
     let scene = |screen_reflections: f32, roughness: f32| {
         let camera = Transform::from_xyz(0.0, 1.5, 6.0).looking_at(Vec3::new(0.0, 0.7, 0.0));
