@@ -12,7 +12,7 @@ to a game's entities.
 | `building` (with a physics feature) | `building::BuildPlugin`: previews, snaps, places and removes the pieces of a `PieceKinds` |
 | `tilemap` | `tilemap::TileMapPlugin`: `TileMap`, whose tiles are in a `TileGrid`; `TileWorld`, for worlds too big for memory, made by a `TileGenerator`; liquids, and what `Floats` in them. Physics makes its solid tiles solid; the standard renderer draws it. |
 | `machines` | `machines::MachinesPlugin`: `Factory`, whose machines, belts, power and pipes work on while their entities sleep, and `Machine`, what one of them looks like. |
-| `voxel` | `voxel::VoxelPlugin`: `VoxelWorld`, whose blocks are in a `Voxels`. Physics makes them solid, or moves them as ships of blocks that come apart (`VoxelSplit`); `VoxelGrids` finds the block under a ray; the standard renderer draws them. |
+| `voxel` | `voxel::VoxelPlugin`: `VoxelWorld`, whose blocks are in a `Voxels`. Physics makes them solid, or moves them as ships of blocks that come apart (`VoxelSplit`); `VoxelGrids` finds the block under a ray; `carry_to_level` takes a ship to another level with all `aboard`; the standard renderer draws them. |
 | `voxel-tools` | the remote query `voxel.inspect`, and what the editor needs to edit block worlds |
 | `sprites` | `sprites::SpritePlugin`: plays the clips of sprite sheets and sends their `AnimationEvent`s. The standard renderer adds it and draws them. |
 | `particles` | `particles::ParticlePlugin`: `Particles`. The standard renderer adds and draws it. |
@@ -22,7 +22,7 @@ to a game's entities.
 | `values` | `values::ValuesPlugin`: `WorldValues`, and the fields of other components that follow them |
 | `sound`, `sound-device` | `sound::SoundPlugin`: `Sound`, heard on the computer's speakers with `sound-device` |
 | `scenes` | `scenes::ScenesPlugin`: `Scenes`, which goes from one scene file to the next, loading in the background, and `LoadingState` |
-| `saves` | `saves::SavesPlugin`: `Saves`, save slots with everything that is `Persistent`, and `Sleepers`, what sleeps while its part of the world is unloaded |
+| `saves` | `saves::SavesPlugin`: `Saves`, save slots with everything that is `Persistent`, and `Sleepers`, what sleeps while its part of the world is unloaded, ships with their blocks too |
 | `multiplayer` | `multiplayer::MultiplayerPlugin`: `Multiplayer`, which hosts and joins; what is `Shared` is seen by all, and there is one of `EachPlayer` for everyone. `multiplayer::friends`: join by name through a store |
 | `content` | `content::ContentPlugin`: `Content`, objects (`Kind`), blocks and other lists from the files of packs, read again when they change |
 | `check` | `check::SideBySide` and `check::CheckPlugin`: compare a game with another version of it, or with a recording, after every tick |

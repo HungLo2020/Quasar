@@ -116,6 +116,28 @@ pub(super) struct Root {
     /// It hangs on something that players don't know: they have it on its
     /// own.
     loose: bool,
+    /// The ships and other things made of blocks among them.
+    #[cfg(feature = "voxel")]
+    grids: Vec<Entity>,
+}
+
+impl Root {
+    /// How far a place in its level is from it, or from the hull of a ship.
+    fn distance(&self, world: &World, place: DVec3) -> f64 {
+        let away = self.place.distance(place);
+        #[cfg(feature = "voxel")]
+        {
+            let eye = ground::eye(world, self.level, place);
+            let hulls = self.grids.iter();
+            let hulls = hulls.filter_map(|g| crate::voxel::distance_to(world, *g, eye));
+            hulls.map(f64::from).fold(away, f64::min)
+        }
+        #[cfg(not(feature = "voxel"))]
+        {
+            let _ = world;
+            away
+        }
+    }
 }
 
 fn hash(text: &str) -> u64 {
@@ -626,7 +648,7 @@ impl Host {
             _ if r.owner == Some(peer.player) => -1.0,
             _ if r.shared.everywhere => 0.0,
             Some((level, _)) if level != r.level => f64::INFINITY,
-            Some((_, place)) => r.place.distance(place),
+            Some((_, place)) => r.distance(world, place),
             None => 0.0,
         };
         let reach = |r: &Root| match (r.shared.reach > 0.0, settings.reach) {
@@ -839,6 +861,8 @@ fn find_roots(world: &mut World) -> Vec<Root> {
             owner: world.get::<Owner>(entity).map(|o| o.0),
             all: ids,
             loose: record::is_loose(world, entity),
+            #[cfg(feature = "voxel")]
+            grids: crate::voxel::grids_in(world, entity),
         });
     }
     roots

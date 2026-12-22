@@ -208,6 +208,8 @@ impl Plugin for MultiplayerPlugin {
                 after_tick.in_set(MultiplayerSystems).before(OriginSystems),
             )
             .add_systems(Shutdown, |mut m: ResMut<Multiplayer>| m.leave());
+        #[cfg(feature = "voxel")]
+        app.world_mut().add_observer(ground::share_pieces);
         #[cfg(feature = "multiplayer-tools")]
         tools::add(app);
     }

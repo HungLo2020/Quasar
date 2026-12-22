@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 #[serde(default, deny_unknown_fields)]
 pub struct Shared {
     /// How near a player has to be to get it, in units. 0 is the reach that
-    /// the plugin has for everything.
+    /// the plugin has for everything. A ship made of blocks is as near as the
+    /// box around its blocks.
     pub reach: f32,
     /// Everyone gets it, wherever they are: a door that opens for all, the
     /// score.

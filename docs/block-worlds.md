@@ -242,6 +242,44 @@ together, and moving one sends the graphics card one matrix.
 **Far away.** Give it a `WorldPosition` and the game a `MovingOrigin`
 ([guide](whole-games.md#very-far-away)), and it is as steady there as at home.
 
+**Saving.** A ship that is `Persistent` is [saved](whole-games.md#saved-games) with
+its blocks, place, speed and everything below it: joined parts, chests, a cat.
+Give the game's own numbers for single blocks a channel of the block world's
+[schema](voxel.md), and they are saved with the blocks. It keeps its `GameUuid`
+for good, and so does each piece that breaks off.
+
+```rust
+commands.spawn((VoxelWorld::grid("blocks.toml"), Body::default(), Persistent));
+```
+
+* Its blocks have files of their own in the save, and only parts that changed
+  are written.
+* In a level with ground that loads around the player, it goes to
+  [sleep](whole-games.md#things-that-sleep) when there is no ground left below
+  any part of it, and wakes when some of that comes back. Its body never is
+  without its blocks.
+* If its blocks can't be read, it sleeps on and stays in the save, and
+  `Sleepers::problems` says why. All others are there.
+
+**Friends** see a ship that is `Shared`: its blocks when they come near, then
+only what changes, and its place while it moves, smoothly. With a
+[`reach`](multiplayer.md#things-to-know) it counts how far they are from the
+hull. What breaks off is shared as well.
+
+**To another level**, with all who are on it:
+
+```rust
+let riders = aboard(world, ship);   // characters and bodies with a block below them
+carry_to_level(world, ship, moon, Transform::from_xyz(0.0, 300.0, 0.0), &riders);
+```
+
+Whoever stands on the deck still stands there, and it flies on as fast as
+before, turned as it is turned. Parts, joints and crew below the ship come along by
+themselves. It happens at once, so no save has it twice or not at all.
+
+A game that keeps its world without entities can do all this with
+[`quasar_voxel_world::grids`](moving-grids.md).
+
 **Not yet.** A lamp in a ship lights the ship, not the ground beside it, and
 the sky lights all of a ship the same: inside a hull it is as bright as outside.
 

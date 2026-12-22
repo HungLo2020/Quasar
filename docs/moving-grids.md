@@ -6,6 +6,11 @@ saves them, finds them again and shows them to other players. It takes chunks
 of [`quasar-voxel`](voxel.md) and doesn't mind what else your game keeps a grid
 in.
 
+**Is your ship an entity with a `VoxelWorld`?** Then you need none of this:
+give it `Persistent` and `Shared`, as in
+[Ships and other things made of blocks](block-worlds.md#ships-and-other-things-made-of-blocks).
+This page is for games that keep their world themselves.
+
 ```toml
 quasar = { ..., features = ["voxel-world"] }
 ```

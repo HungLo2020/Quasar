@@ -2,8 +2,12 @@
 //! gets only what is different.
 use super::host::Root;
 use quasar_components::GlobalTransform;
+#[cfg(feature = "voxel")]
+use quasar_components::Resting;
 use quasar_core::{FxHashMap, FxHashSet};
 use quasar_ecs::prelude::*;
+#[cfg(feature = "voxel")]
+use quasar_ecs::query::Allow;
 use quasar_math::{DVec3, Vec3};
 
 /// Where something in the ground is: a chunk of blocks or tiles.
@@ -255,6 +259,20 @@ fn apply(world: &mut World, entity: Entity, texts: &[String]) -> bool {
 pub fn eye(world: &World, level: quasar_components::InLevel, place: DVec3) -> Vec3 {
     let origins = world.get_resource::<quasar_components::Origins>();
     origins.map_or(place.as_vec3(), |o| o.to_local(level, place))
+}
+
+/// Whoever sees a ship sees what breaks off it.
+#[cfg(feature = "voxel")]
+pub fn share_pieces(
+    split: On<crate::voxel::VoxelSplit>,
+    shared: Query<&super::Shared, Allow<Resting>>,
+    above: Query<&ChildOf, Allow<Resting>>,
+    mut commands: Commands,
+) {
+    let mut whole = std::iter::once(split.from).chain(above.iter_ancestors(split.from));
+    if let Some(shared) = whole.find_map(|e| shared.get(e).ok()) {
+        commands.entity(split.piece).try_insert(shared.clone());
+    }
 }
 
 #[cfg(feature = "voxel")]

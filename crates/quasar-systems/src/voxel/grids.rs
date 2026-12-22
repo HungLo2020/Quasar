@@ -154,6 +154,12 @@ impl VoxelGrids {
         found
     }
 
+    /// The box of cells with blocks of a whole one, as of the last tick:
+    /// its first corner and the one after its last cell.
+    pub(crate) fn cells(&self, entity: Entity) -> Option<(DVec3, DVec3)> {
+        self.known.get(&entity)?.bounds
+    }
+
     fn forget(&mut self, entity: Entity) {
         if let Some(known) = self.known.remove(&entity)
             && let Some(of) = self.levels.get_mut(&known.level)
