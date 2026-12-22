@@ -42,6 +42,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// A registered query: receives the request's `args` and returns JSON.
 pub type RemoteQueryFn = Arc<dyn Fn(&mut World, &Value) -> Result<Value, String> + Send + Sync>;
@@ -298,7 +299,17 @@ fn handle(world: &mut World, request: Request, immediate_steps: bool) {
         }
         other => Err(format!("unknown cmd '{other}'")),
     };
+    let quits = cmd == "quit" && !immediate_steps;
     let _ = request.reply.send(answer(&id, result));
+    if quits {
+        // The app may be gone in a moment, and the answer with it. Its thread
+        // lets go of the channel once it is written.
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(1) && request.reply.send(String::new()).is_ok()
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 /// Handles queued requests and answers finished steps (`Input` schedule).

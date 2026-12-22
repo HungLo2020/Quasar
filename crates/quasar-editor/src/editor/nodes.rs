@@ -233,6 +233,19 @@ impl Editor {
             .collect()
         };
         node.components = complete(components);
+        // In realistic light the brightness is that of one unit away: 1 is a
+        // candle.
+        let realistic = |n: &Node| n.components.contains_key("Lighting3d");
+        if let Some(light) = node.components.get_mut("Light")
+            && let Some(bright) = match light["kind"].as_str() {
+                Some("point") => Some(10.0),
+                Some("spot") => Some(20.0),
+                _ => None,
+            }
+            && self.scene().nodes.iter().any(realistic)
+        {
+            light["intensity"] = json!(bright);
+        }
         let inside = kind.inside().map(|(name, components)| Node {
             id: self.unused_id(name),
             components: complete(components),
