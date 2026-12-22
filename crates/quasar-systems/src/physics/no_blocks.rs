@@ -55,3 +55,21 @@ impl Blocks {
         std::iter::empty()
     }
 }
+
+/// There are no wheels in 2D.
+#[cfg(feature = "physics-2d")]
+#[derive(Default)]
+pub(super) struct Vehicles;
+
+#[cfg(feature = "physics-2d")]
+impl Vehicles {
+    pub fn follow<H>(&mut self, _: &mut World, _: InLevel, _: impl Fn(Entity) -> Option<H>) {}
+
+    pub fn reach(&self, _: Entity) -> f32 {
+        0.0
+    }
+
+    pub fn step<R>(&mut self, _: R, _: Vec3, _: f32) {}
+
+    pub fn write(&mut self, _: &mut World) {}
+}

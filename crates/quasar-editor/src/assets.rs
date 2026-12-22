@@ -86,6 +86,13 @@ pub fn picture_size(path: &Path) -> Option<(u32, u32)> {
     (head.starts_with(b"\x89PNG\r\n\x1a\n") && size.0 > 0 && size.1 > 0).then_some(size)
 }
 
+/// How many pixels wide the tiles of the tile map at `path` are.
+pub fn tile_width(path: &Path) -> Option<u32> {
+    let map: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let width = map.get("tile_width").or_else(|| map.get("tilewidth"))?;
+    u32::try_from(width.as_u64()?).ok().filter(|w| *w > 0)
+}
+
 /// An animation clip in a model file.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Clip {

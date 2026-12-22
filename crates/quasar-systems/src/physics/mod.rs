@@ -51,13 +51,18 @@ mod near;
 ))]
 mod no_blocks;
 #[cfg(feature = "physics-3d")]
+mod seats;
+#[cfg(feature = "physics-3d")]
 mod three;
 #[cfg(feature = "physics-2d")]
 mod two;
+#[cfg(feature = "physics-3d")]
+mod vehicles;
 
 pub use quasar_components::physics::*;
 
 use quasar_components::level::running_levels;
+use quasar_components::vehicle::{ChaseCamera, Seat, Vehicle, Wheel};
 use quasar_components::{
     AssetRoot, GlobalTransform, InLevel, Level, OriginMoved, Resting, propagate_transforms,
 };
@@ -187,6 +192,10 @@ impl Plugin for PhysicsPlugin {
                 PostTick,
                 run.in_set(PhysicsSystems).before(propagate_transforms),
             );
+        #[cfg(feature = "physics-3d")]
+        if self.dimensions == Dimensions::Three {
+            seats::add(app);
+        }
         #[cfg(feature = "tilemap")]
         {
             crate::tilemap::TileMapPlugin::ensure(app);
@@ -231,6 +240,14 @@ impl Plugin for PhysicsPlugin {
             .with_default::<Character>()
             .register_component::<Joint>()
             .with_default::<Joint>()
+            .register_component::<Vehicle>()
+            .with_default::<Vehicle>()
+            .register_component::<Wheel>()
+            .with_default::<Wheel>()
+            .register_component::<Seat>()
+            .with_default::<Seat>()
+            .register_component::<ChaseCamera>()
+            .with_default::<ChaseCamera>()
             .register_resource::<PhysicsSettings>()
             .with_default::<PhysicsSettings>();
     }

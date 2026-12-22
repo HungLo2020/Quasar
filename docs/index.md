@@ -19,7 +19,8 @@ made on.
   `quasar-editor new ~/games/my-game` (install and details in the
   [editor guide](editor.md#starting-a-project-the-launcher-and-new)); it
   makes a project from the
-  [project template](https://github.com/HungLo2020/Quasar/tree/main/templates/game).
+  [project template](https://github.com/HungLo2020/Quasar/tree/main/templates/game),
+  or with `--kind 2d` a small 2D platform game to change into your own.
   `cargo run` runs the game and `cargo editor` opens its editor
 - **Build a game:** [Game components](components.md) covers movement, shadows,
   animated models, physics, sound and the on-screen UI, in the editor, in
@@ -72,7 +73,7 @@ made on.
 [3D effects](effects-3d.md), [models](model-assets-3d.md),
 [text](text.md), [UI](ui.md), [graphics profiling](profiling.md)
 
-**Gameplay systems:** [outdoor worlds](outdoor-worlds.md), [big 2D worlds](tile-worlds.md), [physics](physics.md), [3D collision](collision-3d.md),
+**Gameplay systems:** [outdoor worlds](outdoor-worlds.md), [big 2D worlds](tile-worlds.md), [physics](physics.md), [vehicles](vehicles.md), [3D collision](collision-3d.md),
 [spatial indexing](spatial.md), [navigation](nav.md),
 [animation](animation.md)
 

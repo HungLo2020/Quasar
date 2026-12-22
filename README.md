@@ -106,7 +106,7 @@ graphics measurements in [profiling](docs/profiling.md), spatial indexing in
 collision in [3D collision](docs/collision-3d.md),
 animation in [animation](docs/animation.md), navigation in [nav](docs/nav.md),
 in-game menus/HUDs in [UI](docs/ui.md), fonts and shaped text in [text](docs/text.md),
-putting a world of blocks into a game in [block worlds](docs/block-worlds.md), big 2D worlds with light, water and ladders in [big 2D worlds](docs/tile-worlds.md), landscapes, sky, weather, water and plants in [outdoor worlds](docs/outdoor-worlds.md), voxel storage, meshing and rendering in [voxels](docs/voxel.md) (design: [voxel spec](docs/voxel-spec.md)),
+putting a world of blocks into a game in [block worlds](docs/block-worlds.md), big 2D worlds with light, water and ladders in [big 2D worlds](docs/tile-worlds.md), landscapes, sky, weather, water and plants in [outdoor worlds](docs/outdoor-worlds.md), cars and rovers in [vehicles](docs/vehicles.md), voxel storage, meshing and rendering in [voxels](docs/voxel.md) (design: [voxel spec](docs/voxel-spec.md)),
 and edge/focus behavior in [input hardening](docs/input-hardening.md). New
 human-editable configuration defaults to TOML with JSON compatibility; the
 [Starfall](examples/starfall/README.md) reference game demonstrates the combined
@@ -210,7 +210,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.66`, with workspace package versions set to `0.2.66`.
+release is `v0.2.67`, with workspace package versions set to `0.2.67`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain

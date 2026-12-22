@@ -101,6 +101,7 @@ nav:
       - Spatial indexing: spatial.md
       - Navigation: nav.md
       - Animation: animation.md
+      - Vehicles: vehicles.md
   - Voxels:
       - Block worlds: block-worlds.md
       - Big 2D worlds: tile-worlds.md

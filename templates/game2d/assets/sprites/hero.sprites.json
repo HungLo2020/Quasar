@@ -1,0 +1,10 @@
+{
+  "image": "sprites/hero.png",
+  "frame": [16, 24],
+  "clips": {
+    "idle": { "frames": [0, 1], "fps": 2 },
+    "run": { "frames": [2, 3, 4, 5], "fps": 10 },
+    "jump": { "frames": [6], "fps": 1 },
+    "climb": { "frames": [7, 8], "fps": 5 }
+  }
+}

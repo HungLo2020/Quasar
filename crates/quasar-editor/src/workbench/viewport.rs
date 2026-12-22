@@ -202,8 +202,12 @@ impl Workbench {
             }
         }
         let low = match Placeable::of(path) {
-            // One unit tall, around its middle.
-            Some(Placeable::Picture) => -0.5,
+            // A picture stands around its middle.
+            Some(Placeable::Picture) => {
+                let file = editor.assets_root().join(path);
+                let (w, h) = crate::assets::picture_size(&file).unwrap_or((1, 1));
+                -editor.pictures().size(w, h)[1] as f32 / 2.0
+            }
             _ => editor.shapes().lowest(editor.assets_root(), path),
         };
         at[1] -= low;

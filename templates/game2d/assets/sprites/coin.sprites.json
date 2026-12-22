@@ -1,0 +1,7 @@
+{
+  "image": "sprites/coin.png",
+  "frame": [12, 12],
+  "clips": {
+    "spin": { "frames": [0, 1, 2, 3], "fps": 8 }
+  }
+}
