@@ -112,12 +112,11 @@ pub(crate) fn before_tick(mut entities: Query<(&Transform, &mut Motion), Changed
     }
 }
 
+type MovedOrJumped = Or<(Changed<Transform>, Changed<Motion>)>;
+
 /// `TickEnd`: finds what the tick moved.
 pub(crate) fn after_tick(
-    mut entities: Query<
-        (Entity, &Transform, &mut Motion),
-        Or<(Changed<Transform>, Changed<Motion>)>,
-    >,
+    mut entities: Query<(Entity, &Transform, &mut Motion), MovedOrJumped>,
     mut drawn: ResMut<DrawnTransforms>,
 ) {
     drawn.moved.clear();

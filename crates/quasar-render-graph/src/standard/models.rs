@@ -264,9 +264,12 @@ pub struct Models {
     entries: Arc<Mutex<HashMap<String, Entry>>>,
 }
 
+/// A model in use: its full path, the file's time, and the model.
+type InUse = (PathBuf, Option<SystemTime>, Weak<SceneModel>);
+
 /// Models in use anywhere in this process, so an editor that rebuilds its
 /// preview world doesn't read them again.
-static SHARED: Mutex<Vec<(PathBuf, Option<SystemTime>, Weak<SceneModel>)>> = Mutex::new(Vec::new());
+static SHARED: Mutex<Vec<InUse>> = Mutex::new(Vec::new());
 
 impl Models {
     /// Reads models from the folder `root`.

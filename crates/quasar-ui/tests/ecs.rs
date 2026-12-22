@@ -592,7 +592,7 @@ fn cost() {
         }
     }
     frame(&mut app);
-    let time = |app: &mut App, what: &str, mut change: Box<dyn FnMut(&mut App, u32)>| {
+    let time = |app: &mut App, what: &str, change: &mut dyn FnMut(&mut App, u32)| {
         let start = std::time::Instant::now();
         for i in 0..100 {
             change(app, i);
@@ -600,10 +600,10 @@ fn cost() {
         }
         println!("{what}: {:?} a frame", start.elapsed() / 100);
     };
-    time(&mut app, "1000 labels", Box::new(|_, _| {}));
+    time(&mut app, "1000 labels", &mut |_, _| {});
     let score = app.world_mut().spawn(UiLabel::new("0")).id();
-    let change = move |app: &mut App, i: u32| {
+    let mut change = move |app: &mut App, i: u32| {
         app.world_mut().get_mut::<UiLabel>(score).unwrap().text = i.to_string();
     };
-    time(&mut app, "1000 labels, one changing", Box::new(change));
+    time(&mut app, "1000 labels, one changing", &mut change);
 }

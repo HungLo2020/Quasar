@@ -14,12 +14,14 @@ pub(super) struct Hull {
     pub triangles: Vec<[u32; 3]>,
 }
 
+type Loaded = Result<Arc<Hull>, String>;
+
 /// Loaded models by path, read again when the file changes.
 #[derive(Default)]
-pub(super) struct Hulls(HashMap<String, (Option<SystemTime>, Result<Arc<Hull>, String>)>);
+pub(super) struct Hulls(HashMap<String, (Option<SystemTime>, Loaded)>);
 
 impl Hulls {
-    pub fn get(&mut self, root: &Path, path: &str) -> Result<Arc<Hull>, String> {
+    pub fn get(&mut self, root: &Path, path: &str) -> Loaded {
         let changed = std::fs::metadata(root.join(path))
             .and_then(|m| m.modified())
             .ok();
@@ -54,8 +56,10 @@ fn load(root: &Path, path: &str) -> Result<Hull, String> {
         hull.triangles.extend(
             primitive
                 .indices
-                .chunks_exact(3)
-                .map(|t| [t[0] + first, t[1] + first, t[2] + first]),
+                .as_chunks()
+                .0
+                .iter()
+                .map(|t: &[u32; 3]| t.map(|i| i + first)),
         );
     }
     if hull.triangles.is_empty() {

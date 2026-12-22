@@ -367,9 +367,7 @@ impl Sounds {
         tuning: Tuning,
         settings: &SoundSettings,
     ) -> Result<Voice, Refused> {
-        let (kind, rate) = self
-            .file(root, &sound.file)
-            .map_err(|why| Refused::File(why))?;
+        let (kind, rate) = self.file(root, &sound.file).map_err(Refused::File)?;
         let source = match kind {
             SoundKind::Clip(clip) => SoundSource::Clip(clip),
             SoundKind::Stream(stream) => SoundSource::Stream(stream),
