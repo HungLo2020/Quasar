@@ -67,6 +67,7 @@
 //! the rest ([`Ask`]). The host looks whether that is allowed.
 
 mod follow;
+pub mod friends;
 // Without blocks, tiles and landscapes there is no ground to tell of.
 #[cfg_attr(
     not(any(feature = "voxel", feature = "tilemap", feature = "terrain")),

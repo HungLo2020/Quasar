@@ -23,7 +23,7 @@ to a game's entities.
 | `sound`, `sound-device` | `sound::SoundPlugin`: `Sound`, heard on the computer's speakers with `sound-device` |
 | `scenes` | `scenes::ScenesPlugin`: `Scenes`, which goes from one scene file to the next, loading in the background, and `LoadingState` |
 | `saves` | `saves::SavesPlugin`: `Saves`, save slots with everything that is `Persistent`, and `Sleepers`, what sleeps while its part of the world is unloaded |
-| `multiplayer` | `multiplayer::MultiplayerPlugin`: `Multiplayer`, which hosts and joins; what is `Shared` is seen by all, and there is one of `EachPlayer` for everyone |
+| `multiplayer` | `multiplayer::MultiplayerPlugin`: `Multiplayer`, which hosts and joins; what is `Shared` is seen by all, and there is one of `EachPlayer` for everyone. `multiplayer::friends`: join by name through a store |
 | `content` | `content::ContentPlugin`: `Content`, blocks, creatures (`Kind`) and other lists from the files of packs, read again when they change |
 | `check` | `check::SideBySide` and `check::CheckPlugin`: compare a game with another version of it, or with a recording, after every tick |
 | `scene-tools`, `content-tools`, `save-tools`, `multiplayer-tools` | the same for the editor and remote control |
