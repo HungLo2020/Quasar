@@ -13,8 +13,10 @@
 //! own vertex format ([`RecordVertices::Model`]). Model draws and record
 //! draws mix freely in one list.
 use super::models::clamp;
+use super::pipelines::{Compiled, PipelineMaker, parallel, unknown_program};
 use super::*;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// How many vertices a record becomes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,6 +63,11 @@ pub struct RecordProgram {
     pub depth_compare: CompareFunction,
     pub depth_write: bool,
     pub depth_bias: DepthBiasState,
+    /// Draws only where the pass's stencil says so, or marks where it drew,
+    /// or both (`None`: neither). Such a program needs a pass whose depth
+    /// format has a stencil. The value compared with and written is
+    /// [`RecordDraw::stencil_reference`].
+    pub stencil: Option<StencilState>,
     /// Faces culled (`None`: double-sided).
     pub cull: Option<Face>,
     pub front_face: FrontFace,
@@ -87,9 +94,38 @@ impl RecordProgram {
             depth_compare: CompareFunction::LessEqual,
             depth_write: true,
             depth_bias: DepthBiasState::default(),
+            stencil: None,
             cull: None,
             front_face: FrontFace::Ccw,
         }
+    }
+    /// Marks what it draws: the stencil becomes the draw's
+    /// [`RecordDraw::stencil_reference`] there. The mask is often not to be
+    /// seen itself: then set [`Self::color_writes`] to
+    /// `ColorWrites::empty()` and [`Self::depth_write`] to false.
+    pub fn marking_stencil(self) -> Self {
+        self.with_stencil(CompareFunction::Always, StencilOperation::Replace)
+    }
+    /// Draws only where the stencil compares so with the draw's
+    /// [`RecordDraw::stencil_reference`]: `Equal` for inside a mask,
+    /// `NotEqual` for outside it. Leaves the stencil as it is.
+    pub fn where_stencil(self, compare: CompareFunction) -> Self {
+        self.with_stencil(compare, StencilOperation::Keep)
+    }
+    fn with_stencil(mut self, compare: CompareFunction, pass_op: StencilOperation) -> Self {
+        let face = StencilFaceState {
+            compare,
+            fail_op: StencilOperation::Keep,
+            depth_fail_op: StencilOperation::Keep,
+            pass_op,
+        };
+        self.stencil = Some(StencilState {
+            front: face,
+            back: face,
+            read_mask: 0xff,
+            write_mask: 0xff,
+        });
+        self
     }
     /// [`Self::new`] from WGSL.
     pub fn wgsl(source: impl Into<String>, vertices: RecordVertices) -> Self {
@@ -99,7 +135,7 @@ impl RecordProgram {
 
 /// A program added to a [`RecordRenderer`].
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct RecordProgramId(u64);
+pub struct RecordProgramId(pub(crate) u64);
 
 /// Records and a uniform block on the GPU, kept across frames.
 ///
@@ -233,6 +269,9 @@ pub struct RecordDraw<'a> {
     /// What a [`RecordVertices::Model`] program draws, and `None` for the
     /// others.
     pub models: Option<ModelDraws<'a>>,
+    /// The value that [`RecordProgram::stencil`] compares with and writes,
+    /// so one program serves many masks.
+    pub stencil_reference: u32,
     /// The game's bind groups with their layouts, for groups 1, 2, ...
     pub bind_groups: &'a [(BindGroupLayout, BindGroup)],
 }
@@ -245,6 +284,7 @@ impl<'a> RecordDraw<'a> {
             batch,
             records: 0..batch.len(),
             models: None,
+            stencil_reference: 0,
             bind_groups: &[],
         }
     }
@@ -269,6 +309,9 @@ pub struct PassDepth {
     pub format: TextureFormat,
     /// Clear to this depth first (`None`: keep).
     pub clear: Option<f32>,
+    /// Clear the stencil of `format` to this first (`None`: keep, so that a
+    /// pass can draw through the mask of the one before it).
+    pub clear_stencil: Option<u32>,
 }
 
 /// The game's targets for one render pass ([`RecordRenderer::encode`]).
@@ -301,71 +344,10 @@ pub struct RecordStats {
     pub pipelines_created: usize,
 }
 
-/// A pipeline to make ahead of time ([`RecordRenderer::warm_up_all`]).
-#[derive(Clone, Debug, PartialEq)]
-pub struct PipelineRequest {
-    pub program: RecordProgramId,
-    pub formats: PassFormats,
-    /// Layouts of the draw's own bind groups (groups 1, 2, ...).
-    pub layouts: Vec<BindGroupLayout>,
-}
-
 struct ProgramGpu {
-    program: RecordProgram,
-    vertex: ShaderModule,
-    fragment: ShaderModule,
+    compiled: Arc<Compiled>,
     /// By pass formats and the layouts of the draw's own groups.
     pipelines: Vec<(PassFormats, Vec<BindGroupLayout>, RenderPipeline)>,
-}
-
-/// Checks a program and compiles its modules.
-fn compile(gpu: &Gpu, program: &RecordProgram) -> GraphicsResult<(ShaderModule, ShaderModule)> {
-    use PrimitiveTopology::{LineStrip, TriangleStrip};
-    match program.vertices {
-        RecordVertices::Run(0) | RecordVertices::Instanced(0) => {
-            return Err(error("a record program needs at least one vertex"));
-        }
-        RecordVertices::Model if matches!(program.topology, LineStrip | TriangleStrip) => {
-            return Err(error("a model program's topology must be a list"));
-        }
-        RecordVertices::Run(_) | RecordVertices::Instanced(_)
-            if !program.vertex_buffers.is_empty() =>
-        {
-            return Err(error(
-                "only a RecordVertices::Model program has vertex buffers",
-            ));
-        }
-        _ => {}
-    }
-    quasar_frame::validation_scope(gpu, || program.source.compile(gpu, "record program", &[]))?
-}
-
-/// `work` on every item, on all processors. Results keep the items' order.
-fn parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let threads = threads.min(items.len());
-    if threads < 2 {
-        return items.iter().map(work).collect();
-    }
-    let next = AtomicUsize::new(0);
-    let run = || {
-        let take = || Some(next.fetch_add(1, Ordering::Relaxed)).filter(|&i| i < items.len());
-        std::iter::from_fn(take)
-            .map(|i| (i, work(&items[i])))
-            .collect::<Vec<_>>()
-    };
-    let mut results = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(run)).collect();
-        let join = |worker: std::thread::ScopedJoinHandle<'_, _>| {
-            worker
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        };
-        workers.into_iter().flat_map(join).collect::<Vec<_>>()
-    });
-    results.sort_unstable_by_key(|(i, _)| *i);
-    results.into_iter().map(|(_, result)| result).collect()
 }
 
 /// Notes what is now bound in slot `i`; whether that is something new.
@@ -407,10 +389,8 @@ fn changed<'a, T: PartialEq>(slots: &mut Vec<Option<&'a T>>, i: usize, value: &'
 /// # Ok(()) }
 /// ```
 pub struct RecordRenderer {
-    layout: BindGroupLayout,
+    maker: PipelineMaker,
     programs: HashMap<RecordProgramId, ProgramGpu>,
-    next: u64,
-    cache: Option<PipelineCache>,
 }
 
 impl RecordRenderer {
@@ -435,10 +415,8 @@ impl RecordRenderer {
                 ],
             });
         Self {
-            layout,
+            maker: PipelineMaker::new(layout),
             programs: HashMap::new(),
-            next: 1,
-            cache: None,
         }
     }
 
@@ -446,7 +424,7 @@ impl RecordRenderer {
     /// the next run finds them compiled (`Gpu::load_pipeline_cache` and
     /// `Gpu::save_pipeline_cache` in `quasar-frame`).
     pub fn set_pipeline_cache(&mut self, cache: Option<PipelineCache>) {
-        self.cache = cache;
+        self.maker.cache = cache;
     }
 
     /// An empty batch of `stride`-byte records (a multiple of 4).
@@ -460,10 +438,10 @@ impl RecordRenderer {
             stride,
             records: Vec::new(),
             uniform: Vec::new(),
-            group: batch_group(gpu, &self.layout, &record_buffer, &uniform_buffer),
+            group: batch_group(gpu, &self.maker.layout, &record_buffer, &uniform_buffer),
             record_buffer,
             uniform_buffer,
-            layout: self.layout.clone(),
+            layout: self.maker.layout.clone(),
             uploaded: 0,
         })
     }
@@ -476,8 +454,10 @@ impl RecordRenderer {
         gpu: &Gpu,
         program: RecordProgram,
     ) -> GraphicsResult<RecordProgramId> {
-        let modules = compile(gpu, &program)?;
-        Ok(self.insert(program, modules))
+        let compiled = Compiled::new(gpu, program)?;
+        let id = self.maker.id();
+        self.insert(id, Arc::new(compiled));
+        Ok(id)
     }
 
     /// [`Self::add_program`] for many, compiled on all processors. The ids
@@ -487,33 +467,26 @@ impl RecordRenderer {
         gpu: &Gpu,
         programs: Vec<RecordProgram>,
     ) -> GraphicsResult<Vec<RecordProgramId>> {
-        let modules = parallel(&programs, |program| compile(gpu, program))
+        let compiled = parallel(None, programs, |program| Compiled::new(gpu, program))
             .into_iter()
             .collect::<GraphicsResult<Vec<_>>>()?;
-        Ok(programs
-            .into_iter()
-            .zip(modules)
-            .map(|(program, modules)| self.insert(program, modules))
-            .collect())
+        let add = |compiled| {
+            let id = self.maker.id();
+            self.insert(id, Arc::new(compiled));
+            id
+        };
+        Ok(compiled.into_iter().map(add).collect())
     }
 
-    fn insert(
-        &mut self,
-        program: RecordProgram,
-        (vertex, fragment): (ShaderModule, ShaderModule),
-    ) -> RecordProgramId {
-        let id = RecordProgramId(self.next);
-        self.next += 1;
+    fn insert(&mut self, id: RecordProgramId, compiled: Arc<Compiled>) {
+        let pipelines = Vec::new();
         self.programs.insert(
             id,
             ProgramGpu {
-                program,
-                vertex,
-                fragment,
-                pipelines: Vec::new(),
+                compiled,
+                pipelines,
             },
         );
-        id
     }
 
     /// Forgets a program and its pipelines. Commands already recorded stay
@@ -545,42 +518,80 @@ impl RecordRenderer {
         gpu: &Gpu,
         requests: &[PipelineRequest],
     ) -> GraphicsResult<usize> {
-        let mut missing: Vec<(&PipelineRequest, &ProgramGpu)> = Vec::new();
+        let mut build = self.pipeline_build(gpu);
         for request in requests {
-            let program = self.program(request.program)?;
-            if Self::find(program, &request.formats, request.layouts.iter()).is_none()
-                && !missing.iter().any(|(other, _)| *other == request)
-            {
-                missing.push((request, program));
-            }
+            build.add_pipeline(request.clone());
         }
-        let made = parallel(&missing, |(request, program)| {
-            self.create(gpu, program, &request.formats, &request.layouts)
+        let installed = self.install(build.run());
+        match installed.failures.into_iter().next() {
+            Some(failure) => Err(failure.error),
+            None => Ok(installed.pipelines),
+        }
+    }
+
+    /// Starts a list of programs and pipelines to compile on another thread
+    /// while this renderer keeps drawing: a shader set the player just
+    /// chose, a level that streams in.
+    ///
+    /// ```no_run
+    /// # use quasar_render_3d::*;
+    /// # fn frame(gpu: &quasar_frame::Gpu, renderer: &mut RecordRenderer, glass: RecordProgram, formats: PassFormats) {
+    /// let mut build = renderer.pipeline_build(gpu).with_threads(2);
+    /// let glass = build.add_program(glass);
+    /// build.add_pipeline(PipelineRequest { program: glass, formats, layouts: vec![] });
+    /// let worker = std::thread::spawn(|| build.run());
+    /// // Draw as usual, and in a later frame:
+    /// if worker.is_finished() {
+    ///     let installed = renderer.install(worker.join().unwrap());
+    ///     for failure in &installed.failures {
+    ///         eprintln!("{}", failure.error);
+    ///     }
+    ///     // `glass` can be drawn with from now on.
+    /// }
+    /// # }
+    /// ```
+    pub fn pipeline_build(&self, gpu: &Gpu) -> PipelineBuild {
+        let known = self.programs.iter();
+        let known = known.map(|(&id, entry)| (id, entry.compiled.clone()));
+        let made = self.programs.iter().flat_map(|(&program, entry)| {
+            let made = entry.pipelines.iter();
+            made.map(move |(formats, layouts, _)| PipelineRequest {
+                program,
+                formats: formats.clone(),
+                layouts: layouts.clone(),
+            })
         });
-        let requests: Vec<_> = missing.into_iter().map(|(request, _)| request).collect();
-        let mut created = 0;
-        let mut failure = None;
-        for (request, pipeline) in requests.into_iter().zip(made) {
-            match pipeline {
-                Ok(pipeline) => {
-                    created += 1;
-                    let program = self.programs.get_mut(&request.program);
-                    program.expect("found above").pipelines.push((
-                        request.formats.clone(),
-                        request.layouts.clone(),
-                        pipeline,
-                    ));
-                }
-                Err(e) => failure = failure.or(Some(e)),
+        PipelineBuild::new(gpu, self.maker.clone(), known.collect(), made.collect())
+    }
+
+    /// Takes in what a build of [`Self::pipeline_build`] made. It compiles
+    /// nothing, so it fits between two frames. Pipelines that a draw needed
+    /// and made in the meantime are kept as they are, and those of programs
+    /// removed in the meantime are dropped.
+    pub fn install(&mut self, built: BuiltPipelines) -> Installed {
+        let mut installed = Installed {
+            programs: built.programs.len(),
+            pipelines: 0,
+            failures: built.failures,
+        };
+        for (id, compiled) in built.programs {
+            self.insert(id, compiled);
+        }
+        for (request, pipeline) in built.pipelines {
+            let Some(entry) = self.programs.get_mut(&request.program) else {
+                continue;
+            };
+            if Self::find(entry, &request.formats, request.layouts.iter()).is_none() {
+                let made = (request.formats, request.layouts, pipeline);
+                entry.pipelines.push(made);
+                installed.pipelines += 1;
             }
         }
-        failure.map_or(Ok(created), Err)
+        installed
     }
 
     fn program(&self, id: RecordProgramId) -> GraphicsResult<&ProgramGpu> {
-        self.programs
-            .get(&id)
-            .ok_or_else(|| error("unknown or removed record program"))
+        self.programs.get(&id).ok_or_else(unknown_program)
     }
 
     fn find<'l>(
@@ -606,89 +617,10 @@ impl RecordRenderer {
             return Ok(false);
         }
         let own: Vec<BindGroupLayout> = layouts.cloned().collect();
-        let pipeline = self.create(gpu, entry, formats, &own)?;
+        let pipeline = self.maker.make(gpu, &entry.compiled, formats, &own)?;
         let entry = self.programs.get_mut(&id).expect("found above");
         entry.pipelines.push((formats.clone(), own, pipeline));
         Ok(true)
-    }
-
-    fn create(
-        &self,
-        gpu: &Gpu,
-        entry: &ProgramGpu,
-        formats: &PassFormats,
-        own: &[BindGroupLayout],
-    ) -> GraphicsResult<RenderPipeline> {
-        let program = &entry.program;
-        quasar_frame::validation_scope(gpu, || {
-            let groups: Vec<_> = std::iter::once(&self.layout).chain(own).map(Some).collect();
-            let layout = gpu
-                .device
-                .create_pipeline_layout(&PipelineLayoutDescriptor {
-                    label: Some("records"),
-                    bind_group_layouts: &groups,
-                    immediate_size: 0,
-                });
-            let targets: Vec<_> = formats
-                .colors
-                .iter()
-                .enumerate()
-                .map(|(i, &format)| {
-                    Some(ColorTargetState {
-                        format,
-                        blend: program.blend.get(i).copied().flatten(),
-                        write_mask: program.color_writes.get(i).copied().unwrap_or_default(),
-                    })
-                })
-                .collect();
-            let buffers: Vec<_> = program
-                .vertex_buffers
-                .iter()
-                .map(|buffer| {
-                    Some(VertexBufferLayout {
-                        array_stride: buffer.stride,
-                        step_mode: buffer.step,
-                        attributes: &buffer.attributes,
-                    })
-                })
-                .collect();
-            gpu.device
-                .create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some("records"),
-                    layout: Some(&layout),
-                    vertex: VertexState {
-                        module: &entry.vertex,
-                        entry_point: Some(&program.vertex_entry),
-                        compilation_options: Default::default(),
-                        buffers: &buffers,
-                    },
-                    primitive: PrimitiveState {
-                        topology: program.topology,
-                        cull_mode: program.cull,
-                        front_face: program.front_face,
-                        ..Default::default()
-                    },
-                    depth_stencil: formats.depth.map(|format| DepthStencilState {
-                        format,
-                        depth_write_enabled: Some(program.depth_write),
-                        depth_compare: Some(program.depth_compare),
-                        stencil: Default::default(),
-                        bias: program.depth_bias,
-                    }),
-                    multisample: MultisampleState {
-                        count: formats.samples,
-                        ..Default::default()
-                    },
-                    fragment: program.fragment_entry.as_ref().map(|name| FragmentState {
-                        module: &entry.fragment,
-                        entry_point: Some(name),
-                        compilation_options: Default::default(),
-                        targets: &targets,
-                    }),
-                    multiview_mask: None,
-                    cache: self.cache.as_ref(),
-                })
-        })
     }
 
     /// Records `draws`, in order, into a render pass the game opened, whose
@@ -715,7 +647,7 @@ impl RecordRenderer {
     ) -> GraphicsResult<usize> {
         let mut created = 0;
         for draw in draws {
-            let program = &self.program(draw.program)?.program;
+            let program = &self.program(draw.program)?.compiled.program;
             match (program.vertices, &draw.models) {
                 (RecordVertices::Model, Some(models)) => {
                     let records = clamp(&draw.records, &(0..draw.batch.len()));
@@ -748,6 +680,7 @@ impl RecordRenderer {
         let mut groups: Vec<Option<&BindGroup>> = Vec::new();
         let mut vertices: Vec<Option<&Buffer>> = Vec::new();
         let mut indices = None;
+        let mut stencil = None;
         for draw in draws {
             let records = clamp(&draw.records, &(0..draw.batch.len()));
             if records.is_empty() {
@@ -766,7 +699,12 @@ impl RecordRenderer {
                     pass.set_bind_group(i as u32, group, &[]);
                 }
             }
-            match program.program.vertices {
+            let reference = Some(draw.stencil_reference);
+            if program.compiled.program.stencil.is_some() && stencil != reference {
+                pass.set_stencil_reference(draw.stencil_reference);
+                stencil = reference;
+            }
+            match program.compiled.program.vertices {
                 RecordVertices::Run(n) => pass.draw(records.start * n..records.end * n, 0..1),
                 RecordVertices::Instanced(n) => pass.draw(0..n, records.clone()),
                 RecordVertices::Model => {
@@ -820,6 +758,15 @@ impl RecordRenderer {
             depth: pass.depth.as_ref().map(|d| d.format),
             samples,
         };
+        if let Some(depth) = &pass.depth
+            && depth.clear_stencil.is_some()
+            && !depth.format.has_stencil_aspect()
+        {
+            return Err(error(format!(
+                "a pass clears the stencil, but {:?} has none",
+                depth.format
+            )));
+        }
         // Before the pass opens: a failure leaves the encoder usable.
         let pipelines_created = self.make_pipelines(gpu, &formats, draws)?;
         let colors: Vec<_> = pass.targets.iter().map(|t| Some(t.attachment())).collect();
@@ -829,11 +776,14 @@ impl RecordRenderer {
             depth_stencil_attachment: pass.depth.as_ref().map(|depth| {
                 RenderPassDepthStencilAttachment {
                     view: &depth.view,
-                    depth_ops: Some(Operations {
+                    depth_ops: depth.format.has_depth_aspect().then(|| Operations {
                         load: depth.clear.map_or(LoadOp::Load, LoadOp::Clear),
                         store: StoreOp::Store,
                     }),
-                    stencil_ops: None,
+                    stencil_ops: depth.format.has_stencil_aspect().then(|| Operations {
+                        load: depth.clear_stencil.map_or(LoadOp::Load, LoadOp::Clear),
+                        store: StoreOp::Store,
+                    }),
                 }
             }),
             ..Default::default()

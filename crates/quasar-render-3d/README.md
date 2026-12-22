@@ -122,7 +122,7 @@ trails, grass, debug lines. The engine knows only their size in bytes.
   upload nothing.
 - A `RecordProgram` is a `ProgramSource` (WGSL, or GLSL and SPIR-V with the
   features `glsl` and `spirv`) with its render state: topology, blend and colour
-  writes per target, depth, bias and culling. It reads the records from a
+  writes per target, depth, bias, stencil and culling. It reads the records from a
   storage buffer (group 0, binding 0) and the uniform block (binding 1).
   `RecordVertices::Run(n)` makes `n` vertices per record in one draw,
   `Instanced(n)` an instance per record.
@@ -134,7 +134,8 @@ trails, grass, debug lines. The engine knows only their size in bytes.
   range of records and the game's own bind groups (group 1 and up).
 - Pipelines are made at a program's first use with a set of target formats, or
   ahead of time by `warm_up`. `add_programs` and `warm_up_all` do many at once on
-  all processors, for a loading screen. `set_pipeline_cache` keeps them for the
+  all processors, for a loading screen. `pipeline_build` compiles on another
+  thread while the game keeps drawing (below). `set_pipeline_cache` keeps them for the
   next run (`gpu.load_pipeline_cache` and `save_pipeline_cache` in `quasar-frame`).
 
 ```rust
@@ -143,6 +144,56 @@ let mut drops = renderer.batch(gpu, 16)?; // bytes per record
 drops.write(gpu, bytemuck::cast_slice(&visible))?;
 renderer.encode(gpu, &mut encoder, &pass, &[RecordDraw::new(rain, &drops)])?;
 ```
+
+### Draw through a mask
+
+A mask is a shape drawn into the stencil, a number per pixel next to the depth.
+Later draws can then go only inside it, or only outside it: a scope's lens, a
+portal, a mirror, a decal kept on one surface, a cut-out in the UI.
+
+```rust
+// The lens shape only marks its pixels.
+let lens = renderer.add_program(gpu, RecordProgram {
+    color_writes: vec![ColorWrites::empty()],
+    depth_write: false,
+    ..RecordProgram::wgsl(SHAPES, RecordVertices::Run(6)).marking_stencil()
+})?;
+let sprites = RecordProgram::wgsl(SPRITES, RecordVertices::Run(6));
+let inside = renderer.add_program(gpu, sprites.clone().where_stencil(CompareFunction::Equal))?;
+let outside = renderer.add_program(gpu, sprites.where_stencil(CompareFunction::NotEqual))?;
+
+let draw = |program, batch| RecordDraw { stencil_reference: 1, ..RecordDraw::new(program, batch) };
+renderer.encode(gpu, &mut encoder, &pass, &[
+    draw(lens, &lens_shape),
+    draw(inside, &reticle),
+    draw(outside, &scope_body),
+])?;
+```
+
+The pass needs a depth format with a stencil, such as
+`TextureFormat::Depth24PlusStencil8`, and `PassDepth::clear_stencil: Some(0)`.
+With `None` a pass keeps the masks of the one before it. `stencil_reference` is
+the number that a mask leaves and later draws compare with, so many masks can
+share the programs. `RecordProgram::stencil` takes any other `StencilState`.
+
+### Compile while the game keeps drawing
+
+When the player picks other shaders or a level streams in, there is no loading
+screen to hide the work. A `PipelineBuild` does it on a thread of your choice:
+
+```rust
+let mut build = renderer.pipeline_build(gpu).with_threads(2);
+let glass = build.add_program(glass_program);
+build.add_pipeline(PipelineRequest { program: glass, formats, layouts });
+let worker = std::thread::spawn(|| build.run()); // or a job of quasar-jobs
+
+// In a later frame, when it is finished:
+let installed = renderer.install(worker.join().unwrap());
+```
+
+`install` only takes in what is ready. A program can be drawn with from then on,
+and its first draw does not wait. One that fails is listed in
+`installed.failures`; the others still arrive.
 
 ## Models with your own shader and vertex format
 

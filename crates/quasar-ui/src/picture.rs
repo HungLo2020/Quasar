@@ -125,6 +125,15 @@ impl Ui {
         rect: Rect,
         placeholder: Color,
     ) {
+        let (own, tint) = match &node.widget {
+            Widget::Image {
+                image,
+                source,
+                tint,
+                ..
+            } => (Some((*image, *source)), *tint),
+            _ => (None, Color::WHITE),
+        };
         let PictureProgress::Ready {
             image,
             width,
@@ -135,12 +144,12 @@ impl Ui {
                 rect,
                 color: placeholder,
             });
-            if let Widget::Image { image, source, .. } = &node.widget {
+            if let Some((image, source)) = own {
                 out.push(PaintCommand::Sprite {
-                    image: *image,
+                    image,
                     rect,
-                    source: *source,
-                    tint: Color::WHITE,
+                    source,
+                    tint,
                 });
             }
             return;
@@ -178,7 +187,7 @@ impl Ui {
             image,
             rect,
             source,
-            tint: Color::WHITE,
+            tint,
         });
     }
 }

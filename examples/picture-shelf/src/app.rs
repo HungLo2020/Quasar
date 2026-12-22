@@ -325,6 +325,7 @@ impl App {
                 image: 0,
                 source: None,
                 size: Vec2::new(130.0, 190.0),
+                tint: Color::WHITE,
             };
             let wide = LayoutItem::size(Length::Fill, Length::fixed(190.0));
             let image = ui.add_child(card, image, wide)?;

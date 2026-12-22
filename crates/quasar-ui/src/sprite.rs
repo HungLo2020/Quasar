@@ -23,8 +23,9 @@ pub enum SliceMode {
 pub struct SpriteSlice {
     /// The game's texture id, as for [`crate::Widget::Image`].
     pub image: u64,
-    /// The sprite's rectangle in the texture.
-    pub source: Rect,
+    /// The sprite's rectangle in the texture. `None`: all of it, whatever
+    /// its size, as one plain sprite without borders ([`Self::whole`]).
+    pub source: Option<Rect>,
     /// Border widths in texture units. Zero insets draw one plain sprite.
     pub insets: Edges,
     pub mode: SliceMode,
@@ -37,8 +38,19 @@ impl SpriteSlice {
     pub const fn new(image: u64, source: Rect, insets: Edges) -> Self {
         Self {
             image,
-            source,
+            source: Some(source),
             insets,
+            mode: SliceMode::Stretch,
+            tint: Color::WHITE,
+        }
+    }
+    /// The whole texture stretched over the widget, for a texture whose size
+    /// only the renderer knows.
+    pub const fn whole(image: u64) -> Self {
+        Self {
+            image,
+            source: None,
+            insets: Edges::ZERO,
             mode: SliceMode::Stretch,
             tint: Color::WHITE,
         }
@@ -159,9 +171,13 @@ pub struct SlicePiece {
 /// drawn at `insets * scale`. Borders shrink proportionally when the
 /// destination is smaller than both borders together. Tiled edges and centre
 /// repeat at their source size times `scale`, cutting the last tile (with a
-/// matching cut of its source).
+/// matching cut of its source). Gives nothing for a slice without a
+/// `source`: draw that as one sprite of the whole texture.
 pub fn nine_slice(destination: Rect, slice: &SpriteSlice, scale: f32) -> Vec<SlicePiece> {
     let mut pieces = Vec::with_capacity(9);
+    let Some(src) = slice.source else {
+        return pieces;
+    };
     if !destination.valid() || destination.width <= 0.0 || destination.height <= 0.0 {
         return pieces;
     }
@@ -170,7 +186,6 @@ pub fn nine_slice(destination: Rect, slice: &SpriteSlice, scale: f32) -> Vec<Sli
     } else {
         1.0
     };
-    let src = slice.source;
     let insets = slice.insets;
     // Source column/row boundaries.
     let sx = [

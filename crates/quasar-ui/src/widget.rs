@@ -503,7 +503,8 @@ impl Paint {
         style: Option<&NodeStyle>,
     ) -> Self {
         let c = colors.copied().unwrap_or_default();
-        let styled_background = style.is_some_and(|s| s.background.is_some());
+        let styled_background =
+            style.is_some_and(|s| s.background.is_some() || s.gradient.is_some());
         Self {
             text: c.text.unwrap_or(theme.text),
             dim_text: c.text.unwrap_or(theme.dim_text),
@@ -530,6 +531,66 @@ impl Paint {
     }
 }
 
+/// A colour for each corner of a rectangle, blended in between.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Gradient {
+    pub top_left: Color,
+    pub top_right: Color,
+    pub bottom_left: Color,
+    pub bottom_right: Color,
+}
+
+impl Gradient {
+    /// From the top down.
+    pub const fn vertical(top: Color, bottom: Color) -> Self {
+        Self {
+            top_left: top,
+            top_right: top,
+            bottom_left: bottom,
+            bottom_right: bottom,
+        }
+    }
+    /// From left to right.
+    pub const fn horizontal(left: Color, right: Color) -> Self {
+        Self {
+            top_left: left,
+            top_right: right,
+            bottom_left: left,
+            bottom_right: right,
+        }
+    }
+    /// `[top left, top right, bottom left, bottom right]`, as
+    /// `Canvas::gradient_rect` in `quasar-render-2d` takes them.
+    pub const fn corners(&self) -> [Color; 4] {
+        [
+            self.top_left,
+            self.top_right,
+            self.bottom_left,
+            self.bottom_right,
+        ]
+    }
+    /// Whether nothing of it can be seen.
+    pub fn is_transparent(&self) -> bool {
+        self.corners().iter().all(|color| color.a == 0)
+    }
+    /// The gradient of `part` when this one covers `whole`.
+    pub fn part(&self, whole: Rect, part: Rect) -> Self {
+        let at = |x: f32, y: f32| {
+            let across = (x - whole.x) / whole.width;
+            let down = (y - whole.y) / whole.height;
+            self.top_left
+                .lerp(self.top_right, across)
+                .lerp(self.bottom_left.lerp(self.bottom_right, across), down)
+        };
+        Self {
+            top_left: at(part.x, part.y),
+            top_right: at(part.right(), part.y),
+            bottom_left: at(part.x, part.bottom()),
+            bottom_right: at(part.right(), part.bottom()),
+        }
+    }
+}
+
 /// Per-node visual override.
 ///
 /// A node with a style paints exactly this background, border and corner
@@ -539,6 +600,9 @@ impl Paint {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NodeStyle {
     pub background: Option<Color>,
+    /// Painted over `background`: a shaded title bar, a menu that fades out
+    /// at one edge.
+    pub gradient: Option<Gradient>,
     pub border: Option<Border>,
     /// Corner radius in logical units; 0 draws square corners.
     pub radius: f32,
@@ -549,6 +613,7 @@ impl NodeStyle {
     pub const fn transparent() -> Self {
         Self {
             background: None,
+            gradient: None,
             border: None,
             radius: 0.0,
         }
@@ -556,9 +621,18 @@ impl NodeStyle {
     pub const fn filled(color: Color) -> Self {
         Self {
             background: Some(color),
+            gradient: None,
             border: None,
             radius: 0.0,
         }
+    }
+    /// Only a gradient behind the widget.
+    pub const fn shaded(gradient: Gradient) -> Self {
+        Self::transparent().with_gradient(gradient)
+    }
+    pub const fn with_gradient(mut self, gradient: Gradient) -> Self {
+        self.gradient = Some(gradient);
+        self
     }
     pub const fn with_border(mut self, width: f32, color: Color) -> Self {
         self.border = Some(Border { width, color });
@@ -854,6 +928,8 @@ pub enum Widget {
         image: u64,
         source: Option<Rect>,
         size: Vec2,
+        /// Multiplied with the picture's colour; white leaves it as it is.
+        tint: Color,
     },
     List {
         items: Vec<UiText>,

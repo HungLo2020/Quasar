@@ -117,7 +117,7 @@ game semantics.
 | `Tabs` | One-of-many tab row | yes |
 | `TextInput` | Committed text, cursor/anchor, max length, password | yes |
 | `Progress` | Read-only bar; without a total it moves to and fro (`Ui::set_progress`) | no |
-| `Image` | Texture id + source rect + size, or a picture from a file (`Ui::set_picture`) | no |
+| `Image` | Texture id + source rect + size + tint, or a picture from a file (`Ui::set_picture`) | no |
 | `List` | Selectable rows that fill the list's height, scroll with the wheel and keep the keyboard selection in view (`Ui::list_scroll`, `scroll_list_to`, `list_at_end`) | yes |
 | `VirtualList` | Thousands of fixed-height rows; paints only the rows in view, as slots the game fills | yes |
 | `NumberInput` | A number to type or step with keys and buttons, kept within limits | yes |
@@ -257,6 +257,8 @@ same input from a person, respecting modals and disabled widgets. Feature
 `Theme::sprites` (`ThemeSprites`) and `Ui::set_sprites` draw widget
 backgrounds as nine-slice atlas sprites (`SpriteSlice`, stretched or tiled)
 with per-state variants (normal, hovered, pressed, disabled, focused).
+`SpriteSlice::whole(image)` stretches a whole texture, for one whose size only
+the renderer knows.
 `Ui::set_pixel_grid(Some(n))` resolves layout and text in whole logical pixels
 multiplied by `n`, so every integer scale gives identical relative positions. A
 panel's content is laid out from the panel as drawn and keeps its place in it at
@@ -265,7 +267,7 @@ every window size.
 ## Rendering
 
 `Ui::paint_list(&measure)` (or `Ui::paint_into` with a `PaintSink`) turns the
-laid-out tree into a renderer-neutral list of `PaintCommand`s: rects, borders,
+laid-out tree into a renderer-neutral list of `PaintCommand`s: rects, gradients, borders,
 sprites, nine-slices, text runs placed with the game's own `TextMeasure`,
 balanced clip push/pop pairs and slots for custom content. A game with its own
 GUI renderer draws that list; `UiRenderer` below is just another consumer.

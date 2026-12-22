@@ -138,7 +138,7 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
 | `TextArea` | Text of several lines with wrapping and scrolling (see [Text editing](#text-editing)) | yes |
 | `Section` | A heading that opens and closes the panel under it (see [Sections](#sections)) → `Changed(Bool)` | yes |
 | `Progress` | Read-only bar. `Ui::set_progress(id, Some(0.4))` fills it; `None` shows that the total is unknown, with a part that moves to and fro | no |
-| `Image` | Texture id, optional source rect, size; or a picture from a file with `Ui::set_picture` (see [Pictures from files](desktop-programs.md#pictures-from-files)) | no |
+| `Image` | Texture id, optional source rect, size, tint (white icons in a player's colour); or a picture from a file with `Ui::set_picture` (see [Pictures from files](desktop-programs.md#pictures-from-files)) | no |
 | `List` | Selectable rows that fill the list's height, scroll with the wheel and keep the keyboard selection in view; `Ui::list_scroll`, `set_list_scroll`, `scroll_list_to`, `list_at_end` | yes |
 | `VirtualList` | Many thousands of rows of a fixed height; paints only the rows in view (`Ui::visible_rows`, `scroll_to_row`) as slots the game fills | yes |
 | `RichText` | Words, key caps and inline images in wrapped rows (see [Rich text](#rich-text)) | no |
@@ -534,6 +534,20 @@ paints beneath the widget and its border above it, so a coloured button
 border is always visible; a button whose style has a background paints no
 theme fill at rest, so the style shows through with hover and press tints
 drawn over it (rounded with the style's radius).
+
+A style can also have a gradient, over its background colour: a paused game that
+gets darker towards the bottom, a title bar with some shading, a panel that fades
+out at its edge. `Gradient` has a colour for each corner.
+
+```rust
+let dim = Gradient::vertical(Color::rgba(0, 0, 0, 60), Color::rgba(0, 0, 0, 200));
+ui.set_style(pause_menu, Some(NodeStyle::shaded(dim)))?;
+let title = NodeStyle::filled(blue).with_gradient(Gradient::horizontal(Color::TRANSPARENT, dark));
+ui.set_style(title_bar, Some(title.with_radius(4.0)))?;
+```
+
+In the paint list it is one `PaintCommand::Gradient`, or a few with a rounded
+style, which `Canvas::gradient_rect` draws as they are.
 
 ## Auto layout with fixed sizes
 

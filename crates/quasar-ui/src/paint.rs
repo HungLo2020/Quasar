@@ -18,7 +18,7 @@ use crate::math::{Edges, Rect, Vec2};
 use crate::pointer::DragPayload;
 use crate::sprite::{SpriteSlice, SpriteStyle};
 use crate::theme::{Color, TextStyle};
-use crate::widget::{LayoutEntry, NodeId, Paint, RichKind, Widget, WidgetState};
+use crate::widget::{Gradient, LayoutEntry, NodeId, Paint, RichKind, Widget, WidgetState};
 use crate::{TextMeasure, Ui, UiNode};
 
 /// One drawing step. Draw in list order.
@@ -28,6 +28,11 @@ pub enum PaintCommand {
     Rect {
         rect: Rect,
         color: Color,
+    },
+    /// A filled rectangle with a colour per corner.
+    Gradient {
+        rect: Rect,
+        gradient: Gradient,
     },
     /// A rectangle outline `width` units thick, drawn inside `rect` as four
     /// bars: top, bottom, left, right.
@@ -45,7 +50,8 @@ pub enum PaintCommand {
         tint: Color,
     },
     /// A nine-slice sprite; [`crate::nine_slice`] cuts it into sprites with
-    /// borders at `slice.insets * scale`.
+    /// borders at `slice.insets * scale`. Its `source` is always given: a
+    /// slice of a whole texture is painted as a [`PaintCommand::Sprite`].
     NineSlice {
         rect: Rect,
         slice: SpriteSlice,
@@ -110,6 +116,22 @@ pub enum PaintCommand {
         payload: DragPayload,
         rect: Rect,
     },
+}
+
+impl PaintCommand {
+    /// `slice` over `rect`: a nine-slice, or one sprite when it shows a
+    /// whole texture of unknown size.
+    pub(crate) fn slice(rect: Rect, slice: SpriteSlice, scale: f32) -> Self {
+        match slice.source {
+            Some(_) => Self::NineSlice { rect, slice, scale },
+            None => Self::Sprite {
+                image: slice.image,
+                rect,
+                source: None,
+                tint: slice.tint,
+            },
+        }
+    }
 }
 
 /// Something that consumes paint commands one at a time.
@@ -177,10 +199,26 @@ impl Ui {
         entry: &LayoutEntry,
         out: &mut Vec<PaintCommand>,
     ) {
-        if let Some(style) = &node.style
-            && let Some(color) = style.background
-        {
-            fill_rounded(out, entry.rect, color, style.radius * self.scale);
+        let Some(style) = &node.style else {
+            return;
+        };
+        let radius = style.radius * self.scale;
+        if let Some(color) = style.background {
+            fill_rounded(out, entry.rect, color, radius);
+        }
+        let gradient = style.gradient.filter(|g| !g.is_transparent());
+        if let Some(gradient) = gradient {
+            if radius <= 0.0 {
+                out.push(PaintCommand::Gradient {
+                    rect: entry.rect,
+                    gradient,
+                });
+                return;
+            }
+            for rect in crate::rounded_rect_spans(entry.rect, radius) {
+                let gradient = gradient.part(entry.rect, rect);
+                out.push(PaintCommand::Gradient { rect, gradient });
+            }
         }
     }
 
@@ -304,7 +342,7 @@ impl Ui {
         let paint = Paint::new(theme, node.colors.as_ref(), node.style.as_ref());
         let rect = entry.rect;
         let nine = |out: &mut Vec<PaintCommand>, rect: Rect, slice: SpriteSlice| {
-            out.push(PaintCommand::NineSlice { rect, slice, scale });
+            out.push(PaintCommand::slice(rect, slice, scale));
         };
         let focus = |out: &mut Vec<PaintCommand>, color: Color| {
             out.push(PaintCommand::Border {
@@ -798,7 +836,12 @@ impl Ui {
                     paint.text,
                 );
             }
-            Widget::Image { image, source, .. } => {
+            Widget::Image {
+                image,
+                source,
+                tint,
+                ..
+            } => {
                 if let Some(picture) = &node.picture {
                     self.paint_picture(out, node, picture, rect, paint.track);
                     return;
@@ -807,7 +850,7 @@ impl Ui {
                     image: *image,
                     rect,
                     source: *source,
-                    tint: Color::WHITE,
+                    tint: *tint,
                 });
             }
             Widget::List {
@@ -994,11 +1037,7 @@ impl Ui {
         out: &mut Vec<PaintCommand>,
     ) {
         match self.sprite_for(node, &self.theme.sprites.text_input) {
-            Some(slice) => out.push(PaintCommand::NineSlice {
-                rect,
-                slice,
-                scale: self.scale,
-            }),
+            Some(slice) => out.push(PaintCommand::slice(rect, slice, self.scale)),
             None => out.push(PaintCommand::Rect {
                 rect,
                 color: paint.track,
@@ -1305,11 +1344,7 @@ impl Ui {
     ) {
         let _ = node;
         match sprite {
-            Some(slice) => out.push(PaintCommand::NineSlice {
-                rect,
-                slice,
-                scale: self.scale,
-            }),
+            Some(slice) => out.push(PaintCommand::slice(rect, slice, self.scale)),
             None => fill_rounded(out, rect, paint.button, paint.radius * self.scale),
         }
     }
@@ -1405,11 +1440,7 @@ impl Ui {
             let scale = self.scale;
             let theme = &self.theme;
             match theme.sprites.tooltip.for_state(true, false, false, false) {
-                Some(slice) => out.push(PaintCommand::NineSlice {
-                    rect: tooltip.rect,
-                    slice,
-                    scale,
-                }),
+                Some(slice) => out.push(PaintCommand::slice(tooltip.rect, slice, scale)),
                 None => {
                     let (background, border) = crate::pointer::tooltip_colors(theme);
                     out.push(PaintCommand::Rect {
