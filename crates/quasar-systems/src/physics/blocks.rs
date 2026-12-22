@@ -14,7 +14,7 @@ use quasar_physics::rapier3d::dynamics::{
 };
 use quasar_physics::rapier3d::geometry::{ColliderSet, SharedShape};
 use quasar_physics::voxel3::{Followed, VoxelGrid, VoxelMass, set_weight};
-use quasar_voxel::GridIndex;
+use quasar_voxel::{AIR, ChunkLayout, Cube16, GridIndex};
 use quasar_voxel_world::live::{EDGE, MeshFeed, Voxels};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -69,24 +69,32 @@ impl SolidBlocks {
 
 /// How solid the cells of a chunk are, and how much a full one weighs.
 /// `None` if nothing is loaded there.
-fn cells(voxels: &Voxels, chunk: IVec3) -> Option<impl Fn(IVec3) -> (Cell, f32)> {
-    let channel = voxels.channels().block;
+fn cells(voxels: &Voxels, chunk: IVec3) -> Option<impl FnMut(IVec3) -> (Cell, f32)> {
+    let mut blocks = vec![AIR; Cube16::VOLUME];
     let cells = voxels.volume().chunk(chunk)?;
+    let cells = cells.storage(voxels.channels().block);
+    cells.decode_into(&mut blocks);
     let catalog = &voxels.blocks().catalog;
+    // Mostly it is the same block again.
+    let mut last = (AIR, (Some(Cell::Open), 0.0));
     Some(move |at: IVec3| {
-        let Some(def) = catalog
-            .get(cells.get(channel, at.as_uvec3()))
-            .filter(|def| def.collision)
-        else {
-            return (Cell::Open, 0.0);
-        };
-        let cell = if def.is_partial() {
+        let block = blocks[Cube16::index_of(at.as_uvec3())];
+        if last.0 != block {
+            let def = catalog.get(block).filter(|def| def.collision);
+            last = (
+                block,
+                match def {
+                    None => (Some(Cell::Open), 0.0),
+                    Some(def) => ((!def.is_partial()).then_some(Cell::Full), def.density),
+                },
+            );
+        }
+        let (cell, density) = &last.1;
+        let cell = cell.clone().unwrap_or_else(|| {
             let part = voxels.solid_box(chunk * EDGE + at);
             part.map_or(Cell::Open, Cell::Part)
-        } else {
-            Cell::Full
-        };
-        (cell, def.density)
+        });
+        (cell, *density)
     })
 }
 
@@ -106,7 +114,7 @@ fn solid_of(voxels: &Voxels, chunk: IVec3) -> Solid {
     match all_alike(voxels, chunk) {
         Some((Cell::Full, _)) => Solid::FULL,
         Some(_) => Solid::OPEN,
-        None => cells(voxels, chunk).map_or(Solid::OPEN, |cells| Solid::of(|at| cells(at).0)),
+        None => cells(voxels, chunk).map_or(Solid::OPEN, |mut cells| Solid::of(|at| cells(at).0)),
     }
 }
 

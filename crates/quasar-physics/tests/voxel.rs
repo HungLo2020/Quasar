@@ -405,3 +405,56 @@ fn something_lies_on_the_lower_half_of_a_stair() {
     let y = world.raw().bodies[small].translation().y;
     assert!((y - 0.6).abs() < 0.02, "it lies on the lower half: {y}");
 }
+
+#[test]
+fn chunks_know_which_of_their_blocks_can_be_touched() {
+    use rapier3d::parry::shape::{VoxelType, Voxels};
+    let mut rng = quasar_core::Rng::seed_from_u64(9);
+    for solid in [4, 10, 60] {
+        // Mostly solid, with holes across the edges of chunks.
+        let mut cells = HashMap::new();
+        for x in -20..20 {
+            for (y, z) in (-20..20).flat_map(|y| (-20..20).map(move |z| (y, z))) {
+                cells.insert(IVec3::new(x, y, z), rng.range_i32(0..solid) != 0);
+            }
+        }
+        let full = |at: IVec3| cells.get(&at).copied().unwrap_or(false);
+        let mut world = PhysicsWorld::new(WorldConfig3::default()).unwrap();
+        let raw = world.raw_mut();
+        let body = raw.insert_body(RigidBodyBuilder::dynamic());
+        let mut grid = Ground::on_body(Vec3::ONE, body, Pose::IDENTITY);
+        for i in 0..64 {
+            let chunk = IVec3::new(i % 4, i / 4 % 4, i / 16) - 2;
+            let cell = |at| match full(chunk * EDGE + at) {
+                true => Cell::Full,
+                false => Cell::Open,
+            };
+            grid.set_chunk(chunk, Solid::of(cell), VoxelMass::default(), false);
+        }
+        grid.build(raw, |_| false, ColliderBuilder::new);
+
+        let all: Vec<IVec3> = cells.keys().copied().filter(|c| full(*c)).collect();
+        let whole = Voxels::new(Vec3::ONE, &all);
+        let mut touchable = whole
+            .voxels()
+            .filter(|v| v.state.voxel_type() != VoxelType::Empty)
+            .filter(|v| v.state.voxel_type() != VoxelType::Interior)
+            .count();
+        for (_, collider) in raw.colliders.iter() {
+            let corner = collider.position().translation.round().as_ivec3();
+            for voxel in collider.shape().as_voxels().unwrap().voxels() {
+                let state = whole.voxel_state(corner + voxel.grid_coords);
+                let state = state.expect("a block that isn't there");
+                match state.voxel_type() {
+                    VoxelType::Interior => {}
+                    _ if voxel.state.is_empty() => {}
+                    _ => {
+                        assert_eq!(voxel.state, state);
+                        touchable -= 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(touchable, 0);
+    }
+}

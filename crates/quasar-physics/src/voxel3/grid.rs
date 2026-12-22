@@ -125,6 +125,7 @@ impl Solid {
         };
         for i in 0..(EDGE * EDGE * EDGE) as usize {
             match cell(local(i)) {
+                Cell::Open => {}
                 Cell::Full => solid.full[i / 64] |= 1 << (i % 64),
                 other => solid
                     .parts
@@ -151,6 +152,18 @@ impl Solid {
             Inner::Cells(c) => {
                 let i = index(local);
                 c.full[i / 64] >> (i % 64) & 1 == 1
+            }
+        }
+    }
+
+    /// The full cells of a row along x, a bit for each.
+    fn row(&self, y: i32, z: i32) -> u16 {
+        match &self.0 {
+            Inner::Open => 0,
+            Inner::Full => u16::MAX,
+            Inner::Cells(c) => {
+                let i = index(IVec3::new(0, y, z));
+                (c.full[i / 64] >> (i % 64)) as u16
             }
         }
     }
@@ -217,7 +230,7 @@ impl VoxelMass {
                         true => cell(IVec3::new(x, y, z)),
                         false => (Cell::Open, 0.0),
                     };
-                    let full = one == Cell::Full;
+                    let full = matches!(one, Cell::Full);
                     if let Some((from, weighs)) = run
                         && !(full && weighs == density)
                     {
@@ -228,7 +241,7 @@ impl VoxelMass {
                     }
                     if full {
                         run = run.or(Some((x, density)));
-                    } else {
+                    } else if !matches!(one, Cell::Open) {
                         let at = corner + IVec3::new(x, y, z).as_vec3();
                         for [a, b] in one.boxes() {
                             self.add_box(at + *a, at + *b, density);
@@ -643,48 +656,79 @@ impl<K: Copy + Ord> VoxelGrid<K> {
     /// Its whole cells that something can touch.
     fn cubes(&self, chunk: IVec3) -> Option<SharedShape> {
         let solid = self.solids.get(&chunk).filter(|s| !s.is_open())?;
-        let from = chunk * EDGE;
-        let within = |c: IVec3| c.min_element() >= 0 && c.max_element() < EDGE;
-        let full = |c: IVec3| {
-            if within(c) {
-                solid.is_full(c)
-            } else {
-                self.is_full(from + c)
-            }
-        };
-        let sides = Face::ALL.map(Face::normal);
-        let count = (EDGE * EDGE * EDGE) as usize;
-        // Those with an open side, and the ones next to them: with these the
-        // first know which of their sides are covered.
-        let mut wanted = vec![false; count];
-        for (i, cell) in (0..count).map(|i| (i, local(i))) {
-            if full(cell) && sides.iter().any(|s| !full(cell + *s)) {
-                wanted[i] = true;
-                for next in sides.map(|s| cell + s) {
-                    if within(next) && full(next) {
-                        wanted[index(next)] = true;
-                    }
+        // Which cells are full: a bit for each along x, for all y and z. With
+        // one more on every side, of the chunks around this one.
+        const SIZE: usize = EDGE as usize + 2;
+        const INSIDE: u32 = (1 << (SIZE - 1)) - 2;
+        let mut rows = [[0u32; SIZE]; SIZE];
+        for (y, z) in (0..EDGE).flat_map(|y| (0..EDGE).map(move |z| (y, z))) {
+            rows[y as usize + 1][z as usize + 1] = u32::from(solid.row(y, z)) << 1;
+        }
+        let mut outside = Vec::new();
+        for side in Face::ALL.map(Face::normal) {
+            let near = self.solids.get(&(chunk + side));
+            let (u, v) = match side.to_array() {
+                [0, 0, _] => (IVec3::X, IVec3::Y),
+                [0, ..] => (IVec3::X, IVec3::Z),
+                _ => (IVec3::Y, IVec3::Z),
+            };
+            let first = side.max(IVec3::ZERO) * (EDGE - 1);
+            for i in 0..EDGE * EDGE {
+                let cell = first + u * (i % EDGE) + v * (i / EDGE);
+                if !solid.is_full(cell) {
+                    continue;
+                }
+                let next = cell + side;
+                let full = match near {
+                    Some(near) => near.is_full(next.rem_euclid(IVec3::splat(EDGE))),
+                    None => self.is_full(chunk * EDGE + next),
+                };
+                if full {
+                    let at = (next + 1).as_uvec3().to_array().map(|v| v as usize);
+                    rows[at[1]][at[2]] |= 1 << at[0];
+                    outside.push((cell, next));
                 }
             }
         }
-        let list: Vec<IVec3> = (0..count).filter(|i| wanted[*i]).map(local).collect();
+        // Those with an open side, and the ones next to them: with these the
+        // first know which of their sides are covered.
+        let mut open = [[0u32; SIZE]; SIZE];
+        for y in 1..SIZE - 1 {
+            for z in 1..SIZE - 1 {
+                let row = rows[y][z];
+                let covered = row << 1 & row >> 1;
+                let covered = covered & rows[y - 1][z] & rows[y + 1][z];
+                let covered = covered & rows[y][z - 1] & rows[y][z + 1];
+                open[y][z] = row & !covered & INSIDE;
+            }
+        }
+        let mut list: Vec<IVec3> = Vec::new();
+        for y in 1..SIZE - 1 {
+            for z in 1..SIZE - 1 {
+                let row = open[y][z];
+                let next = row | row << 1 | row >> 1;
+                let next = next | open[y - 1][z] | open[y + 1][z] | open[y][z - 1] | open[y][z + 1];
+                let mut wanted = next & rows[y][z] & INSIDE;
+                while wanted != 0 {
+                    let x = wanted.trailing_zeros() as i32;
+                    list.push(IVec3::new(x, y as i32, z as i32) - 1);
+                    wanted &= wanted - 1;
+                }
+            }
+        }
         if list.is_empty() {
             return None;
         }
         let mut cubes = Cubes::new(self.scale, &list);
         // Nothing may catch on the seams between chunks.
-        let mut around = Vec::new();
-        let mut edge = Vec::new();
-        for cell in list {
-            let before = around.len();
-            let outside = sides.map(|s| cell + s).into_iter();
-            around.extend(outside.filter(|c| !within(*c) && full(*c)));
-            if around.len() > before {
-                edge.push(cell);
-            }
-        }
-        if !edge.is_empty() {
+        if !outside.is_empty() {
+            let around: Vec<IVec3> = outside.iter().map(|(_, next)| *next).collect();
             let mut around = Cubes::new(self.scale, &around);
+            let mut edge: Vec<IVec3> = outside.into_iter().map(|(cell, _)| cell).collect();
+            edge.sort_unstable_by_key(|c| index(*c));
+            edge.dedup();
+            // Those in the middle of something solid are not in it.
+            edge.retain(|c| cubes.voxel_state(*c).is_some_and(|state| !state.is_empty()));
             for cell in edge {
                 cubes.propagate_voxel_change(&mut around, cell, IVec3::ZERO);
             }
