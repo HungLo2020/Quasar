@@ -1,6 +1,7 @@
 //! Console commands.
 
 use crate::cvars::{CvarChanged, Cvars};
+use quasar_ecs::states::{self, Ask, StateKinds};
 use quasar_runtime::prelude::*;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -256,6 +257,29 @@ pub(crate) fn register_builtins(app: &mut App) {
         w.resource_mut::<Clock>().unfreeze();
         Ok(String::new())
     });
+    c.register(
+        "state",
+        "state [name | push <name> | leave <name>]: show or change the game's state",
+        |w, a| {
+            let a: Vec<&str> = a.iter().map(String::as_str).collect();
+            let (how, name) = match a[..] {
+                [] => {
+                    let kinds = w.get_resource::<StateKinds>().cloned();
+                    let lines: Vec<_> = kinds
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|k| format!("{}: {}", k.name, k.now(w).join(", ")))
+                        .collect();
+                    return Ok(lines.join("\n"));
+                }
+                ["push", name] => (Ask::Push, name),
+                ["leave", name] => (Ask::Leave, name),
+                [name] => (Ask::Set, name),
+                _ => return Err("usage: state [name | push <name> | leave <name>]".into()),
+            };
+            states::ask(w, name, how).map(|()| String::new())
+        },
+    );
     c.register(
         "step",
         "step [ticks]: run ticks (usually while frozen)",

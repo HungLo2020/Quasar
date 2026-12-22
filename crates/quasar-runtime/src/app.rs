@@ -7,9 +7,10 @@ use quasar_ecs::prelude::*;
 use quasar_ecs::schedule::{
     InternedScheduleLabel, ScheduleConfigs, ScheduleLabel, SingleThreadedExecutor,
 };
+use quasar_ecs::states;
 use quasar_ecs::system::ScheduleSystem;
 use quasar_input::FrameInput;
-use std::any::type_name;
+use std::any::{TypeId, type_name};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -84,6 +85,10 @@ fn messages_due(
     *waited = Duration::ZERO;
     true
 }
+
+/// The states that stopped the clock ([`App::pause_in`]).
+#[derive(Resource, Default)]
+struct Pauses(HashSet<(TypeId, String)>);
 
 /// How a schedule runs its systems.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -319,7 +324,8 @@ impl App {
         app.set_schedule_mode(Render, ScheduleMode::SingleThreaded);
         app.set_schedule_mode(TickEnd, ScheduleMode::Ordered);
         app.set_schedule_mode(PreFrame, ScheduleMode::Ordered);
-        app.add_systems(Input, message_update_system.run_if(messages_due));
+        app.add_systems(Input, message_update_system.run_if(messages_due))
+            .add_message::<StateChanged>();
         app
     }
 
@@ -451,6 +457,71 @@ impl App {
         self
     }
 
+    /// Adds a kind of state ([`quasar_ecs::states`]) that starts as `first`:
+    /// the game's menu, loading, playing and paused. Its `OnEnter` runs
+    /// after `Startup`.
+    ///
+    /// ```
+    /// use quasar_runtime::prelude::*;
+    ///
+    /// #[derive(States, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    /// enum Screen { Menu, Playing, Paused }
+    ///
+    /// fn play(mut next: ResMut<NextState<Screen>>) { next.set(Screen::Playing) }
+    /// fn start() {}
+    /// fn walk() {}
+    /// fn steer() {}
+    ///
+    /// let mut app = App::new();
+    /// app.init_state(Screen::Menu)
+    ///     .pause_in(Screen::Paused)
+    ///     .add_systems(OnEnter(Screen::Playing), start)
+    ///     .add_systems(FixedTick, walk.run_if(in_state(Screen::Playing)))
+    ///     .add_systems(Frame, steer.run_if(on_top(Screen::Playing)))
+    ///     .add_systems(Frame, play.run_if(on_top(Screen::Menu)));
+    /// app.update();
+    /// assert_eq!(*app.world().resource::<State<Screen>>().get(), Screen::Playing);
+    /// ```
+    pub fn init_state<S: States>(&mut self, first: S) -> &mut Self {
+        quasar_ecs::states::add(&mut self.world, first);
+        self
+    }
+
+    /// Stops the [`Clock`] while the game is in `state`, if nobody else is
+    /// playing: in a shared game ([`Role`]) time goes on behind the menu.
+    /// See [`App::pause_in_if`] to decide otherwise.
+    pub fn pause_in<S: States>(&mut self, state: S) -> &mut Self {
+        self.pause_in_if(state, |world| {
+            matches!(world.resource::<Role>(), Role::Standalone)
+        })
+    }
+
+    /// Stops the [`Clock`] while the game is in `state`, if `may` says so
+    /// when the state starts.
+    pub fn pause_in_if<S: States>(
+        &mut self,
+        state: S,
+        may: impl Fn(&World) -> bool + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.world.init_resource::<Pauses>();
+        let key = (TypeId::of::<S>(), format!("{state:?}"));
+        let same = key.clone();
+        self.add_systems(OnEnter(state.clone()), move |world: &mut World| {
+            // A clock that someone else stopped is theirs to start.
+            let ours = !world.resource::<Pauses>().0.is_empty();
+            if may(world) && (ours || !world.resource::<Clock>().is_frozen()) {
+                world.resource_mut::<Pauses>().0.insert(key.clone());
+                world.resource_mut::<Clock>().freeze();
+            }
+        })
+        .add_systems(OnExit(state), move |world: &mut World| {
+            let mut pauses = world.resource_mut::<Pauses>();
+            if pauses.0.remove(&same) && pauses.0.is_empty() {
+                world.resource_mut::<Clock>().unfreeze();
+            }
+        })
+    }
+
     /// Sets the network role.
     pub fn set_role(&mut self, role: Role) -> &mut Self {
         self.world.insert_resource(role);
@@ -482,6 +553,7 @@ impl App {
         }
         self.plugins = plugins;
         self.world.run_schedule(Startup);
+        states::apply(&mut self.world);
     }
 
     /// Runs one frame with time taken from the [`TimeSource`].
@@ -521,6 +593,7 @@ impl App {
             time.elapsed += elapsed;
         }
         self.world.run_schedule(Input);
+        states::apply(&mut self.world);
         let due = if self.world.contains_resource::<FramePlanner>() {
             self.world
                 .resource_scope(|world, mut planner: Mut<FramePlanner>| {
@@ -611,6 +684,7 @@ impl App {
     pub fn end_frame(&mut self) {
         self.world.run_schedule(PreFrame);
         self.world.run_schedule(Frame);
+        states::apply(&mut self.world);
         self.keep_input_for_tick();
         self.world.run_schedule(Extract);
         self.world.run_schedule(Render);
@@ -622,6 +696,7 @@ impl App {
     pub fn end_frame_without_render(&mut self) {
         self.world.run_schedule(PreFrame);
         self.world.run_schedule(Frame);
+        states::apply(&mut self.world);
         self.keep_input_for_tick();
         self.world.run_schedule(Extract);
     }
@@ -642,6 +717,7 @@ impl App {
         self.world.run_schedule(FixedTick);
         self.world.run_schedule(PostTick);
         self.world.run_schedule(TickEnd);
+        states::apply(&mut self.world);
     }
 
     /// Runs the `FrozenTick` schedule once (the work that continues while the
@@ -649,6 +725,7 @@ impl App {
     pub fn frozen_tick(&mut self) {
         self.startup();
         self.world.run_schedule(FrozenTick);
+        states::apply(&mut self.world);
     }
 
     /// Runs `n` fixed ticks.

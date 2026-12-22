@@ -110,6 +110,7 @@ impl Plugin for ComponentsPlugin {
             .register_component::<Replicated>()
             .register_component::<SynchedData>()
             .register_component::<Persistent>()
+            .register_component::<OnlyIn>()
             .register_component::<Camera>()
             .with_default::<Camera>()
             .register_component::<Mesh>()

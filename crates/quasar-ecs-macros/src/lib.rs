@@ -131,3 +131,41 @@ pub fn derive_schedule_label(input: TokenStream) -> TokenStream {
 pub fn derive_system_set(input: TokenStream) -> TokenStream {
     label(input, "schedule", "SystemSet")
 }
+
+/// Implements `States` for an enum whose variants have no fields: the
+/// variants in order, each with its name.
+#[proc_macro_derive(States)]
+pub fn derive_states(input: TokenStream) -> TokenStream {
+    let ast = parse_macro_input!(input as DeriveInput);
+    let plain = match &ast.data {
+        syn::Data::Enum(data) if data.variants.iter().all(|v| v.fields.is_empty()) => data,
+        _ => {
+            return syn::Error::new_spanned(
+                &ast.ident,
+                "States can only be derived for an enum whose variants have no fields",
+            )
+            .into_compile_error()
+            .into();
+        }
+    };
+    let mut path = ecs_path();
+    path.segments.pop();
+    path.segments.push(format_ident!("states").into());
+    path.segments.push(format_ident!("States").into());
+    let name = &ast.ident;
+    let variants: Vec<_> = plain.variants.iter().map(|v| &v.ident).collect();
+    let (impl_generics, ty_generics, where_clause) = ast.generics.split_for_impl();
+    quote! {
+        impl #impl_generics #path for #name #ty_generics #where_clause {
+            fn all() -> ::std::vec::Vec<Self> {
+                ::std::vec![#(Self::#variants),*]
+            }
+            fn name(&self) -> ::std::string::String {
+                match self {
+                    #(Self::#variants => ::std::string::String::from(stringify!(#variants)),)*
+                }
+            }
+        }
+    }
+    .into()
+}

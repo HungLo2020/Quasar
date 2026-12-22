@@ -672,7 +672,10 @@ impl Loop<'_> {
                 break;
             }
             match stage {
-                LoopStage::Input => self.app.world_mut().run_schedule(Input),
+                LoopStage::Input => {
+                    self.app.world_mut().run_schedule(Input);
+                    quasar_ecs::states::apply(self.app.world_mut());
+                }
                 LoopStage::Ticks => self.ticks(run),
                 LoopStage::BetweenTicks => self.between_ticks(),
             }

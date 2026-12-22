@@ -219,3 +219,39 @@ fn remote_input_plays_the_game() {
     let seen = app.world().resource::<Seen>();
     assert_eq!((seen.jumps, seen.walked), (1, 3));
 }
+
+#[derive(States, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Screen {
+    Menu,
+    Playing,
+    Paused,
+}
+
+#[test]
+fn states_are_shown_and_changed_from_outside() {
+    let mut app = App::new();
+    app.add_plugins(ToolsPlugin).init_state(Screen::Menu);
+    app.update();
+    let ask = |app: &mut App, line: Value| -> Value {
+        let answer = RemoteControl::handle_now(app.world_mut(), &line.to_string());
+        serde_json::from_str(&answer).unwrap()
+    };
+    let before = ask(&mut app, json!({"cmd": "states"}));
+    assert_eq!(
+        before["result"],
+        json!([{"kind": "Screen", "now": ["Menu"], "all": ["Menu", "Playing", "Paused"]}])
+    );
+    ask(&mut app, json!({"cmd": "state", "set": "Playing"}));
+    app.update();
+    ask(
+        &mut app,
+        json!({"cmd": "exec", "line": "state push Paused"}),
+    );
+    app.update();
+    let now = app.world().resource::<State<Screen>>();
+    assert_eq!(now.stack(), [Screen::Playing, Screen::Paused]);
+    let shown = ask(&mut app, json!({"cmd": "exec", "line": "state"}));
+    assert_eq!(shown["result"][0]["text"], "Screen: Playing, Paused");
+    let wrong = ask(&mut app, json!({"cmd": "state", "set": "Lunch"}));
+    assert_eq!(wrong["ok"], false);
+}

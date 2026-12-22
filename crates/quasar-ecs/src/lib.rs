@@ -19,6 +19,8 @@
 //!   recycled within a session, unlike ECS entity handles.
 //! * [`slots`]: fixed-capacity slot pools with stable slot numbers and
 //!   slot-order iteration, like Black Ops' `gentities`.
+//! * [`states`]: what a game is doing (menu, playing, paused), one on top of
+//!   another, with schedules for entering and leaving each.
 //!
 //! ```
 //! use quasar_ecs::prelude::*;
@@ -89,12 +91,15 @@ pub use bevy_tasks as tasks;
 
 /// Derive macros that target this crate instead of `bevy_ecs`.
 pub mod derive {
-    pub use quasar_ecs_macros::{Component, Event, Message, Resource, ScheduleLabel, SystemSet};
+    pub use quasar_ecs_macros::{
+        Component, Event, Message, Resource, ScheduleLabel, States, SystemSet,
+    };
 }
 
 pub mod ids;
 pub mod order;
 pub mod slots;
+pub mod states;
 
 /// Everything most games need: Bevy's prelude, Quasar's derives and the
 /// ordering, ID and slot types.
@@ -105,4 +110,7 @@ pub mod prelude {
     pub use crate::ids::{GameUuid, NetworkId, NetworkIds, Uuids};
     pub use crate::order::{EntityOrder, InOrder, run_in_order};
     pub use crate::slots::{Slot, SlotPolicy, SlotPool, SlotsFull, spawn_at_slot, spawn_in_slot};
+    pub use crate::states::{
+        NextState, OnEnter, OnExit, OnlyIn, State, StateChanged, States, in_state, on_top,
+    };
 }

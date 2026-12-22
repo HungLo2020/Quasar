@@ -15,6 +15,8 @@
 //! | `commands` | | array of command names |
 //! | `tick` | | `{tick, time, frozen}` |
 //! | `freeze` / `unfreeze` | | `null` |
+//! | `states` | | the kinds of state the game has: `[{kind, now, all}]` |
+//! | `state` | `set`, `push` or `leave`: a name | `null`; the state changes before the next tick |
 //! | `step` | `ticks` | `{tick}`, sent after the ticks ran |
 //! | `input` | `events` | `null`; plays the game from the next frame on |
 //! | `entities` | | `{count}` (game entities, not resources or observers) |
@@ -32,6 +34,7 @@
 
 use crate::console::{ConsoleCommands, execute};
 use crate::cvars::Cvars;
+use quasar_ecs::states::{self, Ask, StateKinds};
 use quasar_runtime::prelude::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -223,6 +226,24 @@ fn handle(world: &mut World, request: Request, immediate_steps: bool) {
             world.resource_mut::<Clock>().unfreeze();
             Ok(Value::Null)
         }
+        "states" => {
+            let kinds = world.get_resource::<StateKinds>().cloned();
+            Ok(kinds
+                .unwrap_or_default()
+                .iter()
+                .map(|k| json!({"kind": k.name, "now": k.now(world), "all": k.all}))
+                .collect())
+        }
+        "state" => [
+            ("set", Ask::Set),
+            ("push", Ask::Push),
+            ("leave", Ask::Leave),
+        ]
+        .into_iter()
+        .find_map(|(key, how)| Some((str_field(key)?, how)))
+        .ok_or_else(|| "state needs 'set', 'push' or 'leave'".to_owned())
+        .and_then(|(name, how)| states::ask(world, &name, how))
+        .map(|()| Value::Null),
         "step" => {
             let n = msg.get("ticks").and_then(Value::as_u64).unwrap_or(1);
             let mut clock = world.resource_mut::<Clock>();
