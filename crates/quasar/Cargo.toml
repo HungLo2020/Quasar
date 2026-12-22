@@ -23,7 +23,7 @@ gles = ["gal", "vulkanic-gal?/gles"]
 # 2D and 3D; a game that needs one builds faster with `physics-2d` or
 # `physics-3d`.
 # Everything (renderers with their default native backends).
-full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "jpeg", "webp", "gif", "bmp", "document", "syntax", "syntax-grammars", "lsp", "terminal", "process", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "navigation", "text", "text-view", "ui", "game-ui", "audio", "mp3", "flac", "aac", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "liquid", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "saves", "multiplayer", "components", "systems", "world", "voxel-world", "brush", "bridge", "render-graph", "render", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test"]
+full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "jpeg", "webp", "gif", "bmp", "document", "syntax", "syntax-grammars", "lsp", "terminal", "process", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "navigation", "text", "text-view", "ui", "game-ui", "audio", "mp3", "flac", "aac", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "liquid", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "saves", "multiplayer", "components", "content", "systems", "world", "voxel-world", "brush", "bridge", "render-graph", "render", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test"]
 core = ["dep:quasar-core"]
 math = ["dep:quasar-math"]
 input = ["dep:quasar-input"]
@@ -90,7 +90,7 @@ voxel = ["dep:quasar-voxel"]
 voxel-mesh = ["dep:quasar-voxel-mesh"]
 voxel-view = ["dep:quasar-voxel-view"]
 render-voxel = ["dep:quasar-render-voxel"]
-tools = ["dep:quasar-tools"]
+tools = ["dep:quasar-tools", "quasar-components?/tools"]
 reflect = ["dep:quasar-reflect", "quasar-reflect/tools", "tools"]
 scene = ["dep:quasar-scene", "quasar-scene/ecs", "quasar-scene/tools", "reflect", "systems", "quasar-systems/scene-tools"]
 # Save slots, and things that sleep with their part of a big world.
@@ -99,6 +99,9 @@ saves = ["scene", "storage", "quasar-systems/save-tools", "quasar-render-graph?/
 # joins.
 multiplayer = ["saves", "net", "replicate", "quasar-systems/multiplayer-tools"]
 components = ["dep:quasar-components", "reflect"]
+# Blocks, creatures and other lists from readable files, and packs that
+# change them.
+content = ["systems", "config", "quasar-config/content", "quasar-systems/content-tools"]
 # What makes the components work; its parts are `physics-2d`, `physics-3d`,
 # `navigation`, `building`, `sound`, `tilemap`, `sprites` and `game-ui`.
 systems = ["dep:quasar-systems", "components"]

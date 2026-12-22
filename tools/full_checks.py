@@ -624,18 +624,21 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             named(
                 "Test the engine layer crates",
                 """
-                    cargo test --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-components -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor
+                    cargo test --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor
+                    cargo test --locked -p quasar-components
+                    cargo test --locked -p quasar-components --all-features
                     cargo test --locked -p quasar-world --all-features
                     cargo test --locked -p quasar-voxel-world --all-features
                     cargo test --locked -p quasar-brush -p quasar-bridge -p host-driven -p quasar-replicate -p quasar-script
                     cargo test --locked -p quasar-script --all-features
                     cargo test --locked -p quasar-systems --all-features
-                    for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap building,physics-2d building,physics-3d particles scenes scene-tools saves save-tools saves,voxel saves,tilemap multiplayer multiplayer-tools multiplayer,voxel multiplayer,tilemap sprites sound sound-device ui voxel voxel-tools; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
+                    for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap building,physics-2d building,physics-3d particles scenes scene-tools saves save-tools saves,voxel saves,tilemap content content-tools content,voxel content,saves multiplayer multiplayer-tools multiplayer,voxel multiplayer,tilemap sprites sound sound-device ui voxel voxel-tools; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
                     cargo test --locked -p quasar-editor --all-features
                     cargo test --locked -p quasar-editor --features terminal --test code_panels -- --ignored
                     cargo test --locked -p quasar-memory --all-features
                     cargo run --locked --release -p quasar-memory --example memory_benchmark -- --quick
                     cargo run --locked --release -p quasar-world --example graph_benchmark -- --check
+                    cargo run --locked --release -p quasar-components --example behaviour_benchmark -- --check
                     xvfb-run -a cargo test --locked -p quasar-editor --all-features --test gui --test golden -- --include-ignored --test-threads=1
                     xvfb-run -a cargo run --locked -p quasar-editor --features gui -- gui --scene /tmp/quasar-editor-smoke.scene.json --frames 30
                     cargo test --locked -p island-chase -- --include-ignored --test-threads=1

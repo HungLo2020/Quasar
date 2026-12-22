@@ -80,6 +80,7 @@ use quasar_components::{
     AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Sections, Transform,
     ViewedLevel,
 };
+use quasar_ecs::__bevy as bevy_ecs;
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, DMat3, DVec3, IVec3, Vec3};
 use quasar_reflect::TypeRegistry;
@@ -155,6 +156,8 @@ struct LoadNow;
 /// viewers, waiting for it: behind a loading screen, or before the first
 /// tick of a server or a test.
 pub fn load_now(world: &mut World) {
+    #[cfg(feature = "content")]
+    crate::content::ready(world);
     // Not what nobody is near.
     quasar_components::level::rest_now(world);
     quasar_components::propagate_transforms(world);
@@ -232,6 +235,8 @@ struct Started {
     from: VoxelWorld,
     /// The block file as it was.
     blocks: Option<SystemTime>,
+    /// The blocks of the game's content as they were.
+    listed: Option<Arc<BlockSet>>,
     looked: Instant,
 }
 
@@ -269,7 +274,8 @@ pub fn create(world: &World, of: &VoxelWorld) -> Result<Voxels, String> {
     ) else {
         return Err("the game has no VoxelPlugin".into());
     };
-    start(of, &root.0, terrains, world.get_resource(), false)
+    let jobs = world.get_resource();
+    start(of, &root.0, terrains, jobs, listed_in(world), false)
 }
 
 /// Gives an entity with a [`VoxelWorld`] blocks that were made elsewhere
@@ -280,10 +286,12 @@ pub fn lend(world: &mut World, entity: Entity, voxels: Result<Voxels, String>) {
     let Some(from) = world.get::<VoxelWorld>(entity).cloned() else {
         return;
     };
+    let listed = listed_in(world).cloned();
     let mut entity = world.entity_mut(entity);
     entity.insert(Started {
         from,
         blocks: None,
+        listed,
         looked: Instant::now(),
     });
     match voxels {
@@ -395,6 +403,7 @@ fn start(
     root: &Path,
     terrains: &VoxelTerrains,
     pool: Option<&EngineJobs>,
+    listed: Option<&Arc<BlockSet>>,
     wait: bool,
 ) -> Result<Voxels, String> {
     let read = |file: &str| {
@@ -402,10 +411,13 @@ fn start(
         std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
     };
     let of = |file: &str, e: String| format!("{file}: {e}");
-    let blocks = if world.blocks.is_empty() {
-        BlockSet::new()
-    } else {
-        BlockSet::from_toml(&read(&world.blocks)?).map_err(|e| of(&world.blocks, e))?
+    let blocks = match (world.blocks.is_empty(), listed) {
+        (true, Some(listed)) => listed.clone(),
+        (true, None) => Arc::new(BlockSet::new()),
+        _ => {
+            let blocks = BlockSet::from_toml(&read(&world.blocks)?);
+            Arc::new(blocks.map_err(|e| of(&world.blocks, e))?)
+        }
     };
     let build = terrains.0.get(&world.terrain).ok_or_else(|| {
         let known: Vec<_> = terrains.names().filter(|n| !n.is_empty()).collect();
@@ -522,6 +534,32 @@ type Found<'a> = (
     Option<&'a RestoredBlocks>,
 );
 
+#[cfg_attr(not(feature = "content"), expect(unused_variables))]
+fn listed_in(world: &World) -> Option<&Arc<BlockSet>> {
+    #[cfg(feature = "content")]
+    return world.get_resource::<crate::content::Content>()?.blocks();
+    #[cfg(not(feature = "content"))]
+    None
+}
+
+/// The blocks of the game's content, for worlds that name no file.
+#[derive(quasar_ecs::system::SystemParam)]
+struct ListedBlocks<'w> {
+    #[cfg(feature = "content")]
+    content: Option<Res<'w, crate::content::Content>>,
+    #[cfg(not(feature = "content"))]
+    _none: std::marker::PhantomData<&'w ()>,
+}
+
+impl ListedBlocks<'_> {
+    fn get(&self) -> Option<&Arc<BlockSet>> {
+        #[cfg(feature = "content")]
+        return self.content.as_ref()?.blocks();
+        #[cfg(not(feature = "content"))]
+        None
+    }
+}
+
 /// What tells a game in real time from one that is stepped.
 type Pace<'w> = (
     Option<Res<'w, TimeSource>>,
@@ -540,7 +578,9 @@ fn load(
     pool: Option<Res<EngineJobs>>,
     loading: Res<VoxelLoading>,
     (time, window, server): Pace,
+    listed: ListedBlocks,
 ) {
+    let listed = listed.get();
     for entity in &gone {
         commands
             .entity(entity)
@@ -565,6 +605,12 @@ fn load(
         let mut old = None;
         if let Some(mut started) = started.filter(|_| restored.is_none()) {
             let mut fresh = !started.is_other(world);
+            if world.blocks.is_empty() {
+                fresh &= match (&started.listed, listed) {
+                    (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+                    (old, new) => old.is_none() == new.is_none(),
+                };
+            }
             if fresh && !wait && started.looked.elapsed() > RETRY {
                 started.looked = Instant::now();
                 // It has a mistake in it, or was edited.
@@ -586,7 +632,7 @@ fn load(
                 ..world.clone()
             },
         };
-        let made = start(&designed, &root.0, &terrains, pool.as_deref(), wait);
+        let made = start(&designed, &root.0, &terrains, pool.as_deref(), listed, wait);
         let made = made.and_then(|mut new| {
             // What was built stays when the blocks or the ground change.
             if let Some((changes, true)) = old {
@@ -609,6 +655,7 @@ fn load(
             .insert(Started {
                 from: world.clone(),
                 blocks,
+                listed: listed.cloned(),
                 looked: Instant::now(),
             })
             .remove::<RestoredBlocks>();

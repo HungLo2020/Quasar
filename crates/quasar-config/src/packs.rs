@@ -7,6 +7,9 @@
 //! data/<table>.toml|json     records, as in a content table file; an
 //!                            optional top-level `remove = ["id", ...]`
 //!                            deletes records of lower packs
+//! data/<table>/<id>.toml|json
+//!                            one record in a file of its own; the file name
+//!                            is its id
 //! tags/<table>/<tag>.toml|json
 //!                            values = ["id", "#other_tag"], replace = false
 //! ```
@@ -17,6 +20,32 @@
 //! appended in pack order; removed ones disappear. The merged tables go
 //! through [`ContentRegistry::load_all`], so validation and cross-table
 //! references apply to the result and a broken pack changes nothing.
+//!
+//! # Records like others
+//!
+//! `like` takes everything another record of the table has, so only what is
+//! different is written down. `without` lists fields to leave out:
+//!
+//! ```toml
+//! [[blocks]]
+//! id = "blue_lamp"
+//! like = "lamp"
+//! light = [0, 4, 15]
+//! without = ["glow"]
+//! ```
+//!
+//! A pack changes a record of a lower pack, without copying it, by one with
+//! the same id that is like itself: `id = "lamp"`, `like = "lamp"`. Whatever
+//! is like the lamp then changes too. Tables inside a record are merged field
+//! by field; everything else, lists too, is replaced. `without` names a field
+//! inside a table with dots (`"components.Wander"`).
+//!
+//! # A pack's own pictures and models
+//!
+//! In a pack with a [place](Pack::with_place), text that begins with `./`
+//! names a file next to its `pack.toml`.
+//!
+//! # Numbers and tags
 //!
 //! Every merged table gets numeric IDs in merged order ([`IdMap`]): the base
 //! content keeps its numbers, and packs only add after them (unless they
@@ -29,6 +58,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+use serde_json::Value;
 
 use crate::content::{ContentError, ContentErrors, ContentFormat, ContentRegistry};
 
@@ -47,6 +78,8 @@ pub struct Pack {
     /// The pack's name (from `pack.toml`, else the directory name).
     pub name: String,
     root: Option<PathBuf>,
+    /// What `./` in its records stands for.
+    place: Option<String>,
     files: BTreeMap<String, String>,
 }
 
@@ -56,6 +89,7 @@ impl Pack {
         Self {
             name: name.to_owned(),
             root: None,
+            place: None,
             files: BTreeMap::new(),
         }
     }
@@ -66,7 +100,35 @@ impl Pack {
         self
     }
 
+    /// Where the pack's own pictures, models and sounds are found: `./moss.png`
+    /// in one of its records becomes `place/moss.png`.
+    pub fn with_place(mut self, place: impl Into<String>) -> Self {
+        self.place = Some(place.into());
+        self
+    }
+
+    /// The folder it is read from, if it is.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    /// The newest change to the files of a pack in a folder, and how many
+    /// there are: when either is another one, it is time to load again.
+    pub fn stamp(&self) -> (Option<std::time::SystemTime>, usize) {
+        let Some(root) = &self.root else {
+            return (None, self.files.len());
+        };
+        let files = data_files(root);
+        let times = files.iter().flatten().filter_map(|(_, path)| {
+            let data = std::fs::metadata(path).ok()?;
+            data.modified().ok()
+        });
+        (times.max(), files.iter().map(Vec::len).sum())
+    }
+
     /// A pack read from a directory (re-read on every [`PackStack::load`]).
+    /// What is in it besides `pack.toml`, `data` and `tags` is the pack's
+    /// own business.
     pub fn dir(root: impl AsRef<Path>) -> Self {
         let root = root.as_ref();
         Self {
@@ -74,6 +136,7 @@ impl Pack {
                 .file_name()
                 .map_or_else(|| "pack".into(), |n| n.to_string_lossy().into_owned()),
             root: Some(root.to_path_buf()),
+            place: None,
             files: BTreeMap::new(),
         }
     }
@@ -83,36 +146,17 @@ impl Pack {
             return Ok((self.name.clone(), self.files.clone()));
         };
         let mut files = BTreeMap::new();
-        let mut stack = vec![PathBuf::new()];
-        while let Some(rel) = stack.pop() {
-            let dir = root.join(&rel);
-            let entries = std::fs::read_dir(&dir)
-                .map_err(|e| error(&self.name, None, format!("{}: {e}", dir.display())))?;
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let child = rel.join(&name);
-                let kind = entry
-                    .file_type()
-                    .map_err(|e| error(&self.name, None, e.to_string()))?;
-                if kind.is_dir() {
-                    stack.push(child);
-                } else if kind.is_file() {
-                    let text = std::fs::read_to_string(entry.path()).map_err(|e| {
-                        error(&self.name, None, format!("{}: {e}", entry.path().display()))
-                    })?;
-                    let key = child
-                        .components()
-                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                        .collect::<Vec<_>>()
-                        .join("/");
-                    files.insert(key, text);
-                }
-            }
+        for (key, path) in data_files(root)
+            .map_err(|(path, e)| error(&self.name, None, format!("{}: {e}", path.display())))?
+        {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| error(&self.name, None, format!("{}: {e}", path.display())))?;
+            files.insert(key, text);
         }
         let mut name = self.name.clone();
         for file in ["pack.toml", "pack.json"] {
             if let Some(text) = files.get(file) {
-                let doc = parse_doc(text, format_of(file))
+                let doc = parse_doc(text, format_of(file), None)
                     .map_err(|e| error(&self.name, None, format!("{file}: {e}")))?;
                 if let Some(n) = doc.get("name").and_then(|v| v.as_str()) {
                     name = n.to_owned();
@@ -123,6 +167,52 @@ impl Pack {
     }
 }
 
+/// The files that make up a pack, by their path in it.
+fn data_files(root: &Path) -> Result<Vec<(String, PathBuf)>, (PathBuf, std::io::Error)> {
+    let mut files = Vec::new();
+    let mut folders = vec![(String::new(), root.to_path_buf())];
+    while let Some((at, folder)) = folders.pop() {
+        let entries = std::fs::read_dir(&folder).map_err(|e| (folder, e))?;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // Links count as what they lead to.
+            let is_folder = entry.path().is_dir();
+            let is_data = match (at.as_str(), is_folder) {
+                ("", true) => matches!(name.as_str(), "data" | "tags"),
+                ("", false) => matches!(name.as_str(), "pack.toml" | "pack.json"),
+                // What editors leave behind.
+                _ => !name.starts_with('.') && !name.ends_with('~'),
+            };
+            let key = if at.is_empty() {
+                name
+            } else {
+                format!("{at}/{name}")
+            };
+            if is_data && is_folder {
+                folders.push((key, entry.path()));
+            } else if is_data {
+                files.push((key, entry.path()));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Gives the files of a pack their whole path.
+fn put_at(value: &mut Value, place: &str) {
+    match value {
+        Value::String(text) => {
+            if let Some(file) = text.strip_prefix("./") {
+                *text = format!("{}/{file}", place.trim_end_matches('/'));
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(|v| put_at(v, place)),
+        Value::Object(map) => map.values_mut().for_each(|v| put_at(v, place)),
+        _ => {}
+    }
+}
+
 fn format_of(path: &str) -> Option<ContentFormat> {
     ContentFormat::from_path(Path::new(path))
 }
@@ -130,8 +220,9 @@ fn format_of(path: &str) -> Option<ContentFormat> {
 fn parse_doc(
     text: &str,
     format: Option<ContentFormat>,
+    place: Option<&str>,
 ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-    let value: serde_json::Value = match format {
+    let mut value: serde_json::Value = match format {
         #[cfg(feature = "toml")]
         Some(ContentFormat::Toml) => {
             let v: toml::Value = toml::from_str(text).map_err(|e| e.to_string())?;
@@ -140,6 +231,9 @@ fn parse_doc(
         Some(ContentFormat::Json) => serde_json::from_str(text).map_err(|e| e.to_string())?,
         None => return Err("unknown file format".into()),
     };
+    if let Some(place) = place {
+        put_at(&mut value, place);
+    }
     match value {
         serde_json::Value::Object(map) => Ok(map),
         _ => Err("expected a table at the top level".into()),
@@ -201,11 +295,20 @@ pub struct PackLoad {
     pub tags: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     /// Which pack each record came from, per table.
     pub origin: BTreeMap<String, BTreeMap<String, String>>,
+    /// The merged records per table, in merged order, as they are written.
+    pub records: BTreeMap<String, Vec<Value>>,
     /// Pack names, lowest priority first.
     pub packs: Vec<String>,
 }
 
 impl PackLoad {
+    /// The record `id` of `table` as it is written, with everything it took
+    /// from others.
+    pub fn record(&self, table: &str, id: &str) -> Option<&Value> {
+        let number = self.ids.get(table)?.number(id)?;
+        self.records.get(table)?.get(number as usize)
+    }
+
     /// Members of `table`'s `tag` (empty when the tag does not exist).
     pub fn tag(&self, table: &str, tag: &str) -> &[String] {
         self.tags
@@ -250,29 +353,30 @@ impl PackStack {
     /// they are.
     pub fn load(&self, registry: &ContentRegistry) -> Result<PackLoad, ContentErrors> {
         let mut errors = Vec::new();
-        let mut packs = Vec::new();
+        let (mut packs, mut names) = (Vec::new(), Vec::new());
         for pack in &self.packs {
             match pack.read() {
-                Ok(p) => packs.push(p),
+                Ok((name, files)) => {
+                    names.push(name.clone());
+                    packs.push((name, files, pack.place.as_deref()));
+                }
                 Err(e) => errors.push(e),
             }
         }
         if !errors.is_empty() {
             return Err(ContentErrors(errors));
         }
-        // table -> ordered records (id, record, pack)
-        let mut tables: BTreeMap<String, Vec<(String, serde_json::Value, String)>> =
-            BTreeMap::new();
+        let mut tables: BTreeMap<String, Vec<Merged>> = BTreeMap::new();
         // table -> tag -> (values, from pack)
         let mut raw_tags: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
-        for (pack, files) in &packs {
+        for (pack, files, place) in &packs {
             for (path, text) in files {
                 let parts: Vec<&str> = path.split('/').collect();
                 let stem = |file: &str| file.rsplit_once('.').map_or(file, |(s, _)| s).to_owned();
                 match parts.as_slice() {
                     ["data", file] => {
                         let table = stem(file);
-                        let doc = match parse_doc(text, format_of(path)) {
+                        let doc = match parse_doc(text, format_of(path), *place) {
                             Ok(d) => d,
                             Err(e) => {
                                 errors.push(error(&table, None, format!("{pack}/{path}: {e}")));
@@ -285,7 +389,7 @@ impl PackStack {
                                 for id in value.as_array().into_iter().flatten() {
                                     let id = id.as_str().unwrap_or_default();
                                     let before = records.len();
-                                    records.retain(|(r, _, _)| r != id);
+                                    records.retain(|r| r.id != id);
                                     if records.len() == before {
                                         errors.push(error(
                                             &table,
@@ -296,18 +400,17 @@ impl PackStack {
                                 }
                             } else if key == table {
                                 for record in value.as_array().into_iter().flatten() {
-                                    let Some(id) = record.get("id").and_then(|v| v.as_str()) else {
+                                    let added = match record.get("id").and_then(|v| v.as_str()) {
+                                        Some(id) => add(records, id, record.clone(), pack),
+                                        None => Err("record without an id".into()),
+                                    };
+                                    if let Err(e) = added {
+                                        let id = record.get("id").and_then(|v| v.as_str());
                                         errors.push(error(
                                             &table,
-                                            None,
-                                            format!("{pack}/{path}: record without an id"),
+                                            id,
+                                            format!("{pack}/{path}: {e}"),
                                         ));
-                                        continue;
-                                    };
-                                    let entry = (id.to_owned(), record.clone(), pack.clone());
-                                    match records.iter_mut().find(|(r, _, _)| r == id) {
-                                        Some(slot) => *slot = entry,
-                                        None => records.push(entry),
                                     }
                                 }
                             } else {
@@ -319,9 +422,26 @@ impl PackStack {
                             }
                         }
                     }
+                    ["data", table, file] => {
+                        let id = stem(file);
+                        let added =
+                            parse_doc(text, format_of(path), *place).and_then(|mut record| {
+                                let own = record.entry("id").or_insert_with(|| id.clone().into());
+                                if own.as_str() != Some(&id) {
+                                    return Err(format!(
+                                        "its id is {own}, not the name of the file"
+                                    ));
+                                }
+                                let records = tables.entry((*table).to_owned()).or_default();
+                                add(records, &id, Value::Object(record), pack)
+                            });
+                        if let Err(e) = added {
+                            errors.push(error(table, Some(&id), format!("{pack}/{path}: {e}")));
+                        }
+                    }
                     ["tags", table, file] => {
                         let tag = stem(file);
-                        let doc = match parse_doc(text, format_of(path)) {
+                        let doc = match parse_doc(text, format_of(path), *place) {
                             Ok(d) => d,
                             Err(e) => {
                                 errors.push(error(table, None, format!("{pack}/{path}: {e}")));
@@ -360,7 +480,7 @@ impl PackStack {
         for (table, raw) in &raw_tags {
             let known: BTreeSet<&str> = tables
                 .get(table)
-                .map(|r| r.iter().map(|(id, _, _)| id.as_str()).collect())
+                .map(|r| r.iter().map(|r| r.id.as_str()).collect())
                 .unwrap_or_default();
             let mut resolved = BTreeMap::new();
             for tag in raw.keys() {
@@ -376,46 +496,218 @@ impl PackStack {
         if !errors.is_empty() {
             return Err(ContentErrors(errors));
         }
-        let sources: Vec<(String, String)> = tables
+        for (table, records) in &mut tables {
+            errors.extend(settle(table, records));
+        }
+        if !errors.is_empty() {
+            return Err(ContentErrors(errors));
+        }
+        let lists: BTreeMap<String, Vec<Value>> = tables
             .iter()
-            .map(|(table, records)| {
-                let list: Vec<serde_json::Value> =
-                    records.iter().map(|(_, r, _)| r.clone()).collect();
+            .map(|(t, all)| (t.clone(), all.iter().map(|r| r.value.clone()).collect()))
+            .collect();
+        let sources: Vec<(&str, String)> = lists
+            .iter()
+            .map(|(t, list)| {
                 (
-                    table.clone(),
-                    serde_json::json!({ table.as_str(): list }).to_string(),
+                    t.as_str(),
+                    serde_json::json!({ t.as_str(): list }).to_string(),
                 )
             })
             .collect();
         let borrowed: Vec<(&str, &str, ContentFormat)> = sources
             .iter()
-            .map(|(t, s)| (t.as_str(), s.as_str(), ContentFormat::Json))
+            .map(|(t, s)| (*t, s.as_str(), ContentFormat::Json))
             .collect();
-        let revision = registry.load_all(&borrowed)?;
+        let revision = registry.load_all(&borrowed).map_err(|mut errors| {
+            // Say whose record it is.
+            for e in &mut errors.0 {
+                let of = tables.get(&e.table).into_iter().flatten();
+                let pack = of.into_iter().find(|r| Some(&r.id) == e.record.as_ref());
+                if let Some(record) = pack {
+                    e.message = format!("{} (in the pack {})", e.message, record.pack);
+                }
+            }
+            errors
+        })?;
         Ok(PackLoad {
             revision,
             ids: tables
                 .iter()
-                .map(|(t, r)| {
+                .map(|(t, all)| {
                     (
                         t.clone(),
-                        IdMap::new(r.iter().map(|(id, _, _)| id.clone()).collect()),
+                        IdMap::new(all.iter().map(|r| r.id.clone()).collect()),
                     )
                 })
                 .collect(),
             origin: tables
                 .iter()
-                .map(|(t, r)| {
-                    (
-                        t.clone(),
-                        r.iter().map(|(id, _, p)| (id.clone(), p.clone())).collect(),
-                    )
+                .map(|(t, all)| {
+                    let of = all.iter().map(|r| (r.id.clone(), r.pack.clone()));
+                    (t.clone(), of.collect())
                 })
                 .collect(),
+            records: lists,
             tags,
-            packs: packs.into_iter().map(|(n, _)| n).collect(),
+            packs: names,
         })
     }
+}
+
+/// A record on its way through the packs.
+struct Merged {
+    id: String,
+    value: Value,
+    /// The highest pack that has something to say about it.
+    pack: String,
+}
+
+fn like(value: &Value) -> Option<&str> {
+    value.get("like").and_then(Value::as_str)
+}
+
+/// Adds a record of a pack above those of the packs below.
+fn add(records: &mut Vec<Merged>, id: &str, value: Value, pack: &str) -> Result<(), String> {
+    if !value.is_object() {
+        return Err("a record is a table".into());
+    }
+    if value.get("like").is_some_and(|v| !v.is_string()) {
+        return Err("`like` is the id of another record".into());
+    }
+    let new = Merged {
+        id: id.to_owned(),
+        value,
+        pack: pack.to_owned(),
+    };
+    let known = records.iter_mut().find(|r| r.id == id);
+    match (known, like(&new.value) == Some(id)) {
+        (Some(known), true) => {
+            let mut changes = new.value;
+            changes.as_object_mut().expect("checked").remove("like");
+            known.value = merge(std::mem::take(&mut known.value), changes)?;
+            known.pack = new.pack;
+        }
+        (None, true) => return Err("it is like itself, but no pack below has it".into()),
+        (Some(known), false) => *known = new,
+        (None, false) => records.push(new),
+    }
+    Ok(())
+}
+
+/// `base` with `changes` on top, less what they are `without`. What the base
+/// is without itself still counts for what it is like.
+fn merge(mut base: Value, mut changes: Value) -> Result<Value, String> {
+    let without = changes.as_object_mut().and_then(|c| c.remove("without"));
+    let paths: Vec<String> = match without {
+        None => Vec::new(),
+        Some(paths) => serde_json::from_value(paths)
+            .map_err(|_| "`without` is a list of field names".to_owned())?,
+    };
+    for path in &paths {
+        let is_later = base.get("like").is_some();
+        if !take(&mut base, path) {
+            // It may be in the record that this one is like.
+            if !is_later {
+                return Err(format!("it is without `{path}`, but there is none"));
+            }
+            let base = base.as_object_mut().expect("a record");
+            let list = base
+                .entry("without")
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Value::Array(list) = list {
+                list.push(path.clone().into());
+            }
+        }
+    }
+    overlay(&mut base, changes);
+    Ok(base)
+}
+
+fn overlay(base: &mut Value, changes: Value) {
+    match (base, changes) {
+        (Value::Object(base), Value::Object(changes)) => {
+            for (key, value) in changes {
+                match base.get_mut(&key) {
+                    Some(old) => overlay(old, value),
+                    None => {
+                        base.insert(key, value);
+                    }
+                }
+            }
+        }
+        (base, changes) => *base = changes,
+    }
+}
+
+/// Removes the field at `path`.
+fn take(value: &mut Value, path: &str) -> bool {
+    let (first, rest) = match path.split_once('.') {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (path, None),
+    };
+    let Some(map) = value.as_object_mut() else {
+        return false;
+    };
+    match rest {
+        None => map.remove(first).is_some(),
+        Some(rest) => map.get_mut(first).is_some_and(|inner| take(inner, rest)),
+    }
+}
+
+/// Gives every record what it takes from those it is like.
+fn settle(table: &str, records: &mut [Merged]) -> Vec<ContentError> {
+    let mut errors = Vec::new();
+    let index: BTreeMap<String, usize> = records
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.id.clone(), i))
+        .collect();
+    for i in 0..records.len() {
+        // From this one down to one that is like no other.
+        let mut chain = vec![i];
+        let problem = loop {
+            let last = &records[*chain.last().expect("never empty")];
+            let Some(other) = like(&last.value) else {
+                break None;
+            };
+            match index.get(other) {
+                None => break Some(format!("it is like `{other}`, which does not exist")),
+                Some(next) if chain.contains(next) => {
+                    let mut names: Vec<_> = chain.iter().map(|i| &*records[*i].id).collect();
+                    names.push(other);
+                    break Some(format!("they are like each other: {}", names.join(", ")));
+                }
+                Some(next) => chain.push(*next),
+            }
+        };
+        let done = match problem {
+            Some(problem) => Err(problem),
+            None => (|| {
+                while chain.len() > 1 {
+                    let base = records[chain.pop().expect("two or more")].value.clone();
+                    let next = &mut records[*chain.last().expect("one or more")].value;
+                    let mut changes = std::mem::take(next);
+                    changes.as_object_mut().expect("a record").remove("like");
+                    *next = merge(base, changes)?;
+                }
+                Ok(())
+            })(),
+        };
+        if let Err(problem) = done {
+            let record = &mut records[i];
+            let message = format!("{problem} (in the pack {})", record.pack);
+            errors.push(error(table, Some(&record.id), message));
+            // Not again for all that are like it.
+            record.value = Value::Object(serde_json::Map::new());
+        } else if let Some(record) = records[i].value.as_object_mut()
+            && record.contains_key("without")
+        {
+            let message = "it is without something, but like no other record";
+            errors.push(error(table, Some(&records[i].id), message));
+        }
+    }
+    errors
 }
 
 fn resolve(

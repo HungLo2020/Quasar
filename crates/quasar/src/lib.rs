@@ -161,10 +161,11 @@ pub mod prelude {
     };
     #[cfg(feature = "components")]
     pub use quasar_components::{
-        AssetRoot, ComponentsPlugin, DrawnTransforms, Floats, GlobalTransform, InLevel, InLiquid,
-        KeepsAwake, Level, LevelCommands, Levels, Motion, MovingOrigin, OriginAppExt, OriginMoved,
-        Origins, Persistent, Preloads, Resting, Sectioned, SmoothMotion, Transform, ViewedLevel,
-        WorldPosition,
+        AssetRoot, BehaviourAppExt, BehaviourSystems, Behaviours, ComponentsPlugin, Dice,
+        DrawnTransforms, Floats, GlobalTransform, InLevel, InLiquid, KeepsAwake, Kind, Level,
+        LevelCommands, Levels, Motion, MovingOrigin, OriginAppExt, OriginMoved, Origins,
+        Persistent, Preloads, Resting, Sectioned, SmoothMotion, Transform, Turn, Turns,
+        ViewedLevel, WorldPosition,
     };
     #[cfg(feature = "input")]
     pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};
@@ -181,6 +182,8 @@ pub mod prelude {
         Aim, BuildAction, BuildMode, BuildPlugin, BuildSystems, Built, Piece, PieceKind,
         PieceKinds, Unbuilt,
     };
+    #[cfg(feature = "content")]
+    pub use quasar_systems::content::{Content, ContentPlugin};
     #[cfg(feature = "multiplayer")]
     pub use quasar_systems::multiplayer::{
         Ask, Asked, EachPlayer, Elsewhere, Mine, Multiplayer, MultiplayerAppExt, MultiplayerEnded,

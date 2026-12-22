@@ -3988,10 +3988,13 @@ dependencies = [
 name = "quasar-components"
 version = "0.2.63"
 dependencies = [
+ "quasar-core",
  "quasar-ecs",
  "quasar-math",
  "quasar-reflect",
  "quasar-runtime",
+ "quasar-sim",
+ "quasar-tools",
  "serde",
  "serde_json",
 ]
@@ -4445,6 +4448,7 @@ dependencies = [
  "quasar-assets",
  "quasar-audio",
  "quasar-components",
+ "quasar-config",
  "quasar-core",
  "quasar-ecs",
  "quasar-input",

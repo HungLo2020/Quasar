@@ -135,6 +135,7 @@ impl SavesPlugin {
             copies: 3,
             ..Self::default()
         }
+        .with_resource::<quasar_components::Turns>()
     }
 
     /// How many copies of the game a slot has, the last ones it was saved
@@ -911,7 +912,7 @@ fn write_all(world: &World, entities: &[(Option<GameUuid>, Entity)]) -> Vec<(Ent
     /// So many are worth another thread.
     const SHARE: usize = 128;
     let write = |part: &[(Option<GameUuid>, Entity)]| -> Vec<(Entity, Record)> {
-        let one = |(_, e): &(_, Entity)| (*e, record::write(world, *e));
+        let one = |(_, e): &(_, Entity)| (*e, record::write_short(world, *e));
         part.iter().map(one).collect()
     };
     if entities.len() <= SHARE {

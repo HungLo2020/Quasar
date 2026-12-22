@@ -180,6 +180,7 @@ impl BlockSet {
     /// name = "flower"
     /// texture = "blocks/flower.png"
     /// shape = "cross"                 # two crossed pictures
+    /// own = { hardness = 2 }          # what only the game itself reads
     /// ```
     pub fn from_toml(text: &str) -> Result<Self, String> {
         let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
@@ -190,6 +191,14 @@ impl BlockSet {
                 .map_err(|e| format!("block \"{name}\": {e}"))?;
         }
         Ok(set)
+    }
+
+    /// Adds a block that is written like one in a [block file](Self::from_toml),
+    /// from a game's own files or content packs. Its name may be called `id`.
+    pub fn add_record(&mut self, record: &serde_json::Value) -> Result<u16, String> {
+        let record = Record::deserialize(record).map_err(|e| e.to_string())?;
+        self.read(record)?;
+        Ok((self.len() - 1) as u16)
     }
 
     fn read(&mut self, r: Record) -> Result<(), String> {
@@ -365,6 +374,7 @@ impl Levels {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
+    #[serde(alias = "id")]
     name: String,
     texture: Option<String>,
     top: Option<String>,
@@ -386,6 +396,9 @@ struct Record {
     shape: Form,
     /// Whether things bump into it.
     solid: Option<bool>,
+    /// What the game wants to know about it.
+    #[serde(default, rename = "own")]
+    _own: serde::de::IgnoredAny,
 }
 
 #[cfg(test)]

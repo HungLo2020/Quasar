@@ -784,7 +784,7 @@ fn fall_asleep(world: &mut World, ground: &Ground) {
     tired.sort_by_key(|(e, ..)| world.get::<GameUuid>(*e).copied());
     let version = world.resource::<super::Setup>().upgrades.version;
     for (entity, level, cell) in tired {
-        let mut record = record::write(world, entity);
+        let mut record = record::write_short(world, entity);
         record.cell = Some(cell);
         record.version = version;
         let mut sleepers = world.resource_mut::<Sleepers>();
