@@ -5538,6 +5538,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sunroom"
+version = "0.2.70"
+dependencies = [
+ "quasar",
+ "serde",
+]
+
+[[package]]
 name = "svgtypes"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

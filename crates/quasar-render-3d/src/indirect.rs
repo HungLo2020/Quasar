@@ -25,7 +25,8 @@ pub struct Room {
     pub place: Affine3A,
     /// Where the picture was taken, in the world.
     pub seen_from: Vec3,
-    /// How far inside its sides it is fully there, in world units.
+    /// How far outside of its sides it is still there, fading, in world units.
+    /// Its walls and floor lie on the sides, and they are part of it.
     pub blend: f32,
     pub strength: f32,
     /// Which picture ([`SurroundingsRenderer::room`]).
@@ -123,7 +124,7 @@ pub(crate) fn header(indirect: Option<&IndirectLight>) -> [f32; HEADER_FLOATS] {
         values.extend(room.seen_from.to_array());
         values.push(room.picture as f32 + 1.0);
         let half = room.place.to_scale_rotation_translation().0.abs() * 0.5;
-        values.extend((half / room.blend.max(1e-3)).to_array());
+        values.extend((half / room.blend.max(1e-2)).to_array());
         values.push(room.strength.clamp(0.0, 1.0));
     }
     out[..values.len()].copy_from_slice(&values);

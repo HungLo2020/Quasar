@@ -156,7 +156,7 @@ box, so walls are where they belong. The editor draws the box while the probe is
 | Field | What it does | Usual value |
 |---|---|---|
 | `size` | the size of the room in units. It turns with the entity | 10, 4, 10 |
-| `blend` | how far inside the walls it turns into what is outside of it. More for a place without walls | 0.5 |
+| `blend` | how far outside of the box it turns into what is there. Keep it below the thickness of the walls; more is for places without walls | 0.2 |
 | `strength` | how much it replaces the sky, from 0 to 1 | 1 |
 | `refresh` | when it takes a new picture: `once`, with `changes` also when lights or meshes in the room change, or `always`, for characters, landscapes and block worlds that move | `changes` |
 

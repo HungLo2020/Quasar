@@ -210,7 +210,8 @@ impl Default for BouncedLight {
 pub struct ReflectionProbe {
     /// How large the room is, in units. It turns and grows with the entity.
     pub size: [f32; 3],
-    /// How far inside the walls it turns into what is outside of it, in units.
+    /// How far outside of its box it turns into what is there, in units. Keep it
+    /// below the thickness of the walls.
     pub blend: f32,
     /// How much it replaces the sky, from 0 to 1.
     pub strength: f32,
@@ -221,7 +222,7 @@ impl Default for ReflectionProbe {
     fn default() -> Self {
         Self {
             size: [10.0, 4.0, 10.0],
-            blend: 0.5,
+            blend: 0.2,
             strength: 1.0,
             refresh: ReflectionRefresh::Changes,
         }

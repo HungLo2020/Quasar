@@ -73,10 +73,11 @@ fn rooms_mirrored(position:vec3<f32>,dir:vec3<f32>,roughness:f32)->vec4<f32> {
         if covered>0.995 {break;}
         let room=lighting.rooms[i];
         let p=vec4<f32>(position,1.);
-        let at=vec3<f32>(dot(room.inside[0],p),dot(room.inside[1],p),dot(room.inside[2],p));
-        let deep=(1.-abs(at))*room.fade.xyz;
+        let place=vec3<f32>(dot(room.inside[0],p),dot(room.inside[1],p),dot(room.inside[2],p));
+        let deep=1.+(1.-abs(place))*room.fade.xyz;
         let part=clamp(min(deep.x,min(deep.y,deep.z)),0.,1.)*room.fade.w*(1.-covered);
         if part<=0. {continue;}
+        let at=clamp(place,vec3<f32>(-1.),vec3<f32>(1.));
         // Where the way hits the walls, as seen from the middle.
         let way=vec3<f32>(dot(room.inside[0].xyz,dir),dot(room.inside[1].xyz,dir),dot(room.inside[2].xyz,dir));
         let exits=(octa_sign3(way)-at)/select(way,vec3<f32>(1e-6),abs(way)<vec3<f32>(1e-6));
@@ -114,22 +115,29 @@ fn screen_mirrored(position:vec3<f32>,n:vec3<f32>,dir:vec3<f32>,view:vec3<f32>,r
     let size=vec2<f32>(textureDimensions(last_frame));
     let steps=min(lighting.roomInfo.z,max(ceil(length(line*whole*size*0.5)),1.));
     let near_w=1./start.w;let far_w=1./end.w;
-    var before=0.;var before_away=start.w;
+    var before=0.;var before_away=start.w;var before_seen=0.;
     for(var i=1.;i<=steps;i+=1.) {
         var here=whole*i/steps;
         var away=1./mix(near_w,far_w,here);
         var seen=last_away(a.xy+line*here,size);
         let deep=0.05+seen*0.04;
-        if seen<=max(away,before_away)&&seen+deep>=min(away,before_away) {
-            var low=before;
-            for(var k=0;k<5;k++) {
-                let middle=(low+here)*0.5;
-                let w=1./mix(near_w,far_w,middle);
-                if last_away(a.xy+line*middle,size)<=w {here=middle;} else {low=middle;}
-            }
+        let gap=before_seen-before_away;
+        let hit=seen<=max(away,before_away)&&seen+deep>=min(away,before_away);
+        // It would have met what it was in front of, but that is so small that
+        // the next place is past it.
+        let small=!hit&&i>1.&&gap>=0.&&gap<away-before_away;
+        if hit||small {
+            if hit {
+                var low=before;
+                for(var k=0;k<5;k++) {
+                    let middle=(low+here)*0.5;
+                    let w=1./mix(near_w,far_w,middle);
+                    if last_away(a.xy+line*middle,size)<=w {here=middle;} else {low=middle;}
+                }
+            } else {here=before;}
             away=1./mix(near_w,far_w,here);
             seen=last_away(a.xy+line*here,size);
-            if abs(away-seen)<deep {
+            if small||abs(away-seen)<deep {
                 let at=a.xy+line*here;
                 let edge=1.-abs(at);
                 let sure=smoothstep(0.,0.15,min(edge.x,edge.y));
@@ -144,7 +152,7 @@ fn screen_mirrored(position:vec3<f32>,n:vec3<f32>,dir:vec3<f32>,view:vec3<f32>,r
                 return vec4<f32>(color,sure*wanted);
             }
         }
-        before=here;before_away=away;
+        before=here;before_away=away;before_seen=seen;
     }
     return nothing;
 }

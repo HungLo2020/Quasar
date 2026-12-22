@@ -27,8 +27,8 @@ impl Screen {
         let quality = snapshot.get::<LookFrame>().map(|f| f.quality);
         let steps = match quality.unwrap_or_default() {
             LookQuality::Low => 0,
-            LookQuality::Medium => 20,
-            LookQuality::High => 40,
+            LookQuality::Medium => 24,
+            LookQuality::High => 48,
         };
         let strength = lighting_of(snapshot).map_or(0.0, |l| l.screen_reflections);
         self.wanted = steps > 0 && strength > 0.0 && ScreenReflections::fits(target);

@@ -1,0 +1,381 @@
+{
+  "format": 1,
+  "name": "house",
+  "nodes": [
+    {
+      "id": "light",
+      "components": {
+        "Lighting3d": {}
+      }
+    },
+    {
+      "id": "bounce",
+      "components": {
+        "Transform": {"translation": [2, 1.6, 1.5]},
+        "BouncedLight": {"area": [15, 4, 15], "spacing": 0.8}
+      }
+    },
+    {
+      "id": "look",
+      "components": {
+        "Look": {"bloom": 0.15, "vignette": 0.1}
+      }
+    },
+    {
+      "id": "sky",
+      "components": {
+        "Sky": {"bodies": [{"tilt": 58}, {"color": [0.75, 0.82, 1], "light": 0.28, "size": 2, "glow": 0.15, "behind": 12, "phase": 0.8}], "shadow_distance": 45},
+        "DayTime": {"hour": 14.5, "day_length": 0}
+      }
+    },
+    {
+      "id": "meadow",
+      "components": {
+        "Transform": {"scale": [240, 1, 240]},
+        "Mesh": {"shape": "plane"},
+        "Material": {"file": "materials/meadow.material.json"},
+        "Collider": {"shape": {"kind": "box", "size": [1, 0.02, 1]}}
+      }
+    },
+    {
+      "id": "terrace",
+      "components": {
+        "Transform": {"translation": [0.0, 0.05, 7.65], "scale": [12, 0.1, 6.7]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/stone.material.json"}
+      }
+    },
+    {
+      "id": "floor",
+      "components": {
+        "Transform": {"translation": [2.0, -0.05, 0.0], "scale": [14.6, 0.3, 8.6]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/tiles.material.json"}
+      }
+    },
+    {
+      "id": "roof",
+      "components": {
+        "Transform": {"translation": [2.0, 3.425, 0.0], "scale": [15.6, 0.25, 9.6]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/plaster.material.json"}
+      }
+    },
+    {
+      "id": "north",
+      "components": {
+        "Transform": {"translation": [2.0, 1.7, -4.15], "scale": [14.6, 3.2, 0.3]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/plaster.material.json"}
+      }
+    },
+    {
+      "id": "west",
+      "components": {
+        "Transform": {"translation": [-5.15, 1.7, 0.0], "scale": [0.3, 3.2, 8]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/red_plaster.material.json"}
+      }
+    },
+    {
+      "id": "between_north",
+      "components": {
+        "Transform": {"translation": [5.15, 1.7, -1.7], "scale": [0.3, 3.2, 4.6]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/plaster.material.json"}
+      }
+    },
+    {
+      "id": "between_south",
+      "components": {
+        "Transform": {"translation": [5.15, 1.7, 2.9], "scale": [0.3, 3.2, 2.2]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/plaster.material.json"}
+      }
+    },
+    {
+      "id": "between_top",
+      "components": {
+        "Transform": {"translation": [5.15, 2.85, 1.2], "scale": [0.3, 0.9, 1.2]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/plaster.material.json"}
+      }
+    },
+    {
+      "id": "east",
+      "components": {
+        "Transform": {"translation": [9.15, 1.7, 0.0], "scale": [0.3, 3.2, 8]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/blue_plaster.material.json"}
+      }
+    },
+    {
+      "id": "south_left",
+      "components": {
+        "Transform": {"translation": [-4.15, 1.7, 4.15], "scale": [2.3, 3.2, 0.3]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/plaster.material.json"}
+      }
+    },
+    {
+      "id": "south_right",
+      "components": {
+        "Transform": {"translation": [6.15, 1.7, 4.15], "scale": [6.3, 3.2, 0.3]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/plaster.material.json"}
+      }
+    },
+    {
+      "id": "south_top",
+      "components": {
+        "Transform": {"translation": [0.0, 3.0, 4.15], "scale": [6, 0.6, 0.3]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/plaster.material.json"}
+      }
+    },
+    {
+      "id": "shutter",
+      "components": {
+        "Transform": {"translation": [6.3, 1.425, 4.425], "scale": [6.2, 2.65, 0.15]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/boards.material.json"},
+        "Shutter": {}
+      }
+    },
+    {
+      "id": "table_top",
+      "components": {
+        "Transform": {"translation": [-2.3, 0.86, -1.9], "scale": [2.2, 0.08, 1.4]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/planks.material.json"}
+      }
+    },
+    {
+      "id": "table_leg_1",
+      "components": {
+        "Transform": {"translation": [-3.25, 0.46, -2.45], "scale": [0.1, 0.72, 0.1]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/planks.material.json"}
+      }
+    },
+    {
+      "id": "table_leg_2",
+      "components": {
+        "Transform": {"translation": [-1.35, 0.46, -2.45], "scale": [0.1, 0.72, 0.1]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/planks.material.json"}
+      }
+    },
+    {
+      "id": "table_leg_3",
+      "components": {
+        "Transform": {"translation": [-3.25, 0.46, -1.35], "scale": [0.1, 0.72, 0.1]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/planks.material.json"}
+      }
+    },
+    {
+      "id": "table_leg_4",
+      "components": {
+        "Transform": {"translation": [-1.35, 0.46, -1.35], "scale": [0.1, 0.72, 0.1]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/planks.material.json"}
+      }
+    },
+    {
+      "id": "copper",
+      "components": {
+        "Transform": {"translation": [-2.9, 1.12, -1.9], "scale": [0.44, 0.44, 0.44]},
+        "Mesh": {"shape": "sphere", "color": [0.95, 0.64, 0.54, 1]},
+        "Material": {"metal": 1, "roughness": 0.28}
+      }
+    },
+    {
+      "id": "chalk",
+      "components": {
+        "Transform": {"translation": [-2.3, 1.1, -2.1], "scale": [0.4, 0.4, 0.4]},
+        "Mesh": {"shape": "sphere", "color": [0.9, 0.88, 0.83, 1]},
+        "Material": {"roughness": 1}
+      }
+    },
+    {
+      "id": "glazed",
+      "components": {
+        "Transform": {"translation": [-1.75, 1.12, -1.75], "scale": [0.44, 0.44, 0.44]},
+        "Mesh": {"shape": "sphere", "color": [0.03, 0.2, 0.4, 1]},
+        "Material": {"roughness": 0.08}
+      }
+    },
+    {
+      "id": "plinth",
+      "components": {
+        "Transform": {"translation": [2.4, 0.55, -1.6], "scale": [0.8, 0.9, 0.8]},
+        "Mesh": {"shape": "cylinder", "color": [0.85, 0.83, 0.78, 1]},
+        "Material": {"roughness": 0.8},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "mirror_ball",
+      "components": {
+        "Transform": {"translation": [2.4, 1.6, -1.6], "scale": [1.2, 1.2, 1.2]},
+        "Mesh": {"shape": "sphere", "color": [0.95, 0.95, 0.95, 1]},
+        "Material": {"metal": 1, "roughness": 0.02}
+      }
+    },
+    {
+      "id": "gold_vase",
+      "components": {
+        "Transform": {"translation": [4.3, 0.75, -3.3], "scale": [0.5, 1.3, 0.5]},
+        "Mesh": {"shape": "cylinder", "color": [1, 0.78, 0.36, 1]},
+        "Material": {"metal": 1, "roughness": 0.18},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "carpet",
+      "components": {
+        "Transform": {"translation": [0.2, 0.1125, 0.9], "scale": [2.8, 0.025, 2.6]},
+        "Mesh": {"color": [0.75, 0.55, 0.2, 1]},
+        "Material": {"roughness": 1}
+      }
+    },
+    {
+      "id": "shelf",
+      "components": {
+        "Transform": {"translation": [8.8, 1.05, -1.75], "scale": [0.4, 1.9, 2.5]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/planks.material.json"}
+      }
+    },
+    {
+      "id": "crate",
+      "components": {
+        "Transform": {"translation": [6.7, 0.6, -2.9], "scale": [1.0, 1.0, 1.0]},
+        "Mesh": {},
+        "Collider": {},
+        "Material": {"file": "materials/planks.material.json"}
+      }
+    },
+    {
+      "id": "lamp",
+      "components": {
+        "Transform": {"translation": [-0.6, 2.45, -1.4]},
+        "Lamp": {"power": 6},
+        "Light": {"kind": "point", "color": [1, 0.78, 0.52], "intensity": 6, "range": 14}
+      }
+    },
+    {
+      "id": "lamp_bulb",
+      "parent": "lamp",
+      "components": {
+        "Transform": {"scale": [0.22, 0.22, 0.22]},
+        "Mesh": {"shape": "sphere", "color": [1, 0.85, 0.65, 1], "emissive": [4, 2.9, 1.7], "shadows": false}
+      }
+    },
+    {
+      "id": "lamp_cord",
+      "parent": "lamp",
+      "components": {
+        "Transform": {"translation": [0, 0.475, 0], "scale": [0.02, 0.75, 0.02]},
+        "Mesh": {"shape": "cylinder", "color": [0.05, 0.05, 0.05, 1], "shadows": false}
+      }
+    },
+    {
+      "id": "store_lamp",
+      "components": {
+        "Transform": {"translation": [7.2, 2.5, 0.5]},
+        "Lamp": {"power": 4},
+        "Light": {"kind": "point", "color": [1, 0.78, 0.52], "intensity": 4, "range": 14}
+      }
+    },
+    {
+      "id": "store_lamp_bulb",
+      "parent": "store_lamp",
+      "components": {
+        "Transform": {"scale": [0.22, 0.22, 0.22]},
+        "Mesh": {"shape": "sphere", "color": [1, 0.85, 0.65, 1], "emissive": [4, 2.9, 1.7], "shadows": false}
+      }
+    },
+    {
+      "id": "store_lamp_cord",
+      "parent": "store_lamp",
+      "components": {
+        "Transform": {"translation": [0, 0.44999999999999996, 0], "scale": [0.02, 0.7, 0.02]},
+        "Mesh": {"shape": "cylinder", "color": [0.05, 0.05, 0.05, 1], "shadows": false}
+      }
+    },
+    {
+      "id": "room_mirror",
+      "components": {
+        "Transform": {"translation": [0, 1.7, 0.2]},
+        "ReflectionProbe": {"size": [10, 3.2, 8], "blend": 0.2}
+      }
+    },
+    {
+      "id": "store_mirror",
+      "components": {
+        "Transform": {"translation": [7.2, 1.7, 0.5]},
+        "ReflectionProbe": {"size": [3.7, 3.2, 8], "blend": 0.2}
+      }
+    },
+    {
+      "id": "walker",
+      "components": {
+        "Transform": {"translation": [3.6, 1.05, 2.9]},
+        "Walker": {"turn": 0.72, "up": -0.1},
+        "Collider": {"shape": {"kind": "capsule", "radius": 0.3, "height": 1.75}, "layer": "player"},
+        "Character": {"step_height": 0.3}
+      }
+    },
+    {
+      "id": "eyes",
+      "parent": "walker",
+      "components": {
+        "Transform": {"translation": [0, 0.7, 0]},
+        "Camera": {}
+      }
+    },
+    {
+      "id": "help",
+      "components": {
+        "UiPlace": {"anchor": "bottom_left", "margin": 14},
+        "UiPanel": {"padding": 10, "gap": 4}
+      }
+    },
+    {
+      "id": "keys",
+      "parent": "help",
+      "components": {
+        "UiLabel": {"text": "W A S D and the mouse: walk and look   E: lamps   Q: shutter   T: time", "size": 15}
+      }
+    },
+    {
+      "id": "parts",
+      "name": "parts",
+      "parent": "help",
+      "components": {
+        "UiLabel": {"text": "", "size": 15}
+      }
+    }
+  ]
+}
