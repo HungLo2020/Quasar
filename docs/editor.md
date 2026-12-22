@@ -29,7 +29,8 @@ Nothing the editor saves is binary or private to it:
 | Tile maps (`.tmj`, `.tilemap.json`), what was built in block worlds (`.world.json`), voxel structures (`.structure.json`), brush maps, animation clips (`.clip.json`) | JSON |
 | Project settings (`quasar.toml`) | TOML |
 | Code | Rust source |
-| Recovery copies and the reload session (`.quasar/`) | the same JSON; safe to delete, ignored by git |
+| Recovery copies and where you left off (`.quasar/`) | the same JSON; safe to delete, ignored by git |
+| Your own preferences (`editor.toml` in your configuration folder) | TOML |
 
 It works the other way too: the window has no powers of its own. Whatever a
 menu, button or drag does to a project is a named action that a script, the
@@ -82,15 +83,17 @@ cargo install --locked --git https://github.com/HungLo2020/Quasar --features gui
 0.20 requires it); run `rustup update` first if `rustc --version` is older.
 Keep `--locked`: without it `cargo install` ignores Quasar's `Cargo.lock`
 and builds against whatever dependency versions are newest that day. Started outside a project,
-`quasar-editor` opens the **launcher**: recent projects (double-click one to
-open it), a New project form and Open folder. The form takes a project
-name, which can be any title ("Space Game" becomes the package
+`quasar-editor` opens the **launcher**: your projects (double-click one to
+open it), a New project form and Open folder. The form asks for a 3D or a 2D
+game, a name, which can be any title ("Space Game" becomes the package
 `space-game`; the title stays the window title and README heading), the
 folder (default `~/games/<package>`) and where Quasar comes from (this
-release's tag, a branch or a local checkout); a line under it shows what
+release, a branch or a folder with its code); a line under it shows what
 will be made where. A new project is a git repository with a first commit.
-Opening a project builds its editor with Cargo, showing how many crates
-have compiled, and starts it. The same from a terminal:
+Opening a project builds its editor with Cargo and shows how far it is. When
+something is wrong (no Rust, a mistake in the game's code, an editor that
+stops at once) the launcher says so and shows the messages. Inside a project,
+File > Projects... opens the launcher again. The same from a terminal:
 
 ```sh
 quasar-editor new ~/games/space-game --name "Space Game"   # the template, renamed; git repo + first commit
@@ -117,6 +120,19 @@ A picture of 16 by 24 pixels is then 1 by 1.5 units, and tiles of 16 pixels
 are one unit wide, so all art fits together. Without `pixels_per_unit` every
 picture is one unit tall.
 
+**The first project takes a few minutes, the next ones much less.** The
+first build compiles Quasar and everything under it. The project's
+`.cargo/config.toml` keeps what Cargo compiled in one folder for all your
+projects (`~/.cargo/quasar/build`, Cargo's `build-dir`), so the next project
+of the same kind with the same Quasar only compiles its own code. The finished programs are
+in each project's `target/` as usual. `cargo clean` in one project empties
+the shared folder for all; it is safe to delete at any time. Take the
+`[build]` part out to keep a project on its own.
+
+The project's `Cargo.toml` optimizes Quasar lightly in dev builds, and what
+costs the most while playing (physics, vector math, pictures) fully. `cargo
+run --release` has everything at full speed.
+
 ### Finished builds
 
 `cargo editor build [--out DIR]` (File > Build finished game, or the action
@@ -141,7 +157,7 @@ program.
 
 - **Code panel** (tabbed with the viewport): tabs, a file tree with quick
   open (Ctrl+P), project search (Ctrl+Shift+F) and a Problems list
-  (`✗ message (file:line)`, this project's files only); opening a file
+  (`✗ file:line  message`, this project's files only); opening a file
   brings the Code tab forward; syntax
   colours for Rust, TOML, JSON, WGSL and Markdown; multiple cursors
   (Ctrl+D, Alt+click), find and replace, go to line (Ctrl+G), folding (the
@@ -182,17 +198,21 @@ project made before this layout works too. Everything else in those files
 is yours. The edits go through the code editor, so open tabs, undo and
 rust-analyzer see them.
 
-**The editor reopens itself with new code.** The editor is built from the
-game's code, so it only knows a new component after a rebuild. Code >
-Rebuild and reopen editor (Ctrl+Shift+R, action `editor.reload`) saves the
-open files, builds the editor with Cargo in the background while the
-window keeps working, then closes the window and starts the new build with
-the same scene (unsaved edits included), selection, camera, panel layout
-and open code files. The component and system actions do this on their
-own (`reload: false` skips it). A failed build keeps the window open and
-lists the errors in Problems. When the game's code changes some other way,
-the status line says the editor is out of date. Terminals and undo history
-don't survive the reload.
+**Play runs the code you just wrote.** The editor is built from the
+game's code, so new code needs a new build. When the code changed since the
+last one, Play saves the open code files, builds in the background while the
+window keeps working (the status line says how far it is), reopens the editor
+where you were and starts the game. If the build fails, nothing closes: the
+errors are in Problems. If the build turns out the same, the game starts at
+once. From a script it is `editor.reload play=true`; the plain `play` action
+runs the code the editor has.
+
+Code > Rebuild and reopen editor (Ctrl+Shift+R, action `editor.reload`) does
+the same without starting the game, so that the inspector knows a new
+component. The component and system actions do this on their own (`reload:
+false` skips it). The reopened window has the same scene (unsaved edits
+included), selection, camera, panel layout and open code files. Terminals and
+undo history don't survive it.
 
 Agents use the same actions (`code.open`, `code.edit`, `code.write`,
 `code.read`, `code.find`, `code.search`, `code.complete`, `code.hover`,
@@ -270,7 +290,7 @@ same through remote control.
 
 With feature `gui` (a project's `cargo editor`, or `quasar-editor gui
 --scene level.scene.json`) the window is the **workbench**
-(`quasar_editor::workbench`): a menu bar (File, Edit, View, Code, Play, Window), a
+(`quasar_editor::workbench`): a menu bar (File, Edit, View, Code, Play, Window, Help), a
 toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
 / Step / Stop) and dockable panels:
 
@@ -290,6 +310,21 @@ Ctrl+C / X / V / D (copy, cut, paste, duplicate), Delete, F2 (rename), Shift+A (
 Num 1 / 3 / 7 (views from the front, right and top), F5 to F8 (play controls),
 Ctrl+Shift+P or F1 (command palette). Your own bindings come first (see
 below).
+
+Help > Keyboard shortcuts lists them all, your own included.
+
+**Nothing is lost by closing.** Closing the window, a code tab or a
+document with unsaved work asks first: save, don't save or cancel. File >
+Save everything (`editor.save`) saves the scene, code files and documents
+together, and `editor.unsaved` lists what is not saved. A star in the window's
+title shows it too.
+
+**The editor opens where you left off**: the scene, selection, camera,
+panels, open files, and the window's place and size. That is in
+`.quasar/session.json` in the project. `--scene` opens a certain scene
+instead, and `reopen = false` in your preferences always starts with the
+main scene. If a scene file is broken, the window opens all the same, with
+an empty scene, and says what is wrong; the file is not touched.
 
 ### The scene tree
 
@@ -467,6 +502,28 @@ theme = "midnight"
 
 **Themes**: `dark` (default), `light` and `midnight`, from View or
 `theme.set {"name": "light"}`.
+
+**Preferences** (Edit > Preferences) are yours, for every project: the
+theme, how large the interface is, formatting code when you save it, and
+whether the editor reopens where you were. They are in `quasar/editor.toml` in
+your configuration folder (`~/.config` on Linux, `%APPDATA%` on Windows, or
+`QUASAR_CONFIG_DIR`):
+
+```toml
+theme = "light"          # dark, light or midnight
+ui_scale = 1.25          # 1 is normal size; without it, what your screen asks for
+format_on_save = true
+reopen = false
+
+[shortcuts]
+"ctrl+shift+b" = "build.check"
+```
+
+Your preferences win over the project's `quasar.toml`. The actions are
+`preferences.get` and `preferences.set {"theme": "light", "ui_scale": 1.25}`
+(null goes back to the default); comments in the file stay. On a high-DPI
+screen the whole interface is as large as on any other, and text, icons and
+the viewport are drawn at the screen's full sharpness.
 
 The window **draws only when something changed**: input, a performed
 action (from the window, the console or an agent), new files in the
@@ -828,8 +885,8 @@ left out on purpose: Rust has no stable ABI between builds, so any type
 whose layout changed would corrupt memory, and the restart already takes
 only as long as the incremental build plus a scene load.
 
-The editor itself is rebuilt and reopened the same way when it needs the
-new code (new components for the inspector): see
+Without a separate process, Play rebuilds and reopens the editor itself when
+the code changed: see
 [Writing the game's code](#writing-the-games-code).
 
 ## Performance
@@ -850,6 +907,7 @@ rebuild after a game change:
 | Idle: no drawing, near-zero CPU | `idle_redraws`, `idle_frame_ms` | 0, 1 ms | 0, 0.15 ms |
 | Viewport overlays (1,000 shown nodes) | `overlay_ms` | 1 ms | 0.2 ms |
 | Scene tree, 100,000 nodes, 60 fps scrolling | `tree_frame_p99_ms` | 16.7 ms | 1.2 ms |
+| Select, move, copy or delete everything (10,000 nodes) | `everything_ms` | 1,000 ms | 280 ms |
 | Enter play (10,000 nodes) | `play_enter_ms` | 200 ms | 80 to 95 ms |
 
 The bench drives the same `Workbench` the window shows, so it measures the

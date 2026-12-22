@@ -477,10 +477,20 @@ impl CodePanels {
             TERMINAL => self.build_terminal(ui, content, editor, cmd, row),
             _ => {}
         }
-        if let Some(field) = self.want_field.take()
+    }
+
+    /// Puts the keyboard where these panels want it, once the rebuilt
+    /// widgets have taken over what the old ones were doing.
+    pub fn place_focus(&mut self, ui: &mut Ui) {
+        // Kept until the panel with the field is on screen.
+        if let Some(field) = self.want_field
             && let Some((node, _)) = self.parts.fields.iter().find(|(_, f)| *f == field)
         {
+            self.want_field = None;
+            self.focus = KeyFocus::None;
             ui.focus(Some(*node));
+        } else if ui.focused_text().is_some() {
+            // Someone types in a field.
         } else if self.focus == KeyFocus::Code
             && let Some(n) = self.parts.code
         {
@@ -510,6 +520,9 @@ impl CodePanels {
                 LayoutItem::size(width, Length::Fixed(row)),
             )
             .expect("parent exists");
+        // A stable key: the panels are rebuilt often, and the keyboard and
+        // the caret stay in the field.
+        let _ = ui.set_key(n, Some(format!("code:{field:?}")));
         self.parts.fields.push((n, field));
         n
     }
@@ -736,7 +749,10 @@ impl CodePanels {
                 }
                 SidePane::Problems => {
                     let status = if ws.build_status.is_empty() {
-                        "Check runs cargo check".to_owned()
+                        match ws.error_count() {
+                            (0, 0) => "No problems. Check looks for them".to_owned(),
+                            (e, w) => format!("{e} errors, {w} warnings"),
+                        }
                     } else {
                         ws.build_status.clone()
                     };
@@ -761,7 +777,7 @@ impl CodePanels {
                         let file = ws.relative(&p.path);
                         let file = file.rsplit('/').next().unwrap_or(&file).to_owned();
                         items.push(UiText::literal(format!(
-                            "{mark} {first}  ({file}:{})",
+                            "{mark} {file}:{}  {first}",
                             p.diagnostic.start.line + 1
                         )));
                         self.parts.rows.push(SideRow::Problem {
@@ -1517,6 +1533,13 @@ impl CodePanels {
                 }
             }
         }
+    }
+
+    /// Puts the keyboard in the field that finds a file by its name, or with
+    /// `search` in the one that searches the project's text, once the Code
+    /// panel shows it.
+    pub fn focus_find(&mut self, search: bool) {
+        self.want_field = Some(if search { Field::Search } else { Field::Filter });
     }
 
     /// Whether a workbench shortcut should still run while a panel has the

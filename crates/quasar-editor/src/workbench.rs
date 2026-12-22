@@ -141,6 +141,7 @@ pub fn editor_theme_named(name: &str) -> Theme {
             t.selection = Color::rgb(160, 190, 232);
             t.track = Color::rgb(250, 251, 253);
             t.accent = Color::rgb(30, 100, 200);
+            t.focus = t.accent;
         }
         "midnight" => {
             t.name = "midnight".into();
@@ -152,6 +153,7 @@ pub fn editor_theme_named(name: &str) -> Theme {
             t.button_active = Color::rgb(90, 70, 150);
             t.selection = Color::rgb(70, 56, 120);
             t.accent = Color::rgb(170, 140, 255);
+            t.focus = t.accent;
         }
         _ => {}
     }
@@ -246,6 +248,8 @@ pub fn editor_theme() -> Theme {
     t.padding = 6.0;
     t.gap = 4.0;
     t.modal_outline = false;
+    t.focus = t.accent;
+    t.focus_width = 1.0;
     t.control_inset = 3.0;
     t
 }
@@ -288,6 +292,16 @@ impl RedrawGate {
 }
 
 /// The status line after an action worked.
+/// The open scene's file, as short as the project allows.
+pub(crate) fn scene_name(editor: &Editor) -> String {
+    let Some(path) = &editor.state().scene_path else {
+        return "new scene".into();
+    };
+    let root = editor.project_root();
+    let short = root.and_then(|root| path.strip_prefix(root).ok());
+    short.unwrap_or(path).display().to_string()
+}
+
 fn done_text(action: &str) -> String {
     match action {
         "play" => "Playing on a copy of the scene: Stop (F8) puts it back".into(),
@@ -295,7 +309,13 @@ fn done_text(action: &str) -> String {
         "step" => "Stepped one tick".into(),
         "stop" => "Stopped".into(),
         "play.focus" => "Playing".into(),
-        "scene.save" | "code.save" => "Saved".into(),
+        "scene.save" | "code.save" | "doc.save" | "editor.save" | "preferences.set" => {
+            "Saved".into()
+        }
+        "editor.reload" => "Building your code".into(),
+        "scene.open" => "Opened".into(),
+        "undo" => "Undone".into(),
+        "redo" => "Redone".into(),
         _ => format!("{action}: done"),
     }
 }
@@ -307,6 +327,38 @@ pub struct WorkbenchOutput {
     pub performed: Vec<(ActionRequest, Result<Value, String>)>,
     /// The person chose File > Quit.
     pub quit: bool,
+    /// The person wants the list of projects (File > Projects).
+    pub projects: bool,
+    /// A web page to show, from the Help menu.
+    pub page: Option<&'static str>,
+}
+
+/// The guide on the web.
+const GUIDE: &str = "https://hunglo2020.github.io/Quasar/";
+
+/// The keys of the editor for Help > Keyboard shortcuts, by what they are
+/// for.
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("Play, pause, step, stop", "F5, F6, F7, F8"),
+    ("Build new code and reopen", "Ctrl+Shift+R"),
+    ("Every command", "Ctrl+Shift+P or F1"),
+    ("Save, open a scene", "Ctrl+S, Ctrl+O"),
+    ("Undo, redo", "Ctrl+Z, Ctrl+Shift+Z"),
+    ("Move, rotate, scale", "W, E, R"),
+    ("Look at the selection", "F"),
+    ("Duplicate, delete", "Ctrl+D, Delete"),
+    ("Find a file, find in all files", "Ctrl+P, Ctrl+Shift+F"),
+    ("Go to line, complete (in code)", "Ctrl+G, Ctrl+Space"),
+    ("Maximize the panel", "Ctrl+M"),
+];
+
+/// What a dialog that is only to be read shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Help {
+    Shortcuts,
+    About,
+    /// A title and its lines ([`Workbench::tell`]).
+    Told(String, Vec<String>),
 }
 
 /// Something a button or menu item does.
@@ -353,6 +405,31 @@ enum Command {
     /// Shows a panel, then performs the request (`ui:show:PANEL:REQUEST`).
     ShowAct(String, ActionRequest),
     Quit,
+    /// Shows the list of projects.
+    Projects,
+    /// Shows the guide.
+    Guide,
+    /// Opens or closes what Help shows.
+    Help(Option<Help>),
+    /// An answer to the question about unsaved work.
+    Leave(Answer),
+}
+
+/// What to do about unsaved work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    Save,
+    Discard,
+    Cancel,
+}
+
+/// The open question about unsaved work.
+#[derive(Clone, Debug)]
+struct Ask {
+    leaving: crate::unsaved::Leaving,
+    lost: Vec<crate::unsaved::Unsaved>,
+    /// Why saving failed.
+    error: Option<String>,
 }
 
 impl Command {
@@ -360,6 +437,10 @@ impl Command {
     fn from_text(text: &str) -> Option<Self> {
         match text {
             "ui:quit" => Some(Self::Quit),
+            "ui:projects" => Some(Self::Projects),
+            "ui:guide" => Some(Self::Guide),
+            "ui:shortcuts" => Some(Self::Help(Some(Help::Shortcuts))),
+            "ui:about" => Some(Self::Help(Some(Help::About))),
             "ui:reset_layout" => Some(Self::ResetLayout),
             "ui:add" => Some(Self::Add { inside: false }),
             "ui:add:inside" => Some(Self::Add { inside: true }),
@@ -498,6 +579,8 @@ struct AssetItem {
 
 /// See the module docs.
 pub struct Workbench {
+    /// Whether the scene moves by itself, at the editor's revision.
+    moves: std::cell::Cell<Option<(u64, bool)>>,
     ui: Ui,
     theme: Theme,
     /// The panels' dock: tab bars, splitters, moving and closing panels.
@@ -521,9 +604,12 @@ pub struct Workbench {
     adding: Option<add::Adding>,
     /// An action's arguments being filled in (a dialog).
     form: Option<crate::form::Form>,
-    /// The action that was held back because it drops unsaved changes, and
-    /// the scene revision it was asked at.
-    discard_asked: Option<(&'static str, u64)>,
+    /// What the Help menu shows over the window.
+    help: Option<Help>,
+    /// The question about unsaved work that waits for an answer.
+    ask: Option<Ask>,
+    /// What goes on once the scene has got a file in the save form.
+    after_save: Option<crate::unsaved::Leaving>,
     /// The form field that had focus, kept across rebuilds.
     form_focus: usize,
     /// Components folded away in the inspector.
@@ -680,7 +766,9 @@ impl Workbench {
             renaming: None,
             adding: None,
             form: None,
-            discard_asked: None,
+            help: None,
+            ask: None,
+            after_save: None,
             form_focus: 0,
             folded: Default::default(),
             picking: None,
@@ -689,6 +777,7 @@ impl Workbench {
             browser: None,
             assets_dirty: true,
             thumbs: BTreeMap::new(),
+            moves: Default::default(),
             parts: Parts::default(),
             built: None,
             generation: 0,
@@ -1330,7 +1419,8 @@ impl Workbench {
         let mut bare = world.clone();
         if view.mode == ViewMode::TwoD {
             let flat = self.flat_view.borrow();
-            bare.retain(|id, _| !flat.has(id));
+            let drawn = flat.ids();
+            bare.retain(|id, _| !drawn.contains(id.as_str()));
         }
         bare
     }
@@ -1403,7 +1493,8 @@ impl Workbench {
             }
         };
         let state = editor.state();
-        let free = |id: &&String| world.contains_key(*id) && !state.locked.contains(id);
+        let locked = view::id_set(&state.locked);
+        let free = |id: &&String| world.contains_key(*id) && !locked.contains(id.as_str());
         let ids = state.selection.iter().filter(free).cloned().collect();
         let drag = self.flat_view.borrow().begin_move(&world, ids, p);
         self.drag = drag.map(|drag| Drag::Move { drag, click });
@@ -1633,7 +1724,41 @@ impl Workbench {
             .map(|e| e.rect)
     }
 
+    /// Starts the game, in the code this editor has.
+    pub fn play(&mut self, editor: &mut Editor) {
+        self.perform_now(editor, EditorAction::Play { process: false }.into());
+    }
+
     fn perform(&mut self, editor: &mut Editor, request: ActionRequest) {
+        // The person plays what they see: code they changed is built first,
+        // and the game starts in the editor that has it.
+        let plays = editor.is_windowed()
+            && request.action == "play"
+            && request.args["process"] != true
+            && editor.state().play.mode == PlayMode::Stopped;
+        if plays && crate::reload::outdated(editor) {
+            let reload = ActionRequest::new("editor.reload", json!({"play": true}));
+            self.perform_now(editor, reload);
+            return;
+        }
+        let saves = request.action == "scene.save" && request.args["path"].is_null();
+        if saves && editor.state().scene_path.is_none() {
+            self.open_form(editor, "scene.save");
+            self.status = "this scene has no file yet: choose where to save it".into();
+            return;
+        }
+        self.perform_now(editor, request);
+        // Save means what is open beside the scene as well.
+        if saves && editor.documents().any_dirty() {
+            let docs = EditorAction::DocSave {
+                path: None,
+                force: false,
+            };
+            self.perform_now(editor, docs.into());
+        }
+    }
+
+    fn perform_now(&mut self, editor: &mut Editor, request: ActionRequest) {
         let result = editor.perform(request.clone());
         if request.action.starts_with("asset") {
             self.assets_dirty = true;
@@ -1717,7 +1842,22 @@ impl Workbench {
             // The dialog owns the keyboard: Escape cancels, the rest types.
             if chord == "escape" {
                 self.form = None;
+                self.after_save = None;
                 self.generation += 1;
+            }
+            return std::mem::take(&mut self.out);
+        }
+        if self.help.is_some() {
+            if chord == "escape" {
+                self.help = None;
+                self.generation += 1;
+            }
+            return std::mem::take(&mut self.out);
+        }
+        if self.ask.is_some() {
+            // Enter presses the button that has the focus: Save first.
+            if chord == "escape" {
+                self.answer(editor, Answer::Cancel);
             }
             return std::mem::take(&mut self.out);
         }
@@ -1778,6 +1918,12 @@ impl Workbench {
                 self.run(editor, Command::Form("scene.open".into()));
                 return std::mem::take(&mut self.out);
             }
+            "ctrl+p" | "ctrl+shift+f" => {
+                let side = if chord == "ctrl+p" { "files" } else { "search" };
+                let request = ActionRequest::new("code.panel", json!({"side": side}));
+                self.run(editor, Command::ShowAct(CODE.into(), request));
+                return std::mem::take(&mut self.out);
+            }
             "ctrl+shift+r" => {
                 self.perform(editor, ActionRequest::new("editor.reload", json!({})));
                 return std::mem::take(&mut self.out);
@@ -1803,19 +1949,8 @@ impl Workbench {
             "f8" => Some(EditorAction::Stop { keep: false }),
             _ => None,
         };
-        let save_docs = matches!(action, Some(EditorAction::SceneSave { .. }))
-            && editor.documents().any_dirty();
         if let Some(action) = action {
             self.perform_action(editor, action);
-        }
-        if save_docs {
-            self.perform_action(
-                editor,
-                EditorAction::DocSave {
-                    path: None,
-                    force: false,
-                },
-            );
         }
         std::mem::take(&mut self.out)
     }
@@ -1835,6 +1970,17 @@ impl Workbench {
             self.generation += 1;
             return;
         };
+        if action == "preferences.set" {
+            form.title = "Preferences".into();
+            form.button = "Save".into();
+            let order = crate::prefs::shown(editor).map(|(key, _)| key);
+            form.fields
+                .sort_by_key(|f| order.iter().position(|k| *k == f.key));
+            form = form.with_choices("ui_scale", crate::prefs::sizes(editor));
+            for (key, value) in crate::prefs::shown(editor) {
+                form.set(key, &value);
+            }
+        }
         if action == "scene.open"
             && let Some(root) = editor.project_root()
         {
@@ -1870,20 +2016,103 @@ impl Workbench {
         self.generation += 1;
     }
 
-    /// Whether an action may replace the open scene: not when that loses
-    /// unsaved changes, unless it is asked for a second time.
-    fn may_replace_scene(&mut self, editor: &Editor, action: &'static str) -> bool {
-        let asked = (action, editor.session().revision());
-        if !editor.session().is_dirty() || self.discard_asked == Some(asked) {
-            self.discard_asked = None;
-            return true;
-        }
-        self.discard_asked = Some(asked);
-        self.status =
-            "the scene has unsaved changes: save it (Ctrl+S), or choose this again to drop them"
-                .into();
+    /// Performs a `code.*` action with the Code panel and its Problems in
+    /// front.
+    pub fn show_code(&mut self, editor: &mut Editor, request: ActionRequest) {
+        let problems = ActionRequest::new("code.panel", json!({"side": "problems"}));
+        self.run(editor, Command::ShowAct(CODE.into(), problems));
+        self.run(editor, Command::ShowAct(CODE.into(), request));
+    }
+
+    /// Shows `lines` in a dialog until the person closes it.
+    pub fn tell(&mut self, title: &str, lines: Vec<String>) {
+        self.help = Some(Help::Told(title.to_owned(), lines));
         self.generation += 1;
-        false
+    }
+
+    /// Closes the window, or asks first when something is unsaved. True
+    /// when it may close now.
+    pub fn request_quit(&mut self, editor: &mut Editor) -> bool {
+        self.leave(editor, crate::unsaved::Leaving::Quit);
+        self.out.quit
+    }
+
+    /// Goes ahead with `leaving`, or asks first when it loses unsaved work.
+    fn leave(&mut self, editor: &mut Editor, leaving: crate::unsaved::Leaving) {
+        let lost = leaving.loses(editor);
+        if lost.is_empty() {
+            self.go_on(editor, leaving);
+        } else {
+            self.ask = Some(Ask {
+                leaving,
+                lost,
+                error: None,
+            });
+            self.generation += 1;
+        }
+    }
+
+    fn go_on(&mut self, editor: &mut Editor, leaving: crate::unsaved::Leaving) {
+        match leaving {
+            crate::unsaved::Leaving::Quit => self.out.quit = true,
+            crate::unsaved::Leaving::Perform(request) => self.perform(editor, request),
+        }
+    }
+
+    /// Whether the window asks about unsaved work.
+    pub fn asks_to_save(&self) -> bool {
+        self.ask.is_some()
+    }
+
+    fn answer(&mut self, editor: &mut Editor, answer: Answer) {
+        use crate::unsaved::UnsavedKind;
+        let Some(mut ask) = self.ask.take() else {
+            return;
+        };
+        self.generation += 1;
+        match answer {
+            Answer::Cancel => {}
+            Answer::Discard => match ask.leaving.without_saving() {
+                Some(request) => self.perform(editor, request),
+                None => {
+                    editor.drop_recovery_copies();
+                    self.out.quit = true;
+                }
+            },
+            Answer::Save => {
+                let new = |u: &&crate::unsaved::Unsaved| u.path.is_empty();
+                if ask.lost.iter().any(|u| new(&u)) {
+                    // It needs a name first; what was asked goes on after.
+                    self.open_form(editor, "scene.save");
+                    self.after_save = Some(ask.leaving);
+                    return;
+                }
+                let mut failed = None;
+                for item in &ask.lost {
+                    let request = match item.kind {
+                        UnsavedKind::Scene => EditorAction::SceneSave { path: None }.into(),
+                        UnsavedKind::Document => {
+                            ActionRequest::new("doc.save", json!({"path": item.path}))
+                        }
+                        UnsavedKind::Code => {
+                            ActionRequest::new("code.save", json!({"path": item.path}))
+                        }
+                    };
+                    self.perform_now(editor, request);
+                    if let Some((_, Err(e))) = self.out.performed.last() {
+                        failed = Some(e.clone());
+                    }
+                }
+                match failed {
+                    None => self.go_on(editor, ask.leaving),
+                    Some(e) => {
+                        ask.lost = ask.leaving.loses(editor);
+                        ask.error = Some(e);
+                        self.ask = Some(ask);
+                    }
+                }
+            }
+        }
     }
 
     /// The open form, if any.
@@ -1916,11 +2145,19 @@ impl Workbench {
             }
         };
         let request = ActionRequest::new(form.action.clone(), args);
+        let leaving = crate::unsaved::Leaving::Perform(request.clone());
+        if !leaving.loses(editor).is_empty() {
+            self.form = None;
+            self.leave(editor, leaving);
+            return;
+        }
         let result = editor.perform(request.clone());
+        let mut then = None;
         match &result {
             Ok(_) => {
                 self.form = None;
                 self.status = done_text(&request.action);
+                then = self.after_save.take();
             }
             Err(e) => {
                 if let Some(f) = &mut self.form {
@@ -1933,6 +2170,9 @@ impl Workbench {
         self.out.performed.push((request, result));
         if opened_code {
             self.show_panel(editor, CODE);
+        }
+        if let Some(leaving) = then {
+            self.leave(editor, leaving);
         }
     }
 
@@ -1979,12 +2219,14 @@ impl Workbench {
 
     /// Gives a widget event to the code panels; true when it was theirs.
     fn code_event(&mut self, editor: &mut Editor, event: &UiEvent) -> bool {
-        let mut done = Vec::new();
+        let (mut done, mut leaving) = (Vec::new(), Vec::new());
         let taken = self.code.handle(editor, event, &mut |ed, r| {
-            let res = ed.perform(r.clone());
-            done.push((r, res));
+            perform_or_ask(ed, r, &mut done, &mut leaving)
         });
         self.record(done);
+        for leaving in leaving {
+            self.leave(editor, leaving);
+        }
         taken
     }
 
@@ -2010,16 +2252,20 @@ impl Workbench {
             || self.adding.is_some()
             || self.renaming.is_some()
             || self.form.is_some()
+            || self.ask.is_some()
+            || self.help.is_some()
             || self.ui_field_focused()
         {
             return false;
         }
-        let mut done = Vec::new();
+        let (mut done, mut leaving) = (Vec::new(), Vec::new());
         let taken = self.code.keys(editor, keys, &mut |ed, r| {
-            let res = ed.perform(r.clone());
-            done.push((r, res));
+            perform_or_ask(ed, r, &mut done, &mut leaving)
         });
         self.record(done);
+        for leaving in leaving {
+            self.leave(editor, leaving);
+        }
         if let Some(status) = self.code.status.take() {
             self.status = status;
         }
@@ -2036,6 +2282,8 @@ impl Workbench {
             && self.adding.is_none()
             && self.renaming.is_none()
             && self.form.is_none()
+            && self.ask.is_none()
+            && self.help.is_none()
             && self.menubar.open.is_none()
             && self.context.is_none()
             && !self.ui_field_focused()
@@ -2212,7 +2460,13 @@ impl Workbench {
         // Animated tool drawing (such as animated tiles) changes with time.
         let now = crate::plugin::preview_ms();
         // So do particles and sprites, which play in the scene that is being edited.
-        if moving(editor) {
+        let revision = editor.revision();
+        let moves = match self.moves.get() {
+            Some((at, moves)) if at == revision => moves,
+            _ => moving(editor),
+        };
+        self.moves.set(Some((revision, moves)));
+        if moves {
             (now / 33).hash(&mut h);
         }
         for tool in &editor.plugins().tools {
@@ -2412,12 +2666,7 @@ impl Workbench {
     }
 
     fn status_text(&self, editor: &Editor) -> String {
-        let scene = editor
-            .state()
-            .scene_path
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "unsaved scene".into());
+        let scene = scene_name(editor);
         let dirty = if editor.session().is_dirty() {
             " *"
         } else {
@@ -3023,9 +3272,7 @@ impl Workbench {
     fn run(&mut self, editor: &mut Editor, command: Command) {
         match command {
             Command::Act(request) => {
-                if request.action != "scene.new" || self.may_replace_scene(editor, "scene.new") {
-                    self.perform(editor, request);
-                }
+                self.leave(editor, crate::unsaved::Leaving::Perform(request));
             }
             Command::Tab(panel) => self.show_panel(editor, &panel),
             Command::TogglePanel(panel) => {
@@ -3089,13 +3336,12 @@ impl Workbench {
             }
             Command::Palette => self.open_palette(),
             Command::Form(action) => {
-                if action != "scene.open" || self.may_replace_scene(editor, "scene.open") {
-                    self.open_form(editor, &action);
-                }
+                self.open_form(editor, &action);
             }
             Command::FormSubmit => self.submit_form(editor),
             Command::FormCancel => {
                 self.form = None;
+                self.after_save = None;
                 self.generation += 1;
             }
             Command::PaletteWith(line) => {
@@ -3104,9 +3350,27 @@ impl Workbench {
             }
             Command::ShowAct(panel, request) => {
                 self.show_panel(editor, &panel);
+                // "Find file" and "Find in project" are for typing at once.
+                match request.args["side"].as_str() {
+                    Some("files") => self.code.focus_find(false),
+                    Some("search") => self.code.focus_find(true),
+                    _ => {}
+                }
+                self.generation += 1;
                 self.perform(editor, request);
             }
-            Command::Quit => self.out.quit = true,
+            Command::Quit => self.leave(editor, crate::unsaved::Leaving::Quit),
+            Command::Projects => self.out.projects = true,
+            Command::Guide => {
+                self.out.page = Some(GUIDE);
+                self.status = format!("The guide is at {GUIDE}");
+                self.generation += 1;
+            }
+            Command::Help(help) => {
+                self.help = help;
+                self.generation += 1;
+            }
+            Command::Leave(answer) => self.answer(editor, answer),
             Command::Add { inside } => self.open_add(editor, inside),
             Command::Rename => self.begin_rename(editor),
             Command::Copy => {
@@ -3380,6 +3644,7 @@ impl Workbench {
             }
         }
         self.ui.carry_from(&old);
+        self.code.place_focus(&mut self.ui);
         for grid in &mut self.parts.grids {
             for old in &old_parts.grids {
                 grid.carry_from(old);
@@ -3392,8 +3657,19 @@ impl Workbench {
             let _ = self.ui.set_list_scroll(id, usize::MAX);
         }
         let focused = self.ui.focused();
-        let popup = self.parts.palette_input.or(self.parts.add_input);
-        if let Some(input) = popup.or(self.parts.rename_node) {
+        if self.ask.is_some() {
+            let answers = |name: &str| name.starts_with("button:unsaved");
+            let mut buttons = self.parts.named.iter().filter(|(n, _)| answers(n));
+            if !buttons.clone().any(|(_, id)| focused == Some(*id)) {
+                let save = buttons.next_back().map(|(_, id)| *id);
+                self.ui.focus(save);
+            }
+        } else if let Some(input) = self
+            .parts
+            .palette_input
+            .or(self.parts.add_input)
+            .or(self.parts.rename_node)
+        {
             if focused != Some(input) {
                 self.ui.focus(Some(input));
             }
@@ -3517,6 +3793,8 @@ impl Workbench {
             );
             let theme = self.theme.clone();
             let _ = ui.set_style(tools, Some(NodeStyle::filled(theme.background)));
+            // How wide the groups before the play controls are.
+            let left = std::cell::Cell::new(0.0);
             let group = |ui: &mut Ui| {
                 let g = add(
                     ui,
@@ -3524,10 +3802,13 @@ impl Workbench {
                     hstack(2.0, Edges::all(2.0)),
                     LayoutItem::size(Length::Auto, Length::Fill),
                 );
+                left.set(left.get() + 12.0);
                 let _ = ui.set_style(g, Some(NodeStyle::filled(theme.panel).with_radius(5.0)));
                 g
             };
             let font = theme.font_size;
+            // How wide a button is.
+            let wide = |text: &str| text.chars().count() as f32 * font * 0.62 + 18.0;
             let toggle = |ui: &mut Ui,
                           parts: &mut Parts,
                           group: NodeId,
@@ -3536,7 +3817,8 @@ impl Workbench {
                           on: bool,
                           command: Command| {
                 let action = cmd(parts, command);
-                let width = text.chars().count() as f32 * font * 0.62 + 18.0;
+                let width = wide(text);
+                left.set(left.get() + width + 2.0);
                 let node = add(
                     ui,
                     group,
@@ -3632,19 +3914,34 @@ impl Workbench {
                     );
                 }
             }
-            add(
-                ui,
-                tools,
-                Widget::Spacer,
-                LayoutItem::size(Length::Fill, Length::Fixed(row)),
-            );
+            // The play controls stay in the middle of the window, or as near as
+            // there is room, also when more appears beside them.
+            let mut play_labels = ["▶  Play", "❚❚  Pause", "▸❚  Step", "■  Stop"];
+            let room = |labels: [&str; 4]| labels.map(wide).iter().sum::<f32>() + 10.0;
+            // Pictures alone where the window is too narrow for the words.
+            if left.get() + room(play_labels) + wide("Commands") + 60.0 > rect.width {
+                play_labels = ["▶", "❚❚", "▸❚", "■"];
+            }
+            let controls = room(play_labels);
+            let views_and_commands = wide("Game view") + wide("Scene view") + 140.0;
+            let middle = (rect.width - controls) * 0.5;
+            let latest = rect.width - controls - views_and_commands;
+            let gap = middle.min(latest) - 16.0 - left.get();
+            if gap > 0.0 {
+                add(
+                    ui,
+                    tools,
+                    Widget::Spacer,
+                    LayoutItem::size(Length::Fixed(gap), Length::Fixed(row)),
+                );
+            }
             let playing = group(ui);
             toggle(
                 ui,
                 &mut parts,
                 playing,
                 "Play",
-                "▶  Play",
+                play_labels[0],
                 play == PlayMode::Playing,
                 act(EditorAction::Play { process: false }),
             );
@@ -3653,7 +3950,7 @@ impl Workbench {
                 &mut parts,
                 playing,
                 "Pause",
-                "❚❚  Pause",
+                play_labels[1],
                 play == PlayMode::Paused,
                 act(EditorAction::Pause {}),
             );
@@ -3662,7 +3959,7 @@ impl Workbench {
                 &mut parts,
                 playing,
                 "Step",
-                "▸❚  Step",
+                play_labels[2],
                 false,
                 act(EditorAction::Step { ticks: 1 }),
             );
@@ -3671,7 +3968,7 @@ impl Workbench {
                 &mut parts,
                 playing,
                 "Stop",
-                "■  Stop",
+                play_labels[3],
                 false,
                 act(EditorAction::Stop { keep: false }),
             );
@@ -3724,11 +4021,20 @@ impl Workbench {
             // The command palette, for everything else.
             let commands = group(ui);
             let palette = cmd(&mut parts, Command::Palette);
+            // Without its keys where the window is too narrow for them.
+            let text = if rect.width < 1250.0 {
+                "Commands"
+            } else {
+                "Commands  Ctrl+Shift+P"
+            };
             let node = add(
                 ui,
                 commands,
-                button("Commands  Ctrl+Shift+P", palette),
-                LayoutItem::size(Length::Fixed(23.0 * font * 0.62 + 18.0), Length::Fill),
+                button(text, palette),
+                LayoutItem::size(
+                    Length::Fixed(text.chars().count() as f32 * font * 0.62 + 18.0),
+                    Length::Fill,
+                ),
             );
             let _ = ui.set_style(node, Some(NodeStyle::transparent().with_radius(4.0)));
             let _ = ui.set_colors(
@@ -3909,6 +4215,11 @@ impl Workbench {
             }
             if let Some(form) = &self.form {
                 build_form(ui, form, rect, row, &mut parts, &mut cmd);
+            } else if let Some(help) = &self.help {
+                let close = cmd(&mut parts, Command::Help(None));
+                build_help(ui, help, editor, rect, row, close);
+            } else if let Some(ask) = &self.ask {
+                build_unsaved(ui, ask, rect, row, &mut parts, &mut cmd);
             } else if let Some(recovery) = editor.scene_recovery() {
                 build_recovery(ui, editor, recovery, rect, row, &mut parts, &mut cmd);
             }
@@ -3939,22 +4250,9 @@ impl Workbench {
     }
 }
 
-/// The dialog for an action's arguments: a field per argument, the error,
-/// Cancel and the action's button.
-fn build_form(
-    ui: &mut Ui,
-    form: &crate::form::Form,
-    rect: Rect,
-    row: f32,
-    parts: &mut Parts,
-    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
-) {
-    use crate::form::FormKind;
-    let width = (rect.width * 0.4).clamp(420.0, 620.0);
-    let extra = usize::from(form.error.is_some()) + 2 * usize::from(!form.description.is_empty());
-    let height =
-        row * (form.fields.len() + extra + 2) as f32 + 6.0 * (form.fields.len() + 4) as f32 + 24.0;
-    // A dim full-window backdrop that takes the clicks behind the dialog.
+/// The box of a dialog in the upper middle of the window, over a dim
+/// backdrop that takes the clicks behind it.
+fn dialog(ui: &mut Ui, rect: Rect, width: f32, height: f32) -> NodeId {
     let backdrop = ui.add_root(
         Widget::Panel {
             layout: PanelLayout::Absolute,
@@ -3998,6 +4296,25 @@ fn build_form(
             ..NodeStyle::default()
         }),
     );
+    dialog
+}
+
+/// The dialog for an action's arguments: a field per argument, the error,
+/// Cancel and the action's button.
+fn build_form(
+    ui: &mut Ui,
+    form: &crate::form::Form,
+    rect: Rect,
+    row: f32,
+    parts: &mut Parts,
+    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
+) {
+    use crate::form::FormKind;
+    let width = (rect.width * 0.4).clamp(420.0, 620.0);
+    let extra = usize::from(form.error.is_some()) + 2 * usize::from(!form.description.is_empty());
+    let height =
+        row * (form.fields.len() + extra + 2) as f32 + 6.0 * (form.fields.len() + 4) as f32 + 24.0;
+    let dialog = dialog(ui, rect, width, height);
     let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
     add(ui, dialog, label(&form.title, TextStyle::Heading), line);
     if !form.description.is_empty() {
@@ -4008,7 +4325,7 @@ fn build_form(
             LayoutItem::size(Length::Fill, Length::Fixed(row * 2.0)),
         );
     }
-    let label_width = 110.0;
+    let label_width = 124.0;
     for (i, field) in form.fields.iter().enumerate() {
         let r = add(ui, dialog, hstack(6.0, Edges::ZERO), line);
         let name = if field.required {
@@ -4067,7 +4384,7 @@ fn build_form(
     let b = add(ui, buttons, button("Cancel", a), fixed(96.0, row));
     parts.named.push(("button:form cancel".into(), b));
     let a = cmd(parts, Command::FormSubmit);
-    let b = add(ui, buttons, button(&form.title, a), fixed(150.0, row));
+    let b = add(ui, buttons, button(&form.button, a), fixed(150.0, row));
     accent_button(ui, b);
     parts.named.push(("button:form submit".into(), b));
 }
@@ -4084,49 +4401,7 @@ fn build_recovery(
 ) {
     let width = (rect.width * 0.4).clamp(420.0, 560.0);
     let height = row * 5.0 + 24.0;
-    let backdrop = ui.add_root(
-        Widget::Panel {
-            layout: PanelLayout::Absolute,
-            padding: Edges::ZERO,
-            clip: false,
-            scrollable: false,
-        },
-        LayoutItem::fill(),
-        Layer::Overlay,
-        true,
-    );
-    ui.set_modal(Some(backdrop));
-    let _ = ui.set_style(
-        backdrop,
-        Some(NodeStyle::filled(quasar_ui::Color::rgba(0, 0, 0, 110))),
-    );
-    let dialog = add(
-        ui,
-        backdrop,
-        vstack(6.0, Edges::all(12.0)),
-        LayoutItem {
-            width: Length::Fixed(width),
-            height: Length::Fixed(height),
-            offset: Vec2::new(
-                (rect.width - width) / 2.0,
-                (rect.height * 0.22).max(MENU_HEIGHT + 8.0),
-            ),
-            ..LayoutItem::auto()
-        },
-    );
-    let theme = ui.theme().clone();
-    let _ = ui.set_style(
-        dialog,
-        Some(NodeStyle {
-            background: Some(theme.panel_alt),
-            border: Some(quasar_ui::Border {
-                width: 1.0,
-                color: theme.accent,
-            }),
-            radius: 6.0,
-            ..NodeStyle::default()
-        }),
-    );
+    let dialog = dialog(ui, rect, width, height);
     let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
     add(
         ui,
@@ -4166,6 +4441,140 @@ fn build_recovery(
     let b = add(ui, buttons, button("Restore", a), fixed(120.0, row));
     accent_button(ui, b);
     parts.named.push(("button:recovery restore".into(), b));
+}
+
+/// The dialog of a Help menu entry.
+fn build_help(ui: &mut Ui, help: &Help, editor: &Editor, rect: Rect, row: f32, close: ActionId) {
+    let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
+    let (title, rows): (&str, Vec<(String, String)>) = match help {
+        Help::Shortcuts => {
+            let own = editor.state().shortcuts.iter();
+            let built_in = SHORTCUTS.iter().map(|(what, keys)| (*what, *keys));
+            let own = own.map(|(chord, line)| (line.as_str(), chord.as_str()));
+            let all = built_in.chain(own);
+            (
+                "Keyboard shortcuts",
+                all.map(|(a, b)| (a.to_owned(), b.to_owned())).collect(),
+            )
+        }
+        Help::Told(title, lines) => {
+            let height = row * (2 + 3 * lines.len()) as f32 + 24.0 + 6.0 * lines.len() as f32;
+            let dialog = dialog(ui, rect, 620.0, height);
+            add(ui, dialog, label(title, TextStyle::Heading), line);
+            for text in lines {
+                let text = Widget::wrapped_label(UiText::literal(text), TextStyle::Body, None);
+                let item = LayoutItem::size(Length::Fill, Length::Fixed(row * 3.0));
+                add(ui, dialog, text, item);
+            }
+            help_close(ui, dialog, close, row);
+            return;
+        }
+        Help::About => {
+            let project = editor.project_root().map(|r| r.display().to_string());
+            (
+                "About Quasar",
+                vec![
+                    ("Quasar".into(), env!("CARGO_PKG_VERSION").into()),
+                    (
+                        "Project".into(),
+                        project.unwrap_or_else(|| "none".to_owned()),
+                    ),
+                    ("Guide".into(), GUIDE.into()),
+                ],
+            )
+        }
+    };
+    let height = row * (rows.len() + 2) as f32 + 6.0 * (rows.len() + 2) as f32 + 24.0;
+    let dialog = dialog(ui, rect, 560.0, height);
+    add(ui, dialog, label(title, TextStyle::Heading), line);
+    for (what, keys) in &rows {
+        let r = add(ui, dialog, hstack(6.0, Edges::ZERO), line);
+        let left = fixed(250.0, row).with_align(quasar_ui::Align::Center);
+        add(ui, r, label(what, TextStyle::Body), left);
+        let right = LayoutItem::size(Length::Fill, Length::Fixed(row));
+        let right = right.with_align(quasar_ui::Align::Center);
+        add(ui, r, label(keys, TextStyle::Dim), right);
+    }
+    help_close(ui, dialog, close, row);
+}
+
+fn help_close(ui: &mut Ui, dialog: NodeId, close: ActionId, row: f32) {
+    let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
+    let buttons = add(ui, dialog, hstack(8.0, Edges::ZERO), line);
+    add(ui, buttons, Widget::Spacer, LayoutItem::fill());
+    let b = add(ui, buttons, button("Close", close), fixed(96.0, row));
+    accent_button(ui, b);
+}
+
+/// Performs a request of the code panels, unless it loses unsaved work: that
+/// is asked about first.
+fn perform_or_ask(
+    editor: &mut Editor,
+    request: ActionRequest,
+    done: &mut Vec<(ActionRequest, Result<Value, String>)>,
+    leaving: &mut Vec<crate::unsaved::Leaving>,
+) {
+    let ask = crate::unsaved::Leaving::Perform(request.clone());
+    if ask.loses(editor).is_empty() {
+        let result = editor.perform(request.clone());
+        done.push((request, result));
+    } else {
+        leaving.push(ask);
+    }
+}
+
+/// The dialog that asks before unsaved work is lost ([`crate::unsaved`]).
+fn build_unsaved(
+    ui: &mut Ui,
+    ask: &Ask,
+    rect: Rect,
+    row: f32,
+    parts: &mut Parts,
+    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
+) {
+    const SHOWN: usize = 6;
+    let width = (rect.width * 0.4).clamp(420.0, 560.0);
+    let more = ask.lost.len().saturating_sub(SHOWN);
+    let lines = ask.lost.len().min(SHOWN) + usize::from(more > 0);
+    let height = row * (lines + 3 + usize::from(ask.error.is_some())) as f32 + 60.0;
+    let dialog = dialog(ui, rect, width, height);
+    let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
+    add(
+        ui,
+        dialog,
+        label(ask.leaving.question(), TextStyle::Heading),
+        line,
+    );
+    add(
+        ui,
+        dialog,
+        label("These have changes that are not saved:", TextStyle::Body),
+        line,
+    );
+    for item in ask.lost.iter().take(SHOWN) {
+        let text = format!("    {}", item.title());
+        add(ui, dialog, label(&text, TextStyle::Body), line);
+    }
+    if more > 0 {
+        let text = format!("    and {more} more");
+        add(ui, dialog, label(&text, TextStyle::Dim), line);
+    }
+    if let Some(error) = &ask.error {
+        let e = add(ui, dialog, label(error, TextStyle::Small), line);
+        let _ = ui.set_text_color(e, Some(quasar_ui::Color::rgb(240, 110, 100)));
+    }
+    let buttons = add(ui, dialog, hstack(8.0, Edges::ZERO), line);
+    let a = cmd(parts, Command::Leave(Answer::Discard));
+    let b = add(ui, buttons, button("Don't save", a), fixed(110.0, row));
+    parts.named.push(("button:unsaved discard".into(), b));
+    add(ui, buttons, Widget::Spacer, LayoutItem::fill());
+    let a = cmd(parts, Command::Leave(Answer::Cancel));
+    let b = add(ui, buttons, button("Cancel", a), fixed(96.0, row));
+    parts.named.push(("button:unsaved cancel".into(), b));
+    let a = cmd(parts, Command::Leave(Answer::Save));
+    let b = add(ui, buttons, button("Save", a), fixed(120.0, row));
+    accent_button(ui, b);
+    parts.named.push(("button:unsaved save".into(), b));
 }
 
 fn apply_camera(cam: &mut CameraState, action: &EditorAction) {
@@ -4249,8 +4658,10 @@ fn menus(
                 MenuItem::new("Open scene...", "ui:form:scene.open").shortcut("Ctrl+O"),
                 MenuItem::new("Save", a(EditorAction::SceneSave { path: None })).shortcut("Ctrl+S"),
                 MenuItem::new("Save as...", "ui:form:scene.save"),
+                MenuItem::new("Save everything", "editor.save"),
                 MenuItem::new("Build finished game", format!("ui:show:{CODE}:build.game"))
                     .separated(),
+                MenuItem::new("Projects...", "ui:projects").separated(),
                 MenuItem::new("Quit", "ui:quit").separated(),
             ],
         ),
@@ -4293,6 +4704,7 @@ fn menus(
                     .shortcut("Ctrl+A")
                     .separated(),
                 MenuItem::new("Select none", a(EditorAction::SelectNone {})).shortcut("Esc"),
+                MenuItem::new("Preferences...", "ui:form:preferences.set").separated(),
             ],
         ),
         Menu::new(
@@ -4338,25 +4750,9 @@ fn menus(
                     MenuItem::new("Command palette", "ui:palette")
                         .shortcut("Ctrl+Shift+P")
                         .separated(),
-                    MenuItem::new(
-                        "Dark theme",
-                        a(EditorAction::ThemeSet {
-                            name: "dark".into(),
-                        }),
-                    )
-                    .separated(),
-                    MenuItem::new(
-                        "Light theme",
-                        a(EditorAction::ThemeSet {
-                            name: "light".into(),
-                        }),
-                    ),
-                    MenuItem::new(
-                        "Midnight theme",
-                        a(EditorAction::ThemeSet {
-                            name: "midnight".into(),
-                        }),
-                    ),
+                    MenuItem::new("Dark theme", "preferences.set theme=dark").separated(),
+                    MenuItem::new("Light theme", "preferences.set theme=light"),
+                    MenuItem::new("Midnight theme", "preferences.set theme=midnight"),
                 ],
                 levels,
             ]
@@ -4419,6 +4815,14 @@ fn menus(
             ],
         ),
         Menu::new("Window", window),
+        Menu::new(
+            "Help",
+            vec![
+                MenuItem::new("Guide", "ui:guide"),
+                MenuItem::new("Keyboard shortcuts", "ui:shortcuts"),
+                MenuItem::new("About Quasar", "ui:about").separated(),
+            ],
+        ),
     ]
 }
 
@@ -4480,9 +4884,8 @@ fn build_panel(
                 .collect();
             s.tree.filter = state.filter.clone();
             if *s.revealed != state.selection {
-                for id in &state.selection {
-                    s.tree.reveal(&items, id);
-                }
+                s.tree
+                    .reveal_all(&items, state.selection.iter().map(String::as_str));
                 s.revealed.clone_from(&state.selection);
             }
             *s.tree_rows = s.tree.rows(&items);
@@ -5095,9 +5498,9 @@ fn opens_code(request: &ActionRequest) -> bool {
 
 /// Whether something in the scene moves although nothing is played.
 fn moving(editor: &Editor) -> bool {
-    let hidden = &editor.state().hidden;
+    let hidden = crate::view::id_set(&editor.state().hidden);
     (editor.scene().nodes.iter())
-        .filter(|n| !hidden.contains(&n.id))
+        .filter(|n| !hidden.contains(n.id.as_str()))
         .any(|n| {
             let plays = |c: &str| {
                 let c = n.components.get(c);
@@ -5261,6 +5664,8 @@ mod tests {
             Editor::new(Scene::new("s"), std::sync::Arc::new(crate::OpenSchema), ".").unwrap();
         crate::code::install(&mut editor).unwrap();
         crate::reload::install(&mut editor).unwrap();
+        crate::unsaved::install(&mut editor).unwrap();
+        crate::prefs::install(&mut editor).unwrap();
         let known: Vec<String> = editor.actions().into_iter().map(|a| a.name).collect();
         let panels = [("Scene".to_owned(), true)];
         for menu in menus(ViewMode::ThreeD, true, &[], &panels, false, true) {
@@ -5281,6 +5686,9 @@ mod tests {
                     | Command::DockAll
                     | Command::ResetLayout
                     | Command::Palette
+                    | Command::Projects
+                    | Command::Guide
+                    | Command::Help(_)
                     | Command::Quit => continue,
                     other => panic!("{}: {other:?} has no action", item.label),
                 };

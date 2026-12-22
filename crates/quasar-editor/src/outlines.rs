@@ -34,11 +34,12 @@ pub fn paint(
 ) -> Vec<ViewPaint> {
     let mut out = Vec::new();
     let scene = editor.live_scene().unwrap_or(editor.scene());
+    let selection = crate::view::id_set(&editor.state().selection);
     for node in &scene.nodes {
         let Some(x) = world.get(&node.id) else {
             continue;
         };
-        let selected = editor.state().selection.contains(&node.id);
+        let selected = selection.contains(node.id.as_str());
         let mut draw = |lines: Vec<(V3, V3)>, color: Rgba, at: &Xform| {
             let [r, g, b, _] = color;
             let color = if selected { color } else { [r, g, b, 110] };

@@ -21,8 +21,10 @@ pub struct MonoFont {
     engine: TextEngine,
     raster: GlyphRasterizer,
     size: f32,
-    /// Cell size in pixels.
+    /// Cell size in the atlas's pixels.
     cell: (u32, u32),
+    /// Atlas pixels per unit the cells are drawn at.
+    density: f32,
     baseline: f32,
     slots: HashMap<(char, bool), u32>,
     /// RGBA, white with coverage alpha; `COLUMNS` slots wide.
@@ -33,8 +35,10 @@ pub struct MonoFont {
 }
 
 impl MonoFont {
-    /// The font at `size` pixels.
-    pub fn new(size: f32) -> Result<Self, String> {
+    /// The font at `size` units, drawn `density` pixels to a unit (1 where
+    /// a unit is a pixel).
+    pub fn new(size: f32, density: f32) -> Result<Self, String> {
+        let size = size * density;
         let mut engine = fonts::stack()
             .build("en-US")
             .map_err(|e| format!("fonts: {e}"))?;
@@ -50,6 +54,7 @@ impl MonoFont {
             raster: GlyphRasterizer::new(),
             size,
             cell: (advance.round().max(1.0) as u32, line.ceil().max(1.0) as u32),
+            density,
             baseline,
             slots: HashMap::new(),
             pixels: Vec::new(),
@@ -75,13 +80,12 @@ impl MonoFont {
         style
     }
 
-    /// Cell size in pixels (the code panels' `cell`).
+    /// Cell size in units (the code panels' `cell`).
     pub fn cell(&self) -> (f32, f32) {
-        (self.cell.0 as f32, self.cell.1 as f32)
-    }
-
-    pub fn size(&self) -> f32 {
-        self.size
+        (
+            self.cell.0 as f32 / self.density,
+            self.cell.1 as f32 / self.density,
+        )
     }
 
     /// The atlas slot of `c`, rasterizing it the first time.
@@ -166,9 +170,16 @@ impl MonoFont {
         }
     }
 
+    /// Frees the texture.
+    pub fn release(&mut self, textures: &mut Textures) {
+        if let Some(texture) = self.texture.take() {
+            textures.remove(texture);
+        }
+    }
+
     /// Draws `paint` (made by [`crate::code_panel::CodePanels`]).
     pub fn draw(&self, canvas: &mut Canvas, paint: &[CellPaint]) {
-        let (cw, ch) = (self.cell.0 as f32, self.cell.1 as f32);
+        let (cw, ch) = self.cell();
         for p in paint {
             match p {
                 CellPaint::Rect { rect, color } => {
@@ -199,8 +210,8 @@ impl MonoFont {
                         sprite.source = Some(Rect::new(
                             ((slot % COLUMNS) * self.cell.0) as f32,
                             ((slot / COLUMNS) * self.cell.1) as f32,
-                            cw,
-                            ch,
+                            self.cell.0 as f32,
+                            self.cell.1 as f32,
                         ));
                         sprite.tint = Color(*color);
                         canvas.sprite(sprite);
@@ -217,7 +228,7 @@ mod tests {
 
     #[test]
     fn rasterizes_ascii_into_cells() {
-        let mut font = MonoFont::new(13.0).unwrap();
+        let mut font = MonoFont::new(13.0, 1.0).unwrap();
         let (cw, ch) = font.cell();
         assert!((6.0..=10.0).contains(&cw), "cell width {cw}");
         assert!((14.0..=20.0).contains(&ch), "cell height {ch}");

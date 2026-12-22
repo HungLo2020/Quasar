@@ -45,7 +45,9 @@ The GPU adapter lives in `quasar-render-2d/text`; the widget adapter lives in
 - `GlyphRasterizer` / `GlyphAtlas` / `GlyphCache`: swash rasterization keyed by
   face, glyph, size, weight, cache flags and subpixel bins; shelf-packed pages;
   versioned dirty-page reporting.
-- `TextQuad`/`TextFrame`: renderer-neutral tinted atlas quads in physical pixels.
+- `TextQuad`/`TextFrame`: renderer-neutral tinted atlas quads in physical pixels, or
+  in layout units with `GlyphCache::set_density`, which draws glyphs finer for an
+  interface that is shown larger.
 - `FontData` license metadata so games can retain the notices they ship.
 
 ## Design choices

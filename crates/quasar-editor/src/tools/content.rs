@@ -189,7 +189,7 @@ fn place(editor: &mut Editor, args: &Value) -> Result<Value, String> {
         components.insert("Transform".into(), Value::Object(transform));
     }
     let string = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_owned);
-    let id = string("id").unwrap_or_else(|| editor.unused_id(kind, &[]));
+    let id = string("id").unwrap_or_else(|| editor.unused_id(kind));
     editor.act(EditorAction::NodeCreate {
         id: Some(id),
         parent: string("parent"),

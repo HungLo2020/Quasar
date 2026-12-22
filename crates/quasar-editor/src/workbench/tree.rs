@@ -42,12 +42,14 @@ pub(super) fn looks(
 ) -> (Vec<UiText>, Vec<ListRow>) {
     let state = editor.state();
     let nodes = xform::node_index(editor.scene());
+    let [selection, hidden, locked] =
+        [&state.selection, &state.hidden, &state.locked].map(|ids| crate::view::id_set(ids));
     let row = |r: &TreeRow| {
         let mut end = Vec::new();
-        if state.locked.contains(&r.id) {
+        if locked.contains(r.id.as_str()) {
             end.push(Icon::new("lock").sized(ICON));
         }
-        let hidden = state.hidden.contains(&r.id);
+        let hidden = hidden.contains(r.id.as_str());
         if hidden {
             end.push(Icon::new("hide").sized(ICON));
         }
@@ -56,7 +58,7 @@ pub(super) fn looks(
             indent: r.depth as f32 * INDENT,
             open: r.has_children.then_some(r.expanded),
             icon: icon.map(|name| Icon::new(name).sized(ICON)),
-            selected: state.selection.contains(&r.id),
+            selected: selection.contains(r.id.as_str()),
             color: (hidden || !r.matched).then_some(theme.dim_text),
             end,
         }
@@ -357,8 +359,10 @@ impl Workbench {
         if ids.is_empty() {
             items.push(paste.separated());
         } else {
-            let hide = !ids.iter().all(|id| state.hidden.contains(id));
-            let lock = !ids.iter().all(|id| state.locked.contains(id));
+            let [hidden, locked] =
+                [&state.hidden, &state.locked].map(|ids| crate::view::id_set(ids));
+            let hide = !ids.iter().all(|id| hidden.contains(id.as_str()));
+            let lock = !ids.iter().all(|id| locked.contains(id.as_str()));
             let hiding = EditorAction::NodeHide {
                 ids: None,
                 hidden: hide,

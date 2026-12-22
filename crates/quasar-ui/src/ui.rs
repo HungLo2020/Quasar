@@ -3750,11 +3750,11 @@ impl LayoutPass<'_> {
             ),
             Widget::Image { size, .. } => *size * self.scale,
             Widget::List { items, .. } => Vec2::new(
-                items
-                    .iter()
+                widest(items.iter().map(|text| self.ui.resolve_text(text)))
+                    .into_iter()
                     .map(|text| {
                         self.measure
-                            .measure_style(self.ui.resolve_text(text), crate::TextStyle::Body, font)
+                            .measure_style(text, crate::TextStyle::Body, font)
                             .x
                     })
                     .fold(180.0 * self.scale, f32::max),
@@ -3854,6 +3854,18 @@ fn fitting_columns(width: f32, min_width: f32, gap: f32) -> u32 {
     }
     // A little slack, so rounding never drops a column that fits exactly.
     (((width + gap + 0.01) / (min_width + gap)).floor() as u32).max(1)
+}
+
+/// The rows of a list worth measuring for its width: all of a short one, and
+/// the longest of a long one, which would take longer to measure than to show.
+fn widest<'a>(rows: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    const MEASURED: usize = 48;
+    let mut rows: Vec<&str> = rows.collect();
+    if rows.len() > MEASURED {
+        rows.select_nth_unstable_by_key(MEASURED, |r| std::cmp::Reverse(r.len()));
+        rows.truncate(MEASURED);
+    }
+    rows
 }
 
 /// The size a fixed or percent length resolves to before content is known;

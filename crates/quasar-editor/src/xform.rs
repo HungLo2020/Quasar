@@ -207,15 +207,6 @@ pub fn quat_from_euler_degrees(e: V3) -> Q {
     ))
 }
 
-/// A node's local transform, if it has a `Transform`.
-pub fn local(scene: &Scene, id: &str) -> Option<Xform> {
-    scene
-        .node(id)?
-        .components
-        .get(TRANSFORM)
-        .map(Xform::from_value)
-}
-
 /// World transforms of every node (identity for nodes without a
 /// `Transform`), composed through parents.
 pub fn world_transforms(scene: &Scene) -> BTreeMap<String, Xform> {
@@ -257,51 +248,85 @@ pub fn node_index(scene: &Scene) -> HashMap<&str, &Node> {
     scene.nodes.iter().map(|n| (n.id.as_str(), n)).collect()
 }
 
+/// Finds the nodes of a scene, and what is below them, for work on many
+/// nodes. For a few it searches the scene, which is quicker than an index.
+pub struct Finder<'a> {
+    scene: &'a Scene,
+    index: Option<HashMap<&'a str, &'a Node>>,
+    children: std::cell::OnceCell<HashMap<&'a str, Vec<&'a str>>>,
+}
+
+impl<'a> Finder<'a> {
+    /// For about `lookups` nodes.
+    pub fn new(scene: &'a Scene, lookups: usize) -> Self {
+        Self {
+            scene,
+            index: (lookups > 8).then(|| node_index(scene)),
+            children: Default::default(),
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&'a Node> {
+        match &self.index {
+            Some(index) => index.get(id).copied(),
+            None => self.scene.node(id),
+        }
+    }
+
+    /// A node's own transform, if it has one.
+    pub fn local(&self, id: &str) -> Option<Xform> {
+        let value = self.get(id)?.components.get(TRANSFORM)?;
+        Some(Xform::from_value(value))
+    }
+
+    /// The nodes below `id`, each after its parent.
+    pub fn below(&self, id: &str) -> Vec<String> {
+        let children = self.children.get_or_init(|| {
+            let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+            for node in &self.scene.nodes {
+                if let Some(parent) = &node.parent {
+                    children.entry(parent).or_default().push(&node.id);
+                }
+            }
+            children
+        });
+        let in_order = |id: &str| children.get(id).into_iter().flatten().rev().copied();
+        let mut out = Vec::new();
+        let mut next: Vec<&str> = in_order(id).collect();
+        while let Some(id) = next.pop() {
+            // Never more than there are, whatever the parents say.
+            if out.len() >= self.scene.nodes.len() {
+                break;
+            }
+            out.push(id.to_owned());
+            next.extend(in_order(id));
+        }
+        out
+    }
+}
+
 /// `ids` without those below another of them: what an action on all of them
 /// moves, copies or deletes once.
 pub fn roots_of(scene: &Scene, ids: &[String]) -> Vec<String> {
-    let inside = |id: &String| {
-        let mut above = scene.node(id).and_then(|n| n.parent.as_ref());
-        for _ in 0..256 {
-            match above {
-                Some(p) if ids.contains(p) => return true,
-                Some(p) => above = scene.node(p).and_then(|n| n.parent.as_ref()),
-                None => break,
-            }
-        }
-        false
+    let nodes = Finder::new(scene, ids.len());
+    let set = crate::view::id_set(ids);
+    let inside = |id: &str| {
+        let above = |id: &str| nodes.get(id).and_then(|n| n.parent.as_deref());
+        std::iter::successors(above(id), |p| above(p))
+            .take(256)
+            .any(|p| set.contains(p))
     };
     ids.iter().filter(|id| !inside(id)).cloned().collect()
 }
 
-/// The nodes below `id`, each after its parent.
-pub fn below(scene: &Scene, id: &str) -> Vec<String> {
-    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
-    for node in &scene.nodes {
-        if let Some(parent) = &node.parent {
-            children.entry(parent).or_default().push(&node.id);
-        }
-    }
-    let mut out = Vec::new();
-    let mut next = children.remove(id).unwrap_or_default();
-    next.reverse();
-    while let Some(id) = next.pop() {
-        out.push(id.to_owned());
-        next.extend(children.remove(id).unwrap_or_default().into_iter().rev());
-    }
-    out
-}
-
 /// The world transform of a node's parent (identity at the top level).
-pub fn parent_world(scene: &Scene, id: &str) -> Xform {
-    // Compose up the parent chain only (usually a few links, so a search
-    // per link beats indexing the whole scene).
+pub fn parent_world(nodes: &Finder<'_>, node: &Node) -> Xform {
     let mut chain = Vec::new();
-    let mut at = scene.node(id).and_then(|n| n.parent.as_deref());
+    let mut at = node.parent.as_deref();
     while let Some(p) = at
         && chain.len() < 256
     {
-        let Some(node) = scene.node(p) else { break };
+        let Some(node) = nodes.get(p) else { break };
         chain.push(node);
         at = node.parent.as_deref();
     }

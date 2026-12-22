@@ -436,7 +436,7 @@ pub fn click_action(picked: Option<String>, additive: bool) -> EditorAction {
 pub(crate) fn labels(labels: Vec<([f32; 2], String, bool)>, out: &mut Vec<ViewPaint>) {
     let mut placed: Vec<[f32; 4]> = Vec::new();
     let mut shown = Vec::new();
-    for (at, text, selected) in labels.into_iter().rev() {
+    for (at, text, selected) in labels.into_iter().rev().take(MAX_LABELS) {
         let w = text.chars().count() as f32 * LABEL_CHAR + 4.0;
         let spot = (0..3)
             .map(|k| [at[0] + 10.0, at[1] - 4.0 + k as f32 * LABEL_LINE])
@@ -478,6 +478,13 @@ pub(crate) fn tag(at: [f32; 2], text: &str, color: Rgba) -> [ViewPaint; 2] {
 /// small font), for keeping labels apart.
 const LABEL_CHAR: f32 = 6.0;
 const LABEL_LINE: f32 = 13.0;
+/// How many nodes, nearest first, may have a label: more would hide the scene.
+const MAX_LABELS: usize = 400;
+
+/// The ids to look up many times.
+pub(crate) fn id_set(ids: &[String]) -> std::collections::HashSet<&str> {
+    ids.iter().map(String::as_str).collect()
+}
 
 fn overlaps(a: &[f32; 4], b: &[f32; 4]) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
@@ -523,10 +530,11 @@ impl Gizmo {
         if state.play.mode != crate::PlayMode::Stopped {
             return None;
         }
+        let locked = id_set(&state.locked);
         let ids: Vec<String> = state
             .selection
             .iter()
-            .filter(|id| world.contains_key(*id) && !state.locked.contains(id))
+            .filter(|id| world.contains_key(*id) && !locked.contains(id.as_str()))
             .cloned()
             .collect();
         let primary = world.get(ids.last()?)?;
@@ -884,15 +892,19 @@ pub fn preview(
     else {
         return out;
     };
+    let nodes = xform::Finder::new(scene, ids.len());
     for id in xform::roots_of(scene, ids) {
-        let parent = xform::parent_world(scene, &id);
-        let mut own = xform::local(scene, &id).unwrap_or_default();
+        let Some(node) = nodes.get(&id) else {
+            continue;
+        };
+        let parent = xform::parent_world(&nodes, node);
+        let mut own = nodes.local(&id).unwrap_or_default();
         action.transform(&mut own, &parent);
         let mut moved = BTreeMap::from([(id.clone(), parent.then(&own))]);
-        for below in xform::below(scene, &id) {
-            let above = scene.node(&below).and_then(|n| n.parent.as_ref());
+        for below in nodes.below(&id) {
+            let above = nodes.get(&below).and_then(|n| n.parent.as_ref());
             let above = above.and_then(|p| moved.get(p)).copied();
-            let own = xform::local(scene, &below).unwrap_or_default();
+            let own = nodes.local(&below).unwrap_or_default();
             moved.insert(below, above.unwrap_or_default().then(&own));
         }
         for (id, x) in moved {

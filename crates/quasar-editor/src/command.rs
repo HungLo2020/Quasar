@@ -1,9 +1,10 @@
 //! Edit commands and the undoable editing session.
 use crate::schema::Schema;
+use crate::xform::Finder;
 use quasar_scene::{AssetResolver, Instance, Node, Scene, SceneError, asset_refs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::fmt;
 
 /// One scene edit. The editor shell, the command line and remote control
@@ -30,11 +31,12 @@ pub enum EditCommand {
         #[serde(default)]
         parent: Option<String>,
     },
-    /// Puts a node, with everything under it, right before the node `before`
-    /// in the document, or (`None`) after everything else under its parent.
-    /// Nodes of one parent are listed in this order.
+    /// Puts nodes of one parent, with everything under them, right before the
+    /// node `before` in the document, or (`None`) after everything else under
+    /// their parent. They keep the order they have. Nodes of one parent are
+    /// listed in this order.
     Order {
-        id: String,
+        ids: Vec<String>,
         #[serde(default)]
         before: Option<String>,
     },
@@ -98,10 +100,16 @@ impl EditCommand {
                 Some(p) => format!("Move {id} under {p}"),
                 None => format!("Move {id} to the top level"),
             },
-            Self::Order { id, before } => match before {
-                Some(other) => format!("Put {id} before {other}"),
-                None => format!("Put {id} last"),
-            },
+            Self::Order { ids, before } => {
+                let what = match ids.as_slice() {
+                    [one] => one.clone(),
+                    many => format!("{} nodes", many.len()),
+                };
+                match before {
+                    Some(other) => format!("Put {what} before {other}"),
+                    None => format!("Put {what} last"),
+                }
+            }
             Self::SetId { id, to } => format!("Rename {id} to {to}"),
             Self::Rename { id, name } => format!("Rename {id} to \"{name}\""),
             Self::SetComponent { id, component, .. } => format!("Set {component} on {id}"),
@@ -220,7 +228,8 @@ enum Restore {
     Remove(usize),
     /// Put removed nodes back at their indices (ascending).
     Insert(Vec<(usize, Node)>),
-    /// Put every node back at the index it had.
+    /// Put the nodes at the indices that these cover back at the index each
+    /// had.
     Order(Vec<usize>),
     /// Give the node at this index its ID back.
     Id(usize, String),
@@ -250,6 +259,11 @@ pub struct EditSession {
     /// whether it changed the hierarchy (then the whole scene is).
     touched: Vec<usize>,
     structural: bool,
+    /// Where the last node was found: the commands of a batch mostly go
+    /// through the scene in order.
+    near: usize,
+    /// Every node's ID while a long batch runs, which looks up many.
+    ids: Option<HashSet<String>>,
     /// A command that is only tried: how to take it back, and the revision
     /// before it.
     trial: Option<(Restore, u64)>,
@@ -284,6 +298,8 @@ impl EditSession {
             deferring: false,
             touched: Vec::new(),
             structural: false,
+            near: 0,
+            ids: None,
             trial: None,
         };
         session.validate()?;
@@ -441,17 +457,24 @@ impl EditSession {
                 self.scene.nodes.remove(index);
             }
             Restore::Insert(nodes) => {
+                // Each at the index it had, in one pass over the scene.
+                let mut kept = std::mem::take(&mut self.scene.nodes).into_iter();
+                let mut all = Vec::with_capacity(kept.len() + nodes.len());
                 for (index, node) in nodes {
-                    self.scene.nodes.insert(index, node);
+                    all.extend(kept.by_ref().take(index - all.len()));
+                    all.push(node);
                 }
+                all.extend(kept);
+                self.scene.nodes = all;
             }
             Restore::Order(places) => {
-                let mut nodes: Vec<_> =
-                    places.into_iter().zip(self.scene.nodes.drain(..)).collect();
-                nodes.sort_unstable_by_key(|(place, _)| *place);
-                self.scene
-                    .nodes
-                    .extend(nodes.into_iter().map(|(_, node)| node));
+                if let Some(start) = places.iter().min().copied() {
+                    let part = &mut self.scene.nodes[start..start + places.len()];
+                    let mut nodes: Vec<_> = part.iter_mut().map(std::mem::take).collect();
+                    for (place, node) in places.iter().zip(&mut nodes) {
+                        part[place - start] = std::mem::take(node);
+                    }
+                }
             }
             Restore::Id(index, old) => self.set_id(index, old),
             Restore::Node(index, node) => self.scene.nodes[index] = node,
@@ -466,15 +489,21 @@ impl EditSession {
         }
     }
 
-    fn index(&self, id: &str) -> Result<usize, EditError> {
-        self.scene
-            .nodes
+    fn index(&mut self, id: &str) -> Result<usize, EditError> {
+        let nodes = &self.scene.nodes;
+        let (before, after) = nodes.split_at(self.near.min(nodes.len()));
+        let found = after
             .iter()
             .position(|n| n.id == id)
-            .ok_or_else(|| EditError::NoNode(id.to_owned()))
+            .map(|i| i + before.len())
+            .or_else(|| before.iter().position(|n| n.id == id))
+            .ok_or_else(|| EditError::NoNode(id.to_owned()))?;
+        self.near = found;
+        Ok(found)
     }
 
     fn set_id(&mut self, index: usize, id: String) {
+        self.ids = None;
         let old = std::mem::replace(&mut self.scene.nodes[index].id, id.clone());
         for node in &mut self.scene.nodes {
             if node.parent.as_ref() == Some(&old) {
@@ -580,6 +609,50 @@ impl EditSession {
         }
     }
 
+    /// Removes nodes with everything below them, as if one after the other.
+    fn remove_nodes(&mut self, ids: &[&str]) -> Result<Restore, EditError> {
+        self.structural = true;
+        let mut below: std::collections::HashMap<&str, Vec<&str>> = Default::default();
+        let mut exist = HashSet::new();
+        for n in &self.scene.nodes {
+            exist.insert(n.id.as_str());
+            if let Some(p) = &n.parent {
+                below.entry(p).or_default().push(&n.id);
+            }
+        }
+        let mut doomed: HashSet<&str> = HashSet::new();
+        for id in ids {
+            // Gone with a node before it, or never there.
+            if !exist.contains(id) || doomed.contains(id) {
+                return Err(EditError::NoNode((*id).to_owned()));
+            }
+            let mut next = vec![*id];
+            while let Some(id) = next.pop() {
+                if let Some(id) = exist.get(id)
+                    && doomed.insert(id)
+                {
+                    next.extend(below.get(id).into_iter().flatten());
+                }
+            }
+        }
+        let doomed: HashSet<String> = doomed.into_iter().map(str::to_owned).collect();
+        let mut removed = Vec::with_capacity(doomed.len());
+        let mut kept = Vec::with_capacity(self.scene.nodes.len() - doomed.len());
+        let nodes = std::mem::take(&mut self.scene.nodes);
+        for (i, n) in nodes.into_iter().enumerate() {
+            if doomed.contains(&n.id) {
+                removed.push((i, n));
+            } else {
+                kept.push(n);
+            }
+        }
+        self.scene.nodes = kept;
+        if let Some(ids) = &mut self.ids {
+            ids.retain(|id| !doomed.contains(id));
+        }
+        Ok(Restore::Insert(removed))
+    }
+
     fn apply_inner(&mut self, command: &EditCommand) -> Result<Restore, EditError> {
         match command {
             EditCommand::Batch { commands } => {
@@ -590,11 +663,30 @@ impl EditSession {
                 if !outer {
                     self.touched.clear();
                     self.structural = false;
+                    if commands.len() > 16 {
+                        let ids = self.scene.nodes.iter().map(|n| n.id.clone());
+                        self.ids = Some(ids.collect());
+                    }
                 }
                 let mut done = Vec::with_capacity(commands.len());
                 let mut failed = None;
-                for c in commands {
-                    match self.apply_inner(c) {
+                let mut rest = commands.as_slice();
+                while let Some(c) = rest.first() {
+                    // Removals that follow each other are done together.
+                    let removed: Vec<&str> = rest
+                        .iter()
+                        .map_while(|c| match c {
+                            EditCommand::RemoveNode { id } => Some(id.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    rest = &rest[removed.len().max(1)..];
+                    let applied = if removed.is_empty() {
+                        self.apply_inner(c)
+                    } else {
+                        self.remove_nodes(&removed)
+                    };
+                    match applied {
                         Ok(r) => done.push(r),
                         Err(e) => {
                             failed = Some(e);
@@ -603,6 +695,9 @@ impl EditSession {
                     }
                 }
                 self.deferring = outer;
+                if !outer {
+                    self.ids = None;
+                }
                 if failed.is_none() && !outer {
                     let checked = if self.structural {
                         self.validate()
@@ -627,7 +722,11 @@ impl EditSession {
             }
             EditCommand::AddNode { id, parent, name } => {
                 self.structural = true;
-                if id.is_empty() || id.contains(['/', ':']) || self.scene.node(id).is_some() {
+                let taken = match &self.ids {
+                    Some(ids) => ids.contains(id),
+                    None => self.scene.node(id).is_some(),
+                };
+                if id.is_empty() || id.contains(['/', ':']) || taken {
                     return Err(EditError::BadId(id.clone()));
                 }
                 if let Some(p) = parent {
@@ -639,40 +738,13 @@ impl EditSession {
                     name: name.clone(),
                     ..Node::default()
                 });
-                Ok(Restore::Remove(self.scene.nodes.len() - 1))
-            }
-            EditCommand::RemoveNode { id } => {
-                self.structural = true;
-                self.index(id)?;
-                let mut doomed = vec![id.clone()];
-                // Descendants, in any document order.
-                loop {
-                    let more: Vec<String> = self
-                        .scene
-                        .nodes
-                        .iter()
-                        .filter(|n| {
-                            !doomed.contains(&n.id)
-                                && n.parent.as_ref().is_some_and(|p| doomed.contains(p))
-                        })
-                        .map(|n| n.id.clone())
-                        .collect();
-                    if more.is_empty() {
-                        break;
-                    }
-                    doomed.extend(more);
+                self.near = self.scene.nodes.len() - 1;
+                if let Some(ids) = &mut self.ids {
+                    ids.insert(id.clone());
                 }
-                let removed: Vec<(usize, Node)> = self
-                    .scene
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, n)| doomed.contains(&n.id))
-                    .map(|(i, n)| (i, n.clone()))
-                    .collect();
-                self.scene.nodes.retain(|n| !doomed.contains(&n.id));
-                Ok(Restore::Insert(removed))
+                Ok(Restore::Remove(self.near))
             }
+            EditCommand::RemoveNode { id } => self.remove_nodes(&[id]),
             EditCommand::Reparent { id, parent } => {
                 if let Some(p) = parent {
                     self.index(p)?;
@@ -683,28 +755,36 @@ impl EditSession {
                     Ok(())
                 })
             }
-            EditCommand::Order { id, before } => {
+            EditCommand::Order { ids, before } => {
                 self.structural = true;
-                let index = self.index(id)?;
-                let mut moved = crate::xform::below(&self.scene, id);
-                moved.push(id.clone());
-                let moved: BTreeSet<String> = moved.into_iter().collect();
-                let end = match before {
-                    Some(other) if moved.contains(other) => {
-                        let text = format!("'{id}' can't go before '{other}', which is in it");
+                let Some(first) = ids.first() else {
+                    return Err(EditError::Invalid("no nodes to put in order".into()));
+                };
+                let parent = {
+                    let index = self.index(first)?;
+                    self.scene.nodes[index].parent.clone()
+                };
+                let nodes = Finder::new(&self.scene, ids.len());
+                let mut moved: HashSet<String> = ids.iter().cloned().collect();
+                for id in ids {
+                    if nodes.get(id).is_none() {
+                        return Err(EditError::NoNode(id.clone()));
+                    }
+                    moved.extend(nodes.below(id));
+                }
+                let end = match (before, parent) {
+                    (Some(other), _) if moved.contains(other) => {
+                        let text = format!("can't go before '{other}', which moves too");
                         return Err(EditError::Invalid(text));
                     }
-                    Some(other) => self.index(other)?,
-                    None => match self.scene.nodes[index].parent.clone() {
-                        Some(parent) => {
-                            let mut near = crate::xform::below(&self.scene, &parent);
-                            near.push(parent);
-                            let near: BTreeSet<String> = near.into_iter().collect();
-                            let last = self.scene.nodes.iter().rposition(|n| near.contains(&n.id));
-                            last.map_or(0, |last| last + 1)
-                        }
-                        None => self.scene.nodes.len(),
-                    },
+                    (Some(other), _) => self.index(other)?,
+                    (None, Some(parent)) => {
+                        let mut near: HashSet<String> = nodes.below(&parent).into_iter().collect();
+                        near.insert(parent);
+                        let last = self.scene.nodes.iter().rposition(|n| near.contains(&n.id));
+                        last.map_or(0, |last| last + 1)
+                    }
+                    (None, None) => self.scene.nodes.len(),
                 };
                 let (mut head, mut block, mut tail) = (Vec::new(), Vec::new(), Vec::new());
                 for (i, node) in self.scene.nodes.drain(..).enumerate() {
@@ -714,9 +794,15 @@ impl EditSession {
                         (_, false) => tail.push((i, node)),
                     }
                 }
-                let (places, nodes) = head.into_iter().chain(block).chain(tail).unzip();
+                let (places, nodes): (Vec<usize>, _) =
+                    head.into_iter().chain(block).chain(tail).unzip();
                 self.scene.nodes = nodes;
-                Ok(Restore::Order(places))
+                // Only the part that changed.
+                let same = |(at, place): &(usize, &usize)| at == *place;
+                let start = places.iter().enumerate().take_while(same).count();
+                let rest = places.iter().enumerate().skip(start).rev();
+                let end = places.len() - rest.take_while(same).count();
+                Ok(Restore::Order(places[start..end].to_vec()))
             }
             EditCommand::SetId { id, to } => {
                 self.structural = true;

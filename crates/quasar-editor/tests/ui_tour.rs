@@ -138,6 +138,7 @@ impl Tour {
             &mut self.bench,
             &self.editor,
             SIZE,
+            1.0,
             &path,
             &Default::default(),
         )

@@ -26,6 +26,12 @@ impl TextViewPainter {
         })
     }
 
+    /// Target pixels per unit of the canvas, for a canvas with a projection
+    /// (see [`GlyphCache::set_density`]), so that the text stays sharp.
+    pub fn set_density(&mut self, density: f32) {
+        self.glyphs.set_density(density);
+    }
+
     /// Draws new glyphs into the textures. Call once a frame, before
     /// drawing.
     pub fn prepare(

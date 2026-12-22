@@ -12,6 +12,7 @@
 //! | `first_frame_ms` | under 1.5 s | making the editor on a 10,000-node scene and its first workbench frame |
 //! | `idle_frame_ms`, `idle_redraws` | near zero, 0 | 300 workbench frames with no input, counted through [`RedrawGate`] |
 //! | `overlay_ms` | under 1 ms | building the viewport overlays (grid, links, markers, gizmo, tool paint) for 1,000 shown nodes |
+//! | `everything_ms` | under 1 s | the slowest of: select all, move, duplicate, delete and their undos, for every node of a 10,000-node scene, each with the frame and overlays after it |
 //! | `play_enter_ms` | under 200 ms | `play` on a 10,000-node scene, slowest of three (only when the editor has a play host) |
 //!
 //! The window adds GPU work on top of these; it draws only when
@@ -171,6 +172,37 @@ pub fn run(make: &dyn Fn(Scene) -> Result<Editor, String>) -> Result<Vec<(String
             times.push(t);
         }
         put("overlay_ms", p99(times));
+    }
+
+    // Doing something to everything in a 10,000-node scene.
+    {
+        let mut editor = make(scene(10_000))?;
+        let mut bench = Workbench::default();
+        frame(&mut bench, &mut editor, &UiInput::default());
+        let mut worst = 0.0f64;
+        for (action, args) in [
+            ("select.all", json!({})),
+            ("transform.translate", json!({"delta": [0.0, 1.0, 0.0]})),
+            ("undo", json!({})),
+            ("node.duplicate", json!({})),
+            ("undo", json!({})),
+            ("select.all", json!({})),
+            ("node.delete", json!({})),
+            ("undo", json!({})),
+        ] {
+            let (r, t) = timed(|| {
+                let r = editor.perform(ActionRequest::new(action, args));
+                frame(&mut bench, &mut editor, &UiInput::default());
+                if let Some(view) = bench.view(&editor) {
+                    let world = bench.world(&editor);
+                    std::hint::black_box(crate::view::paint(&editor, &view, &world, None));
+                }
+                r
+            });
+            r?;
+            worst = worst.max(t);
+        }
+        put("everything_ms", ms(worst));
     }
 
     // Scrolling the tree of a 100,000-node scene.

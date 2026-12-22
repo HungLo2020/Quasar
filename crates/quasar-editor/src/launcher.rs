@@ -2,15 +2,18 @@
 //! outside a project. It lists recent projects, makes new ones from the
 //! game template ([`crate::newproject`]) and opens a project by building
 //! its own editor (`cargo build -p <name>-editor`, with Cargo's progress
-//! shown) and starting it.
+//! shown) and starting it. The launcher closes when that editor's window is
+//! open; an editor that stops before says here why.
 //!
 //! Everything it does has a command line too, for scripts and agents:
 //! `quasar-editor new PATH`, `quasar-editor open PATH` and
 //! `quasar-editor projects`.
-use crate::newproject::{self, BuildEvent, EditorBuild, NewProject, QuasarSource, RecentProjects};
+use crate::newproject::{
+    self, BuildEvent, EditorBuild, NewProject, QuasarSource, RecentProjects, StartedEditor, Starter,
+};
 use quasar_ui::{
-    ActionId, Edges, Layer, LayoutItem, Length, NodeId, PanelLayout, Rect, StackDirection,
-    TextMeasure, TextStyle, Ui, UiEvent, UiInput, UiText, Widget,
+    ActionId, Edges, Layer, LayoutItem, Length, NodeId, NodeStyle, PanelLayout, Rect,
+    StackDirection, TextMeasure, TextStyle, Ui, UiEvent, UiInput, UiText, Widget,
 };
 use std::path::{Path, PathBuf};
 
@@ -28,8 +31,12 @@ const REMOVE: ActionId = ActionId::new(2);
 const CREATE: ActionId = ActionId::new(3);
 const OPEN_FOLDER: ActionId = ActionId::new(4);
 const CANCEL: ActionId = ActionId::new(5);
+/// Choosing `Starter::ALL[i]` is this plus `i`.
+const STARTER: u64 = 10;
 /// Lines of Cargo output shown.
 const LOG_LINES: usize = 10;
+/// Where Rust is to be had.
+const RUST_PAGE: &str = "https://rustup.rs";
 
 #[derive(Default)]
 struct Parts {
@@ -39,6 +46,7 @@ struct Parts {
     source: Option<NodeId>,
     open_path: Option<NodeId>,
     status: Option<NodeId>,
+    bar: Option<NodeId>,
     /// What Create will make (package name and folder).
     plan: Option<NodeId>,
     log: Vec<NodeId>,
@@ -59,11 +67,19 @@ pub struct Launcher {
     pub open_path: String,
     pub status: String,
     pub log: Vec<String>,
-    /// Crates compiled so far by the running build.
-    compiled: usize,
+    /// What a new project starts as.
+    pub kind: Starter,
+    /// The status is about something that went wrong.
+    failed: bool,
+    /// Crates done and all of them, of the running build.
+    progress: (usize, usize),
     build: Option<EditorBuild>,
-    /// The editor that was built and should start (the window then closes).
-    pub launch: Option<(PathBuf, PathBuf)>,
+    /// The editor that was built and is opening its window.
+    starting: Option<StartedEditor>,
+    /// Its window is open: the launcher is done.
+    done: bool,
+    /// What the Rust compiler calls itself, or what is wrong with it.
+    rust: Result<String, String>,
     ui: Ui,
     parts: Parts,
     /// The system clipboard for the text fields.
@@ -128,6 +144,31 @@ fn expand(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+/// The Rust there is (`1.97.0`), or what to tell a person without one.
+fn find_rust() -> Result<String, String> {
+    let get = |text: &str| -> Option<(u32, u32)> {
+        let mut parts = text.split('.').map(|p| p.parse().ok());
+        Some((parts.next()??, parts.next()??))
+    };
+    let out = std::process::Command::new("cargo")
+        .arg("--version")
+        .output()
+        .map_err(|_| {
+            format!(
+                "Rust is not installed, and Quasar builds games with it: get it at {RUST_PAGE}, then start this again"
+            )
+        })?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let version = text.split_whitespace().nth(1).unwrap_or_default();
+    let needed = env!("CARGO_PKG_RUST_VERSION");
+    if get(version) < get(needed) {
+        return Err(format!(
+            "Rust {version} is too old, Quasar needs {needed}: run `rustup update`, then start this again"
+        ));
+    }
+    Ok(version.to_owned())
+}
+
 /// Reads the Quasar field: empty is this release, an existing folder a
 /// local checkout, `v1.2.3` a tag, anything else a branch.
 pub fn parse_source(text: &str) -> QuasarSource {
@@ -138,6 +179,10 @@ pub fn parse_source(text: &str) -> QuasarSource {
     let path = expand(text);
     if path.join("crates/quasar").is_dir() {
         return QuasarSource::Path(std::fs::canonicalize(&path).unwrap_or(path));
+    }
+    // Meant as a folder, so making the project says there is no Quasar in it.
+    if text.starts_with(['/', '~', '.', '\\']) || Path::new(text).is_absolute() {
+        return QuasarSource::Path(path);
     }
     let tag = text
         .strip_prefix('v')
@@ -160,7 +205,7 @@ fn tilde(path: &Path) -> String {
 }
 
 /// A project's name: `name` in its `quasar.toml`, else the folder's.
-fn project_name(root: &Path) -> String {
+pub(crate) fn project_name(root: &Path) -> String {
     crate::Project::load(root)
         .ok()
         .map(|p| p.name)
@@ -189,9 +234,13 @@ impl Launcher {
             open_path: String::new(),
             status: "Make a game project, or open one".into(),
             log: Vec::new(),
-            compiled: 0,
+            kind: Starter::default(),
+            failed: false,
+            progress: (0, 0),
             build: None,
-            launch: None,
+            starting: None,
+            done: false,
+            rust: find_rust(),
             ui: Ui::new(crate::workbench::editor_theme()),
             parts: Parts::default(),
             clipboard: None,
@@ -204,9 +253,15 @@ impl Launcher {
         &self.ui
     }
 
-    /// Whether an editor build is running.
-    pub fn building(&self) -> bool {
-        self.build.is_some()
+    /// Whether an editor builds or starts.
+    pub fn is_busy(&self) -> bool {
+        self.build.is_some() || self.starting.is_some()
+    }
+
+    fn fail(&mut self, status: String) {
+        self.status = status;
+        self.failed = true;
+        self.generation += 1;
     }
 
     fn save_list(&mut self) {
@@ -228,7 +283,7 @@ impl Launcher {
             name: Some(self.name.trim().to_owned()).filter(|n| !n.is_empty()),
             quasar: Some(parse_source(&self.source)),
             no_git: false,
-            kind: newproject::Starter::default(),
+            kind: self.kind,
         })?;
         self.recent.touch(&made.root);
         self.selected = 0;
@@ -274,9 +329,10 @@ impl Launcher {
 
     /// Starts building the project at `root`'s editor; it opens when built.
     pub fn open(&mut self, root: &Path) -> Result<(), String> {
-        if self.build.is_some() {
-            return Err("an editor is already building".into());
+        if self.is_busy() {
+            return Err("another project is opening already".into());
         }
+        self.rust.clone()?;
         let root = std::fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
         if !newproject::is_project(&root) {
             return Err(format!(
@@ -289,50 +345,81 @@ impl Launcher {
         self.selected = 0;
         self.save_list();
         self.log.clear();
-        self.compiled = 0;
-        self.status = format!(
-            "building {}'s editor (the first build takes a few minutes)",
-            project_name(&root)
-        );
+        self.progress = (0, 0);
+        self.status = format!("Opening {}: getting ready to build it", project_name(&root));
         self.generation += 1;
         Ok(())
     }
 
-    /// Reads the build's progress.
+    /// Reads how the build and the start of the editor are getting on.
     pub fn poll(&mut self) {
-        let Some(build) = self.build.as_mut() else {
+        if let Some(editor) = &mut self.starting {
+            match editor.poll() {
+                Ok(open) => self.done = open,
+                Err(said) => {
+                    self.log.extend(said.lines().map(str::to_owned));
+                    self.starting = None;
+                    self.fail("The project's editor stopped as it started; this is why:".into());
+                }
+            }
+        }
+        let Some(build) = &mut self.build else {
             return;
         };
+        let name = project_name(&build.root);
         for event in build.poll() {
             match event {
                 BuildEvent::Line(line) => {
-                    if line.trim_start().starts_with("Compiling ") {
-                        self.compiled += 1;
-                        self.status = format!(
-                            "building {}'s editor: {} crates compiled (the first build takes a few minutes)",
-                            project_name(&build.root),
-                            self.compiled
-                        );
+                    if line.contains("Blocking waiting") {
+                        self.status = format!("Opening {name}: another build has to end first");
                     }
                     self.log.push(line);
                     let extra = self.log.len().saturating_sub(200);
                     self.log.drain(..extra);
                 }
-                BuildEvent::Built(exe) => {
-                    self.status = "starting the editor".into();
-                    self.launch = Some((exe, build.root.clone()));
+                BuildEvent::Progress { done, total } => {
+                    // Asks of the build only what is not there yet.
+                    let first = if total > 100 {
+                        " (once: the next time, and the next project, take seconds)"
+                    } else {
+                        ""
+                    };
+                    self.progress = (done, total);
+                    self.status = format!("Building {name}: {done} of {total}{first}");
                 }
-                BuildEvent::Failed(e) => self.status = e,
+                BuildEvent::Built(exe) => {
+                    let started = StartedEditor::start(&exe, &build.root);
+                    self.build = None;
+                    self.generation += 1;
+                    match started {
+                        Ok(editor) => {
+                            self.starting = Some(editor);
+                            self.status = format!("Opening {name}");
+                        }
+                        Err(e) => self.fail(e),
+                    }
+                    return;
+                }
+                BuildEvent::Failed { problems, .. } => {
+                    self.build = None;
+                    if !problems.is_empty() {
+                        self.log
+                            .retain(|l| !l.starts_with("error: could not compile"));
+                    }
+                    // The errors are what matters, not the crates after them.
+                    if let Some(i) = self.log.iter().position(|l| l.starts_with("error")) {
+                        self.log.drain(..i);
+                        self.log.truncate(LOG_LINES);
+                    }
+                    self.fail(format!("{name} did not build; this is why:"));
+                    return;
+                }
             }
-        }
-        if self.launch.is_some() || self.status.contains("fail") || self.status.contains("did not")
-        {
-            self.build = None;
-            self.generation += 1;
         }
     }
 
     fn act(&mut self, action: ActionId) {
+        self.failed = false;
         let result = match action {
             OPEN_SELECTED => match self.recent.projects.get(self.selected).cloned() {
                 Some(root) => self.open(&root),
@@ -366,10 +453,16 @@ impl Launcher {
                 }
                 Ok(())
             }
-            _ => Ok(()),
+            other => {
+                let i = other.0.checked_sub(STARTER).map(|i| i as usize);
+                if let Some(kind) = i.and_then(|i| Starter::ALL.get(i)) {
+                    self.kind = *kind;
+                }
+                Ok(())
+            }
         };
         if let Err(e) = result {
-            self.status = e;
+            self.fail(e);
         }
         self.generation += 1;
     }
@@ -429,7 +522,7 @@ impl Launcher {
         self.poll();
         self.ensure_built(rect, measure);
         self.refresh_text();
-        self.launch.is_some()
+        self.done
     }
 
     /// Changes when the window should draw again.
@@ -438,6 +531,7 @@ impl Launcher {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.generation.hash(&mut h);
         self.status.hash(&mut h);
+        self.progress.hash(&mut h);
         self.folder.hash(&mut h);
         self.name.hash(&mut h);
         self.log.len().hash(&mut h);
@@ -451,6 +545,11 @@ impl Launcher {
         }
         if let Some(plan) = self.parts.plan {
             let _ = self.ui.set_text(plan, UiText::literal(self.plan_text()));
+        }
+        if let Some(bar) = self.parts.bar {
+            let (done, total) = self.progress;
+            let part = (total > 0).then(|| done as f32 / total as f32);
+            let _ = self.ui.set_progress(bar, part);
         }
         let start = self.log.len().saturating_sub(LOG_LINES);
         for (i, node) in self.parts.log.iter().enumerate() {
@@ -467,65 +566,81 @@ impl Launcher {
         if self.built == Some(key) {
             return;
         }
-        self.build_ui();
+        let old = self.build_ui();
+        // A new project starts with its name.
+        if self.built.is_none() && self.recent.projects.is_empty() {
+            self.ui.focus(self.parts.name);
+        } else {
+            self.ui.carry_from(&old);
+        }
         self.built = Some(key);
         self.ui.layout(rect, 1.0, Edges::ZERO, measure);
         self.refresh_text();
     }
 
-    fn build_ui(&mut self) {
+    /// Builds the window's content; the one from before.
+    fn build_ui(&mut self) -> Ui {
         use StackDirection::{Horizontal, Vertical};
         let theme = crate::workbench::editor_theme();
-        let r = theme.row_height.max(24.0);
-        let mut ui = Ui::new(theme);
+        let r = theme.row_height.max(28.0);
+        let mut ui = Ui::new(theme.clone());
         let mut parts = Parts::default();
         let root = ui.add_root(
-            panel(Vertical, 10.0, Edges::all(18.0)),
+            panel(Vertical, 14.0, Edges::all(20.0)),
             LayoutItem::fill(),
             Layer::Normal,
             false,
         );
+        let _ = ui.set_style(root, Some(NodeStyle::filled(theme.background)));
         let add = |ui: &mut Ui, parent: NodeId, w: Widget, item: LayoutItem| {
             ui.add_child(parent, w, item).expect("launcher parent")
         };
-        let head = add(
-            &mut ui,
-            root,
-            panel(Horizontal, 10.0, Edges::ZERO),
-            row(r + 6.0),
-        );
-        add(
+        // A panel only for its layout.
+        let group = |ui: &mut Ui, parent: NodeId, gap: f32, item: LayoutItem| {
+            let node = add(ui, parent, panel(Horizontal, gap, Edges::ZERO), item);
+            let _ = ui.set_style(node, Some(NodeStyle::transparent()));
+            node
+        };
+        let card = |ui: &mut Ui, parent: NodeId, item: LayoutItem| {
+            let node = add(ui, parent, panel(Vertical, 8.0, Edges::all(16.0)), item);
+            let _ = ui.set_style(node, Some(NodeStyle::filled(theme.panel).with_radius(8.0)));
+            node
+        };
+        let centred = |item: LayoutItem| item.with_align(quasar_ui::Align::Center);
+        let head = group(&mut ui, root, 10.0, row(r));
+        let title = add(
             &mut ui,
             head,
             label("Quasar", TextStyle::Heading),
-            LayoutItem::auto().with_align(quasar_ui::Align::Center),
+            centred(LayoutItem::auto()),
         );
+        let _ = ui.set_text_size(title, Some(22.0));
         add(
             &mut ui,
             head,
-            label(
-                &format!("{} · project launcher", env!("CARGO_PKG_VERSION")),
-                TextStyle::Dim,
-            ),
-            LayoutItem::fill().with_align(quasar_ui::Align::Center),
+            label(env!("CARGO_PKG_VERSION"), TextStyle::Dim),
+            centred(LayoutItem::auto()),
         );
-        let body = add(
-            &mut ui,
-            root,
-            panel(Horizontal, 18.0, Edges::ZERO),
-            LayoutItem::size(Length::Fill, Length::Fill),
-        );
+        add(&mut ui, head, Widget::Spacer, LayoutItem::fill());
+        match &self.rust {
+            Ok(version) => {
+                let text = format!("Rust {version}");
+                let item = centred(LayoutItem::auto());
+                add(&mut ui, head, label(&text, TextStyle::Dim), item);
+            }
+            Err(e) => {
+                let item = centred(LayoutItem::auto());
+                let node = add(&mut ui, head, label(e, TextStyle::Body), item);
+                let _ = ui.set_text_color(node, Some(PROBLEM));
+            }
+        }
+        let body = group(&mut ui, root, 14.0, LayoutItem::fill());
         // Recent projects and opening a folder.
-        let left = add(
-            &mut ui,
-            body,
-            panel(Vertical, 6.0, Edges::ZERO),
-            LayoutItem::size(Length::Fill, Length::Fill),
-        );
+        let left = card(&mut ui, body, LayoutItem::fill());
         add(
             &mut ui,
             left,
-            label("Recent projects (double-click to open)", TextStyle::Body),
+            label("Your projects", TextStyle::Heading),
             row(r),
         );
         let items: Vec<UiText> = self
@@ -536,164 +651,149 @@ impl Launcher {
                 let missing = if newproject::is_project(p) {
                     ""
                 } else {
-                    "  (missing)"
+                    "  (not there any more)"
                 };
                 UiText::literal(format!("{}   {}{missing}", project_name(p), tilde(p)))
             })
             .collect();
         let empty = items.is_empty();
-        let list = add(
-            &mut ui,
-            left,
-            Widget::List {
-                items: if empty {
-                    vec![UiText::literal("No projects yet: make one on the right.")]
-                } else {
-                    items
-                },
-                selected: if empty { usize::MAX } else { self.selected },
+        if empty {
+            let text = "None yet. Make one on the right, or open a folder that has one below.";
+            let hint = Widget::wrapped_label(UiText::literal(text), TextStyle::Dim, None);
+            add(&mut ui, left, hint, row(48.0));
+            add(&mut ui, left, Widget::Spacer, LayoutItem::fill());
+        } else {
+            let list = Widget::List {
+                items,
+                selected: self.selected,
                 scroll: 0,
                 action: None,
-            },
-            LayoutItem::size(Length::Fill, Length::Fill),
-        );
-        if !empty {
-            parts.list = Some(list);
+            };
+            parts.list = Some(add(&mut ui, left, list, LayoutItem::fill()));
+            let buttons = group(&mut ui, left, 8.0, row(r));
+            let open = button("Open", OPEN_SELECTED);
+            let open = add(&mut ui, buttons, open, sized(120.0, r));
+            crate::workbench::accent_button(&mut ui, open);
+            add(
+                &mut ui,
+                buttons,
+                button("Remove from list", REMOVE),
+                sized(150.0, r),
+            );
         }
-        let buttons = add(&mut ui, left, panel(Horizontal, 6.0, Edges::ZERO), row(r));
-        let open_button = add(
-            &mut ui,
-            buttons,
-            button("Open", OPEN_SELECTED),
-            sized(90.0, r),
-        );
-        if !empty {
-            crate::workbench::accent_button(&mut ui, open_button);
-        }
-        add(
-            &mut ui,
-            buttons,
-            button("Remove from list", REMOVE),
-            sized(150.0, r),
-        );
-        add(
-            &mut ui,
-            left,
-            label("Open a project folder", TextStyle::Dim),
-            row(r),
-        );
-        let open = add(&mut ui, left, panel(Horizontal, 6.0, Edges::ZERO), row(r));
+        let open = group(&mut ui, left, 8.0, row(r));
         parts.open_path = Some(add(
             &mut ui,
             open,
-            input(&self.open_path, "~/games/mygame"),
+            input(
+                &self.open_path,
+                "A project's folder, e.g. ~/games/space-game",
+            ),
             LayoutItem::size(Length::Fill, Length::Fixed(r)),
         ));
         add(
             &mut ui,
             open,
             button("Open folder", OPEN_FOLDER),
-            sized(110.0, r),
+            sized(120.0, r),
         );
         // A new project.
-        let right = add(
+        let right = card(
             &mut ui,
             body,
-            panel(Vertical, 6.0, Edges::ZERO),
-            LayoutItem::size(Length::Fixed(400.0), Length::Fill),
+            LayoutItem::size(Length::Fixed(430.0), Length::Fill),
         );
         add(
             &mut ui,
             right,
-            label("New project", TextStyle::Body),
+            label("New project", TextStyle::Heading),
             row(r),
         );
+        let kinds = group(&mut ui, right, 8.0, row(r));
+        for (i, kind) in Starter::ALL.into_iter().enumerate() {
+            let text = format!("{} game", kind.id().to_uppercase());
+            let node = add(
+                &mut ui,
+                kinds,
+                button(&text, ActionId::new(STARTER + i as u64)),
+                LayoutItem::size(Length::Fill, Length::Fixed(r)),
+            );
+            if kind == self.kind {
+                crate::workbench::accent_button(&mut ui, node);
+            }
+        }
         add(
             &mut ui,
             right,
-            label("Name (any title, e.g. Space Game)", TextStyle::Dim),
+            Widget::wrapped_label(UiText::literal(self.kind.about()), TextStyle::Dim, None),
             row(r),
         );
-        parts.name = Some(add(&mut ui, right, input(&self.name, "Space Game"), row(r)));
-        add(
-            &mut ui,
-            right,
-            label(
-                "Folder (new or empty; ~/games/<name> when blank)",
-                TextStyle::Dim,
-            ),
-            row(r),
-        );
-        parts.folder = Some(add(
-            &mut ui,
-            right,
-            input(&self.folder, "~/games/space-game"),
-            row(r),
-        ));
-        add(
-            &mut ui,
-            right,
-            label(
-                "Quasar: release tag, branch or local checkout",
-                TextStyle::Dim,
-            ),
-            row(r),
-        );
-        parts.source = Some(add(
-            &mut ui,
-            right,
-            input(&self.source, &format!("v{}", env!("CARGO_PKG_VERSION"))),
-            row(r),
-        ));
-        parts.plan = Some(add(&mut ui, right, label("", TextStyle::Small), row(r)));
-        let create = add(
-            &mut ui,
-            right,
-            button("Create and open", CREATE),
-            sized(160.0, r),
-        );
+        let field = |ui: &mut Ui, title: &str, text: &str, hint: &str| {
+            add(ui, right, label(title, TextStyle::Small), row(18.0));
+            Some(add(ui, right, input(text, hint), row(r)))
+        };
+        parts.name = field(&mut ui, "Name", &self.name, "Space Game");
+        let hint = "~/games/ and the name";
+        parts.folder = field(&mut ui, "Folder", &self.folder, hint);
+        let release = format!("v{} (this release)", env!("CARGO_PKG_VERSION"));
+        let title = "Quasar version: a release, a branch or a folder with its code";
+        parts.source = field(&mut ui, title, &self.source, &release);
+        add(&mut ui, right, Widget::Spacer, LayoutItem::fill());
+        parts.plan = Some(add(&mut ui, right, label("", TextStyle::Small), row(18.0)));
+        let create = button("Create and open", CREATE);
+        let create = add(&mut ui, right, create, row(r + 4.0));
         crate::workbench::accent_button(&mut ui, create);
-        // Status and build output.
-        let status_row = add(&mut ui, root, panel(Horizontal, 8.0, Edges::ZERO), row(r));
-        parts.status = Some(add(
+        // How it is going, and what Cargo says.
+        let status_row = group(&mut ui, root, 8.0, row(r));
+        let status = add(
             &mut ui,
             status_row,
             label(&self.status, TextStyle::Body),
-            LayoutItem::size(Length::Fill, Length::Fixed(r)),
-        ));
-        if self.build.is_some() {
-            add(
-                &mut ui,
-                status_row,
-                button("Cancel", CANCEL),
-                sized(90.0, r),
-            );
+            centred(LayoutItem::size(Length::Fill, Length::Auto)),
+        );
+        if self.failed {
+            let _ = ui.set_text_color(status, Some(PROBLEM));
         }
-        let log = add(
-            &mut ui,
-            root,
-            panel(Vertical, 0.0, Edges::all(6.0)),
-            LayoutItem::size(Length::Fill, Length::Fixed(LOG_LINES as f32 * 17.0 + 12.0)),
-        );
-        let _ = ui.set_colors(
-            log,
-            Some(quasar_ui::WidgetColors {
-                background: Some(quasar_ui::Color::rgb(20, 22, 28)),
-                ..Default::default()
-            }),
-        );
-        for _ in 0..LOG_LINES {
-            parts
-                .log
-                .push(add(&mut ui, log, label("", TextStyle::Small), row(17.0)));
+        parts.status = Some(status);
+        if self.is_busy() {
+            let bar = Widget::Progress {
+                label: UiText::literal(""),
+                value: 0.0,
+                max: 0.0,
+            };
+            parts.bar = Some(add(&mut ui, root, bar, row(10.0)));
+        }
+        if self.build.is_some() {
+            let cancel = button("Cancel", CANCEL);
+            add(&mut ui, status_row, cancel, sized(90.0, r));
+        }
+        if self.is_busy() || self.failed && !self.log.is_empty() {
+            let log = add(
+                &mut ui,
+                root,
+                panel(Vertical, 0.0, Edges::all(8.0)),
+                row(LOG_LINES as f32 * 17.0 + 16.0),
+            );
+            let _ = ui.set_style(
+                log,
+                Some(NodeStyle::filled(quasar_ui::Color::rgb(20, 22, 28)).with_radius(6.0)),
+            );
+            for _ in 0..LOG_LINES {
+                parts
+                    .log
+                    .push(add(&mut ui, log, label("", TextStyle::Small), row(17.0)));
+            }
         }
         if let Some(shared) = &self.clipboard {
             ui.set_clipboard(crate::code_panel::ui_clipboard(shared));
         }
-        self.ui = ui;
         self.parts = parts;
+        std::mem::replace(&mut self.ui, ui)
     }
 }
+
+/// The colour of what went wrong.
+const PROBLEM: quasar_ui::Color = quasar_ui::Color::rgb(240, 120, 108);
 
 #[cfg(test)]
 mod tests {
@@ -712,6 +812,7 @@ mod tests {
         assert_eq!(parse_source(""), QuasarSource::this_release());
         assert_eq!(parse_source("v0.2.31"), QuasarSource::Tag("v0.2.31".into()));
         assert_eq!(parse_source("main"), QuasarSource::Branch("main".into()));
+        assert!(matches!(parse_source("/nowhere"), QuasarSource::Path(_)));
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert!(matches!(
             parse_source(repo.to_str().unwrap()),
@@ -760,12 +861,13 @@ mod window {
     use quasar_app::{
         AppConfig, AppContext, Application, DesktopApplication, Flow, RenderPolicy, TimingConfig,
     };
-    use quasar_frame::{CompletionPolicy, FrameSurface, Gpu};
+    use quasar_frame::{CompletionPolicy, FrameSurface, Gpu, GraphicsResult, RenderTarget};
     use quasar_input::{Binding, Bindings, Key};
     use quasar_render_2d::{Canvas, Color, DisplayOptions, LoadOp, RenderState2D, Textures};
-    use quasar_ui::{ShapedTextMeasure, UiBindings, UiRenderer, from_frame_input};
+    use quasar_ui::{ShapedTextMeasure, UiRenderer};
     use quasar_window::{DesktopConfig, WindowConfig};
     use std::time::Duration;
+    use vulkanic_gal::CommandBuffer;
 
     #[derive(Debug)]
     struct Error(String);
@@ -788,6 +890,39 @@ mod window {
         ui: UiRenderer,
     }
 
+    impl View {
+        fn commands(
+            &mut self,
+            gpu: &Gpu,
+            target: &RenderTarget,
+            ui: &Ui,
+            zoom: f32,
+        ) -> GraphicsResult<Vec<CommandBuffer>> {
+            if let Some(text) = self.ui.text_mut() {
+                text.set_density(zoom);
+            }
+            self.ui
+                .prepare_text(&mut self.state, gpu, &mut self.textures, ui)?;
+            let problem = |e: quasar_render_2d::Error| quasar_frame::error(e.to_string());
+            let mut canvas = Canvas::new(target.width, target.height).map_err(problem)?;
+            canvas.clear = Color([30, 33, 40, 255]);
+            let size = [target.width, target.height].map(|v| v as f32 / zoom);
+            canvas
+                .set_projection((zoom != 1.0).then_some(size))
+                .map_err(problem)?;
+            self.ui.draw(&mut canvas, ui);
+            let prepared = self.state.prepare(
+                gpu,
+                &canvas,
+                &self.textures,
+                target,
+                DisplayOptions::default(),
+                LoadOp::Clear,
+            )?;
+            Ok(vec![prepared.commands])
+        }
+    }
+
     struct App {
         launcher: Launcher,
         measure: ShapedTextMeasure,
@@ -797,6 +932,10 @@ mod window {
         view: Option<View>,
         quit_after: Option<u64>,
         gate: (String, u64, u8),
+        /// Pixels to a unit of the interface.
+        zoom: f32,
+        /// The person's settings, for the size of the interface.
+        prefs: crate::prefs::Preferences,
     }
 
     impl App {
@@ -841,19 +980,17 @@ mod window {
         }
 
         fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Error> {
-            let input = from_frame_input(context.input, &UiBindings::default());
-            let rect = Rect::new(0.0, 0.0, context.size.0 as f32, context.size.1 as f32);
+            self.zoom = self.prefs.zoom(context.scale_factor);
+            let input = crate::gui::window_input(context.input, self.zoom);
+            let rect = crate::gui::units((0.0, 0.0), context.size, self.zoom);
             let done = self.launcher.update(
                 &input,
                 rect,
                 &self.measure,
                 context.timing.frame_elapsed.as_secs_f32(),
             );
-            if done && let Some((exe, root)) = self.launcher.launch.take() {
-                match newproject::launch_editor(&exe, &root, &[]) {
-                    Ok(_) => return Ok(Flow::Exit),
-                    Err(e) => self.launcher.status = e,
-                }
+            if done {
+                return Ok(Flow::Exit);
             }
             if let Some(window) = context.window {
                 let hint = self.launcher.ui().cursor_at(input.pointer);
@@ -863,6 +1000,10 @@ mod window {
             let key = (format!("{input:?}"), self.launcher.paint_key());
             if key.0 != self.gate.0 || key.1 != self.gate.1 {
                 self.gate = (key.0, key.1, 2);
+            }
+            // The bar moves while nobody knows how long it takes.
+            if self.launcher.is_busy() && self.launcher.progress.1 == 0 {
+                self.gate.2 = self.gate.2.max(1);
             }
             if self.gate.2 > 0 {
                 self.gate.2 -= 1;
@@ -878,24 +1019,10 @@ mod window {
             if let (Some(gpu), Some(surface), Some(view)) =
                 (&mut self.gpu, &mut self.surface, &mut self.view)
             {
-                let ui = self.launcher.ui();
+                let (ui, zoom) = (self.launcher.ui(), self.zoom);
                 surface
                     .render(gpu, CompletionPolicy::Poll, |gpu, target| {
-                        view.ui
-                            .prepare_text(&mut view.state, gpu, &mut view.textures, ui)?;
-                        let mut canvas = Canvas::new(target.width, target.height)
-                            .map_err(|e| quasar_frame::error(e.to_string()))?;
-                        canvas.clear = Color([30, 33, 40, 255]);
-                        view.ui.draw(&mut canvas, ui);
-                        let prepared = view.state.prepare(
-                            gpu,
-                            &canvas,
-                            &view.textures,
-                            target,
-                            DisplayOptions::default(),
-                            LoadOp::Clear,
-                        )?;
-                        Ok(vec![prepared.commands])
+                        view.commands(gpu, target, ui, zoom)
                     })
                     .map_err(err)?;
             }
@@ -965,8 +1092,8 @@ mod window {
             window: WindowConfig {
                 title: "Quasar".into(),
                 application_id: "quasar-launcher".into(),
-                size: (1100, 700),
-                minimum_size: (800, 520),
+                size: (1100, 760),
+                minimum_size: (860, 600),
                 fullscreen: false,
                 resizable: true,
                 ..Default::default()
@@ -993,6 +1120,10 @@ mod window {
                 view: None,
                 quit_after: options.quit_after,
                 gate: (String::new(), 0, 0),
+                zoom: 1.0,
+                prefs: crate::prefs::Preferences::default_path()
+                    .and_then(|path| crate::prefs::Preferences::load(&path).ok())
+                    .unwrap_or_default(),
             },
             config,
         )
@@ -1020,23 +1151,7 @@ mod window {
         view.ui.enable_text(text);
         let ui = launcher.ui();
         let report = target
-            .render(&gpu, |gpu, t| {
-                view.ui
-                    .prepare_text(&mut view.state, gpu, &mut view.textures, ui)?;
-                let mut canvas = Canvas::new(t.width, t.height)
-                    .map_err(|e| quasar_frame::error(e.to_string()))?;
-                canvas.clear = Color([30, 33, 40, 255]);
-                view.ui.draw(&mut canvas, ui);
-                let prepared = view.state.prepare(
-                    gpu,
-                    &canvas,
-                    &view.textures,
-                    t,
-                    DisplayOptions::default(),
-                    LoadOp::Clear,
-                )?;
-                Ok(vec![prepared.commands])
-            })
+            .render(&gpu, |gpu, t| view.commands(gpu, t, ui, 1.0))
             .map_err(|e| e.to_string())?;
         let image =
             quasar_frame::Image::new(size.0, size.1, report.rgba).map_err(|e| e.to_string())?;

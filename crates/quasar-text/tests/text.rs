@@ -396,3 +396,26 @@ proptest! {
         prop_assert!(caret.x.is_finite() && caret.top.is_finite());
     }
 }
+
+#[test]
+fn a_density_draws_finer_glyphs_in_the_same_place() {
+    let mut engine = engine();
+    let style = TextStyle::new(16.0).with_family("DejaVu Sans");
+    let layout = engine.layout("Sharp", &style, None).unwrap();
+    let mut cache = GlyphCache::new(AtlasConfig::default()).unwrap();
+    let plain = cache.frame(&mut engine, &layout, [255; 4]);
+    cache.set_density(2.0);
+    let fine = cache.frame(&mut engine, &layout, [255; 4]);
+    assert_eq!(plain.quads.len(), fine.quads.len());
+    for (a, b) in plain.quads.iter().zip(&fine.quads) {
+        for (a, b) in a.destination.iter().zip(b.destination) {
+            assert!((a - b).abs() <= 1.5, "{a} and {b}");
+        }
+        // Two atlas pixels for each unit.
+        assert_eq!(b.source[2], b.destination[2] * 2.0);
+        assert_eq!(b.source[3], b.destination[3] * 2.0);
+    }
+    // What is no density is ignored.
+    cache.set_density(0.0);
+    assert_eq!(cache.density(), 2.0);
+}

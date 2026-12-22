@@ -136,6 +136,11 @@ impl FlatView {
         self.parts.iter().any(|p| p.id == id)
     }
 
+    /// The nodes that [`has`](Self::has) is true for.
+    pub(crate) fn ids(&self) -> std::collections::HashSet<&str> {
+        self.parts.iter().map(|p| p.id.as_str()).collect()
+    }
+
     /// The nodes at `point`, the one in front first.
     pub fn at(&self, view: &ViewCamera, locked: &[String], point: [f32; 2]) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
@@ -163,6 +168,8 @@ impl FlatView {
     /// and cameras only when all of them is in it.
     pub fn inside(&self, view: &ViewCamera, locked: &[String], band: [[f32; 2]; 2]) -> Vec<String> {
         let [low, high] = bounds(band);
+        // Each once, and no locked ones.
+        let mut seen = crate::view::id_set(locked);
         let mut out: Vec<String> = Vec::new();
         for part in &self.parts {
             let Some(quad) = part.quad(view) else {
@@ -177,7 +184,7 @@ impl FlatView {
                     low[i] <= to[i] && from[i] <= high[i]
                 }
             });
-            if hit && !locked.contains(&part.id) && !out.contains(&part.id) {
+            if hit && seen.insert(&part.id) {
                 out.push(part.id.clone());
             }
         }
@@ -260,11 +267,12 @@ impl FlatView {
         sizes: bool,
     ) -> Vec<ViewPaint> {
         let mut out = Vec::new();
+        let selected = crate::view::id_set(selection);
         for part in &self.parts {
             let Some(quad) = part.quad(view) else {
                 continue;
             };
-            if selection.contains(&part.id) {
+            if selected.contains(part.id.as_str()) {
                 out.push(line(&quad, 2.0, SELECTED));
             } else if hover == Some(part.id.as_str()) {
                 out.push(line(&quad, 1.5, HOVER));
@@ -542,8 +550,9 @@ pub fn ranges(
     selection: &[String],
 ) -> Vec<ViewPaint> {
     let mut out = Vec::new();
+    let nodes = xform::Finder::new(scene, selection.len());
     for id in selection {
-        let (Some(node), Some(at)) = (scene.node(id), world.get(id)) else {
+        let (Some(node), Some(at)) = (nodes.get(id), world.get(id)) else {
             continue;
         };
         let number = |component: &str, field: &str, default: f64| {
@@ -584,14 +593,16 @@ pub fn ranges(
 /// the whole scene without `ids`.
 pub fn extent(scene: &Scene, assets: &std::path::Path, ids: &[String]) -> Option<[[f32; 2]; 2]> {
     let world = xform::world_transforms(scene);
+    let nodes = xform::Finder::new(scene, usize::MAX);
+    let ids = crate::view::id_set(ids);
     let wanted = |id: &str| {
         let mut next = Some(id);
         for _ in 0..scene.nodes.len() {
             let Some(id) = next else { break };
-            if ids.iter().any(|i| i == id) {
+            if ids.contains(id) {
                 return true;
             }
-            next = scene.node(id).and_then(|n| n.parent.as_deref());
+            next = nodes.get(id).and_then(|n| n.parent.as_deref());
         }
         ids.is_empty()
     };
@@ -610,7 +621,7 @@ pub fn extent(scene: &Scene, assets: &std::path::Path, ids: &[String]) -> Option
         {
             let tile = map["tile_size"].as_f64().unwrap_or(1.0) as f32;
             corners.extend([at.translation, at.apply([wide * tile, -high * tile, 0.0])]);
-        } else if part("Camera").is_none() || ids.contains(&node.id) {
+        } else if part("Camera").is_none() || ids.contains(node.id.as_str()) {
             corners.push(at.translation);
         }
     }

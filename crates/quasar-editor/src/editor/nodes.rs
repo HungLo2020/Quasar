@@ -4,10 +4,10 @@ use super::Editor;
 use crate::action::EditorAction;
 use crate::command::EditCommand;
 use crate::kinds;
-use crate::xform::{self, TRANSFORM, Xform};
+use crate::xform::{self, Finder, TRANSFORM, Xform};
 use quasar_scene::{Node, Scene};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The commands that add `node`, with all that is in it, as `id` under
 /// `parent`.
@@ -41,12 +41,14 @@ fn add_commands(node: &Node, id: &str, parent: Option<String>) -> Vec<EditComman
     commands
 }
 
-/// The next node after `id` under the same parent.
-fn next_beside(scene: &Scene, id: &str) -> Option<String> {
+/// The next node after `id` under the same parent that is not in `moving`.
+fn next_beside(scene: &Scene, id: &str, moving: &HashSet<&str>) -> Option<String> {
     let at = scene.nodes.iter().position(|n| n.id == id)?;
     let parent = &scene.nodes[at].parent;
     let mut after = scene.nodes[at + 1..].iter();
-    after.find(|n| n.parent == *parent).map(|n| n.id.clone())
+    after
+        .find(|n| n.parent == *parent && !moving.contains(n.id.as_str()))
+        .map(|n| n.id.clone())
 }
 
 /// `node`'s `Transform` moved from below `from` to below `to`, so that it
@@ -58,6 +60,43 @@ fn moved(node: &Node, from: &Xform, to: &Xform) -> Option<Value> {
     let old = node.components.get(TRANSFORM)?;
     let world = from.then(&Xform::from_value(old));
     Some(to.inside(&world).write(Some(old)))
+}
+
+/// IDs that are free, for many new nodes at once.
+struct Names<'a> {
+    taken: HashSet<&'a str>,
+    new: HashSet<String>,
+    /// The number to go on from for each name.
+    next: HashMap<String, usize>,
+}
+
+impl<'a> Names<'a> {
+    fn new(scene: &'a Scene) -> Self {
+        Self {
+            taken: scene.nodes.iter().map(|n| n.id.as_str()).collect(),
+            new: HashSet::new(),
+            next: HashMap::new(),
+        }
+    }
+
+    fn used(&self, id: &str) -> bool {
+        self.taken.contains(id) || self.new.contains(id)
+    }
+
+    /// A free ID like `id`: coin7 makes coin8, not coin72.
+    fn like(&mut self, id: &str) -> String {
+        let base = id.trim_end_matches(|c: char| c.is_ascii_digit());
+        let base = if self.used(id) && !base.is_empty() {
+            base
+        } else {
+            id
+        };
+        let from = self.next.get(base).copied().unwrap_or(1);
+        let (id, number) = super::unused_id_from(base, from, |id| self.used(id));
+        self.next.insert(base.to_owned(), number + 1);
+        self.new.insert(id.clone());
+        id
+    }
 }
 
 /// Fields of the scene that have `text` as their value, as
@@ -96,8 +135,12 @@ impl Editor {
 
     /// Where a node is in the world.
     fn place(&self, id: &str) -> Xform {
-        let local = xform::local(self.scene(), id).unwrap_or(Xform::IDENTITY);
-        xform::parent_world(self.scene(), id).then(&local)
+        let nodes = Finder::new(self.scene(), 1);
+        let Some(node) = nodes.get(id) else {
+            return Xform::IDENTITY;
+        };
+        let local = nodes.local(id).unwrap_or(Xform::IDENTITY);
+        xform::parent_world(&nodes, node).then(&local)
     }
 
     fn check_node(&self, id: &str) -> Result<&Node, String> {
@@ -194,7 +237,7 @@ impl Editor {
                 node.components.insert(TRANSFORM.into(), place);
             }
         }
-        let id = id.unwrap_or_else(|| self.unused_id(kind.id, &[]));
+        let id = id.unwrap_or_else(|| self.unused_id(kind.id));
         self.edit(add_commands(&node, &id, parent))?;
         self.state.selection = vec![id.clone()];
         Ok(json!({"id": id, "revision": self.session.revision()}))
@@ -238,57 +281,47 @@ impl Editor {
     /// `ids` and all under them, the top ones without a parent and with
     /// their place in the world.
     fn copy(&self, ids: &[String]) -> Vec<Node> {
-        let scene = self.scene();
+        let nodes = Finder::new(self.scene(), usize::MAX);
         let mut out = Vec::new();
         for root in self.roots_of(ids) {
-            let mut top = scene.node(&root).expect("checked").clone();
-            let above = xform::parent_world(scene, &root);
+            let node = nodes.get(&root).expect("checked");
+            let mut top = node.clone();
+            let above = xform::parent_world(&nodes, node);
             if let Some(place) = moved(&top, &above, &Xform::IDENTITY) {
                 top.components.insert(TRANSFORM.into(), place);
             }
             top.parent = None;
             out.push(top);
-            let below = xform::below(scene, &root);
-            out.extend(below.iter().filter_map(|id| scene.node(id)).cloned());
+            let below = nodes.below(&root);
+            out.extend(below.iter().filter_map(|id| nodes.get(id)).cloned());
         }
         out
     }
 
     /// Commands that add `nodes` with free IDs, those without a parent
-    /// among them under `parent`; and the IDs of these. `taken` are IDs that
-    /// earlier commands of the same edit use.
+    /// among them under `parent`; and the IDs of these.
     fn add_copies(
-        &self,
         nodes: &[Node],
         parent: Option<&str>,
-        taken: &mut Vec<String>,
+        names: &mut Names<'_>,
     ) -> (Vec<EditCommand>, Vec<String>) {
         let mut ids: BTreeMap<&str, String> = BTreeMap::new();
         for node in nodes {
-            // coin7 makes coin8, not coin72.
-            let base = node.id.trim_end_matches(|c: char| c.is_ascii_digit());
-            let used = self.scene().node(&node.id).is_some() || taken.contains(&node.id);
-            let base = if used && !base.is_empty() {
-                base
-            } else {
-                &node.id
-            };
-            let id = self.unused_id(base, taken);
-            taken.push(id.clone());
+            let id = names.like(&node.id);
             ids.insert(&node.id, id);
         }
         let (mut commands, mut tops) = (Vec::new(), Vec::new());
         // Parents first: a document may list them in any order.
         let mut waiting: Vec<&Node> = nodes.iter().collect();
-        let mut added: Vec<&str> = Vec::new();
+        let mut added: HashSet<&str> = HashSet::new();
         loop {
             let before = waiting.len();
             waiting.retain(|node| {
                 let above = node.parent.as_deref().filter(|p| ids.contains_key(p));
-                if above.is_some_and(|p| !added.contains(&p)) {
+                if above.is_some_and(|p| !added.contains(p)) {
                     return true;
                 }
-                added.push(&node.id);
+                added.insert(&node.id);
                 let id = &ids[node.id.as_str()];
                 let under = match above {
                     Some(p) => Some(ids[p].clone()),
@@ -311,7 +344,7 @@ impl Editor {
         if let Some(parent) = &parent {
             self.check_node(parent)?;
             let there = self.place(parent);
-            let ids: Vec<String> = nodes.iter().map(|n| n.id.clone()).collect();
+            let ids: HashSet<String> = nodes.iter().map(|n| n.id.clone()).collect();
             for node in &mut nodes {
                 let top = node.parent.as_ref().is_none_or(|p| !ids.contains(p));
                 if top && let Some(place) = moved(node, &Xform::IDENTITY, &there) {
@@ -319,7 +352,8 @@ impl Editor {
                 }
             }
         }
-        let (commands, tops) = self.add_copies(&nodes, parent.as_deref(), &mut Vec::new());
+        let mut names = Names::new(self.scene());
+        let (commands, tops) = Self::add_copies(&nodes, parent.as_deref(), &mut names);
         self.edit(commands)?;
         self.state.selection.clone_from(&tops);
         Ok(json!({"ids": tops, "revision": self.session.revision()}))
@@ -327,21 +361,39 @@ impl Editor {
 
     fn duplicate(&mut self, ids: &[String]) -> Result<Value, String> {
         let scene = self.scene();
-        let (mut commands, mut copies, mut taken) = (Vec::new(), Vec::new(), Vec::new());
-        for root in self.roots_of(ids) {
-            let mut nodes = vec![scene.node(&root).expect("checked").clone()];
-            let parent = nodes[0].parent.take();
-            let below = xform::below(scene, &root);
-            nodes.extend(below.iter().filter_map(|id| scene.node(id)).cloned());
-            let (add, tops) = self.add_copies(&nodes, parent.as_deref(), &mut taken);
+        let nodes = Finder::new(scene, usize::MAX);
+        let mut names = Names::new(scene);
+        let (mut commands, mut copies) = (Vec::new(), Vec::new());
+        // The copies under each parent, which go after the last original.
+        let mut beside: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
+        let roots = self.roots_of(ids);
+        for root in &roots {
+            let mut all = vec![nodes.get(root).expect("checked").clone()];
+            let parent = all[0].parent.take();
+            let below = nodes.below(root);
+            all.extend(below.iter().filter_map(|id| nodes.get(id)).cloned());
+            let (add, tops) = Self::add_copies(&all, parent.as_deref(), &mut names);
             commands.extend(add);
-            if let Some(next) = next_beside(scene, &root) {
-                commands.extend(tops.iter().map(|id| EditCommand::Order {
-                    id: id.clone(),
-                    before: Some(next.clone()),
-                }));
-            }
+            beside.entry(parent).or_default().extend(tops.clone());
             copies.extend(tops);
+        }
+        // What follows the last original of each parent.
+        let originals: HashSet<&str> = roots.iter().map(String::as_str).collect();
+        let mut next: HashMap<&Option<String>, &str> = HashMap::new();
+        for node in &scene.nodes {
+            if originals.contains(node.id.as_str()) {
+                next.remove(&node.parent);
+            } else if beside.contains_key(&node.parent) {
+                next.entry(&node.parent).or_insert(&node.id);
+            }
+        }
+        for (parent, ids) in &beside {
+            if let Some(next) = next.get(parent) {
+                commands.push(EditCommand::Order {
+                    ids: ids.clone(),
+                    before: Some((*next).to_owned()),
+                });
+            }
         }
         self.edit(commands)?;
         self.state.selection.clone_from(&copies);
@@ -356,18 +408,23 @@ impl Editor {
         keep_local: bool,
     ) -> Result<Value, String> {
         let roots = self.roots_of(ids);
+        if roots.is_empty() {
+            return self.edit(Vec::new());
+        }
+        let moving: HashSet<&str> = roots.iter().map(String::as_str).collect();
+        let nodes = Finder::new(self.scene(), roots.len());
         // Before one that moves too: before the next one that stays.
-        while let Some(next) = before.take_if(|b| roots.contains(b)) {
-            before = next_beside(self.scene(), &next);
+        if let Some(next) = before.take_if(|b| moving.contains(b.as_str())) {
+            before = next_beside(self.scene(), &next, &moving);
         }
         let mut there = Xform::IDENTITY;
         if let Some(parent) = &parent {
             let mut above = Some(self.check_node(parent)?);
             while let Some(node) = above {
-                if roots.contains(&node.id) {
+                if moving.contains(node.id.as_str()) {
                     return Err(format!("'{}' can't go into itself", node.id));
                 }
-                above = node.parent.as_ref().and_then(|p| self.scene().node(p));
+                above = node.parent.as_deref().and_then(|p| nodes.get(p));
             }
             there = self.place(parent);
         }
@@ -377,14 +434,14 @@ impl Editor {
             return Err(format!("'{before}' has another parent"));
         }
         let mut commands = Vec::new();
-        for id in roots {
-            let node = self.check_node(&id)?;
+        for id in &roots {
+            let node = nodes.get(id).expect("checked");
             if node.parent != parent {
                 commands.push(EditCommand::Reparent {
                     id: id.clone(),
                     parent: parent.clone(),
                 });
-                let from = xform::parent_world(self.scene(), &id);
+                let from = xform::parent_world(&nodes, node);
                 if !keep_local && let Some(value) = moved(node, &from, &there) {
                     commands.push(EditCommand::SetComponent {
                         id: id.clone(),
@@ -393,11 +450,8 @@ impl Editor {
                     });
                 }
             }
-            commands.push(EditCommand::Order {
-                id,
-                before: before.clone(),
-            });
         }
+        commands.push(EditCommand::Order { ids: roots, before });
         self.edit(commands)
     }
 }

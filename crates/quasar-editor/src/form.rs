@@ -50,6 +50,8 @@ pub struct Form {
     pub action: String,
     /// The dialog's title.
     pub title: String,
+    /// The text of the button that performs it.
+    pub button: String,
     /// What the action does.
     pub description: String,
     pub fields: Vec<FormField>,
@@ -119,7 +121,10 @@ impl Form {
                 _ => 0,
             };
             fields.push(FormField {
-                label: label_of(key),
+                label: match p["title"].as_str() {
+                    Some(title) => title.to_owned(),
+                    None => label_of(key),
+                },
                 key: key.clone(),
                 hint,
                 required: required.contains(&key.as_str()),
@@ -134,6 +139,7 @@ impl Form {
         Some(Self {
             action: action.to_owned(),
             title: title_of(action),
+            button: title_of(action),
             description: description.to_owned(),
             fields,
             fixed: Map::new(),

@@ -18,6 +18,25 @@ Gate: **met.** The editor relinks in about 1.4 s after a game change (target
 under 10 s), and Quasar is compiled once for both binaries except for the
 handful of crates whose features the editor widens.
 
+## A new project's first build
+
+Measured 2026-12-22 on a project from `templates/game`, 4 cores, everything
+from nothing, with the editor's window and rust-analyzer's check left out:
+
+| Setup | First build | `target/` | Build after a one-line change |
+| --- | --- | --- | --- |
+| Before: every dependency at `opt-level = 3` with debug information | about 9.5 min | 5.2 GB | 2 s |
+| Dependencies at `opt-level = 1` without debug information | 5.6 min | 2.8 GB | 2 s |
+| The same, with physics, `glam` and PNG at 3 (what the template has) | about 6 min (estimated) | 2.8 GB | 2 s |
+| A second project, with the shared `build-dir` | 4.5 s | 78 MB | 2 s |
+
+The estimate adds the extra compile time of those crates to the row above it:
+the full run took 7.1 min with other builds running beside it.
+
+At level 1 the editor's own work is slower but far inside its budgets (one
+action 0.4 ms instead of 0.3 ms in a 10,000-node scene). The first `cargo
+check` of rust-analyzer takes another minute, once for all projects.
+
 ## Feature unification matters
 
 The first run used a headless game (`components`, `math`, `scene`, `tools`

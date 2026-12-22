@@ -329,6 +329,19 @@ impl Documents {
         self.open.get(path).and_then(|o| o.recovery.as_ref())
     }
 
+    /// Deletes the recovery copies this editor wrote for changed documents
+    /// (not the ones an earlier editor left, which are still offered).
+    pub fn drop_copies(&mut self) {
+        let Some(dir) = &self.recovery_dir else {
+            return;
+        };
+        for (path, open) in &mut self.open {
+            if open.autosaved.take().is_some() && open.recovery.is_none() {
+                remove_recovery(dir, path);
+            }
+        }
+    }
+
     /// Where recovery copies go (`None` turns autosave off).
     pub fn set_recovery_dir(&mut self, dir: Option<PathBuf>) {
         self.recovery_dir = dir;

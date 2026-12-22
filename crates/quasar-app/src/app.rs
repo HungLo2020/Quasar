@@ -251,6 +251,14 @@ pub trait DesktopApplication: Application {
         None
     }
 
+    /// The person asked to close the main window (its close button, Alt+F4,
+    /// the system's Quit). Return false to keep it open, for example to ask
+    /// about unsaved work first, and end later with [`Flow::Exit`]. The
+    /// default closes. Not called when the application exits by itself.
+    fn close_requested(&mut self, _context: &mut AppContext<'_>) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
+
     /// Raw native window event hook. Input state is already forwarded to
     /// `window.input`; use `AppContext::input` in frame/tick callbacks for the
     /// deterministic frame snapshot.
@@ -343,6 +351,9 @@ impl<A: DesktopApplication + ?Sized> DesktopApplication for &mut A {
     }
     fn take_bindings(&mut self) -> Option<quasar_input::Bindings> {
         (**self).take_bindings()
+    }
+    fn close_requested(&mut self, context: &mut AppContext<'_>) -> Result<bool, Self::Error> {
+        (**self).close_requested(context)
     }
     fn window_event(
         &mut self,

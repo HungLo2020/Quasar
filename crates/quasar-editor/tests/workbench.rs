@@ -1009,15 +1009,19 @@ fn opening_a_scene_never_silently_drops_changes() {
     let add = ActionRequest::parse_command("node.create id=precious components={}").unwrap();
     p.editor.perform(add).unwrap();
     p.bench.shortcut(&mut p.editor, "ctrl+o");
-    assert!(p.bench.form().is_none());
-    assert!(p.bench.status().contains("unsaved changes"));
-    // Asked again: a list of the project's scenes.
-    p.bench.shortcut(&mut p.editor, "ctrl+o");
+    // A list of the project's scenes.
     let form = p.bench.form().unwrap();
     assert_eq!(
         form.fields[0].kind,
         quasar_editor::form::FormKind::Choice(vec!["scenes/two.scene.json".into()])
     );
+    // Choosing one asks about the changes first.
+    p.bench.submit_form(&mut p.editor);
+    p.frame(UiInput::default());
+    assert!(p.bench.asks_to_save());
+    assert!(p.editor.scene().node("precious").is_some());
+    p.click("button:unsaved discard");
+    assert_eq!(p.editor.scene().name, "two");
 }
 
 #[test]

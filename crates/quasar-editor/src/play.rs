@@ -55,6 +55,7 @@ pub struct GamePlay {
     assets: PathBuf,
     app: Option<App>,
     size: (u32, u32),
+    scale: f64,
     focused: bool,
     #[cfg(feature = "gui")]
     frame: Option<PlayFrame>,
@@ -85,6 +86,7 @@ impl GamePlay {
             assets: assets.into(),
             app: None,
             size: (1280, 720),
+            scale: 1.0,
             focused: false,
             #[cfg(feature = "gui")]
             frame: None,
@@ -141,7 +143,7 @@ impl GamePlay {
         let size = quasar_runtime::WindowSize {
             width: self.size.0,
             height: self.size.1,
-            scale_factor: 1.0,
+            scale_factor: self.scale,
         };
         (size, self.focused)
     }
@@ -344,8 +346,9 @@ impl PlayHost for GamePlay {
         Ok(())
     }
 
-    fn set_view(&mut self, size: (u32, u32), focused: bool) {
+    fn set_view(&mut self, size: (u32, u32), scale: f64, focused: bool) {
         self.size = (size.0.max(1), size.1.max(1));
+        self.scale = scale;
         self.focused = focused;
     }
 
