@@ -97,6 +97,7 @@ pub(super) fn scene_of(sky: &SkyNow, fog: Option<&Fog>) -> SkyScene {
         light: sky.light.map_or(Vec3::Y, |l| -l.direction),
         turn: sky.turn,
         picture_light: sky.picture_light,
+        ..Default::default()
     }
 }
 

@@ -151,7 +151,7 @@ impl SceneLook {
         Lighting {
             ambient: self.ambient,
             lights,
-            output_color_space: ColorSpace::Linear,
+            ..Lighting::default()
         }
     }
     /// Post-chain settings for this look.

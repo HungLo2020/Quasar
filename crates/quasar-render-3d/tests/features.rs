@@ -161,6 +161,7 @@ fn clustered_lighting_matches_shading_every_light() {
                                 ambient: [0.02; 3],
                                 lights: &lights,
                                 output_color_space: ColorSpace::Srgb,
+                                ..Default::default()
                             },
                             &[SurfaceDraw3D {
                                 mesh: &floor,

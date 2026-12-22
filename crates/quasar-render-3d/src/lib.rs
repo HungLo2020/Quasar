@@ -4,6 +4,7 @@ mod decals;
 mod foliage;
 #[cfg(feature = "terrain")]
 mod foliage_shapes;
+mod indirect;
 mod lighting;
 mod lit_group;
 mod look;
@@ -37,12 +38,17 @@ pub use foliage::{
 };
 #[cfg(feature = "terrain")]
 pub use foliage_shapes::{PlantMesh, PlantPart};
+pub use indirect::{
+    BouncedLightBinding, IndirectLight, ROOM_FACES, Room, SkyLight, Surroundings,
+    SurroundingsRenderer,
+};
 pub use lighting::{
-    Attenuation, ColorSpace, CookiePattern, DEFAULT_LIT_FRAGMENT_SHADER, Fog, HeightFog,
-    LIGHTING_WGSL, LIGHTS_BINDING, Light, LightClusters, LightCookie, LightGrid, Lighting,
-    LightingOptions, LitCamera3D, LitDraw3D, LitMaterial, LitPassOptions, LitRenderState3D,
-    SHADOW_RECORDS_BINDING, SHADOW_SAMPLER_BINDING, SHADOW_TEXTURE_BINDING, ShadingModel,
-    ToonSettings, cluster_lights, empty_lighting_bytes, encode_lighting, encode_lighting_with,
+    Attenuation, ColorSpace, CookiePattern, DEFAULT_LIT_FRAGMENT_SHADER, FULL_LIGHTING_WGSL, Fog,
+    HeightFog, LIGHTING_WGSL, LIGHTS_BINDING, Light, LightClusters, LightCookie, LightGrid,
+    Lighting, LightingOptions, LitCamera3D, LitDraw3D, LitMaterial, LitPassOptions,
+    LitRenderState3D, SHADOW_RECORDS_BINDING, SHADOW_SAMPLER_BINDING, SHADOW_TEXTURE_BINDING,
+    ShadingModel, ToonSettings, chosen_light, cluster_lights, empty_lighting_bytes,
+    encode_lighting, encode_lighting_with,
 };
 pub use lit_group::LitGroup;
 pub use look::SceneLook;
@@ -88,8 +94,8 @@ use std::collections::{BTreeMap, HashMap};
 use submission::Visibility;
 pub use submission::{MAX_INSTANCES, RenderWork, SubmissionConfig};
 pub use surface::{
-    DEFAULT_SURFACE_FRAGMENT_SHADER, EmissiveMap, NormalMap, SurfaceDraw3D, SurfaceMaterial,
-    SurfaceRenderState3D,
+    DEFAULT_SURFACE_FRAGMENT_SHADER, EmissiveMap, FinishMap, NormalMap, SurfaceDraw3D,
+    SurfaceMaterial, SurfaceRenderState3D,
 };
 #[cfg(feature = "terrain")]
 pub use terrain::{TerrainRenderer, TerrainScene, TerrainStats};
@@ -370,6 +376,7 @@ struct Input<'a> {
     lit: Option<&'a LitMaterial>,
     normal: Option<&'a NormalMap>,
     emissive: Option<&'a EmissiveMap>,
+    finish: Option<&'a FinishMap>,
     receives_shadows: bool,
     /// Blend override from the transparent pass; `None` derives alpha
     /// blending from `base.transparent`.
@@ -380,6 +387,7 @@ struct Batch<'a> {
     image: TextureView,
     normal: TextureView,
     emissive: TextureView,
+    finish: TextureView,
     sampler: Sampler,
     normal_sampler: Sampler,
     key: PipelineKey,
@@ -392,6 +400,7 @@ struct BindingKey {
     image: TextureView,
     normal: TextureView,
     emissive: TextureView,
+    finish: TextureView,
     sampler: Sampler,
     normal_sampler: Sampler,
 }
@@ -420,6 +429,11 @@ struct Core3D {
     /// White: the emissive colour applies unscaled without a map.
     emissive: TextureView,
     empty_shadow: TextureView,
+    /// What the passes bind for light from the surroundings, and what they
+    /// bind without any.
+    around: Option<indirect::Views>,
+    last_around: Option<indirect::Views>,
+    nothing_around: indirect::Views,
     samplers: BTreeMap<TextureView, Sampler>,
     normal_samplers: BTreeMap<TextureView, Sampler>,
     depths: HashMap<TextureView, Texture>,
@@ -429,7 +443,7 @@ struct Core3D {
     #[cfg(feature = "diagnostics")]
     diagnostics: quasar_diagnostics::Diagnostics,
 }
-use quasar_frame::validation_scope as checked;
+pub(crate) use quasar_frame::validation_scope as checked;
 fn buffer(gpu: &Gpu, label: &str, data: &[u8], usage: BufferUsages) -> Buffer {
     gpu.device.create_buffer_init(&util::BufferInitDescriptor {
         label: Some(label),
@@ -517,7 +531,9 @@ impl Core3D {
                 sampler_entry(20, false),
                 sampler_entry(21, true),
                 image_entry(22, TextureViewDimension::D2, false),
+                image_entry(23, TextureViewDimension::D2, false),
             ]);
+            entries.extend(indirect::layout());
         }
         let bindings = gpu
             .device
@@ -643,6 +659,9 @@ impl Core3D {
                 dimension: Some(TextureViewDimension::D2Array),
                 ..Default::default()
             }),
+            around: None,
+            last_around: None,
+            nothing_around: indirect::Views::nothing(gpu)?,
             samplers: BTreeMap::new(),
             normal_samplers: BTreeMap::new(),
             depths: HashMap::new(),
@@ -794,7 +813,11 @@ impl Core3D {
                         } else {
                             0.
                         }
-                        + if d.mesh.opaque_alpha { 4. } else { 0. };
+                        + if d.mesh.opaque_alpha { 4. } else { 0. }
+                        + if key.blend.is_none() { 8. } else { 0. };
+                    if lit.shading == ShadingModel::Realistic {
+                        values[39] = d.finish.map_or(0., |f| f.occlusion);
+                    }
                     values[47] = f32::from(d.normal.is_some());
                     values.extend(d.normal.map_or([1., 1., 0., 1.], |n| {
                         [
@@ -824,9 +847,11 @@ impl Core3D {
                     .emissive
                     .map_or(&self.emissive, |e| &e.texture_view)
                     .clone();
-                let sampler = self
-                    .samplers
-                    .get(&d.base.texture_view)
+                let finish = d.finish.map_or(&self.emissive, |f| &f.texture_view).clone();
+                // Without a texture of its own, as the other maps want it.
+                let sampler = [&d.base.texture_view, &finish, &emissive]
+                    .into_iter()
+                    .find_map(|view| self.samplers.get(view))
                     .unwrap_or(&self.sampler)
                     .clone();
                 let normal_sampler = self
@@ -842,6 +867,7 @@ impl Core3D {
                     && b.image == d.base.texture_view
                     && b.normal == normal
                     && b.emissive == emissive
+                    && b.finish == finish
                     && b.sampler == sampler
                     && b.normal_sampler == normal_sampler
                     && b.key == key
@@ -853,6 +879,7 @@ impl Core3D {
                         image: d.base.texture_view.clone(),
                         normal,
                         emissive,
+                        finish,
                         sampler,
                         normal_sampler,
                         key,
@@ -927,6 +954,9 @@ impl Core3D {
                 )?;
             }
             let view = shadow.map_or(&self.empty_shadow, |s| &s.view);
+            changed |= self.last_around != self.around;
+            self.last_around.clone_from(&self.around);
+            let around = self.around.as_ref().unwrap_or(&self.nothing_around);
             if changed || self.last_shadow.as_ref() != Some(view) || self.groups.len() > 4096 {
                 self.groups.clear();
                 self.last_shadow = Some(view.clone());
@@ -963,6 +993,7 @@ impl Core3D {
                     image: b.image.clone(),
                     normal: b.normal.clone(),
                     emissive: b.emissive.clone(),
+                    finish: b.finish.clone(),
                     sampler: b.sampler.clone(),
                     normal_sampler: b.normal_sampler.clone(),
                 };
@@ -1024,7 +1055,12 @@ impl Core3D {
                             binding: 22,
                             resource: BindingResource::TextureView(&b.emissive),
                         },
+                        BindGroupEntry {
+                            binding: 23,
+                            resource: BindingResource::TextureView(&b.finish),
+                        },
                     ]);
+                    entries.extend(bind_entries(around.bindings()));
                 }
                 let group = gpu.device.create_bind_group(&BindGroupDescriptor {
                     label: Some("3D draw"),
@@ -1126,6 +1162,8 @@ impl Core3D {
         self.light_buffer = None;
         self.shadow_buffer = None;
         self.last_shadow = None;
+        self.around = None;
+        self.last_around = None;
         self.pipelines.clear();
         self.depths.clear();
         self.samplers.clear();
@@ -1162,6 +1200,7 @@ impl RenderState3D {
                 lit: None,
                 normal: None,
                 emissive: None,
+                finish: None,
                 receives_shadows: false,
                 blend: None,
             })

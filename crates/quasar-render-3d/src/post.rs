@@ -231,6 +231,7 @@ impl LitRenderState3D {
                 lit: Some(&materials[index]),
                 normal: None,
                 emissive: None,
+                finish: None,
                 receives_shadows: false,
                 blend: Some(draws[index].blend),
             })
@@ -326,6 +327,7 @@ impl SurfaceRenderState3D {
                 lit: Some(&materials[index].lit),
                 normal: materials[index].normal_map.as_ref(),
                 emissive: materials[index].emissive_map.as_ref(),
+                finish: materials[index].finish_map.as_ref(),
                 receives_shadows: materials[index].receives_shadows,
                 blend: Some(draws[index].blend),
             })

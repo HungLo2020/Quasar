@@ -126,14 +126,14 @@ fn picture_once(layer: i32, scale: f32, s: Seen) -> vec3<f32> {
 
 fn ground_color(k: i32, s: Seen) -> vec3<f32> {
     let g = frame.grounds[k];
-    if g.color.a < -0.5 { return g.color.rgb; }
+    if g.color.a < -0.5 { return chosen_color(g.color.rgb); }
     let layer = i32(g.color.a);
     let scale = 1.0 / g.look.x;
     var color = picture_once(layer, scale, s);
     // From afar a larger copy hides that it repeats.
     let far = smoothstep(6.0, 40.0, s.away * scale) * 0.75;
     if far > 0.0 { color = mix(color, picture_once(layer, scale * 0.173, s), far); }
-    return color * g.color.rgb;
+    return color * chosen_color(g.color.rgb);
 }
 
 @fragment fn fs(in: Out) -> @location(0) vec4<f32> {
@@ -199,5 +199,6 @@ fn ground_color(k: i32, s: Seen) -> vec3<f32> {
     let specular = vec4<f32>(vec3<f32>(shine), 8.0 + shine * 90.0);
     let shading = select(1.0, 2.0, shine > 0.004);
     let lit = lit_color(color, bumpy, normal, in.position, shading, specular, true);
-    return vec4<f32>(apply_fog(lit, in.position), 1.0);
+    let color_out = apply_fog(lit, in.position);
+    return vec4<f32>(color_out, solid_alpha());
 }

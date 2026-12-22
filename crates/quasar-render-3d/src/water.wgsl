@@ -174,25 +174,25 @@ fn mirrored(start: vec3<f32>, dir: vec3<f32>, noise: f32) -> vec4<f32> {
     }
 
     let cosine = clamp(dot(view, normal), 0.0, 1.0);
-    let lit_deep = lit_color(water.deep.rgb, normalize(vec3<f32>(normal.x * 0.5, 1.0, normal.z * 0.5)), vec3<f32>(0.0, 1.0, 0.0), p, 1.0, vec4<f32>(0.0), true);
+    let lit_deep = lit_color(chosen_color(water.deep.rgb), normalize(vec3<f32>(normal.x * 0.5, 1.0, normal.z * 0.5)), vec3<f32>(0.0, 1.0, 0.0), p, 1.0, vec4<f32>(0.0), true);
     if under {
         // From below: a window to the sky above, and a mirror around it.
         let window = smoothstep(0.60, 0.72, cosine);
-        var above = sky_soft(normalize(-view + vec3<f32>(0.0, 0.3, 0.0) - normal * 0.2), 0);
+        var above = sky_decoded(sky_soft(normalize(-view + vec3<f32>(0.0, 0.3, 0.0) - normal * 0.2), 0));
         if water.has.x > 0.5 { above = textureSampleLevel(behind, smoothly, seen_uv, 0.0).rgb; }
-        let color = mix(lit_deep * 1.6, above * water.color.rgb, 0.15 + 0.85 * window);
+        let color = mix(lit_deep * 1.6, above * chosen_color(water.color.rgb), 0.15 + 0.85 * window);
         return vec4<f32>(apply_fog(color, p), 1.0);
     }
 
     let fog = 1.0 - exp(-thick / max(water.color.w * 0.45, 1e-3));
-    let tint = mix(vec3<f32>(1.0), water.color.rgb, 1.0 - exp(-thick / max(water.color.w * 0.2, 1e-3)));
+    let tint = mix(vec3<f32>(1.0), chosen_color(water.color.rgb), 1.0 - exp(-thick / max(water.color.w * 0.2, 1e-3)));
 
     var mirror = 0.02 + 0.98 * pow(1.0 - cosine, 5.0);
     mirror = min(mirror, 0.75 + 0.25 * f32(away < 30.0)) * smoothstep(0.0, 0.05, thick);
     var dir = reflect(-view, normal);
     dir.y = abs(dir.y) + 0.01;
     dir = normalize(dir);
-    var reflected = sky_soft(dir, 3);
+    var reflected = sky_decoded(sky_soft(dir, 3));
     if water.has.x > 0.5 && water.has.y > 0.5 && mirror > 0.04 {
         // Calmer than the sky's, or far away it would be only specks.
         let calm = normalize(vec3<f32>(-slope.x, 1.0 + away * 0.06, -slope.y));
@@ -218,7 +218,7 @@ fn mirrored(start: vec3<f32>, dir: vec3<f32>, noise: f32) -> vec4<f32> {
         foam = smoothstep(0.95 - much * 0.85, 1.25 - much * 0.85, spots + much * 0.25) * water.deep.w * 1.4;
         foam = clamp(foam, 0.0, 1.0) * smoothstep(0.0, 0.03, thick) * (1.0 - smoothstep(100.0, 400.0, away));
     }
-    let white = lit_color(vec3<f32>(0.82, 0.87, 0.9), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), p, 1.0, vec4<f32>(0.0), true);
+    let white = lit_color(chosen_color(vec3<f32>(0.82, 0.87, 0.9)), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), p, 1.0, vec4<f32>(0.0), true);
 
     if water.has.x > 0.5 {
         let back = textureSampleLevel(behind, smoothly, seen_uv, 0.0).rgb;

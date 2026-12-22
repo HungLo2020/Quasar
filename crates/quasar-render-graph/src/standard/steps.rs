@@ -142,6 +142,7 @@ impl StepContext<'_> {
             ambient: self.view.ambient,
             lights: self.lights,
             output_color_space: ColorSpace::Linear,
+            ..Default::default()
         }
     }
 }
