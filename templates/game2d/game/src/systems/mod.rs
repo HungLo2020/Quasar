@@ -10,10 +10,10 @@ pub mod go_through;
 pub mod menu;
 pub mod walk;
 
-pub use collect::collect;
-pub use go_through::go_through;
-pub use menu::menu;
-pub use walk::walk;
+pub use collect::*;
+pub use go_through::*;
+pub use menu::*;
+pub use walk::*;
 
 /// Registers every system in this folder.
 pub fn register(app: &mut App) {

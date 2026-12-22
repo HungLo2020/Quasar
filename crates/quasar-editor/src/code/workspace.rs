@@ -139,6 +139,8 @@ pub struct CodeWorkspace {
     pub revision: u64,
     /// The last `cargo check` (running, or its summary).
     pub build_status: String,
+    /// Where the finished game was built last.
+    pub built: Option<PathBuf>,
     pub build: Option<super::build::CargoCheck>,
     /// When the open files were last looked at on disk.
     files_checked: Option<std::time::Instant>,
@@ -180,6 +182,7 @@ impl CodeWorkspace {
             lsp_status: String::new(),
             revision: 0,
             build_status: String::new(),
+            built: None,
             build: None,
             files_checked: None,
             format_on_save: false,
@@ -634,7 +637,7 @@ impl CodeWorkspace {
             self.set_problems(problems, "cargo");
             changed = true;
         } else if let Some(line) = self.build.as_mut().and_then(|b| b.progress()) {
-            self.build_status = format!("cargo: {line}");
+            self.build_status = line;
             changed = true;
         }
         if self.lsp.is_some() {

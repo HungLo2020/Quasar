@@ -318,9 +318,11 @@ pub fn system_file(
 }
 
 /// Rewrites a folder's `mod.rs` from its files. `kind` is "components" or
-/// "systems"; components are re-exported by their struct names.
+/// "systems". What the files make public is re-exported, whatever it is
+/// called, so that changing a file never breaks this one.
 pub fn mod_file(kind: &str, dir: &Path) -> String {
-    let mut names: Vec<(String, Option<String>)> = std::fs::read_dir(dir)
+    // Each with whether it has a `register` to call.
+    let mut names: Vec<(String, bool)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -329,13 +331,7 @@ pub fn mod_file(kind: &str, dir: &Path) -> String {
             let stem = p.file_stem()?.to_str()?.to_string();
             (p.extension()? == "rs" && stem != "mod" && check_ident(&stem, "").is_ok()).then(|| {
                 let text = std::fs::read_to_string(&p).unwrap_or_default();
-                let export = if kind == "components" {
-                    component_names(&text).into_iter().next()
-                } else {
-                    text.contains(&format!("pub fn {stem}("))
-                        .then(|| stem.clone())
-                };
-                (stem, export)
+                (stem, text.contains("pub fn register("))
             })
         })
         .collect();
@@ -357,17 +353,14 @@ pub fn mod_file(kind: &str, dir: &Path) -> String {
     for (stem, _) in &names {
         s += &format!("pub mod {stem};\n");
     }
-    let exports: Vec<_> = names
-        .iter()
-        .filter_map(|(stem, e)| e.as_ref().map(|e| format!("pub use {stem}::{e};\n")))
-        .collect();
-    if !exports.is_empty() {
-        s += "\n";
-        s += &exports.concat();
-    }
     if !names.is_empty() {
         s += "\n";
+        for (stem, _) in &names {
+            s += &format!("pub use {stem}::*;\n");
+        }
+        s += "\n";
     }
+    names.retain(|(_, registers)| *registers);
     s += &format!(
         "/// Registers every {} in this folder.\n",
         if kind == "components" {
@@ -888,8 +881,12 @@ mod tests {
         std::fs::write(dir.join("health.rs"), component_file("Health", "", &[])).unwrap();
         std::fs::write(dir.join("mod.rs"), "old").unwrap();
         let text = mod_file("components", &dir);
-        assert!(text.contains("pub mod health;\n\npub use health::Health;\n"));
+        assert!(text.contains("pub mod health;\n\npub use health::*;\n"));
         assert!(text.contains("pub fn register(app: &mut App) {\n    health::register(app);\n}"));
+        // A file of helpers is a module like the others.
+        std::fs::write(dir.join("math.rs"), "pub fn half() {}\n").unwrap();
+        let text = mod_file("components", &dir);
+        assert!(text.contains("pub use math::*;\n") && !text.contains("math::register"));
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(mod_file("systems", &dir).contains("pub fn register(_app: &mut App) {}\n"));
     }

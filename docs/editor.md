@@ -149,7 +149,9 @@ the line in with `quasar::runtime::main_scene`, so nothing else has to change.
 `cargo editor build [--out DIR]` (File > Build finished game, or the action
 `build.game {out?, wait?}`) runs `cargo build --release` and puts the
 program in `dist/` with the asset folder and the folder of scenes beside
-it. That folder runs from anywhere and holds no trace of the editor. By
+it. That folder runs from anywhere and holds no trace of the editor. The
+status line shows how far the build is, whoever started it, and File > Open
+the finished game's folder shows the result. By
 hand it is the same two steps:
 
 ```sh

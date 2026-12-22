@@ -337,8 +337,8 @@ pub struct WorkbenchOutput {
     pub quit: bool,
     /// The person wants the list of projects (File > Projects).
     pub projects: bool,
-    /// A web page to show, from the Help menu.
-    pub page: Option<&'static str>,
+    /// A web page or folder to show, from the Help and File menus.
+    pub page: Option<String>,
 }
 
 /// The guide on the web.
@@ -420,6 +420,8 @@ enum Command {
     Projects,
     /// Shows the guide.
     Guide,
+    /// Shows the finished game's folder.
+    Finished,
     /// Opens or closes what Help shows.
     Help(Option<Help>),
     /// An answer to the question about unsaved work.
@@ -449,6 +451,7 @@ impl Command {
         match text {
             "ui:quit" => Some(Self::Quit),
             "ui:projects" => Some(Self::Projects),
+            "ui:finished" => Some(Self::Finished),
             "ui:guide" => Some(Self::Guide),
             "ui:shortcuts" => Some(Self::Help(Some(Help::Shortcuts))),
             "ui:about" => Some(Self::Help(Some(Help::About))),
@@ -3518,8 +3521,22 @@ impl Workbench {
             Command::Quit => self.leave(editor, crate::unsaved::Leaving::Quit),
             Command::Projects => self.out.projects = true,
             Command::Guide => {
-                self.out.page = Some(GUIDE);
+                self.out.page = Some(GUIDE.into());
                 self.status = format!("The guide is at {GUIDE}");
+                self.generation += 1;
+            }
+            Command::Finished => {
+                let dist = editor.project_root().map(|root| root.join("dist"));
+                let built = editor.extension::<crate::code::CodeWorkspace>();
+                let folder = built.and_then(|ws| ws.built.clone()).or(dist);
+                self.status = match folder.filter(|f| f.is_dir()) {
+                    Some(folder) => {
+                        let text = folder.display().to_string();
+                        self.out.page = Some(text.clone());
+                        format!("The finished game is in {text}")
+                    }
+                    None => "No finished game yet: Build finished game makes one".into(),
+                };
                 self.generation += 1;
             }
             Command::Help(help) => {
@@ -4926,6 +4943,7 @@ fn menus(
                 MenuItem::new("Save everything", "editor.save"),
                 MenuItem::new("Start the game with this scene", "project.main_scene").separated(),
                 MenuItem::new("Build finished game", format!("ui:show:{CODE}:build.game")),
+                MenuItem::new("Open the finished game's folder", "ui:finished"),
                 MenuItem::new("Projects...", "ui:projects").separated(),
                 MenuItem::new("Quit", "ui:quit").separated(),
             ],
@@ -6148,6 +6166,7 @@ mod tests {
                     | Command::Palette
                     | Command::Projects
                     | Command::Guide
+                    | Command::Finished
                     | Command::Help(_)
                     | Command::Quit => continue,
                     other => panic!("{}: {other:?} has no action", item.label),

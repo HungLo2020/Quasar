@@ -494,11 +494,11 @@ the existing Quasar examples.
 - **Physics:** the `quasar-physics` voxel adapter (colliders per grid,
   incremental updates, optional rigid bodies for dynamic grids) is in scope.
   The examples need collision and simple drift, not a full simulation.
-- **Persistence:** the examples keep edits in memory. A chunk delta codec is
-  still provided because multiplayer games replicate edits.
+- **Persistence:** the examples keep edits in memory. Games save moving grids
+  with [`quasar_voxel_world::grids`](moving-grids.md).
 - **Multiplayer:** the target games are multiplayer, so edit batches, change
   events and chunk deltas are deterministic, ordered and serialisable for
-  replication. There is no networking code or multiplayer example.
+  replication. [`quasar_voxel_world::grids`](moving-grids.md) sends moving grids to players.
 - **GPU baseline:** compute shaders, storage buffers and threading are
   required; multi-draw-indirect and indirect-count are used when available.
 - **Fluids:** a fluid is a channel pair (`kind`, `level`) stored like any

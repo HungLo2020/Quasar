@@ -7,7 +7,7 @@ use quasar::prelude::*;
 
 pub mod spin;
 
-pub use spin::spin;
+pub use spin::*;
 
 /// Registers every system in this folder.
 pub fn register(app: &mut App) {
