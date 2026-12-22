@@ -928,8 +928,8 @@ pub fn wheel_zoom(lines: f32) -> EditorAction {
     }
 }
 
-/// Everything the viewport draws for `editor`, in order: grid, links,
-/// markers, gizmo. `world` may be a [`preview`].
+/// Everything the viewport draws for `editor`, in order: grid, collider
+/// outlines, links, markers, gizmo. `world` may be a [`preview`].
 pub fn paint(
     editor: &Editor,
     view: &ViewCamera,
@@ -937,6 +937,7 @@ pub fn paint(
     hot: Option<GizmoHandle>,
 ) -> Vec<ViewPaint> {
     let mut out = view.grid();
+    out.extend(crate::outlines::paint(editor, view, world));
     out.extend(markers(
         view,
         editor.live_scene().unwrap_or(editor.scene()),

@@ -677,7 +677,9 @@ fn art_editor(dir: &std::path::Path) -> Editor {
     app.add_plugins(ComponentsPlugin::default());
     app.world_mut()
         .resource_mut::<quasar_reflect::TypeRegistry>()
-        .with_default::<Transform>();
+        .with_default::<Transform>()
+        .register_component::<quasar_components::physics::Body>()
+        .register_component::<quasar_components::physics::Collider>();
     let registry = app
         .world()
         .resource::<quasar_reflect::TypeRegistry>()
@@ -807,6 +809,75 @@ fn enum_fields_are_dropdowns() {
     let p = e.scene().get("n:Camera.projection").unwrap();
     assert_eq!(p["height"], json!(10.0));
     assert!(p.get("fov_y").is_none(), "{p}");
+}
+
+#[test]
+fn names_and_switches_are_edited_in_place() {
+    use quasar_editor::workbench::{property_request, property_rows};
+    use quasar_ui::property::PropertyValue;
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = art_editor(dir.path());
+    let new = r#"node.create id=n components={"Body":{},"Collider":{}}"#;
+    e.perform(ActionRequest::parse_command(new).unwrap())
+        .unwrap();
+    let rows = |e: &Editor, component: &str| {
+        let value = e.scene().get(&format!("n:{component}")).unwrap();
+        let full = quasar_editor::choices::complete(e.schema(), component, value);
+        property_rows(e.schema(), "n", component, &full)
+    };
+    let set = |e: &mut Editor, component: &str, path: &str, value: PropertyValue| {
+        assert!(rows(e, component).iter().any(|r| r.path == path), "{path}");
+        let request = property_request(e, path, &value).unwrap();
+        e.perform(request).unwrap();
+    };
+    // The scene leaves the switches out, so all three are written.
+    set(
+        &mut e,
+        "Body",
+        "n:Body.lock_turn.2",
+        PropertyValue::Bool(true),
+    );
+    assert_eq!(
+        e.scene().get("n:Body.lock_turn"),
+        Some(&json!([false, false, true]))
+    );
+    let names = PropertyValue::Text("ghost,  pickup, ".into());
+    set(&mut e, "Collider", "n:Collider.ignores#list", names);
+    assert_eq!(
+        e.scene().get("n:Collider.ignores"),
+        Some(&json!(["ghost", "pickup"]))
+    );
+    let shown = rows(&e, "Collider")
+        .into_iter()
+        .find(|r| r.path.ends_with("#list"))
+        .unwrap();
+    assert_eq!(shown.value, PropertyValue::Text("ghost, pickup".into()));
+    set(
+        &mut e,
+        "Collider",
+        "n:Collider.ignores#list",
+        PropertyValue::Text(String::new()),
+    );
+    assert_eq!(e.scene().get("n:Collider.ignores"), Some(&json!([])));
+    // The shape is a dropdown whose fields follow.
+    let row = rows(&e, "Collider")
+        .into_iter()
+        .find(|r| r.path == "n:Collider.shape.kind")
+        .unwrap();
+    let PropertyValue::Choice { options, .. } = row.value else {
+        panic!("{:?}", row.value)
+    };
+    let selected = options.iter().position(|o| o == "capsule").unwrap();
+    set(
+        &mut e,
+        "Collider",
+        "n:Collider.shape.kind",
+        PropertyValue::Choice { options, selected },
+    );
+    assert_eq!(
+        e.scene().get("n:Collider.shape"),
+        Some(&json!({"kind": "capsule", "radius": 0.5, "height": 2.0}))
+    );
 }
 
 #[test]

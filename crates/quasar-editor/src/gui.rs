@@ -1000,12 +1000,13 @@ impl WorkbenchView {
                     p.paint(canvas, &view, editor, &world);
                 }
                 draw_view_paint_with(canvas, &tool_paint, &mut |f| images.get(textures, f));
-                let mut overlay = crate::view::markers(
+                let mut overlay = crate::outlines::paint(editor, &view, &world);
+                overlay.extend(crate::view::markers(
                     &view,
                     editor.live_scene().unwrap_or(editor.scene()),
                     &world,
                     &editor.state().selection,
-                );
+                ));
                 if let Some(g) = crate::view::Gizmo::for_editor(editor, &view, &world) {
                     overlay.extend(g.paint(&view, bench.hot()));
                 }

@@ -4502,6 +4502,13 @@ const BUILT_IN_COMPONENTS: &[&str] = &[
     "Sprite",
     "Light",
     "Text",
+    "Animation",
+    "Body",
+    "Velocity",
+    "Force",
+    "Collider",
+    "Character",
+    "Joint",
 ];
 
 /// Inspector rows for a component value. Paths are field addresses
@@ -4509,7 +4516,9 @@ const BUILT_IN_COMPONENTS: &[&str] = &[
 /// under the path `node:Transform.rotation#euler`.
 ///
 /// A field with a fixed set of options (an enum) shows as a dropdown, and
-/// an option's data (`Mesh.shape`'s model file) as a row under it.
+/// an option's data (`Mesh.shape`'s model file) as a row under it. A list
+/// of names shows as text with commas under the path `...#list`, and a few
+/// switches as a row each.
 pub fn property_rows(
     schema: &dyn crate::Schema,
     node: &str,
@@ -4520,6 +4529,7 @@ pub fn property_rows(
     type Options<'a> = &'a dyn Fn(&str) -> Vec<String>;
     fn walk(
         options: Options<'_>,
+        names: &dyn Fn(&str) -> bool,
         prefix: &str,
         key: &str,
         value: &Value,
@@ -4527,9 +4537,9 @@ pub fn property_rows(
         out: &mut Vec<PropertyRow>,
     ) {
         let path = format!("{prefix}.{key}");
+        let field = path.split_once(':').map_or("", |(_, p)| p);
+        let field = field.split_once('.').map_or("", |(_, p)| p);
         if value.is_string() || matches!(value, Value::Object(o) if o.len() == 1) {
-            let field = path.split_once(':').map_or("", |(_, p)| p);
-            let field = field.split_once('.').map_or("", |(_, p)| p);
             let options_here = options(field);
             if let Some((selected, data)) = choices::selected(&options_here, value) {
                 let name = options_here[selected].clone();
@@ -4544,7 +4554,7 @@ pub fn property_rows(
                 r.depth = depth;
                 out.push(r);
                 if let Some(data) = data {
-                    walk(options, &path, &name, data, depth + 1, out);
+                    walk(options, names, &path, &name, data, depth + 1, out);
                 }
                 return;
             }
@@ -4577,10 +4587,32 @@ pub fn property_rows(
                     color: key.contains("color") || key.contains("colour"),
                 });
             }
+            Value::Array(a) if (1..=4).contains(&a.len()) && a.iter().all(Value::is_boolean) => {
+                push(PropertyValue::ReadOnly(String::new()));
+                for (i, on) in a.iter().enumerate() {
+                    let mut r = PropertyRow::new(
+                        format!("{path}.{i}"),
+                        ["x", "y", "z", "w"][i],
+                        PropertyValue::Bool(on.as_bool() == Some(true)),
+                    );
+                    r.depth = depth + 1;
+                    out.push(r);
+                }
+            }
+            Value::Array(a) if a.iter().all(Value::is_string) && names(field) => {
+                let list: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+                let mut r = PropertyRow::new(
+                    format!("{path}#list"),
+                    key,
+                    PropertyValue::Text(list.join(", ")),
+                );
+                r.depth = depth;
+                out.push(r);
+            }
             Value::Object(o) if !o.is_empty() && depth < 6 => {
                 push(PropertyValue::ReadOnly(String::new()));
                 for (k, v) in o {
-                    walk(options, &path, k, v, depth + 1, out);
+                    walk(options, names, &path, k, v, depth + 1, out);
                 }
             }
             other => push(PropertyValue::ReadOnly(other.to_string())),
@@ -4612,6 +4644,10 @@ pub fn property_rows(
                 }
                 walk(
                     &|path| schema.choices(component, value, path),
+                    &|path| {
+                        choices::with(value, path, json!([""]))
+                            .is_some_and(|v| schema.check(component, &v).is_ok())
+                    },
                     &prefix,
                     k,
                     v,
@@ -4691,6 +4727,30 @@ pub fn property_request(
     path: &str,
     value: &PropertyValue,
 ) -> Option<ActionRequest> {
+    if let (Some(address), PropertyValue::Text(names)) = (path.strip_suffix("#list"), value) {
+        let names: Vec<&str> = names
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .collect();
+        let address = address.to_owned();
+        let value = json!(names);
+        return Some(EditorAction::Edit(EditCommand::SetField { address, value }).into());
+    }
+    // One of a list of switches: the scene may leave the list out, so it
+    // is written whole.
+    if let PropertyValue::Bool(on) = value
+        && let Some((list, index)) = path.rsplit_once('.')
+        && index.parse::<usize>().is_ok()
+        && let Some((id, field)) = list.split_once(':')
+        && let Some((component, field)) = field.split_once('.')
+    {
+        let now = editor.scene().node(id)?.components.get(component)?;
+        let full = choices::complete(editor.schema(), component, now);
+        let value = choices::with(choices::at(&full, field)?, index, json!(on))?;
+        let address = list.to_owned();
+        return Some(EditorAction::Edit(EditCommand::SetField { address, value }).into());
+    }
     let (address, euler) = match path.strip_suffix("#euler") {
         Some(a) => (a, true),
         None => (path, false),

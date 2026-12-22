@@ -62,7 +62,7 @@ pub use quasar_memory as memory;
 pub use quasar_nav as nav;
 #[cfg(feature = "net")]
 pub use quasar_net as net;
-#[cfg(feature = "physics")]
+#[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
 pub use quasar_physics as physics;
 #[cfg(feature = "profile")]
 pub use quasar_profile as profile;
@@ -118,14 +118,22 @@ pub use vulkanic_gal as gal;
 pub mod prelude {
     #[cfg(feature = "render")]
     pub use quasar_components::render::{
-        Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
+        Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
     };
     #[cfg(feature = "components")]
-    pub use quasar_components::{ComponentsPlugin, GlobalTransform, Sectioned, Transform};
+    pub use quasar_components::{
+        AssetRoot, ComponentsPlugin, GlobalTransform, Motion, Sectioned, SmoothMotion, Transform,
+    };
+    #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
+    pub use quasar_physics::ecs::{
+        Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint,
+        JointKind, Physics, PhysicsPlugin, PhysicsSettings, PhysicsSystems, Touch, Touching,
+        Velocity,
+    };
     #[cfg(feature = "reflect")]
     pub use quasar_reflect::{ReflectExt, ReflectRemotePlugin, TypeRegistry};
     #[cfg(feature = "render")]
-    pub use quasar_render_graph::standard::{AssetRoot, StandardRenderPlugin};
+    pub use quasar_render_graph::standard::StandardRenderPlugin;
     pub use quasar_runtime::prelude::*;
     #[cfg(feature = "test")]
     pub use quasar_test::{InputScript, LockStep, ScriptedInputPlugin, VerifyExt, run_until};

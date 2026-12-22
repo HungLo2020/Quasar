@@ -55,6 +55,7 @@ pub mod mcp;
 #[cfg(feature = "gui")]
 pub mod mono;
 pub mod newproject;
+pub mod outlines;
 #[cfg(feature = "tools")]
 pub mod play;
 pub mod plugin;
