@@ -43,7 +43,9 @@ overwrite higher ones. CLI `--set KEY=VALUE` is applied last.
   are retained as serialized text; unknown keys are preserved.
 - `storage`: optional Basalt `GamePaths` shared-config loading.
 - `content`: validated content tables (`content::ContentTable`) and the
-  reload-safe `content::ContentRegistry`; see docs/configuration.md.
+  reload-safe `content::ContentRegistry`; see docs/configuration.md. `packs`:
+  folders of such tables on top of each other, where a record can be `like` another;
+  see docs/content-packs.md.
 - `load_file`/`load_file_typed`/`TypedConfig` select format by file extension.
 - No Clap dependency. `CommonArgs` is a small, composable parser; game-defined
   flags remain in `remaining`.

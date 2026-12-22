@@ -40,7 +40,7 @@ const NEAR: i32 = 2;
 pub fn ground(cell: IVec3) -> u16 {
     let top = 4 + (cell.x.rem_euclid(7) * cell.z.rem_euclid(5)) % 4;
     match cell.y {
-        y if y == 0 => STONE,
+        0 => STONE,
         y if y <= top => DIRT,
         y if y <= 5 => WATER,
         _ => AIR,

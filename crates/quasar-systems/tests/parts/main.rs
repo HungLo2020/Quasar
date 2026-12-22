@@ -10,7 +10,7 @@ use quasar_net::{LinkConditions, MemoryNetwork};
 use quasar_reflect::ReflectExt;
 use quasar_runtime::{App, FixedTick};
 use quasar_scene::Scene;
-use quasar_systems::check::{Check, CheckError, CheckPlugin, Observer, SideBySide};
+use quasar_systems::check::{Check, CheckError, CheckPlugin, Compared, SideBySide};
 use quasar_systems::multiplayer::wire::{self, FromHost, FromPlayer, Inputs, Moves, NetFormat};
 use quasar_systems::multiplayer::*;
 use quasar_systems::saves::{self, SaveFormat, SavePart, Saves, SavesPlugin};
@@ -273,8 +273,8 @@ fn game(parts: Parts) -> Game {
 }
 
 /// What both the old and the new game know.
-fn observer() -> Observer {
-    Observer::new()
+fn compared() -> Compared {
+    Compared::new()
         .only::<Fox>()
         .only::<Transform>()
         .named(|world, entity| {
@@ -301,14 +301,14 @@ fn the_new_game_does_what_the_old_one_did() {
             .add_systems(FixedTick, |mut game: ResMut<old::Game>| game.tick())
             .add_plugins(CheckPlugin::record(
                 recording(),
-                Observer::new().with(old::show),
+                Compared::new().with(old::show),
             ));
         app.run_ticks(TICKS);
         assert_eq!(app.world().resource::<Check>().result(), Ok(TICKS));
     }
     let mut new = game(Parts::default());
     new.app
-        .add_plugins(CheckPlugin::against(recording(), observer()));
+        .add_plugins(CheckPlugin::against(recording(), compared()));
     new.app.run_ticks(TICKS);
     if let Err(e) = new.app.world().resource::<Check>().result() {
         panic!("{e}");
@@ -322,7 +322,7 @@ fn difference(parts: Parts) -> String {
     let mut wrong = game(parts);
     wrong
         .app
-        .add_plugins(CheckPlugin::against(recording(), observer()));
+        .add_plugins(CheckPlugin::against(recording(), compared()));
     wrong.app.run_ticks(TICKS);
     match wrong.app.world().resource::<Check>().result() {
         Err(CheckError::Different(all)) => all.to_string(),
@@ -396,7 +396,7 @@ fn a_save_format_of_its_own_brings_everything_back() {
     });
     let own = game(Parts::default());
     let files = own._folder.path().join("saves");
-    let mut both = SideBySide::new(usual.app, own.app, Observer::new());
+    let mut both = SideBySide::new(usual.app, own.app, Compared::new());
     let result = both.run_with(TICKS, |tick, app| {
         let world = app.world_mut();
         match tick {
@@ -492,7 +492,7 @@ fn a_network_format_of_its_own_says_the_same() {
     };
     let mut usual = make(Arc::new(wire::Checked(wire::UsualMessages)));
     let mut own = make(Arc::new(wire::Checked(OldPackets)));
-    let mut observer = Observer::new();
+    let mut compared = Compared::new();
     let mut walked = 0.0f32;
     for tick in 1..=200 {
         for (network, apps) in [&mut usual, &mut own] {
@@ -504,8 +504,8 @@ fn a_network_format_of_its_own_says_the_same() {
             }
         }
         for (usual, own) in usual.1.iter_mut().zip(&mut own.1) {
-            let expected = observer.look(usual.world_mut());
-            let found = observer.look(own.world_mut());
+            let expected = compared.look(usual.world_mut());
+            let found = compared.look(own.world_mut());
             assert_eq!(expected.compare(&found), [], "tick {tick}");
         }
         let guest = own.1[1].world_mut();
@@ -532,7 +532,7 @@ fn what_isnt_there_is_said() {
         }
         app
     };
-    let mut both = SideBySide::new(make(2), make(1), Observer::new());
+    let mut both = SideBySide::new(make(2), make(1), Compared::new());
     let wrong = both.run(3).unwrap_err();
     let line = "tick 1: fox #2 is not there, should be there";
     assert_eq!(wrong.to_string(), line);

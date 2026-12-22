@@ -6,7 +6,7 @@
 //! version is either there too ([`SideBySide`]) or was recorded in a file
 //! ([`CheckPlugin`]).
 //!
-//! What is compared is an [`Observer`]'s to say: every registered component of
+//! A [`Compared`] says what counts: every registered component of
 //! every entity, the resources it is told of, and each block and light level
 //! of the block worlds. Numbers have to be the same to the last digit.
 //!
@@ -15,7 +15,7 @@
 //! use quasar_ecs::prelude::*;
 //! use quasar_math::Vec3;
 //! use quasar_runtime::{App, FixedTick};
-//! use quasar_systems::check::{Observer, SideBySide};
+//! use quasar_systems::check::{Compared, SideBySide};
 //!
 //! fn game(speed: fn(u64) -> f32) -> App {
 //!     let mut app = App::new();
@@ -34,7 +34,7 @@
 //!
 //! let old = game(|_| 2.0);
 //! let new = game(|tick| if tick < 5 { 2.0 } else { 2.5 });
-//! let mut both = SideBySide::new(old, new, Observer::new());
+//! let mut both = SideBySide::new(old, new, Compared::new());
 //! let wrong = both.run(20).unwrap_err();
 //! assert_eq!(
 //!     wrong.to_string(),
@@ -68,7 +68,7 @@ const CHUNK: &str = "chunk ";
 /// what is in the cells of a chunk.
 pub type Parts = BTreeMap<String, Value>;
 
-/// Everything that an [`Observer`] saw at one moment, by the names of the
+/// Everything that a [`Compared`] saw at one moment, by the names of the
 /// things.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State(BTreeMap<String, Arc<Parts>>);
@@ -278,7 +278,7 @@ type Adding = Arc<dyn Fn(&mut World, &mut State) + Send + Sync>;
 /// Both sides may have one of their own: the old code, which knows no
 /// components, says with [`with`](Self::with) what its things are like.
 #[derive(Clone, Default)]
-pub struct Observer {
+pub struct Compared {
     only: BTreeSet<String>,
     without: BTreeSet<String>,
     resources: BTreeMap<String, fn(&mut TypeRegistry)>,
@@ -286,13 +286,15 @@ pub struct Observer {
     skip_light: bool,
     naming: Option<Naming>,
     adding: Vec<Adding>,
+    #[cfg(feature = "voxel")]
     chunks: Seen,
 }
 
 /// The chunks as they were seen last: their revision and what was in them.
+#[cfg(feature = "voxel")]
 type Seen = HashMap<(Entity, [i32; 3]), (u32, u64, Arc<Parts>)>;
 
-impl Observer {
+impl Compared {
     pub fn new() -> Self {
         Self::default()
     }
@@ -498,23 +500,23 @@ impl Observer {
 /// Two versions of a game that run together, one tick after the other: the
 /// one that is right, and the one to check. Give both the same input.
 pub struct SideBySide {
-    expected: (App, Observer),
-    found: (App, Observer),
+    expected: (App, Compared),
+    found: (App, Compared),
     tick: u64,
 }
 
 impl SideBySide {
-    pub fn new(expected: App, found: App, observer: Observer) -> Self {
+    pub fn new(expected: App, found: App, compared: Compared) -> Self {
         Self {
-            expected: (expected, observer.clone()),
-            found: (found, observer),
+            expected: (expected, compared.clone()),
+            found: (found, compared),
             tick: 0,
         }
     }
 
     /// Looks at the version that is right in another way.
-    pub fn observing_expected(mut self, observer: Observer) -> Self {
-        self.expected.1 = observer;
+    pub fn comparing_expected(mut self, compared: Compared) -> Self {
+        self.expected.1 = compared;
         self
     }
 
@@ -537,12 +539,12 @@ impl SideBySide {
     ) -> Result<(), Differences> {
         for _ in 0..ticks {
             self.tick += 1;
-            let mut see = |(app, observer): &mut (App, Observer)| {
+            let mut see = |(app, compared): &mut (App, Compared)| {
                 #[cfg(feature = "voxel")]
                 wait_for_blocks(app.world_mut());
                 before(self.tick, app);
                 app.fixed_tick();
-                observer.look(app.world_mut())
+                compared.look(app.world_mut())
             };
             let (expected, found) = (see(&mut self.expected), see(&mut self.found));
             let all = expected.compare(&found);
@@ -632,7 +634,7 @@ enum Work {
 /// How a [`CheckPlugin`] is doing (a resource).
 #[derive(Resource)]
 pub struct Check {
-    observer: Observer,
+    compared: Compared,
     work: Option<Work>,
     file: PathBuf,
     /// The last tick that was written or read.
@@ -686,7 +688,7 @@ impl Check {
         };
         match work {
             Work::Record(file) => {
-                let now = self.observer.look(world);
+                let now = self.compared.look(world);
                 let line = serde_json::to_string(&Line::new(tick, &self.state, &now));
                 let line = line.map_err(|e| wrong(&e))?;
                 writeln!(file, "{line}")
@@ -710,7 +712,7 @@ impl Check {
                     let from = format!("it begins with tick {last}, the game with tick {tick}");
                     return Err(wrong(&from));
                 }
-                let all = self.state.compare(&self.observer.look(world));
+                let all = self.state.compare(&self.compared.look(world));
                 if !all.is_empty() {
                     return Err(CheckError::Different(Differences { tick, all }));
                 }
@@ -735,25 +737,25 @@ impl Check {
 pub struct CheckPlugin {
     file: PathBuf,
     records: bool,
-    observer: Observer,
+    compared: Compared,
 }
 
 impl CheckPlugin {
     /// Writes a new recording.
-    pub fn record(file: impl Into<PathBuf>, observer: Observer) -> Self {
+    pub fn record(file: impl Into<PathBuf>, compared: Compared) -> Self {
         Self {
             file: file.into(),
             records: true,
-            observer,
+            compared,
         }
     }
 
     /// Compares the game with a recording.
-    pub fn against(file: impl Into<PathBuf>, observer: Observer) -> Self {
+    pub fn against(file: impl Into<PathBuf>, compared: Compared) -> Self {
         Self {
             file: file.into(),
             records: false,
-            observer,
+            compared,
         }
     }
 
@@ -796,7 +798,7 @@ impl Plugin for CheckPlugin {
             Err(e) => (None, Err(CheckError::File(e))),
         };
         app.insert_resource(Check {
-            observer: self.observer.clone(),
+            compared: self.compared.clone(),
             work,
             file: self.file.clone(),
             tick: 0,

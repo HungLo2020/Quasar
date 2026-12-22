@@ -113,7 +113,9 @@ pub(crate) fn update(
                         .with_size(11.0)
                         .with_color(dim),
                 );
-                slot.spawn(UiLabel::new(rules.content.name(*block)).with_size(12.0));
+                slot.spawn(
+                    UiLabel::new(rules.content.name(*block).replace('_', " ")).with_size(12.0),
+                );
             });
         }
     });

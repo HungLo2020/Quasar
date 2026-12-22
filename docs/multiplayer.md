@@ -190,5 +190,7 @@ each. With a `reach` it is only what is near them. (`a_crowd` in
 * All need the same version of the game. Change `MultiplayerPlugin::version`
   when an older one would not understand; it is turned away then.
 
+Messages can be written [in a format of your own](exact-games.md#a-network-format).
+
 For fighting games and others where every frame has to be the same everywhere, and
 for protocols of your own, see [Networking](networking.md).

@@ -23,7 +23,7 @@ gles = ["gal", "vulkanic-gal?/gles"]
 # 2D and 3D; a game that needs one builds faster with `physics-2d` or
 # `physics-3d`.
 # Everything (renderers with their default native backends).
-full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "jpeg", "webp", "gif", "bmp", "document", "syntax", "syntax-grammars", "lsp", "terminal", "process", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "navigation", "text", "text-view", "ui", "game-ui", "audio", "mp3", "flac", "aac", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "liquid", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "saves", "multiplayer", "components", "content", "systems", "world", "voxel-world", "brush", "bridge", "render-graph", "render", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test"]
+full = ["core", "check", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "jpeg", "webp", "gif", "bmp", "document", "syntax", "syntax-grammars", "lsp", "terminal", "process", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "navigation", "text", "text-view", "ui", "game-ui", "audio", "mp3", "flac", "aac", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "liquid", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "saves", "multiplayer", "components", "content", "systems", "world", "voxel-world", "brush", "bridge", "render-graph", "render", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test"]
 core = ["dep:quasar-core"]
 math = ["dep:quasar-math"]
 input = ["dep:quasar-input"]
@@ -98,6 +98,9 @@ saves = ["scene", "storage", "quasar-systems/save-tools", "quasar-render-graph?/
 # Games for several players: `Shared` things, and a player for everyone who
 # joins.
 multiplayer = ["saves", "net", "replicate", "quasar-systems/multiplayer-tools"]
+# Compares a game with another version of it, or with a recording, after every
+# tick.
+check = ["scene", "quasar-systems/check"]
 components = ["dep:quasar-components", "reflect"]
 # Blocks, creatures and other lists from readable files, and packs that
 # change them.

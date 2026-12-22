@@ -498,7 +498,7 @@ editor, from `cli::Context::setup`). A plugin can add:
 - **inspector rows** under a component.
 
 The domain tools are plugins of this kind, behind features of
-`quasar-editor` (all four: `domain-tools`; umbrella: `quasar/editor-tools`).
+`quasar-editor` (all five: `domain-tools`; umbrella: `quasar/editor-tools`).
 A project's editor gets the ones it enables automatically.
 
 | Feature | Files | Actions | Tool |
@@ -506,6 +506,7 @@ A project's editor gets the ones it enables automatically.
 | `tilemap` | `.tmj` (Tiled), `.tilemap.json` | `tilemap.paint`, `.erase`, `.fill`, `.flood`, `.pick`, `.select`, `.copy`, `.delete`, `.layer`, `.layer.add`, `.layer.remove`, `.layer.move`, `.object.add`, `.object.set`, `.object.remove`, `.property`, `.info` (see below) | Paint, Erase, Rect, Fill, Pick and Select modes; in Paint, drag paints, Shift erases, Ctrl+drag fills a rectangle |
 | `voxel` | a scene's [block worlds](block-worlds.md#in-the-editor) (`.world.json`) and `.structure.json` (`quasar_voxel_world::structure`) | `voxel.open`, `voxel.create`, `voxel.place`, `voxel.remove`, `voxel.fill`, `voxel.sculpt`, `voxel.restore`, `voxel.copy`, `voxel.stamp`, `voxel.inspect` | Voxel: click places against a face, Shift+click removes, drag fills a box, Ctrl+drag clears one. Sculpt: drag stamps a sphere or cube brush along the pointer (mode add, remove, paint or smooth; Shift removes, Ctrl smooths). Copy: drag over an area. Stamp: click to put it down |
 | `brush` | `quasar-brush` maps (`.brush.json`, or `doc.open` with `kind: "brush-map"`) | `brush.create`, `brush.add`, `brush.move`, `brush.resize`, `brush.delete`, `brush.set`, `brush.insert` | drag adds a box, click selects, Shift+drag moves, Ctrl+click deletes |
+| `content` | the packs of the game ([blocks and creatures in files](content.md)) | `content.list`, `content.get`, `content.place` | a Content panel with all lists; Place puts a kind into the scene, Open file opens its file |
 | `animation` | `.clip.json` (`quasar-animation` clips) | `timeline.key`, `timeline.key.delete`, `timeline.key.move`, `timeline.duration`, `timeline.seek`, `timeline.sample` | a Timeline panel with a playhead and per-track keys |
 
 The voxel tools work on the block world of the scene, or on a structure file

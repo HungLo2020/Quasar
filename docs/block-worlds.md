@@ -185,7 +185,9 @@ a world is made of, and each part can be the game's own:
 | `mesher` | other geometry, such as flowing water |
 | `far` | the ground as seen from afar, for `VoxelWorld::far` |
 
-What is left alone works as usual.
+What is left alone works as usual. `VoxelTerrains::always` changes a part for every
+terrain at once. To check your own part against another one, see
+[Swap a part, keep the game exact](exact-games.md).
 
 ## How it is drawn
 
@@ -267,24 +269,27 @@ code. What is in it is a good map for a game of any kind:
    `FixedTick`, `garden_and_water` lets water flow after loading, `night_falls`
    changes the components of the light. State is in components and resources,
    where the editor and tests see it.
-5. **Screens are states and scenes.** The menu, the loading bar and the pause
+5. **Blocks and creatures are files.** They are lists and pictures in
+   [`assets/content/base`](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-blocks/assets/content/base),
+   and what creatures do is eight small behaviours
+   ([`creatures.rs`](https://github.com/HungLo2020/Quasar/blob/main/examples/voxel-blocks/src/creatures.rs)).
+   A player's pack adds a fox without any code.
+6. **Screens are states and scenes.** The menu, the loading bar and the pause
    are a scene file each, shown by a line of code
    ([`menu.rs`](https://github.com/HungLo2020/Quasar/blob/main/examples/voxel-blocks/src/menu.rs)).
-6. **The engine keeps the worlds.** What is `Persistent` is saved, and creatures
+7. **The engine keeps the worlds.** What is `Persistent` is saved, and creatures
    sleep with the ground below them. The second dimension is a `Level` in the
    scene, with a block world of its own.
-7. **Friends build along.** The player has an `EachPlayer` and the block worlds a
+8. **Friends build along.** The player has an `EachPlayer` and the block worlds a
    `Shared`. Who joins makes the land itself and gets only what was built. What
    a player does in a tick is one component, `Steering`.
-8. **An editor of its own.** Three lines in
+9. **An editor of its own.** Three lines in
    [`editor/src/main.rs`](https://github.com/HungLo2020/Quasar/blob/main/examples/voxel-blocks/editor/src/main.rs)
    and a `quasar.toml`. The game never contains it.
-9. **Limits that are checked.** `budgets.json` has the time and memory the
+10. **Limits that are checked.** `budgets.json` has the time and memory the
    game may use, and golden pictures how it must look.
 
-[Menus, scenes, levels and saves](whole-games.md) explains 5 and 6, and
-[Playing together](multiplayer.md) 7.
-
-Quasar takes on more of what large games need step by step. Behaviours in
-an order you can read come next:
-[#259](https://github.com/HungLo2020/Quasar/issues/259).
+[Menus, scenes, levels and saves](whole-games.md) explains 6 and 7,
+[Playing together](multiplayer.md) 8, [Blocks and creatures in files](content.md)
+and [small behaviours](behaviours.md) 5. To replace a part of the engine and prove that the
+game stayed the same, see [Swap a part, keep the game exact](exact-games.md).
