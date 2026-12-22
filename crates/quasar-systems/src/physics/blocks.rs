@@ -771,6 +771,8 @@ impl Terrain {
 #[derive(Default)]
 pub(super) struct Blocks {
     all: BTreeMap<Entity, Terrain>,
+    /// Which of them are on a body, and which on none.
+    on: BTreeMap<Option<Entity>, BTreeSet<Entity>>,
     /// Where the whole grids are.
     index: GridIndex<Entity>,
 }
@@ -888,12 +890,23 @@ impl Blocks {
             if !stays {
                 terrain.clear(sim);
                 self.index.remove(*entity);
-                found.weigh.extend(terrain.body.as_ref().map(|b| b.entity));
+                let body = terrain.body.as_ref().map(|b| b.entity);
+                if let Some(on) = self.on.get_mut(&body) {
+                    on.remove(entity);
+                    if on.is_empty() {
+                        self.on.remove(&body);
+                    }
+                }
+                found.weigh.extend(body);
             }
             stays
         });
         for (entity, now) in here {
             let voxels = now.voxels;
+            if !self.all.contains_key(&entity) {
+                let body = now.body.map(|b| b.0);
+                self.on.entry(body).or_default().insert(entity);
+            }
             let terrain = self.all.entry(entity).or_insert_with(|| Terrain {
                 feed: voxels.feed().clone(),
                 version: 0,
@@ -972,16 +985,19 @@ impl Blocks {
 
     /// Whether every block world knows which of its chunks something needs.
     pub fn knows(&self, entity: Entity) -> bool {
-        let mut free = self.all.values().filter(|t| t.body.is_none());
+        let mut free = self.of(None);
         free.all(|t| t.claims.contains_key(&entity))
     }
 
+    /// Those on a body, or on none.
+    fn of(&self, body: Option<Entity>) -> impl Iterator<Item = &Terrain> {
+        let on = self.on.get(&body).into_iter().flatten();
+        on.map(|entity| &self.all[entity])
+    }
+
     fn on(&self, body: Entity) -> impl Iterator<Item = (&Terrain, &OnBody)> {
-        let on = self
-            .all
-            .values()
-            .filter_map(|t| Some((t, t.body.as_ref()?)));
-        on.filter(move |(_, b)| b.entity == body)
+        self.of(Some(body))
+            .filter_map(|t| Some((t, t.body.as_ref()?)))
     }
 
     /// What the blocks on a body weigh.
