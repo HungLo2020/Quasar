@@ -72,8 +72,62 @@ quasar::runtime::run_windowed(app, quasar::app::AppConfig::for_window(window));
 
 The template game does this in `game/src/render.rs`. `standard::screenshot(&mut
 app, (960, 540))` draws the app's current state without a window.
-[Game components](components.md) shows how to use all of these. Games add their own
-render features next to it with `StandardRenderPlugin::with_features`.
+[Game components](components.md) shows how to use all of these.
+
+### A game's own drawing
+
+The standard renderer draws every frame in the same named steps:
+
+| `Step` | What happens |
+|---|---|
+| `Prepare` | load, upload, pose; nothing is drawn yet |
+| `Shadows` | the shadow maps |
+| `Solid` | everything solid |
+| `AfterSolid` | over what is solid, using its depth: fog, marks on surfaces |
+| `SeeThrough` | glass, water, sprites and text, far to near across everything that draws |
+| `AfterSeeThrough` | particles, outlines |
+| `Post` | the finished picture: exposure, bloom, a colour look |
+
+The [UI](components.md#on-screen-ui) comes after them. What draws in these steps are
+`StandardPart`s. Quasar's own is called `objects` (meshes, models, sprites
+and text). A game or a plugin adds its own to the `StandardParts` resource:
+
+```rust
+use quasar::render_graph::standard::{StandardPart, StandardParts, Step, StepContext};
+
+impl StandardPart for Sky {
+    fn name(&self) -> &str {
+        "sky"
+    }
+    fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
+        if step == Step::AfterSolid {
+            let commands = self.record(ctx.gpu, ctx.target, ctx.view)?;
+            ctx.submit(commands);
+        }
+        Ok(())
+    }
+}
+
+StandardParts::of(app.world_mut()).add(10, "sky", |gpu| Ok(Box::new(Sky::new(gpu)?)));
+```
+
+- Every part gets the same camera (`ctx.view`), lights, shadow maps, and
+  colour and depth target, so parts hide, light and shade each other. Draw
+  over what is in the target; it is cleared before `Solid`.
+- `shadow_casters` gives Quasar meshes to cast shadows with. A part with
+  geometry of its own kind returns `true` from `casts_shadows` and draws
+  into `ctx.shadow_maps` itself.
+- `see_through` lists see-through things with their distance, and
+  `draw_see_through` draws the ones it is asked for. That way a game's
+  water and Quasar's sprites end up in the right order.
+- `scene_target` has the frame drawn into a target of the part's own, such
+  as an HDR one, which it then draws to `ctx.output` in `Post`.
+- Adding a part under a name that is taken replaces that part, also
+  Quasar's. `set_enabled` turns one off, and `remove` takes it out. All of
+  this can change while the game runs, and the editor's viewport follows.
+
+To draw after the whole frame instead, add features to the composer with
+`StandardRenderPlugin::with_features`.
 
 ## Shader packs (data-defined pipelines)
 
