@@ -3,26 +3,29 @@
 use quasar_math::{IVec3, Vec2, Vec3};
 use quasar_voxel::{AIR, EditBatch, Orientation};
 use quasar_voxel_mesh::{FineShade, Quad};
-use voxel_blocks::content::Content;
+use voxel_blocks::session::Session;
+use voxel_blocks::settings::Settings;
 use voxel_blocks::showcase::{FALLING, SOURCE};
-use voxel_blocks::world::{BlockWorld, Input};
+use voxel_blocks::world::Input;
 
-fn showcase_world(seed: u64, radius: i32) -> BlockWorld {
-    let content = Content::new().with_showcase(true);
-    let mut world = BlockWorld::with_content(content, seed, radius, 2);
-    world.set_wait(true);
-    world.settle();
-    world
+fn showcase_world(seed: u64, radius: i32) -> Session {
+    Session::of(Settings {
+        showcase: true,
+        seed,
+        radius,
+        workers: 2,
+        ..Settings::default()
+    })
 }
 
 /// Every light channel of every loaded cell equals a full recompute.
-fn assert_light_matches_reference(world: &BlockWorld) {
+fn assert_light_matches_reference(world: &Session) {
     let reference = world.reference_light();
-    let channels: Vec<_> = std::iter::once(world.ch.sky_light)
-        .chain(world.ch.block_lights())
+    let channels: Vec<_> = std::iter::once(world.rules.ch.sky_light)
+        .chain(world.rules.ch.block_lights())
         .collect();
     for (cx, cz) in world.columns() {
-        for y in 0..world.top() {
+        for y in 0..world.rules.top() {
             for z in 0..16 {
                 for x in 0..16 {
                     let p = IVec3::new(cx * 16 + x, y, cz * 16 + z);
@@ -42,22 +45,22 @@ fn assert_light_matches_reference(world: &BlockWorld) {
 #[test]
 fn the_showcase_terrain_has_seas_plants_and_biomes() {
     let world = showcase_world(0xb10c, 3);
-    let s = world.ch.showcase.expect("showcase channels");
-    assert_eq!(world.ch.block_lights().len(), 3, "red, green, blue");
-    let b = world.content.blocks;
+    let s = world.rules.ch.showcase.expect("showcase channels");
+    assert_eq!(world.rules.ch.block_lights().len(), 3, "red, green, blue");
+    let b = world.rules.content.blocks;
     let (mut water, mut plants) = (0, 0);
     let mut biomes = std::collections::BTreeSet::new();
     for (cx, cz) in world.columns() {
         for z in 0..16 {
             for x in 0..16 {
                 let (wx, wz) = (cx * 16 + x, cz * 16 + z);
-                let ground = world.terrain.height(wx, wz);
+                let ground = world.rules.terrain.height(wx, wz);
                 let above = IVec3::new(wx, ground + 1, wz);
-                let block = world.volume().get(world.ch.block, above);
+                let block = world.volume().get(world.rules.ch.block, above);
                 if block == b.water {
                     water += 1;
                     assert_eq!(world.volume().get(s.level, above), SOURCE, "still sea");
-                    assert!(ground < world.terrain.shape.sea);
+                    assert!(ground < world.rules.terrain.shape.sea);
                 }
                 if block == b.tuft || block == b.flower {
                     plants += 1;
@@ -65,7 +68,7 @@ fn the_showcase_terrain_has_seas_plants_and_biomes() {
                 // The coarse channel holds the biome of each 4x4 column.
                 let biome = world.volume().get(s.biome, above);
                 let centre = |v: i32| v.div_euclid(4) * 4 + 2;
-                assert_eq!(biome, world.terrain.biome(centre(wx), centre(wz)));
+                assert_eq!(biome, world.rules.terrain.biome(centre(wx), centre(wz)));
                 biomes.insert(biome);
             }
         }
@@ -80,21 +83,21 @@ fn the_showcase_terrain_has_seas_plants_and_biomes() {
 #[test]
 fn coloured_lamps_light_each_channel_and_tinted_glass_filters_it() {
     let mut world = showcase_world(11, 2);
-    let b = world.content.blocks;
-    let [red, green, blue] = world.ch.block_lights()[..] else {
+    let b = world.rules.content.blocks;
+    let [red, green, blue] = world.rules.ch.block_lights()[..] else {
         panic!("three light channels");
     };
     // A sealed pocket underground, lit by a red lamp.
     let centre = IVec3::new(8, 6, 8);
     let mut batch = EditBatch::new();
     batch.fill(
-        world.ch.block,
+        world.rules.ch.block,
         centre - IVec3::new(4, 2, 2),
         centre + IVec3::new(4, 2, 2),
         b.stone,
     );
     batch.fill(
-        world.ch.block,
+        world.rules.ch.block,
         centre - IVec3::new(3, 1, 1),
         centre + IVec3::new(3, 1, 1),
         AIR,
@@ -102,12 +105,13 @@ fn coloured_lamps_light_each_channel_and_tinted_glass_filters_it() {
     world.apply(&batch);
     let mut place = EditBatch::new();
     world
+        .rules
         .content
         .catalog
         .place(
             &mut place,
-            &world.volume(),
-            world.ch.blocks(),
+            world.volume(),
+            world.rules.ch.blocks(),
             b.red_lamp,
             Orientation::IDENTITY,
             centre,
@@ -115,7 +119,7 @@ fn coloured_lamps_light_each_channel_and_tinted_glass_filters_it() {
         .unwrap();
     world.apply(&place);
     let next = centre + IVec3::X;
-    let light = |world: &BlockWorld, p| [red, green, blue].map(|c| world.volume().get(c, p));
+    let light = |world: &Session, p| [red, green, blue].map(|c| world.volume().get(c, p));
     // The red lamp gives off [15, 3, 2].
     assert_eq!(light(&world, next), [14, 2, 1]);
     assert_eq!(light(&world, centre + IVec3::new(3, 0, 0)), [12, 0, 0]);
@@ -123,12 +127,12 @@ fn coloured_lamps_light_each_channel_and_tinted_glass_filters_it() {
     // green and blue: a white lamp behind it shines pink.
     let mut wall = EditBatch::new();
     wall.fill(
-        world.ch.block,
+        world.rules.ch.block,
         centre + IVec3::new(-2, -1, -1),
         centre + IVec3::new(-2, 1, 1),
         b.rose_glass,
     );
-    wall.set(world.ch.block, centre, b.glowstone);
+    wall.set(world.rules.ch.block, centre, b.glowstone);
     world.apply(&wall);
     let beyond = centre + IVec3::new(-3, 0, 0);
     let [r, g, bl] = light(&world, beyond);
@@ -143,19 +147,19 @@ fn coloured_lamps_light_each_channel_and_tinted_glass_filters_it() {
 #[test]
 fn the_garden_spring_falls_spreads_and_settles() {
     let mut world = showcase_world(0xb10c, 3);
-    let level = world.ch.showcase.unwrap().level;
-    let water = world.content.blocks.water;
+    let level = world.rules.ch.showcase.unwrap().level;
+    let water = world.rules.content.blocks.water;
     world.update(Input::default());
     // The garden is built once its ground has loaded.
-    let floor_y = (0..world.top())
+    let floor_y = (0..world.rules.top())
         .rev()
         .find(|&y| {
-            let p = world.player.position.floor().as_ivec3();
-            world.volume().get(world.ch.block, p.with_y(y)) != AIR
+            let p = world.position().floor().as_ivec3();
+            world.volume().get(world.rules.ch.block, p.with_y(y)) != AIR
         })
         .unwrap();
-    assert!(world.player.flying, "the player overlooks the garden");
-    assert!(world.player.position.y > floor_y as f32);
+    assert!(world.player().flying, "the player overlooks the garden");
+    assert!(world.position().y > floor_y as f32);
     for _ in 0..600 {
         world.update(Input::default());
     }
@@ -167,7 +171,7 @@ fn the_garden_spring_falls_spreads_and_settles() {
         for i in 0..4096 {
             let p =
                 c * 16 + <quasar_voxel::Cube16 as quasar_voxel::ChunkLayout>::local(i).as_ivec3();
-            if world.volume().get(world.ch.block, p) != water {
+            if world.volume().get(world.rules.ch.block, p) != water {
                 continue;
             }
             match world.volume().get(level, p) {
@@ -197,12 +201,12 @@ fn the_garden_spring_falls_spreads_and_settles() {
 #[test]
 fn removing_the_spring_drains_the_water() {
     let mut world = showcase_world(0xb10c, 3);
-    let level = world.ch.showcase.unwrap().level;
-    let water = world.content.blocks.water;
+    let level = world.rules.ch.showcase.unwrap().level;
+    let water = world.rules.content.blocks.water;
     for _ in 0..400 {
         world.update(Input::default());
     }
-    let count = |world: &BlockWorld| {
+    let count = |world: &Session| {
         world
             .volume()
             .edited_chunks()
@@ -214,7 +218,7 @@ fn removing_the_spring_drains_the_water() {
                 })
             })
             .filter(|&p| {
-                world.volume().get(world.ch.block, p) == water
+                world.volume().get(world.rules.ch.block, p) == water
                     && world.volume().get(level, p) != SOURCE
             })
             .count()
@@ -230,14 +234,15 @@ fn removing_the_spring_drains_the_water() {
             })
         })
         .filter(|&p| {
-            world.volume().get(world.ch.block, p) == water
+            world.volume().get(world.rules.ch.block, p) == water
                 && world.volume().get(level, p) == SOURCE
-                && world.volume().get(world.ch.block, p - IVec3::Y) == world.content.blocks.stone
+                && world.volume().get(world.rules.ch.block, p - IVec3::Y)
+                    == world.rules.content.blocks.stone
         })
         .collect();
     assert_eq!(spring.len(), 1);
     let mut batch = EditBatch::new();
-    batch.set(world.ch.block, spring[0], AIR);
+    batch.set(world.rules.ch.block, spring[0], AIR);
     batch.set(level, spring[0], 0u8);
     world.apply(&batch);
     for _ in 0..400 {

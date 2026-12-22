@@ -175,6 +175,29 @@ fn walls_hide_what_is_behind_them_and_the_other_way_round() {
 
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
+fn a_block_looks_like_a_cube_of_its_color() {
+    let blocks = "[[block]]\nname = \"clay\"\ncolor = \"#804020\"\n";
+    for sun in [false, true] {
+        let mut game = game(blocks, sun);
+        game.fill([-1, 0, 0], [-1, 0, 0], "clay");
+        let color = [128.0 / 255.0, 64.0 / 255.0, 32.0 / 255.0, 1.0];
+        game.cube(Vec3::new(0.5, 0.5, 0.5), color, false);
+        let picture = game.picture();
+        let block = picture.at(-0.5, 0.5, 1.0);
+        let cube = picture.at(0.5, 0.5, 1.0);
+        if !sun {
+            assert_eq!(block, [128, 64, 32]);
+        }
+        for (a, b) in block.iter().zip(cube) {
+            // A cube shines a little in the sun.
+            let shine = if sun { 8 } else { 1 };
+            assert!((b - a).abs() <= shine, "sun {sun}: {block:?}, {cube:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
 fn blocks_and_models_cast_shadows_on_each_other() {
     // A wall of blocks with a cube in front of it, or a wall that is a mesh
     // with a block in front of it. The shadow is to the lower left.

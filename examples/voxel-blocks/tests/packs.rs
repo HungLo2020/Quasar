@@ -2,7 +2,8 @@
 //! registry, and a data pack overrides one.
 use quasar_voxel::Layer;
 use voxel_blocks::content::Content;
-use voxel_blocks::world::BlockWorld;
+use voxel_blocks::session::Session;
+use voxel_blocks::settings::Settings;
 
 fn pack_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/packs/brighter")
@@ -34,13 +35,17 @@ fn a_data_pack_overrides_and_adds_blocks() {
         }
     }
     // A world runs on the packed content.
-    let mut world = BlockWorld::with_content(packed, 0x00c0_ffee, 2, 2);
-    world.set_wait(true);
-    world.settle();
+    let mut world = Session::of(Settings {
+        packs: vec![pack_dir()],
+        seed: 0x00c0_ffee,
+        radius: 2,
+        workers: 2,
+        ..Settings::default()
+    });
     for _ in 0..20 {
-        world.update(voxel_blocks::world::autoplay_input(&world));
+        world.update(voxel_blocks::world::autoplay_input(world.tick()));
     }
-    assert!(world.stats.chunks > 0);
+    assert!(world.stats().chunks > 0);
 }
 
 #[test]

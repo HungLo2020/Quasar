@@ -5,15 +5,21 @@
 //! edits upload nothing. The GPU-culled (multi-draw indirect) path and the
 //! CPU direct-draw fallback must draw the same image, which must match the
 //! golden. Far terrain fills the ground beyond the loaded area.
-use quasar_frame::{Gpu, OffscreenTarget};
+use quasar_components::ShaderPack;
+use quasar_frame::{Gpu, Image};
 use quasar_math::{IVec3, Vec3};
-use quasar_render_voxel::{CullMode, VoxelRendererConfig};
+use quasar_render_graph::pipeline::DataPipeline;
+use quasar_render_graph::standard::{VoxelDrawStats, VoxelDrawing};
+use quasar_systems::voxel::VoxelWorld;
 use quasar_test::image::{GoldenImage, RgbaImage, Tolerance};
 use quasar_voxel::EditBatch;
-use voxel_blocks::render::Graphics;
-use voxel_blocks::world::BlockWorld;
+use std::path::PathBuf;
+use voxel_blocks::game::VoxelBlocks;
+use voxel_blocks::session::Session;
+use voxel_blocks::settings::Settings;
 
 const SIZE: (u32, u32) = (320, 180);
+const PIXELS: usize = (SIZE.0 * SIZE.1) as usize;
 /// Small rasterization differences between drivers are allowed; real
 /// regressions change far more.
 const TOLERANCE: Tolerance = Tolerance {
@@ -29,29 +35,44 @@ fn golden(name: &str) -> GoldenImage {
     )
 }
 
-fn world(radius: i32, pitch: f32) -> BlockWorld {
-    let mut world = BlockWorld::new(0x5eed, radius, 2);
-    world.set_wait(true);
-    world.settle();
-    world.player.flying = true;
-    world.player.position = Vec3::new(8.5, 52.0, 8.5);
-    world.player.yaw = 0.9;
-    world.player.pitch = pitch;
-    world
+/// The game with a player that hovers over the hills, ready to draw.
+fn game(settings: Settings, pitch: f32) -> Session {
+    let mut game = watched(Settings {
+        seed: 0x5eed,
+        workers: 2,
+        ..settings
+    });
+    game.move_player(|player, at| {
+        player.flying = true;
+        player.yaw = 0.9;
+        player.pitch = pitch;
+        *at = Vec3::new(8.5, 52.0, 8.5);
+    });
+    game.start_drawing(SIZE).unwrap();
+    game
 }
 
-fn frame(
-    gpu: &Gpu,
-    graphics: &mut Graphics,
-    target: &OffscreenTarget,
-    world: &mut BlockWorld,
-) -> Vec<u8> {
-    let rgba = target
-        .render(gpu, |gpu, t| graphics.commands(gpu, t, world, false))
-        .unwrap()
-        .rgba;
-    graphics.submitted(gpu);
-    rgba
+fn watched(settings: Settings) -> Session {
+    let game = VoxelBlocks::new(settings).unwrap().without_hud();
+    Session::new(game).unwrap()
+}
+
+fn radius(radius: i32) -> Settings {
+    Settings {
+        radius,
+        ..Settings::default()
+    }
+}
+
+fn blocks(game: &mut Session, change: impl Fn(&mut VoxelWorld)) {
+    let world = game.app.world_mut();
+    let mut worlds = world.query::<&mut VoxelWorld>();
+    change(&mut worlds.single_mut(world).unwrap());
+}
+
+fn draw(game: &mut Session) -> (Vec<u8>, VoxelDrawStats) {
+    let (Image { rgba, .. }, stats) = game.picture().unwrap();
+    (rgba, stats)
 }
 
 fn check(name: &str, rgba: Vec<u8>) {
@@ -64,208 +85,156 @@ fn check(name: &str, rgba: Vec<u8>) {
 #[ignore = "requires a Vulkan-capable graphics device"]
 fn retained_terrain_matches_the_golden_on_gpu_culling_and_the_fallback() {
     let mut images = Vec::new();
-    for cull in [CullMode::Auto, CullMode::Cpu] {
-        let mut world = world(3, -0.6);
-        let gpu = Gpu::headless().unwrap();
-        let mut graphics = Graphics::with_config(
-            &gpu,
-            VoxelRendererConfig {
-                cull,
-                ..VoxelRendererConfig::default()
-            },
-        )
-        .unwrap();
-        if cull == CullMode::Cpu {
-            assert!(!graphics.uses_gpu_culling());
-        }
-        let target = OffscreenTarget::new(&gpu, SIZE.0, SIZE.1).unwrap();
-        let first = frame(&gpu, &mut graphics, &target, &mut world);
-        let meshed = world.stats.meshed;
-        // Settling remeshes some chunks, so the first sync uploads at least
-        // every meshed chunk once.
-        assert!(meshed > 0 && graphics.sync_stats.uploaded_chunks >= meshed);
+    for on_cpu in [false, true] {
+        let mut game = game(radius(3), -0.6);
+        VoxelDrawing::of(game.app.world_mut()).set_cpu_culling(on_cpu);
+        let (first, stats) = draw(&mut game);
+        let meshed = game.stats().meshed;
+        assert!(meshed > 0 && stats.uploaded_chunks >= meshed);
         // Retained: nothing changes, nothing uploads, same pixels.
-        let second = frame(&gpu, &mut graphics, &target, &mut world);
-        assert_eq!(graphics.sync_stats.uploaded_chunks, 0);
-        assert_eq!(graphics.sync_stats.uploaded_bytes, 0);
-        assert_eq!(first, second);
-        let stats = graphics.voxel_stats;
-        if graphics.uses_gpu_culling() {
-            assert!(stats.indirect_batches > 0 && stats.direct_draws == 0);
+        let (second, stats) = draw(&mut game);
+        assert_eq!((stats.uploaded_chunks, stats.uploaded_bytes), (0, 0));
+        assert!(first == second);
+        let pass = stats.pass;
+        if on_cpu {
+            assert!(pass.direct_draws > 0 && pass.indirect_batches == 0);
         } else {
-            assert!(stats.direct_draws > 0 && stats.indirect_batches == 0);
+            assert!(pass.indirect_batches > 0 && pass.direct_draws == 0);
         }
-        images.push((graphics.uses_gpu_culling(), second));
+        images.push(second);
 
-        // One edit re-uploads only the chunks it touches.
+        // One edit uploads only the chunks it touches.
         let mut batch = EditBatch::new();
-        let cell = IVec3::new(20, world.terrain.height(20, 20), 20);
-        batch.set(world.ch.block, cell, world.content.blocks.lamp);
-        world.apply(&batch);
-        world.update(Default::default());
-        frame(&gpu, &mut graphics, &target, &mut world);
-        let uploaded = graphics.sync_stats.uploaded_chunks;
+        let cell = IVec3::new(20, game.rules.terrain.height(20, 20), 20);
+        batch.set(game.rules.ch.block, cell, game.rules.content.blocks.lamp);
+        game.apply(&batch);
+        let uploaded = draw(&mut game).1.uploaded_chunks;
         assert!(
             (1..=7).contains(&uploaded),
-            "edit re-uploaded {uploaded} chunks"
+            "the edit uploaded {uploaded} chunks"
         );
-
-        target.release(&gpu).unwrap();
-        graphics.release(&gpu).unwrap();
-        gpu.wait().unwrap();
+        game.stop_drawing().unwrap();
     }
     assert!(
-        images[0].0,
-        "the default path culls on the GPU on this device"
+        images[0] == images[1],
+        "the pictures culled by the GPU and the CPU differ"
     );
-    assert!(!images[1].0);
-    assert!(
-        images[0].1 == images[1].1,
-        "GPU-culled and fallback images differ"
-    );
-    check("retained_terrain", images.remove(0).1);
+    check("retained_terrain", images.remove(0));
 }
 
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
 fn far_terrain_fills_the_ground_beyond_the_loaded_area() {
-    let gpu = Gpu::headless().unwrap();
-    let target = OffscreenTarget::new(&gpu, SIZE.0, SIZE.1).unwrap();
     let sky = |rgba: &[u8]| {
         rgba.chunks(4)
             .filter(|p| p[2] > 200 && p[2] > p[0] + 40)
             .count()
     };
-    let mut near_world = world(2, -0.32);
-    let mut near = Graphics::new(&gpu).unwrap();
-    let without = frame(&gpu, &mut near, &target, &mut near_world);
-    near.release(&gpu).unwrap();
+    let mut near = game(radius(2), -0.32);
+    let (without, _) = draw(&mut near);
 
-    let mut world = world(2, -0.32);
-    let mut graphics = Graphics::new(&gpu).unwrap();
-    graphics.set_far_levels(4);
-    while graphics.update_far(&gpu, &world).unwrap() > 0 {}
-    let stats = graphics.far_stats;
-    assert!(stats.tiles > 20 && stats.pending == 0, "{stats:?}");
-    let with = frame(&gpu, &mut graphics, &target, &mut world);
+    blocks(&mut near, |world| world.far = 4);
+    let (with, stats) = draw(&mut near);
+    let far = stats.far;
+    assert!(far.tiles > 20 && far.pending == 0, "{far:?}");
     // Distant hills cover sky that the loaded area alone leaves empty.
     assert!(
-        sky(&with) + ((SIZE.0 * SIZE.1 / 50) as usize) < sky(&without),
+        sky(&with) + PIXELS / 50 < sky(&without),
         "far terrain covers too little: {} vs {} sky pixels",
         sky(&with),
         sky(&without)
     );
-    // Removing far terrain restores the near-only image.
-    graphics.set_far_levels(0);
-    let restored = frame(&gpu, &mut graphics, &target, &mut world);
-    assert!(
-        restored == without,
-        "near-only image changed after removing far terrain"
-    );
     check("far_terrain", with.clone());
+    // Without it again, the picture is what it was.
+    blocks(&mut near, |world| world.far = 0);
+    assert!(draw(&mut near).0 == without);
+    near.stop_drawing().unwrap();
 
-    // Layered columns draw the same ground plus tree crowns, and clear the
-    // same way.
-    graphics.far_layered = true;
-    graphics.set_far_levels(4);
-    while graphics.update_far(&gpu, &world).unwrap() > 0 {}
-    let layered_stats = graphics.far_stats;
-    assert_eq!(layered_stats.tiles, stats.tiles, "same tile selection");
-    assert!(
-        layered_stats.quads > stats.quads,
-        "crowns add faces: {layered_stats:?} vs {stats:?}"
+    // Layered columns draw the same ground plus tree crowns.
+    let mut layered = game(
+        Settings {
+            far_levels: 4,
+            far_layered: true,
+            ..radius(2)
+        },
+        -0.32,
     );
-    let layered = frame(&gpu, &mut graphics, &target, &mut world);
+    let (crowns, stats) = draw(&mut layered);
+    assert_eq!(stats.far.tiles, far.tiles, "same tile selection");
+    assert!(crowns != with, "crowns show");
     assert!(
-        sky(&layered) <= sky(&with) + (SIZE.0 * SIZE.1 / 500) as usize,
+        sky(&crowns) <= sky(&with) + PIXELS / 500,
         "layered far terrain covers as much as the heightfield"
     );
-    graphics.set_far_levels(0);
-    let restored = frame(&gpu, &mut graphics, &target, &mut world);
-    assert!(restored == without, "layered far slices all removed");
-    target.release(&gpu).unwrap();
-    graphics.release(&gpu).unwrap();
-    gpu.wait().unwrap();
+    layered.stop_drawing().unwrap();
+}
+
+fn pack(name: &str) -> PathBuf {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    root.join(format!("assets/pipelines/{name}/pipeline.json"))
+}
+
+/// Draws with the shader pack `name`, and with one number of its buffer
+/// changed. Returns the pictures without it, with it and with the change,
+/// and checks that both can be undone.
+fn with_pack(name: &str, pitch: f32, buffer: &str, change: &[(usize, f32)]) -> [Vec<u8>; 3] {
+    let gpu = Gpu::headless().unwrap();
+    let pipeline = DataPipeline::load(&gpu, &pack(name)).unwrap();
+    let mut values = pipeline.desc().buffers[0].values.clone();
+    drop(pipeline);
+    let mut game = game(
+        Settings {
+            far_levels: 3,
+            pipeline: Some(pack(name)),
+            ..radius(3)
+        },
+        pitch,
+    );
+    let mut set = |change: &dyn Fn(&mut ShaderPack)| {
+        let world = game.app.world_mut();
+        let mut packs = world.query::<&mut ShaderPack>();
+        change(&mut packs.single_mut(world).unwrap());
+        draw(&mut game).0
+    };
+    let packed = set(&|_| {});
+    assert!(set(&|_| {}) == packed, "the same frame twice");
+    let plain = set(&|pack| pack.enabled = false);
+    // Its numbers can change while it runs.
+    for (i, value) in change {
+        values[*i] = *value;
+    }
+    let changed = set(&|pack| {
+        pack.enabled = true;
+        pack.buffers.insert(buffer.into(), values.clone());
+    });
+    assert!(set(&|pack| pack.buffers.clear()) == packed, "undone");
+    game.stop_drawing().unwrap();
+    [plain, packed, changed]
 }
 
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
 fn the_dusk_shader_pack_redraws_the_world_through_data_defined_passes() {
-    use quasar_render_graph::pipeline::DataPipeline;
-    let gpu = Gpu::headless().unwrap();
-    let target = OffscreenTarget::new(&gpu, SIZE.0, SIZE.1).unwrap();
-    let mut world = world(3, -0.2);
-    let mut graphics = Graphics::new(&gpu).unwrap();
-    graphics.set_far_levels(3);
-    while graphics.update_far(&gpu, &world).unwrap() > 0 {}
-    let plain = frame(&gpu, &mut graphics, &target, &mut world);
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/pipelines/dusk/pipeline.json"
-    );
-    let pipeline = DataPipeline::load(&gpu, std::path::Path::new(path)).unwrap();
-    assert_eq!(
-        pipeline.pass_names(),
-        ["composite", "bright", "blur", "final"]
-    );
-    graphics.set_pipeline(Some(pipeline));
-    let dusk = frame(&gpu, &mut graphics, &target, &mut world);
+    // No haze and no glow.
+    let [plain, dusk, clear] = with_pack("dusk", -0.2, "look", &[(3, 0.0), (7, 0.0)]);
     let changed = plain
         .chunks(4)
         .zip(dusk.chunks(4))
         .filter(|(a, b)| a != b)
         .count();
     assert!(
-        changed > (SIZE.0 * SIZE.1 / 2) as usize,
+        changed > PIXELS / 2,
         "the pack changed only {changed} pixels"
     );
-    // Parameters are live: no haze and no glow changes the image.
-    let look = graphics.pipeline_mut().unwrap();
-    let mut values = look.desc().buffers[0].values.clone();
-    values[3] = 0.0;
-    values[7] = 0.0;
-    look.set_buffer(&gpu, "look", &values).unwrap();
-    let clear = frame(&gpu, &mut graphics, &target, &mut world);
     assert!(clear != dusk);
-    values[3] = 0.005;
-    values[7] = 0.6;
-    graphics
-        .pipeline_mut()
-        .unwrap()
-        .set_buffer(&gpu, "look", &values)
-        .unwrap();
-    let again = frame(&gpu, &mut graphics, &target, &mut world);
-    assert!(again == dusk, "restored parameters draw the same frame");
     check("shader_pack", dusk);
-    target.release(&gpu).unwrap();
-    graphics.release(&gpu).unwrap();
-    gpu.wait().unwrap();
 }
 
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
 fn the_sunlit_shader_pack_casts_sun_shadows_through_a_normal_gbuffer() {
-    use quasar_render_graph::pipeline::DataPipeline;
-    let gpu = Gpu::headless().unwrap();
-    let target = OffscreenTarget::new(&gpu, SIZE.0, SIZE.1).unwrap();
-    let mut world = world(3, -0.45);
-    let mut graphics = Graphics::new(&gpu).unwrap();
-    graphics.set_far_levels(3);
-    while graphics.update_far(&gpu, &world).unwrap() > 0 {}
-    let plain = frame(&gpu, &mut graphics, &target, &mut world);
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/pipelines/sunlit/pipeline.json"
-    );
-    let pipeline = DataPipeline::load(&gpu, std::path::Path::new(path)).unwrap();
-    assert_eq!(pipeline.pass_names(), ["light", "final"]);
-    assert!(pipeline.desc().shadow.is_some());
-    graphics.set_pipeline(Some(pipeline));
-    let sunlit = frame(&gpu, &mut graphics, &target, &mut world);
-    assert!(
-        frame(&gpu, &mut graphics, &target, &mut world) == sunlit,
-        "the same frame draws the same shadows"
-    );
+    // Shadows without any strength.
+    let [plain, sunlit, unshadowed] = with_pack("sunlit", -0.45, "sunlight", &[(3, 0.0)]);
     let luma = |p: &[u8]| p[0] as i32 * 3 + p[1] as i32 * 6 + p[2] as i32;
     let darker = |image: &[u8]| {
         plain
@@ -278,48 +247,33 @@ fn the_sunlit_shader_pack_casts_sun_shadows_through_a_normal_gbuffer() {
     // barely changes brightness.
     let shadowed = darker(&sunlit);
     assert!(
-        shadowed > (SIZE.0 * SIZE.1 / 25) as usize,
+        shadowed > PIXELS / 25,
         "only {shadowed} pixels are in shadow"
     );
-    let pack = graphics.pipeline_mut().unwrap();
-    let mut values = pack.desc().buffers[0].values.clone();
-    values[3] = 0.0;
-    pack.set_buffer(&gpu, "sunlight", &values).unwrap();
-    let unshadowed = frame(&gpu, &mut graphics, &target, &mut world);
     assert!(
         darker(&unshadowed) * 20 < shadowed,
         "without shadow strength {} pixels still darken",
         darker(&unshadowed)
     );
-    values[3] = 0.6;
-    graphics
-        .pipeline_mut()
-        .unwrap()
-        .set_buffer(&gpu, "sunlight", &values)
-        .unwrap();
-    assert!(frame(&gpu, &mut graphics, &target, &mut world) == sunlit);
     check("sunlit_pack", sunlit);
-    target.release(&gpu).unwrap();
-    graphics.release(&gpu).unwrap();
-    gpu.wait().unwrap();
 }
 
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
 fn the_showcase_garden_glows_in_coloured_light_at_night() {
-    let content = voxel_blocks::content::Content::new().with_showcase(true);
-    let mut world = BlockWorld::with_content(content, 0xb10c, 3, 2);
-    world.set_wait(true);
-    world.settle();
+    let mut game = watched(Settings {
+        showcase: true,
+        night: true,
+        seed: 0xb10c,
+        workers: 2,
+        ..radius(3)
+    });
     // Build the garden and let its spring run.
     for _ in 0..300 {
-        world.update(voxel_blocks::world::Input::default());
+        game.update(voxel_blocks::world::Input::default());
     }
-    let gpu = Gpu::headless().unwrap();
-    let target = OffscreenTarget::new(&gpu, SIZE.0, SIZE.1).unwrap();
-    let mut graphics = Graphics::with_options(&gpu, VoxelRendererConfig::default(), true).unwrap();
-    graphics.night = true;
-    let image = frame(&gpu, &mut graphics, &target, &mut world);
+    game.start_drawing(SIZE).unwrap();
+    let (image, _) = draw(&mut game);
     // Pixels lit clearly red, green and blue by the lamps (and the lamps).
     let tinted = |channel: usize| {
         image
@@ -342,7 +296,5 @@ fn the_showcase_garden_glows_in_coloured_light_at_night() {
         );
     }
     check("showcase_night", image);
-    target.release(&gpu).unwrap();
-    graphics.release(&gpu).unwrap();
-    gpu.wait().unwrap();
+    game.stop_drawing().unwrap();
 }

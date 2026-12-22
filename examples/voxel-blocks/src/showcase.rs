@@ -6,7 +6,7 @@
 //! lower-resolution channel that tints the grass, and a custom vertex format
 //! that carries the coloured light to the GPU.
 use crate::content::{Content, tex};
-use crate::world::{BlockWorld, EDGE};
+use crate::world::{EDGE, Player, Site};
 use quasar_math::{IVec3, Vec3};
 use quasar_voxel::{AIR, EditBatch, Layer, Orientation, Snapshot};
 use quasar_voxel_mesh::{
@@ -219,19 +219,20 @@ pub fn arch() -> Structure {
 /// Builds the showcase garden in front of the spawn point: a sand terrace
 /// with red, green and blue lamp posts, a white lamp in a rose-glass
 /// lantern, and a spring on a stone pillar whose water falls onto the
-/// terrace and spreads, under a rock arch sculpted in the editor. Moves the player to overlook it (flying) and
-/// returns the water sources placed.
-pub fn build_garden(world: &mut BlockWorld) -> Vec<IVec3> {
-    let b = world.content.blocks;
-    let ch = world.ch;
+/// terrace and spreads, under a rock arch sculpted in the editor. Moves the
+/// player, whose feet are at `stands`, to overlook it (flying).
+pub fn build_garden(site: &mut Site<'_>, player: &mut Player, stands: &mut Vec3) {
+    let rules = site.rules;
+    let b = rules.content.blocks;
+    let ch = rules.ch;
     let level = ch.showcase.map(|s| s.level);
-    let forward = world.player.forward();
+    let forward = player.forward();
     let ahead = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
-    let centre = (world.player.position + ahead * 11.0).floor().as_ivec3();
-    let floor = world
+    let centre = (*stands + ahead * 11.0).floor().as_ivec3();
+    let floor = rules
         .terrain
         .height(centre.x, centre.z)
-        .max(world.terrain.shape.sea)
+        .max(rules.terrain.shape.sea)
         + 1;
     let mut batch = EditBatch::new();
     let set = |batch: &mut EditBatch, p: IVec3, block: u16| {
@@ -308,7 +309,7 @@ pub fn build_garden(world: &mut BlockWorld) -> Vec<IVec3> {
     let arch = arch();
     let mut feet: std::collections::BTreeMap<(i32, i32), i32> = Default::default();
     for (cell, name) in arch.cells() {
-        let Some(id) = world.content.catalog.find(name).filter(|&id| id != AIR) else {
+        let Some(id) = rules.content.catalog.find(name).filter(|&id| id != AIR) else {
             continue;
         };
         set(&mut batch, at(cell[0], cell[1] + 1, R + cell[2]), id);
@@ -321,18 +322,17 @@ pub fn build_garden(world: &mut BlockWorld) -> Vec<IVec3> {
         }
         let mut below = at(r, low, R + d);
         for _ in 0..12 {
-            if below.y < floor - 3 && world.is_solid(below) {
+            if below.y < floor - 3 && rules.is_solid(site.voxels, below) {
                 break;
             }
             set(&mut batch, below, b.stone);
             below.y -= 1;
         }
     }
-    world.apply(&batch);
+    site.apply(&batch);
     // Hover in front of the terrace, looking square across it at the arch.
     let back_f = back.as_vec3();
-    let player = &mut world.player;
-    player.position = Vec3::new(
+    *stands = Vec3::new(
         centre.x as f32 + 0.5,
         floor as f32 + 5.0,
         centre.z as f32 + 0.5,
@@ -341,5 +341,4 @@ pub fn build_garden(world: &mut BlockWorld) -> Vec<IVec3> {
     player.pitch = -0.3;
     player.flying = true;
     player.velocity = Vec3::ZERO;
-    vec![spring]
 }

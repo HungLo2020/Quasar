@@ -1,26 +1,27 @@
 use quasar_math::IVec3;
 use quasar_voxel::Snapshot;
-use voxel_blocks::world::BlockWorld;
+use voxel_blocks::session::Session;
+use voxel_blocks::settings::Settings;
 
 #[test]
 fn snapshots_match_volume_reads_on_generated_terrain() {
-    let mut world = BlockWorld::new(7, 2, 2);
-    world.set_wait(true);
-    world.settle();
+    let world = Session::small(7, 2, 2);
     let mut snap = Snapshot::new();
     for coord in [
         IVec3::new(0, 1, 0),
         IVec3::new(0, 0, 0),
         IVec3::new(-1, 1, 1),
     ] {
-        world.volume().snapshot(world.ch.block, coord, 1, &mut snap);
+        world
+            .volume()
+            .snapshot(world.rules.ch.block, coord, 1, &mut snap);
         for y in -1..17 {
             for z in -1..17 {
                 for x in -1..17 {
                     let world_cell = coord * 16 + IVec3::new(x, y, z);
                     assert_eq!(
                         snap.at(x, y, z),
-                        world.volume().get(world.ch.block, world_cell),
+                        world.volume().get(world.rules.ch.block, world_cell),
                         "{coord} {x},{y},{z}"
                     );
                 }
@@ -34,15 +35,13 @@ fn chunk_meshes_contain_the_surface_and_pack_losslessly() {
     use quasar_math::Vec3;
     use quasar_voxel::{AIR, Face};
     use quasar_voxel_mesh::*;
-    let mut world = BlockWorld::new(0xb10c, 2, 2);
-    world.set_wait(true);
-    world.settle();
+    let world = Session::small(0xb10c, 2, 2);
     let coord = IVec3::new(0, 1, 0);
     let mut blocks = Snapshot::new();
     world
         .volume()
-        .snapshot(world.ch.block, coord, 1, &mut blocks);
-    let content = &world.content;
+        .snapshot(world.rules.ch.block, coord, 1, &mut blocks);
+    let content = &world.rules.content;
     let mut out = MeshBuffers::new();
     CulledModelExtractor::default().extract(
         CulledInput {
@@ -69,10 +68,10 @@ fn chunk_meshes_contain_the_surface_and_pack_losslessly() {
         for x in 0..16 {
             for y in 0..16 {
                 let cell = coord * 16 + IVec3::new(x, y, z);
-                let b = world.volume().get(world.ch.block, cell);
+                let b = world.volume().get(world.rules.ch.block, cell);
                 if b != AIR
                     && content.opaque[b as usize]
-                    && world.volume().get(world.ch.block, cell + IVec3::Y) == AIR
+                    && world.volume().get(world.rules.ch.block, cell + IVec3::Y) == AIR
                 {
                     let top = Vec3::new(x as f32, y as f32 + 1.0, z as f32);
                     let found = out.layers.iter().flat_map(|(_, l)| &l.quads).any(|q| {
@@ -102,12 +101,10 @@ fn chunk_meshes_contain_the_surface_and_pack_losslessly() {
     }
 }
 
-fn run(seed: u64, ticks: u64, workers: usize) -> BlockWorld {
-    let mut world = BlockWorld::new(seed, 3, workers);
-    world.set_wait(true);
-    world.settle();
+fn run(seed: u64, ticks: u64, workers: usize) -> Session {
+    let mut world = Session::small(seed, 3, workers);
     for _ in 0..ticks {
-        let input = voxel_blocks::world::autoplay_input(&world);
+        let input = voxel_blocks::world::autoplay_input(world.tick());
         world.update(input);
     }
     world
@@ -118,48 +115,47 @@ fn autoplay_is_deterministic_across_thread_counts_and_edits_the_world() {
     let a = run(3, 330, 1);
     let b = run(3, 330, 4);
     assert_eq!(a.state_hash(), b.state_hash());
-    assert!(a.stats.placed > 0 && a.stats.removed > 0, "{:?}", a.stats);
+    assert!(a.player().placed > 0 && a.player().removed > 0);
     assert!(!a.volume().edited_chunks().is_empty());
-    assert!(a.stats.meshed > 0 && a.stats.quads > 0);
+    assert!(a.stats().meshed > 0 && a.stats().quads > 0);
 }
 
 #[test]
 fn lamps_light_their_surroundings_and_removal_restores_darkness() {
     use quasar_voxel::{EditBatch, Orientation};
-    let mut world = BlockWorld::new(11, 2, 2);
-    world.set_wait(true);
-    world.settle();
+    let mut world = Session::small(11, 2, 2);
     // Carve a sealed pocket deep underground and light it.
     let centre = IVec3::new(8, 6, 8);
     let mut batch = EditBatch::new();
     batch.fill(
-        world.ch.block,
+        world.rules.ch.block,
         centre - IVec3::splat(2),
         centre + IVec3::splat(2),
-        world.content.blocks.stone,
+        world.rules.content.blocks.stone,
     );
     batch.fill(
-        world.ch.block,
+        world.rules.ch.block,
         centre - IVec3::ONE,
         centre + IVec3::ONE,
         quasar_voxel::AIR,
     );
     world.apply(&batch);
     assert_eq!(
-        world.volume().get(world.ch.sky_light, centre),
+        world.volume().get(world.rules.ch.sky_light, centre),
         0,
         "sealed from the sky"
     );
-    assert_eq!(world.volume().get(world.ch.block_light, centre), 0);
-    let lamp = world.content.blocks.lamp;
+    assert_eq!(world.volume().get(world.rules.ch.block_light, centre), 0);
+    let lamp = world.rules.content.blocks.lamp;
     let mut place = EditBatch::new();
     world
+        .rules
         .content
         .catalog
         .place(
             &mut place,
-            &world.volume(),
-            world.ch.blocks(),
+            world.volume(),
+            world.rules.ch.blocks(),
             lamp,
             Orientation::IDENTITY,
             centre,
@@ -167,33 +163,36 @@ fn lamps_light_their_surroundings_and_removal_restores_darkness() {
         .unwrap();
     world.apply(&place);
     assert_eq!(
-        world.volume().get(world.ch.block_light, centre + IVec3::X),
+        world
+            .volume()
+            .get(world.rules.ch.block_light, centre + IVec3::X),
         13
     );
     assert_eq!(
         world
             .volume()
-            .get(world.ch.block_light, centre + IVec3::new(1, 1, 1)),
+            .get(world.rules.ch.block_light, centre + IVec3::new(1, 1, 1)),
         11
     );
     let mut remove = EditBatch::new();
     world
+        .rules
         .content
         .catalog
-        .remove(&mut remove, &world.volume(), world.ch.blocks(), centre)
+        .remove(&mut remove, world.volume(), world.rules.ch.blocks(), centre)
         .unwrap();
     world.apply(&remove);
     assert_eq!(
-        world.volume().get(world.ch.block_light, centre + IVec3::X),
+        world
+            .volume()
+            .get(world.rules.ch.block_light, centre + IVec3::X),
         0
     );
 }
 
 #[test]
 fn incremental_column_lighting_matches_a_full_recompute() {
-    let mut world = BlockWorld::new(21, 3, 2);
-    world.set_wait(true);
-    world.settle();
+    let world = Session::small(21, 3, 2);
     let reference = world.reference_light();
     let mut checked = 0;
     for (cx, cz) in world.columns() {
@@ -202,8 +201,8 @@ fn incremental_column_lighting_matches_a_full_recompute() {
                 for x in 0..16 {
                     let p = IVec3::new(cx * 16 + x, y, cz * 16 + z);
                     assert_eq!(
-                        world.volume().get(world.ch.sky_light, p),
-                        reference.get(world.ch.sky_light, p),
+                        world.volume().get(world.rules.ch.sky_light, p),
+                        reference.get(world.rules.ch.sky_light, p),
                         "{p}"
                     );
                     checked += 1;
@@ -218,39 +217,47 @@ fn incremental_column_lighting_matches_a_full_recompute() {
 fn background_streaming_in_a_tall_world_keeps_light_exact() {
     // The MattMC-sized shape, flown through with generation in the
     // background and columns lit within a per-tick budget, then settled.
-    use voxel_blocks::content::Content;
-    use voxel_blocks::terrain::Shape;
     use voxel_blocks::world::travel_input;
-    let mut world = BlockWorld::with_shape(Content::new(), Shape::tall(), 0x7a11, 2, 2);
-    world.set_wait(true);
-    world.settle_with(|w| drop(w.take_mesh_updates()));
+    let mut world = Session::of(Settings {
+        tall: true,
+        seed: 0x7a11,
+        radius: 2,
+        workers: 2,
+        ..Settings::default()
+    });
+    drop(world.take_meshes());
     world.set_wait(false);
     let full = world.columns().len();
-    let start = world.player.position;
+    let start = world.position();
     for _ in 0..240 {
-        world.update(travel_input(&world));
-        drop(world.take_mesh_updates());
+        world.update(travel_input(
+            &world.rules,
+            &world.player(),
+            world.position(),
+        ));
+        drop(world.take_meshes());
     }
     assert!(
-        (world.player.position - start).length() > 30.0,
+        (world.position() - start).length() > 30.0,
         "the player flew on"
     );
-    world.settle_with(|w| drop(w.take_mesh_updates()));
+    world.settle_with(|w| drop(w.take_meshes()));
     assert!(world.columns().len() >= full, "a full view");
     assert_light_is_exact(&world, "after flying through a tall world");
 }
 
 /// Asserts both light channels equal a from-scratch recompute everywhere.
-fn assert_light_is_exact(world: &BlockWorld, context: &str) {
+fn assert_light_is_exact(world: &Session, context: &str) {
     let reference = world.reference_light();
     for (cx, cz) in world.columns() {
-        for y in 0..world.top() {
+        for y in 0..world.rules.top() {
             for z in 0..16 {
                 for x in 0..16 {
                     let p = IVec3::new(cx * 16 + x, y, cz * 16 + z);
-                    for (name, channel) in
-                        [("sky", world.ch.sky_light), ("block", world.ch.block_light)]
-                    {
+                    for (name, channel) in [
+                        ("sky", world.rules.ch.sky_light),
+                        ("block", world.rules.ch.block_light),
+                    ] {
                         assert_eq!(
                             world.volume().get(channel, p),
                             reference.get(channel, p),
@@ -271,15 +278,18 @@ fn player_edit_sequences_keep_light_exact() {
     // full recompute at every checkpoint.
     use quasar_voxel::{AIR, EditBatch, Orientation};
     let top = voxel_blocks::terrain::WORLD_TOP;
-    let mut world = BlockWorld::new(5, 1, 1);
-    world.set_wait(true);
-    world.settle();
-    let b = world.content.blocks;
+    let mut world = Session::small(5, 1, 1);
+    let b = world.rules.content.blocks;
     let palette = [b.stone, b.glass, b.leaves, b.lamp, b.slab, b.planks, b.lamp];
-    let surface = |world: &BlockWorld, x: i32, z: i32| {
+    let surface = |world: &Session, x: i32, z: i32| {
         (0..top)
             .rev()
-            .find(|&y| world.volume().get(world.ch.block, IVec3::new(x, y, z)) != AIR)
+            .find(|&y| {
+                world
+                    .volume()
+                    .get(world.rules.ch.block, IVec3::new(x, y, z))
+                    != AIR
+            })
             .unwrap_or(0)
     };
     let mut rng = quasar_core::Rng::seed_from_u64(9);
@@ -290,8 +300,8 @@ fn player_edit_sequences_keep_light_exact() {
         let z = rng.range_i32(10..22);
         let s = surface(&world, x, z);
         let mut batch = EditBatch::new();
-        let catalog = &world.content.catalog;
-        let ch = world.ch.blocks();
+        let catalog = &world.rules.content.catalog;
+        let ch = world.rules.ch.blocks();
         let edit = match rng.range_u32(0..6) {
             // Dig down, or tunnel sideways under the surface.
             0 | 1 => Some((IVec3::new(x, s, z), None)),
@@ -309,12 +319,12 @@ fn player_edit_sequences_keep_light_exact() {
         };
         let applied = match block {
             None => catalog
-                .remove(&mut batch, &world.volume(), ch, cell)
+                .remove(&mut batch, world.volume(), ch, cell)
                 .is_some(),
             Some(id) => catalog
                 .place(
                     &mut batch,
-                    &world.volume(),
+                    world.volume(),
                     ch,
                     id,
                     Orientation::IDENTITY,
@@ -344,19 +354,19 @@ fn player_edit_sequences_keep_light_exact() {
 
 #[test]
 fn sculpted_worlds_bevel_stone_and_seam_glowing_ore() {
-    use voxel_blocks::content::Content;
-    let mut classic = BlockWorld::new(0xb10c, 2, 2);
-    let mut sculpted = BlockWorld::with_content(Content::sculpted(), 0xb10c, 2, 2);
-    for world in [&mut classic, &mut sculpted] {
-        world.set_wait(true);
-        world.settle();
-    }
+    let mut classic = Session::small(0xb10c, 2, 2);
+    let mut sculpted = Session::of(Settings {
+        sculpted: true,
+        seed: 0xb10c,
+        radius: 2,
+        workers: 2,
+        ..Settings::default()
+    });
     // Same blocks either way; only meshing differs.
     assert_eq!(classic.state_hash(), sculpted.state_hash());
-    let count = |world: &mut BlockWorld| {
-        let updates = world.take_mesh_updates();
+    let count = |world: &mut Session| {
+        let updates = world.take_meshes();
         let quads: usize = updates
-            .upload
             .iter()
             .map(|(_, mesh)| {
                 mesh.layers
@@ -366,7 +376,6 @@ fn sculpted_worlds_bevel_stone_and_seam_glowing_ore() {
             })
             .sum();
         let bevelled = updates
-            .upload
             .iter()
             .flat_map(|(_, mesh)| mesh.layers.iter().flat_map(|(_, l)| l.quads.iter()))
             .filter(|q| q.face.is_none())
@@ -379,15 +388,17 @@ fn sculpted_worlds_bevel_stone_and_seam_glowing_ore() {
     assert!(bevels > plain_bevels + 100, "{plain_bevels} -> {bevels}");
     // Ore seams exist below the surface: scan a dense copy of the deep
     // layer instead of hashing chunks per read.
-    let ore = sculpted.content.blocks.ore;
+    let ore = sculpted.rules.content.blocks.ore;
     let (min, max) = (IVec3::new(-16, 2, -16), IVec3::new(32, 18, 32));
-    let view = sculpted.volume().dense_view(sculpted.ch.block, min, max);
+    let view = sculpted
+        .volume()
+        .dense_view(sculpted.rules.ch.block, min, max);
     let found = view.values().iter().filter(|b| **b == ore).count();
     assert!(found > 20, "ore seams: {found}");
     assert_eq!(
         view.get(IVec3::new(0, 10, 0)),
         sculpted
             .volume()
-            .get(sculpted.ch.block, IVec3::new(0, 10, 0))
+            .get(sculpted.rules.ch.block, IVec3::new(0, 10, 0))
     );
 }

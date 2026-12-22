@@ -455,6 +455,7 @@ fn step(
         })
         .collect();
     voxels.set_viewers(&viewers);
+    voxels.set_wait(wait);
     if wait {
         voxels.load_all();
     } else {

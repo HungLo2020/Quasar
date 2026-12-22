@@ -1,346 +1,140 @@
-use quasar_app::{
-    AppConfig, AppContext, Application, DesktopApplication, Flow, RenderPolicy, TimingConfig,
-    run as run_app,
-};
-use quasar_core::FixedStepConfig;
-use quasar_diagnostics::{Field, Level as LogLevel};
-use quasar_frame::{CompletionPolicy, FrameSurface, Gpu};
-use quasar_input::{Key, MouseButton};
-use quasar_profile::{FrameProfiler, FrameSample};
-use quasar_window::{
-    DesktopConfig, WindowConfig,
-    winit::{
-        event::{ElementState, WindowEvent},
-        keyboard::{KeyCode, PhysicalKey},
-    },
-};
-use std::time::Duration;
-use voxel_blocks::render::Graphics;
+//! The game in a window. The engine's runner has the loop; here is what is
+//! special about this one: the captured mouse, full screen, and measuring.
+use quasar_app::AppConfig;
+use quasar_diagnostics::{Diagnostics, Field, Level};
+use quasar_input::Key;
+use quasar_profile::{FrameProfiler, FrameSample, RendererStats};
+use quasar_render_graph::runtime::{LastFrame, RenderRequests, Vsync};
+use quasar_render_graph::standard::VoxelDrawing;
+use quasar_runtime::prelude::*;
+use quasar_systems::voxel::Voxels;
+use quasar_window::WindowConfig;
+use std::path::PathBuf;
+use voxel_blocks::game::{self, VoxelBlocks};
 use voxel_blocks::settings::Settings;
-use voxel_blocks::world::{BlockWorld, Input, autoplay_input};
 use voxel_blocks::{BlocksError, Result};
 
-const DIGITS: [Key; 9] = [
-    Key::Digit1,
-    Key::Digit2,
-    Key::Digit3,
-    Key::Digit4,
-    Key::Digit5,
-    Key::Digit6,
-    Key::Digit7,
-    Key::Digit8,
-    Key::Digit9,
-];
-
-pub fn run(settings: Settings, diagnostics: quasar_diagnostics::Diagnostics) -> Result<()> {
-    let config = AppConfig {
-        window: WindowConfig {
-            title: "Voxel Blocks - Quasar".into(),
-            application_id: "voxel-blocks".into(),
-            size: (settings.width, settings.height),
-            minimum_size: (640, 360),
-            fullscreen: false,
-            resizable: true,
-        },
-        desktop: DesktopConfig::for_application("voxel-blocks"),
-        timing: TimingConfig::Fixed(FixedStepConfig::for_rate(60.0, 8)),
-        render: RenderPolicy::EveryFrame,
-        max_frame_wait: Duration::from_millis(16),
-        frame_interval: None,
-        pacing: quasar_app::FramePacing::Wait,
-        desktop_errors: Default::default(),
-    };
-    run_app(BlocksApp::new(settings, diagnostics), config)
-        .map_err(|e| BlocksError::invalid(e.to_string()))
-}
-
-struct BlocksApp {
-    settings: Settings,
-    diagnostics: quasar_diagnostics::Diagnostics,
-    world: Option<BlockWorld>,
-    graphics: Option<Graphics>,
-    surface: Option<FrameSurface>,
-    gal: Option<Gpu>,
-    profiler: FrameProfiler,
-    frames: u64,
-    samples: usize,
-    exit_after_render: bool,
-}
-
-impl BlocksApp {
-    fn new(settings: Settings, diagnostics: quasar_diagnostics::Diagnostics) -> Self {
-        let profiler = FrameProfiler::new(settings.benchmark_frames.max(16));
-        Self {
-            settings,
-            diagnostics,
-            world: None,
-            graphics: None,
-            surface: None,
-            gal: None,
-            profiler,
-            frames: 0,
-            samples: 0,
-            exit_after_render: false,
-        }
-    }
-
-    fn initialize(&mut self, context: &mut AppContext<'_>) -> Result<()> {
-        if self.world.is_none() {
-            let content = self.settings.content()?;
-            let world = BlockWorld::with_shape(
-                content,
-                self.settings.shape(),
-                self.settings.seed,
-                self.settings.radius,
-                self.settings.workers,
-            );
-            self.world = Some(world);
-        }
-        if self.graphics.is_some() {
-            return Ok(());
-        }
-        let window = context
-            .window
-            .ok_or_else(|| BlocksError::invalid("desktop runner did not provide a window"))?;
-        let size = window.inner_size();
-        let (gal, mut surface) =
-            FrameSurface::for_window(window.shared_native(), size.width, size.height)
-                .map_err(|e| BlocksError::invalid(format!("create graphics: {e}")))?;
-        surface
-            .set_vsync(&gal, !self.settings.benchmark)
-            .map_err(|e| BlocksError::invalid(e.to_string()))?;
-        let mut graphics = Graphics::for_settings(&gal, &self.settings)
-            .map_err(|e| BlocksError::invalid(format!("create renderers: {e}")))?;
-        if self.settings.benchmark
-            && let Some(world) = &mut self.world
-            && world.stats.meshes_built == 0
-        {
-            // Settle before measuring, uploading meshes as they finish so
-            // they never pile up on the CPU side.
-            let mut error = None;
-            world.settle_with(|world| {
-                if let Err(e) = graphics.sync(&gal, world)
-                    && error.is_none()
-                {
-                    error = Some(e);
-                }
-            });
-            if let Some(e) = error {
-                return Err(BlocksError::invalid(format!("upload: {e}")));
-            }
-        }
-        self.surface = Some(surface);
-        self.graphics = Some(graphics);
-        gal.set_gpu_timestamps(self.settings.benchmark);
-        self.gal = Some(gal);
-        self.diagnostics.event_with(
-            LogLevel::Info,
-            "voxel-blocks.app",
-            "initialized",
-            [
-                Field::new("width", u64::from(size.width)),
-                Field::new("height", u64::from(size.height)),
-                Field::new("seed", self.settings.seed),
-            ],
-        );
-        Ok(())
-    }
-
-    fn input(&self, context: &AppContext<'_>) -> Input {
-        let i = &context.input;
-        let axis = |pos: Key, neg: Key| f32::from(i.held(pos)) - f32::from(i.held(neg));
-        let (dx, dy) = i.relative_motion();
-        let scroll = i.scroll_lines().1;
-        Input {
-            forward: axis(Key::KeyW, Key::KeyS),
-            strafe: axis(Key::KeyD, Key::KeyA),
-            look: [dx as f32 * 0.0025, -dy as f32 * 0.0025],
-            jump: i.held(Key::Space),
-            descend: i.held(Key::ShiftLeft),
-            remove: i.mouse_pressed(MouseButton::Left),
-            place: i.mouse_pressed(MouseButton::Right),
-            slot: DIGITS.iter().position(|k| i.pressed(*k)),
-            cycle: if scroll > 0.0 {
-                -1
-            } else if scroll < 0.0 {
-                1
-            } else {
-                0
-            },
-            toggle_fly: i.pressed(Key::KeyF),
-        }
-    }
-
-    fn tick(&mut self, context: &mut AppContext<'_>) -> Result<Flow> {
-        if self.exit_after_render || context.input.pressed(Key::Escape) {
-            return Ok(Flow::Exit);
-        }
-        let input = self.input(context);
-        if context.input.pressed(Key::KeyN) {
-            self.settings.night = !self.settings.night;
-            if let Some(graphics) = &mut self.graphics {
-                graphics.night = self.settings.night;
-            }
-        }
-        if let Some(world) = &mut self.world {
-            let input = if self.settings.travel {
-                voxel_blocks::world::travel_input(world)
-            } else if self.settings.autoplay {
-                autoplay_input(world)
-            } else {
-                input
-            };
-            world.update(input);
-        }
-        Ok(Flow::Continue)
-    }
-
-    fn render(&mut self) -> Result<()> {
-        if self.exit_after_render {
-            return Ok(());
-        }
-        let (Some(world), Some(surface), Some(graphics), Some(gal)) = (
-            self.world.as_mut(),
-            self.surface.as_mut(),
-            self.graphics.as_mut(),
-            self.gal.as_mut(),
-        ) else {
-            return Ok(());
-        };
-        let report = surface
-            .render(gal, CompletionPolicy::Poll, |gal, target| {
-                graphics.commands(gal, target, world, true)
+pub fn run(settings: Settings, diagnostics: Diagnostics) -> Result<()> {
+    let config = AppConfig::for_window(WindowConfig {
+        title: "Voxel Blocks - Quasar".into(),
+        application_id: "voxel-blocks".into(),
+        size: (settings.width, settings.height),
+        minimum_size: (640, 360),
+        fullscreen: false,
+        resizable: true,
+    });
+    let mut app = VoxelBlocks::new(settings.clone())?.app()?;
+    app.add_systems(Startup, |mut window: ResMut<WindowRequests>| {
+        window.capture_cursor(true);
+    })
+    .add_systems(Frame, window_keys)
+    .insert_resource(Log(diagnostics))
+    .add_systems(Shutdown, finished);
+    if settings.benchmark {
+        // All of it is there before the first frame that counts.
+        quasar_runtime::init_window_resources(&mut app);
+        game::load(&mut app);
+        app.insert_resource(Vsync(false))
+            .insert_resource(RenderRequests {
+                gpu_times: true,
+                ..RenderRequests::default()
             })
-            .map_err(|e| BlocksError::invalid(format!("render: {e}")))?;
-        graphics.submitted(gal);
-        if let Some(report) = report {
-            self.frames += 1;
-            if self.settings.benchmark && self.frames > 8 {
-                let mut sample = FrameSample::from_frame_report(self.frames, &report);
-                sample.with_renderer_stats(graphics.last_stats());
-                self.profiler.record(sample);
-                self.samples += 1;
-                if self.samples >= self.settings.benchmark_frames {
-                    self.exit_after_render = true;
-                }
-            }
-        }
-        Ok(())
+            .insert_resource(Benchmark {
+                profiler: FrameProfiler::new(settings.benchmark_frames.max(16)),
+                frames: settings.benchmark_frames,
+                file: settings.benchmark_file,
+                seen: 0,
+                warm: 0,
+            })
+            .add_systems(Frame, measure);
     }
-
-    fn release_graphics(&mut self) -> Result<()> {
-        if let Some(gpu) = self.gal.take() {
-            gpu.wait()
-                .map_err(|e| BlocksError::invalid(e.to_string()))?;
-            if let Some(mut graphics) = self.graphics.take() {
-                graphics
-                    .release(&gpu)
-                    .map_err(|e| BlocksError::invalid(e.to_string()))?;
-            }
-            drop(self.surface.take());
-            gpu.wait()
-                .map_err(|e| BlocksError::invalid(e.to_string()))?;
-        }
-        // Geometry must be re-uploaded on resume.
-        if let Some(world) = &mut self.world {
-            world.request_full_remesh();
-        }
-        Ok(())
+    match quasar_runtime::run_windowed(app, config) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(BlocksError::invalid(e.to_string())),
     }
 }
 
-impl Application for BlocksApp {
-    type Error = BlocksError;
-    fn setup(&mut self, context: &mut AppContext<'_>) -> Result<()> {
-        self.initialize(context)
+fn window_keys(
+    input: Res<Input>,
+    state: Res<WindowState>,
+    mut window: ResMut<WindowRequests>,
+    mut exit: ResMut<AppExit>,
+) {
+    if input.0.pressed(Key::Escape) {
+        exit.request(0);
     }
-    fn tick(&mut self, context: &mut AppContext<'_>) -> Result<Flow> {
-        self.tick(context)
+    if input.0.pressed(Key::F11) {
+        window.toggle_fullscreen();
     }
-    fn render(&mut self, _: &mut AppContext<'_>) -> Result<Flow> {
-        self.render()?;
-        Ok(Flow::Continue)
-    }
-    fn suspended(&mut self, _: &mut AppContext<'_>) -> Result<()> {
-        self.release_graphics()
-    }
-    fn shutdown(&mut self, _: &mut AppContext<'_>) -> Result<()> {
-        self.release_graphics()?;
-        if self.settings.benchmark
-            && let Some(path) = &self.settings.benchmark_file
-            && let Err(error) = self.profiler.write_json(path)
-        {
-            self.diagnostics.event_with(
-                LogLevel::Error,
-                "voxel-blocks.benchmark",
-                "write_failed",
-                [Field::new("error", error.to_string())],
-            );
-        }
-        if let Some(world) = &self.world {
-            let s = world.stats;
-            self.diagnostics.event_with(
-                LogLevel::Info,
-                "voxel-blocks.app",
-                "finished",
-                [
-                    Field::new("placed", s.placed),
-                    Field::new("removed", s.removed),
-                    Field::new("chunks", s.chunks as u64),
-                ],
-            );
-        }
-        Ok(())
+    if state.focus_changed == Some(true) {
+        window.capture_cursor(true);
     }
 }
 
-impl DesktopApplication for BlocksApp {
-    fn resumed(&mut self, context: &mut AppContext<'_>) -> Result<()> {
-        self.initialize(context)
-    }
+#[derive(Resource)]
+struct Log(Diagnostics);
 
-    fn configure_window(&mut self, window: &mut quasar_window::GameWindow) -> Result<()> {
-        if let Err(error) = window.capture_cursor(true) {
-            self.diagnostics.event_with(
-                LogLevel::Warn,
-                "voxel-blocks.input",
-                "mouse_capture_unavailable",
-                [Field::new("error", error.to_string())],
-            );
-        }
-        Ok(())
-    }
+fn finished(log: Res<Log>, worlds: Query<&Voxels>, players: Query<&voxel_blocks::world::Player>) {
+    let (Some(voxels), Some(player)) = (worlds.iter().next(), players.iter().next()) else {
+        return;
+    };
+    log.0.event_with(
+        Level::Info,
+        "voxel-blocks.app",
+        "finished",
+        [
+            Field::new("placed", player.placed),
+            Field::new("removed", player.removed),
+            Field::new("chunks", voxels.stats().chunks as u64),
+        ],
+    );
+}
 
-    fn window_event(&mut self, context: &mut AppContext<'_>, event: &WindowEvent) -> Result<()> {
-        if let WindowEvent::KeyboardInput { event, .. } = event
-            && event.state == ElementState::Pressed
-            && !event.repeat
-            && matches!(event.physical_key, PhysicalKey::Code(KeyCode::F11))
-            && let Some(window) = context.window
-        {
-            window.toggle_fullscreen();
-        }
-        if let WindowEvent::Focused(true) = event
-            && let Some(window) = context.window
-        {
-            let _ = window.capture_cursor(true);
-        }
-        if matches!(
-            event,
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
-        ) {
-            let size = context
-                .window
-                .map(|window| window.inner_size())
-                .unwrap_or(quasar_window::winit::dpi::PhysicalSize::new(1, 1));
-            if let (Some(surface), Some(graphics), Some(gal)) =
-                (&mut self.surface, &mut self.graphics, &mut self.gal)
-            {
-                let _ = surface.finish(gal);
-                let _ = graphics.release_targets(gal);
-                surface.resize(size.width, size.height);
-            }
-        }
-        Ok(())
+/// `--benchmark`.
+#[derive(Resource)]
+struct Benchmark {
+    profiler: FrameProfiler,
+    /// How many to measure.
+    frames: usize,
+    file: Option<PathBuf>,
+    /// Frames finished so far, and how many of them drew everything.
+    seen: u64,
+    warm: u32,
+}
+
+/// Frames that don't count, while things settle.
+const WARM_UP: u32 = 8;
+
+fn measure(
+    mut benchmark: ResMut<Benchmark>,
+    last: Res<LastFrame>,
+    drawing: Res<VoxelDrawing>,
+    worlds: Query<&Voxels>,
+    mut exit: ResMut<AppExit>,
+) {
+    if last.finished == benchmark.seen || benchmark.profiler.len() >= benchmark.frames {
+        return;
     }
+    benchmark.seen = last.finished;
+    if benchmark.warm < WARM_UP {
+        let settled = |v: &Voxels| v.stats().meshes_built > 0 && v.stats().pending_meshes == 0;
+        benchmark.warm += u32::from(worlds.iter().all(settled));
+        return;
+    }
+    let mut sample = FrameSample::from_frame_report(last.finished, &last.report);
+    sample.with_renderer_stats(RendererStats {
+        draws: last.compose.totals().draws,
+        geometry_upload_bytes: drawing.stats().uploaded_bytes as u64,
+        ..RendererStats::default()
+    });
+    benchmark.profiler.record(sample);
+    if benchmark.profiler.len() < benchmark.frames {
+        return;
+    }
+    if let Some(file) = &benchmark.file
+        && let Err(e) = benchmark.profiler.write_json(file)
+    {
+        exit.fail(format!("write {}: {e}", file.display()));
+    }
+    exit.request(0);
 }

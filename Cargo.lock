@@ -5238,8 +5238,8 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "voxel-blocks"
 version = "0.2.51"
 dependencies = [
- "png 0.17.16",
  "quasar-app",
+ "quasar-components",
  "quasar-config",
  "quasar-core",
  "quasar-diagnostics",
@@ -5251,14 +5251,14 @@ dependencies = [
  "quasar-math",
  "quasar-memory",
  "quasar-profile",
- "quasar-render-2d",
- "quasar-render-3d",
+ "quasar-reflect",
  "quasar-render-graph",
  "quasar-render-voxel",
  "quasar-replicate",
  "quasar-runtime",
  "quasar-scene",
  "quasar-sim",
+ "quasar-systems",
  "quasar-test",
  "quasar-ui",
  "quasar-voxel",
@@ -5269,7 +5269,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "vulkanic-gal",
 ]
 
 [[package]]

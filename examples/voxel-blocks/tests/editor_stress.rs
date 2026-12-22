@@ -25,8 +25,8 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Instant;
 use voxel_blocks::content::Content;
-use voxel_blocks::terrain::Shape;
-use voxel_blocks::world::BlockWorld;
+use voxel_blocks::session::Session;
+use voxel_blocks::settings::Settings;
 
 fn ms(started: Instant) -> f64 {
     started.elapsed().as_secs_f64() * 1e3
@@ -39,15 +39,20 @@ fn p99(mut v: Vec<f64>) -> f64 {
 
 /// The tall world's blocks in `[0, 48)` x `[0, top)` x `[0, 48)`.
 fn region() -> Structure {
-    let mut world = BlockWorld::with_shape(Content::new(), Shape::tall(), 0xb10c, 2, 0);
-    world.set_wait(true);
-    world.settle_with(|w| drop(w.take_mesh_updates()));
+    let world = Session::of(Settings {
+        tall: true,
+        seed: 0xb10c,
+        radius: 2,
+        ..Settings::default()
+    });
     let mut s = Structure::new("region");
-    let catalog = &world.content.catalog;
-    for y in 0..world.top() {
+    let catalog = &world.rules.content.catalog;
+    for y in 0..world.rules.top() {
         for z in 0..48 {
             for x in 0..48 {
-                let id = world.volume().get(world.ch.block, IVec3::new(x, y, z));
+                let id = world
+                    .volume()
+                    .get(world.rules.ch.block, IVec3::new(x, y, z));
                 if id != AIR {
                     s.set([x, y, z], Some(&catalog.get(id).unwrap().name))
                         .unwrap();

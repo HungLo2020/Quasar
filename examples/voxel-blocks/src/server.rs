@@ -1,17 +1,20 @@
 //! The MattMC-shaped server simulation on `quasar-runtime` (engine gate 1).
 //!
-//! A 20 Hz ordered `FixedTick` steps the block world, then ticks mobs
-//! entity-major in insertion order, each with its own Java-compatible
-//! random stream, then runs the spawner. Mobs are ECS entities with stable
+//! It is the same game as in the window, without a picture. A 20 Hz ordered
+//! `FixedTick` moves the player, then ticks mobs entity-major in insertion
+//! order, each with its own random stream, then runs the spawner; the
+//! engine loads the blocks after that. Mobs are ECS entities with stable
 //! network IDs. With [`Determinism`] every tick's state is hashed into a
 //! [`TickJournal`], so runs can be compared tick by tick.
 
-use crate::world::{BlockWorld, Input, autoplay_input};
+use crate::game::{self, Home, Played, VoxelBlocks, home};
+use crate::settings::Settings;
 use quasar_core::Rng;
 use quasar_ecs::prelude::*;
 use quasar_math::IVec3;
 use quasar_runtime::prelude::*;
 use quasar_sim::StateHasher;
+use quasar_systems::voxel::VoxelLoading;
 
 /// Server tick rate (Minecraft's 20 Hz).
 pub const SERVER_HZ: f64 = 20.0;
@@ -39,17 +42,6 @@ impl Default for ServerSettings {
             workers: 0,
             autoplay: true,
         }
-    }
-}
-
-/// The block world (a resource).
-#[derive(Resource)]
-pub struct Blocks(pub BlockWorld);
-
-impl StableHash for Blocks {
-    fn stable_hash(&self, h: &mut StateHasher) {
-        h.write_u64(self.0.tick());
-        h.write_u64(self.0.state_hash());
     }
 }
 
@@ -89,23 +81,29 @@ impl StableHash for Mob {
 
 /// Builds the server app: world, spawner, ordered tick and per-tick hashing.
 pub fn server_app(settings: ServerSettings) -> App {
-    // The server never draws.
-    let mut world =
-        BlockWorld::new(settings.seed, settings.radius, settings.workers).without_geometry();
-    world.set_wait(true);
-    world.settle();
-    let mut app = App::new();
+    let game = VoxelBlocks::new(Settings {
+        seed: settings.seed,
+        radius: settings.radius,
+        workers: settings.workers,
+        autoplay: settings.autoplay,
+        ..Settings::default()
+    });
+    let mut app = game
+        .and_then(|game| game.unseen().app())
+        .expect("the game's own blocks and scene");
     app.set_clock(Clock::new(SERVER_HZ, 10))
+        .insert_resource(VoxelLoading::Wait)
+        .set_schedule_mode(TickEnd, ScheduleMode::Ordered)
         .add_plugins(Determinism {
             seed: settings.seed,
         })
-        .insert_resource(Blocks(world))
         .insert_resource(ServerRandom(Rng::seed_from_label(settings.seed, "spawner")))
-        .insert_resource(AutoplayServer(settings.autoplay))
-        .init_resource::<NextInput>()
         .init_resource::<EntityOrder<Mobs>>()
         .init_resource::<NetworkIds>()
-        .hash_resource::<Blocks>()
+        .hash_state("blocks", |world, h| {
+            h.write_u64(world.resource::<Played>().0);
+            h.write_u64(game::state_hash(world));
+        })
         .hash_resource::<ServerRandom>()
         .hash_component::<NetworkId>()
         .hash_component::<Mob>()
@@ -118,33 +116,15 @@ pub fn server_app(settings: ServerSettings) -> App {
                 .collect();
             ids.stable_hash(h);
         })
-        // Ordered: world, then mobs entity-major, then the spawner.
-        .add_systems(FixedTick, step_world)
-        .add_systems(FixedTick, tick_mobs)
-        .add_systems(FixedTick, spawn_mobs);
+        // Ordered: the player, then mobs entity-major, then the spawner.
+        .add_systems(
+            FixedTick,
+            (tick_mobs, spawn_mobs)
+                .chain()
+                .run_if(resource_exists::<Home>),
+        );
+    game::load(&mut app);
     app
-}
-
-#[derive(Resource)]
-struct AutoplayServer(bool);
-
-/// The player's input for the next tick (a resource), set by whatever
-/// drives the server: a network client, or nothing (then the scripted bot
-/// or no input, by [`ServerSettings::autoplay`]).
-#[derive(Resource, Default)]
-pub struct NextInput(pub Option<Input>);
-
-fn step_world(
-    mut blocks: ResMut<Blocks>,
-    autoplay: Res<AutoplayServer>,
-    mut next: ResMut<NextInput>,
-) {
-    let input = match next.0.take() {
-        Some(input) => input,
-        None if autoplay.0 => autoplay_input(&blocks.0),
-        None => Input::default(),
-    };
-    blocks.0.update(input);
 }
 
 /// Spawns a mob with its own stream, seeded from the world seed and its
@@ -181,7 +161,7 @@ fn tick_mobs(world: &mut World) {
             mob.heading = rng.next_f32() * std::f32::consts::TAU;
         }
         let (sin, cos) = mob.heading.sin_cos();
-        let blocks = &world.resource::<Blocks>().0;
+        let (voxels, rules) = home(world);
         let cell = |p: [f64; 3]| {
             IVec3::new(
                 p[0].floor() as i32,
@@ -192,10 +172,12 @@ fn tick_mobs(world: &mut World) {
         let mut next = mob.position;
         next[0] += f64::from(cos) * 0.15;
         next[2] += f64::from(sin) * 0.15;
-        if blocks.is_solid(cell(next)) {
+        if rules.is_solid(voxels, cell(next)) {
             // Step up one block if there is headroom, else turn around.
             let up = [next[0], next[1] + 1.0, next[2]];
-            if !blocks.is_solid(cell(up)) && !blocks.is_solid(cell([up[0], up[1] + 1.0, up[2]])) {
+            if !rules.is_solid(voxels, cell(up))
+                && !rules.is_solid(voxels, cell([up[0], up[1] + 1.0, up[2]]))
+            {
                 next = up;
             } else {
                 next = mob.position;
@@ -204,7 +186,7 @@ fn tick_mobs(world: &mut World) {
         }
         // Fall until standing on something solid.
         let below = [next[0], next[1] - 0.5, next[2]];
-        if !blocks.is_solid(cell(below)) {
+        if !rules.is_solid(voxels, cell(below)) {
             next[1] -= 0.5;
         } else {
             next[1] = next[1].floor();
@@ -233,7 +215,7 @@ fn spawn_mobs(world: &mut World) {
         return;
     }
     let (x, z, heading) = {
-        let player = world.resource::<Blocks>().0.player.position;
+        let (_, player) = game::player(world);
         let mut random = world.resource_mut::<ServerRandom>();
         let dx = random.0.range_i32(-16..17);
         let dz = random.0.range_i32(-16..17);
@@ -244,9 +226,9 @@ fn spawn_mobs(world: &mut World) {
             heading,
         )
     };
-    let blocks = &world.resource::<Blocks>().0;
-    let y = blocks.terrain.height(x, z) + 1;
-    if blocks.is_solid(IVec3::new(x, y, z)) {
+    let (voxels, rules) = home(world);
+    let y = rules.terrain.height(x, z) + 1;
+    if rules.is_solid(voxels, IVec3::new(x, y, z)) {
         return;
     }
     spawn_mob(

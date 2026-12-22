@@ -1948,7 +1948,7 @@ impl VoxelRenderer {
             fog.map_or(0.0, |f| f.start),
             fog.map_or(1.0, |f| f.end),
             shading.min_light,
-            0.0,
+            f32::from(self.materials.undecoded),
         ]);
         let frame = f32_bytes(frame);
         debug_assert_eq!(frame.len() as u64, FRAME_BYTES);

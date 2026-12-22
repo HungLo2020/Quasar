@@ -367,7 +367,7 @@ fn materials(
             out
         })
         .collect();
-    let materials = VoxelMaterials::new(gpu, size, &layers, &defs, MaterialFilter::Nearest)?;
+    let materials = VoxelMaterials::undecoded(gpu, size, &layers, &defs, MaterialFilter::Nearest)?;
     Ok((materials, missing))
 }
 
