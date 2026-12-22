@@ -34,9 +34,11 @@ use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4 as GMat4, Vec3};
 use quasar_render_3d::{Attenuation, LightCookie, Mat4};
 use quasar_runtime::{App, Extract, Frame, Plugin, WindowSize};
+use quasar_systems::sky::{SkyNow, SkyPlugin, SkySystems};
 use quasar_systems::sprites::{SHEET, SpriteSheets};
 use std::sync::Arc;
 
+mod foliage;
 mod light2d;
 mod looks;
 mod models;
@@ -44,22 +46,28 @@ mod objects;
 mod pack;
 mod particles;
 mod shadows;
+mod sky;
 mod sprites;
 mod steps;
+mod terrain;
 mod tilemap;
 mod ui;
 #[cfg(feature = "voxel")]
 mod voxel;
+mod water;
 
+pub use foliage::{FoliageDrawing, FoliageFrame, FoliageItem, extract_foliage};
 pub use light2d::{Light2dFrame, extract_lights_2d};
 pub use looks::{LookFrame, extract_looks};
 pub use models::{Models, SceneModel};
 pub use pack::{PackFrame, extract_pack};
 pub use particles::{ParticleFrame, ParticleItem, extract_particles};
+pub use sky::{SkyFrame, extract_sky};
 pub use steps::{
     SceneView, SeeThrough, ShadowMap, StandardFeature, StandardPart, StandardParts, Step,
     StepContext,
 };
+pub use terrain::{TerrainDrawing, TerrainFrame, TerrainItem, extract_terrains};
 pub use tilemap::{TileMapFrame, TileMapItem, extract_tile_maps};
 pub use ui::{UI_ORDER, UiFeature, extract_ui};
 #[cfg(feature = "voxel")]
@@ -68,6 +76,7 @@ pub use voxel::{
 };
 
 pub use quasar_components::AssetRoot;
+pub use water::{WaterFrame, WaterItem, extract_water};
 
 /// The chosen game camera.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -155,6 +164,7 @@ pub fn extract_standard(
     texts: Query<(Entity, &Text, &GlobalTransform, &InLevel)>,
     root: Res<AssetRoot>,
     mut sheets: ResMut<SpriteSheets>,
+    sky: Res<SkyNow>,
 ) {
     // Only what is where the camera is.
     let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
@@ -247,6 +257,9 @@ pub fn extract_standard(
             .partial_cmp(&b.position)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    if let Some(sun) = sky::light_of_sky(&sky) {
+        frame.lights.insert(0, sun);
+    }
     out.insert(frame);
 }
 
@@ -361,6 +374,16 @@ pub const LIGHTS_2D_ORDER: i32 = 50;
 /// [`StandardParts`].
 #[cfg(feature = "voxel")]
 pub const VOXELS_ORDER: i32 = -20;
+/// Where Quasar's `sky` part is among the [`StandardParts`].
+pub const SKY_ORDER: i32 = -40;
+/// Where Quasar's `weather` part is among the [`StandardParts`].
+pub const WEATHER_ORDER: i32 = 20;
+/// Where Quasar's `water` part is among the [`StandardParts`].
+pub const WATER_ORDER: i32 = 30;
+/// Where Quasar's `terrain` part is among the [`StandardParts`].
+pub const TERRAIN_ORDER: i32 = -30;
+/// Where Quasar's `foliage` part is among the [`StandardParts`].
+pub const FOLIAGE_ORDER: i32 = -25;
 /// Where Quasar's `looks` part is among the [`StandardParts`].
 pub const LOOKS_ORDER: i32 = 100;
 
@@ -403,10 +426,16 @@ impl Plugin for StandardRenderPlugin {
                 (
                     extract_standard
                         .after(MotionSystems)
+                        .after(SkySystems)
                         .after(quasar_systems::sprites::SpriteSystems),
+                    extract_sky.after(SkySystems),
+                    extract_water.after(SkySystems),
                     extract_tile_maps
                         .after(MotionSystems)
                         .after(quasar_systems::tilemap::TileMapSystems),
+                    (extract_terrains, extract_foliage)
+                        .after(quasar_systems::terrain::TerrainSystems)
+                        .after(SkySystems),
                     extract_particles
                         .after(MotionSystems)
                         .after(quasar_systems::particles::ParticleSystems),
@@ -416,6 +445,10 @@ impl Plugin for StandardRenderPlugin {
                 ),
             );
         quasar_systems::tilemap::TileMapPlugin::ensure(app);
+        quasar_systems::terrain::TerrainPlugin::ensure(app);
+        SkyPlugin::ensure(app);
+        quasar_systems::water::WaterPlugin::ensure(app);
+        quasar_systems::values::ValuesPlugin::ensure(app);
         quasar_systems::particles::ParticlePlugin::ensure(app);
         quasar_systems::sprites::SpritePlugin::ensure(app);
         let root = app.world().resource::<AssetRoot>().0.clone();
@@ -430,6 +463,7 @@ impl Plugin for StandardRenderPlugin {
         );
         let library = models.clone();
         ahead.add(&["glb", "gltf"], move |file| library.read(file));
+        let plant_models = models.clone();
         let parts = StandardParts::of(app.world_mut());
         let assets = root.clone();
         parts.add(OBJECTS_ORDER, "objects", move |gpu| {
@@ -463,6 +497,31 @@ impl Plugin for StandardRenderPlugin {
         });
         // Of what is equally far on one layer, sprites are in front of tiles
         // and particles in front of both.
+        let assets = root.clone();
+        parts.add(SKY_ORDER, "sky", move |gpu| {
+            Ok(Box::new(sky::SkyPart::new(gpu, assets.clone())?))
+        });
+        parts.add(WATER_ORDER, "water", |gpu| {
+            Ok(Box::new(water::WaterPart::new(gpu)?))
+        });
+        parts.add(WEATHER_ORDER, "weather", |gpu| {
+            Ok(Box::new(sky::WeatherPart::new(gpu)?))
+        });
+        let assets = root.clone();
+        let drawing = TerrainDrawing::default();
+        app.insert_resource(drawing.clone());
+        parts.add(TERRAIN_ORDER, "terrain", move |_| {
+            let part = terrain::Terrains::new(assets.clone(), drawing.clone());
+            Ok(Box::new(part))
+        });
+        let drawing = FoliageDrawing::default();
+        app.insert_resource(drawing.clone());
+        parts.add(FOLIAGE_ORDER, "foliage", move |_| {
+            Ok(Box::new(foliage::FoliagePart::new(
+                plant_models.clone(),
+                drawing.clone(),
+            )))
+        });
         let assets = root.clone();
         parts.add(LOOKS_ORDER - 10, "shader pack", move |_| {
             Ok(Box::new(pack::Pack::new(assets.clone())))
@@ -526,7 +585,11 @@ fn view_of(
     aspect: f32,
 ) -> SceneView {
     let view = camera_view(snapshot, frame, aspect);
-    looks::applied(looks::look_at(snapshot, view.eye), view)
+    looks::applied(
+        looks::look_at(snapshot, view.eye),
+        view,
+        sky::sky_of(snapshot).is_some(),
+    )
 }
 
 fn camera_view(
@@ -536,7 +599,11 @@ fn camera_view(
 ) -> SceneView {
     let camera = frame.and_then(|f| f.camera);
     let camera = camera.map_or_else(Camera::default, |c| c.camera);
-    let (clear, ambient) = (camera.clear_color, camera.ambient);
+    let (mut clear, mut ambient) = (camera.clear_color, camera.ambient);
+    if let Some(sky) = sky::sky_of(snapshot) {
+        let [r, g, b] = sky.horizon;
+        (clear, ambient) = ([r, g, b, 1.0], sky.ambient);
+    }
     if let Some(c) = CameraOverride::of(snapshot) {
         let inv = c.view.inverse();
         return SceneView {

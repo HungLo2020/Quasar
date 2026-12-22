@@ -3,7 +3,7 @@
 //!
 //! Mark what is progress as [`Persistent`]: the player, a chest, a door that
 //! can be open. With [`Saves`] the game saves those entities with everything
-//! below them, which scenes are open, the blocks and tiles that were changed,
+//! below them, which scenes are open, the blocks, tiles, ground and plants that were changed,
 //! and the resources that [`SavesPlugin::with_resource`] names. Loading opens
 //! the scenes again and puts everything back.
 //!
@@ -67,12 +67,12 @@ pub use record::Components;
 pub use sleep::Sleepers;
 
 use crate::scenes::{self, Opened, Scenes};
-#[cfg(any(feature = "voxel", feature = "tilemap"))]
+#[cfg(any(feature = "voxel", feature = "tilemap", feature = "terrain"))]
 use quasar_components::Resting;
 use quasar_components::position::{OriginSystems, catch_up, set_origin};
 use quasar_components::{GlobalTransform, InLevel, propagate_transforms};
 use quasar_ecs::prelude::*;
-#[cfg(any(feature = "voxel", feature = "tilemap"))]
+#[cfg(any(feature = "voxel", feature = "tilemap", feature = "terrain"))]
 use quasar_ecs::query::Allow;
 use quasar_jobs::JobHandle;
 use quasar_reflect::{TypeRegistry, reflect_resource, reflect_set_resource, short_name};
@@ -344,7 +344,15 @@ pub struct Saves {
     /// The tiles of the last save, by the name of the map: which loading of
     /// it, and its version.
     tiles: BTreeMap<String, (u64, u64)>,
+    /// The changed ground and plants of the last save, by the name of the
+    /// terrain.
+    #[cfg(feature = "terrain")]
+    lands: BTreeMap<String, SavedLand>,
 }
+
+/// The changes to a land, and those to its plants.
+#[cfg(feature = "terrain")]
+type SavedLand = (quasar_terrain::Changes, Option<quasar_terrain::Plants>);
 
 struct Writing {
     slot: String,
@@ -381,7 +389,11 @@ struct Found {
     data: WorldFile,
     blocks: BTreeMap<String, Vec<String>>,
     tiles: BTreeMap<String, SavedTiles>,
+    lands: Vec<LandFile>,
 }
+
+/// A file with changed ground (or else plants), and the terrain's name.
+type LandFile = (String, bool, String);
 
 /// The changes of a map, and the texts of the parts of a big tile world.
 type SavedTiles = (Option<String>, Vec<String>);
@@ -423,6 +435,8 @@ impl Saves {
             base: None,
             built: BTreeMap::new(),
             tiles: BTreeMap::new(),
+            #[cfg(feature = "terrain")]
+            lands: BTreeMap::new(),
         }
     }
 
@@ -483,6 +497,8 @@ impl Saves {
         self.base = None;
         self.built.clear();
         self.tiles.clear();
+        #[cfg(feature = "terrain")]
+        self.lands.clear();
     }
 
     /// The same for what belongs to one scene.
@@ -494,6 +510,8 @@ impl Saves {
         }
         self.built.retain(|name, _| !name.starts_with(&of));
         self.tiles.retain(|name, _| !name.starts_with(&of));
+        #[cfg(feature = "terrain")]
+        self.lands.retain(|name, _| !name.starts_with(&of));
     }
 
     /// Goes on in another slot, under another name, from the next save on.
@@ -790,6 +808,7 @@ fn start_saving(world: &mut World, auto: bool) {
 
     let block_worlds = save_blocks(world, &mut files, &mut same);
     save_tiles(world, &mut files, &mut same);
+    save_lands(world, &mut files, &mut same);
 
     let mut resources = Components::new();
     for name in world.resource::<Setup>().resources.clone() {
@@ -910,6 +929,8 @@ fn write_again(
     world.resource_mut::<Sleepers>().changed.extend(things);
     let mut saves = world.resource_mut::<Saves>();
     saves.tiles.clear();
+    #[cfg(feature = "terrain")]
+    saves.lands.clear();
     for (name, regions) in built {
         saves.built.entry(name).or_default().extend(regions);
     }
@@ -938,7 +959,7 @@ fn written(world: &mut World, writing: Writing, done: Result<Done, String>) {
 }
 
 /// The name that a block world or a map has in a save.
-#[cfg(any(feature = "voxel", feature = "tilemap"))]
+#[cfg(any(feature = "voxel", feature = "tilemap", feature = "terrain"))]
 fn name_in_save(world: &World, entity: Entity) -> Option<String> {
     let of = world.get::<crate::scenes::OfScene>(entity);
     let node = world.get::<quasar_scene::ecs::SceneId>(entity);
@@ -1024,7 +1045,7 @@ fn save_blocks(
 
 /// Keeps the files of a block world or a map whose changes were loaded, but
 /// that has yet to start: nobody was near, or its level rests.
-#[cfg(any(feature = "voxel", feature = "tilemap"))]
+#[cfg(any(feature = "voxel", feature = "tilemap", feature = "terrain"))]
 fn keep_files(world: &World, start: &str, same: &mut BTreeSet<String>) {
     let base = world.resource::<Saves>().base.as_ref();
     let files = base.into_iter().flat_map(|(_, files)| files);
@@ -1113,6 +1134,94 @@ fn save_tiles(world: &mut World, files: &mut Vec<NewFile>, same: &mut BTreeSet<S
 #[cfg(not(feature = "tilemap"))]
 fn save_tiles(_: &mut World, _: &mut Vec<NewFile>, _: &mut BTreeSet<String>) {}
 
+/// Notes the ground and the plants that were changed while playing.
+#[cfg(feature = "terrain")]
+fn save_lands(world: &mut World, files: &mut Vec<NewFile>, same: &mut BTreeSet<String>) {
+    use crate::foliage::TerrainPlants;
+    use crate::terrain::{RestoredLand, TerrainLand};
+    use quasar_components::Terrain;
+    use quasar_terrain::Squares;
+    /// Squares along the sides of a part that has a file.
+    const PART: i32 = 8;
+    type Place = (i32, i32);
+    /// The squares of each part, and whether one is not as it was.
+    fn parts(
+        squares: &BTreeSet<Place>,
+        is_new: impl Fn(Place) -> bool,
+    ) -> BTreeMap<Place, (bool, Vec<Place>)> {
+        let mut parts: BTreeMap<Place, (bool, Vec<Place>)> = BTreeMap::new();
+        for at in squares {
+            let part = parts.entry((at.0.div_euclid(PART), at.1.div_euclid(PART)));
+            let (new, all) = part.or_default();
+            *new |= is_new(*at);
+            all.push(*at);
+        }
+        parts
+    }
+    fn write(all: &[Place], one: impl Fn(Place) -> Option<String>) -> Result<String, String> {
+        let mut squares = Squares::default();
+        for at in all {
+            if let Some(text) = one(*at) {
+                let square = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+                squares.set(*at, Some(square));
+            }
+        }
+        Ok(squares.to_json())
+    }
+    let mut all = world.query_filtered::<(Entity, &Terrain), Allow<Resting>>();
+    // Those with a folder of their own save themselves.
+    let all = all.iter(world).filter(|(_, t)| t.saves.is_empty());
+    let all: Vec<Entity> = all.map(|(e, _)| e).collect();
+    let old = std::mem::take(&mut world.resource_mut::<Saves>().lands);
+    let mut lands = BTreeMap::new();
+    for entity in all {
+        let Some(name) = name_in_save(world, entity) else {
+            continue;
+        };
+        let land = world.get::<TerrainLand>(entity);
+        let Some(land) = land.filter(|_| world.get::<RestoredLand>(entity).is_none()) else {
+            keep_files(world, &format!("land/{name}/"), same);
+            keep_files(world, &format!("plants/{name}/"), same);
+            continue;
+        };
+        let old = old.get(&name);
+        let mut note = |file: String, is_new: bool, content: Content| {
+            if is_new {
+                files.push((file, content));
+            } else {
+                same.insert(file);
+            }
+        };
+        let changes = land.changes().clone();
+        let is_new = |at| old.is_none_or(|(old, _)| !old.is_same(&changes, at));
+        for ((x, z), (new, all)) in parts(land.unsaved(), is_new) {
+            let (changes, grounds) = (changes.clone(), land.shared_grounds());
+            let content = move || write(&all, |at| changes.to_json(at, &grounds));
+            note(format!("land/{name}/{x}.{z}.json"), new, Box::new(content));
+        }
+        let plants = world.get::<TerrainPlants>(entity);
+        let plants = plants.filter(|p| !p.saves_itself());
+        if let Some(plants) = plants {
+            let old = old.and_then(|(_, plants)| plants.as_ref());
+            let is_new = |at| old.is_none_or(|old| !old.is_same(plants, at));
+            for ((x, z), (new, all)) in parts(plants.unsaved(), is_new) {
+                let of = (**plants).clone();
+                let content = move || write(&all, |at| of.to_json(at));
+                note(
+                    format!("plants/{name}/{x}.{z}.json"),
+                    new,
+                    Box::new(content),
+                );
+            }
+        }
+        lands.insert(name, (changes, plants.map(|p| (**p).clone())));
+    }
+    world.resource_mut::<Saves>().lands = lands;
+}
+
+#[cfg(not(feature = "terrain"))]
+fn save_lands(_: &mut World, _: &mut Vec<NewFile>, _: &mut BTreeSet<String>) {}
+
 /// Reads a save, or the one before if the newest is damaged.
 fn read(
     slots: &Slots,
@@ -1177,6 +1286,7 @@ fn read_copy(saved: Saved, is_older: bool, upgrades: &Upgrades) -> Result<Found,
         blocks.insert(world.clone(), Vec::new());
     }
     let mut tiles: BTreeMap<String, SavedTiles> = BTreeMap::new();
+    let mut lands: Vec<LandFile> = Vec::new();
     for file in saved.info.files.keys() {
         let mut parts = file.split('/');
         match (parts.next(), parts.next()) {
@@ -1197,6 +1307,9 @@ fn read_copy(saved: Saved, is_older: bool, upgrades: &Upgrades) -> Result<Found,
                     chunks.push(text);
                 }
             }
+            (Some(what @ ("land" | "plants")), Some(terrain)) => {
+                lands.push((terrain.to_owned(), what == "land", read(file)?));
+            }
             _ => {}
         }
     }
@@ -1206,6 +1319,7 @@ fn read_copy(saved: Saved, is_older: bool, upgrades: &Upgrades) -> Result<Found,
         data,
         blocks,
         tiles,
+        lands,
     })
 }
 
@@ -1279,6 +1393,7 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
         data,
         blocks,
         tiles,
+        lands,
     } = found;
     let mut problems = Vec::new();
     let files: BTreeSet<String> = saved.info.files.keys().cloned().collect();
@@ -1347,6 +1462,7 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
     }
     restore_blocks(world, blocks);
     restore_tiles(world, tiles, &mut problems);
+    restore_lands(world, lands, &mut problems);
     GameLoaded {
         slot: saved.slot,
         is_older,
@@ -1355,7 +1471,7 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
 }
 
 /// The entities that have a name in saves, by it.
-#[cfg(any(feature = "voxel", feature = "tilemap"))]
+#[cfg(any(feature = "voxel", feature = "tilemap", feature = "terrain"))]
 fn by_name<C: Component>(world: &mut World) -> std::collections::HashMap<String, Entity> {
     let mut all = world.query_filtered::<Entity, (With<C>, Allow<Resting>)>();
     let all: Vec<Entity> = all.iter(world).collect();
@@ -1404,6 +1520,34 @@ fn restore_tiles(
 
 #[cfg(not(feature = "tilemap"))]
 fn restore_tiles(_: &mut World, _: BTreeMap<String, SavedTiles>, _: &mut Vec<String>) {}
+
+#[cfg(feature = "terrain")]
+fn restore_lands(world: &mut World, lands: Vec<LandFile>, problems: &mut Vec<String>) {
+    use crate::terrain::RestoredLand;
+    let entities = by_name::<quasar_components::Terrain>(world);
+    let mut restored: BTreeMap<Entity, RestoredLand> = BTreeMap::new();
+    for (name, is_ground, text) in lands {
+        let Some(entity) = entities.get(&name) else {
+            continue;
+        };
+        let of = restored.entry(*entity).or_default();
+        let list = if is_ground {
+            &mut of.land
+        } else {
+            &mut of.plants
+        };
+        match quasar_terrain::Squares::from_json(&text) {
+            Ok(squares) => list.push(squares),
+            Err(e) => problems.push(format!("the ground of {name}: {e}")),
+        }
+    }
+    for (entity, restored) in restored {
+        world.entity_mut(entity).insert(restored);
+    }
+}
+
+#[cfg(not(feature = "terrain"))]
+fn restore_lands(_: &mut World, _: Vec<LandFile>, _: &mut Vec<String>) {}
 
 /// [`Saves::save`] at once, waiting until it is on the disk: before the game
 /// ends, for tests and tools.

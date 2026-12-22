@@ -18,6 +18,8 @@ glsl = ["vulkanic-gal/glsl"]
 spirv = ["vulkanic-gal/spirv"]
 model-assets = ["dep:quasar-assets"]
 visibility = ["dep:quasar-spatial"]
+# Landscapes from `quasar-terrain`.
+terrain = ["dep:quasar-terrain"]
 config = ["dep:quasar-config"]
 diagnostics = ["dep:quasar-diagnostics"]
 
@@ -26,6 +28,7 @@ quasar-frame.workspace = true
 quasar-math.workspace = true
 quasar-assets = { workspace = true, optional = true, features = ["model"] }
 vulkanic-gal = { workspace = true }
+quasar-terrain = { workspace = true, optional = true }
 quasar-spatial = { workspace = true, optional = true }
 quasar-config = { workspace = true, optional = true }
 quasar-diagnostics = { workspace = true, optional = true }

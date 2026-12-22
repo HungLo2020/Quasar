@@ -108,6 +108,8 @@ pub use quasar_syntax as syntax;
 pub use quasar_systems as systems;
 #[cfg(feature = "terminal")]
 pub use quasar_terminal as terminal;
+#[cfg(feature = "terrain")]
+pub use quasar_terrain as terrain;
 #[cfg(feature = "test")]
 pub use quasar_test as test;
 #[cfg(feature = "text")]
@@ -181,6 +183,10 @@ pub mod prelude {
         Aim, BuildAction, BuildMode, BuildPlugin, BuildSystems, Built, Piece, PieceKind,
         PieceKinds, Unbuilt,
     };
+    #[cfg(feature = "terrain")]
+    pub use quasar_systems::foliage::{
+        Foliage, FoliageQuality, FoliageView, LoosePlant, TerrainPlants,
+    };
     #[cfg(all(
         feature = "navigation",
         any(feature = "physics-2d", feature = "physics-3d")
@@ -203,12 +209,20 @@ pub mod prelude {
     pub use quasar_systems::scenes::{
         Keep, LoadingState, OfScene, SceneAppExt, SceneFailed, SceneReady, Scenes, ScenesPlugin,
     };
+    #[cfg(feature = "sky")]
+    pub use quasar_systems::sky::{
+        DayTime, Sky, SkyBody, SkyColors, SkyNow, SkyPlugin, Weather, WeatherKind, WeatherNow, Wind,
+    };
     #[cfg(feature = "sound")]
     pub use quasar_systems::sound::{
         Sound, SoundListener, SoundPlugin, SoundSettings, SoundState, Sounds,
     };
     #[cfg(any(feature = "render", feature = "sprites"))]
     pub use quasar_systems::sprites::SpritePlugin;
+    #[cfg(feature = "terrain")]
+    pub use quasar_systems::terrain::{
+        Terrain, TerrainGenerators, TerrainLand, TerrainPlugin, TerrainView,
+    };
     #[cfg(all(feature = "systems", feature = "tilemap"))]
     pub use quasar_systems::tilemap::{
         Liquid, LiquidReached, LiquidTouched, LiquidsMet, TileChunk, TileChunkLoaded,
@@ -217,10 +231,18 @@ pub mod prelude {
     };
     #[cfg(feature = "game-ui")]
     pub use quasar_systems::ui::{UiPlugin, UiScreen, UiSystems};
+    #[cfg(feature = "values")]
+    pub use quasar_systems::values::{
+        StageReached, ValueMove, ValueRules, ValuesAt, ValuesPlugin, WorldValues,
+    };
     #[cfg(feature = "voxel-world")]
     pub use quasar_systems::voxel::{
         BlockSet, VoxelLoading, VoxelOutline, VoxelPlugin, VoxelProblem, VoxelSetup, VoxelSystems,
         VoxelTerrains, VoxelViewer, VoxelWorld, Voxels,
+    };
+    #[cfg(feature = "water")]
+    pub use quasar_systems::water::{
+        RiverPoint, Water, WaterPlugin, WaterQuality, WaterSurface, Waters,
     };
     #[cfg(feature = "test")]
     pub use quasar_test::{InputScript, LockStep, ScriptedInputPlugin, VerifyExt, run_until};

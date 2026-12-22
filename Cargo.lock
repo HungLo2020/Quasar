@@ -3887,6 +3887,7 @@ dependencies = [
  "quasar-syntax",
  "quasar-systems",
  "quasar-terminal",
+ "quasar-terrain",
  "quasar-test",
  "quasar-text",
  "quasar-text-view",
@@ -4111,6 +4112,7 @@ dependencies = [
  "quasar-syntax",
  "quasar-systems",
  "quasar-terminal",
+ "quasar-terrain",
  "quasar-test",
  "quasar-text",
  "quasar-text-view",
@@ -4297,6 +4299,7 @@ dependencies = [
  "quasar-profile",
  "quasar-render-2d",
  "quasar-spatial",
+ "quasar-terrain",
  "tempfile",
  "vulkanic-gal",
 ]
@@ -4456,6 +4459,7 @@ dependencies = [
  "quasar-runtime",
  "quasar-scene",
  "quasar-storage",
+ "quasar-terrain",
  "quasar-text",
  "quasar-tilemap",
  "quasar-tools",
@@ -4477,6 +4481,18 @@ dependencies = [
  "portable-pty",
  "quasar-process",
  "serde",
+ "tempfile",
+]
+
+[[package]]
+name = "quasar-terrain"
+version = "0.2.63"
+dependencies = [
+ "png 0.17.16",
+ "quasar-core",
+ "quasar-math",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -5676,6 +5692,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "terra-nova"
+version = "0.2.63"
+dependencies = [
+ "quasar",
+ "serde",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "plants": [
+    {"name": "grass", "shape": "grass", "density": 300, "grounds": ["grass"], "lean": 1, "distance": 60},
+    {"name": "flower", "shape": "flower", "density": 10, "grounds": ["grass"], "clumps": 0.7, "distance": 60},
+    {"name": "bush", "shape": "bush", "density": 0.8, "grounds": ["grass"], "height": [1.5, 140], "clumps": 0.5, "shadows": true, "distance": 200},
+    {"name": "tree", "shape": "tree", "density": 0.7, "grounds": ["grass"], "height": [3, 140], "slope": [0, 28], "size": [0.8, 1.5], "clumps": 0.75, "clump_size": 70, "wind": 0.4, "shadows": true, "distance": 900, "trunk": [0.3, 5]},
+    {"name": "pine", "shape": "pine", "density": 0.8, "grounds": ["grass", "moss"], "height": [25, 150], "size": [0.8, 1.6], "clumps": 0.7, "clump_size": 90, "wind": 0.4, "shadows": true, "distance": 900, "trunk": [0.3, 6]},
+    {"name": "crystal", "shape": "stone", "color": [0.8, 4.2, 4.6], "density": 0.12, "slope": [0, 40], "size": [0.5, 1.1], "lean": 0.8, "clumps": 0.6, "clump_size": 40, "wind": 0, "shadows": true, "distance": 260, "trunk": [0.5, 0.8]},
+    {"name": "stone", "shape": "stone", "color": [2.0, 1.45, 1.15], "density": 0.3, "slope": [0, 60], "size": [0.4, 2.2], "lean": 0.8, "wind": 0, "shadows": true, "distance": 300, "trunk": [0.5, 0.7]}
+  ]
+}

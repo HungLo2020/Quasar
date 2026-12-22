@@ -55,6 +55,30 @@ impl Transform {
         self
     }
 
+    /// Turns it to look at a point: a camera's picture and a sun's light go
+    /// there. Straight up or down it takes any direction for up.
+    ///
+    /// ```
+    /// use quasar_components::Transform;
+    /// use quasar_math::Vec3;
+    /// let camera = Transform::from_xyz(0.0, 5.0, 10.0).looking_at(Vec3::ZERO);
+    /// let ahead = camera.rotation * Vec3::NEG_Z;
+    /// assert!(ahead.abs_diff_eq(Vec3::new(0.0, -5.0, -10.0).normalize(), 1e-6));
+    /// ```
+    pub fn looking_at(mut self, point: Vec3) -> Self {
+        if let Some(back) = (self.translation - point).try_normalize() {
+            let up = if back.y.abs() > 0.9999 {
+                Vec3::Z
+            } else {
+                Vec3::Y
+            };
+            let right = up.cross(back).normalize();
+            let axes = quasar_math::Mat3::from_cols(right, back.cross(right), back);
+            self.rotation = Quat::from_mat3(&axes);
+        }
+        self
+    }
+
     /// Sets the scale.
     pub fn with_scale(mut self, scale: Vec3) -> Self {
         self.scale = scale;

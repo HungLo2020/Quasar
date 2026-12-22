@@ -45,6 +45,7 @@ feature reads it. The sound decoders for these formats come from
 |---|---|
 | Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look`, `ShaderPack` ([the standard renderer](render-graph.md#standard-renderer)) |
 | Big 2D worlds | `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
+| Outdoor worlds | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Weather`, `Water`, `Floats`, `WorldValues` ([guide](outdoor-worlds.md)) |
 | Block worlds | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` |
 | Physics | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
 | Finding a way | `Agent` |

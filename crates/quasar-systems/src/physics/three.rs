@@ -4,14 +4,18 @@ use quasar_physics::rapier3d as rapier;
 use rapier::math::{AngVector, Rotation, Vector};
 
 #[cfg(feature = "voxel")]
-use super::blocks::{Blocks, Mover, Style};
+use super::blocks::Blocks;
+#[cfg(feature = "terrain")]
+use super::lands::Lands;
+use super::near::{Mover, Style};
 #[cfg(not(feature = "voxel"))]
-use super::no_blocks::{Blocks, Mover, Style};
+use super::no_blocks::Blocks;
+#[cfg(not(feature = "terrain"))]
+use super::no_blocks::Blocks as Lands;
 
 const DIM: usize = 3;
 
-/// How blocks feel: like a collider with nothing set.
-#[cfg(feature = "voxel")]
+/// How ground feels: like a collider with nothing set.
 fn style(groups: InteractionGroups, like: &Collider) -> Style {
     Style {
         friction: like.friction,
@@ -21,11 +25,6 @@ fn style(groups: InteractionGroups, like: &Collider) -> Style {
         groups,
         types: ActiveCollisionTypes::all() - ActiveCollisionTypes::FIXED_FIXED,
     }
-}
-
-#[cfg(not(feature = "voxel"))]
-fn style(_: InteractionGroups, _: &Collider) -> Style {
-    Style
 }
 
 fn vector(v: Vec3) -> Vector {

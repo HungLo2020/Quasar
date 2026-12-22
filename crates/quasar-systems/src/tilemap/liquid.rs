@@ -1,7 +1,7 @@
 //! Liquid in tile maps that flows while the game plays.
 use super::*;
 use quasar_components::physics::{Collider, ColliderShape};
-use quasar_components::{Floats, InLevel, InLiquid, Sprite};
+use quasar_components::{Floats, InLevel, InLiquid, LiquidTouched, Sprite};
 use quasar_ecs::message::MessageWriter;
 use quasar_runtime::Clock;
 use quasar_tilemap::{Layout, LiquidRules, Liquids};
@@ -24,15 +24,6 @@ pub struct LiquidReached {
     pub map: Entity,
     pub at: (i32, i32),
     pub liquid: String,
-}
-
-/// Something that [`Floats`] came into a liquid or left it.
-#[derive(Message, Clone, Debug, PartialEq, Eq)]
-pub struct LiquidTouched {
-    pub entity: Entity,
-    pub liquid: String,
-    /// It came in; otherwise it left.
-    pub entered: bool,
 }
 
 /// The liquid of the [`TileGrid`] on the same entity, as it flows. It is
@@ -207,6 +198,7 @@ pub(super) fn wet(
                     depth,
                     density: kind.density,
                     drag: kind.drag,
+                    ..InLiquid::default()
                 };
             }
         }

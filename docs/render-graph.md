@@ -53,6 +53,7 @@ scene components of `quasar-components` with no game code:
 | `TileMap` | a [tile map](components.md#tile-maps), its layers among the sprites, and its liquids in front of them |
 | `Lighting2d`, `Light2d`, `BlocksLight` | [light and darkness in 2D](tile-worlds.md#light-and-darkness) |
 | `VoxelWorld` | a [block world](block-worlds.md), with `VoxelOutline`s (feature `voxel`) |
+| `Terrain`, `Foliage`, `Sky`, `Weather`, `Water` | [landscapes, plants, the sky, rain and seas](outdoor-worlds.md) |
 | `ShaderPack` | the finished picture through a [shader pack](#shader-packs-data-defined-pipelines) |
 | `Particles` | [smoke, sparks, magic](components.md#particles) |
 | `Look` | [fog, bloom and colours](components.md#fog-bloom-and-colors), for the scene or a part of it |
@@ -60,7 +61,7 @@ scene components of `quasar-components` with no game code:
 | `Text` | a line of text in the world, at `size` and `color` |
 | `UiPanel`, `UiButton`... | the [on-screen UI](components.md#on-screen-ui), in front of everything |
 
-A scene without lights gets a default sun; without a camera, a default
+A scene without lights or a `Sky` gets a default sun; without a camera, a default
 view. Things that move in ticks are drawn [smoothly in between](components.md#smooth-movement).
 Transparent draws are sorted back to front. Textures, models and
 fonts load from the `AssetRoot` resource (default `assets`). Problems (a
@@ -95,8 +96,8 @@ The standard renderer draws every frame in the same named steps:
 | `Post` | the finished picture: exposure, bloom, a colour look |
 
 The [UI](components.md#on-screen-ui) comes after them. What draws in these steps are
-`StandardPart`s. Quasar's own are `voxels` (order -20), `tile maps` (-10), `objects` (0:
-meshes, models and text), `sprites` (1), `particles` (10), `lights 2d` (50), `shader pack`
+`StandardPart`s. Quasar's own are `sky` (order -40), `terrain` (-30), `foliage` (-25), `voxels` (-20), `tile maps` (-10), `objects` (0:
+meshes, models and text), `sprites` (1), `particles` (10), `weather` (20), `water` (30), `lights 2d` (50), `shader pack`
 and `looks` (100: fog, bloom and colours). A game or a plugin adds its own to the `StandardParts` resource:
 
 ```rust

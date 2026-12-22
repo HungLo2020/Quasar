@@ -336,6 +336,10 @@ pub struct Character {
     /// jumps, drops, steps off or reaches the ground, and hangs still at 0. Stays
     /// until changed.
     pub climb: f32,
+    /// How fast to swim up, or down when negative, while it is in a liquid
+    /// and [`Floats`](crate::Floats). It stays in the liquid; jump to leave
+    /// it. Stays until changed.
+    pub swim: f32,
     /// How strongly gravity pulls: 0 floats, 1 is normal.
     pub gravity: f32,
     /// The steepest slope it can walk up.
@@ -353,6 +357,7 @@ impl Default for Character {
             jump: 0.0,
             drop: false,
             climb: 0.0,
+            swim: 0.0,
             gravity: 1.0,
             max_slope: 45.0,
             step_height: 0.3,

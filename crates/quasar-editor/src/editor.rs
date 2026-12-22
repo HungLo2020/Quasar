@@ -157,8 +157,8 @@ pub struct Editor {
     play_starting: bool,
     play_states: Vec<PlayStates>,
     /// Block worlds with unsaved changes, as the running game has them.
-    #[cfg(feature = "voxel")]
-    play_copies: Option<crate::tools::voxel::world::PlayCopies>,
+    #[cfg(any(feature = "voxel", feature = "terrain"))]
+    play_copies: Option<crate::tools::play::PlayCopies>,
     windowed: bool,
     docs: Documents,
     plugins: Plugins,
@@ -212,7 +212,7 @@ impl Editor {
             play_error: None,
             play_starting: false,
             play_states: Vec::new(),
-            #[cfg(feature = "voxel")]
+            #[cfg(any(feature = "voxel", feature = "terrain"))]
             play_copies: None,
             windowed: false,
             docs: {
@@ -765,7 +765,7 @@ impl Editor {
             (_, Some(play)) => play.states(),
         };
         self.show_play_level();
-        #[cfg(feature = "voxel")]
+        #[cfg(any(feature = "voxel", feature = "terrain"))]
         if let (Some(copies), Some(live)) = (&self.play_copies, &mut self.live) {
             copies.restore(live);
         }
@@ -1729,9 +1729,9 @@ impl Editor {
                     PlayMode::Stopped => {
                         self.play_error = None;
                         self.state.play.process = process;
-                        #[cfg(feature = "voxel")]
+                        #[cfg(any(feature = "voxel", feature = "terrain"))]
                         {
-                            self.play_copies = crate::tools::voxel::world::PlayCopies::of(self)?;
+                            self.play_copies = crate::tools::play::PlayCopies::of(self)?;
                         }
                         // Borrow the scene and the host apart (no copy of
                         // the scene: large scenes enter play faster).
@@ -1741,7 +1741,7 @@ impl Editor {
                             self.play.as_mut()
                         };
                         let scene = self.session.scene();
-                        #[cfg(feature = "voxel")]
+                        #[cfg(any(feature = "voxel", feature = "terrain"))]
                         let scene = self.play_copies.as_ref().map_or(scene, |c| &c.scene);
                         let started = match host {
                             Some(host) => host.start(scene),
@@ -1776,12 +1776,12 @@ impl Editor {
             }
             A::Step { ticks } => {
                 if self.state.play.mode == PlayMode::Stopped {
-                    #[cfg(feature = "voxel")]
+                    #[cfg(any(feature = "voxel", feature = "terrain"))]
                     {
-                        self.play_copies = crate::tools::voxel::world::PlayCopies::of(self)?;
+                        self.play_copies = crate::tools::play::PlayCopies::of(self)?;
                     }
                     let scene = self.scene().clone();
-                    #[cfg(feature = "voxel")]
+                    #[cfg(any(feature = "voxel", feature = "terrain"))]
                     let scene = self.play_copies.as_ref().map_or(scene, |c| c.scene.clone());
                     self.play_host_mut()?.start(&scene)?;
                     self.state.play.tick = 0;
@@ -1805,7 +1805,7 @@ impl Editor {
                     return Ok(Value::Null);
                 }
                 let host = self.play_host_mut()?;
-                #[cfg_attr(not(feature = "voxel"), allow(unused_mut))]
+                #[cfg_attr(not(any(feature = "voxel", feature = "terrain")), allow(unused_mut))]
                 let mut captured = if keep { Some(host.capture()?) } else { None };
                 host.stop();
                 self.state.play = self.state.play.stopped();
@@ -1813,7 +1813,7 @@ impl Editor {
                 self.play_states.clear();
                 self.scene_epoch += 1;
                 self.revision += 1;
-                #[cfg(feature = "voxel")]
+                #[cfg(any(feature = "voxel", feature = "terrain"))]
                 if let (Some(copies), Some(scene)) = (self.play_copies.take(), &mut captured) {
                     copies.restore(scene);
                 }

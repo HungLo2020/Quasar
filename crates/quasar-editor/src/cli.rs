@@ -319,9 +319,9 @@ impl Context {
         }
         #[cfg(feature = "gui")]
         editor.set_screenshot_hook(Some(crate::gui::offscreen_hook(self.viewport())));
-        #[cfg(feature = "voxel")]
+        #[cfg(any(feature = "voxel", feature = "terrain"))]
         if let Some(game) = &self.game {
-            editor.set_extension(crate::tools::voxel::world::GameApp(game.clone()));
+            editor.set_extension(crate::tools::GameApp(game.clone()));
         }
         crate::tools::install(&mut editor)?;
         crate::code::install(&mut editor)?;

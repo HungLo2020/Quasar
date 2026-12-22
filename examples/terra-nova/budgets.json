@@ -1,0 +1,33 @@
+{
+  "package": "terra-nova",
+  "runs": [
+    {
+      "name": "flying over the green planet at 200 units a second",
+      "args": [
+        "--measure",
+        "fly"
+      ],
+      "budgets": {
+        "settle_ms": 5000,
+        "tick_mean_ms": 8,
+        "tick_p99_ms": 16,
+        "late_ticks": 0,
+        "rss_peak_mb": 500,
+        "wall_s": 30
+      }
+    },
+    {
+      "name": "from bare to green and back in ten seconds",
+      "args": [
+        "--measure",
+        "grow"
+      ],
+      "budgets": {
+        "tick_mean_ms": 8,
+        "tick_p99_ms": 16,
+        "rss_peak_mb": 500,
+        "wall_s": 30
+      }
+    }
+  ]
+}

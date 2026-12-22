@@ -167,6 +167,8 @@ pub struct GameViewport {
     /// What is wrong with a block world.
     #[cfg(feature = "voxel")]
     world_problem: Option<String>,
+    #[cfg(feature = "terrain")]
+    lands: crate::tools::terrain::Shown,
     loading: bool,
     rebuilds: u64,
 }
@@ -197,6 +199,8 @@ impl GameViewport {
             problem: None,
             #[cfg(feature = "voxel")]
             world_problem: None,
+            #[cfg(feature = "terrain")]
+            lands: Default::default(),
             loading: false,
             rebuilds: 0,
         }))
@@ -395,7 +399,19 @@ impl GameViewport {
         world.resource_mut::<Extracted>().0 = Default::default();
         #[cfg(feature = "voxel")]
         let lent = crate::tools::voxel::world::Lent::to(frame.editor, world, &self.entities);
+        #[cfg(feature = "terrain")]
+        let show = |world: &mut World, lands: &mut _| {
+            crate::tools::terrain::show(frame.editor, world, &self.entities, lands)
+        };
+        #[cfg(feature = "terrain")]
+        let fresh = show(world, &mut self.lands);
         let _ = world.try_run_schedule(Extract);
+        // A landscape that was only made now gets its changes too.
+        #[cfg(feature = "terrain")]
+        if fresh && show(world, &mut self.lands) {
+            world.resource_mut::<Extracted>().0 = Default::default();
+            let _ = world.try_run_schedule(Extract);
+        }
         #[cfg(feature = "voxel")]
         {
             (self.loading, self.world_problem) = lent.back(world);

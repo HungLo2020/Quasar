@@ -2,15 +2,14 @@
 //!
 //! Which cells are solid is kept for everything that is loaded, for rays.
 //! Colliders are only made for the chunks near things that can move.
+use super::near::{Mover, Style};
 use super::{Place, RayHit, close};
 use quasar_components::voxel::VoxelWorld;
 use quasar_components::{GlobalTransform, InLevel};
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, IVec3, Mat3, Quat, UVec3, Vec3};
 use quasar_physics::dim3::{PhysicsWorld, Pose};
-use quasar_physics::rapier3d::geometry::{
-    ColliderBuilder, ColliderHandle, InteractionGroups, SharedShape,
-};
+use quasar_physics::rapier3d::geometry::{ColliderHandle, SharedShape};
 use quasar_physics::rapier3d::parry::shape::Voxels as Cubes;
 use quasar_voxel::{CellHit, Face, TieBreak, traverse};
 use quasar_voxel_world::live::{EDGE, MeshFeed, Voxels};
@@ -24,14 +23,6 @@ const LINGER: u32 = 120;
 const AHEAD: f32 = 2.0;
 /// Nothing is given ground further from its middle, in chunks.
 const FARTHEST: i32 = 16;
-
-/// Something that moves, as large as everything it may reach in this tick.
-pub(super) struct Mover {
-    pub entity: Entity,
-    pub center: Vec3,
-    pub min: Vec3,
-    pub max: Vec3,
-}
 
 /// The solid parts of a chunk that has any.
 enum Solid {
@@ -384,15 +375,7 @@ impl Terrain {
                         // Kept, so that what stands on it never misses it.
                         (Some(shape), Some(collider)) => collider.set_shape(shape),
                         (Some(shape), None) => {
-                            let built = ColliderBuilder::new(shape)
-                                .position(self.corner(*at))
-                                .friction(style.friction)
-                                .friction_combine_rule(style.friction_rule)
-                                .restitution(style.bounce)
-                                .restitution_combine_rule(style.bounce_rule)
-                                .collision_groups(style.groups)
-                                .active_collision_types(style.types)
-                                .user_data(u128::from(entity.to_bits()));
+                            let built = style.collider(shape, entity).position(self.corner(*at));
                             *slot = Some(raw.insert_collider(built, None));
                         }
                         (None, _) => {
@@ -537,16 +520,6 @@ impl Terrain {
             })
         })
     }
-}
-
-/// How every block feels.
-pub(super) struct Style {
-    pub friction: f32,
-    pub friction_rule: quasar_physics::rapier3d::dynamics::CoefficientCombineRule,
-    pub bounce: f32,
-    pub bounce_rule: quasar_physics::rapier3d::dynamics::CoefficientCombineRule,
-    pub groups: InteractionGroups,
-    pub types: quasar_physics::rapier3d::geometry::ActiveCollisionTypes,
 }
 
 /// All block worlds.

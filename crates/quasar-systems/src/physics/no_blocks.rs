@@ -1,11 +1,12 @@
-//! What [`super::blocks`] is where there are no block worlds: in 2D, and
-//! without the `voxel` feature.
+//! What [`super::blocks`] and [`super::lands`] are where there are none: in 2D,
+//! and without the features `voxel` and `terrain`.
 use super::RayHit;
 use quasar_components::InLevel;
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
 use std::collections::BTreeSet;
 
+#[cfg(feature = "physics-2d")]
 #[allow(dead_code)]
 pub(super) struct Mover {
     pub entity: Entity,
@@ -14,6 +15,7 @@ pub(super) struct Mover {
     pub max: Vec3,
 }
 
+#[cfg(feature = "physics-2d")]
 pub(super) struct Style;
 
 #[derive(Default)]
@@ -24,13 +26,13 @@ impl Blocks {
         false
     }
 
-    pub fn follow<S>(
+    pub fn follow<S, T, M>(
         &mut self,
         _: &mut World,
         _: InLevel,
         _: &mut S,
-        _: &Style,
-        _: &[Mover],
+        _: &T,
+        _: &[M],
     ) -> BTreeSet<Entity> {
         BTreeSet::new()
     }

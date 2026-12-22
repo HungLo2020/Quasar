@@ -4,6 +4,7 @@
 //! |---|---|---|
 //! | `tilemap` | `tilemap::TilemapPlugin` | `quasar-tilemap` maps (`.tmj`, `.tilemap.json`): paint, erase, rectangle fill |
 //! | `voxel` | `voxel::VoxelPlugin` | block worlds (`VoxelWorld`) and `quasar-voxel-world` structures (`.structure.json`): place, remove, fill, sculpt, copy, stamp |
+//! | `terrain` | `terrain::TerrainPlugin` | landscapes (`Terrain`) and what grows on them (`Foliage`): sculpt, paint, cut holes, sow, clear |
 //! | `brush` | `brush::BrushPlugin` | `quasar-brush` maps (`.brush.json`, or `kind: "brush-map"`): add, move, resize, delete brushes |
 //! | `animation` | `timeline::TimelinePlugin` | `quasar-animation` clips (`.clip.json`): keys on a basic timeline |
 //!
@@ -17,12 +18,22 @@ use serde_json::Value;
 
 #[cfg(feature = "brush")]
 pub mod brush;
+#[cfg(any(feature = "voxel", feature = "terrain"))]
+pub(crate) mod play;
+#[cfg(feature = "terrain")]
+pub mod terrain;
 #[cfg(feature = "tilemap")]
 pub mod tilemap;
 #[cfg(feature = "animation")]
 pub mod timeline;
 #[cfg(feature = "voxel")]
 pub mod voxel;
+
+/// How the game is built, for tools that need to know what it adds: an
+/// extension of a project's [`Editor`].
+#[cfg(any(feature = "voxel", feature = "terrain"))]
+#[derive(Clone)]
+pub struct GameApp(pub crate::play::AppFactory);
 
 /// Adds every domain plugin this build has.
 pub fn install(editor: &mut Editor) -> Result<(), String> {
@@ -31,6 +42,8 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
     editor.add_plugin(tilemap::TilemapPlugin)?;
     #[cfg(feature = "voxel")]
     editor.add_plugin(voxel::VoxelPlugin::default())?;
+    #[cfg(feature = "terrain")]
+    editor.add_plugin(terrain::TerrainPlugin)?;
     #[cfg(feature = "brush")]
     editor.add_plugin(brush::BrushPlugin)?;
     #[cfg(feature = "animation")]

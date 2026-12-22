@@ -48,11 +48,32 @@ struct BodyEntry {
     lift: f32,
 }
 
-/// How much of its weight a liquid takes, and how much that slows it.
-fn in_liquid(world: &World, e: Entity) -> (f32, f32) {
+/// What a liquid does to something.
+#[derive(Clone, Copy, Default)]
+struct Soaked {
+    /// How much of its weight it takes, and how much it slows it.
+    lift: f32,
+    drag: f32,
+    depth: f32,
+    flow: Vec3,
+    lever: Vec3,
+}
+
+fn in_liquid(world: &World, e: Entity) -> Soaked {
     let floats = world.get::<quasar_components::Floats>(e);
     let liquid = world.get::<quasar_components::InLiquid>(e);
-    liquid.zip(floats).map_or((0.0, 0.0), |(l, f)| l.forces(f))
+    liquid
+        .zip(floats)
+        .map_or_else(Soaked::default, |(liquid, floats)| {
+            let (lift, drag) = liquid.forces(floats);
+            Soaked {
+                lift,
+                drag,
+                depth: liquid.depth,
+                flow: liquid.flow,
+                lever: liquid.lever,
+            }
+        })
 }
 
 /// Everything a collider's shape follows from.
@@ -122,6 +143,8 @@ pub(super) struct Simulation {
     failed: BTreeMap<Entity, String>,
     /// Voxel worlds.
     blocks: Blocks,
+    /// Landscapes.
+    lands: Lands,
     /// Bodies that wait for the ground around them to load, or for the
     /// origin to come nearer.
     held: BTreeSet<Entity>,
@@ -178,6 +201,7 @@ impl Simulation {
             }
         }
         self.blocks.shift(by);
+        self.lands.shift(by);
         if let Some(anchor) = self.anchor.and_then(|a| raw.bodies.get_mut(a)) {
             let mut at = *anchor.position();
             at.translation -= vector(by);
@@ -422,13 +446,27 @@ impl Simulation {
         }
     }
 
-    /// Gives what moves the parts of voxel worlds that it can reach.
+    /// Gives what moves the parts of voxel worlds and landscapes that it can
+    /// reach.
     fn follow_blocks(&mut self, world: &mut World, gravity: Vec3, dt: f32) {
-        let mut held = if self.blocks.is_needed(world) {
-            self.blocks_near(world, gravity, dt)
-        } else {
-            BTreeSet::new()
-        };
+        let (blocks, lands) = (self.blocks.is_needed(world), self.lands.is_needed(world));
+        let mut held = BTreeSet::new();
+        if blocks || lands {
+            let movers = self.movers(world, gravity, dt);
+            let feel = Collider::default();
+            let style = style(self.groups(&feel), &feel);
+            let level = self.level;
+            if lands {
+                self.lands
+                    .follow(world, level, &mut self.world, &style, &movers);
+            }
+            if blocks {
+                // Those whose blocks are not there yet.
+                held = self
+                    .blocks
+                    .follow(world, level, &mut self.world, &style, &movers);
+            }
+        }
         if self.is_moved {
             // Nothing out there can touch anything exactly, so it waits
             // until the origin comes nearer.
@@ -447,8 +485,8 @@ impl Simulation {
         self.held = held;
     }
 
-    /// Returns those whose blocks are not there yet.
-    fn blocks_near(&mut self, world: &mut World, gravity: Vec3, dt: f32) -> BTreeSet<Entity> {
+    /// What moves, and where it can be after the next tick.
+    fn movers(&self, world: &World, gravity: Vec3, dt: f32) -> Vec<Mover> {
         let raw = self.world.raw();
         let mut movers = Vec::new();
         for (e, entry) in &self.bodies {
@@ -481,11 +519,7 @@ impl Simulation {
                 max: max + reach,
             });
         }
-        let feel = Collider::default();
-        let style = style(self.groups(&feel), &feel);
-        let level = self.level;
-        self.blocks
-            .follow(world, level, &mut self.world, &style, &movers)
+        movers
     }
 
     /// Makes or updates an entity's body. Returns whether it is new.
@@ -1004,7 +1038,8 @@ impl Simulation {
                 let pushed = force != Force::default()
                     && force.push.is_finite()
                     && force.turn.is_finite();
-                let (lift, drag) = in_liquid(world, *e);
+                let soaked = in_liquid(world, *e);
+                let (lift, drag) = (soaked.lift, soaked.drag);
                 if entry.forced {
                     body.reset_forces(false);
                     body.reset_torques(false);
@@ -1018,10 +1053,13 @@ impl Simulation {
                     // Slowed down, but never the other way.
                     let drag = drag.min(0.5 / dt.max(1e-6));
                     let pull = gravity * body.gravity_scale() * mass;
-                    let slow = vec3(body.linvel()) * (mass * drag);
+                    let slow = (vec3(body.linvel()) - soaked.flow) * (mass * drag);
                     // What floats still may fall asleep.
                     let wake = (lift - entry.lift).abs() > 1e-3;
                     body.add_force(vector(-pull * lift - slow), wake);
+                    if soaked.lever != Vec3::ZERO {
+                        body.add_torque(torque(soaked.lever.cross(-pull * lift)), wake);
+                    }
                     let spin = body.angvel() * -drag * dt;
                     body.set_angvel(body.angvel() + spin, wake);
                 }
@@ -1089,14 +1127,26 @@ impl Simulation {
         };
         if falls {
             wish -= up * wish.dot(up);
-            let (lift, drag) = walk.in_liquid;
-            walk.rise -= pull.length() * (1.0 - lift) * h;
-            walk.rise /= 1.0 + drag * h;
+            let soaked = walk.in_liquid;
+            if character.swim != 0.0 && soaked.depth > 0.3 {
+                // Its own strength holds it; at the surface it stops.
+                let near = ((soaked.depth - 0.7) / 0.2).clamp(0.0, 1.0);
+                let part = if character.swim > 0.0 { near } else { 1.0 };
+                let wanted = character.swim * part;
+                walk.rise += (wanted - walk.rise) * (8.0 * h).min(1.0);
+            } else {
+                walk.rise -= pull.length() * (1.0 - soaked.lift) * h;
+                walk.rise /= 1.0 + soaked.drag * h;
+            }
         } else {
             walk.rise = 0.0;
         }
         // Wading is slower than walking.
-        wish /= 1.0 + walk.in_liquid.1 * 0.25;
+        wish /= 1.0 + walk.in_liquid.drag * 0.25;
+        if walk.in_liquid.flow != Vec3::ZERO {
+            let flow = vector(walk.in_liquid.flow);
+            wish += (flow - up * flow.dot(up)) * walk.in_liquid.depth;
+        }
         let jumping = walk.jump > 0.0;
         if jumping {
             walk.rise = walk.jump;
@@ -1350,8 +1400,11 @@ impl Simulation {
         let raw = self.world.raw();
         let block = self.blocks.cast_ray(from, direction, distance, wanted);
         let distance = block.map_or(distance, |hit| hit.distance);
+        let land = self.lands.cast_ray(from, direction, distance, wanted);
+        let block = land.or(block);
+        let distance = block.map_or(distance, |hit| hit.distance);
         let wanted = |handle: ColliderHandle, _: &rapier::geometry::Collider| {
-            owner(raw, handle).is_some_and(|(_, e)| !self.blocks.contains(e) && wanted(e))
+            owner(raw, handle).is_some_and(|(_, e)| !self.is_ground(e) && wanted(e))
         };
         let hit = self.world.raycast_filtered(
             vector(from).to_array(),
@@ -1388,6 +1441,7 @@ impl Simulation {
         let at = Pose::from_translation(vector(center));
         self.within_shape(at, &SharedShape::ball(radius))
             .chain(self.blocks.within(center, radius))
+            .chain(self.lands.within(center, radius))
             .collect()
     }
 
@@ -1399,10 +1453,17 @@ impl Simulation {
         let at = pose(Place { at: center, turn });
         self.within_shape(at, &cuboid(half * 2.0))
             .chain(self.blocks.within_box(center, half, turn))
+            .chain(self.lands.within_box(center, half, turn))
             .collect()
     }
 
-    /// The entities in a shape, other than block worlds.
+    /// Whether an entity is a block world or a landscape, whose colliders
+    /// are not everywhere.
+    fn is_ground(&self, e: Entity) -> bool {
+        self.blocks.contains(e) || self.lands.contains(e)
+    }
+
+    /// The entities in a shape, other than those.
     fn within_shape(&self, at: Pose, shape: &SharedShape) -> impl Iterator<Item = Entity> + '_ {
         let raw = self.world.raw();
         let filter = QueryFilter {
@@ -1414,7 +1475,7 @@ impl Simulation {
             .map(|(handle, _)| handle)
             .collect();
         let entities = found.into_iter().filter_map(|h| Some(owner(raw, h)?.1));
-        entities.filter(|e| !self.blocks.contains(*e))
+        entities.filter(|e| !self.is_ground(*e))
     }
 }
 
@@ -1474,7 +1535,7 @@ struct Walk {
     collider: ColliderHandle,
     character: Character,
     /// How much of its weight a liquid takes, and how much that slows it.
-    in_liquid: (f32, f32),
+    in_liquid: Soaked,
     on_ground: bool,
     climbing: bool,
     rise: f32,

@@ -15,18 +15,36 @@
 //!   adds by itself
 //! - `sprites`: `sprites::SpritePlugin`, which the standard renderer adds by
 //!   itself
+//! - `values`: `values::ValuesPlugin`, for worlds that change bit by bit.
+//! - `sky`: `sky::SkyPlugin`, for days and weather, which the standard
+//!   renderer adds by itself
+//! - `terrain`: `terrain::TerrainPlugin` with [`foliage`], which the physics and render
+//!   plugins add by themselves
 //! - `tilemap`: `tilemap::TileMapPlugin`, which the physics and render plugins
 //!   add by themselves
 //! - `ui`: `ui::UiPlugin`, drawn by `quasar-render-graph`'s standard renderer
 //! - `voxel`: `voxel::VoxelPlugin`
+//! - `water`: `water::WaterPlugin`, which the 3D physics and the render
+//!   plugin add by themselves
 
 #[cfg(all(
     feature = "building",
     any(feature = "physics-2d", feature = "physics-3d")
 ))]
 pub mod building;
-#[cfg(any(feature = "particles", feature = "sprites", feature = "building"))]
+#[cfg(any(feature = "terrain", feature = "values"))]
+mod eye;
+#[cfg(any(
+    feature = "particles",
+    feature = "sprites",
+    feature = "building",
+    feature = "sky",
+    feature = "values",
+    feature = "terrain"
+))]
 mod files;
+#[cfg(feature = "terrain")]
+pub mod foliage;
 #[cfg(all(
     feature = "navigation",
     any(feature = "physics-2d", feature = "physics-3d")
@@ -40,13 +58,21 @@ pub mod physics;
 pub mod saves;
 #[cfg(feature = "scenes")]
 pub mod scenes;
+#[cfg(feature = "sky")]
+pub mod sky;
 #[cfg(feature = "sound")]
 pub mod sound;
 #[cfg(feature = "sprites")]
 pub mod sprites;
+#[cfg(feature = "terrain")]
+pub mod terrain;
 #[cfg(feature = "tilemap")]
 pub mod tilemap;
 #[cfg(feature = "ui")]
 pub mod ui;
+#[cfg(feature = "values")]
+pub mod values;
 #[cfg(feature = "voxel")]
 pub mod voxel;
+#[cfg(feature = "water")]
+pub mod water;

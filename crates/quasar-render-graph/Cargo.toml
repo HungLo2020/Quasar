@@ -19,6 +19,7 @@ standard = [
     "dep:quasar-render-3d",
     "quasar-render-3d/model-assets",
     "quasar-render-3d/visibility",
+    "quasar-render-3d/terrain",
     "dep:quasar-assets",
     "quasar-assets/gltf",
     "dep:quasar-animation",
@@ -58,7 +59,7 @@ quasar-render-3d = { workspace = true, optional = true }
 quasar-assets = { workspace = true, optional = true }
 quasar-animation = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
-quasar-systems = { workspace = true, optional = true, features = ["ui", "tilemap", "particles", "sprites"] }
+quasar-systems = { workspace = true, optional = true, features = ["ui", "tilemap", "particles", "sprites", "terrain", "sky", "water", "values"] }
 quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
 quasar-ui = { workspace = true, optional = true }
 quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "text"] }

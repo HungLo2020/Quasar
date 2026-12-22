@@ -23,8 +23,7 @@ use quasar_voxel_world::structure::Structure;
 use serde_json::{Value, json};
 use std::any::Any;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -101,10 +100,7 @@ pub struct Worlds {
     live: Mutex<BTreeMap<String, SharedWorld>>,
 }
 
-/// How the game is built, for tools that need to know what it adds: an
-/// extension of a project's [`Editor`].
-#[derive(Clone)]
-pub struct GameApp(pub crate::play::AppFactory);
+pub use crate::tools::GameApp;
 
 fn modified(root: &Path, file: &str) -> Option<SystemTime> {
     if file.is_empty() {
@@ -483,76 +479,6 @@ pub fn open(editor: &mut Editor, node: &str) -> Result<String, String> {
     let world = live(editor, node)?;
     lock(&world).voxels()?;
     Ok(file)
-}
-
-/// The scene as play mode gets it: block worlds with unsaved changes read
-/// those from copies in a temporary folder.
-pub struct PlayCopies {
-    pub scene: Scene,
-    /// The copies and the files they stand for.
-    files: Vec<(String, String)>,
-    dir: PathBuf,
-}
-
-impl Drop for PlayCopies {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-impl PlayCopies {
-    /// `None` when everything is saved.
-    pub fn of(editor: &Editor) -> Result<Option<Self>, String> {
-        let docs = editor.documents();
-        let unsaved: Vec<(String, String)> = nodes(editor.scene())
-            .filter_map(|node| {
-                let file = file_of(&component(editor, node).ok()?)?;
-                docs.is_dirty(&file).then(|| (node.to_owned(), file))
-            })
-            .collect();
-        if unsaved.is_empty() {
-            return Ok(None);
-        }
-        let failed = |e: std::io::Error| format!("play: {e}");
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let name = format!(
-            "quasar-play-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let dir = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(&dir).map_err(failed)?;
-        let mut scene = editor.scene().clone();
-        let mut files = Vec::new();
-        for (i, (node, file)) in unsaved.into_iter().enumerate() {
-            let Some(doc) = docs.get(&file) else { continue };
-            let copy = dir.join(format!("{i}{SUFFIX}"));
-            std::fs::write(&copy, doc.save()?).map_err(failed)?;
-            let copy = copy.to_string_lossy().into_owned();
-            if let Some(world) = scene
-                .node_mut(&node)
-                .and_then(|n| n.components.get_mut(COMPONENT))
-            {
-                world["changes"] = json!(copy);
-            }
-            files.push((copy, file));
-        }
-        Ok(Some(Self { scene, files, dir }))
-    }
-
-    /// Names the files themselves again in a scene that the game gave back.
-    pub fn restore(&self, scene: &mut Scene) {
-        for node in &mut scene.nodes {
-            let Some(world) = node.components.get_mut(COMPONENT) else {
-                continue;
-            };
-            for (copy, file) in &self.files {
-                if world["changes"] == json!(copy) {
-                    world["changes"] = json!(file);
-                }
-            }
-        }
-    }
 }
 
 /// The blocks of a scene's worlds while the viewport draws them.

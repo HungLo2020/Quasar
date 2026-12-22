@@ -81,6 +81,10 @@ games own decision-making and movement. See [navigation](nav.md).
 `quasar-voxel` lend it theirs; it knows neither. See
 [big 2D worlds](tile-worlds.md#water-lava-and-honey).
 
+`quasar-terrain` holds smooth landscapes and what grows on them, and picks what to
+draw how finely. It draws nothing and knows no entities. See
+[outdoor worlds](outdoor-worlds.md).
+
 The voxel stack is four layers that each depend only on the layers below.
 `quasar-voxel` holds data, edits, queries and propagation. `quasar-voxel-mesh`
 does renderer-neutral extraction. `quasar-voxel-view` handles visibility,
