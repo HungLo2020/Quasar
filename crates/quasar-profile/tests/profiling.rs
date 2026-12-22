@@ -43,7 +43,9 @@ fn optional_gpu_and_renderer_fields_are_aggregated() {
         let mut sample = FrameSample {
             frame,
             gpu_frame_nanos: gpu,
-            gpu_scope_nanos: gpu.map_or_else(Vec::new, |_| vec![100, 200]),
+            gpu_step_nanos: gpu.map_or_else(Vec::new, |gpu| {
+                vec![("shadows".into(), 100), ("bloom".into(), gpu / 10)]
+            }),
             ..FrameSample::default()
         };
         sample.with_renderer_stats(RendererStats {
@@ -58,8 +60,11 @@ fn optional_gpu_and_renderer_fields_are_aggregated() {
     assert_eq!(summary.gpu_frame.samples, 2);
     assert_eq!(summary.gpu_frame.p50, 1_000);
     assert_eq!(summary.gpu_frame.p99, 2_000);
-    assert_eq!(summary.gpu_scopes.len(), 2);
-    assert_eq!(summary.gpu_scopes[0].p99, 100);
+    let names: Vec<_> = summary.gpu_steps.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["shadows", "bloom"]);
+    assert_eq!(summary.gpu_steps[0].gpu.p99, 100);
+    assert_eq!(summary.gpu_steps[1].gpu.samples, 2);
+    assert_eq!(summary.gpu_steps[1].gpu.max, 200);
     assert_eq!(summary.draws.p99, 10);
     assert_eq!(summary.geometry_upload_bytes.p99, 2_000);
 }

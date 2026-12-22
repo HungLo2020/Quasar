@@ -72,7 +72,13 @@ pub struct FrameSample {
     #[cfg(feature = "frame")]
     #[cfg_attr(feature = "json", serde(skip))]
     pub gpu_timing: Option<quasar_frame::GpuTiming>,
-    pub gpu_scope_nanos: Vec<u64>,
+    /// GPU time of each step of the frame, by name.
+    #[cfg_attr(feature = "json", serde(default))]
+    pub gpu_step_nanos: Vec<(String, u64)>,
+    /// The same from a frame drawn in steps, used once it has arrived.
+    #[cfg(feature = "frame")]
+    #[cfg_attr(feature = "json", serde(skip))]
+    pub gpu_steps: Option<quasar_frame::GpuStepTimes>,
     pub draws: u64,
     pub geometry_upload_bytes: u64,
     pub texture_upload_bytes: u64,
@@ -85,6 +91,16 @@ pub struct FrameSample {
     pub device_idle_waits: u64,
 }
 impl FrameSample {
+    /// The steps known so far.
+    fn steps(&self) -> impl Iterator<Item = (&str, u64)> {
+        let given = self.gpu_step_nanos.iter().map(|(n, t)| (n.as_str(), *t));
+        #[cfg(feature = "frame")]
+        let given = {
+            let timed = self.gpu_steps.as_ref().and_then(|s| s.get());
+            given.chain(timed.into_iter().flatten().map(|s| (&*s.name, s.nanos)))
+        };
+        given
+    }
     pub fn with_renderer_stats(&mut self, stats: RendererStats) -> &mut Self {
         self.draws = stats.draws;
         self.geometry_upload_bytes = stats.geometry_upload_bytes;
@@ -150,6 +166,14 @@ impl Distribution {
     }
 }
 
+/// One named step of the frames that had it.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "json", derive(Serialize, Deserialize))]
+pub struct StepSummary {
+    pub name: String,
+    pub gpu: Distribution,
+}
+
 /// Aggregated measurements over the profiler's retained window.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "json", derive(Serialize, Deserialize))]
@@ -177,7 +201,9 @@ pub struct ProfileSummary {
     #[cfg_attr(feature = "json", serde(default))]
     pub renderer_prepare: Distribution,
     pub gpu_frame: Distribution,
-    pub gpu_scopes: Vec<Distribution>,
+    /// GPU time of each step, in the order they first ran.
+    #[cfg_attr(feature = "json", serde(default))]
+    pub gpu_steps: Vec<StepSummary>,
     pub draws: Distribution,
     pub geometry_upload_bytes: Distribution,
     pub texture_upload_bytes: Distribution,
@@ -234,12 +260,13 @@ impl FrameProfiler {
         self.frames = 0;
     }
     pub fn summary(&self) -> ProfileSummary {
-        let gpu_scope_count = self
-            .samples
-            .iter()
-            .map(|sample| sample.gpu_scope_nanos.len())
-            .max()
-            .unwrap_or(0);
+        let mut gpu_steps: Vec<(&str, Vec<u64>)> = Vec::new();
+        for (name, nanos) in self.samples.iter().flat_map(FrameSample::steps) {
+            match gpu_steps.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, all)) => all.push(nanos),
+                None => gpu_steps.push((name, vec![nanos])),
+            }
+        }
         ProfileSummary {
             frames: self.frames,
             window_samples: self.samples.len(),
@@ -278,13 +305,11 @@ impl FrameProfiler {
                     sample.gpu_frame_nanos
                 }
             }),
-            gpu_scopes: (0..gpu_scope_count)
-                .map(|index| {
-                    Distribution::from_values(
-                        self.samples
-                            .iter()
-                            .filter_map(|sample| sample.gpu_scope_nanos.get(index).copied()),
-                    )
+            gpu_steps: gpu_steps
+                .into_iter()
+                .map(|(name, nanos)| StepSummary {
+                    name: name.to_owned(),
+                    gpu: Distribution::from_values(nanos),
                 })
                 .collect(),
             draws: values(&self.samples, |sample| sample.draws),

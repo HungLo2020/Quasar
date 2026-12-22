@@ -252,7 +252,7 @@ impl StandardPart for Pack {
                 }
             }
             Step::Post => {
-                let commands = pipeline.run(ctx.gpu, ctx.output)?;
+                let commands = pipeline.run_steps(ctx.gpu, ctx.output, ctx.steps)?;
                 ctx.submit(commands);
                 let passes = pipeline.enabled_passes().len();
                 ctx.count(passes as u64, 0);

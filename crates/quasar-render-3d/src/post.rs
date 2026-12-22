@@ -606,6 +606,15 @@ struct PostPass {
     params: [f32; 20],
 }
 
+/// What the pass `entry` is part of, for [`PostChain::record_steps`].
+fn step_name(entry: &str) -> &'static str {
+    match entry {
+        "composite" => "post: colors",
+        "smooth_edges" => "post: smooth edges",
+        _ => "post: bloom",
+    }
+}
+
 impl PostChain {
     pub fn new(gpu: &Gpu) -> GraphicsResult<Self> {
         let module = checked(gpu, || {
@@ -798,6 +807,23 @@ impl PostChain {
         target: &RenderTarget,
         settings: &PostSettings,
     ) -> GraphicsResult<()> {
+        let steps = GpuSteps::default();
+        self.record_steps(gpu, encoder, scene, size, target, settings, &steps)
+    }
+
+    /// [`Self::record`], with bloom, colors and smooth edges as steps of
+    /// their own in `steps`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_steps(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut CommandEncoder,
+        scene: &TextureView,
+        size: (u32, u32),
+        target: &RenderTarget,
+        settings: &PostSettings,
+        steps: &GpuSteps,
+    ) -> GraphicsResult<()> {
         settings.validate()?;
         if size.0 == 0 || size.1 == 0 || target.width == 0 || target.height == 0 {
             return Err(error("post chain sizes must be nonzero"));
@@ -954,6 +980,11 @@ impl PostChain {
                 &[(index as u64 * self.slot) as u32],
             );
             render.draw(0..3, 0..1);
+            drop(render);
+            let step = step_name(pass.entry);
+            if passes.get(index + 1).map(|p| step_name(p.entry)) != Some(step) {
+                steps.end_in(encoder, step);
+            }
         }
         Ok(())
     }

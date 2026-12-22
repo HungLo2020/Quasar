@@ -74,7 +74,7 @@
 //! feature into the scene target and runs the pipeline after them.
 use crate::mips::MipBuilder;
 use crate::{FeatureContext, FeatureOutput, FeatureStats};
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget, error, texture_2d};
+use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget, error, texture_2d};
 use quasar_math::{DMat4, DVec3, Mat4};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1696,6 +1696,16 @@ impl DataPipeline {
     /// Runs every enabled pass, reading the scene drawn into
     /// [`scene_target`](Self::scene_target) and writing `output`.
     pub fn run(&mut self, gpu: &Gpu, output: &RenderTarget) -> GraphicsResult<CommandBuffer> {
+        self.run_steps(gpu, output, &GpuSteps::default())
+    }
+
+    /// [`Self::run`], with each pass as a step of its own in `steps`.
+    pub fn run_steps(
+        &mut self,
+        gpu: &Gpu,
+        output: &RenderTarget,
+        steps: &GpuSteps,
+    ) -> GraphicsResult<CommandBuffer> {
         let (width, height) = (output.width, output.height);
         let (scene, gbuffers) = self
             .scene
@@ -1934,6 +1944,8 @@ impl DataPipeline {
                     self.build_mips(gpu, &mut encoder, index);
                 }
             }
+            let name = &self.passes[p].desc.name;
+            steps.end_in(&mut encoder, format_args!("post: {name}"));
         }
         self.post_inputs.frame = self.post_inputs.frame.wrapping_add(1);
         Ok(encoder.finish())
@@ -1959,7 +1971,7 @@ impl PostProcess for DataPipeline {
             self.post_inputs = *inputs;
             self.post_inputs.frame = frame;
         }
-        let commands = DataPipeline::run(self, ctx.gpu, ctx.target)?;
+        let commands = self.run_steps(ctx.gpu, ctx.target, ctx.steps)?;
         Ok(FeatureOutput::new(vec![commands]).with_stats(FeatureStats {
             draws: self.passes.len() as u64,
             upload_bytes: INPUTS_BYTES,

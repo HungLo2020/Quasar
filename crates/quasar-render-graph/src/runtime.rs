@@ -91,9 +91,10 @@ impl RenderDevice {
 pub struct RenderRequests {
     /// Read the pixels of every frame back (offscreen outputs).
     pub readback: bool,
-    /// Measure how long the GPU takes for each frame, where it can
-    /// ([`FrameReport::gpu_frame_nanos`]). Not on a
-    /// submit thread.
+    /// Measure how long the GPU takes for each frame
+    /// ([`FrameReport::gpu_timing`]) and for each step in it
+    /// ([`ComposeReport::gpu_steps`]), where it can. Not on a submit thread:
+    /// there, call [`Gpu::set_gpu_timestamps`] before it starts.
     pub gpu_times: bool,
     /// Also draws the next frame in that size, without the on-screen UI, into
     /// [`LastFrame::picture`]: for a list of saved games, or to share. It
