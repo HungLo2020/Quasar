@@ -44,6 +44,7 @@ feature reads it. The sound decoders for these formats come from
 | What for | Components |
 |---|---|
 | Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look`, `ShaderPack` ([the standard renderer](render-graph.md#standard-renderer)) |
+| Big 2D worlds | `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
 | Block worlds | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` |
 | Physics | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
 | Finding a way | `Agent` |
@@ -202,6 +203,9 @@ The map's file stays as it is. `TileGrid::write_to` puts the changed tiles into
 a `Map` that can be saved. A file that is changed while the game runs is loaded
 again. More on the format: [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-tilemap/README.md).
 
+Tiles that pick their own edges, worlds too big for memory, light and darkness,
+water, platforms and ladders: [Big 2D worlds](tile-worlds.md).
+
 ## Block worlds
 
 ```json
@@ -298,6 +302,8 @@ game's settings: `Low` keeps fog and colors only.
   scene: `hinge`, `slider`, `ball`, `rope`, `spring` or `fixed`.
 * With `trigger` a collider lets things through and only reports them.
   `layer` and `ignores` say what passes through what.
+* A `one_way` collider is a platform to jump up onto, and a `climb` one a ladder:
+  see [Platforms and ladders](tile-worlds.md#platforms-and-ladders).
 
 ```rust
 fn control(input: Res<Input>, mut players: Query<(&mut Character, &CharacterState)>) {
@@ -354,8 +360,9 @@ fn patrol(mut guards: Query<(&mut Agent, &AgentState)>) {
 * With a `Character` or a moving `Body` physics moves it; set nothing else on
   their `walk` meanwhile. With neither, the agent moves the entity directly.
 * `radius`, `height`, `step_height` and `max_slope` say where it fits. In a 2D
-  game it goes anywhere in X and Y, as in a game seen from above; jumping
-  between platforms is not covered.
+  game without gravity it goes anywhere in X and Y, as seen from above. With
+  gravity and a `Character` it walks, jumps, falls and climbs:
+  [Creatures that jump and climb](tile-worlds.md#creatures-that-jump-and-climb).
 * When there is no way, `AgentState::status` is `Unreachable` and it goes as
   near as it can.
 * `Navigation::find_path` answers the same question without an agent.

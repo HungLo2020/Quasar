@@ -61,6 +61,29 @@ use std::path::PathBuf;
 #[cfg(not(any(feature = "physics-2d", feature = "physics-3d")))]
 compile_error!("the `components` feature needs `dim2` or `dim3`");
 
+/// How many seconds the simulation goes on at a time in a tick of `dt`.
+pub(crate) fn step_length(settings: &PhysicsSettings, dt: f32) -> f32 {
+    let rate = if settings.steps_per_second.is_finite() {
+        settings.steps_per_second.clamp(1.0, 10_000.0)
+    } else {
+        60.0
+    };
+    let least = (dt / quasar_physics::MAX_FIXED_DT).ceil();
+    dt / (dt * rate - 1e-3).ceil().max(least).max(1.0)
+}
+
+/// The entity a body or collider belongs to, and whether it is a ladder.
+fn data(e: Entity, ladder: bool) -> u128 {
+    u128::from(e.to_bits()) | if ladder { LADDER } else { 0 }
+}
+
+/// Whether a collider with this data is something to climb.
+pub(crate) fn is_ladder(user_data: u128) -> bool {
+    user_data & LADDER != 0
+}
+
+const LADDER: u128 = 1 << 64;
+
 /// Whether a game's physics is flat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dimensions {

@@ -14,9 +14,18 @@ use std::sync::Arc;
 /// Areas on the ground plane, least and most.
 type Areas = Vec<[[f32; 2]; 2]>;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Solid,
+    /// Things pass it from below.
+    Platform,
+    Ladder,
+}
+
 /// A collider that stands still.
 #[derive(Clone)]
 struct Part {
+    kind: Kind,
     pose: Pose,
     shape: SharedShape,
     layers: [u32; 2],
@@ -30,7 +39,7 @@ impl Part {
 
     fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.shape.0, &other.shape.0)
-            && self.layers == other.layers
+            && (self.kind, self.layers) == (other.kind, other.layers)
             && still(&self.pose, &other.pose)
     }
 }
@@ -48,7 +57,7 @@ impl Parts {
     ) -> impl Iterator<Item = &'a Part> {
         self.0
             .iter()
-            .filter(move |p| fit.meets(p.layers) && p.touches(least, most))
+            .filter(move |p| in_the_way(p.kind) && fit.meets(p.layers) && p.touches(least, most))
     }
 }
 
@@ -61,6 +70,8 @@ pub struct Watch {
     poses: HashMap<ColliderHandle, Pose>,
     /// The layers of agents that have a collider.
     pub agents: HashMap<Entity, [u32; 2]>,
+    /// How far an agent's origin is above its feet.
+    pub lifts: HashMap<Entity, f32>,
     #[cfg(feature = "tilemap")]
     tiles: HashMap<ColliderHandle, super::Tiles>,
 }
@@ -73,19 +84,25 @@ impl Watch {
         let mut poses = HashMap::with_capacity(self.poses.len());
         let mut changed = Areas::new();
         self.agents.clear();
+        self.lifts.clear();
         #[cfg(feature = "tilemap")]
         let mut tiles = HashMap::new();
         for (handle, collider) in physics.colliders.iter() {
-            if collider.is_sensor() || !collider.is_enabled() {
+            let ladder = is_ladder(collider.user_data);
+            if collider.is_sensor() != ladder || !collider.is_enabled() {
                 continue;
             }
-            let own = |data: u128| Entity::try_from_bits(u64::try_from(data).ok()?);
+            let own = |data: u128| Entity::try_from_bits(data as u64);
             let agent = |e: &Entity| world.get::<Agent>(*e).is_some();
             let groups = collider.collision_groups();
             let layers = [groups.memberships.bits(), groups.filter.bits()];
             let entity = own(collider.user_data);
             if let Some(entity) = entity.filter(agent) {
                 self.agents.insert(entity, layers);
+                let place = collider.parent().and_then(|b| physics.bodies.get(b));
+                let at = place.map_or(*collider.position(), |b| *b.position());
+                let feet = collider.compute_aabb().mins.y;
+                self.lifts.insert(entity, at.translation.y - feet);
                 continue;
             }
             let pose = *collider.position();
@@ -97,6 +114,9 @@ impl Watch {
                 // Agents go around each other in another way.
                 if let Some(mover) = mover.filter(agent) {
                     self.agents.entry(mover).or_insert(layers);
+                    let feet = collider.compute_aabb().mins.y;
+                    let lift = self.lifts.entry(mover).or_insert(f32::MIN);
+                    *lift = lift.max(body.position().translation.y - feet);
                     continue;
                 }
                 // Players and falling things have moved on by the time an
@@ -113,6 +133,13 @@ impl Watch {
                 }
             }
             let part = Part {
+                kind: if ladder {
+                    Kind::Ladder
+                } else if collider.active_hooks().contains(ONE_WAY) {
+                    Kind::Platform
+                } else {
+                    Kind::Solid
+                },
                 pose,
                 shape: collider.shared_shape().clone(),
                 layers,
@@ -120,13 +147,14 @@ impl Watch {
             };
             #[cfg(feature = "tilemap")]
             if let Some(entity) = entity
+                && collider.shape().as_voxels().is_some()
                 && let Some(now) = super::Tiles::of(world, entity)
             {
                 // Only the chunks that were dug in.
                 if let (Some(old), Some(before)) =
                     (self.parts.get(&handle), self.tiles.get(&handle))
                     && still(&old.pose, &part.pose)
-                    && old.layers == part.layers
+                    && (old.kind, old.layers) == (part.kind, part.layers)
                     && let Some(dug) = now.since(before, world, entity, FLAT)
                 {
                     changed.extend(dug);

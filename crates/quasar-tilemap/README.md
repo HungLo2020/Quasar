@@ -24,6 +24,12 @@ and retain portable relative paths. No editor or GUI toolkit is required.
 draw, with solid tiles. `quasar-systems` uses it for the `TileMap` component, which
 draws a map and makes it solid with no code ([guide](../../docs/components.md#tile-maps)).
 
+A `Grid` can also be a part of a world too big for memory: `open` it, then
+`insert_chunk` and `remove_chunk`. A `TileChunk` is what a generator fills in, and
+it is saved as readable JSON. `TileRules` (map property `autotile`) let tiles pick
+their own edges and corners, and `LiquidRules` (map property `liquids`) let water
+flow, with `quasar-liquid`. Guide: [Big 2D worlds](../../docs/tile-worlds.md).
+
 ## Data contract
 
 Normalized JSON has `quasar_version: 1`; see [schema-v1.json](schema-v1.json).

@@ -13,9 +13,11 @@ pub use crate::{PhysicsError, PhysicsEvents, StepConfig, WorldConfig};
 use rapier::geometry::ColliderSet;
 #[cfg(feature = "events")]
 use rapier::pipeline::ChannelEventCollector;
+#[cfg(feature = "dynamics")]
+use rapier::prelude::{ContactModificationContext, PhysicsHooks};
 use rapier::{
     geometry::{Collider, ColliderHandle},
-    pipeline::{PhysicsWorld as RapierWorld, QueryFilter},
+    pipeline::{ActiveHooks, PhysicsWorld as RapierWorld, QueryFilter},
 };
 use std::ops::{Deref, DerefMut};
 #[cfg(feature = "events")]
@@ -31,6 +33,41 @@ pub use rapier::math::Pose;
 pub use rapier::pipeline::ActiveEvents;
 pub use rapier::pipeline::QueryFilterFlags;
 
+/// Give a collider this in its active hooks, and things only land on it:
+/// what comes from below or from the side goes through. The side to land on
+/// is its own Y axis.
+pub const ONE_WAY: ActiveHooks = ActiveHooks::MODIFY_SOLVER_CONTACTS;
+
+#[cfg(feature = "dynamics")]
+struct OneWay;
+
+#[cfg(feature = "dynamics")]
+impl PhysicsHooks for OneWay {
+    fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
+        let one_way = |handle| {
+            let collider = context.colliders.get(handle)?;
+            collider
+                .active_hooks()
+                .contains(ONE_WAY)
+                .then(|| *collider.position())
+        };
+        // The normal is seen from the first of the two.
+        let (first, second) = (one_way(context.collider1), one_way(context.collider2));
+        let up = match (first, second) {
+            (Some(_), Some(_)) | (None, None) => return,
+            (Some(_), None) => rapier::math::Vector::Y,
+            (None, Some(second)) => {
+                let Some(first) = context.colliders.get(context.collider1) else {
+                    return;
+                };
+                let turn = first.position().rotation.inverse() * second.rotation;
+                turn * -rapier::math::Vector::Y
+            }
+        };
+        context.update_as_oneway_platform(up, 0.5);
+    }
+}
+
 /// A ray hit with array coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RayHit {
@@ -45,7 +82,10 @@ fn make_ray(origin: [f32; DIM], direction: [f32; DIM]) -> Option<rapier::geometr
         return None;
     }
     let direction = normalize_direction(direction)?;
-    Some(rapier::geometry::Ray::new(vector(origin), vector(direction)))
+    Some(rapier::geometry::Ray::new(
+        vector(origin),
+        vector(direction),
+    ))
 }
 
 fn ray_hit(
@@ -85,7 +125,10 @@ impl EventQueue {
     }
     fn drain(&self) -> PhysicsEvents<CollisionEvent, ContactForceEvent> {
         let mut events = PhysicsEvents::default();
-        let collisions = self.collisions.lock().unwrap_or_else(PoisonError::into_inner);
+        let collisions = self
+            .collisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         events.collisions.extend(collisions.try_iter());
         let forces = self
             .contact_forces
@@ -161,9 +204,9 @@ impl PhysicsWorld {
     pub fn step_fixed(&mut self) -> StepReport {
         self.inner.integration_parameters.dt = self.config.step.fixed_dt;
         #[cfg(feature = "events")]
-        self.inner.step_with_events(&(), &self.events.collector);
+        self.inner.step_with_events(&OneWay, &self.events.collector);
         #[cfg(not(feature = "events"))]
-        self.inner.step();
+        self.inner.step_with_events(&OneWay, &());
         self.fixed_steps += 1;
         StepReport {
             steps: 1,

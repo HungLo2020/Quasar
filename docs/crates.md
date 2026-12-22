@@ -69,7 +69,7 @@ wiki page that explains how to use it.
 | [`quasar-frame`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-frame) | Recording transactions, target caching, acquire/present and offscreen renders | [Render submission](render-submission.md) |
 | [`quasar-render-2d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-2d) | Instanced quads, sprites, atlases, bitmap text, cameras and clipping | [Indexed 2D rendering](retro-rendering.md) |
 | [`quasar-render-3d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-3d) | Meshes, lighting, materials, shadows, transparency, post effects, particles, record batches, models with your own shader | [3D lighting](lighting-3d.md) |
-| [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tilemap) | Versioned and Tiled maps, tile queries, atlases, animation and culled draw lists | [Indexed 2D rendering](retro-rendering.md) |
+| [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tilemap) | Versioned and Tiled maps, tile queries, tiles that pick their own edges, chunks of big worlds, atlases, animation and culled draw lists | [Big 2D worlds](tile-worlds.md), [Indexed 2D rendering](retro-rendering.md) |
 | [`quasar-text`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text) | Fonts, shaping, bidi, wrapping, caret/selection and glyph atlases | [Text](text.md) |
 | [`quasar-text-view`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text-view) | What a text editor shows: huge files, any font and script, wrapping, folding, several cursors, input methods | [Text editors](text-editors.md#showing-the-text) |
 | [`quasar-ui`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ui) | Retained menus and HUDs: layout, focus, themes, localisation, controls screen | [UI](ui.md) |
@@ -82,6 +82,7 @@ wiki page that explains how to use it.
 | [`quasar-spatial`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-spatial) | 2D/3D geometry and a deterministic spatial-hash index | [Spatial indexing](spatial.md) |
 | [`quasar-physics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-physics) | Optional Rapier integration: collision worlds, dynamics, filters, events | [Physics](physics.md) |
 | [`quasar-animation`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-animation) | Clips, tracks, blending, events and layered state machines | [Animation](animation.md) |
+| [`quasar-liquid`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-liquid) | Liquids that flow in any grid of cells, for tiles and voxels | [Big 2D worlds](tile-worlds.md#water-lava-and-honey) |
 | [`quasar-nav`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-nav) | A*/Dijkstra, grids, flow fields and navmesh paths | [Navigation](nav.md) |
 
 ## Voxels

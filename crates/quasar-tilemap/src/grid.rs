@@ -5,20 +5,27 @@
 //! A [`Grid`] is for a game that draws the map, collides with it and
 //! changes it while playing. Cloning one is cheap: copies share chunks until
 //! one of them is changed, so a renderer can hold on to last frame's.
+use crate::liquid::{Kinds, LiquidChunks};
 use crate::*;
-use std::collections::BTreeMap;
+use quasar_liquid::{FULL, Liquid};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
+/// The tile property for what can be stood on but is no obstacle from below.
+pub const PLATFORM: &str = "platform";
+/// The tile property for ladders and ropes.
+pub const CLIMB: &str = "climb";
+
 /// Tiles along each side of a chunk.
 pub const CHUNK_SIZE: i32 = 32;
-const CELLS: usize = (CHUNK_SIZE * CHUNK_SIZE) as usize;
+pub(crate) const CELLS: usize = (CHUNK_SIZE * CHUNK_SIZE) as usize;
 
 /// `CHUNK_SIZE` by `CHUNK_SIZE` tiles of one layer.
 #[derive(Clone, Debug)]
 pub struct GridChunk {
-    cells: Box<[u32; CELLS]>,
-    filled: u32,
+    pub(crate) cells: Box<[u32; CELLS]>,
+    pub(crate) filled: u32,
     version: u64,
 }
 
@@ -53,27 +60,39 @@ pub struct GridLayer {
 }
 
 /// What does not change while playing.
-#[derive(Debug)]
-struct Info {
-    tile_size: [u32; 2],
-    tilesets: Vec<Tileset>,
-    layers: Vec<GridLayer>,
+#[derive(Clone, Debug)]
+pub(crate) struct Info {
+    pub(crate) tile_size: [u32; 2],
+    pub(crate) tilesets: Vec<Tileset>,
+    pub(crate) layers: Vec<GridLayer>,
     /// By GID.
-    solid: Vec<bool>,
+    pub(crate) solid: Vec<bool>,
+    /// By GID: can be stood on, but not bumped into from below.
+    pub(crate) platform: Vec<bool>,
+    /// By GID: a ladder or a rope.
+    pub(crate) climb: Vec<bool>,
     /// The end of the coordinates that may be edited, if the map ends.
-    size: Option<[i32; 2]>,
+    pub(crate) size: Option<[i32; 2]>,
+    pub(crate) rules: Option<Autotile>,
+    pub(crate) liquids: Option<Kinds>,
 }
 
-type Chunks = BTreeMap<(i32, i32), Arc<GridChunk>>;
+pub(crate) type Chunks = BTreeMap<(i32, i32), Arc<GridChunk>>;
 
 /// The tiles of a map, by layer and position. X grows to the right and Y
 /// down, as in the map file.
 #[derive(Clone, Debug)]
 pub struct Grid {
-    info: Arc<Info>,
-    chunks: Vec<Arc<Chunks>>,
+    pub(crate) info: Arc<Info>,
+    pub(crate) chunks: Vec<Arc<Chunks>>,
+    pub(crate) liquids: Arc<LiquidChunks>,
     version: u64,
-    edited: bool,
+    pub(crate) liquid_version: u64,
+    pub(crate) edited: bool,
+    /// The chunk places that are there, if the grid is only part of a world.
+    pub(crate) loaded: Option<Arc<BTreeSet<(i32, i32)>>>,
+    /// Chunk places changed since [`Self::take_changed`].
+    pub(crate) changed: Arc<BTreeSet<(i32, i32)>>,
 }
 
 fn truth(properties: &[Property], name: &str) -> Option<bool> {
@@ -81,7 +100,7 @@ fn truth(properties: &[Property], name: &str) -> Option<bool> {
 }
 
 /// The chunk a tile is in, and its place there.
-fn split(x: i32, y: i32) -> ((i32, i32), usize) {
+pub(crate) fn split(x: i32, y: i32) -> ((i32, i32), usize) {
     let at = (x.div_euclid(CHUNK_SIZE), y.div_euclid(CHUNK_SIZE));
     let cell = y.rem_euclid(CHUNK_SIZE) * CHUNK_SIZE + x.rem_euclid(CHUNK_SIZE);
     (at, cell as usize)
@@ -97,10 +116,15 @@ impl Grid {
             .last()
             .map_or(1, |s| s.first_gid + s.tile_count);
         let mut solids = vec![false; end as usize];
+        let mut platform = vec![false; end as usize];
+        let mut climb = vec![false; end as usize];
         for set in &map.tilesets {
             for (id, tile) in &set.tiles {
-                solids[(set.first_gid + id) as usize] =
-                    truth(&tile.properties, solid) == Some(true);
+                let gid = (set.first_gid + id) as usize;
+                let has = |name| truth(&tile.properties, name) == Some(true);
+                solids[gid] = has(solid);
+                platform[gid] = has(PLATFORM);
+                climb[gid] = has(CLIMB);
             }
         }
         let mut layers = Vec::with_capacity(map.layers.len());
@@ -153,11 +177,19 @@ impl Grid {
                 tilesets: map.tilesets.clone(),
                 layers,
                 solid: solids,
+                platform,
+                climb,
                 size: (!map.infinite).then_some([map.width as i32, map.height as i32]),
+                rules: None,
+                liquids: None,
             }),
             chunks,
+            liquids: Arc::default(),
             version,
+            liquid_version: 0,
             edited: false,
+            loaded: None,
+            changed: Arc::default(),
         })
     }
 
@@ -187,9 +219,20 @@ impl Grid {
             .into_iter()
             .flat_map(|c| c.iter().map(|(k, c)| (*k, c)))
     }
+    /// The tiles of the chunk at a chunk position, row by row, if it has any
+    /// in that layer.
+    pub fn chunk_tiles(&self, layer: usize, at: (i32, i32)) -> Option<&[u32]> {
+        Some(self.chunks.get(layer)?.get(&at)?.cells())
+    }
     /// Changes whenever a tile does.
     pub fn version(&self) -> u64 {
         self.version
+    }
+    /// Whether it still is what `other` is a copy of, with no tile changed
+    /// on either side. Liquid doesn't count.
+    pub fn same(&self, other: &Self) -> bool {
+        let chunks = self.chunks.iter().zip(&other.chunks);
+        Arc::ptr_eq(&self.info, &other.info) && chunks.into_iter().all(|(a, b)| Arc::ptr_eq(a, b))
     }
     /// Whether a tile was changed since the map was loaded.
     pub fn edited(&self) -> bool {
@@ -206,7 +249,8 @@ impl Grid {
     }
 
     /// Changes one tile (`gid` 0 takes it away) and says whether it was
-    /// different before.
+    /// different before. A tile that stands for a liquid fills the place
+    /// with it.
     pub fn set_tile(&mut self, layer: usize, x: i32, y: i32, gid: u32) -> Result<bool> {
         let info = self
             .info
@@ -226,6 +270,10 @@ impl Grid {
         {
             return Err(error("bounds", format!("{x}, {y} is outside the map")));
         }
+        let (at, cell) = split(x, y);
+        if self.loaded.as_ref().is_some_and(|l| !l.contains(&at)) {
+            return Err(error("loaded", format!("{x}, {y} is not loaded")));
+        }
         let number = gid & GID_MASK;
         if number != 0 && self.resolve(gid).is_none() {
             return Err(error("tile", format!("the map has no tile {number}")));
@@ -233,34 +281,213 @@ impl Grid {
         if gid & TRANSPOSE != 0 && self.info.tile_size[0] != self.info.tile_size[1] {
             return Err(error("tile", "only square tiles can be turned"));
         }
+        let liquid = self.stands_for(gid);
+        if liquid != 0 {
+            return self.set_liquid(x, y, Liquid::new(liquid, FULL));
+        }
         let gid = if number == 0 { 0 } else { gid };
-        if self.tile(layer, x, y) == gid {
+        let old = self.tile(layer, x, y);
+        let rules = self.info.rules.clone();
+        if old == gid || rules.as_ref().is_some_and(|r| r.alike(old, gid)) {
             return Ok(false);
         }
-        let (at, cell) = split(x, y);
+        self.put(layer, at, cell, gid);
+        if rules.is_some() {
+            self.join(layer, crate::rules::around(x, y));
+        }
+        self.edited = true;
+        if !self.changed.contains(&at) {
+            Arc::make_mut(&mut self.changed).insert(at);
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn put(&mut self, layer: usize, at: (i32, i32), cell: usize, gid: u32) {
         let chunks = Arc::make_mut(&mut self.chunks[layer]);
         let chunk = chunks.entry(at).or_insert_with(|| Arc::new(empty()));
         let chunk = Arc::make_mut(chunk);
         let old = std::mem::replace(&mut chunk.cells[cell], gid);
         chunk.filled = chunk.filled + u32::from(gid != 0) - u32::from(old != 0);
         self.version += 1;
-        self.edited = true;
         chunk.version = self.version;
         if chunk.filled == 0 {
             chunks.remove(&at);
         }
-        Ok(true)
+    }
+
+    /// Lets the tiles at some places pick how they look.
+    fn join(&mut self, layer: usize, places: impl Iterator<Item = (i32, i32)>) {
+        let Some(rules) = self.info.rules.clone() else {
+            return;
+        };
+        for (x, y) in places {
+            let Some(old) = self.known(layer, x, y).filter(|old| *old != 0) else {
+                continue;
+            };
+            let gid = rules.pick(x, y, |x, y| self.known(layer, x, y));
+            if let Some(gid) = gid.filter(|gid| *gid != old) {
+                let (at, cell) = split(x, y);
+                self.put(layer, at, cell, gid);
+            }
+        }
+    }
+
+    /// The tile there, or `None` outside the map and what is loaded of it.
+    fn known(&self, layer: usize, x: i32, y: i32) -> Option<u32> {
+        let outside = |[w, h]: [i32; 2]| x < 0 || y < 0 || x >= w || y >= h;
+        if self.info.size.is_some_and(outside) || !self.is_loaded(x, y) {
+            return None;
+        }
+        Some(self.tile(layer, x, y))
+    }
+
+    /// The same grid with tiles that pick their own edges and corners, now
+    /// and whenever something beside them changes.
+    pub fn with_rules(mut self, rules: Autotile) -> Self {
+        self.info = Arc::new(Info {
+            rules: Some(rules),
+            ..Info::clone(&self.info)
+        });
+        for layer in 0..self.chunks.len() {
+            let all: Vec<_> = self.chunks[layer].keys().copied().collect();
+            for (cx, cy) in all {
+                let places = (0..CHUNK_SIZE * CHUNK_SIZE).map(|i| {
+                    let (x, y) = (i % CHUNK_SIZE, i / CHUNK_SIZE);
+                    (cx * CHUNK_SIZE + x, cy * CHUNK_SIZE + y)
+                });
+                self.join(layer, places);
+            }
+        }
+        self
+    }
+
+    /// The rules it was given.
+    pub fn rules(&self) -> Option<&Autotile> {
+        self.info.rules.as_ref()
+    }
+
+    /// A tile of a terrain in the [rules](Self::rules), for
+    /// [`set_tile`](Self::set_tile).
+    pub fn terrain(&self, name: &str) -> Option<u32> {
+        self.rules()?.terrain(name)
+    }
+
+    /// An empty grid with this one's layers and tilesets, to put the
+    /// [`TileChunk`]s of a big world in as they are needed. `size` is how
+    /// many tiles wide and high that world is, if it ends.
+    pub fn open(&self, size: Option<[i32; 2]>) -> Self {
+        Self {
+            info: Arc::new(Info {
+                size,
+                ..Info::clone(&self.info)
+            }),
+            chunks: vec![Arc::default(); self.chunks.len()],
+            liquids: Arc::default(),
+            version: self.version,
+            liquid_version: self.liquid_version,
+            edited: false,
+            loaded: Some(Arc::default()),
+            changed: Arc::default(),
+        }
+    }
+
+    /// Whether the grid holds only the chunks put in it.
+    pub fn is_open(&self) -> bool {
+        self.loaded.is_some()
+    }
+
+    /// Whether the chunk that a tile is in is there. Always true for a whole
+    /// map.
+    pub fn is_loaded(&self, x: i32, y: i32) -> bool {
+        self.has_chunk(split(x, y).0)
+    }
+
+    /// As [`is_loaded`](Self::is_loaded), by the chunk's position.
+    pub fn has_chunk(&self, at: (i32, i32)) -> bool {
+        self.loaded.as_ref().is_none_or(|l| l.contains(&at))
+    }
+
+    /// The positions of the chunks in an [open](Self::open) grid.
+    pub fn loaded(&self) -> impl Iterator<Item = (i32, i32)> {
+        self.loaded.iter().flat_map(|l| l.iter().copied())
+    }
+
+    /// The tiles of all layers in one chunk's area. Cheap: it shares them.
+    pub fn chunk(&self, at: (i32, i32)) -> TileChunk {
+        TileChunk {
+            info: self.info.clone(),
+            at,
+            layers: self.chunks.iter().map(|c| c.get(&at).cloned()).collect(),
+            liquid: self.liquids.get(&at).cloned(),
+            problem: None,
+        }
+    }
+
+    /// Puts a chunk in, instead of what is there. It has to be one of this
+    /// grid or of the one it was [opened](Self::open) from.
+    pub fn insert_chunk(&mut self, chunk: TileChunk) {
+        let at = chunk.at;
+        for (own, new) in self.chunks.iter_mut().zip(chunk.layers) {
+            match new.filter(|c| c.filled > 0) {
+                Some(mut new) => {
+                    self.version += 1;
+                    Arc::make_mut(&mut new).version = self.version;
+                    Arc::make_mut(own).insert(at, new);
+                }
+                None if own.contains_key(&at) => {
+                    self.version += 1;
+                    Arc::make_mut(own).remove(&at);
+                }
+                None => {}
+            }
+        }
+        self.insert_liquid(at, chunk.liquid);
+        if let Some(loaded) = &mut self.loaded {
+            Arc::make_mut(loaded).insert(at);
+        }
+        if self.info.rules.is_some() {
+            // The rows and columns on both sides of its edges.
+            let (left, top) = (at.0 * CHUNK_SIZE, at.1 * CHUNK_SIZE);
+            let ends = [-1, 0, CHUNK_SIZE - 1, CHUNK_SIZE];
+            let rows = ends.map(|y| (-1..=CHUNK_SIZE).map(move |x| (left + x, top + y)));
+            let columns = ends.map(|x| (1..CHUNK_SIZE - 1).map(move |y| (left + x, top + y)));
+            let seam: Vec<_> = (rows.into_iter().flatten())
+                .chain(columns.into_iter().flatten())
+                .collect();
+            for layer in 0..self.chunks.len() {
+                self.join(layer, seam.iter().copied());
+            }
+        }
+    }
+
+    /// Takes a chunk out of an [open](Self::open) grid.
+    pub fn remove_chunk(&mut self, at: (i32, i32)) -> Option<TileChunk> {
+        let loaded = self.loaded.as_mut().filter(|l| l.contains(&at))?;
+        Arc::make_mut(loaded).remove(&at);
+        let chunk = self.chunk(at);
+        self.insert_liquid(at, None);
+        for own in &mut self.chunks {
+            if own.contains_key(&at) {
+                self.version += 1;
+                Arc::make_mut(own).remove(&at);
+            }
+        }
+        Some(chunk)
+    }
+
+    /// The chunk positions where a tile or liquid changed since this was last asked, for saving.
+    pub fn take_changed(&mut self) -> BTreeSet<(i32, i32)> {
+        Arc::unwrap_or_clone(std::mem::take(&mut self.changed))
+    }
+
+    /// Whether [`take_changed`](Self::take_changed) has something.
+    pub fn has_changed(&self) -> bool {
+        !self.changed.is_empty()
     }
 
     /// The tileset and the tile in it that a GID means.
     pub fn resolve(&self, gid: u32) -> Option<(usize, u32)> {
-        let gid = gid & GID_MASK;
-        let sets = &self.info.tilesets;
-        let set = sets
-            .partition_point(|s| s.first_gid <= gid)
-            .checked_sub(1)?;
-        let tile = gid - sets[set].first_gid;
-        (tile < sets[set].tile_count).then_some((set, tile))
+        crate::chunk::resolve(&self.info.tilesets, gid)
     }
 
     /// The tile's own property, such as the damage it does.
@@ -277,9 +504,79 @@ impl Grid {
                 || self.info.solid.get(number) == Some(&true))
     }
 
+    /// Whether it has layers or kinds of tiles that are solid.
+    pub fn has_solid(&self) -> bool {
+        self.info.layers.iter().any(|l| l.solid) || self.info.solid.contains(&true)
+    }
+
     /// Whether any layer has a solid tile there.
     pub fn is_solid(&self, x: i32, y: i32) -> bool {
         (0..self.chunks.len()).any(|l| self.solid(l, self.tile(l, x, y)))
+    }
+
+    /// Whether there is something to stand on that can be jumped through from
+    /// below: a tile with the property `platform`, or the top of a ladder.
+    pub fn is_platform(&self, x: i32, y: i32) -> bool {
+        self.any(&self.info.platform, x, y)
+            || (self.is_climbable(x, y) && !self.is_climbable(x, y - 1) && !self.is_solid(x, y - 1))
+    }
+
+    /// Whether there is something to climb: a tile with the property `climb`.
+    pub fn is_climbable(&self, x: i32, y: i32) -> bool {
+        self.any(&self.info.climb, x, y)
+    }
+
+    fn any(&self, kind: &[bool], x: i32, y: i32) -> bool {
+        (0..self.chunks.len()).any(|l| kind[(self.tile(l, x, y) & GID_MASK) as usize])
+    }
+
+    /// The [platforms](Self::is_platform) in a chunk's area as rows: the
+    /// place of the first tile and how many there are.
+    ///
+    /// The top row also depends on the chunk above, where a ladder may go on.
+    pub fn platforms_in_chunk(&self, at: (i32, i32)) -> Vec<(i32, i32, i32)> {
+        let mut out: Vec<(i32, i32, i32)> = Vec::new();
+        let any = self.info.platform.contains(&true) || self.info.climb.contains(&true);
+        if !any || !self.has_tiles(at) {
+            return out;
+        }
+        let (left, top) = (at.0 * CHUNK_SIZE, at.1 * CHUNK_SIZE);
+        for i in 0..CHUNK_SIZE * CHUNK_SIZE {
+            let (x, y) = (left + i % CHUNK_SIZE, top + i / CHUNK_SIZE);
+            if !self.is_platform(x, y) || self.is_solid(x, y) {
+                continue;
+            }
+            match out.last_mut() {
+                Some((from, row, count)) if *row == y && *from + *count == x => *count += 1,
+                _ => out.push((x, y, 1)),
+            }
+        }
+        out
+    }
+
+    /// The [ladders](Self::is_climbable) in a chunk's area as columns: the
+    /// place of the topmost tile and how many there are.
+    pub fn ladders_in_chunk(&self, at: (i32, i32)) -> Vec<(i32, i32, i32)> {
+        let mut out: Vec<(i32, i32, i32)> = Vec::new();
+        if !self.info.climb.contains(&true) || !self.has_tiles(at) {
+            return out;
+        }
+        let (left, top) = (at.0 * CHUNK_SIZE, at.1 * CHUNK_SIZE);
+        for i in 0..CHUNK_SIZE * CHUNK_SIZE {
+            let (x, y) = (left + i / CHUNK_SIZE, top + i % CHUNK_SIZE);
+            if !self.is_climbable(x, y) {
+                continue;
+            }
+            match out.last_mut() {
+                Some((column, from, count)) if *column == x && *from + *count == y => *count += 1,
+                _ => out.push((x, y, 1)),
+            }
+        }
+        out
+    }
+
+    fn has_tiles(&self, at: (i32, i32)) -> bool {
+        self.chunks.iter().any(|c| c.contains_key(&at))
     }
 
     /// The solid places in a chunk's area, over all layers, row by row.
@@ -320,7 +617,7 @@ impl Grid {
     }
 
     /// Puts the tiles as they are now into `map`, the document this grid
-    /// was made from, to write it to a file.
+    /// was made from, to write it to a file. Liquid is left out.
     pub fn write_to(&self, map: &mut Map) -> Result<()> {
         let same = map.layers.len() == self.info.layers.len()
             && map
@@ -361,7 +658,7 @@ impl Grid {
     }
 }
 
-fn empty() -> GridChunk {
+pub(crate) fn empty() -> GridChunk {
     GridChunk {
         cells: Box::new([0; CELLS]),
         filled: 0,

@@ -11,10 +11,12 @@ description = "Renderer-neutral voxel volumes: channels, policy-driven storage, 
 default = []
 serde = ["dep:serde", "quasar-math/serde"]
 jobs = ["dep:quasar-jobs"]
+liquid = ["dep:quasar-liquid"]
 
 [dependencies]
 quasar-math.workspace = true
 quasar-core.workspace = true
+quasar-liquid = { workspace = true, optional = true }
 quasar-jobs = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 
@@ -24,6 +26,11 @@ quasar-profile.workspace = true
 [[example]]
 name = "voxel_benchmark"
 path = "examples/voxel_benchmark.rs"
+
+[[example]]
+name = "liquid_benchmark"
+path = "examples/liquid_benchmark.rs"
+required-features = ["liquid"]
 
 [[example]]
 name = "propagation_benchmark"

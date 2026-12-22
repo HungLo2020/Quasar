@@ -1,0 +1,106 @@
+{
+  "pick": {
+    "name": "Pickaxe",
+    "tip": "Hold the left button to dig, or to hit a crawler.",
+    "image": "items.png",
+    "area": [
+      0,
+      0,
+      16,
+      16
+    ],
+    "smooth": false,
+    "stack": 1
+  },
+  "dirt": {
+    "name": "Dirt",
+    "tip": "Fills a hole.",
+    "image": "items.png",
+    "area": [
+      16,
+      0,
+      16,
+      16
+    ],
+    "smooth": false,
+    "stack": 999
+  },
+  "stone": {
+    "name": "Stone",
+    "tip": "Holds back water and lava.",
+    "image": "items.png",
+    "area": [
+      32,
+      0,
+      16,
+      16
+    ],
+    "smooth": false,
+    "stack": 999
+  },
+  "copper": {
+    "name": "Copper",
+    "tip": "It shines in the light of a torch.",
+    "image": "items.png",
+    "area": [
+      48,
+      0,
+      16,
+      16
+    ],
+    "smooth": false,
+    "stack": 999
+  },
+  "crystal": {
+    "name": "Crystal",
+    "tip": "It glows by itself. Bring five of them up.",
+    "image": "items.png",
+    "area": [
+      64,
+      0,
+      16,
+      16
+    ],
+    "smooth": false,
+    "stack": 999
+  },
+  "platform": {
+    "name": "Platform",
+    "tip": "Jump up through it; press down to fall through.",
+    "image": "items.png",
+    "area": [
+      80,
+      0,
+      16,
+      16
+    ],
+    "smooth": false,
+    "stack": 999
+  },
+  "ladder": {
+    "name": "Ladder",
+    "tip": "For the way back up.",
+    "image": "items.png",
+    "area": [
+      96,
+      0,
+      16,
+      16
+    ],
+    "smooth": false,
+    "stack": 999
+  },
+  "torch": {
+    "name": "Torch",
+    "tip": "Water puts it out.",
+    "image": "items.png",
+    "area": [
+      112,
+      0,
+      16,
+      16
+    ],
+    "smooth": false,
+    "stack": 999
+  }
+}

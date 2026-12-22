@@ -1,5 +1,5 @@
 //! The simulation in 2D: X and Y, turning around Z.
-use quasar_physics::dim2::{PhysicsWorld, Pose};
+use quasar_physics::dim2::{ONE_WAY, PhysicsWorld, Pose};
 use quasar_physics::rapier2d as rapier;
 use rapier::math::{AngVector, Rotation, Vector};
 

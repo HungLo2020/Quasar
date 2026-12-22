@@ -1,0 +1,33 @@
+{
+  "package": "delve",
+  "runs": [
+    {
+      "name": "crossing the world",
+      "args": [
+        "--measure",
+        "race"
+      ],
+      "budgets": {
+        "settle_ms": 1500,
+        "tick_mean_ms": 5,
+        "tick_p99_ms": 15,
+        "late_ticks": 0,
+        "rss_peak_mb": 300,
+        "wall_s": 25
+      }
+    },
+    {
+      "name": "60 crawlers",
+      "args": [
+        "--measure",
+        "hunt"
+      ],
+      "budgets": {
+        "tick_mean_ms": 5,
+        "tick_p99_ms": 15,
+        "rss_peak_mb": 300,
+        "wall_s": 25
+      }
+    }
+  ]
+}

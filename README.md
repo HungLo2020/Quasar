@@ -57,7 +57,8 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-audio` | WAV/Ogg decode (MP3, FLAC and AAC as features), deterministic mixing, buses, spatial audio (pan laws, unspatialized stereo, per-speaker gains, HRTF), quad/5.1/7.1 output, gain ramps, a limiter, point/linear/cubic/Lagrange resampling, scheduling, streaming Ogg, offline WAV, deterministic per-play pitch/gain variation and output through PulseAudio/PipeWire, CPAL or a silent stand-in | Optional quasar-storage (settings) |
 | `vulkanic-gal` | Minimal re-export of unmodified upstream wgpu | None |
 | `quasar-render-2d` | Ordered instanced quads, sprites/atlases, per-quad blend modes (presets or custom factors), nearest/linear/sampler-parity filtering, bitmap text, optional shaped glyph-atlas pages, camera/transforms, fractional UI units, clipping, GPU readback, persistent software-framebuffer presentation | VulkanicGAL, quasar-core, quasar-frame; optional quasar-text |
-| `quasar-tilemap` | Versioned/Tiled maps, indexed tile/object queries, PNG atlases, animation, culled draw lists and CLI | Optional quasar-render-2d |
+| `quasar-tilemap` | Versioned/Tiled maps, indexed tile/object queries, tiles that pick their own edges, chunks of big worlds, liquids, PNG atlases, animation, culled draw lists and CLI | quasar-liquid; optional quasar-render-2d |
+| `quasar-liquid` | Water, lava and honey in any grid of cells, 2D or 3D: they fall, spread, level out and rest | quasar-core |
 | `quasar-render-3d` | Indexed meshes with optional vertex colours, transforms, legacy and opt-in per-pixel directional/point/spot lighting with world-space light clustering, distance fog, classic/unlit and normal-mapped materials, directional/spot shadows, CPU mesh primitives, picking/projection helpers, linear HDR scene targets, sorted alpha/additive transparency (lit and normal-mapped), a bloom/tonemap/grade/vignette post chain, compute skinning and one-dispatch skinned crowds, GPU particles, record batches and indexed models drawn by game-written programs in the game's own vertex format, projected decals, screen-space outlines, optional instancing/frustum culling, model uploads and shared-GAL passes | VulkanicGAL |
 | `quasar-frame` | Optional recording transactions, target caching, acquire/present/cancel, completion polling and one-call offscreen renders with optional PNG output | VulkanicGAL |
 | `quasar-voxel` | Cubic voxel chunks (8³–64³) with runtime channel schemas (full or lower resolution, e.g. one biome per 4³), uniform/dense/paletted/nibble/sparse storage and exact palette policies, sourced volumes with edit deltas, `f64` grids and scenes, 24-orientation multi-cell block catalogs with partial-height (box) blocks, density brushes, DDA raycasts and sweeps, `f64` box clipping and box raycasts, fixed or per-position (planet) up, light-like propagation with game-defined links (over a volume channel or the game's own level storage), connectivity/splitting, deterministic codecs and a conformance harness | quasar-math, quasar-core; optional quasar-jobs |
@@ -65,6 +66,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-voxel-view` | Chunk connectivity and dense-grid visibility traversal (cave culling with policy-chosen exits, entry accumulation and seeds), far-terrain tile selection with ready-gated swaps, streaming planner, LOD selection and downsampling, GPU range/page allocation with deferred frees and wgpu-layout indirect draw lists (no wgpu types) | quasar-voxel, quasar-spatial |
 | `quasar-render-voxel` | wgpu voxel renderer: paged arenas, vertex pulling, GPU frustum culling into multi-draw indirect, connectivity filters, sorted translucency, texture-array/triplanar materials, game-defined vertex formats (uploadable pre-encoded from meshing workers), face-direction groups skipped when they cannot face the camera, shader-pack geometry passes (`prepare_pass`), render-3d lighting and shadow casting, outlines, and `HybridFrame` for ordering voxel and mesh passes on one scene | quasar-voxel-mesh, quasar-voxel-view, quasar-render-3d, quasar-frame |
 | `examples/tilequest` | Scrolling top-down quest, layered maps, collision, replays and headless/native verification | Selected crates |
+| `examples/delve` | 2D digging game in a generated world of 8,400 by 2,400 tiles: caves, darkness, water and lava, ladders, and crawlers that find their way to you | quasar (umbrella) |
 | `examples/outpost` | Small 3D building game: gather and craft with a backpack, chest and hotbar, and snap floors, walls and doors together | quasar (umbrella) |
 | `examples/island-chase` | Small 2D game whose world is a scene file: tile map, a warden that hunts you around walls, campfire and moods as components, with only the rules in code | quasar (umbrella) |
 | `examples/framebuffer` | CPU-rendered RGBA8 framebuffer presented through `quasar-render-2d`, with headless screenshots, window exercises and benchmarks | quasar-render-2d |
@@ -101,7 +103,7 @@ graphics measurements in [profiling](docs/profiling.md), spatial indexing in
 collision in [3D collision](docs/collision-3d.md),
 animation in [animation](docs/animation.md), navigation in [nav](docs/nav.md),
 in-game menus/HUDs in [UI](docs/ui.md), fonts and shaped text in [text](docs/text.md),
-putting a world of blocks into a game in [block worlds](docs/block-worlds.md), voxel storage, meshing and rendering in [voxels](docs/voxel.md) (design: [voxel spec](docs/voxel-spec.md)),
+putting a world of blocks into a game in [block worlds](docs/block-worlds.md), big 2D worlds with light, water and ladders in [big 2D worlds](docs/tile-worlds.md), voxel storage, meshing and rendering in [voxels](docs/voxel.md) (design: [voxel spec](docs/voxel-spec.md)),
 and edge/focus behavior in [input hardening](docs/input-hardening.md). New
 human-editable configuration defaults to TOML with JSON compatibility; the
 [Starfall](examples/starfall/README.md) reference game demonstrates the combined
@@ -199,7 +201,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.59`, with workspace package versions set to `0.2.59`.
+release is `v0.2.60`, with workspace package versions set to `0.2.60`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain

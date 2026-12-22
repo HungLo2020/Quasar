@@ -15,6 +15,9 @@ quasar-physics = { path = "crates/quasar-physics", features = ["dim3"] }
 quasar-physics = { path = "crates/quasar-physics", default-features = false, features = ["dim2"] }
 ```
 
+A collider with the active hook `ONE_WAY` is only landed on from its own +Y side:
+a platform to jump up through.
+
 ## Two levels of use
 
 ### Collision-only

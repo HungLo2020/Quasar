@@ -27,7 +27,11 @@ pub enum AgentTarget {
 /// moved along its path directly.
 ///
 /// In 3D it walks on what is under it. In 2D it goes anywhere in X and Y,
-/// as in a game seen from above.
+/// as in a game seen from above or for something that flies. A 2D agent that
+/// falls, with a [`Character`](crate::physics::Character) and gravity, lives
+/// in a world seen from the side: it walks, [`jump`](Self::jump)s, lets
+/// itself fall and [`climb`](Self::climb)s, and only plans jumps that it can
+/// make.
 ///
 /// ```
 /// use quasar_components::navigation::{Agent, AgentState, AgentStatus};
@@ -53,12 +57,20 @@ pub struct Agent {
     pub speed: f32,
     /// How much room it needs to each side.
     pub radius: f32,
-    /// How much room it needs above the ground. Not used in 2D.
+    /// How much room it needs above the ground. Not used in 2D seen from
+    /// above.
     pub height: f32,
-    /// The highest step it can walk up. Not used in 2D.
+    /// The highest step it can walk up. Not used in 2D seen from above.
     pub step_height: f32,
     /// The steepest slope it can walk on, in degrees. Not used in 2D.
     pub max_slope: f32,
+    /// How fast it takes off when it jumps, in world units a second; 0 never
+    /// jumps. Only used in 2D seen from the side, like the next two.
+    pub jump: f32,
+    /// The deepest it lets itself fall; 0 stays on its ledge.
+    pub max_drop: f32,
+    /// How fast it climbs ladders; 0 leaves them alone.
+    pub climb: f32,
     /// It has arrived when this near its target.
     pub stop_distance: f32,
     /// Go around other agents.
@@ -74,6 +86,9 @@ impl Default for Agent {
             height: 1.8,
             step_height: 0.3,
             max_slope: 45.0,
+            jump: 0.0,
+            max_drop: 10.0,
+            climb: 0.0,
             stop_distance: 0.5,
             avoid: true,
         }

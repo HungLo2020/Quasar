@@ -1,5 +1,7 @@
 //! Draws tile maps: a mesh for every chunk of every layer that is in view,
-//! made again when a tile in it changes.
+//! made again when a tile in it changes. Its liquid is drawn in front of them.
+mod liquid;
+
 use super::objects::{Image, Pictures, Placed, draw, surface, unlit};
 use super::{SeeThrough, StandardPart, Step, StepContext, order};
 use quasar_components::{DrawnTransforms, GlobalTransform, TileMap};
@@ -69,6 +71,14 @@ struct Drawn {
     seen: u64,
 }
 
+/// The liquid in a chunk.
+struct Pool {
+    versions: [u64; 4],
+    /// Each with its color.
+    parts: Vec<(GpuMesh, [u8; 4])>,
+    seen: u64,
+}
+
 type Key = (Entity, usize, (i32, i32));
 
 /// Draws a [`TileMapFrame`].
@@ -79,6 +89,7 @@ pub(super) struct TileMaps {
     /// For a picture that is missing.
     white: Image,
     chunks: HashMap<Key, Drawn>,
+    pools: HashMap<(Entity, (i32, i32)), Pool>,
     pictures: Pictures,
     /// The chunks in view, further layers of a map first.
     shown: Vec<(SeeThrough, Placed)>,
@@ -88,7 +99,7 @@ pub(super) struct TileMaps {
 /// Frames a chunk is kept after it was last seen.
 const KEEP: u64 = 240;
 
-fn linear(c: u8) -> f32 {
+pub(super) fn linear(c: u8) -> f32 {
     let c = f32::from(c) / 255.0;
     if c <= 0.04045 {
         c / 12.92
@@ -157,6 +168,7 @@ impl TileMaps {
             }),
             white: Image::new(gpu, "tiles white", (1, 1), &[255; 4])?,
             chunks: HashMap::new(),
+            pools: HashMap::new(),
             pictures: Pictures::new(root),
             shown: Vec::new(),
             frame: 0,
@@ -241,7 +253,15 @@ impl TileMaps {
                 }
             }
         }
+        for item in &frame.0 {
+            self.liquids(item, ctx)?;
+        }
         let now = self.frame;
+        for (_, old) in self.pools.extract_if(|_, p| now - p.seen > KEEP) {
+            for (mut mesh, _) in old.parts {
+                mesh.release(gpu)?;
+            }
+        }
         for (_, mut old) in self.chunks.extract_if(|_, c| now - c.seen > KEEP) {
             for part in &mut old.parts {
                 part.mesh.release(gpu)?;
@@ -251,6 +271,94 @@ impl TileMaps {
             if !smooth {
                 self.surface
                     .set_texture_sampler(gpu, picture, &self.sharp, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes the liquid of a map ready, in front of its layers.
+    fn liquids(&mut self, item: &TileMapItem, ctx: &StepContext<'_>) -> GraphicsResult<()> {
+        let world = GMat4::from_cols_array_2d(&item.world);
+        let [tw, th] = item.grid.tile_size();
+        let size = [
+            item.map.tile_size,
+            item.map.tile_size * th as f32 / tw as f32,
+        ];
+        let Some(rules) = item.grid.liquid_rules().filter(|_| world.is_finite()) else {
+            return Ok(());
+        };
+        let gpu = ctx.gpu;
+        for (at, _) in item.grid.liquid_chunks() {
+            let corner = [at.0, at.1].map(|v| (v * CHUNK_SIZE) as f32);
+            let corner = Vec3::new(corner[0] * size[0], -corner[1] * size[1], 0.0);
+            let model = world * GMat4::from_translation(corner);
+            let most = [size[0], -size[1]].map(|v| v * CHUNK_SIZE as f32);
+            if !in_view(ctx.view.view_projection * model, [0.0, 0.0], most) {
+                continue;
+            }
+            let versions = liquid::versions(&item.grid, at);
+            let key = (item.entity, at);
+            if self.pools.get(&key).is_none_or(|p| p.versions != versions) {
+                let mut parts = Vec::new();
+                for (kind, [body, surface]) in liquid::shapes(&item.grid, at, size) {
+                    let Some((_, look)) = rules.kind(kind) else {
+                        continue;
+                    };
+                    let color = look.color();
+                    let line = look.surface().unwrap_or(color);
+                    for (shape, color) in [(body, color), (surface, line)] {
+                        if shape.indices.is_empty() {
+                            continue;
+                        }
+                        let mut mesh = GpuMesh::upload(gpu, &shape.vertices, &shape.indices)?;
+                        mesh.set_face_policy(MeshFacePolicy::DoubleSided);
+                        parts.push((mesh, color));
+                    }
+                }
+                let new = Pool {
+                    versions,
+                    parts,
+                    seen: self.frame,
+                };
+                if let Some(old) = self.pools.insert(key, new) {
+                    for (mut mesh, _) in old.parts {
+                        mesh.release(gpu)?;
+                    }
+                }
+            }
+            let Some(pool) = self.pools.get_mut(&key) else {
+                continue;
+            };
+            pool.seen = self.frame;
+            let order = SeeThrough {
+                layer: item
+                    .map
+                    .layer
+                    .saturating_add(item.grid.layers().len() as i32),
+                distance: ctx.view.distance(world.w_axis.truncate()),
+            };
+            for (mesh, color) in &pool.parts {
+                let tint = [0, 1, 2, 3].map(|i| {
+                    let own = if i == 3 {
+                        f32::from(color[3]) / 255.0
+                    } else {
+                        linear(color[i])
+                    };
+                    item.map.tint[i] * own
+                });
+                let material = Material {
+                    tint,
+                    transparent: true,
+                    depth_write: false,
+                    ..Material::textured(&self.white.view)
+                };
+                let placed = Placed {
+                    mesh: mesh.clone(),
+                    model: Mat4::from_glam(model),
+                    material: unlit(material),
+                    casts_shadow: false,
+                };
+                self.shown.push((order, placed));
             }
         }
         Ok(())
@@ -378,6 +486,11 @@ impl StandardPart for TileMaps {
         for (_, mut chunk) in self.chunks.drain() {
             for part in &mut chunk.parts {
                 part.mesh.release(gpu)?;
+            }
+        }
+        for (_, pool) in self.pools.drain() {
+            for (mut mesh, _) in pool.parts {
+                mesh.release(gpu)?;
             }
         }
         self.pictures.clear();

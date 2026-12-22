@@ -550,6 +550,9 @@ in Assets) and choose the **Tiles** tool. The **Tiles** panel has:
   a rectangle), Erase, Rect, Fill (bucket fill of the connected area), Pick
   (eyedropper) and Select; Flip X, Flip Y and Rotate set the brush's flip
   flags;
+- **terrain**: in a map with [tiles that pick their own edges](tile-worlds.md#edges-that-fit),
+  painting, filling and erasing make them fit; `tilemap.paint`, `.fill` and `.flood` take a
+  `terrain` instead of a tile;
 - **selection**: Copy makes the selected tiles a multi-tile stamp that
   Paint places whole; Delete clears them;
 - **layers**, top first: show or hide each, choose the one the brush

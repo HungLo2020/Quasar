@@ -549,6 +549,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                 "Test voxel crates and adapters across features",
                 """
                     cargo test --locked -p quasar-voxel
+                    cargo test --locked -p quasar-liquid
                     cargo test --locked -p quasar-voxel --no-default-features
                     cargo test --locked -p quasar-voxel --all-features
                     cargo test --locked -p quasar-voxel-mesh
@@ -560,6 +561,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-assets --features voxel
                     cargo test --locked --release -p voxel-blocks
                     cargo test --locked --release -p voxel-drift
+                    cargo clippy --locked -p quasar-liquid --all-targets -- -D warnings
                     cargo clippy --locked -p quasar-voxel --all-targets --all-features -- -D warnings
                     cargo clippy --locked -p quasar-voxel --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-voxel-mesh --all-targets --all-features -- -D warnings
@@ -580,6 +582,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                 """
                     cargo run --locked --release -p quasar-voxel --example voxel_benchmark -- --check
                     cargo run --locked --release -p quasar-voxel --example propagation_benchmark -- --check
+                    cargo run --locked --release -p quasar-voxel --features liquid --example liquid_benchmark -- --check
                     cargo run --locked --release -p quasar-voxel-mesh --example mesh_benchmark -- --check
                     cargo run --locked --release -p quasar-voxel-view --example traversal_benchmark -- --check
                     CARGO_PROFILE_RELEASE_LTO=off cargo run --locked --release -p quasar-voxel-view --example traversal_benchmark -- --check
@@ -637,6 +640,8 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     xvfb-run -a cargo run --locked -p quasar-editor --features gui -- gui --scene /tmp/quasar-editor-smoke.scene.json --frames 30
                     cargo test --locked -p island-chase -- --include-ignored --test-threads=1
                     cargo clippy --locked -p island-chase --all-targets -- -D warnings
+                    cargo test --locked -p delve -- --include-ignored --test-threads=1
+                    cargo clippy --locked -p delve --all-targets -- -D warnings
                     cargo test --locked -p outpost -- --include-ignored --test-threads=1
                     cargo clippy --locked -p outpost --all-targets -- -D warnings
                     xvfb-run -a cargo test --locked -p quasar-render-graph --all-features -- --include-ignored --test-threads=1
