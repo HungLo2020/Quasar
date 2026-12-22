@@ -1,7 +1,11 @@
 //! Where games ([`GamePaths`], the Basalt v1 layout) and installed programs
 //! ([`ProgramPaths`]) keep their files, and atomic JSON persistence.
 mod program;
+mod save;
 pub use program::ProgramPaths;
+pub use save::{
+    Expect, FileChange, FileVersion, FileWatch, SaveError, SaveOptions, SaveProblem, save_file,
+};
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -81,8 +85,9 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 }
 
 /// Atomically replace a file with already serialized bytes. The temporary file is
-/// created beside the destination and synced before replacement. This does not
-/// sync the parent directory or preserve destination metadata.
+/// created beside the destination and synced before replacement. The new file
+/// does not keep the old one's permissions, and a link is replaced: for files
+/// that belong to the user rather than to the program, use [`save_file`].
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()

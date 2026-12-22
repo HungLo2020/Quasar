@@ -7,6 +7,7 @@ use quasar_document::{
     matching_bracket,
 };
 use quasar_lsp::Severity;
+use quasar_storage::{FileChange, FileWatch, SaveOptions, SaveProblem};
 use quasar_syntax::{Highlights, Language};
 use serde::{Deserialize, Serialize, de::Error};
 use std::borrow::Cow;
@@ -88,12 +89,12 @@ pub struct CodeEditor {
     pub find: FindState,
     /// Whether the find bar shows the replace field.
     pub replacing: bool,
-    /// Modified time of the file when loaded or saved.
-    pub disk_mtime: Option<std::time::SystemTime>,
-}
-
-fn modified(path: &Path) -> Option<std::time::SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    /// The file as it was when loaded or saved; `None` for text that was
+    /// not read from one.
+    disk: Option<FileWatch>,
+    /// Another program changed the file under unsaved edits, so saving was
+    /// refused.
+    conflict: bool,
 }
 
 impl CodeEditor {
@@ -116,7 +117,8 @@ impl CodeEditor {
             diagnostics: Vec::new(),
             find: FindState::default(),
             replacing: false,
-            disk_mtime: None,
+            disk: None,
+            conflict: false,
         };
         e.set_view(40, 120);
         e
@@ -124,16 +126,17 @@ impl CodeEditor {
 
     /// Opens a file from disk.
     pub fn open(path: &Path) -> Result<Self, String> {
-        let disk_mtime = modified(path);
+        let disk = FileWatch::new(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let document = read(path)?;
         let mut e = Self::with_document(path.to_path_buf(), document);
-        e.disk_mtime = disk_mtime;
+        e.disk = Some(disk);
         Ok(e)
     }
 
     /// Writes the text to its file, in the encoding and with the line
-    /// endings it had.
-    pub fn save(&mut self) -> Result<(), String> {
+    /// endings it had. Refused when another program changed the file since
+    /// it was read, unless `force`; see [`Self::conflict`].
+    pub fn save(&mut self, force: bool) -> Result<(), String> {
         let d = self.document();
         if !d.is_empty() && d.char_before(d.len()) != Some('\n') {
             let at = d.len();
@@ -148,20 +151,49 @@ impl CodeEditor {
         }
         let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", self.path.display());
         let bytes = self.document().to_bytes().map_err(|e| failed(&e))?;
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let options = SaveOptions::default();
+        let saved = match &mut self.disk {
+            Some(disk) if !force => disk.save(&bytes, &options),
+            Some(disk) => disk.overwrite(&bytes, &options),
+            None => {
+                let mut disk = FileWatch::new(&self.path).map_err(|e| failed(&e))?;
+                let saved = disk.overwrite(&bytes, &options);
+                self.disk = Some(disk);
+                saved
+            }
+        };
+        match saved {
+            Ok(()) => {
+                self.conflict = false;
+                self.editor.document_mut().mark_saved();
+                Ok(())
+            }
+            Err(e) => {
+                self.conflict = matches!(
+                    e.problem,
+                    SaveProblem::Changed | SaveProblem::Removed | SaveProblem::Exists
+                );
+                Err(if self.conflict {
+                    format!(
+                        "{e} since it was opened: code.reload takes the file's text, code.save force=true keeps yours"
+                    )
+                } else {
+                    e.message
+                })
+            }
         }
-        std::fs::write(&self.path, bytes).map_err(|e| failed(&e))?;
-        self.editor.document_mut().mark_saved();
-        self.disk_mtime = modified(&self.path);
-        Ok(())
+    }
+
+    /// Whether saving was refused because another program changed the file.
+    pub fn conflict(&self) -> bool {
+        self.conflict
     }
 
     /// The file was given another name; its language may change with it.
     pub fn set_path(&mut self, path: PathBuf) {
         let language = Language::for_path(&path);
         self.path = path;
-        self.disk_mtime = modified(&self.path);
+        self.disk = FileWatch::new(&self.path).ok();
         if language != self.language() {
             let page = self.editor.options.page;
             self.editor.options = language.editor_options();
@@ -314,17 +346,31 @@ impl CodeEditor {
     /// The file changed on disk: reloads it when there are no unsaved
     /// changes. Returns whether it did.
     pub fn reload_if_changed(&mut self) -> Result<bool, String> {
-        let mtime = modified(&self.path);
-        if mtime.is_none() || mtime == self.disk_mtime || self.is_dirty() {
+        if self.is_dirty() {
             return Ok(false);
         }
+        let changed = match &mut self.disk {
+            Some(disk) => disk.check().map_err(|e| e.to_string())?,
+            None => None,
+        };
+        if changed == Some(FileChange::Changed) {
+            self.reload()?;
+        }
+        Ok(changed == Some(FileChange::Changed))
+    }
+
+    /// Takes the file's text, also over unsaved edits. This can be undone.
+    pub fn reload(&mut self) -> Result<(), String> {
+        let disk =
+            FileWatch::new(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
         let new = read(&self.path)?;
         self.set_text(&new.text());
         let document = self.editor.document_mut();
         let _ = document.set_format(new.format().clone());
         document.mark_saved();
-        self.disk_mtime = mtime;
-        Ok(true)
+        self.disk = Some(disk);
+        self.conflict = false;
+        Ok(())
     }
 
     // ----- Finding -----

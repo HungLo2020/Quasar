@@ -4038,6 +4038,7 @@ dependencies = [
  "quasar-lsp",
  "quasar-math",
  "quasar-memory",
+ "quasar-process",
  "quasar-profile",
  "quasar-reflect",
  "quasar-render-2d",
@@ -4045,6 +4046,7 @@ dependencies = [
  "quasar-render-graph",
  "quasar-runtime",
  "quasar-scene",
+ "quasar-storage",
  "quasar-syntax",
  "quasar-systems",
  "quasar-terminal",
@@ -4336,8 +4338,10 @@ dependencies = [
 name = "quasar-storage"
 version = "0.2.56"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
+ "siphasher",
  "tempfile",
 ]
 

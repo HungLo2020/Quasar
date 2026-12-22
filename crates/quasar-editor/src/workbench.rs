@@ -3733,6 +3733,7 @@ fn menus(
                 MenuItem::new("Save all", "code.save all=true").separated(),
                 MenuItem::new("Format file", "code.format"),
                 MenuItem::new("Check (cargo check)", format!("ui:show:{CODE}:build.check")),
+                MenuItem::new("Stop building", "build.stop"),
                 MenuItem::new("New component...", "ui:form:code.component.new").separated(),
                 MenuItem::new("New system...", "ui:form:code.system.new"),
                 MenuItem::new("Add field...", "ui:form:code.field.add"),

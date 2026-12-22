@@ -1,10 +1,7 @@
 #![cfg(unix)]
-use quasar_process::{find_program, prepare, stop};
-use std::{
-    process::{Command, Stdio},
-    time::{Duration, Instant},
-};
+use quasar_process::find_program;
 
+#[cfg(target_os = "linux")]
 fn alive(pid: i32) -> bool {
     // A process that has ended but was not waited for still counts, so its
     // state is looked at.
@@ -20,6 +17,11 @@ fn alive(pid: i32) -> bool {
 #[test]
 #[cfg(target_os = "linux")]
 fn stopping_a_program_stops_what_it_started() {
+    use quasar_process::{prepare, stop};
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("pid");
     // The helper ignores the request to end; the group is killed then.

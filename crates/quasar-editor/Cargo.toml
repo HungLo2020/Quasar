@@ -58,6 +58,8 @@ gui = [
 ]
 
 [dependencies]
+quasar-process.workspace = true
+quasar-storage.workspace = true
 quasar-scene.workspace = true
 quasar-reflect.workspace = true
 quasar-document.workspace = true

@@ -258,12 +258,17 @@ fn remove_recovery(dir: &Path, path: &str) {
     let _ = std::fs::remove_file(data);
 }
 
-/// Writes `bytes` to a temporary file and renames it over `file`, so a
-/// crash mid-write leaves the previous copy.
+/// Writes one of the editor's own files; a crash leaves the previous copy.
 pub(crate) fn write_atomic(file: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = file.with_extension("tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, file).map_err(|e| format!("{}: {e}", file.display()))
+    quasar_storage::write_atomic(file, bytes).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Saves one of the project's files, making its folder. A failure leaves
+/// the old contents.
+pub(crate) fn save(file: &Path, bytes: &[u8]) -> Result<(), String> {
+    quasar_storage::save_file(file, bytes, &Default::default())
+        .map(drop)
+        .map_err(|e| e.message)
 }
 
 impl Documents {
@@ -421,11 +426,7 @@ impl Documents {
         for p in &paths {
             let open = self.open.get_mut(p).expect("listed above");
             let bytes = open.doc.save()?;
-            if let Some(dir) = open.file.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&open.file, &bytes)
-                .map_err(|e| format!("{}: {e}", open.file.display()))?;
+            save(&open.file, &bytes)?;
             open.saved = open.depth;
             open.disk = Some(stamp_of(&open.file, &bytes));
             open.conflict = false;

@@ -128,12 +128,15 @@ program.
   colours for Rust, TOML, JSON, WGSL and Markdown; multiple cursors
   (Ctrl+D, Alt+click), find and replace, go to line (Ctrl+G), bracket
   matching, auto-indent and pairs, comment toggling (Ctrl+/), line moves and
-  grouped undo.
+  grouped undo. A file that another program changes is read again; if it has
+  unsaved edits, saving stops and asks whether to keep yours or take the
+  file's (`code.save force=true`, `code.reload`).
 - **rust-analyzer**, when it is installed (`rustup component add
   rust-analyzer`): completion (Ctrl+Space), hover (as plain text; hovering an
   error or warning shows its message), go to definition (F12),
   references, rename (F2) and errors as you type. `cargo check` (Code >
-  Check) adds its problems, and rustfmt formats a file (Code > Format file;
+  Check) adds its problems and shows what cargo is doing (Code > Stop
+  building ends it), and rustfmt formats a file (Code > Format file;
   `format_on_save = true` in `quasar.toml` formats every save).
 - **Terminal panel**: the user's shell in a real pseudo-terminal, with
   colours, scrollback, selection, bracketed paste and several terminals
@@ -174,7 +177,7 @@ don't survive the reload.
 Agents use the same actions (`code.open`, `code.edit`, `code.write`,
 `code.read`, `code.find`, `code.search`, `code.complete`, `code.hover`,
 `code.definition`, `code.references`, `code.rename`, `code.problems`,
-`build.check`, `code.format`, `terminal.new`/`send`/`read`/`close`) over
+`build.check`, `build.stop`, `code.reload`, `code.format`, `terminal.new`/`send`/`read`/`close`) over
 the command line, remote control or MCP.
 
 ## One command list, three front ends

@@ -125,15 +125,21 @@ has the rest.
 ## Other programs
 
 ```rust
+use quasar_process::Run;
 use std::process::Command;
 
-let mut child = quasar_process::prepare(&mut Command::new("make")).spawn()?;
-// To give up: ends it and everything it started.
-quasar_process::stop(&mut child, Duration::from_secs(1));
+let mut rustfmt = Command::new("rustfmt");
+rustfmt.args(["--emit", "stdout"]);
+let done = Run::new(rustfmt)
+    .input(document.text())
+    .time_limit(Duration::from_secs(10))
+    .run()?;
 ```
 
-`find_program` finds a program without ever running one from the folder that
-happens to be open.
+Live output, cancelling and the rest are in
+[Running other programs](desktop-programs.md#running-other-programs), and
+[Saving the person's files](desktop-programs.md#saving-the-persons-files) is
+about writing the text back.
 
 All of this runs on Linux, and compiles for Windows and macOS, where it has not
 been run yet.

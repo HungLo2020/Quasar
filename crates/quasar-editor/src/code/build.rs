@@ -5,91 +5,159 @@ use super::view::{CodeEditor, Diagnostic};
 use super::workspace::{CodeWorkspace, Problem, workspace};
 use super::{Pos, Severity};
 use crate::{ActionInfo, Editor};
+use quasar_process::{Ended, Finished, Run, Stopper, Stream};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::process::Command;
+use std::sync::{Arc, Mutex, mpsc};
 
-/// A running `cargo check` or finished-game build.
+/// A running `cargo check` or finished-game build. Dropping it stops cargo
+/// and the compilers it started.
 pub struct CargoCheck {
     rx: mpsc::Receiver<(Vec<Problem>, String)>,
+    cargo: Cargo,
+}
+
+/// What the thread that waits for cargo shares with the editor.
+#[derive(Clone, Default)]
+struct Cargo(Arc<Mutex<CargoState>>);
+
+#[derive(Default)]
+struct CargoState {
+    stopper: Option<Stopper>,
+    stopped: bool,
+    /// The last line cargo wrote for people: "Compiling pong v0.1.0".
+    line: Option<String>,
+}
+
+impl Cargo {
+    fn state(&self) -> std::sync::MutexGuard<'_, CargoState> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn stop(&self) {
+        let mut state = self.state();
+        state.stopped = true;
+        if let Some(stopper) = &state.stopper {
+            stopper.stop();
+        }
+    }
+
+    /// Runs cargo to its end, with messages for programs on its output.
+    fn run(&self, root: &Path, args: &[&str]) -> Result<Finished, String> {
+        let mut command = Command::new(cargo());
+        command.args(args).current_dir(root);
+        let shown = self.clone();
+        let run = Run::new(command)
+            // A large project has many messages, and a cut one is no JSON.
+            .output_limit(256 * 1024 * 1024)
+            .on_line(move |stream, line| {
+                if stream == Stream::Err && !line.trim().is_empty() {
+                    shown.state().line = Some(line.trim().to_owned());
+                }
+            })
+            .start()
+            .map_err(|e| format!("cargo could not start: {e}"))?;
+        {
+            let mut state = self.state();
+            if state.stopped {
+                run.stopper().stop();
+            }
+            state.stopper = Some(run.stopper());
+        }
+        let done = run.wait().clone();
+        if done.ended == Ended::Exited {
+            Ok(done)
+        } else {
+            Err(format!("cargo {done}"))
+        }
+    }
 }
 
 impl CargoCheck {
     /// Starts `cargo check --workspace --all-targets` in `root`.
     pub fn start(root: &Path) -> Self {
-        let (tx, rx) = mpsc::channel();
         let root = root.to_path_buf();
-        std::thread::Builder::new()
-            .name("cargo-check".into())
-            .spawn(move || {
-                let started = std::time::Instant::now();
-                let out = std::process::Command::new(cargo())
-                    .args([
-                        "check",
-                        "--workspace",
-                        "--all-targets",
-                        "--message-format=json",
-                    ])
-                    .current_dir(&root)
-                    .stdin(std::process::Stdio::null())
-                    .output();
-                let result = match out {
-                    Ok(out) => {
-                        let text = String::from_utf8_lossy(&out.stdout);
-                        let problems = parse_messages(&root, &text);
-                        let errors = problems
-                            .iter()
-                            .filter(|p| p.diagnostic.severity == Severity::Error)
-                            .count();
-                        let warnings = problems
-                            .iter()
-                            .filter(|p| p.diagnostic.severity == Severity::Warning)
-                            .count();
-                        let mut summary = format!(
-                            "cargo check: {errors} error{}, {warnings} warning{} ({:.1} s)",
-                            if errors == 1 { "" } else { "s" },
-                            if warnings == 1 { "" } else { "s" },
-                            started.elapsed().as_secs_f32()
-                        );
-                        if !out.status.success() && errors == 0 {
-                            // Cargo itself failed (a bad manifest): show its message.
-                            let err = String::from_utf8_lossy(&out.stderr);
-                            let line = err
-                                .lines()
-                                .find(|l| l.starts_with("error"))
-                                .unwrap_or("failed");
-                            summary = format!("cargo check: {line}");
-                        }
-                        (problems, summary)
-                    }
-                    Err(e) => (Vec::new(), format!("cargo check could not start: {e}")),
-                };
-                let _ = tx.send(result);
-            })
-            .expect("spawn a thread");
-        Self { rx }
+        Self::spawn("cargo-check", move |cargo| {
+            let started = std::time::Instant::now();
+            let out = match cargo.run(
+                &root,
+                &[
+                    "check",
+                    "--workspace",
+                    "--all-targets",
+                    "--message-format=json",
+                ],
+            ) {
+                Ok(out) => out,
+                Err(e) => return (Vec::new(), format!("cargo check: {e}")),
+            };
+            let problems = parse_messages(&root, &out.out_text());
+            let count = |severity| {
+                problems
+                    .iter()
+                    .filter(|p| p.diagnostic.severity == severity)
+                    .count()
+            };
+            let (errors, warnings) = (count(Severity::Error), count(Severity::Warning));
+            let mut summary = format!(
+                "cargo check: {errors} error{}, {warnings} warning{} ({:.1} s)",
+                if errors == 1 { "" } else { "s" },
+                if warnings == 1 { "" } else { "s" },
+                started.elapsed().as_secs_f32()
+            );
+            if !out.success() && errors == 0 {
+                // Cargo itself failed (a bad manifest): show its message.
+                summary = format!(
+                    "cargo check: {}",
+                    first_error(&out).unwrap_or("failed".into())
+                );
+            }
+            (problems, summary)
+        })
     }
 
     /// Starts [`build_game`] in the background.
     pub fn start_game(project: crate::Project, out: PathBuf) -> Self {
+        Self::spawn("build-game", move |cargo| {
+            match build_game_with(&project, &out, cargo) {
+                Ok(built) => (Vec::new(), built.summary()),
+                Err(BuildError { message, problems }) => {
+                    (problems, format!("build game: {message}"))
+                }
+            }
+        })
+    }
+
+    fn spawn(
+        name: &str,
+        work: impl FnOnce(&Cargo) -> (Vec<Problem>, String) + Send + 'static,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
+        let cargo = Cargo::default();
+        let shared = cargo.clone();
         std::thread::Builder::new()
-            .name("build-game".into())
+            .name(name.into())
             .spawn(move || {
-                let _ = tx.send(match build_game(&project, &out) {
-                    Ok(built) => (Vec::new(), built.summary()),
-                    Err(BuildError { message, problems }) => {
-                        (problems, format!("build game: {message}"))
-                    }
-                });
+                let _ = tx.send(work(&shared));
             })
             .expect("spawn a thread");
-        Self { rx }
+        Self { rx, cargo }
     }
 
     /// The result once finished.
     pub fn poll(&mut self) -> Option<(Vec<Problem>, String)> {
         self.rx.try_recv().ok()
+    }
+
+    /// What cargo is doing, when that changed since the last call.
+    pub fn progress(&mut self) -> Option<String> {
+        self.cargo.state().line.take()
+    }
+
+    /// Stops cargo; the result follows and says so.
+    pub fn stop(&self) {
+        self.cargo.stop();
     }
 
     /// Waits for the result (scripts and tests).
@@ -98,6 +166,20 @@ impl CargoCheck {
             .recv()
             .unwrap_or_else(|_| (Vec::new(), "cargo check stopped".into()))
     }
+}
+
+impl Drop for CargoCheck {
+    fn drop(&mut self) {
+        self.cargo.stop();
+    }
+}
+
+/// The first error cargo wrote for people.
+fn first_error(out: &Finished) -> Option<String> {
+    let text = out.err_text();
+    text.lines()
+        .find(|l| l.starts_with("error"))
+        .map(str::to_owned)
 }
 
 /// The `cargo` to run: `$CARGO` (set when the editor runs under cargo).
@@ -158,6 +240,14 @@ impl From<String> for BuildError {
 /// It is `cargo build --release` plus a copy, so a project can do the same
 /// without the editor. Files already in `out` are replaced, never deleted.
 pub fn build_game(project: &crate::Project, out: &Path) -> Result<BuiltGame, BuildError> {
+    build_game_with(project, out, &Cargo::default())
+}
+
+fn build_game_with(
+    project: &crate::Project,
+    out: &Path,
+    cargo: &Cargo,
+) -> Result<BuiltGame, BuildError> {
     let root = project.root.as_path();
     let scenes = project.main_scene.parent().unwrap_or(Path::new(""));
     let folders: Vec<&Path> = [project.assets.as_path(), scenes]
@@ -171,23 +261,14 @@ pub fn build_game(project: &crate::Project, out: &Path) -> Result<BuiltGame, Bui
             return Err(format!("build into a new folder, not {}", target.display()).into());
         }
     }
-    let output = std::process::Command::new(cargo())
-        .args(["build", "--release", "--message-format=json"])
-        .current_dir(root)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("cargo could not start: {e}"))?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() {
+    let output = cargo.run(root, &["build", "--release", "--message-format=json"])?;
+    let text = output.out_text();
+    if !output.success() {
         let problems: Vec<_> = parse_messages(root, &text)
             .into_iter()
             .filter(|p| p.diagnostic.severity == Severity::Error)
             .collect();
-        let error = String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .find(|l| l.starts_with("error"))
-            .unwrap_or("cargo build --release failed")
-            .to_owned();
+        let error = first_error(&output).unwrap_or("cargo build --release failed".into());
         return Err(BuildError {
             message: problems.first().map_or(error, |p| {
                 format!(
@@ -324,27 +405,23 @@ pub fn parse_messages(root: &Path, text: &str) -> Vec<Problem> {
 /// Formats a Rust file's buffer with rustfmt (edition 2024), as one
 /// undoable edit that only touches the changed lines.
 pub fn format_file(file: &mut CodeEditor) -> Result<bool, String> {
-    use std::io::Write;
-    let mut child = std::process::Command::new("rustfmt")
+    let mut rustfmt = Command::new("rustfmt");
+    rustfmt
         .args(["--edition", "2024", "--emit", "stdout", "--quiet"])
-        .current_dir(file.path.parent().unwrap_or(Path::new(".")))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
+        .current_dir(file.path.parent().unwrap_or(Path::new(".")));
+    // Saving waits for this, so it may not take for ever.
+    let out = Run::new(rustfmt)
+        .input(file.text())
+        .time_limit(std::time::Duration::from_secs(20))
+        .run()
         .map_err(|e| {
             format!("rustfmt could not start ({e}); install it with `rustup component add rustfmt`")
         })?;
-    let text = file.text();
-    child
-        .stdin
-        .take()
-        .expect("piped")
-        .write_all(text.as_bytes())
-        .map_err(|e| e.to_string())?;
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
+    if out.ended != Ended::Exited || out.cut {
+        return Err(format!("rustfmt {out}"));
+    }
+    if !out.success() {
+        let err = out.err_text();
         return Err(format!(
             "rustfmt: {}",
             err.lines()
@@ -352,8 +429,7 @@ pub fn format_file(file: &mut CodeEditor) -> Result<bool, String> {
                 .unwrap_or("the file does not parse")
         ));
     }
-    let formatted = String::from_utf8_lossy(&out.stdout).into_owned();
-    Ok(file.set_text(&formatted))
+    Ok(file.set_text(&out.out_text()))
 }
 
 fn info(name: &str, description: &str, args: Value) -> ActionInfo {
@@ -417,6 +493,19 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
     )?;
     editor.register_action(
         info(
+            "build.stop",
+            "Stops the cargo check or game build that runs in the background",
+            json!({"type": "object"}),
+        ),
+        |editor, _| {
+            let ws: &mut CodeWorkspace = workspace(editor);
+            let build = ws.build.as_ref().ok_or("nothing is being built")?;
+            build.stop();
+            Ok(Value::Null)
+        },
+    )?;
+    editor.register_action(
+        info(
             "code.format",
             "Formats a Rust file with rustfmt (one undoable edit)",
             json!({"type": "object", "properties": {"path": {"type": "string"}}}),
@@ -451,5 +540,52 @@ mod tests {
         assert_eq!(p[0].path, PathBuf::from("/p/game/src/lib.rs"));
         assert_eq!(p[0].diagnostic.start, Pos::new(2, 4));
         assert_eq!(p[0].diagnostic.message, "cannot find value `x`: not found");
+    }
+
+    /// Cargo waits for the project's build script, which never ends.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stopping_a_check_stops_cargo_and_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| std::fs::write(dir.path().join(file), text).unwrap();
+        write(
+            "Cargo.toml",
+            "[package]\nname = \"slow\"\nedition = \"2024\"\n[lib]\npath = \"lib.rs\"\n",
+        );
+        write("lib.rs", "");
+        write(
+            "build.rs",
+            r#"fn main() {
+                std::fs::write("pid.new", std::process::id().to_string()).unwrap();
+                std::fs::rename("pid.new", "pid").unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(1000));
+            }"#,
+        );
+        let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !done() {
+                assert!(std::time::Instant::now() < until, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        for drop_it in [false, true] {
+            let pid = dir.path().join("pid");
+            let _ = std::fs::remove_file(&pid);
+            let mut check = CargoCheck::start(dir.path());
+            wait_for("the build script did not start", &|| pid.exists());
+            let running = format!("/proc/{}/stat", std::fs::read_to_string(&pid).unwrap());
+            assert!(Path::new(&running).exists());
+            assert!(check.progress().unwrap().contains("slow"));
+            if drop_it {
+                drop(check);
+            } else {
+                check.stop();
+                assert_eq!(check.wait().1, "cargo check: cargo was cancelled");
+            }
+            wait_for("the build script still runs", &|| {
+                // Ended, or a zombie nobody has waited for yet.
+                std::fs::read_to_string(&running).map_or(true, |s| s.contains(") Z "))
+            });
+        }
     }
 }

@@ -1,0 +1,678 @@
+//! Saving the user's own files: a failed save leaves the old contents, the
+//! file stays what it was (permissions, owner, links), and changes made by
+//! other programs are noticed instead of overwritten.
+use serde::{Deserialize, Serialize};
+use siphasher::sip128::{Hasher128, SipHasher13};
+use std::{
+    fmt, fs,
+    hash::Hasher,
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+/// Which contents a file had: its length and a checksum. The same contents
+/// give the same version in every run, so it can be stored.
+///
+/// It notices accidents, not forgeries: the checksum is not a cryptographic
+/// one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FileVersion {
+    len: u64,
+    checksum: String,
+}
+
+impl FileVersion {
+    /// The version of a file with these contents.
+    pub fn of(bytes: &[u8]) -> Self {
+        let mut hasher = SipHasher13::new();
+        hasher.write(bytes);
+        Self::from_hash(bytes.len() as u64, &hasher)
+    }
+
+    /// The version of a file now, read piece by piece; `None` when there is
+    /// no file.
+    pub fn read(path: &Path) -> io::Result<Option<Self>> {
+        let mut file = match open_regular(path) {
+            Ok((file, _)) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut hasher = SipHasher13::new();
+        let mut buffer = vec![0; 64 * 1024];
+        let mut len = 0;
+        loop {
+            match file.read(&mut buffer) {
+                Ok(0) => return Ok(Some(Self::from_hash(len, &hasher))),
+                Ok(n) => {
+                    hasher.write(&buffer[..n]);
+                    len += n as u64;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn from_hash(len: u64, hasher: &SipHasher13) -> Self {
+        Self {
+            len,
+            checksum: format!("{:032x}", hasher.finish128().as_u128()),
+        }
+    }
+
+    /// The length of the contents in bytes.
+    #[expect(clippy::len_without_is_empty, reason = "it is not a collection")]
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+}
+
+/// Opens a file for reading if it is an ordinary one. This never waits, as
+/// opening a pipe would.
+fn open_regular(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other(format!(
+            "{} is not an ordinary file",
+            path.display()
+        )));
+    }
+    Ok((file, meta))
+}
+
+/// What a file must look like for [`save_file`] to write it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Expect {
+    /// Anything: what is there is replaced.
+    #[default]
+    Anything,
+    /// There is no such file yet.
+    Missing,
+    /// The contents the program last read or wrote.
+    Version(FileVersion),
+}
+
+impl From<Option<FileVersion>> for Expect {
+    /// `None`, as [`FileVersion::read`] gives it, means there is no file.
+    fn from(version: Option<FileVersion>) -> Self {
+        version.map_or(Self::Missing, Self::Version)
+    }
+}
+
+/// How [`save_file`] saves.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SaveOptions {
+    pub expect: Expect,
+    /// Also replace a file that the user has marked read-only. Ask first.
+    pub replace_read_only: bool,
+    /// Keep the previous contents beside the file, with `~` after its name.
+    pub backup: bool,
+}
+
+/// Why a file was not saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveProblem {
+    /// Another program changed the file.
+    Changed,
+    /// Another program deleted the file.
+    Removed,
+    /// A file is there that was not there before.
+    Exists,
+    /// The file is marked read-only; see [`SaveOptions::replace_read_only`].
+    ReadOnly,
+    /// The user may not write there.
+    NotAllowed,
+    /// Anything else, such as a full disk.
+    Failed,
+}
+
+/// A save that did not happen. The file has its old contents, unless the
+/// message says otherwise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveError {
+    pub problem: SaveProblem,
+    pub message: String,
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+fn error(path: &Path, problem: SaveProblem, what: impl fmt::Display) -> SaveError {
+    SaveError {
+        problem,
+        message: format!("{}: {what}", path.display()),
+    }
+}
+
+fn io_error(path: &Path, e: &io::Error) -> SaveError {
+    if e.kind() == io::ErrorKind::PermissionDenied {
+        error(path, SaveProblem::NotAllowed, "not allowed to write here")
+    } else {
+        error(path, SaveProblem::Failed, e)
+    }
+}
+
+/// Saves `bytes` as the file at `path`, and gives its new version.
+///
+/// - The new contents are written beside the file and then take its place,
+///   so a full disk or a crash leaves the old contents.
+/// - Permissions, owner and extended attributes stay. A symbolic link is
+///   followed. A file with several hard links keeps them; it has to be
+///   written in place, and a copy of the old contents is kept beside it
+///   until that is done.
+/// - [`SaveOptions::expect`] refuses to overwrite what another program wrote
+///   since. It is checked right before the file is replaced.
+///
+/// Missing folders are made.
+pub fn save_file(
+    path: &Path,
+    bytes: &[u8],
+    options: &SaveOptions,
+) -> Result<FileVersion, SaveError> {
+    let path = &follow_links(path).map_err(|e| io_error(path, &e))?;
+    let fail = |e: io::Error| io_error(path, &e);
+    let folder = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(folder).map_err(fail)?;
+    let old = match fs::metadata(path) {
+        Ok(meta) if !meta.is_file() => {
+            return Err(error(path, SaveProblem::Failed, "not an ordinary file"));
+        }
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return write_new(path, folder, bytes, &options.expect);
+        }
+        Err(e) => return Err(fail(e)),
+    };
+    if !may_write(path, &old) {
+        if !owned(&old) {
+            return Err(error(
+                path,
+                SaveProblem::NotAllowed,
+                "not allowed to write here",
+            ));
+        }
+        if !options.replace_read_only {
+            return Err(error(
+                path,
+                SaveProblem::ReadOnly,
+                "the file is marked read-only",
+            ));
+        }
+    }
+    check(path, &options.expect)?;
+    if options.backup {
+        copy_beside(path, folder, &backup_path(path), &old).map_err(fail)?;
+    }
+    if links(&old) == 1
+        && let Some(done) = replace(path, folder, bytes, &old, &options.expect)?
+    {
+        return Ok(done);
+    }
+    write_in_place(path, folder, bytes, &options.expect, &old)
+}
+
+/// Where a path leads after its links. The file itself may be missing.
+fn follow_links(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    // The number of links Linux follows.
+    for _ in 0..40 {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let to = fs::read_link(&path)?;
+                path = path.parent().unwrap_or(Path::new("")).join(to);
+            }
+            _ => return Ok(path),
+        }
+    }
+    Err(io::Error::other("too many links lead to each other"))
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push("~");
+    path.with_file_name(name)
+}
+
+fn check(path: &Path, expect: &Expect) -> Result<(), SaveError> {
+    let changed = || {
+        error(
+            path,
+            SaveProblem::Changed,
+            "another program changed the file",
+        )
+    };
+    match expect {
+        Expect::Anything => Ok(()),
+        Expect::Missing if fs::symlink_metadata(path).is_ok() => Err(error(
+            path,
+            SaveProblem::Exists,
+            "there is a file with this name now",
+        )),
+        Expect::Missing => Ok(()),
+        Expect::Version(expected) => {
+            // Another length needs no reading.
+            if fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() != expected.len) {
+                return Err(changed());
+            }
+            match FileVersion::read(path).map_err(|e| io_error(path, &e))? {
+                None => Err(error(
+                    path,
+                    SaveProblem::Removed,
+                    "another program deleted the file",
+                )),
+                Some(now) if now != *expected => Err(changed()),
+                Some(_) => Ok(()),
+            }
+        }
+    }
+}
+
+fn write_new(
+    path: &Path,
+    folder: &Path,
+    bytes: &[u8],
+    expect: &Expect,
+) -> Result<FileVersion, SaveError> {
+    let fail = |e: io::Error| io_error(path, &e);
+    check(path, expect)?;
+    // Temporary files are private; a new document gets the usual
+    // permissions, less what the user's mask takes away.
+    #[cfg(unix)]
+    let new = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666))
+        .tempfile_in(folder);
+    #[cfg(not(unix))]
+    let new = tempfile::NamedTempFile::new_in(folder);
+    let mut new = new.map_err(fail)?;
+    new.write_all(bytes).map_err(fail)?;
+    new.as_file().sync_all().map_err(fail)?;
+    if *expect == Expect::Anything {
+        new.persist(path).map_err(|e| fail(e.error))?;
+    } else {
+        new.persist_noclobber(path).map_err(|e| {
+            if e.error.kind() == io::ErrorKind::AlreadyExists {
+                error(
+                    path,
+                    SaveProblem::Exists,
+                    "there is a file with this name now",
+                )
+            } else {
+                fail(e.error)
+            }
+        })?;
+    }
+    sync_folder(folder);
+    Ok(FileVersion::of(bytes))
+}
+
+/// Puts a new file in the old one's place. `None` when the new file could
+/// not get everything the old one has, or the folder takes no new files.
+fn replace(
+    path: &Path,
+    folder: &Path,
+    bytes: &[u8],
+    old: &fs::Metadata,
+    expect: &Expect,
+) -> Result<Option<FileVersion>, SaveError> {
+    let fail = |e: io::Error| io_error(path, &e);
+    let mut new = match tempfile::NamedTempFile::new_in(folder) {
+        Ok(new) => new,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(None),
+        Err(e) => return Err(fail(e)),
+    };
+    if !take_after(path, old, new.as_file()).map_err(fail)? {
+        return Ok(None);
+    }
+    new.write_all(bytes).map_err(fail)?;
+    new.as_file().sync_all().map_err(fail)?;
+    check(path, expect)?;
+    // Windows does not replace a read-only file.
+    #[cfg(windows)]
+    let _ = set_writable(path, old);
+    let placed = new.persist(path);
+    #[cfg(windows)]
+    let _ = fs::set_permissions(path, old.permissions());
+    placed.map_err(|e| fail(e.error))?;
+    sync_folder(folder);
+    Ok(Some(FileVersion::of(bytes)))
+}
+
+/// Overwrites the file itself. The old contents wait beside it (or among the
+/// temporary files, where the folder takes no new ones) until that is done.
+fn write_in_place(
+    path: &Path,
+    folder: &Path,
+    bytes: &[u8],
+    expect: &Expect,
+    old: &fs::Metadata,
+) -> Result<FileVersion, SaveError> {
+    let fail = |e: io::Error| io_error(path, &e);
+    let unlocked = !may_write(path, old);
+    if unlocked {
+        set_writable(path, old).map_err(fail)?;
+    }
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(fail)?;
+        let mut kept = tempfile::NamedTempFile::new_in(folder)
+            .or_else(|_| tempfile::NamedTempFile::new())
+            .map_err(fail)?;
+        io::copy(&mut file, &mut kept).map_err(fail)?;
+        kept.as_file().sync_all().map_err(fail)?;
+        check(path, expect)?;
+        let write = overwrite(&mut file, &mut { bytes });
+        let Err(e) = write else { return Ok(()) };
+        let restored = kept
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| overwrite(&mut file, &mut kept));
+        match restored {
+            Ok(()) => Err(fail(e)),
+            Err(_) => {
+                let place = kept.keep().map(|(_, at)| at.display().to_string());
+                Err(error(
+                    path,
+                    SaveProblem::Failed,
+                    match place {
+                        Ok(at) => format!("{e}. The old contents are in {at}"),
+                        Err(lost) => format!("{e}, and the old contents are lost: {lost}"),
+                    },
+                ))
+            }
+        }
+    })();
+    if unlocked {
+        let _ = fs::set_permissions(path, old.permissions());
+    }
+    result.map(|()| FileVersion::of(bytes))
+}
+
+fn overwrite(file: &mut fs::File, from: &mut impl Read) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    file.set_len(0)?;
+    io::copy(from, file)?;
+    file.sync_all()
+}
+
+/// Copies the file to `to` in one step. A link at `to` is replaced, not
+/// followed.
+fn copy_beside(path: &Path, folder: &Path, to: &Path, old: &fs::Metadata) -> io::Result<()> {
+    let mut copy = tempfile::NamedTempFile::new_in(folder)?;
+    io::copy(&mut fs::File::open(path)?, &mut copy)?;
+    copy.as_file().set_permissions(old.permissions())?;
+    copy.as_file().sync_all()?;
+    copy.persist(to).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// Makes the change of names itself last through a power cut.
+fn sync_folder(folder: &Path) {
+    #[cfg(unix)]
+    if let Ok(folder) = fs::File::open(folder) {
+        let _ = folder.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = folder;
+}
+
+fn set_writable(path: &Path, old: &fs::Metadata) -> io::Result<()> {
+    let mut permissions = old.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(permissions.mode() | 0o200);
+    }
+    #[cfg(not(unix))]
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "there are no groups to open it to here"
+    )]
+    permissions.set_readonly(false);
+    fs::set_permissions(path, permissions)
+}
+
+#[cfg(unix)]
+fn may_write(path: &Path, _meta: &fs::Metadata) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` ends with a zero byte and lives through the call.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+}
+#[cfg(not(unix))]
+fn may_write(_path: &Path, meta: &fs::Metadata) -> bool {
+    !meta.permissions().readonly()
+}
+
+#[cfg(unix)]
+fn owned(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: `geteuid` only returns a number.
+    meta.uid() == unsafe { libc::geteuid() }
+}
+#[cfg(not(unix))]
+fn owned(_meta: &fs::Metadata) -> bool {
+    true
+}
+
+#[cfg(unix)]
+fn links(meta: &fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::nlink(meta)
+}
+#[cfg(not(unix))]
+fn links(_meta: &fs::Metadata) -> u64 {
+    1
+}
+
+/// Gives `new` the owner, permissions and attributes of the old file.
+/// `false` when it cannot have all of them.
+fn take_after(path: &Path, old: &fs::Metadata, new: &fs::File) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let made = new.metadata()?;
+        if (old.uid(), old.gid()) != (made.uid(), made.gid())
+            && std::os::unix::fs::fchown(new, Some(old.uid()), Some(old.gid())).is_err()
+        {
+            return Ok(false);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if !copy_attributes(path, new) {
+        return Ok(false);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = path;
+    // Last: a change of owner can take permissions away. On Windows the
+    // read-only mark would stop the replacing, so it is set after that.
+    #[cfg(not(windows))]
+    new.set_permissions(old.permissions())?;
+    #[cfg(windows)]
+    let _ = (old, new);
+    Ok(true)
+}
+
+/// Extended attributes: access lists, security labels, the user's own.
+#[cfg(target_os = "linux")]
+fn copy_attributes(from: &Path, to: &fs::File) -> bool {
+    use std::{
+        ffi::CString,
+        os::{fd::AsRawFd, unix::ffi::OsStrExt},
+        ptr::null_mut,
+    };
+    let Ok(from) = CString::new(from.as_os_str().as_bytes()) else {
+        return true;
+    };
+    // SAFETY, for every call here: the names end with a zero byte, and each
+    // buffer is as long as the length given with it.
+    let size = unsafe { libc::listxattr(from.as_ptr(), null_mut(), 0) };
+    let Ok(size @ 1..) = usize::try_from(size) else {
+        return true;
+    };
+    let mut names = vec![0u8; size];
+    let size = unsafe { libc::listxattr(from.as_ptr(), names.as_mut_ptr().cast(), size) };
+    names.truncate(usize::try_from(size).unwrap_or(0));
+    for name in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+        let Ok(name) = CString::new(name) else {
+            continue;
+        };
+        let size = unsafe { libc::getxattr(from.as_ptr(), name.as_ptr(), null_mut(), 0) };
+        let Ok(size) = usize::try_from(size) else {
+            continue;
+        };
+        let mut value = vec![0u8; size];
+        let size = unsafe {
+            libc::getxattr(
+                from.as_ptr(),
+                name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        let Ok(size) = usize::try_from(size) else {
+            continue;
+        };
+        let set = unsafe {
+            libc::fsetxattr(
+                to.as_raw_fd(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                size,
+                0,
+            )
+        };
+        if set != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// What [`FileWatch::check`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileChange {
+    /// The contents are others than before.
+    Changed,
+    /// The file is gone.
+    Removed,
+}
+
+/// Notices when another program changes a file. Checking is cheap enough for
+/// many files a second: the contents are only read again when the file's
+/// time or size changed, and a file written with the same contents counts as
+/// unchanged.
+#[derive(Clone, Debug)]
+pub struct FileWatch {
+    path: PathBuf,
+    seen: Option<Seen>,
+    version: Option<FileVersion>,
+}
+
+impl FileWatch {
+    /// Watches from what the file holds now. A missing file can be watched
+    /// too: that it appears is a change.
+    pub fn new(path: impl Into<PathBuf>) -> io::Result<Self> {
+        let path = path.into();
+        let seen = seen(&path);
+        let version = FileVersion::read(&path)?;
+        Ok(Self {
+            path,
+            seen,
+            version,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The contents last seen or saved, for [`SaveOptions::expect`]; `None`
+    /// when there was no file.
+    pub fn version(&self) -> Option<&FileVersion> {
+        self.version.as_ref()
+    }
+
+    /// What changed since the last call. Each change is told once.
+    pub fn check(&mut self) -> io::Result<Option<FileChange>> {
+        let seen = seen(&self.path);
+        if seen == self.seen && seen.is_some() == self.version.is_some() {
+            return Ok(None);
+        }
+        let version = FileVersion::read(&self.path)?;
+        self.seen = seen;
+        if version == self.version {
+            return Ok(None);
+        }
+        self.version = version;
+        Ok(Some(match self.version {
+            Some(_) => FileChange::Changed,
+            None => FileChange::Removed,
+        }))
+    }
+
+    /// Saves over the contents last seen (whatever `options` expects), so a
+    /// change by another program is refused. The new contents are not
+    /// reported as a change.
+    pub fn save(&mut self, bytes: &[u8], options: &SaveOptions) -> Result<(), SaveError> {
+        self.save_expecting(bytes, options, self.version.clone().into())
+    }
+
+    /// Saves over whatever is there.
+    pub fn overwrite(&mut self, bytes: &[u8], options: &SaveOptions) -> Result<(), SaveError> {
+        self.save_expecting(bytes, options, Expect::Anything)
+    }
+
+    fn save_expecting(
+        &mut self,
+        bytes: &[u8],
+        options: &SaveOptions,
+        expect: Expect,
+    ) -> Result<(), SaveError> {
+        let options = SaveOptions {
+            expect,
+            ..options.clone()
+        };
+        self.version = Some(save_file(&self.path, bytes, &options)?);
+        self.seen = seen(&self.path);
+        Ok(())
+    }
+}
+
+/// What changes when a file is written: its time, its length and, on Unix,
+/// which file it is.
+type Seen = (SystemTime, u64, u64);
+
+fn seen(path: &Path) -> Option<Seen> {
+    let meta = fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let id = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let id = 0;
+    Some((
+        meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+        meta.len(),
+        id,
+    ))
+}

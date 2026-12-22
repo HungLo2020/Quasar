@@ -1056,13 +1056,7 @@ impl Editor {
                     .map(|p| self.resolve(&p))
                     .or_else(|| self.state.scene_path.clone())
                     .ok_or("the scene has no file yet; give a path")?;
-                if let Some(dir) = path.parent()
-                    && !dir.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                }
-                std::fs::write(&path, self.scene().to_text())
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                crate::docs::save(&path, self.scene().to_text().as_bytes())?;
                 // Saved: this editor's copy (under the old name too, if
                 // the scene had none) and any offered copy are moot.
                 self.scene_recovery = None;
@@ -1213,8 +1207,7 @@ impl Editor {
                 let mut references: usize = 0;
                 let files = rewrites.len();
                 for (_, target, scene, n) in rewrites {
-                    std::fs::write(&target, scene.to_text())
-                        .map_err(|e| format!("{}: {e}", target.display()))?;
+                    crate::docs::save(&target, scene.to_text().as_bytes())?;
                     references += n;
                 }
                 let commands = refs::rename_commands(self.scene(), &from, &to);

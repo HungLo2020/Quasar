@@ -23,6 +23,8 @@ shows the pictures and the progress bar.
 | A progress bar and a cancel button | [Job progress](jobs.md#progress) |
 | A text or code editor, or a terminal | [Text editors and terminals](text-editors.md) |
 | The desktop's file picker | [`quasar_desktop::Picker`](#file-pickers) |
+| To save the person's files without losing any | [`quasar_storage::save_file`](#saving-the-persons-files) |
+| To run other programs, with their output | [`quasar_process::Run`](#running-other-programs) |
 
 ## Dark, light and the accent colour
 
@@ -195,6 +197,73 @@ yourself if it is missing.
 - `QUASAR_PICKER_ANSWERS=answers.txt` does it for a finished program: one line
   for each question, tabs between several paths, an empty line to cancel. Lines
   can be added while the program runs.
+
+## Saving the person's files
+
+A program's own settings can be written with `write_json`. A document belongs to
+the person, so more has to stay as it was:
+
+```rust
+use quasar_storage::{FileWatch, SaveOptions, SaveProblem};
+
+let mut file = FileWatch::new(&path)?;
+let text = std::fs::read(&path)?;
+// About once a second, or when the window gets the focus:
+if file.check()?.is_some() {
+    // Another program changed or deleted the file.
+}
+match file.save(&new_text, &SaveOptions::default()) {
+    Ok(()) => {}
+    Err(e) if e.problem == SaveProblem::Changed => {
+        // Ask: `file.overwrite(..)` keeps the program's text.
+    }
+    Err(e) => eprintln!("{e}"),
+}
+```
+
+- A failed save, for example on a full disk, leaves the old contents.
+- Permissions, owner and extended attributes stay, and links are followed.
+- What another program wrote in the meantime is not overwritten.
+- `SaveOptions` can keep a backup (`notes.txt~`) and, after asking, replace a
+  file that is marked read-only.
+- `SaveError::problem` says why it did not work: changed, removed, read-only, not
+  allowed, or failed.
+
+`save_file` does one save without watching. A file with several hard links is
+written in place, which is the one case where a power cut can leave it half
+written; a copy of the old contents then lies beside it.
+
+## Running other programs
+
+```rust
+use quasar_process::{Ended, Run};
+use std::{process::Command, time::Duration};
+
+let mut git = Command::new("git");
+git.args(["clone", "--progress", url]).current_dir(&folder);
+let clone = Run::new(git)
+    .time_limit(Duration::from_secs(600))
+    .on_line(move |_stream, line| { let _ = lines.send(line.to_owned()); })
+    .on_end(move || wake.wake())
+    .start()?;
+
+// On the cancel button:
+clone.stopper().stop();
+// Later:
+if let Some(done) = clone.finished() {
+    match done.ended {
+        Ended::Exited if done.success() => {}
+        _ => eprintln!("git {done}: {}", done.err_text()),
+    }
+}
+```
+
+- `start` returns at once; `run` waits for the end.
+- Cancelling, the time limit and dropping a running program stop everything it
+  started, not only the first process.
+- `input` gives it something to read. The output is kept too, up to a limit.
+- `find_program` finds a program without ever running one from the folder that
+  happens to be open.
 
 ## Drawing only when needed
 

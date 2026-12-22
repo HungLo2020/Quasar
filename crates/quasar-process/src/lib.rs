@@ -1,4 +1,7 @@
 #![doc = include_str!("../README.md")]
+mod run;
+pub use run::{Ended, Finished, Run, Running, Stopper, Stream};
+
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},

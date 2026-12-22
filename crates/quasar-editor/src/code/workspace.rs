@@ -135,6 +135,8 @@ pub struct CodeWorkspace {
     /// The last `cargo check` (running, or its summary).
     pub build_status: String,
     pub build: Option<super::build::CargoCheck>,
+    /// When the open files were last looked at on disk.
+    files_checked: Option<std::time::Instant>,
     /// `format_on_save` from quasar.toml.
     pub format_on_save: bool,
 }
@@ -173,6 +175,7 @@ impl CodeWorkspace {
             revision: 0,
             build_status: String::new(),
             build: None,
+            files_checked: None,
             format_on_save: false,
         }
     }
@@ -321,16 +324,23 @@ impl CodeWorkspace {
     }
 
     pub fn save(&mut self, i: usize) -> Result<(), String> {
+        self.save_with(i, false)
+    }
+
+    /// [`Self::save`]; with `force`, also over changes by other programs.
+    pub fn save_with(&mut self, i: usize, force: bool) -> Result<(), String> {
         if self.format_on_save && self.files[i].language() == Language::RUST {
             // Formatting failures (a syntax error) never block saving.
             let _ = super::build::format_file(&mut self.files[i]);
         }
-        self.files[i].save()?;
+        let saved = self.files[i].save(force);
+        // A refusal shows in the panel too.
+        self.touch();
+        saved?;
         if let Some(lsp) = &mut self.lsp {
             let f = &self.files[i];
             lsp.client.saved(&f.path, f.document());
         }
-        self.touch();
         Ok(())
     }
 
@@ -597,10 +607,18 @@ impl CodeWorkspace {
         (e, w)
     }
 
-    /// Polls background work: language server messages, `cargo check`.
-    /// Returns whether anything changed.
+    /// Polls background work: language server messages, `cargo check` and,
+    /// once a second, files changed by other programs. Returns whether
+    /// anything changed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        if self
+            .files_checked
+            .is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0)
+        {
+            changed = !self.reload_changed().is_empty();
+            self.files_checked = Some(std::time::Instant::now());
+        }
         if let Some(build) = &mut self.build
             && let Some(result) = build.poll()
         {
@@ -608,6 +626,9 @@ impl CodeWorkspace {
             let (problems, summary) = result;
             self.build_status = summary;
             self.set_problems(problems, "cargo");
+            changed = true;
+        } else if let Some(line) = self.build.as_mut().and_then(|b| b.progress()) {
+            self.build_status = format!("cargo: {line}");
             changed = true;
         }
         if self.lsp.is_some() {
@@ -737,15 +758,29 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
     add(
         info(
             "code.save",
-            "Saves a file (all changed files with all=true)",
-            json!({"type": "object", "properties": {"path": path_arg(), "all": {"type": "boolean"}}}),
+            "Saves a file (all changed files with all=true). Refuses a file that another program changed since it was opened unless force",
+            json!({"type": "object", "properties": {"path": path_arg(), "all": {"type": "boolean"}, "force": {"type": "boolean"}}}),
         ),
         |ws, args| {
             if args["all"].as_bool().unwrap_or(false) {
                 return Ok(json!({"saved": ws.save_all()?}));
             }
             let i = target(ws, args)?;
-            ws.save(i)?;
+            ws.save_with(i, args["force"].as_bool().unwrap_or(false))?;
+            Ok(file_state(ws, i))
+        },
+    )?;
+    add(
+        info(
+            "code.reload",
+            "Takes a file's text from disk again, also over unsaved edits (as one undoable edit)",
+            json!({"type": "object", "properties": {"path": path_arg()}}),
+        ),
+        |ws, args| {
+            let i = target(ws, args)?;
+            ws.files[i].reload()?;
+            ws.sync_lsp(i);
+            ws.touch();
             Ok(file_state(ws, i))
         },
     )?;
@@ -1055,5 +1090,39 @@ mod tests {
         let tree = ws.tree();
         assert!(tree.iter().any(|(p, _, dir, _)| p == "game/src" && *dir));
         assert!(!tree.iter().any(|(p, ..)| p.starts_with("target")));
+    }
+
+    #[test]
+    fn changes_by_other_programs_are_taken_or_asked_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, "one\n").unwrap();
+        let mut ws = CodeWorkspace::new(dir.path());
+        let i = ws.open("a.rs").unwrap();
+        std::fs::write(&path, "two, theirs\n").unwrap();
+        assert!(ws.poll(), "nothing to lose, so the new text shows");
+        assert_eq!(ws.files[i].text(), "two, theirs\n");
+        assert!(!ws.files[i].is_dirty());
+
+        let typed = || TextCommand::Type { text: "x".into() };
+        ws.edit(i, typed());
+        std::fs::write(&path, "three\n").unwrap();
+        assert!(ws.reload_changed().is_empty());
+        let refused = ws.save(i).unwrap_err();
+        assert!(refused.contains("code.reload"), "{refused}");
+        assert!(ws.files[i].conflict() && ws.files[i].is_dirty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "three\n");
+        ws.save_with(i, true).unwrap();
+        assert!(!ws.files[i].conflict());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two, theirsx\n");
+
+        ws.edit(i, typed());
+        std::fs::write(&path, "four\n").unwrap();
+        assert!(ws.save(i).is_err());
+        ws.files[i].reload().unwrap();
+        assert!(!ws.files[i].conflict() && !ws.files[i].is_dirty());
+        assert_eq!(ws.files[i].text(), "four\n");
+        ws.edit(i, TextCommand::Undo);
+        assert_eq!(ws.files[i].text(), "two, theirsxx\n", "nothing is lost");
     }
 }

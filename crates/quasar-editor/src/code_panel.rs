@@ -561,6 +561,12 @@ impl CodePanels {
         );
         let (errors, warnings) = ws.error_count();
         let problems = format!("Problems {errors}/{warnings}");
+        // Another program changed the file under unsaved edits.
+        let choices = [
+            ("Keep mine", req("code.save", json!({"force": true}))),
+            ("Take the file's", req("code.reload", json!({}))),
+        ];
+        let conflict = ws.active_file().is_some_and(|f| f.conflict());
         for (text, request) in [
             (
                 "Files",
@@ -586,7 +592,10 @@ impl CodePanels {
             ("Check", req("build.check", json!({}))),
             ("Format", req("code.format", json!({}))),
             ("Save", req("code.save", json!({}))),
-        ] {
+        ]
+        .into_iter()
+        .chain(choices.into_iter().filter(|_| conflict))
+        {
             let a = cmd(request);
             let b = add(
                 ui,
