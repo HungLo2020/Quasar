@@ -70,6 +70,18 @@ At speed it steers less far than asked, no further than the wheels can hold.
 `WheelState` tells what a wheel stands on, where, how fast it turns and how much
 it slides (`slip`), which is what sounds, dust and tracks need.
 
+## Tracks
+
+With `"tracks": true` a `Vehicle` runs on tracks, like a tank or a digger. Put a
+row of wheels along each side; all wheels of a side turn together. `throttle`
+and `steer` work as before: it steers by turning one side faster than the other,
+and turns on the spot without throttle. `drives`, `steers` and `brakes` of its
+wheels do nothing then.
+
+Tracks slide sideways to turn. If it turns too slowly, lower
+`track_side_grip` or raise `acceleration`. A short, wide vehicle turns more easily
+than a long, narrow one.
+
 ## Getting in and out
 
 Insert `Sitting(seat)` on a character to get in, and remove it to get out:
@@ -95,11 +107,44 @@ stays behind it, looks at it and keeps out of walls and the ground. `distance`,
 Parked vehicles fall asleep and cost next to nothing; one that drives costs
 about a hundredth of a millisecond in a tick.
 
+## In a physics world of your own
+
+A game that keeps its own bodies, rather than entities, uses the same code
+directly. `quasar_physics::vehicle3` (feature `dim3`) needs a rapier world, a
+body and a list of wheels:
+
+```rust,ignore
+use quasar_physics::vehicle3::{Controls, Setup, Vehicle, Wheel};
+
+let mut truck = Vehicle::new(Setup::default(), vec![
+    Wheel { at: Vector::new(-1.0, -0.4, -1.4), steers: 30.0, ..Wheel::default() },
+    // ...
+]);
+
+// Before each step of the world:
+let controls = Controls::wheels(throttle, steer, brake);
+truck.drive(&mut world, body, controls, QueryFilter::default(), dt);
+world.step_fixed();
+```
+
+- `Controls::tracks(left, right, brake)` drives each side on its own, from -1 to
+  1.
+- `Wheel::turn` is how a wheel is mounted: its spring goes along +Y and it rolls
+  to -Z.
+- `Wheel::state` tells which collider it stands on, where, how far its spring is
+  pressed in, how fast it turns, how far it is steered and how much it slides.
+  `Wheel::pose` is where to draw it.
+- The filter says what wheels can stand on. They never stand on the body itself;
+  give a predicate to pass over other parts of the vehicle.
+- Things that a wheel stands on are pushed back, so a car can drive on a raft.
+- `Vehicle` holds everything that carries over from step to step. Clone it, or
+  save its `state` and those of its wheels, along with the body.
+
 ## Good to know
 
 - In [games with friends](multiplayer.md) the host moves vehicles. Send it
   how a friend steers with `add_player_input`, and set the `Vehicle` from that.
 - Saves keep where a vehicle with `Persistent` is. Who sat in it stands there
   after loading.
-- There are no gears, tank tracks or aircraft. Boats are bodies that
+- There are no gears or aircraft. Boats are bodies that
   [float](outdoor-worlds.md#water), and can have seats and a `ChaseCamera`.
