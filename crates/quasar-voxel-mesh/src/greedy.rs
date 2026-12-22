@@ -6,8 +6,9 @@
 //! per block; use [`crate::CulledModelExtractor`] when a game needs per-block
 //! quads.
 use crate::culled::tangents;
+use crate::format::{canonical_swaps, packed_uv};
 use crate::quad::{MeshSink, Quad};
-use quasar_math::Vec3;
+use quasar_math::{Vec2, Vec3};
 use quasar_voxel::{AIR, BlockCatalog, Face, Layer, Orientation, Snapshot};
 
 /// Material rules for greedy meshing.
@@ -111,15 +112,38 @@ pub struct GreedyExtractor {
 
 /// Packed per-face key: material + 1 (20 bits) | layer (4) | AO (8) | light (32).
 #[inline]
-fn key(material: u32, layer: u64, ao: [u8; 4], light: [u8; 4]) -> u64 {
-    let ao_bits =
-        u64::from(ao[0]) | u64::from(ao[1]) << 2 | u64::from(ao[2]) << 4 | u64::from(ao[3]) << 6;
+fn key(material: u32, layer: u64, ao: u8, light: [u8; 4]) -> u64 {
     let light_bits = u64::from(u32::from_le_bytes(light));
     (u64::from(material.min(GREEDY_MAX_MATERIAL)) + 1)
         | (layer & 15) << 20
-        | ao_bits << 24
+        | u64::from(ao) << 24
         | light_bits << 32
 }
+
+/// Per corner of a face (00, 10, 11, 01 along its tangents), the bits of its
+/// two side cells and its corner cell in a mask of the eight cells around the
+/// one in front: `-u +u -v +v`, then the corner cells.
+const AO_CELLS: [[u32; 3]; 4] = [[0, 2, 4], [1, 2, 5], [1, 3, 6], [0, 3, 7]];
+
+/// A face's AO key bits (2 per corner) for each mask of solid cells.
+const AO_BITS: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut mask = 0;
+    while mask < 256 {
+        let mut corner = 0;
+        while corner < 4 {
+            let [s1, s2, c] = AO_CELLS[corner];
+            let (s1, s2, c) = (mask >> s1 & 1, mask >> s2 & 1, mask >> c & 1);
+            let ao = if s1 + s2 == 2 { 0 } else { 3 - (s1 + s2 + c) };
+            table[mask] |= (ao as u8) << (2 * corner);
+            corner += 1;
+        }
+        mask += 1;
+    }
+    table
+};
+/// Fully open corners.
+const AO_OPEN: u8 = AO_BITS[0];
 
 /// Largest material ID greedy keys can carry.
 pub const GREEDY_MAX_MATERIAL: u32 = 0xf_fffe;
@@ -328,6 +352,8 @@ impl GreedyExtractor {
             let interior = ((1u64 << n) - 1) << 1;
             let du = stride[ua] as isize;
             let dv = stride[va] as isize;
+            // The cells around a front cell, in `AO_CELLS`' bit order.
+            let around = [-du, du, -dv, dv, -du - dv, du - dv, du + dv, dv - du];
             for positive in [false, true] {
                 let face = Face::from_index(axis * 2 + usize::from(positive)).unwrap();
                 let normal_step = if positive {
@@ -335,6 +361,7 @@ impl GreedyExtractor {
                 } else {
                     -(step as isize)
                 };
+                let swap = canonical_swaps(face);
                 let mut any = false;
                 for v in 0..n {
                     for u in 0..n {
@@ -371,34 +398,29 @@ impl GreedyExtractor {
                                 },
                                 None => self.materials[block as usize][face.index()],
                             };
-                            let mut ao = [3u8; 4];
+                            let mut ao = AO_OPEN;
                             let mut light = [0u8; 4];
                             if self.options.ao || self.options.light {
-                                // Corners in (u, v) order: 00, 10, 11, 01.
-                                for (corner, (su, sv)) in
-                                    [(-1isize, -1isize), (1, -1), (1, 1), (-1, 1)]
-                                        .into_iter()
-                                        .enumerate()
-                                {
-                                    let i1 = (front as isize + su * du) as usize;
-                                    let i2 = (front as isize + sv * dv) as usize;
-                                    let i3 = (front as isize + su * du + sv * dv) as usize;
-                                    let solid = |i: usize| flags[data[i] as usize] & 2 != 0;
-                                    let (s1, s2, c3) = (solid(i1), solid(i2), solid(i3));
-                                    if self.options.ao {
-                                        ao[corner] = if s1 && s2 {
-                                            0
-                                        } else {
-                                            3 - (u8::from(s1) + u8::from(s2) + u8::from(c3))
-                                        };
-                                    }
-                                    if self.options.light {
+                                let at = |offset: isize| (front as isize + offset) as usize;
+                                let around = around.map(at);
+                                let mask =
+                                    around.iter().enumerate().fold(0usize, |mask, (k, &i)| {
+                                        mask | usize::from(flags[data[i] as usize] >> 1 & 1) << k
+                                    });
+                                if self.options.ao {
+                                    ao = AO_BITS[mask];
+                                }
+                                if self.options.light {
+                                    for (light, cells) in light.iter_mut().zip(AO_CELLS) {
+                                        let solid = cells.map(|k| mask >> k & 1 != 0);
+                                        let [i1, i2, i3] = cells.map(|k| around[k as usize]);
+                                        let hidden = solid[2] || (solid[0] && solid[1]);
                                         let mut sum = (0u32, 0u32, 0u32);
                                         for (idx, blocked) in [
                                             (front, false),
-                                            (i1, s1),
-                                            (i2, s2),
-                                            (i3, c3 || (s1 && s2)),
+                                            (i1, solid[0]),
+                                            (i2, solid[1]),
+                                            (i3, hidden),
                                         ] {
                                             if !blocked {
                                                 let (b, s) = light_at(idx);
@@ -410,7 +432,7 @@ impl GreedyExtractor {
                                             }
                                         }
                                         let count = sum.2.max(1);
-                                        light[corner] = ((sum.0 / count) as u8 & 15)
+                                        *light = ((sum.0 / count) as u8 & 15)
                                             | (((sum.1 / count) as u8 & 15) << 4);
                                     }
                                 }
@@ -468,6 +490,7 @@ impl GreedyExtractor {
                                 materials.layer(block),
                                 &build_quad(
                                     face,
+                                    swap,
                                     slice as i32,
                                     u as i32,
                                     v as i32,
@@ -486,49 +509,42 @@ impl GreedyExtractor {
     }
 }
 
-fn build_quad(face: Face, slice: i32, u: i32, v: i32, w: i32, h: i32, k: u64) -> Quad {
+/// `swap`: whether the corners run clockwise ([`canonical_swaps`]).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn build_quad(face: Face, swap: bool, slice: i32, u: i32, v: i32, w: i32, h: i32, k: u64) -> Quad {
     let axis = face.axis();
     let (ua, va) = tangents(axis);
     let plane = slice as f32 + if face.is_positive() { 1.0 } else { 0.0 };
-    let corner = |cu: i32, cv: i32| {
-        let mut p = Vec3::ZERO;
-        p[axis] = plane;
-        p[ua] = cu as f32;
-        p[va] = cv as f32;
-        p
-    };
-    let mut positions = [
-        corner(u, v),
-        corner(u + w, v),
-        corner(u + w, v + h),
-        corner(u, v + h),
-    ];
-    let material = ((k & 0xf_ffff) - 1) as u32;
+    let (u, v, w, h) = (u as f32, v as f32, w as f32, h as f32);
+    let mut corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
     let mut ao = [0u8; 4];
     for (i, a) in ao.iter_mut().enumerate() {
         *a = ((k >> (24 + i * 2)) & 3) as u8;
     }
     let mut light = ((k >> 32) as u32).to_le_bytes();
-    let normal = face.normal().as_vec3();
-    if (positions[1] - positions[0])
-        .cross(positions[3] - positions[0])
-        .dot(normal)
-        < 0.0
-    {
-        positions.swap(1, 3);
+    if swap {
+        corners.swap(1, 3);
         ao.swap(1, 3);
         light.swap(1, 3);
     }
+    let mut positions = [Vec3::ZERO; 4];
+    let mut uv = [Vec2::ZERO; 4];
+    for (i, (du, dv)) in corners.into_iter().enumerate() {
+        let mut p = [0.0; 3];
+        p[axis] = plane;
+        p[ua] = u + du;
+        p[va] = v + dv;
+        positions[i] = Vec3::from_array(p);
+        uv[i] = packed_uv(face, du, dv, w, h);
+    }
     let flipped = u16::from(ao[0]) + u16::from(ao[2]) < u16::from(ao[1]) + u16::from(ao[3]);
-    let uv = positions.map(|p| {
-        crate::format::packed_uv(face, p[ua] - u as f32, p[va] - v as f32, w as f32, h as f32)
-    });
     Quad {
         positions,
-        normal,
+        normal: face.normal().as_vec3(),
         face: Some(face),
         uv,
-        material,
+        material: ((k & 0xf_ffff) - 1) as u32,
         ao,
         light,
         tint: u32::MAX,
