@@ -583,3 +583,99 @@ fn grids_in_a_world_light_and_shade_it_also_where_it_loads_later() {
     assert_eq!(land.light(lamp_now).block, 0);
     same(&land);
 }
+
+fn whole() -> Voxels {
+    let config = VoxelsConfig {
+        whole: true,
+        wait: true,
+        workers: 2,
+        ..VoxelsConfig::default()
+    };
+    Voxels::new(VoxelSetup::new(blocks(false)), config)
+}
+
+#[test]
+fn a_whole_grid_is_all_there_at_any_height() {
+    let mut ship = whole();
+    assert!(ship.is_whole() && ship.bounds().is_none());
+    // Far above and below what a streamed world could hold.
+    let (low, high) = (IVec3::new(-3, -5000, 2), IVec3::new(2, 9000, 4));
+    ship.set(low, "stone").unwrap();
+    ship.set(high, "slab").unwrap();
+    assert_eq!((ship.name(low), ship.name(high)), ("stone", "slab"));
+    let (from, to) = ship.bounds().unwrap();
+    assert!(from.cmple(low).all() && to.cmpge(high).all());
+    assert!(ship.is_loaded(IVec3::splat(1000)) && ship.is_settled());
+    // Nobody has to look for it to be drawn.
+    let reader = ship.feed().subscribe();
+    ship.mesh_all(Vec3::ZERO);
+    let shown = reader
+        .take()
+        .into_iter()
+        .filter(|(_, update)| match update {
+            MeshUpdate::Show { mesh, .. } => mesh.is_some(),
+            MeshUpdate::Remove => false,
+        });
+    let shown: Vec<IVec3> = shown.map(|(chunk, _)| chunk).collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    ship.set(low, "air").unwrap();
+    assert_eq!(ship.bounds().unwrap().0.y, high.y.div_euclid(EDGE) * EDGE);
+}
+
+#[test]
+fn light_in_a_whole_grid_crosses_its_chunks() {
+    let mut ship = whole();
+    // A lamp at the very corner of a chunk, with nothing beside it.
+    ship.set(IVec3::splat(EDGE - 1), "lamp").unwrap();
+    for (steps, side) in [
+        (1, IVec3::X),
+        (5, IVec3::Y),
+        (9, IVec3::Z),
+        (3, IVec3::NEG_X),
+    ] {
+        let light = ship.light(IVec3::splat(EDGE - 1) + side * steps);
+        assert_eq!(i32::from(light.block), 14 - steps, "{side}");
+    }
+    let reference = ship.reference_light();
+    let channel = ship.channels().block_light[0];
+    for x in 0..EDGE * 2 {
+        for y in 0..EDGE * 2 {
+            let at = IVec3::new(x, y, EDGE);
+            let level = ship.volume().get(channel, at);
+            assert_eq!(level, reference.get(channel, at), "{at}");
+        }
+    }
+    ship.set(IVec3::splat(EDGE - 1), "air").unwrap();
+    assert_eq!(ship.light(IVec3::splat(EDGE)).block, 0);
+}
+
+#[test]
+fn pieces_take_everything_of_their_cells_along() {
+    let mut ship = whole();
+    // Two halves over a chunk's edge, held together by one block.
+    ship.fill(IVec3::new(0, 0, 0), IVec3::new(9, 2, 2), "stone")
+        .unwrap();
+    ship.fill(IVec3::new(11, 0, 0), IVec3::new(24, 2, 2), "stone")
+        .unwrap();
+    ship.set(IVec3::new(10, 1, 1), "stone").unwrap();
+    ship.set(IVec3::new(4, 3, 1), "lamp").unwrap();
+    assert!(ship.split().is_empty());
+    let before = ship.copy("all", IVec3::ZERO, IVec3::new(9, 3, 2)).unwrap();
+    ship.remove(IVec3::new(10, 1, 1)).unwrap();
+    assert!(ship.is_cut());
+    let mut pieces = ship.split();
+    assert!(!ship.is_cut() && pieces.len() == 1);
+    let piece = &mut pieces[0];
+    // The smaller part went, with its lamp and its light.
+    let after = piece.copy("all", IVec3::ZERO, IVec3::new(9, 3, 2)).unwrap();
+    assert_eq!(before, after);
+    assert_eq!(piece.light(IVec3::new(4, 5, 1)).block, 12);
+    assert_eq!(ship.light(IVec3::new(4, 5, 1)).block, 0);
+    assert_eq!(ship.name(IVec3::new(0, 0, 0)), "air");
+    assert_eq!(ship.name(IVec3::new(11, 0, 0)), "stone");
+    // It can come apart again, all by itself.
+    piece
+        .fill(IVec3::new(4, 0, 0), IVec3::new(4, 3, 2), "air")
+        .unwrap();
+    assert_eq!(piece.split().len(), 1);
+}

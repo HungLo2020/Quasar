@@ -39,7 +39,7 @@
 //! however slow the game ticks.
 
 #[cfg(all(feature = "physics-3d", feature = "voxel"))]
-mod blocks;
+pub(crate) mod blocks;
 #[cfg(all(feature = "physics-3d", feature = "terrain"))]
 mod lands;
 mod models;
@@ -61,6 +61,7 @@ mod vehicles;
 
 pub use quasar_components::physics::*;
 
+pub(crate) use crate::global;
 use quasar_components::level::running_levels;
 use quasar_components::vehicle::{ChaseCamera, Seat, Vehicle, Wheel};
 use quasar_components::{
@@ -74,6 +75,9 @@ use quasar_runtime::{App, Clock, Plugin, PostTick};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+/// Finds the body that an entity is part of, and whose it is.
+type BodyOf<'a, H> = &'a dyn Fn(&World, Entity) -> Option<(Entity, H)>;
 
 #[cfg(not(any(feature = "physics-2d", feature = "physics-3d")))]
 compile_error!("the `components` feature needs `dim2` or `dim3`");
@@ -428,6 +432,12 @@ impl Physics {
         found
     }
 
+    /// The point around which a [`Body`] turns, and that its
+    /// [`Velocity`] is the speed of. None if it has no body yet.
+    pub fn center_of_mass(&self, entity: Entity) -> Option<Vec3> {
+        each!(&self.simulation, s => s.center_of_mass(entity))
+    }
+
     /// Rapier's 2D world, for what the components don't cover.
     #[cfg(feature = "physics-2d")]
     pub fn dim2(&self) -> Option<&quasar_physics::dim2::PhysicsWorld> {
@@ -488,19 +498,6 @@ impl Place {
     fn near(&self, other: &Self) -> bool {
         let room = 1e-4 * self.at.abs().max_element().max(1.0);
         self.at.abs_diff_eq(other.at, room) && self.turn.dot(other.turn).abs() > 1.0 - 1e-6
-    }
-}
-
-/// The world transform right now, from the entity's parents' own.
-pub(crate) fn global(world: &World, entity: Entity) -> quasar_math::Affine3A {
-    let own = world
-        .get::<quasar_components::Transform>(entity)
-        .copied()
-        .unwrap_or_default()
-        .affine();
-    match world.get::<ChildOf>(entity) {
-        Some(parent) => global(world, parent.parent()) * own,
-        None => own,
     }
 }
 

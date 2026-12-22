@@ -46,7 +46,7 @@ fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
     let tint = unpack_tint(geometry[base + 23u]);
     // Light per cell gets its color where it is drawn.
     var hue = vec3<f32>(1.0);
-    if (!cells) { hue = light_hue(light); }
+    if (!cells) { hue = light_hue(light, grid_look(out.grid).y); }
     out.tint = vec4<f32>(tint.rgb * hue, tint.a);
     out.custom = light;
     return out;

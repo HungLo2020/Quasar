@@ -1,7 +1,7 @@
 //! From blocks to geometry, and from the world to whoever draws it.
 use super::BlockSet;
 use quasar_math::IVec3;
-use quasar_voxel::{ChannelId, Snapshot};
+use quasar_voxel::{ChannelId, LightBrick, Snapshot};
 use quasar_voxel_mesh::{
     CatalogFaces, CatalogLayers, CatalogModels, CulledInput, CulledModelExtractor, MeshBuffers,
     VertexShade,
@@ -100,6 +100,7 @@ struct Queue {
     /// Nothing was sent to this reader yet.
     fresh: bool,
     updates: BTreeMap<Key, MeshUpdate>,
+    lights: BTreeMap<Key, Option<Arc<LightBrick>>>,
     /// Chunks still being meshed.
     pending: usize,
 }
@@ -151,6 +152,13 @@ impl MeshFeed {
         }
     }
 
+    /// `None` goes back to the light in the geometry.
+    pub(super) fn send_light(&self, chunk: Key, light: Option<Arc<LightBrick>>) {
+        for reader in self.readers() {
+            lock(&reader).lights.insert(chunk, light.clone());
+        }
+    }
+
     /// The most updates a reader has not taken yet.
     pub(super) fn backlog(&self) -> usize {
         let backlog = |r: &Arc<Mutex<Queue>>| lock(r).updates.len();
@@ -176,6 +184,18 @@ impl MeshReader {
         let updates = std::mem::take(&mut lock(&self.queue).updates);
         let update = |((x, y, z), u)| (IVec3::new(x, y, z), u);
         updates.into_iter().map(update).collect()
+    }
+
+    /// Takes the light that is new since the last time, for chunks whose
+    /// light changes without new geometry: ships and other
+    /// [moving grids](crate::grid_light), and the blocks they pass by. It
+    /// counts instead of what is in the geometry, also when that is new,
+    /// until there is `None` for the chunk, or no geometry any more. Call it
+    /// after [`take`](Self::take).
+    pub fn take_light(&self) -> Vec<(IVec3, Option<Arc<LightBrick>>)> {
+        let lights = std::mem::take(&mut lock(&self.queue).lights);
+        let light = |((x, y, z), l)| (IVec3::new(x, y, z), l);
+        lights.into_iter().map(light).collect()
     }
 
     /// Whether loaded chunks are still on their way.

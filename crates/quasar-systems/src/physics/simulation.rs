@@ -290,6 +290,7 @@ impl Simulation {
             self.world.step_fixed();
         }
         self.world.drain_events();
+        self.blocks.settle(&self.world.raw().bodies);
         self.write(world);
         self.vehicles.write(world);
         for walk in walks {
@@ -483,7 +484,7 @@ impl Simulation {
         let (blocks, lands) = (self.blocks.is_needed(world), self.lands.is_needed(world));
         let mut held = BTreeSet::new();
         if blocks || lands {
-            let movers = self.movers(world, gravity, dt);
+            let movers = self.movers(world, gravity, dt, lands);
             let feel = Collider::default();
             let style = style(self.groups(&feel), &feel);
             let level = self.level;
@@ -493,9 +494,25 @@ impl Simulation {
             }
             if blocks {
                 // Those whose blocks are not there yet.
-                held = self
+                let bodies = &self.bodies;
+                let body_of = |world: &World, e: Entity| {
+                    let above = |e: &Entity| world.get::<ChildOf>(*e).map(ChildOf::parent);
+                    let mut all = std::iter::successors(Some(e), above);
+                    all.find_map(|e| Some((e, bodies.get(&e)?.handle)))
+                };
+                let found = self
                     .blocks
-                    .follow(world, level, &mut self.world, &style, &movers);
+                    .update(world, level, &mut self.world, &style, &movers, &body_of);
+                held = found.held;
+                for e in found.weigh {
+                    self.weigh(world, e);
+                }
+                for e in found.wake {
+                    let body = self.bodies.get(&e).map(|b| b.handle);
+                    if let Some(body) = body.and_then(|h| self.world.raw_mut().bodies.get_mut(h)) {
+                        body.wake_up(true);
+                    }
+                }
             }
         }
         if self.is_moved {
@@ -517,7 +534,7 @@ impl Simulation {
     }
 
     /// What moves, and where it can be after the next tick.
-    fn movers(&self, world: &World, gravity: Vec3, dt: f32) -> Vec<Mover> {
+    fn movers(&self, world: &World, gravity: Vec3, dt: f32, lands: bool) -> Vec<Mover> {
         let raw = self.world.raw();
         let mut movers = Vec::new();
         for (e, entry) in &self.bodies {
@@ -528,6 +545,12 @@ impl Simulation {
                 continue;
             };
             let set = world.get::<Velocity>(*e).copied().unwrap_or_default();
+            let asleep = body.is_sleeping() && set == entry.velocity;
+            if asleep && !lands && self.blocks.knows(*e) {
+                let (center, min, max) = (entry.place.at, entry.place.at, entry.place.at);
+                movers.push(Mover { entity: *e, center, min, max, asleep });
+                continue;
+            }
             let mut speed = set.linear.abs().max(vec3(body.linvel()).abs());
             if let (true, Some(c)) = (entry.character, world.get::<Character>(*e)) {
                 let rise = world.get::<CharacterState>(*e).map_or(0.0, |s| s.rise);
@@ -551,6 +574,7 @@ impl Simulation {
                 center: entry.place.at,
                 min: min - reach,
                 max: max + reach,
+                asleep,
             });
         }
         movers
@@ -872,10 +896,16 @@ impl Simulation {
             .colliders()
             .iter()
             .filter_map(|h| Some((*h, raw.colliders.get(*h)?)))
+            // Blocks are weighed one by one.
+            .filter(|(h, c)| {
+                let own = entity(c.user_data);
+                !own.is_some_and(|e| self.blocks.contains(e) && !is_own(&self.colliders, e, *h))
+            })
             .map(|(h, c)| (h, if c.is_sensor() { 0.0 } else { c.volume() }))
             .collect();
-        let total: f32 = parts.iter().map(|(_, v)| v).sum();
-        let mut weight = 0.0;
+        let blocks = self.blocks.mass(e);
+        let total: f32 = blocks + parts.iter().map(|(_, v)| v).sum::<f32>();
+        let mut weight = blocks;
         for (handle, volume) in parts {
             let Some(collider) = raw.colliders.get_mut(handle) else {
                 continue;
@@ -900,7 +930,10 @@ impl Simulation {
         } else {
             0.0
         };
-        if let Some(body) = raw.bodies.get_mut(entry.handle) {
+        let share = if mass > 0.0 && total > 0.0 { mass / total } else { 1.0 };
+        if let Some(body) = raw.bodies.get_mut(entry.handle)
+            && !self.blocks.weigh(e, share, extra, body, &raw.colliders)
+        {
             body.set_additional_mass(extra, true);
         }
     }
@@ -1443,7 +1476,7 @@ impl Simulation {
         let block = land.or(block);
         let distance = block.map_or(distance, |hit| hit.distance);
         let wanted = |handle: ColliderHandle, _: &rapier::geometry::Collider| {
-            owner(raw, handle).is_some_and(|(_, e)| !self.is_ground(e) && wanted(e))
+            owner(raw, handle).is_some_and(|(own, e)| !self.is_ground(own, handle) && wanted(e))
         };
         let hit = self.world.raycast_filtered(
             vector(from).to_array(),
@@ -1496,10 +1529,17 @@ impl Simulation {
             .collect()
     }
 
-    /// Whether an entity is a block world or a landscape, whose colliders
-    /// are not everywhere.
-    fn is_ground(&self, e: Entity) -> bool {
-        self.blocks.contains(e) || self.lands.contains(e)
+    /// Whether a collider of an entity is part of a block world or a
+    /// landscape. Those are not everywhere, and hollow.
+    fn is_ground(&self, e: Entity, handle: ColliderHandle) -> bool {
+        (self.blocks.contains(e) || self.lands.contains(e))
+            && !is_own(&self.colliders, e, handle)
+    }
+
+    /// Where the weight of an entity's body is.
+    pub fn center_of_mass(&self, e: Entity) -> Option<Vec3> {
+        let body = self.world.raw().bodies.get(self.bodies.get(&e)?.handle)?;
+        Some(vec3(body.center_of_mass()))
     }
 
     /// The entities in a shape, other than those.
@@ -1513,8 +1553,10 @@ impl Simulation {
             .intersect_shape(at, shape.as_ref(), filter)
             .map(|(handle, _)| handle)
             .collect();
-        let entities = found.into_iter().filter_map(|h| Some(owner(raw, h)?.1));
-        entities.filter(|e| !self.is_ground(*e))
+        let found = found.into_iter().filter_map(|h| Some((h, owner(raw, h)?)));
+        found
+            .filter(|(h, (own, _))| !self.is_ground(*own, *h))
+            .map(|(_, (_, e))| e)
     }
 }
 
@@ -1605,6 +1647,11 @@ fn at_ladder(
 
 fn vec3_turn(radians: AngVector) -> Vec3 {
     turning_degrees(radians) * (std::f32::consts::PI / 180.0)
+}
+
+/// Whether a collider is that of the entity's [`Collider`].
+fn is_own(all: &BTreeMap<Entity, ColliderEntry>, e: Entity, handle: ColliderHandle) -> bool {
+    all.get(&e).is_some_and(|own| own.handle == handle)
 }
 
 /// The entities of a collider and of what it belongs to.

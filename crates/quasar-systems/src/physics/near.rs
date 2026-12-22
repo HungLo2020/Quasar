@@ -13,6 +13,8 @@ pub(super) struct Mover {
     pub center: Vec3,
     pub min: Vec3,
     pub max: Vec3,
+    /// It rests. Its size may be missing then, where it is known already.
+    pub asleep: bool,
 }
 
 /// How all ground feels.

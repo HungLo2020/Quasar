@@ -71,6 +71,15 @@ pub struct BlockDef {
     /// model source and culls by its derived face shapes.
     #[cfg_attr(feature = "serde", serde(default = "unit_bounds"))]
     pub bounds: [[f32; 3]; 2],
+    /// How heavy it is for its size, where a grid has weight: 1 is like
+    /// anything else without a density of its own.
+    #[cfg_attr(feature = "serde", serde(default = "unit_density"))]
+    pub density: f32,
+}
+
+#[cfg(feature = "serde")]
+fn unit_density() -> f32 {
+    1.0
 }
 
 /// The full cell, `[0, 0, 0]..[1, 1, 1]`.
@@ -138,6 +147,7 @@ impl BlockDef {
             emission: 0,
             collision: true,
             bounds: UNIT_BOUNDS,
+            density: 1.0,
         }
     }
     /// A solid box inside one cell (slab, cut-away wall, pedestal); see
@@ -181,6 +191,7 @@ impl BlockDef {
             emission: 0,
             collision: false,
             bounds: UNIT_BOUNDS,
+            density: 1.0,
         }
     }
     pub fn with_layer(mut self, layer: Layer) -> Self {
@@ -205,6 +216,10 @@ impl BlockDef {
     }
     pub fn with_emission(mut self, emission: u8) -> Self {
         self.emission = emission.min(15);
+        self
+    }
+    pub fn with_density(mut self, density: f32) -> Self {
+        self.density = density;
         self
     }
     pub fn with_model(mut self, model: u32) -> Self {

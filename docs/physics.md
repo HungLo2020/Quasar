@@ -173,6 +173,13 @@ colliders yourself (`ColliderBuilder::voxels`, trimesh or compound shapes) and
 keep voxel simulation and meshing in the game. The `CollisionWorld` path avoids
 a dynamics scene when only queries are needed.
 
+`voxel3::VoxelMass` adds up what a grid weighs, box by box: its mass, the point
+it turns around and how hard it is to turn, as Rapier's `MassProperties`.
+
+A game made of Quasar's components needs none of this: a `VoxelWorld` with
+`whole` and a `Body` is such a ship. See
+[Ships and other things made of blocks](block-worlds.md#ships-and-other-things-made-of-blocks).
+
 ### 3D FPS character
 
 Use Rapier's `KinematicCharacterController` through `Deref`, with a capsule

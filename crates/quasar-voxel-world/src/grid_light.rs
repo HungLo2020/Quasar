@@ -85,8 +85,8 @@ use crate::covered::{CoveredCell, LightOverlay, slot, sort};
 use crate::light::{LightChannels, LightConfig, LightEngine, LightKind, LightProperties};
 use quasar_math::{DMat3, DVec3, IVec3, UVec3};
 use quasar_voxel::{
-    ChannelId, ChunkLayout, Cursor, Face, FieldRules, FxHashMap, GridId, GridTransform, LevelField,
-    LightBrick, Propagator, Raw, Value, Volume,
+    ChannelId, ChunkLayout, Cube16, Cursor, Face, FieldRules, FxHashMap, GridId, GridTransform,
+    LevelField, LightBrick, Propagator, Raw, Value, Volume,
 };
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
@@ -143,6 +143,52 @@ pub trait LightHost {
     /// The light where nothing is loaded: full sky light by default.
     fn outside(&self) -> [u8; 4] {
         [0, 0, 0, u8::MAX]
+    }
+}
+
+/// Space with no blocks but those of the grids in it, as [`LightHost`]:
+/// the light is the same everywhere. Ships don't shade or light each other
+/// there. For that, use a [`VolumeHost`] with chunks around them.
+#[derive(Clone, Debug)]
+pub struct OpenSpace {
+    /// Red, green, blue and sky light.
+    pub light: [u8; 4],
+    covered: LightOverlay,
+}
+
+impl OpenSpace {
+    pub fn new(light: [u8; 4]) -> Self {
+        Self {
+            light,
+            covered: LightOverlay::new(),
+        }
+    }
+}
+
+impl Default for OpenSpace {
+    /// In full sky light.
+    fn default() -> Self {
+        Self::new([0, 0, 0, u8::MAX])
+    }
+}
+
+impl LightHost for OpenSpace {
+    type Layout = Cube16;
+    fn covered(&mut self) -> &mut LightOverlay {
+        &mut self.covered
+    }
+    fn relight(&mut self, _: &[IVec3]) {}
+    fn revision(&self, _: IVec3) -> Option<u64> {
+        None
+    }
+    fn light(&mut self, _: IVec3) -> Option<[u8; 4]> {
+        None
+    }
+    fn stops_light(&mut self, _: IVec3) -> [bool; 4] {
+        [false; 4]
+    }
+    fn outside(&self) -> [u8; 4] {
+        self.light
     }
 }
 
@@ -888,7 +934,7 @@ impl<L: ChunkLayout> GridLight<L> {
     /// light, or `None` when there was nothing to look for.
     fn receive<H: LightHost>(&mut self, host: &mut H) -> Option<usize> {
         let at = self.lit?;
-        let outside = host.outside().map(|l| l.min(self.config.max_level));
+        let outside = self.taken(host.outside());
         let mut news: [Vec<IVec3>; 4] = Default::default();
         let mut looked = false;
         let mut bricks = std::mem::take(&mut self.bricks);
@@ -952,6 +998,18 @@ impl<L: ChunkLayout> GridLight<L> {
         Some(self.spread(news, &edited, fresh))
     }
 
+    /// The host's light, as this grid has it: white light from colored is as
+    /// bright as its brightest color.
+    #[inline]
+    fn taken(&self, light: [u8; 4]) -> [u8; 4] {
+        let [r, g, b, sky] = light.map(|l| l.min(self.config.max_level));
+        if self.config.block_channels < 2 {
+            [r.max(g).max(b), g, b, sky]
+        } else {
+            [r, g, b, sky]
+        }
+    }
+
     /// The host's light at the middle of `cell`.
     #[inline]
     fn look<H: LightHost>(
@@ -962,12 +1020,11 @@ impl<L: ChunkLayout> GridLight<L> {
         cell: IVec3,
         outside: [u8; 4],
     ) -> [u8; 4] {
-        let max = self.config.max_level;
         let home = at.in_host(middle(cell)).floor().as_ivec3();
         let Some(light) = host.light(home) else {
             return outside;
         };
-        let mut light = light.map(|l| l.min(max));
+        let mut light = self.taken(light);
         // Is a wall in the middle of the host's cell? The light is that of
         // a cell beside it on this side of the wall, then.
         let dark = self.lights().any(|l| light[slot(l)] == 0);
@@ -981,9 +1038,9 @@ impl<L: ChunkLayout> GridLight<L> {
                 if !self.is_beside(bricks, at, there, cell) {
                     continue;
                 }
-                let more = host.light(there).unwrap_or(outside);
+                let more = host.light(there).map_or(outside, |l| self.taken(l));
                 for i in (0..4).filter(|i| stops[*i]) {
-                    light[i] = light[i].max(more[i].min(max));
+                    light[i] = light[i].max(more[i]);
                 }
             }
         }

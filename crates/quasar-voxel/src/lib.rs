@@ -52,6 +52,7 @@ mod edit;
 #[cfg(feature = "jobs")]
 mod gen_queue;
 mod grid;
+mod index;
 mod layout;
 mod light_brick;
 #[cfg(feature = "liquid")]
@@ -68,7 +69,7 @@ pub use catalog::{
     box_face_shape,
 };
 pub use chunk::{ChannelData, ChannelDef, ChannelId, Chunk, RawKind, Schema};
-pub use connect::{Components, components, split_check};
+pub use connect::{Components, components, loose_pieces, split_check};
 pub use dense::DenseView;
 pub use edit::{
     Brush, BrushOp, BrushShape, Change, DENSITY_SCALE, EditBatch, EditOp, EditOptions, EditResult,
@@ -79,6 +80,7 @@ pub use gen_queue::GenerationQueue;
 pub use grid::{
     DensityGrid, Grid, GridId, GridKind, GridTransform, Scene, SceneGrid, SceneHit, SolidGrid,
 };
+pub use index::{GridIndex, moved_bounds};
 pub use layout::{
     ChunkLayout, Cube, Cube8, Cube16, Cube32, Cube64, Face, FaceMask, IndexOrder, Xyz, Xzy, Yzx,
 };

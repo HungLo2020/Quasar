@@ -81,9 +81,11 @@ within a second while the game runs.
 | `far` | how much ground is seen beyond that, without trees and buildings; each step doubles it |
 | `sky`, `sky_brightness`, `darkness`, `corner_shade` | the light |
 | `shadows`, `solid` | whether it casts and gets shadows, and whether things collide with it |
+| `whole`, `splits` | for [things that move](#ships-and-other-things-made-of-blocks): all of it is always there, and it can come apart |
 
 The entity's `Transform` places the world and its scale is the size of a
-block. There can be several worlds, also ones that turn and move.
+block. There can be several worlds, also ones that turn and move: see
+[Ships and other things made of blocks](#ships-and-other-things-made-of-blocks).
 
 Blocks load around the active camera, or around entities with a
 `VoxelViewer` once there are any. A server gives one to each player.
@@ -150,6 +152,116 @@ around the viewers at once. A game that is stepped (tests, `--ticks`) waits by
 itself, so that every run gives the same result. When a world can't start, its
 entity has a `VoxelProblem` that says why.
 
+## Ships and other things made of blocks
+
+A ship, a vehicle, a lift or a wall that falls over is the same component,
+with `whole` on: all of its blocks are always there, whoever is near, and it
+may reach any height. Everything above works on it too: the same block file,
+light, `Voxels` with its edits, structures and changes.
+
+```rust
+let ship = commands
+    .spawn((
+        VoxelWorld::grid("blocks.toml"),     // whole, and it can come apart
+        Transform::from_xyz(0.0, 80.0, 0.0),
+        Body::default(),
+        Velocity::default(),
+    ))
+    .id();
+// Once it runs (a tick later), build in it.
+voxels.get_mut(ship)?.fill(IVec3::ZERO, IVec3::new(9, 2, 4), "steel")?;
+```
+
+In a scene file:
+
+```json
+{ "id": "ship", "components": {
+    "Transform": { "translation": [0, 80, 0] },
+    "VoxelWorld": { "blocks": "blocks.toml", "terrain": "", "changes": "ship.json",
+                    "whole": true, "splits": true },
+    "Body": {} } }
+```
+
+**Bodies are up to you.** With a `Body` it falls, flies, collides and rests
+like anything else that has one, and `Velocity`, forces and joints work on it.
+It can also be a child of the entity with the body, and several of them can
+share one. Without a body it is where its `Transform` says, solid all the
+same. `solid: false` makes it a picture only.
+
+**Weight.** Each block weighs its volume times its `density` (1 unless the
+block file says so), so a body turns around the middle of what it is made of,
+and a heavy engine at one end pulls that end down. `Body::mass` sets the
+weight of the whole instead.
+
+```toml
+[[block]]
+name = "engine"
+texture = "engine.png"
+density = 8.0
+```
+
+**Coming apart.** When blocks are taken out and a part has no hold on the rest
+any more, that part becomes an entity of its own at the end of the tick: in the
+same place, with its own body, weight and light, and moving on as it did as
+part of the whole. The largest part stays the old entity. An observer hears of
+it and moves along what the game keeps beside the blocks:
+
+```rust
+app.add_observer(|split: On<VoxelSplit>, mut commands: Commands| {
+    commands.entity(split.piece).insert(Wreck { of: split.from });
+});
+```
+
+Blocks hold on to each other where they have
+[mounts](voxel.md#blocks-and-grids) on both sides, as all do by default.
+`split_off(world, entity, &cells)` breaks off a part of the game's choice, and
+`splits: false` leaves everything in one piece. For such a grid outside of any
+scene, `Voxels::split` and `Voxels::split_off` return the pieces.
+
+**The block one looks at** may be in the world, or in any ship. `VoxelGrids`
+finds it, and looks only at the ones along the way:
+
+```rust
+fn dig(grids: Res<VoxelGrids>, mut voxels: Query<(&mut Voxels, &GlobalTransform)>) {
+    let find = |e| voxels.get(e).ok();
+    let hit = grids.pick(InLevel::MAIN, eye, ahead, 5.0, find, |_, _| true);
+    if let Some(hit) = hit && let Ok((mut voxels, _)) = voxels.get_mut(hit.entity) {
+        voxels.remove(hit.cell);
+    }
+}
+```
+
+`in_box` lists those near a place.
+
+**What it costs.** One that lies still sleeps: no physics, no colliders, no
+geometry, until something touches it, its blocks change, or the ground under it
+does. An edit builds the colliders and pictures of the chunks it changed again,
+and of no others. All worlds and grids with the same block file are drawn
+together, and moving one sends the graphics card one matrix.
+
+**Far away.** Give it a `WorldPosition` and the game a `MovingOrigin`
+([guide](whole-games.md#very-far-away)), and it is as steady there as at home.
+
+**Light.** Each block of a ship has the light of the place where it is, and it
+follows as the ship moves and turns: dark in a cave, dark in a closed hull until
+someone opens the door. Its lamps light the ground and the other ships around
+it, and it takes their sky light like a roof does, however high it flies. All
+of this needs no code and makes no geometry again. `Voxels::light` tells what
+is in a cell of the world, with the ships' lamps and shadows in it. For a cell
+of a ship ask its `VoxelLight`, or for someone on deck:
+
+```rust
+let light = ship_light.at(player.translation); // red, green, blue, sky: 0 to 15
+```
+
+A ship is in the world that loads around who looks, in the same level. In a
+level without one there is open space: full sky light all around, and ships
+don't light each other. An empty world (`terrain: ""`) changes that. A ship at
+rest costs almost nothing, one in flight more the larger it is
+([numbers](voxel-world.md#light-on-ships-and-other-moving-grids)): the resource
+`VoxelLighting` has a `slack` for how far it may move before its light is worked
+out again, and turns all of it off.
+
 ## A game's own terrain
 
 Give it a name, and scenes and the editor can use it:
@@ -195,7 +307,8 @@ Block worlds are a part of the [standard renderer](render-graph.md#standard-rend
 named `voxels`. It draws in the same steps as models and sprites do, so a
 creature behind a wall is hidden, each casts a shadow on the other, `Look`'s
 fog covers both, and glass sorts with see-through models. Chunks behind solid
-ground are left out.
+ground are left out. Worlds and ships made of the same block file share their
+pictures and geometry pages on the graphics card.
 
 A game can add drawing of its own, or take the place of any part: see
 [A game's own drawing](render-graph.md#a-games-own-drawing). `ShaderPack`

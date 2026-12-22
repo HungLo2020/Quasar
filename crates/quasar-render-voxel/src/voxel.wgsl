@@ -16,6 +16,9 @@ struct Instance {
 };
 struct GridData {
     model: mat4x4<f32>,
+    // The grid's own look, if w is not 0: ao strength, sky brightness and
+    // minimum light; w is 2 where no shadows fall on it.
+    look: vec4<f32>,
 };
 struct MaterialRecord {
     layer: u32,
@@ -66,8 +69,20 @@ struct VertexOutput {
     // Free for game vertex formats and fragment programs; zero by default.
     @location(11) custom: vec4<f32>,
     @location(12) @interpolate(flat) custom_flat: vec4<u32>,
+    // Which of `grids` it is of.
+    @location(13) @interpolate(flat) grid: u32,
     @location(14) @interpolate(flat) instance: u32,
 };
+
+// How a grid looks: ao strength, sky brightness, minimum light, and 0 where
+// no shadows fall on it.
+fn grid_look(grid: u32) -> vec4<f32> {
+    let own = grids[grid].look;
+    if (own.w > 0.5) {
+        return vec4<f32>(own.xyz, select(0.0, 1.0, own.w < 1.5));
+    }
+    return vec4<f32>(frame.shading.x, frame.shading.z, frame.fog_range.z, 1.0);
+}
 
 fn place(instance_index: u32, local: vec3<f32>, normal: vec3<f32>) -> VertexOutput {
     let instance = instances[instance_index];
@@ -89,6 +104,7 @@ fn place(instance_index: u32, local: vec3<f32>, normal: vec3<f32>) -> VertexOutp
     out.light = vec2<f32>(0.0, 1.0);
     out.custom = vec4<f32>(0.0);
     out.custom_flat = vec4<u32>(0u);
+    out.grid = instance.grid;
     out.instance = instance_index;
     return out;
 }
@@ -184,11 +200,11 @@ fn surface_light(in: VertexOutput, normal: vec3<f32>) -> vec4<f32> {
 }
 
 // The color of block light where it outshines the sky, white elsewhere.
-fn light_hue(light: vec4<f32>) -> vec3<f32> {
+fn light_hue(light: vec4<f32>, sky: f32) -> vec3<f32> {
     let block = max(light.r, max(light.g, light.b));
     var hue = vec3<f32>(1.0);
     if (block > 0.001) { hue = light.rgb / block; }
-    let weight = clamp((block - light.a * frame.shading.z) * 3.0, 0.0, 1.0);
+    let weight = clamp((block - light.a * sky) * 3.0, 0.0, 1.0);
     return mix(vec3<f32>(1.0), hue, weight);
 }
 
@@ -351,20 +367,21 @@ fn shade(in: VertexOutput, front: bool) -> vec4<f32> {
     albedo = albedo * vec4<f32>(chosen_color(in.tint.rgb), in.tint.a);
     let record = materials[in.material0];
     if ((record.flags & 1u) != 0u && albedo.a < record.cutoff) { discard; }
-    let ao = mix(1.0 - frame.shading.x, 1.0, in.ao);
+    let look = grid_look(in.grid);
+    let ao = mix(1.0 - look.x, 1.0, in.ao);
     var level_light = 1.0;
     var hue = vec3<f32>(1.0);
     if (frame.shading.y > 0.5) {
         let cells = surface_light(in, n);
-        let level = max(max(cells.r, max(cells.g, cells.b)), cells.a * frame.shading.z);
+        let level = max(max(cells.r, max(cells.g, cells.b)), cells.a * look.y);
         var light = level * level;
         // Colours that stay undecoded are lit as the eye sees it.
         if (undecoded && !decodes_colors()) { light = encode_srgb(vec3<f32>(light)).x; }
-        level_light = mix(frame.fog_range.z, 1.0, light);
-        hue = light_hue(cells);
+        level_light = mix(look.z, 1.0, light);
+        hue = light_hue(cells, look.y);
     }
     let base = albedo.rgb * ao * level_light * hue;
-    var result = lit_color(base, n, n, in.position, frame.shading.w, frame.specular, true);
+    var result = lit_color(base, n, n, in.position, frame.shading.w, frame.specular, look.w > 0.5);
     var glow = emission(in.material0, in.uv, in.local, n, in.smooth_surface == 1u);
     if (undecoded) { glow = chosen_color(glow); }
     result += glow;

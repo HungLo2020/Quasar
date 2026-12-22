@@ -69,6 +69,10 @@ chunks from emitters, the sky and light already in loaded neighbors;
 
 ### Light on ships and other moving grids
 
+In a game with the [`VoxelWorld`](block-worlds.md#ships-and-other-things-made-of-blocks)
+component this works by itself. What follows is for games that use the crates
+directly.
+
 A ship, a lift or a falling rock is a grid of its own. `light_grids` gives
 each of its cells the light of the place where it is, however it is turned,
 and gives the world the ship's lamps and shadows. Call it once a tick, after
@@ -107,9 +111,9 @@ What happens in a tick:
 | draw the world with it | `host.dirty` has the chunks with other light; make their geometry again, or give the renderer `engine.brick(...)` for them |
 | light a character on deck | `light.light_at(point)`, and the world's light where that is `None` |
 | take a ship out | `light.remove(id, &mut host)` before you forget it |
-| light ships in empty space | a host volume without chunks: `VolumeHost::outside` is the light there. Lamps reach from ship to ship only in loaded chunks. |
+| light ships in empty space | `OpenSpace` as the host, with the light there. For lamps that reach from ship to ship, a `VolumeHost` with chunks around them. |
 | use other rules | `LightProperties` for each grid, `LightConfig` for the levels |
-| use a world with its own light | implement `LightHost` for it. The live [`Voxels`](block-worlds.md) has it, and `Voxels::lit(id, light, place)` makes a `LitGrid` of one. |
+| use a world with its own light | implement `LightHost` for it. The live [`Voxels`](block-worlds.md) has it, `Voxels::lit(id, light, place)` makes a `LitGrid` of one, and `show_light` hands the result to its `MeshReader`s (`take_light`). |
 | shade with something that is no grid | `engine.covered.cover(id, cells)`, then `on_edit` with the cells it returns |
 
 A grid that rests in steady light costs next to nothing. One that moves is

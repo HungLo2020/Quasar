@@ -16,6 +16,7 @@ liquid = ["dep:quasar-liquid"]
 [dependencies]
 quasar-math.workspace = true
 quasar-core.workspace = true
+quasar-spatial.workspace = true
 quasar-liquid = { workspace = true, optional = true }
 quasar-jobs = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }

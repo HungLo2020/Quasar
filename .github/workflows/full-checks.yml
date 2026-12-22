@@ -7,6 +7,8 @@ name: Full checks
 # commit ("Release Quasar X.Y.Z", see docs/releasing.md) whose tag does not
 # exist yet, the release job waits for every other workflow on the commit,
 # then creates the vX.Y.Z tag and its GitHub release page from the changelog.
+# Work is checked on its branch first (start this workflow there by hand); a
+# release commit that passed there is only tagged.
 on:
   push:
     branches: [main]
@@ -43,15 +45,20 @@ jobs:
   plan:
     name: Plan
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.plan.outputs.version }}
       release: ${{ steps.plan.outputs.release }}
+      checked: ${{ steps.plan.outputs.checked }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - id: plan
         env:
+          GH_TOKEN: ${{ github.token }}
           FORCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.release && 'true' || 'false' }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
         run: python3 tools/release.py plan
@@ -59,6 +66,9 @@ jobs:
   checks:
     name: ${{ matrix.name }}
     needs: plan
+    # A release commit that passed all of this on its branch is not checked
+    # a second time.
+    if: needs.plan.outputs.checked != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
@@ -115,7 +125,10 @@ jobs:
   release:
     name: Tag and publish v${{ needs.plan.outputs.version }}
     needs: [plan, checks]
-    if: needs.plan.outputs.release == 'true'
+    if: >-
+      !cancelled() && needs.plan.outputs.release == 'true' &&
+      (needs.checks.result == 'success' ||
+      (needs.plan.outputs.checked == 'true' && needs.checks.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:

@@ -1,0 +1,520 @@
+//! Things made of blocks: ships, vehicles and what breaks off them.
+use quasar_components::{
+    AssetRoot, GlobalTransform, InLevel, MovingOrigin, Transform, WorldPosition,
+};
+use quasar_ecs::prelude::*;
+use quasar_math::{DVec3, IVec3, Quat, Vec3};
+use quasar_runtime::{App, TimeSource};
+use quasar_systems::physics::*;
+use quasar_systems::voxel::*;
+use std::sync::Arc;
+use std::time::Duration;
+
+const BLOCKS: &str = r##"
+[[block]]
+name = "stone"
+color = "#808080"
+[[block]]
+name = "lead"
+color = "#404050"
+density = 9.0
+[[block]]
+name = "slab"
+color = "#a0a0a0"
+height = 0.5
+[[block]]
+name = "lamp"
+color = "#ffffff"
+light = 14
+"##;
+
+struct Game {
+    app: App,
+    _dir: tempfile::TempDir,
+}
+
+/// The pieces that broke off, in order.
+#[derive(Resource, Default)]
+struct Pieces(Vec<VoxelSplit>);
+
+fn space() -> Game {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("blocks.toml"), BLOCKS).unwrap();
+    let mut app = App::new();
+    app.set_time_source(TimeSource::Fixed(Duration::from_millis(50)));
+    app.insert_resource(AssetRoot(dir.path().to_owned()));
+    app.add_plugins((VoxelPlugin, PhysicsPlugin::three_d()));
+    app.init_resource::<Pieces>();
+    app.world_mut()
+        .add_observer(|split: On<VoxelSplit>, mut pieces: ResMut<Pieces>| {
+            pieces.0.push(*split);
+        });
+    app.world_mut().spawn(VoxelViewer::default());
+    app.startup();
+    Game { app, _dir: dir }
+}
+
+fn no_gravity() -> Game {
+    let mut game = space();
+    let mut settings = game.app.world_mut().resource_mut::<PhysicsSettings>();
+    settings.gravity = Vec3::ZERO;
+    game
+}
+
+impl Game {
+    fn ground(&mut self) -> Entity {
+        let world = VoxelWorld {
+            distance: 3,
+            ..VoxelWorld::new("blocks.toml")
+        };
+        self.app.world_mut().spawn(world).id()
+    }
+
+    /// A box of stone of `size` blocks.
+    fn grid(&mut self, size: IVec3, at: Transform) -> Entity {
+        let grid = VoxelWorld::grid("blocks.toml");
+        let e = self.app.world_mut().spawn((grid, at)).id();
+        load_now(self.app.world_mut());
+        self.blocks(e).fill(IVec3::ZERO, size - 1, "stone").unwrap();
+        e
+    }
+
+    fn ship(&mut self, size: IVec3, at: Transform) -> Entity {
+        let e = self.grid(size, at);
+        self.app.world_mut().entity_mut(e).insert(Body::default());
+        e
+    }
+
+    fn blocks(&mut self, e: Entity) -> Mut<'_, Voxels> {
+        self.app.world_mut().get_mut::<Voxels>(e).unwrap()
+    }
+
+    fn get<C: Component + Clone>(&self, e: Entity) -> C {
+        self.app.world().get::<C>(e).unwrap().clone()
+    }
+
+    fn at(&self, e: Entity) -> Vec3 {
+        self.get::<Transform>(e).translation
+    }
+
+    fn physics(&self) -> &Physics {
+        self.app.world().resource::<Physics>()
+    }
+
+    /// Its body in Rapier.
+    fn body(&self, e: Entity) -> &quasar_physics::rapier3d::dynamics::RigidBody {
+        let raw = self.physics().dim3().unwrap().raw();
+        let all = raw.bodies.iter();
+        let mut own = all.filter(|(_, b)| b.user_data == u128::from(e.to_bits()));
+        own.next().unwrap().1
+    }
+
+    fn sleeps(&self, e: Entity) -> bool {
+        self.body(e).is_sleeping()
+    }
+
+    fn pick(&self, from: Vec3, way: Vec3, reach: f32) -> Option<VoxelHit> {
+        let world = self.app.world();
+        let find = |e| Some((world.get::<Voxels>(e)?, world.get::<GlobalTransform>(e)?));
+        let grids = world.resource::<VoxelGrids>();
+        grids.pick(InLevel::MAIN, from, way, reach, find, |_, _| true)
+    }
+}
+
+#[track_caller]
+fn near(a: Vec3, b: Vec3, room: f32) {
+    assert!(a.abs_diff_eq(b, room), "{a} is not {b}");
+}
+
+#[test]
+fn a_ship_falls_lands_and_rests_on_the_world() {
+    let mut game = space();
+    game.ground();
+    // Wider than a chunk, so that it has several.
+    let ship = game.ship(IVec3::new(20, 3, 4), Transform::from_xyz(-10.0, 2.0, 0.3));
+    game.app.run_ticks(60);
+    near(game.at(ship), Vec3::new(-10.0, 0.0, 0.3), 0.03);
+    let body = game.body(ship);
+    assert!((body.mass() - 240.0).abs() < 0.01, "{}", body.mass());
+    near(body.local_center_of_mass(), Vec3::new(10.0, 1.5, 2.0), 1e-3);
+    // Like one box of the same size.
+    let box_ = quasar_physics::rapier3d::geometry::SharedShape::cuboid(10.0, 1.5, 2.0);
+    let inertia = box_.mass_properties(1.0).principal_inertia();
+    let mut own = body
+        .mass_properties()
+        .local_mprops
+        .principal_inertia()
+        .to_array();
+    let mut right = inertia.to_array();
+    own.sort_by(f32::total_cmp);
+    right.sort_by(f32::total_cmp);
+    for (a, b) in own.into_iter().zip(right) {
+        assert!((a / b - 1.0).abs() < 1e-3, "{a} {b}");
+    }
+
+    // Something small lies on it, and rays and spheres find it.
+    let cube = (Body::default(), Collider::cuboid(0.8, 0.8, 0.8));
+    let at = Transform::from_xyz(5.0, 4.0, 2.0);
+    let cube = game.app.world_mut().spawn((cube, at)).id();
+    game.app.run_ticks(60);
+    near(game.at(cube), Vec3::new(5.0, 3.4, 2.0), 0.05);
+    let hit = game
+        .physics()
+        .cast_ray(Vec3::new(0.5, 9.0, 1.5), Vec3::NEG_Y, 20.0);
+    let hit = hit.unwrap();
+    assert_eq!((hit.entity, hit.collider), (ship, ship));
+    near(hit.point, Vec3::new(0.5, 3.0, 1.5), 0.05);
+    assert_eq!(game.physics().within(Vec3::new(0.0, 1.5, 2.0), 0.2), [ship]);
+}
+
+#[test]
+fn heavy_blocks_and_partial_ones_count_by_what_they_are() {
+    let mut game = no_gravity();
+    let half = Transform::IDENTITY.with_scale(Vec3::splat(0.5));
+    let ship = game.ship(IVec3::new(2, 1, 1), half);
+    game.blocks(ship).set(IVec3::new(2, 0, 0), "lead").unwrap();
+    game.blocks(ship).set(IVec3::new(0, 1, 0), "slab").unwrap();
+    game.app.run_ticks(1);
+    let body = game.body(ship);
+    assert!((body.mass() - 11.5 / 8.0).abs() < 1e-4, "{}", body.mass());
+    let middle = Vec3::new(2.0 + 22.5 + 0.25, 1.0 + 4.5 + 0.625, 5.75) / 11.5;
+    near(body.local_center_of_mass(), middle * 0.5, 1e-4);
+
+    // With a weight of its own, the blocks share that.
+    game.app.world_mut().get_mut::<Body>(ship).unwrap().mass = 20.0;
+    game.app.world_mut().get_mut::<Body>(ship).unwrap().drag = 0.1;
+    game.blocks(ship).set(IVec3::new(0, 1, 0), "air").unwrap();
+    game.app.run_ticks(1);
+    let body = game.body(ship);
+    assert!((body.mass() - 20.0).abs() < 1e-3, "{}", body.mass());
+}
+
+#[test]
+fn what_rests_costs_nothing_until_something_changes() {
+    let mut game = space();
+    let ground = game.ground();
+    let ship = game.ship(IVec3::new(5, 2, 5), Transform::from_xyz(0.0, 0.5, 0.0));
+    game.app.run_ticks(100);
+    assert!(game.sleeps(ship));
+    let before = game.get::<Transform>(ship);
+    game.app.world_mut().clear_trackers();
+    game.app.run_ticks(20);
+    assert_eq!(game.get::<Transform>(ship), before);
+
+    // Digging in another chunk leaves it alone.
+    let dig = |game: &mut Game, a: IVec3, b: IVec3| {
+        game.blocks(ground).fill(a, b, "air").unwrap();
+        game.app.run_ticks(1);
+    };
+    dig(&mut game, IVec3::new(18, -1, 12), IVec3::new(19, -1, 13));
+    assert!(game.sleeps(ship));
+    // Its own blocks changed.
+    game.blocks(ship).set(IVec3::new(2, 2, 2), "stone").unwrap();
+    game.app.run_ticks(1);
+    assert!(!game.sleeps(ship));
+    game.app.run_ticks(100);
+    assert!(game.sleeps(ship));
+    // Something lands on it.
+    let cube = (Body::default(), Collider::cuboid(0.8, 0.8, 0.8));
+    let at = Transform::from_xyz(1.0, 6.0, 1.0);
+    game.app.world_mut().spawn((cube, at));
+    let mut woke = false;
+    for _ in 0..40 {
+        game.app.run_ticks(1);
+        woke |= !game.sleeps(ship);
+    }
+    assert!(woke);
+    game.app.run_ticks(100);
+    assert!(game.sleeps(ship));
+    // The ground goes away under it.
+    dig(&mut game, IVec3::new(-3, -4, -3), IVec3::new(8, -1, 8));
+    game.app.run_ticks(60);
+    assert!((game.at(ship).y + 4.0).abs() < 0.03, "{}", game.at(ship).y);
+}
+
+#[test]
+fn a_ship_cut_in_two_goes_on_as_two() {
+    let mut game = no_gravity();
+    let start = Transform::from_xyz(3.0, 5.0, -2.0).with_rotation(Quat::from_rotation_y(0.4));
+    let ship = game.ship(IVec3::new(21, 1, 1), start);
+    let speed = Velocity {
+        linear: Vec3::new(1.0, 0.5, 0.0),
+        angular: Vec3::new(0.0, 0.0, 40.0),
+    };
+    game.app.world_mut().entity_mut(ship).insert(speed);
+    game.app.run_ticks(5);
+    // Where two of its cells are, and how fast they go.
+    let place = |game: &Game, e: Entity, cell: f32| {
+        let at = Vec3::new(cell, 0.5, 0.5);
+        game.get::<Transform>(e).affine().transform_point3(at)
+    };
+    let (a, b) = (place(&game, ship, 2.5), place(&game, ship, 14.0));
+    let c = place(&game, ship, 5.5);
+    game.app.run_ticks(1);
+    let step = |now: Vec3, before: Vec3| now - before;
+    let (da, db) = (
+        step(place(&game, ship, 2.5), a),
+        step(place(&game, ship, 14.0), b),
+    );
+    let dc = step(place(&game, ship, 5.5), c);
+    let momentum = game.body(ship).mass() * game.get::<Velocity>(ship).linear;
+    game.blocks(ship).set(IVec3::new(5, 0, 0), "air").unwrap();
+    let (a, b) = (place(&game, ship, 2.5), place(&game, ship, 14.0));
+    game.app.run_ticks(1);
+    let pieces = &game.app.world().resource::<Pieces>().0;
+    let [VoxelSplit { from, piece }] = pieces[..] else {
+        panic!("{pieces:?}");
+    };
+    assert_eq!(from, ship);
+    // The larger part stays, and both move on as they did.
+    assert_eq!(
+        game.blocks(piece).bounds(),
+        Some((IVec3::ZERO, IVec3::splat(15)))
+    );
+    assert_eq!(game.blocks(piece).name(IVec3::new(4, 0, 0)), "stone");
+    assert_eq!(game.blocks(piece).name(IVec3::new(6, 0, 0)), "air");
+    assert_eq!(game.blocks(ship).name(IVec3::new(4, 0, 0)), "air");
+    near(place(&game, piece, 2.5) - a, da, 0.012);
+    near(place(&game, ship, 14.0) - b, db, 0.012);
+    let part = |e: Entity| game.body(e).mass() * game.get::<Velocity>(e).linear;
+    // What the block had that is gone.
+    let lost = dc / 0.05;
+    near(part(piece) + part(ship), momentum - lost, 0.6);
+    let mass = game.body(piece).mass() + game.body(ship).mass();
+    assert!((mass - 20.0).abs() < 1e-3, "{mass}");
+    // They fly apart for good, and the piece can be cut again.
+    game.app.run_ticks(20);
+    assert!(place(&game, piece, 4.5).distance(place(&game, ship, 6.5)) > 2.1);
+    game.blocks(piece).set(IVec3::new(2, 0, 0), "air").unwrap();
+    game.app.run_ticks(1);
+    assert_eq!(game.app.world().resource::<Pieces>().0.len(), 2);
+    // All made of the same blocks, once.
+    let (x, y) = (
+        game.blocks(piece).blocks().clone(),
+        game.blocks(ship).blocks().clone(),
+    );
+    assert!(Arc::ptr_eq(&x, &y));
+}
+
+#[test]
+fn a_fixed_weight_is_shared_out_and_some_grids_never_split() {
+    let mut game = no_gravity();
+    let ship = game.ship(IVec3::new(9, 1, 1), Transform::IDENTITY);
+    game.app.world_mut().get_mut::<Body>(ship).unwrap().mass = 80.0;
+    game.app.run_ticks(1);
+    let cells: Vec<IVec3> = (0..3).map(|x| IVec3::new(x, 0, 0)).collect();
+    let piece = split_off(game.app.world_mut(), ship, &cells).unwrap();
+    assert!(split_off(game.app.world_mut(), ship, &cells).is_none());
+    game.app.run_ticks(1);
+    assert!((game.body(piece).mass() - 80.0 / 3.0).abs() < 1e-3);
+    assert!((game.body(ship).mass() - 160.0 / 3.0).abs() < 1e-3);
+
+    let mut settings = game.app.world_mut().get_mut::<VoxelWorld>(ship).unwrap();
+    settings.splits = false;
+    game.blocks(ship).set(IVec3::new(5, 0, 0), "air").unwrap();
+    game.app.run_ticks(2);
+    assert_eq!(game.app.world().resource::<Pieces>().0.len(), 1);
+}
+
+#[test]
+fn a_ray_finds_the_nearest_block_of_all_grids() {
+    let mut game = no_gravity();
+    let ground = game.ground();
+    let mut ships = Vec::new();
+    for i in 0..60 {
+        let at = Transform::from_xyz(8.0 * i as f32, 20.0, 0.0)
+            .with_rotation(Quat::from_rotation_z(0.1 * i as f32));
+        ships.push(game.ship(IVec3::splat(2), at));
+    }
+    game.app.run_ticks(2);
+    for (i, ship) in ships.iter().enumerate() {
+        let at = game.get::<Transform>(*ship);
+        let above = at.affine().transform_point3(Vec3::new(1.5, 5.0, 0.5));
+        let down = at.rotation * Vec3::NEG_Y;
+        let hit = game.pick(above, down, 100.0).unwrap();
+        assert_eq!((hit.entity, hit.cell), (*ship, IVec3::new(1, 1, 0)), "{i}");
+        assert_eq!(hit.face, Some(quasar_voxel::Face::PosY));
+        assert!((hit.distance - 3.0).abs() < 1e-3, "{}", hit.distance);
+    }
+    let hit = game.pick(Vec3::new(4.0, 30.0, 0.5), Vec3::NEG_Y, 100.0);
+    assert_eq!(hit.unwrap().entity, ground, "between two of them");
+    assert_eq!(game.pick(Vec3::new(4.0, 30.0, 0.5), Vec3::Y, 1e6), None);
+    // It knows where one went, and that it is gone.
+    let mut at = game.app.world_mut().get_mut::<Transform>(ships[0]).unwrap();
+    at.translation = Vec3::new(0.0, 60.0, 0.0);
+    game.app.run_ticks(1);
+    let ray = |game: &Game| game.pick(Vec3::new(1.0, 90.0, 1.0), Vec3::NEG_Y, 50.0);
+    assert_eq!(ray(&game).unwrap().entity, ships[0]);
+    game.app.world_mut().despawn(ships[0]);
+    game.app.run_ticks(1);
+    assert!(ray(&game).is_none());
+}
+
+#[test]
+fn a_grid_without_a_body_is_where_its_transform_says() {
+    let mut game = space();
+    let lift = game.grid(IVec3::new(4, 1, 4), Transform::from_xyz(0.0, 10.0, 0.0));
+    let cube = (Body::default(), Collider::cuboid(0.8, 0.8, 0.8));
+    let at = Transform::from_xyz(2.0, 12.0, 2.0);
+    let cube = game.app.world_mut().spawn((cube, at)).id();
+    game.app.run_ticks(80);
+    near(game.at(cube), Vec3::new(2.0, 11.4, 2.0), 0.03);
+    assert!(game.sleeps(cube));
+    assert_eq!(game.at(lift).y, 10.0);
+    // What rests on it notices that it went.
+    game.app
+        .world_mut()
+        .get_mut::<Transform>(lift)
+        .unwrap()
+        .translation
+        .y = 7.0;
+    game.app.run_ticks(40);
+    near(game.at(cube), Vec3::new(2.0, 8.4, 2.0), 0.03);
+
+    // Two grids on one body are one thing.
+    let one = game.ship(IVec3::new(3, 1, 1), Transform::from_xyz(30.0, 5.0, 0.0));
+    let other = game.grid(IVec3::ONE, Transform::from_xyz(3.0, 0.0, 0.0));
+    game.app.world_mut().entity_mut(other).insert(ChildOf(one));
+    game.app.run_ticks(2);
+    let body = game.body(one);
+    assert!((body.mass() - 4.0).abs() < 1e-3, "{}", body.mass());
+    near(body.local_center_of_mass(), Vec3::new(2.0, 0.5, 0.5), 1e-3);
+    let hit = game
+        .physics()
+        .cast_ray(Vec3::new(33.5, 9.0, 0.5), Vec3::NEG_Y, 20.0);
+    let hit = hit.unwrap();
+    assert_eq!((hit.entity, hit.collider), (one, other));
+}
+
+#[test]
+fn a_ship_lands_far_away_as_well_as_near() {
+    let mut game = space();
+    let far = DVec3::new(3.0e8, 0.0, -2.0e8);
+    let ground = game.grid(IVec3::new(12, 1, 12), Transform::IDENTITY);
+    game.app
+        .world_mut()
+        .entity_mut(ground)
+        .insert(WorldPosition(far));
+    let ship = game.ship(IVec3::new(4, 2, 4), Transform::IDENTITY);
+    let above = WorldPosition(far + DVec3::new(4.25, 2.0, 4.5));
+    let near_it = (above, MovingOrigin::default());
+    game.app.world_mut().entity_mut(ship).insert(near_it);
+    game.app.run_ticks(80);
+    let at = game.get::<WorldPosition>(ship).0 - far;
+    assert!(at.abs_diff_eq(DVec3::new(4.25, 1.0, 4.5), 0.02), "{at}");
+    assert!(game.sleeps(ship));
+    // Cut in two, the piece is there too.
+    let cells = [IVec3::ZERO];
+    let piece = split_off(game.app.world_mut(), ship, &cells).unwrap();
+    game.app.run_ticks(1);
+    let at = game.get::<WorldPosition>(piece).0 - far;
+    assert!(at.abs_diff_eq(DVec3::new(4.25, 1.0, 4.5), 0.05), "{at}");
+}
+
+#[test]
+fn ships_collide_with_each_other() {
+    let mut game = no_gravity();
+    let one = game.ship(IVec3::new(4, 4, 4), Transform::IDENTITY);
+    let other = game.ship(IVec3::new(4, 4, 4), Transform::from_xyz(10.0, 0.0, 0.0));
+    let speed = Velocity {
+        linear: Vec3::new(8.0, 0.0, 0.0),
+        ..Velocity::default()
+    };
+    game.app.world_mut().entity_mut(one).insert(speed);
+    game.app.run_ticks(60);
+    let (a, b) = (game.at(one).x, game.at(other).x);
+    assert!(b - a > 3.95 && b > 15.0, "{a} {b}");
+    let speeds = [one, other].map(|e| game.get::<Velocity>(e).linear.x);
+    assert!((speeds[0] + speeds[1] - 8.0).abs() < 0.1, "{speeds:?}");
+}
+
+#[test]
+fn ships_and_the_world_light_each_other() {
+    let mut game = no_gravity();
+    let ground = game.ground();
+    // A closed room with a lamp on its roof, turned, over the ground.
+    let turned = Transform::from_xyz(0.0, 4.0, 0.0).with_rotation(Quat::from_rotation_y(0.5));
+    let ship = game.grid(IVec3::new(5, 4, 5), turned);
+    let mut blocks = game.blocks(ship);
+    blocks.fill(IVec3::ONE, IVec3::new(3, 2, 3), "air").unwrap();
+    blocks.set(IVec3::new(2, 4, 2), "lamp").unwrap();
+    game.app.run_ticks(2);
+    let light = |game: &Game, cell: [i32; 3]| {
+        let light = game.app.world().get::<VoxelLight>(ship);
+        light.unwrap().level(cell.into()).unwrap()
+    };
+    let to = |game: &Game, cell: [f32; 3]| {
+        let at = game.get::<GlobalTransform>(ship);
+        at.0.transform_point3(Vec3::from(cell))
+    };
+    // Dark inside, bright on the roof, and light from the sides below.
+    assert_eq!(light(&game, [2, 1, 2]), [0; 4]);
+    assert_eq!(light(&game, [1, 4, 2]), [13, 13, 13, 15]);
+    let below = light(&game, [2, -1, 2])[3];
+    assert!((8..15).contains(&below), "{below}");
+    let point = to(&game, [1.5, 4.5, 2.5]);
+    let found = game.app.world().get::<VoxelLight>(ship).unwrap().at(point);
+    assert_eq!(found, Some([13, 13, 13, 15]));
+    // The ground is in its shadow, and the lamp shines around it.
+    let around = |game: &mut Game, at: Vec3| {
+        let cell = at.floor().as_ivec3();
+        game.blocks(ground).light(cell)
+    };
+    let under = to(&game, [2.5, -3.5, 2.5]);
+    assert!(around(&mut game, under).sky < 13);
+    let lamp = to(&game, [2.5, 4.5, 2.5]);
+    assert_eq!(around(&mut game, lamp).block, 14);
+
+    // A door: light comes in.
+    let mut blocks = game.blocks(ship);
+    blocks.set(IVec3::new(0, 1, 2), "air").unwrap();
+    game.app.run_ticks(1);
+    assert!(light(&game, [1, 1, 2])[3] > 5);
+    // A second one flies by with nothing of its own, and is lit by the lamp.
+    let beside = Transform::from_translation(lamp + Vec3::new(0.0, 2.0, 0.0));
+    let other = game.grid(IVec3::ONE, beside);
+    game.app.run_ticks(2);
+    let lit = game.app.world().get::<VoxelLight>(other).unwrap();
+    assert!(lit.level(IVec3::NEG_Y).unwrap()[0] >= 11);
+
+    // Away with it, and with the first: nothing of them is left.
+    let world = game.app.world_mut();
+    world.get_mut::<Transform>(ship).unwrap().translation.x = 24.0;
+    game.app.run_ticks(2);
+    assert_eq!(around(&mut game, under).sky, 15);
+    assert_eq!(around(&mut game, lamp).block, 0);
+    let there = to(&game, [2.5, 4.5, 2.5]);
+    assert_eq!(around(&mut game, there).block, 14);
+    game.app.world_mut().despawn(ship);
+    game.app.run_ticks(1);
+    assert_eq!(around(&mut game, there).block, 0);
+}
+
+#[test]
+fn a_ship_keeps_its_light_when_worlds_come_and_go() {
+    let mut game = no_gravity();
+    let ship = game.grid(IVec3::new(3, 1, 3), Transform::from_xyz(0.0, 3.0, 0.0));
+    game.blocks(ship).set(IVec3::Y, "lamp").unwrap();
+    game.app.run_ticks(2);
+    let level = |game: &Game, cell: IVec3| {
+        let light = game.app.world().get::<VoxelLight>(ship).unwrap();
+        light.level(cell).unwrap()
+    };
+    // Open space: the sky is all around.
+    assert_eq!(level(&game, IVec3::NEG_Y)[3], 15);
+    assert_eq!(level(&game, IVec3::new(1, 1, 0))[0], 13);
+    let ground = game.ground();
+    game.app.run_ticks(3);
+    assert!(level(&game, IVec3::new(1, -1, 1))[3] < 15);
+    let lamp = IVec3::new(0, 4, 0);
+    assert_eq!(game.blocks(ground).light(lamp).block, 14);
+    // Its blocks are read again.
+    let mut settings = game.app.world_mut().get_mut::<VoxelWorld>(ground).unwrap();
+    settings.seed = 7;
+    game.app.run_ticks(3);
+    assert_eq!(game.blocks(ground).light(lamp).block, 14);
+    game.app.world_mut().resource_mut::<VoxelLighting>().on = false;
+    game.app.run_ticks(2);
+    assert_eq!(game.blocks(ground).light(lamp).block, 0);
+    assert!(game.app.world().get::<VoxelLight>(ship).is_none());
+}

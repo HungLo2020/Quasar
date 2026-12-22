@@ -23,6 +23,8 @@ VulkanicGAL device and frame:
   them, and can pass extra data to fragment programs.
   A game whose meshing workers already wrote the words uploads them as
   they are (`VoxelRenderer::upload_encoded`, `EncodedLayer`).
+* Any number of grids, each moved by one matrix (`set_grid`) and with a look
+  of its own if it needs one (`set_grid_look`).
 * Optionally (`VoxelRendererConfig::face_groups`) opaque and cutout quads
   are uploaded in face-direction groups, and
   each pass skips, per chunk, the groups that cannot face its camera

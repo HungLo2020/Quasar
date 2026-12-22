@@ -297,6 +297,51 @@ impl Default for VoxelShading {
     }
 }
 
+/// How one grid looks, where that differs from the [`VoxelShading`] of the
+/// pass it is drawn in ([`VoxelRenderer::set_grid_look`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridLook {
+    /// See [`VoxelShading::ao_strength`].
+    pub ao_strength: f32,
+    /// See [`VoxelShading::sky_brightness`].
+    pub sky_brightness: f32,
+    /// See [`VoxelShading::min_light`].
+    pub min_light: f32,
+    /// Whether it is in [`VoxelRenderer::prepare_depth`].
+    pub casts_shadows: bool,
+    /// Whether the pass's shadows fall on it.
+    pub receives_shadows: bool,
+}
+
+impl Default for GridLook {
+    /// That of [`VoxelShading::default`], with shadows.
+    fn default() -> Self {
+        let VoxelShading {
+            ao_strength,
+            sky_brightness,
+            min_light,
+            ..
+        } = VoxelShading::default();
+        Self {
+            ao_strength,
+            sky_brightness,
+            min_light,
+            casts_shadows: true,
+            receives_shadows: true,
+        }
+    }
+}
+
+impl GridLook {
+    /// `GridData::look` in voxel.wgsl; all zero without one.
+    fn packed(look: Option<Self>) -> [f32; 4] {
+        look.map_or([0.0; 4], |l| {
+            let kind = if l.receives_shadows { 1.0 } else { 2.0 };
+            [l.ao_strength, l.sky_brightness, l.min_light, kind]
+        })
+    }
+}
+
 /// An outline box (voxel space of `grid`), e.g. the picked block.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OverlayBox {
@@ -532,6 +577,7 @@ struct GridSlot {
     region: IVec3,
     transform: GridTransform,
     cell: f64,
+    look: Option<GridLook>,
     chunks: u32,
 }
 
@@ -557,6 +603,9 @@ pub struct VoxelRenderer {
     grid_slots: Vec<Option<GridSlot>>,
     /// The slot of each region of each grid. Every grid has region 0.
     grid_index: HashMap<(GridId, [i32; 3]), u32>,
+    /// The slots of each grid, that of region 0 first.
+    grid_regions: HashMap<GridId, Vec<u32>>,
+    free_grid_slots: Vec<u32>,
     instances: Vec<[u32; 8]>,
     free_instances: Vec<u32>,
     instances_dirty: bool,
@@ -906,6 +955,8 @@ impl VoxelRenderer {
             chunks: FxHashMap::default(),
             grid_slots: Vec::new(),
             grid_index: HashMap::new(),
+            grid_regions: HashMap::new(),
+            free_grid_slots: Vec::new(),
             instances: Vec::new(),
             free_instances: Vec::new(),
             instances_dirty: true,
@@ -973,36 +1024,48 @@ impl VoxelRenderer {
     pub fn materials(&self) -> &VoxelMaterials {
         &self.materials
     }
-    /// Places (or moves) a grid.
+    /// Places (or moves) a grid. This costs the same however many there are.
     pub fn set_grid(&mut self, grid: GridId, transform: GridTransform, cell_size: f64) {
-        for slot in self.grid_slots.iter_mut().flatten() {
-            if slot.grid == grid {
-                (slot.transform, slot.cell) = (transform, cell_size);
-            }
-        }
-        if !self.grid_index.contains_key(&(grid, [0; 3])) {
+        if !self.grid_regions.contains_key(&grid) {
             self.add_slot(GridSlot {
                 grid,
                 region: IVec3::ZERO,
                 transform,
                 cell: cell_size,
+                look: None,
                 chunks: 0,
             });
+            return;
+        }
+        self.each_region(grid, |slot| {
+            (slot.transform, slot.cell) = (transform, cell_size);
+        });
+    }
+
+    /// Gives a placed grid its own look, or that of the pass again with
+    /// `None`. So grids that look different still share a renderer.
+    pub fn set_grid_look(&mut self, grid: GridId, look: Option<GridLook>) {
+        self.each_region(grid, |slot| slot.look = look);
+    }
+
+    fn each_region(&mut self, grid: GridId, mut change: impl FnMut(&mut GridSlot)) {
+        for &at in self.grid_regions.get(&grid).into_iter().flatten() {
+            if let Some(slot) = &mut self.grid_slots[at as usize] {
+                change(slot);
+            }
         }
     }
 
     fn add_slot(&mut self, slot: GridSlot) -> u32 {
         let name = (slot.grid, slot.region.to_array());
-        let at = match self.grid_slots.iter().position(Option::is_none) {
-            Some(free) => free,
-            None => {
-                self.grid_slots.push(None);
-                self.grid_slots.len() - 1
-            }
-        };
-        self.grid_slots[at] = Some(slot);
-        self.grid_index.insert(name, at as u32);
-        at as u32
+        let at = self.free_grid_slots.pop().unwrap_or_else(|| {
+            self.grid_slots.push(None);
+            (self.grid_slots.len() - 1) as u32
+        });
+        self.grid_slots[at as usize] = Some(slot);
+        self.grid_index.insert(name, at);
+        self.grid_regions.entry(slot.grid).or_default().push(at);
+        at
     }
 
     /// The slot for geometry of `grid` in `region`, if the grid is placed.
@@ -1033,10 +1096,13 @@ impl VoxelRenderer {
             self.remove(key);
         }
         self.clear_grid_light(grid);
-        self.grid_index.retain(|(g, _), _| *g != grid);
-        for slot in &mut self.grid_slots {
-            slot.take_if(|s| s.grid == grid);
+        for at in self.grid_regions.remove(&grid).into_iter().flatten() {
+            if let Some(slot) = self.grid_slots[at as usize].take() {
+                self.grid_index.remove(&(grid, slot.region.to_array()));
+                self.free_grid_slots.push(at);
+            }
         }
+        self.visible_filters.remove(&grid);
     }
     pub fn chunk_count(&self) -> usize {
         self.chunks.len()
@@ -1589,7 +1655,11 @@ impl VoxelRenderer {
             // its numbers in region 0 then.
             if slot.chunks == 0 && slot.region != IVec3::ZERO {
                 self.grid_index.remove(&(slot.grid, slot.region.to_array()));
+                if let Some(regions) = self.grid_regions.get_mut(&slot.grid) {
+                    regions.retain(|r| *r as usize != at);
+                }
                 self.grid_slots[at] = None;
+                self.free_grid_slots.push(at as u32);
             }
         }
         true
@@ -1884,9 +1954,13 @@ impl VoxelRenderer {
         let grids: Vec<f32> = self
             .grid_slots
             .iter()
-            .flat_map(|slot| match slot {
-                Some(slot) => slot.camera_relative(origin).to_cols_array(),
-                None => Mat4::IDENTITY.to_cols_array(),
+            .flat_map(|slot| {
+                let (model, look) = match slot {
+                    Some(slot) => (slot.camera_relative(origin), slot.look),
+                    None => (Mat4::IDENTITY, None),
+                };
+                let look = GridLook::packed(look);
+                model.to_cols_array().into_iter().chain(look)
             })
             .collect();
         let grid_bytes = f32_bytes(grids);
@@ -2760,8 +2834,13 @@ impl VoxelRenderer {
                 if r.key.layer == Layer::Translucent {
                     continue;
                 }
+                let grid = self.instance_grid(r.instance);
+                let look = self.grid_slots[grid as usize].and_then(|s| s.look);
+                if look.is_some_and(|l| !l.casts_shadows) {
+                    continue;
+                }
                 stats.records += 1;
-                let model = self.grid_matrix(self.instance_grid(r.instance), origin);
+                let model = self.grid_matrix(grid, origin);
                 if box_visible(&planes, &model, r.min, r.max) {
                     visible.push(*r);
                 } else {

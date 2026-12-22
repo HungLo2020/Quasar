@@ -40,6 +40,18 @@
 //! # std::fs::remove_dir_all(dir).unwrap();
 //! ```
 //!
+//! # Things made of blocks
+//!
+//! A [`VoxelWorld::grid`] is a ship, a vehicle or a falling wall: all of it
+//! is always there, and with a [`Body`](quasar_components::physics::Body) it
+//! moves by physics. [`Voxels`] works the same on it. When it is cut in two,
+//! the smaller part becomes an entity of its own ([`VoxelSplit`]).
+//! [`VoxelGrids::pick`] finds the block under a ray among the world and all
+//! of these.
+//!
+//! Each of their blocks has light, from the world around and from lamps, and
+//! they light and shade the world in turn: [`VoxelLight`].
+//!
 //! # A game's own terrain
 //!
 //! [`VoxelTerrains`] holds what [`VoxelWorld::terrain`] can name. One gets
@@ -69,6 +81,11 @@
 //! });
 //! ```
 
+mod grids;
+mod lighting;
+
+pub use grids::{VoxelGrids, VoxelHit, VoxelSplit, split_off};
+pub use lighting::{VoxelLight, VoxelLighting};
 pub use quasar_components::voxel::*;
 pub use quasar_voxel_world::live::{
     BlockSet, CellLight, ChunkState, FarGround, MeshFeed, VoxelChanges, VoxelSetup, Voxels,
@@ -90,9 +107,9 @@ use quasar_runtime::{
 use quasar_voxel::{ChannelId, Chunk, ChunkLayout, Cube16, Face, Schema, VoxelSource};
 use quasar_voxel_mesh::{Column, ColumnSampler};
 use quasar_voxel_world::live::{EDGE, Viewer};
-use std::collections::BTreeMap;
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How long a file that is missing or has a mistake in it is left alone,
@@ -111,6 +128,8 @@ pub enum VoxelSystems {
     Load,
     /// Makes the geometry of what changed, if something draws it.
     Mesh,
+    /// Works out the light between grids, after `Load`.
+    Light,
 }
 
 impl Plugin for VoxelPlugin {
@@ -122,6 +141,7 @@ impl Plugin for VoxelPlugin {
             .init_resource::<AssetRoot>()
             .init_resource::<VoxelTerrains>()
             .init_resource::<VoxelLoading>()
+            .init_resource::<BlockFiles>()
             .add_systems(TickEnd, load.in_set(VoxelSystems::Load))
             .add_systems(LoadNow, load.in_set(VoxelSystems::Load))
             .add_systems(
@@ -132,6 +152,8 @@ impl Plugin for VoxelPlugin {
                 )
                     .chain(),
             );
+        grids::add(app);
+        lighting::add(app);
         #[cfg(feature = "scenes")]
         app.add_systems(quasar_runtime::PostTick, hold_scene)
             .add_systems(TickEnd, hold_scene.after(VoxelSystems::Load))
@@ -238,6 +260,32 @@ impl VoxelTerrains {
     }
 }
 
+/// Block files that were read, so that all grids made of the same blocks
+/// share them, and with them their pictures on the GPU (a resource).
+#[derive(Resource, Default)]
+struct BlockFiles(Mutex<HashMap<PathBuf, (SystemTime, Weak<BlockSet>)>>);
+
+impl BlockFiles {
+    fn read(files: Option<&Self>, path: &Path) -> Result<Arc<BlockSet>, String> {
+        let time = modified(path);
+        let mut known = files.map(|f| f.0.lock().unwrap_or_else(PoisonError::into_inner));
+        if let (Some(known), Some(time)) = (&known, time)
+            && let Some((of, set)) = known.get(path)
+            && *of == time
+            && let Some(set) = set.upgrade()
+        {
+            return Ok(set);
+        }
+        let text = std::fs::read_to_string(path);
+        let text = text.map_err(|e| format!("{}: {e}", path.display()))?;
+        let set = Arc::new(BlockSet::from_toml(&text)?);
+        if let (Some(known), Some(time)) = (&mut known, time) {
+            known.insert(path.to_owned(), (time, Arc::downgrade(&set)));
+        }
+        Ok(set)
+    }
+}
+
 /// Why a [`VoxelWorld`] does not run as it should: a missing file, a
 /// mistake in one. Its entity has this for as long as that is so.
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
@@ -278,9 +326,10 @@ pub fn has_same_blocks(a: &VoxelWorld, b: &VoxelWorld) -> bool {
             bottom,
             height,
             sky,
+            whole,
             ..
         } = w.clone();
-        (blocks, terrain, seed, bottom, height, sky)
+        (blocks, terrain, seed, bottom, height, sky, whole)
     };
     made_of(a) == made_of(b)
 }
@@ -294,8 +343,14 @@ pub fn create(world: &World, of: &VoxelWorld) -> Result<Voxels, String> {
     ) else {
         return Err("the game has no VoxelPlugin".into());
     };
-    let jobs = world.get_resource();
-    start(of, &root.0, terrains, jobs, listed_in(world), false)
+    let parts = Parts {
+        root: &root.0,
+        terrains,
+        pool: world.get_resource(),
+        listed: listed_in(world),
+        files: world.get_resource(),
+    };
+    start(of, &parts, false)
 }
 
 /// Gives an entity with a [`VoxelWorld`] blocks that were made elsewhere
@@ -417,15 +472,24 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// What worlds are started with.
+struct Parts<'a> {
+    root: &'a Path,
+    terrains: &'a VoxelTerrains,
+    pool: Option<&'a EngineJobs>,
+    listed: Option<&'a Arc<BlockSet>>,
+    files: Option<&'a BlockFiles>,
+}
+
 /// Starts a world.
-fn start(
-    world: &VoxelWorld,
-    root: &Path,
-    terrains: &VoxelTerrains,
-    pool: Option<&EngineJobs>,
-    listed: Option<&Arc<BlockSet>>,
-    wait: bool,
-) -> Result<Voxels, String> {
+fn start(world: &VoxelWorld, parts: &Parts, wait: bool) -> Result<Voxels, String> {
+    let Parts {
+        root,
+        terrains,
+        pool,
+        listed,
+        files,
+    } = *parts;
     let read = |file: &str| {
         let path = root.join(file);
         std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
@@ -435,8 +499,8 @@ fn start(
         (true, Some(listed)) => listed.clone(),
         (true, None) => Arc::new(BlockSet::new()),
         _ => {
-            let blocks = BlockSet::from_toml(&read(&world.blocks)?);
-            Arc::new(blocks.map_err(|e| of(&world.blocks, e))?)
+            let blocks = BlockFiles::read(files, &root.join(&world.blocks));
+            blocks.map_err(|e| of(&world.blocks, e))?
         }
     };
     let build = terrains.kinds.get(&world.terrain).ok_or_else(|| {
@@ -464,6 +528,7 @@ fn start(
             // No more than can be loaded on any machine.
             height: world.height.clamp(1, 4096),
             sky: world.sky,
+            whole: world.whole,
             wait,
             ..VoxelsConfig::default()
         },
@@ -478,6 +543,8 @@ fn start(
         VoxelChanges::from_json(&text)
             .and_then(|changes| voxels.apply_changes(&changes))
             .map_err(|e| of(&world.changes, e))?;
+        // It stays as it was made.
+        voxels.keep_together();
     }
     Ok(voxels)
 }
@@ -602,6 +669,7 @@ fn load(
     loading: Res<VoxelLoading>,
     (time, window, server): Pace,
     listed: ListedBlocks,
+    files: Res<BlockFiles>,
 ) {
     let listed = listed.get();
     for entity in &gone {
@@ -655,7 +723,14 @@ fn load(
                 ..world.clone()
             },
         };
-        let made = start(&designed, &root.0, &terrains, pool.as_deref(), listed, wait);
+        let parts = Parts {
+            root: &root.0,
+            terrains: &terrains,
+            pool: pool.as_deref(),
+            listed,
+            files: Some(&files),
+        };
+        let made = start(&designed, &parts, wait);
         let made = made.and_then(|mut new| {
             // What was built stays when the blocks or the ground change.
             if let Some((changes, true)) = old {
@@ -669,6 +744,7 @@ fn load(
                 }
                 // All that is in the save.
                 new.take_edited();
+                new.keep_together();
             }
             Ok(new)
         });
@@ -747,6 +823,10 @@ fn step(
     viewers: &Viewers,
     wait: bool,
 ) {
+    voxels.set_wait(wait);
+    if world.whole {
+        return;
+    }
     let space = CellSpace::of(at);
     let viewers: Vec<Viewer> = viewers
         .iter()
@@ -766,7 +846,6 @@ fn step(
         })
         .collect();
     voxels.set_viewers(&viewers);
-    voxels.set_wait(wait);
     if wait {
         voxels.load_all();
     } else {
