@@ -298,7 +298,7 @@ fn followers_see_every_change_and_folds_stay() {
     let mut e = editor("a {\n  b\n  c\n}\nz\n");
     let mut folds = Folds::new(4);
     assert_eq!(folds.fold(e.document(), 2), Some(0), "the region around");
-    assert_eq!(folds.hidden(), [1..=2]);
+    assert_eq!(folds.hidden(), vec![1..=2]);
     assert_eq!(folds.shown_between(0, 6), 4);
     let mut mirror = text(&e);
     let mut seen = e.document().version();
@@ -314,7 +314,7 @@ fn followers_see_every_change_and_folds_stay() {
     });
     follow(&e);
     folds.update(e.document());
-    assert_eq!(folds.hidden(), [3..=4], "moved with its line");
+    assert_eq!(folds.hidden(), vec![3..=4], "moved with its line");
     assert!(folds.is_folded(e.document(), 2));
     assert_eq!((folds.shown_from(3), folds.shown_to(4)), (5, 2));
     e.set_selections(vec![Selection::caret(0), Selection::caret(4)]);

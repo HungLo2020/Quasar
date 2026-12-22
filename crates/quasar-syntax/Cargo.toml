@@ -1,0 +1,22 @@
+[package]
+name = "quasar-syntax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Syntax colours for text editors: small built-in lexers, 200 more languages behind a feature, and a line cache that follows edits, without a window."
+
+[features]
+default = []
+# Colours for about 200 more languages (syntect with bat's grammars).
+grammars = ["dep:syntect", "dep:two-face"]
+
+[dependencies]
+quasar-document.workspace = true
+serde.workspace = true
+syntect = { version = "5.3", optional = true, default-features = false, features = ["parsing", "dump-load", "regex-fancy"] }
+two-face = { version = "0.5", optional = true, default-features = false, features = ["syntect-fancy"] }
+
+[dev-dependencies]
+serde_json.workspace = true
