@@ -15,6 +15,12 @@ permissions:
 concurrency:
   group: check-${{ github.ref }}${{ startsWith(github.event.head_commit.message, 'Release Quasar ') && format('-{0}', github.sha) || '' }}
   cancel-in-progress: true
+# Debug info and incremental files of the whole workspace's tests don't fit on
+# a runner's disk; the linker dies with a bus error when it is full.
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 jobs:
   linux:
     runs-on: ubuntu-latest

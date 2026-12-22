@@ -9,8 +9,8 @@
       ],
       "budgets": {
         "settle_ms": 1500,
-        "tick_mean_ms": 8,
-        "tick_p99_ms": 20,
+        "tick_mean_ms": 5,
+        "tick_p99_ms": 15,
         "late_ticks": 0,
         "rss_peak_mb": 300,
         "wall_s": 25
@@ -23,8 +23,8 @@
         "hunt"
       ],
       "budgets": {
-        "tick_mean_ms": 10,
-        "tick_p99_ms": 20,
+        "tick_mean_ms": 5,
+        "tick_p99_ms": 15,
         "rss_peak_mb": 300,
         "wall_s": 25
       }

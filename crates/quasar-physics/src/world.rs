@@ -13,12 +13,11 @@ pub use crate::{PhysicsError, PhysicsEvents, StepConfig, WorldConfig};
 use rapier::geometry::ColliderSet;
 #[cfg(feature = "events")]
 use rapier::pipeline::ChannelEventCollector;
+#[cfg(feature = "dynamics")]
+use rapier::prelude::{ContactModificationContext, PhysicsHooks};
 use rapier::{
     geometry::{Collider, ColliderHandle},
-    pipeline::{
-        ActiveHooks, ContactModificationContext, PhysicsHooks, PhysicsWorld as RapierWorld,
-        QueryFilter,
-    },
+    pipeline::{ActiveHooks, PhysicsWorld as RapierWorld, QueryFilter},
 };
 use std::ops::{Deref, DerefMut};
 #[cfg(feature = "events")]
@@ -39,8 +38,10 @@ pub use rapier::pipeline::QueryFilterFlags;
 /// is its own Y axis.
 pub const ONE_WAY: ActiveHooks = ActiveHooks::MODIFY_SOLVER_CONTACTS;
 
+#[cfg(feature = "dynamics")]
 struct OneWay;
 
+#[cfg(feature = "dynamics")]
 impl PhysicsHooks for OneWay {
     fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
         let one_way = |handle| {
@@ -81,7 +82,10 @@ fn make_ray(origin: [f32; DIM], direction: [f32; DIM]) -> Option<rapier::geometr
         return None;
     }
     let direction = normalize_direction(direction)?;
-    Some(rapier::geometry::Ray::new(vector(origin), vector(direction)))
+    Some(rapier::geometry::Ray::new(
+        vector(origin),
+        vector(direction),
+    ))
 }
 
 fn ray_hit(
@@ -121,7 +125,10 @@ impl EventQueue {
     }
     fn drain(&self) -> PhysicsEvents<CollisionEvent, ContactForceEvent> {
         let mut events = PhysicsEvents::default();
-        let collisions = self.collisions.lock().unwrap_or_else(PoisonError::into_inner);
+        let collisions = self
+            .collisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         events.collisions.extend(collisions.try_iter());
         let forces = self
             .contact_forces

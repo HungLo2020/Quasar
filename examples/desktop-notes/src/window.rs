@@ -145,6 +145,8 @@ pub fn screenshot(
 /// `--measure`: how much an untouched window costs.
 struct Measure {
     started: Instant,
+    /// When the first picture was shown.
+    shown: Option<Instant>,
     seconds: f32,
     quiet: Option<Quiet>,
 }
@@ -157,7 +159,7 @@ struct Quiet {
     processor: Duration,
 }
 
-/// Start-up work is over by then.
+/// Start-up work is over this long after the first picture.
 const SETTLE: Duration = Duration::from_millis(1000);
 
 impl Measure {
@@ -167,8 +169,11 @@ impl Measure {
             return false;
         }
         let Some(quiet) = &self.quiet else {
-            if self.started.elapsed() < SETTLE {
-                context.wake_after(SETTLE.saturating_sub(self.started.elapsed()));
+            // Counted from the first picture: a slow start must not end up in
+            // the quiet time.
+            let shown = self.shown.get_or_insert_with(Instant::now).elapsed();
+            if shown < SETTLE {
+                context.wake_after(SETTLE.saturating_sub(shown));
                 return false;
             }
             self.quiet = Some(Quiet {
@@ -489,6 +494,7 @@ pub fn run(mut app: App, options: Options) -> Result<(), Error> {
         pictures: 0,
         measuring: options.measure.map(|seconds| Measure {
             started: options.started,
+            shown: None,
             seconds,
             quiet: None,
         }),

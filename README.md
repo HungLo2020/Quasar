@@ -33,6 +33,11 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-storage` | Basalt v1 paths, standard per-user program folders and atomic JSON persistence | None |
 | `quasar-desktop` | Dark/light, accent colour and fonts from the desktop, and its own file pickers | None |
 | `quasar-pictures` | Many pictures from files, loaded and shrunk in the background within a memory limit | quasar-jobs |
+| `quasar-document` | A text editor without a window: text, undo, cursors, commands, search, folding, wrapping and encodings | None |
+| `quasar-syntax` | Syntax colours for texts that are being edited, worked out in the background; about 200 languages as an option | quasar-document |
+| `quasar-lsp` | A language server client: completion, problems, hover, definitions, rename, formatting | quasar-document, quasar-process |
+| `quasar-terminal` | A shell or program in a terminal, as cells to draw and text to read | quasar-process |
+| `quasar-process` | Starts programs in a clean environment, finds them safely and ends them with everything they started | None |
 | `quasar-icons` | Named SVG icons, built in or a program's own, drawn at any pixel size | None |
 | `quasar-assets` | Validated virtual paths, mounts, stacked packs and mods (folders, zip files, hide rules), typed loaders (several named configurations per type), dependency graphs, schema checks, bounded cache, async worker, hot reload and glTF models with vertex colours and an opt-in node hierarchy, skins and animation channels | Optional quasar-storage (Basalt mounts), diagnostics and notify |
 | `quasar-diagnostics` | Explicit structured logs, spans, counters, bounded failure diagnostics and optional CPU frame timing | None |
@@ -88,6 +93,7 @@ feature-gated [`quasar-diagnostics`](docs/diagnostics.md) layer; async loading a
 hot reload are documented in [async assets](docs/async-assets.md), timing policy
 in [timing](docs/timing.md), the optional runner in [app runner](docs/app-runner.md), launchers and other tools in
 [desktop programs](docs/desktop-programs.md),
+[text editors and terminals](docs/text-editors.md),
 its [migration guide from v0.2.11](docs/history/app-migration-v0.2.11.md) and
 [adoption analysis](docs/app-adoption.md), background work in [jobs](docs/jobs.md), deterministic replay in
 [simulation](docs/simulation.md), configuration in [configuration](docs/configuration.md),
@@ -194,7 +200,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.57`, with workspace package versions set to `0.2.57`.
+release is `v0.2.58`, with workspace package versions set to `0.2.58`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain

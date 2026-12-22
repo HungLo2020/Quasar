@@ -167,6 +167,11 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-icons
                     cargo test --locked -p quasar-pictures
                     cargo clippy --locked -p quasar-pictures --all-targets -- -D warnings
+                    cargo test --locked -p quasar-document -p quasar-syntax -p quasar-process -p quasar-lsp -p quasar-terminal
+                    cargo test --locked -p quasar-syntax --all-features
+                    cargo test --locked -p quasar-lsp --test rust_analyzer -- --ignored
+                    cargo clippy --locked -p quasar-document -p quasar-syntax -p quasar-process -p quasar-lsp -p quasar-terminal --all-targets -- -D warnings
+                    cargo clippy --locked -p quasar-syntax --all-targets --all-features -- -D warnings
                     cargo test --locked -p quasar-ui --features pictures --test pictures
                     cargo test --locked -p picture-shelf --no-default-features
                     cargo clippy --locked -p picture-shelf --all-targets --no-default-features -- -D warnings
@@ -617,6 +622,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-systems --all-features
                     for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap building,physics-2d building,physics-3d particles sprites sound sound-device ui voxel voxel-tools; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
                     cargo test --locked -p quasar-editor --all-features
+                    cargo test --locked -p quasar-editor --features terminal --test code_panels -- --ignored
                     cargo test --locked -p quasar-memory --all-features
                     cargo run --locked --release -p quasar-memory --example memory_benchmark -- --quick
                     cargo run --locked --release -p quasar-world --example graph_benchmark -- --check
@@ -646,7 +652,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ),
             named(
                 "Check the umbrella crate's features one at a time",
-                "for f in core math input window app jobs sim config storage desktop-services icons pictures assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text system-fonts ui game-ui audio sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
+                "for f in core math input window app jobs sim config storage desktop-services icons pictures document syntax syntax-grammars lsp terminal process assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text system-fonts ui game-ui audio sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
             ),
             named(
                 "Run the engine fixture gates",

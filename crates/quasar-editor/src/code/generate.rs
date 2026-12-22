@@ -11,8 +11,7 @@
 //!
 //! The text goes through the code editor (opened, replaced, saved), so open
 //! tabs, undo and rust-analyzer see every change.
-use super::view::{CodeCommand, ReplaceEdit};
-use super::{CodeWorkspace, Pos, workspace};
+use super::{CodeWorkspace, workspace};
 use crate::{ActionInfo, Editor};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -583,27 +582,8 @@ fn write(ws: &mut CodeWorkspace, rel: &str, text: &str) -> Result<(), String> {
     if ws.files[i].text() == text {
         return Ok(());
     }
-    let f = &ws.files[i];
-    let end = f.buffer.pos(f.buffer.len());
-    let cursor = f.cursor();
-    ws.edit(
-        i,
-        CodeCommand::Replace {
-            edits: vec![ReplaceEdit {
-                start: Pos::new(0, 0),
-                end,
-                text: text.into(),
-            }],
-        },
-    );
-    // Keep the cursor where it was rather than at the end of the file.
-    ws.files[i].run(CodeCommand::Click {
-        line: cursor.line,
-        col: cursor.col,
-        clicks: 1,
-        extend: false,
-        add: false,
-    });
+    ws.files[i].set_text(text);
+    ws.sync_lsp(i);
     ws.save(i)?;
     Ok(())
 }

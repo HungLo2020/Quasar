@@ -1,9 +1,12 @@
 //! The project's code: open files (tabs), the file tree, project-wide
 //! search, and the `code.*` actions that the window, the console, scripts
 //! and agents share.
-use super::buffer::Pos;
-use super::view::{CodeCommand, CodeEditor, Diagnostic, Severity};
+use super::lsp::LanguageServer;
+use super::view::{CodeCommand, CodeEditor, Diagnostic};
 use crate::{ActionInfo, Editor};
+use quasar_document::{Pos, Search, TextCommand};
+use quasar_lsp::{CompletionItem, Severity};
+use quasar_syntax::Language;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -56,27 +59,19 @@ pub struct Completion {
     pub start: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CompletionItem {
-    pub label: String,
-    #[serde(default)]
-    pub detail: String,
-    /// Text to insert (the label when empty).
-    #[serde(default)]
-    pub insert: String,
-    #[serde(default)]
-    pub kind: String,
-}
-
 impl Completion {
     /// Items matching what was typed since `start` (fuzzy: the typed
     /// characters in order, case-insensitive), best first.
     pub fn filtered(&self, typed: &str) -> Vec<&CompletionItem> {
+        if typed.is_empty() {
+            // The server's order, best first.
+            return self.items.iter().collect();
+        }
         let t = typed.to_lowercase();
         let mut scored: Vec<(i64, &CompletionItem)> = self
             .items
             .iter()
-            .filter_map(|i| fuzzy(&i.label.to_lowercase(), &t).map(|s| (s, i)))
+            .filter_map(|i| fuzzy(&i.filter.to_lowercase(), &t).map(|s| (s, i)))
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.label.len().cmp(&b.1.label.len())));
         scored.into_iter().map(|(_, i)| i).collect()
@@ -132,7 +127,7 @@ pub struct CodeWorkspace {
     pub find_open: bool,
     pub goto_open: bool,
     /// The language server, when one runs.
-    pub lsp: Option<super::lsp::LspClient>,
+    pub lsp: Option<LanguageServer>,
     /// Why there is no language server (shown in the status line).
     pub lsp_status: String,
     /// Bumped by every change the panel shows.
@@ -255,8 +250,7 @@ impl CodeWorkspace {
         }
         self.apply_problems(i);
         if let Some(lsp) = &mut self.lsp {
-            lsp.did_open(&self.files[i]);
-            self.files[i].lsp_version = self.files[i].buffer.version();
+            lsp.open(&self.files[i]);
         }
         self.touch();
         Ok(i)
@@ -265,7 +259,7 @@ impl CodeWorkspace {
     /// Closes a file (refused with unsaved changes unless `force`).
     pub fn close(&mut self, i: usize, force: bool) -> Result<(), String> {
         let f = self.files.get(i).ok_or("no such file")?;
-        if f.buffer.is_dirty() && !force {
+        if f.is_dirty() && !force {
             return Err(format!(
                 "{} has unsaved changes; save it or close with force",
                 self.relative(&f.path)
@@ -273,7 +267,7 @@ impl CodeWorkspace {
         }
         let f = self.files.remove(i);
         if let Some(lsp) = &mut self.lsp {
-            lsp.did_close(&f.path);
+            lsp.client.close(&f.path);
         }
         self.active = if self.files.is_empty() {
             None
@@ -291,14 +285,50 @@ impl CodeWorkspace {
         Ok(())
     }
 
+    /// Moves a file of the project on disk; when it is open, it stays so
+    /// under its new name.
+    pub fn rename_file(&mut self, from: &Path, to: &Path, overwrite: bool) -> Result<(), String> {
+        let from = self.resolve(&from.to_string_lossy())?;
+        let to = self.resolve(&to.to_string_lossy())?;
+        if to.exists() && !overwrite {
+            return Err(format!("{} already exists", self.relative(&to)));
+        }
+        let failed = |e: std::io::Error| format!("{}: {e}", from.display());
+        if let Some(folder) = to.parent() {
+            std::fs::create_dir_all(folder).map_err(failed)?;
+        }
+        std::fs::rename(&from, &to).map_err(failed)?;
+        for f in &mut self.files {
+            let Ok(rest) = f.path.strip_prefix(&from) else {
+                continue;
+            };
+            // Joining nothing would add a slash.
+            let new = if rest.as_os_str().is_empty() {
+                to.clone()
+            } else {
+                to.join(rest)
+            };
+            if let Some(lsp) = &mut self.lsp {
+                lsp.client.close(&f.path);
+            }
+            f.set_path(new);
+            if let Some(lsp) = &mut self.lsp {
+                lsp.open(f);
+            }
+        }
+        self.touch();
+        Ok(())
+    }
+
     pub fn save(&mut self, i: usize) -> Result<(), String> {
-        if self.format_on_save && self.files[i].language() == super::Language::Rust {
+        if self.format_on_save && self.files[i].language() == Language::RUST {
             // Formatting failures (a syntax error) never block saving.
             let _ = super::build::format_file(&mut self.files[i]);
         }
         self.files[i].save()?;
         if let Some(lsp) = &mut self.lsp {
-            lsp.did_save(&self.files[i]);
+            let f = &self.files[i];
+            lsp.client.saved(&f.path, f.document());
         }
         self.touch();
         Ok(())
@@ -307,7 +337,7 @@ impl CodeWorkspace {
     pub fn save_all(&mut self) -> Result<usize, String> {
         let mut n = 0;
         for i in 0..self.files.len() {
-            if self.files[i].buffer.is_dirty() {
+            if self.files[i].is_dirty() {
                 self.save(i)?;
                 n += 1;
             }
@@ -316,7 +346,7 @@ impl CodeWorkspace {
     }
 
     pub fn dirty_count(&self) -> usize {
-        self.files.iter().filter(|f| f.buffer.is_dirty()).count()
+        self.files.iter().filter(|f| f.is_dirty()).count()
     }
 
     pub fn touch(&mut self) {
@@ -333,7 +363,7 @@ impl CodeWorkspace {
         if head < c.start {
             return 0;
         }
-        let typed = f.buffer.slice(c.start..head);
+        let typed = f.document().slice(c.start..head);
         if !typed.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
             return 0;
         }
@@ -341,8 +371,9 @@ impl CodeWorkspace {
     }
 
     /// Runs a command on the active file (or `path`).
-    pub fn edit(&mut self, i: usize, command: CodeCommand) -> bool {
-        let typed = matches!(command, CodeCommand::Type { .. });
+    pub fn edit(&mut self, i: usize, command: impl Into<CodeCommand>) -> bool {
+        let command = command.into();
+        let typed = matches!(command, CodeCommand::Text(TextCommand::Type { .. }));
         let changed = self.files[i].run(command);
         if changed {
             self.hover = None;
@@ -358,11 +389,8 @@ impl CodeWorkspace {
     /// Sends the file's new text to the language server.
     pub fn sync_lsp(&mut self, i: usize) {
         if let Some(lsp) = &mut self.lsp {
-            let f = &mut self.files[i];
-            if f.lsp_version != f.buffer.version() {
-                lsp.did_change(f);
-                f.lsp_version = f.buffer.version();
-            }
+            let f = &self.files[i];
+            lsp.client.sync(&f.path, f.document());
         }
     }
 
@@ -661,10 +689,10 @@ fn file_state(ws: &CodeWorkspace, i: usize) -> Value {
         "path": ws.relative(&f.path),
         "line": p.line + 1,
         "col": p.col + 1,
-        "lines": f.buffer.line_count(),
-        "dirty": f.buffer.is_dirty(),
+        "lines": f.document().line_count(),
+        "dirty": f.is_dirty(),
         "language": f.language().name(),
-        "selections": f.selections.len(),
+        "selections": f.selections().len(),
     })
 }
 
@@ -689,14 +717,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
             let i = ws.open(args["path"].as_str().unwrap_or_default())?;
             if let Some(line) = args.get("line").and_then(Value::as_u64) {
                 let col = args.get("col").and_then(Value::as_u64).unwrap_or(1).max(1) as usize - 1;
-                ws.files[i].run(CodeCommand::Click {
-                    line: line.max(1) as usize - 1,
-                    col,
-                    clicks: 1,
-                    extend: false,
-                    add: false,
-                });
-                ws.files[i].center();
+                ws.files[i].go_to(Pos::new(line.max(1) as usize - 1, col));
             }
             Ok(file_state(ws, i))
         },
@@ -760,18 +781,12 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         |ws, args| {
             let i = ws.open(args["path"].as_str().unwrap_or_default())?;
             let text = args["text"].as_str().unwrap_or_default();
-            let f = &mut ws.files[i];
-            let end = f.buffer.pos(f.buffer.len());
-            ws.edit(
-                i,
-                CodeCommand::Replace {
-                    edits: vec![super::view::ReplaceEdit {
-                        start: Pos::new(0, 0),
-                        end,
-                        text: text.into(),
-                    }],
-                },
-            );
+            if ws.files[i].set_text(text) {
+                ws.hover = None;
+                ws.completion = None;
+            }
+            ws.sync_lsp(i);
+            ws.touch();
             if args["save"].as_bool().unwrap_or(true) {
                 ws.save(i)?;
             }
@@ -826,15 +841,20 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
                 "all": {"type": "boolean"},
                 "case_sensitive": {"type": "boolean"},
                 "whole_word": {"type": "boolean"},
+                "regex": {"type": "boolean", "description": "query is a regular expression; replace may use $1"},
                 "backward": {"type": "boolean"}
             }, "required": ["query"]}),
         ),
         |ws, args| {
             let i = target(ws, args)?;
             let f = &mut ws.files[i];
-            f.find.query = args["query"].as_str().unwrap_or_default().into();
-            f.find.case_sensitive = args["case_sensitive"].as_bool().unwrap_or(false);
-            f.find.whole_word = args["whole_word"].as_bool().unwrap_or(false);
+            f.find.search = Search {
+                query: args["query"].as_str().unwrap_or_default().into(),
+                case_sensitive: args["case_sensitive"].as_bool().unwrap_or(false),
+                whole_word: args["whole_word"].as_bool().unwrap_or(false),
+                regex: args["regex"].as_bool().unwrap_or(false),
+            };
+            let n = f.find_matches()?.len();
             let out = if let Some(r) = args.get("replace").and_then(Value::as_str) {
                 f.find.replace = r.into();
                 if args["all"].as_bool().unwrap_or(false) {
@@ -844,10 +864,9 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
                 }
             } else {
                 let hit = f.find_next(args["backward"].as_bool().unwrap_or(false));
-                let n = f.find_matches().len();
                 match hit {
                     Some(h) => {
-                        let p = f.buffer.pos(h.start);
+                        let p = f.document().pos(h.start);
                         json!({"matches": n, "line": p.line + 1, "col": p.col + 1})
                     }
                     None => json!({"matches": 0}),
@@ -960,7 +979,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
             if let Some(r) = args.get("replace").and_then(Value::as_bool)
                 && let Some(f) = ws.active_file_mut()
             {
-                f.find.replacing = r;
+                f.replacing = r;
             }
             if let Some(g) = args.get("goto").and_then(Value::as_bool) {
                 ws.goto_open = g;
@@ -998,9 +1017,8 @@ mod tests {
                 .iter()
                 .map(|l| CompletionItem {
                     label: (*l).into(),
-                    detail: String::new(),
-                    insert: String::new(),
-                    kind: String::new(),
+                    filter: (*l).into(),
+                    ..CompletionItem::default()
                 })
                 .collect(),
             selected: 0,
@@ -1026,7 +1044,7 @@ mod tests {
         assert_eq!(hits[0].col, 11);
         assert!(ws.resolve("../outside.rs").is_err());
         let i = ws.open("game/src/lib.rs").unwrap();
-        ws.edit(i, CodeCommand::Type { text: "x".into() });
+        ws.edit(i, TextCommand::Type { text: "x".into() });
         assert!(ws.close(i, false).is_err());
         ws.save(i).unwrap();
         ws.close(i, false).unwrap();

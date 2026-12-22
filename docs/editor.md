@@ -137,7 +137,11 @@ program.
   `format_on_save = true` in `quasar.toml` formats every save).
 - **Terminal panel**: the user's shell in a real pseudo-terminal, with
   colours, scrollback, selection, bracketed paste and several terminals
-  (Code > New terminal).
+  (Code > New terminal). Programs that use the mouse get it; hold Shift to
+  select text there.
+
+These parts are crates of their own, so another program can have them without
+the editor: see [Text editors and terminals](text-editors.md).
 
 The **Code menu** writes the game's code for you. Each item opens a form
 (name, fields like `hp: f32 = 100`, query, schedule, target component):

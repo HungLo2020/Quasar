@@ -120,7 +120,7 @@ impl Person {
 
     fn file_text(&self) -> String {
         let ws = self.editor.extension::<CodeWorkspace>().unwrap();
-        ws.active_file().unwrap().buffer.text()
+        ws.active_file().unwrap().text()
     }
 }
 
