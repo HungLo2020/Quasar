@@ -44,9 +44,9 @@ fn connection<S: ByteStream>(stream: S) -> StreamConnection<S, u8> {
 }
 
 /// Everything until the connection closes, and why it did.
-fn drain<S, P>(driver: &StreamDriver<S, u8, P>) -> (Vec<(u8, P)>, String)
+fn drain<C, P>(driver: &StreamDriver<C, P>) -> (Vec<(u8, P)>, String)
 where
-    S: WaitStream + 'static,
+    C: Connection<Stage = u8>,
     P: Send + 'static,
 {
     let mut packets = Vec::new();
@@ -63,7 +63,7 @@ where
     }
 }
 
-fn next<S: WaitStream + 'static>(driver: &StreamDriver<S, u8>) -> (u8, Vec<u8>) {
+fn next<C: Connection<Stage = u8>>(driver: &StreamDriver<C>) -> (u8, Vec<u8>) {
     let end = Instant::now() + LONG;
     loop {
         if let Some(packet) = driver.next_packet() {
@@ -522,4 +522,151 @@ fn closing_gives_up_on_a_peer_that_reads_nothing() {
     let start = Instant::now();
     driver.close_and_join("enough");
     assert!(start.elapsed() < LONG / 2);
+}
+
+/// What a game does with packets, written once for sockets and links.
+fn serve<C: Connection<Stage = u8>>(connection: &mut C, _: u8, packet: Vec<u8>) -> Option<usize> {
+    match &packet[..] {
+        b"ping" => drop(connection.send(b"pong")),
+        b"play" => connection.set_stage(1),
+        b"stop" => connection.close("asked to stop".into()),
+        _ => return Some(packet.len()),
+    }
+    None
+}
+
+fn plays<C: Connection<Stage = u8>>(ours: C, theirs: C) {
+    let server = StreamDriver::spawn_with(theirs, driver_config(), serve).unwrap();
+    let client = StreamDriver::spawn(ours, driver_config()).unwrap();
+    client.send(b"ping").unwrap();
+    assert_eq!(next(&client), (0, b"pong".to_vec()));
+    client.send_buffered(b"four").unwrap();
+    client.send_buffered(b"play").unwrap();
+    client.send(b"seven!!").unwrap();
+    let end = Instant::now() + LONG;
+    while client.written() < 4 {
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    assert_eq!(client.stats().packets_sent, 4);
+    client.send(b"stop").unwrap();
+    client.send(b"never seen").ok();
+    let expected = (vec![(0, 4), (1, 7)], "asked to stop".into());
+    assert_eq!(drain(&server), expected);
+    // Each end of a link knows why the other closed it.
+    drain(&client);
+}
+
+#[test]
+fn the_same_game_code_runs_on_a_socket_and_on_a_link() {
+    let (ours, theirs) = tcp_pair();
+    plays(connection(ours), connection(theirs));
+    let (ours, theirs) = memory_stream_pair();
+    plays(connection(ours), connection(theirs));
+    let (ours, theirs) = packet_link_pair(0, PacketLinkConfig::default());
+    plays(ours, theirs);
+}
+
+#[test]
+fn a_driven_link_needs_no_clock_in_common_with_the_other_end() {
+    let latency = PacketLinkConfig {
+        latency_ms: 40,
+        ..PacketLinkConfig::default()
+    };
+    // The game's own end runs on a clock far ahead, or not started yet.
+    for clock in [0, 5_000_000] {
+        let (mut ours, theirs) = packet_link_pair(0u8, latency);
+        ours.update(clock);
+        let driver = StreamDriver::spawn(theirs, driver_config()).unwrap();
+        let start = Instant::now();
+        ours.send(b"to the driver").unwrap();
+        assert_eq!(next(&driver).1, b"to the driver");
+        let took = start.elapsed();
+        assert!(
+            took >= Duration::from_millis(40) && took < LONG / 4,
+            "{took:?}"
+        );
+
+        driver.send(b"back").unwrap();
+        assert_eq!(ours.wait(Some(LONG)).unwrap(), Woken::Ready);
+        assert!(start.elapsed() >= Duration::from_millis(80));
+        ours.update(clock + 39);
+        assert_eq!(ours.next_packet(), None);
+        ours.update(clock + 40);
+        assert_eq!(ours.next_packet(), Some((0, b"back".to_vec())));
+    }
+}
+
+#[test]
+fn packets_on_their_way_through_a_link_survive_its_close() {
+    let latency = PacketLinkConfig {
+        latency_ms: 50,
+        ..PacketLinkConfig::default()
+    };
+    let (ours, theirs) = packet_link_pair(0u8, latency);
+    let receiver = StreamDriver::spawn(theirs, driver_config()).unwrap();
+    let sender = StreamDriver::spawn(ours, driver_config()).unwrap();
+    sender.send(b"one").unwrap();
+    sender.send(b"goodbye").unwrap();
+    let start = Instant::now();
+    // The other end takes them later, which is nothing to wait for.
+    sender.close_and_join("left");
+    let expected = vec![(0, b"one".to_vec()), (0, b"goodbye".to_vec())];
+    assert_eq!(drain(&receiver), (expected, "left".into()));
+    assert!(start.elapsed() >= Duration::from_millis(45));
+
+    // But an end that is told to close doesn't stay for them.
+    let long = PacketLinkConfig {
+        latency_ms: 60_000,
+        ..PacketLinkConfig::default()
+    };
+    let (mut ours, theirs) = packet_link_pair(0u8, long);
+    ours.send(b"in a minute").unwrap();
+    let start = Instant::now();
+    let driver = StreamDriver::spawn(theirs, driver_config()).unwrap();
+    drop(ours);
+    driver.close_and_join("enough");
+    assert!(start.elapsed() < LONG);
+}
+
+/// Processor time of this process's thread `name`, in ticks of 10 ms.
+#[cfg(target_os = "linux")]
+fn processor_ticks(name: &str) -> u64 {
+    let stat = std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .find_map(|task| {
+            let stat = std::fs::read_to_string(task.unwrap().path().join("stat")).ok()?;
+            stat.contains(&format!("({name})")).then_some(stat)
+        });
+    let stat = stat.expect("the thread");
+    let fields: Vec<&str> = stat.rsplit(')').next().unwrap().split(' ').collect();
+    fields[12].parse::<u64>().unwrap() + fields[13].parse::<u64>().unwrap()
+}
+
+#[test]
+fn a_full_inbox_leaves_packets_in_the_link_and_the_thread_asleep() {
+    let (mut ours, theirs) = packet_link_pair(0u8, PacketLinkConfig::default());
+    let config = DriverConfig {
+        name: "full-link".into(),
+        max_waiting: 10,
+        ..driver_config()
+    };
+    let driver = StreamDriver::spawn(theirs, config).unwrap();
+    for i in 0..1000u32 {
+        ours.send(&i.to_le_bytes()).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(driver.waiting(), 10);
+    #[cfg(target_os = "linux")]
+    {
+        let before = processor_ticks("full-link");
+        std::thread::sleep(Duration::from_millis(300));
+        let used = processor_ticks("full-link") - before;
+        assert!(used <= 2, "busy for {used} of 30 ticks");
+    }
+    for i in 0..1000u32 {
+        assert_eq!(next(&driver).1, i.to_le_bytes());
+    }
+    drop(ours);
+    assert_eq!(drain(&driver), (vec![], "connection closed".into()));
 }
