@@ -30,7 +30,12 @@
 //!   transforms, with no engine handshake or keepalive), for speaking an
 //!   existing protocol byte for byte.
 //!
-//! Endpoints create no threads: call `update(now_ms)` each tick.
+//! * Connections on their own thread ([`StreamDriver`]), and sleeping until
+//!   a connection can go on ([`StreamConnection::wait`], [`Waker`]).
+//!
+//! Only [`StreamDriver`] creates a thread. For the rest, call
+//! `update(now_ms)` each tick.
+mod driver;
 mod endpoint;
 pub mod lagcomp;
 mod link;
@@ -39,8 +44,10 @@ pub mod prediction;
 pub mod replication;
 pub mod stream;
 mod tcp;
+mod wait;
 mod wire;
 
+pub use driver::{DriverConfig, StreamDriver};
 pub use endpoint::{
     Client, ClientState, Compression, ConnectionId, Encryption, EndpointConfig, Event, Server,
     Stage,
@@ -64,4 +71,5 @@ pub use stream::{
     StreamStats, memory_stream_pair, packet_link_pair,
 };
 pub use tcp::{TcpClientTransport, TcpServerTransport};
+pub use wait::{Teller, WaitStream, Waiter, Waker, Woken};
 pub use wire::{Reader, Writer};
