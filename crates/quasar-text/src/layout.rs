@@ -5,6 +5,7 @@ use cosmic_text::{
     Align, Attrs, Buffer, Cursor, Family, FontSystem, Metrics, Shaping, Style as FontStyle, Weight,
     Wrap,
 };
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
@@ -80,6 +81,23 @@ pub struct TextLayout {
     char_offsets: Vec<usize>,
 }
 
+/// The text with the characters that end a paragraph for bidi, other than line
+/// breaks, as spaces of as many bytes. cosmic-text keeps them inside a line,
+/// and panics when the parts around them run in different directions.
+fn without_separators(text: &str) -> Cow<'_, str> {
+    const SEPARATORS: [char; 5] = ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'];
+    if !text.contains(SEPARATORS) {
+        return Cow::Borrowed(text);
+    }
+    let space = |c: char| match c {
+        '\u{1c}'..='\u{1e}' => ' ',
+        '\u{85}' => '\u{a0}',
+        '\u{2029}' => '\u{2003}',
+        _ => c,
+    };
+    Cow::Owned(text.chars().map(space).collect())
+}
+
 impl TextLayout {
     pub(crate) fn shape(
         font_system: &mut FontSystem,
@@ -111,7 +129,7 @@ impl TextLayout {
                 FontStyle::Normal
             });
         buffer.set_text(
-            text,
+            &without_separators(text),
             &attrs,
             Shaping::Advanced,
             Some(match style.align {

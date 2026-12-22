@@ -355,6 +355,22 @@ fn advanced_shaping_forms_ligature_clusters_and_kerning() {
     );
 }
 
+/// Found by the test below: these end a paragraph for bidi, but not a line.
+#[test]
+fn separators_between_directions_are_spaces() {
+    let mut engine = engine();
+    let style = TextStyle::new(16.0).with_family("DejaVu Sans");
+    for separator in ["\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2029}"] {
+        let text = format!("مرحبا{separator}hello\nnext");
+        let layout = engine.layout(&text, &style, None).unwrap();
+        assert_eq!(layout.lines().len(), 2, "{separator:?}");
+        assert_eq!(layout.char_count(), text.chars().count());
+        // Glyphs still say where they are in their line.
+        let bytes = layout.glyphs().iter().map(|g| g.byte_range.end).max();
+        assert_eq!(bytes, text.find('\n'));
+    }
+}
+
 use proptest::prelude::*;
 
 proptest! {

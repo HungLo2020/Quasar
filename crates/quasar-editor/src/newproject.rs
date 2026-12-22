@@ -501,6 +501,8 @@ impl EditorBuild {
                 &package,
                 "--message-format=json-render-diagnostics",
             ])
+            // The lines are shown as they are.
+            .env("CARGO_TERM_COLOR", "never")
             .current_dir(root);
         let (tx, lines) = std::sync::mpsc::channel();
         let run = Run::new(cargo)

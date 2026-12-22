@@ -46,6 +46,8 @@ impl Cargo {
     /// Runs cargo to its end, with messages for programs on its output.
     fn run(&self, root: &Path, args: &[&str]) -> Result<Finished, String> {
         let mut command = Command::new(cargo());
+        // The last line is shown as it is.
+        command.env("CARGO_TERM_COLOR", "never");
         command.args(args).current_dir(root);
         let shown = self.clone();
         let run = Run::new(command)
