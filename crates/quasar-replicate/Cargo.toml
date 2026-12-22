@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Client/server networking for the Quasar engine layer: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, server-authoritative replication with interest management and pluggable codecs, client prediction and lag compensation."
+description = "Client/server networking for the Quasar engine layer: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, moving things and inputs in few bytes, smooth following, client prediction and lag compensation."
 
 [features]
 default = []
@@ -15,15 +15,12 @@ streams = ["dep:polling"]
 
 [dependencies]
 quasar-net.workspace = true
-quasar-ecs.workspace = true
-quasar-math.workspace = true
+quasar-core.workspace = true
+quasar-math = { workspace = true, features = ["serde"] }
 serde = { workspace = true }
 postcard = { workspace = true }
 # Sleeping until a socket is ready: epoll, kqueue or the Windows equivalent.
 polling = { version = "3.11", optional = true }
-
-[dev-dependencies]
-quasar-ecs.workspace = true
 
 [[test]]
 name = "driver"

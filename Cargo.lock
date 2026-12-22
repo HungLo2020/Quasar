@@ -4352,7 +4352,7 @@ version = "0.2.76"
 dependencies = [
  "polling",
  "postcard",
- "quasar-ecs",
+ "quasar-core",
  "quasar-math",
  "quasar-net",
  "serde",

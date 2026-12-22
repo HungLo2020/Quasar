@@ -205,6 +205,27 @@ A script or AI agent can host, join and look on: the console has
 `multiplayer kick <number>`, and [remote control](tools.md) the query
 `multiplayer`, with who plays, the delay and the traffic.
 
+## Shots
+
+Everyone sees the others a little in the past: that long a word from the host takes. A shot
+that hits on the player's screen would miss at the host, where the target has moved on. So the
+host checks it where the target *was*: `Multiplayer::seen_by(player)` is the tick that the player
+saw when giving the input that is used now, `Multiplayer::tick()` the one that runs, and
+`HitboxHistory` (`quasar::replicate`) keeps where everyone was.
+
+```rust
+fn shoot(mut boxes: ResMut<Boxes>, multiplayer: Res<Multiplayer>, players: Query<...>) {
+    for (me, owner, from, towards) in /* who shoots in this tick */ {
+        let seen = multiplayer.seen_by(owner.0);
+        if let Some(hit) = boxes.0.raycast(seen, from, towards, 100.0, Some(me)) { /* ... */ }
+    }
+    boxes.0.record(multiplayer.tick(), /* a Hitbox for every player */);
+}
+```
+
+It runs at the host only (`run_if(decides)`). For the host's own player, and in a game played
+alone, `seen_by` is simply now. The whole system is in the documentation of `seen_by`.
+
 ## What it costs
 
 Measured with 4 friends, 4,000 shared things and 1,000 of them always moving: about

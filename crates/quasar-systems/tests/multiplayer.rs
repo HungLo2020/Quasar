@@ -324,6 +324,48 @@ fn everyone_sees_the_same_and_moves_at_once() {
 }
 
 #[test]
+fn the_host_knows_what_a_player_saw() {
+    let mut party = Party::new(BAD, open(game(), "town"));
+    let ann = party.join("ann", game());
+    party.arrive();
+    party.press(0, 1.0, 0.0);
+    // Where the host's player was in each tick.
+    let mut been = std::collections::BTreeMap::new();
+    let mut run = |party: &mut Party| {
+        party.run(1);
+        let x = party.place(0, 1).x;
+        let m = party.world(0).resource::<Multiplayer>();
+        assert_eq!(m.seen_by(PlayerId::HOST), f64::from(m.tick()));
+        been.insert(m.tick(), x);
+        let seen = m.seen_by(PlayerId(2));
+        let from = been.get(&(seen.floor() as u32)).copied();
+        (from.map(|from| from + seen.fract() as f32 * SPEED), x)
+    };
+    for _ in 0..90 {
+        run(&mut party);
+    }
+    party.press(ann, 0.0, 1.0);
+    let on_her_screen = {
+        run(&mut party);
+        party.place(ann, 1).x
+    };
+    for _ in 0..40 {
+        let (seen, now) = run(&mut party);
+        let player = party.player(0, 2);
+        if party.world(0).get::<Steering>(player).unwrap().z == 1.0 {
+            let seen = seen.expect("it was long there");
+            assert!(
+                (seen - on_her_screen).abs() < 0.02,
+                "{seen} {on_her_screen}"
+            );
+            assert!(now - seen > 8.0 * SPEED, "{now} is long after {seen}");
+            return;
+        }
+    }
+    panic!("the host never heard of it");
+}
+
+#[test]
 fn what_the_host_changes_arrives_and_what_it_hides_does_not() {
     let mut party = Party::new(BAD, open(game(), "town"));
     // Things that changed or went before someone came.

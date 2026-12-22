@@ -1,4 +1,5 @@
 //! The side that runs the game.
+use super::follow::to_place;
 use super::ground::{self, Grounds};
 use super::wire::{self, FromHost, FromPlayer, Input, Moved, MovedFrom, Moves, NetFormat, Thing};
 use super::{Kinds, MultiplayerSettings, Outbox, PlayerJoined, PlayerLeft, players};
@@ -15,9 +16,11 @@ use quasar_ecs::query::Allow;
 use quasar_math::DVec3;
 use quasar_net::AnyTransport;
 use quasar_reflect::{TypeRegistry, reflect_get, reflect_resource};
-use quasar_replicate::{Channel, ConnectionId, EndpointConfig, Event, LinkStats, Server};
+use quasar_replicate::{
+    Channel, ConnectionId, EndpointConfig, Event, InputLine, Known, LinkStats, Look, Server,
+};
 use quasar_runtime::Clock;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -37,16 +40,9 @@ const AT_HOME: [&str; 9] = [
 /// Where something is travels on its own.
 const PLACES: [&str; 2] = ["Transform", "WorldPosition"];
 
-/// For how many ticks news of a movement are sent again after it ended, in
-/// case they get lost.
-const AGAIN: u32 = 30;
-/// After how many ticks everything is told again, moved or not.
-const ROUND_TRIP: u32 = 256;
 /// So many unconfirmed pieces may be on their way to a player before new
 /// things wait.
 const CROWDED: usize = 200;
-/// More inputs than this don't wait in line.
-const LONGEST_LINE: usize = 20;
 /// Without news for so many ticks, a player lets go of everything.
 const PATIENCE: u32 = 15;
 
@@ -61,10 +57,9 @@ pub(super) struct Host {
     /// Goes up when other scenes open: what players know is over then.
     round: u32,
     open: Vec<Opened>,
-    /// Ticks since hosting began.
     tick: u32,
     last_run: Tick,
-    things: FxHashMap<Entity, Known>,
+    things: FxHashMap<Entity, Said>,
     trees: FxHashMap<NetworkId, Vec<NetworkId>>,
     /// The components to share of each archetype.
     parts: FxHashMap<ArchetypeId, Parts>,
@@ -82,17 +77,14 @@ struct Peer {
     /// It was told everything there is.
     complete: bool,
     /// The [`Shared`] entities it has.
-    known: FxHashSet<NetworkId>,
+    known: Known<NetworkId>,
     /// The blocks and tiles it has.
     ground: FxHashMap<NetworkId, ground::Known>,
-    line: VecDeque<(u32, Input)>,
-    newest: u32,
-    used: u32,
-    starving: u32,
+    line: InputLine<Input>,
 }
 
 /// What was last said about an entity.
-struct Known {
+struct Said {
     archetype: ArchetypeId,
     /// By name: the hash of its value.
     said: FxHashMap<Arc<str>, u64>,
@@ -171,6 +163,10 @@ impl Host {
         self.server.stats(self.peer(player)?)
     }
 
+    pub fn seen_by(&self, player: PlayerId) -> Option<f64> {
+        Some(self.peers[&self.peer(player)?].line.seen())
+    }
+
     pub fn all_stats(&self) -> impl Iterator<Item = LinkStats> + '_ {
         self.peers.keys().filter_map(|c| self.server.stats(*c))
     }
@@ -230,12 +226,9 @@ impl Host {
             name,
             ready: false,
             complete: false,
-            known: FxHashSet::default(),
+            known: Known::default(),
             ground: FxHashMap::default(),
-            line: VecDeque::new(),
-            newest: 0,
-            used: 0,
-            starving: 0,
+            line: InputLine::default(),
         };
         self.peers.insert(conn, peer);
         self.say(conn, &FromHost::Welcome { you: player });
@@ -273,15 +266,9 @@ impl Host {
             Some((&wire::INPUTS, rest)) => {
                 let inputs = self.format.read_inputs(rest);
                 let inputs = inputs.filter(|i| i.round == self.round && peer.ready);
-                let Some(inputs) = inputs else { return };
-                for (i, input) in inputs.ticks.into_iter().enumerate() {
-                    let tick = inputs.first.wrapping_add(i as u32);
-                    if tick > peer.newest {
-                        peer.newest = tick;
-                        peer.line.push_back((tick, input));
-                    }
+                if let Some(inputs) = inputs {
+                    peer.line.hear(inputs);
                 }
-                shorten(&mut peer.line);
             }
             Some((&wire::SAID, rest)) => match self.format.read_from_player(rest) {
                 Some(FromPlayer::Ready { round }) if round == self.round && !peer.ready => {
@@ -307,17 +294,15 @@ impl Host {
     }
 
     /// Before a tick: everyone's input for it.
-    pub fn steer(&mut self, world: &mut World) {
+    pub fn steer(&mut self, world: &mut World, tick: u32) {
+        self.tick = tick;
         for peer in self.peers.values_mut().filter(|p| p.ready) {
-            let Some((tick, input)) = peer.line.pop_front() else {
-                peer.starving += 1;
-                if peer.starving == PATIENCE {
+            let Some((_, input)) = peer.line.take() else {
+                if peer.line.empty() == PATIENCE {
                     players::let_go(world, peer.player);
                 }
                 continue;
             };
-            peer.starving = 0;
-            peer.used = tick;
             for (id, kind, bytes) in input {
                 let entity = world.resource::<NetworkIds>().get(id);
                 let theirs = |e: &Entity| {
@@ -339,7 +324,6 @@ impl Host {
     // ── Telling ────────────────────────────────────────────────────────
 
     pub fn tell(&mut self, world: &mut World, now: u64, settings: &MultiplayerSettings) {
-        self.tick += 1;
         self.look_at_scenes(world);
         self.send_outbox(world);
         if self.peers.is_empty() {
@@ -543,7 +527,7 @@ impl Host {
         let jumps = there.get::<Motion>().map_or(0, Motion::jumps);
         let on = there.get::<ChildOf>().map(ChildOf::parent);
         let is_new = !self.things.contains_key(&entity);
-        let known = self.things.entry(entity).or_insert_with(|| Known {
+        let known = self.things.entry(entity).or_insert_with(|| Said {
             archetype,
             said: FxHashMap::default(),
             moved: self.tick,
@@ -632,30 +616,15 @@ impl Host {
             (_, Some(reach)) => f64::from(reach),
             _ => f64::MAX,
         };
-        let mut near = FxHashSet::with_capacity_and_hasher(peer.known.len(), Default::default());
-        let mut new: Vec<(f64, &Root)> = Vec::new();
-        for root in roots {
-            let away = away(root);
-            if peer.known.contains(&root.id) {
-                // A little further, so that it doesn't come and go.
-                if away <= reach(root) * 1.1 {
-                    near.insert(root.id);
-                }
-            } else if away <= reach(root) {
-                new.push((away, root));
-            }
-        }
-        for gone in peer.known.difference(&near) {
-            things.push(Thing::Gone(*gone));
-        }
-        peer.known = near;
-        for root in roots.iter().filter(|r| peer.known.contains(&r.id)) {
+        let about = |root: &&Root| (root.id, away(root), reach(root));
+        let Look { gone, new } = peer.known.look(roots, about);
+        things.extend(gone.into_iter().map(Thing::Gone));
+        for root in roots.iter().filter(|r| peer.known.has(&r.id)) {
             things.extend(changes.get(&root.id).into_iter().flatten().cloned());
         }
-        new.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut left = CROWDED.saturating_sub(backlog) * quasar_replicate::FRAGMENT / 2;
         let mut all = true;
-        for (_, root) in new {
+        for root in new {
             if left == 0 {
                 all = false;
                 break;
@@ -673,7 +642,7 @@ impl Host {
             // About what a component takes.
             left = left.saturating_sub(120 * root.all.len() + 200);
             things.push(thing.clone());
-            peer.known.insert(root.id);
+            peer.known.add(root.id);
         }
         let eye = eyes.map(|(level, place)| ground::eye(world, level, place));
         let grounds = &self.grounds;
@@ -718,7 +687,7 @@ impl Host {
         let peer = &self.peers[&conn];
         let mut from: BTreeMap<u32, MovedFrom> = BTreeMap::new();
         let origins = world.get_resource::<Origins>();
-        for root in roots.iter().filter(|r| peer.known.contains(&r.id)) {
+        for root in roots.iter().filter(|r| peer.known.has(&r.id)) {
             let own = root.owner == Some(peer.player);
             let mut level = None;
             for (i, (entity, id)) in root.all.iter().enumerate() {
@@ -728,9 +697,7 @@ impl Host {
                 }
                 let known = &self.things[entity];
                 let loose = i == 0 && root.loose;
-                let due = loose
-                    || self.tick - known.moved <= AGAIN
-                    || (id.0 % ROUND_TRIP) / every == (self.tick % ROUND_TRIP) / every;
+                let due = loose || Moves::is_due(id.0, known.moved, self.tick, every);
                 let Some(at) = world.get::<Transform>(*entity).filter(|_| due || own) else {
                     continue;
                 };
@@ -760,8 +727,8 @@ impl Host {
                     moved: Vec::new(),
                 });
                 part.moved.push(Moved {
-                    id: *id,
-                    at,
+                    id: id.0,
+                    at: to_place(&at),
                     jumps: known.jumps,
                 });
             }
@@ -769,30 +736,12 @@ impl Host {
         let moves = Moves {
             round: self.round,
             tick: self.tick,
-            used: peer.used,
+            used: peer.line.used(),
             from: from.into_values().collect(),
         };
         for packet in self.format.write_moves(&moves) {
             let packet = wire::packet(wire::MOVES, &packet);
             self.server.send(conn, Channel::Unreliable, &packet);
-        }
-    }
-}
-
-/// Lets go of inputs when too many wait, those that change nothing first.
-fn shorten(line: &mut VecDeque<(u32, Input)>) {
-    /// This many are there to have one for every tick.
-    const COMFORT: usize = 3;
-    while line.len() > COMFORT {
-        let same = (1..line.len()).find(|i| line[*i].1 == line[*i - 1].1);
-        match same {
-            Some(i) => {
-                line.remove(i - 1);
-            }
-            None if line.len() > LONGEST_LINE => {
-                line.pop_front();
-            }
-            None => break,
         }
     }
 }
@@ -882,30 +831,4 @@ fn clean(record: &mut Record, shared: &Shared) {
     record.components.retain(|name, _| !away(name));
     record.without.retain(|name| !away(name));
     record.children.iter_mut().for_each(|c| clean(c, shared));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_long_line_loses_only_what_repeats() {
-        let of = |n: u8| vec![(NetworkId(1), 0, vec![n])];
-        let line = |all: &[u8]| -> VecDeque<(u32, Input)> {
-            all.iter()
-                .enumerate()
-                .map(|(i, n)| (i as u32, of(*n)))
-                .collect()
-        };
-        let left = |line: &VecDeque<(u32, Input)>| -> Vec<(u32, u8)> {
-            line.iter().map(|(t, i)| (*t, i[0].2[0])).collect()
-        };
-        let mut waiting = line(&[0, 0, 0, 1, 0, 0]);
-        shorten(&mut waiting);
-        assert_eq!(left(&waiting), [(2, 0), (3, 1), (5, 0)]);
-        // The press in the middle is kept, however long it takes.
-        let mut waiting = line(&[1, 2, 3, 4, 5]);
-        shorten(&mut waiting);
-        assert_eq!(waiting.len(), 5);
-    }
 }

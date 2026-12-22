@@ -1,9 +1,11 @@
 //! Prediction and lag compensation over the simulated network.
 use quasar_math::Vec3;
 use quasar_replicate::{
-    Channel, Client, EndpointConfig, Event, Hitbox, HitboxHistory, InputQueue, LinkConditions,
-    MemoryNetwork, Prediction, PredictionModel, Reader, Reconcile, Server, Writer,
+    Channel, Client, EndpointConfig, Event, Hitbox, HitboxHistory, InputLine, Inputs,
+    LinkConditions, MAX_PACKET, MemoryNetwork, Prediction, PredictionModel, Reader, Reconcile,
+    Server, Writer,
 };
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Default)]
 struct Body {
@@ -11,7 +13,7 @@ struct Body {
     y: i32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Move {
     dx: i8,
     dy: i8,
@@ -62,7 +64,10 @@ fn mispredictions_are_corrected_by_rewind_and_replay() {
     let mut prediction = Prediction::new(Walk { wind: 0 }, Body::default(), 64);
     let mut server_model = Walk { wind: 0 };
     let mut server_body = Body::default();
-    let mut queue = InputQueue::new(64);
+    // Each input is run again exactly, so none may be left out.
+    let mut line = InputLine::new(64);
+    let (mut wind, mut knock) = (false, false);
+    let mut lost = 0;
     let mut conn = None;
     let mut client_tick = 0u32;
     let mut server_tick = 0u32;
@@ -80,14 +85,7 @@ fn mispredictions_are_corrected_by_rewind_and_replay() {
             match event {
                 Event::Connected(id) => conn = Some(id),
                 Event::Message { payload, .. } => {
-                    let mut r = Reader(&payload);
-                    let n = r.u8().unwrap();
-                    for _ in 0..n {
-                        let tick = r.u32().unwrap();
-                        let dx = r.u8().unwrap() as i8;
-                        let dy = r.u8().unwrap() as i8;
-                        queue.push(tick, Move { dx, dy });
-                    }
+                    line.hear(Inputs::read(&payload).unwrap());
                 }
                 _ => {}
             }
@@ -121,36 +119,37 @@ fn mispredictions_are_corrected_by_rewind_and_replay() {
             client_tick += 1;
             prediction.predict(client_tick, input_for(client_tick));
         }
-        let recent: Vec<_> = prediction.unconfirmed().rev().take(8).collect();
-        if !recent.is_empty() {
-            let mut buf = Vec::new();
-            let mut w = Writer(&mut buf);
-            w.u8(recent.len() as u8);
-            for (tick, m) in recent {
-                w.u32(tick);
-                w.u8(m.dx as u8);
-                w.u8(m.dy as u8);
-            }
-            client.send(Channel::Unreliable, &buf);
+        let waiting = prediction.unconfirmed().count();
+        let mut recent = prediction.unconfirmed().skip(waiting.saturating_sub(8));
+        if let Some((first, input)) = recent.next() {
+            let ticks = std::iter::once(input).chain(recent.map(|(_, i)| i));
+            let inputs = Inputs {
+                round: 0,
+                seen: 0.0,
+                first,
+                ticks: ticks.copied().collect(),
+            };
+            client.send(Channel::Unreliable, &inputs.write(MAX_PACKET));
         }
 
         // Server: process client input DELAY ticks behind, as a jitter buffer.
         server_tick += 1;
-        if server_tick > DELAY && processed < LAST_INPUT {
-            processed += 1;
-            if processed == WIND_AT {
+        if server_tick > DELAY
+            && let Some((tick, input)) = line.take()
+        {
+            lost += tick - processed - 1;
+            processed = tick;
+            if processed >= WIND_AT && !std::mem::replace(&mut wind, true) {
                 server_model.wind = 1;
                 let mut buf = Vec::new();
                 let mut w = Writer(&mut buf);
                 w.u32(1);
                 server.send(id, Channel::Reliable, &buf);
             }
-            if processed == KNOCK_AT {
+            if processed >= KNOCK_AT && !std::mem::replace(&mut knock, true) {
                 server_body.x -= 50; // knockback the client cannot predict
             }
-            if let Some(m) = queue.take(processed) {
-                server_model.step(&mut server_body, &m);
-            }
+            server_model.step(&mut server_body, &input);
         }
         if processed > 0 {
             let mut buf = Vec::new();
@@ -184,37 +183,19 @@ fn mispredictions_are_corrected_by_rewind_and_replay() {
         "{corrections:?}"
     );
     assert!(
-        corrections.iter().any(|(t, r)| *t == KNOCK_AT && *r > 0),
+        corrections
+            .iter()
+            .any(|(t, r)| (KNOCK_AT..KNOCK_AT + 20).contains(t) && *r > 0),
         "{corrections:?}"
     );
     // Once the wind is known, the only mispredictions left are inputs the
-    // server never received in time and had to guess (redundant sends make
-    // those rare despite 10% loss).
+    // server never received (sending them again makes those rare despite 10%
+    // loss).
     let late = corrections
         .iter()
         .filter(|(t, _)| *t > KNOCK_AT + 20)
-        .count() as u64;
-    assert!(
-        late <= queue.stats().missing,
-        "{corrections:?} {:?}",
-        queue.stats()
-    );
-    assert!(queue.stats().missing < 5, "{:?}", queue.stats());
-    assert!(queue.stats().ignored > 0, "duplicates dropped");
-}
-
-#[test]
-fn input_queue_repeats_missing_inputs_and_drops_late_ones() {
-    let mut q = InputQueue::new(4);
-    assert!(q.push(2, 'b'));
-    assert!(!q.push(2, 'x'), "duplicate");
-    assert_eq!(q.take(1), None, "nothing known yet");
-    assert_eq!(q.take(2), Some('b'));
-    assert_eq!(q.take(3), Some('b'), "missing input repeats the last");
-    assert!(!q.push(3, 'c'), "too late");
-    assert!(q.push(4, 'd'));
-    assert_eq!(q.take(4), Some('d'));
-    assert_eq!(q.stats().missing, 2);
+        .count() as u32;
+    assert!(late <= lost && lost < 5, "{corrections:?} {lost}");
 }
 
 #[test]

@@ -5,27 +5,28 @@
 //! The netcode follows the classic shooter model:
 //!
 //! * Clients send each tick's command unreliably, repeating the last few
-//!   unconfirmed ones; the server takes one per tick from an
-//!   [`InputQueue`] per client.
+//!   unconfirmed ones ([`Inputs`]); the server takes one per tick from an
+//!   [`InputLine`] per client.
 //! * Clients predict their own movement ([`Prediction`]) and reconcile with
 //!   the state the server returns for their last processed command.
-//! * The server broadcasts an unreliable snapshot of every player each
-//!   tick; clients draw others [`INTERP_TICKS`] behind the newest snapshot.
-//! * Shots carry the fractional server tick the shooter was looking at; the
-//!   server checks them against its [`HitboxHistory`] at that time.
+//! * The server broadcasts where every player is each tick ([`Moves`]);
+//!   clients draw others a little in the past ([`HostClock`], [`Following`]).
+//! * Each command says which (fractional) server tick the shooter was
+//!   looking at; the server checks shots against its [`HitboxHistory`] at
+//!   that time.
 
 use std::collections::BTreeMap;
 
-use quasar_math::Vec3;
+use quasar_math::{DVec3, Vec3};
 use quasar_replicate::{
-    Channel, Client, ConnectionId, EndpointConfig, Event, Hitbox, HitboxHistory, InputQueue,
-    LinkConditions, MemoryNetwork, MemoryTransport, Prediction, PredictionModel, Reconcile, Server,
+    Channel, Client, ConnectionId, EndpointConfig, Event, FRAGMENT, Following, Hitbox,
+    HitboxHistory, HostClock, InputLine, Inputs, LinkConditions, MemoryNetwork, MemoryTransport,
+    Moved, MovedFrom, Moves, Place, Prediction, PredictionModel, Reconcile, Server,
 };
+use serde::{Deserialize, Serialize};
 
 /// Server ticks per second.
 pub const TICK_HZ: u32 = 60;
-/// Ticks other players are drawn behind the newest snapshot.
-pub const INTERP_TICKS: f64 = 3.0;
 /// Commands repeated in every command packet.
 const REDUNDANCY: usize = 4;
 /// Arena half size.
@@ -43,21 +44,12 @@ pub struct Mover {
 }
 
 /// One tick of a player's command.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Command {
     /// Movement direction, each axis -1, 0 or 1.
     pub dir: [i8; 2],
-    /// A shot this tick: the server tick the shooter saw, and the aim.
-    pub shot: Option<Shot>,
-}
-
-/// A shot as the shooter saw it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Shot {
-    /// The (fractional) server tick on the shooter's screen.
-    pub view_time: f64,
-    /// Aim direction on the floor (x, z).
-    pub aim: [f32; 2],
+    /// A shot this tick, in this direction on the floor (x, z).
+    pub shot: Option<[f32; 2]>,
 }
 
 /// The movement rules, shared by server and clients.
@@ -87,74 +79,15 @@ fn bot_dir(seed: u32, seq: u32) -> [i8; 2] {
     [(h % 3) as i8 - 1, ((h / 3) % 3) as i8 - 1]
 }
 
-// Wire format ---------------------------------------------------------------
-
-const CMD: u8 = 1;
-const SNAPSHOT: u8 = 2;
-
-fn put_f32(out: &mut Vec<u8>, v: f32) {
-    out.extend_from_slice(&v.to_bits().to_le_bytes());
-}
-
-struct Bytes<'a>(&'a [u8]);
-
-impl Bytes<'_> {
-    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
-        let (head, rest) = self.0.split_at_checked(N)?;
-        self.0 = rest;
-        head.try_into().ok()
-    }
-    fn u8(&mut self) -> Option<u8> {
-        Some(self.take::<1>()?[0])
-    }
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take()?))
-    }
-    fn f32(&mut self) -> Option<f32> {
-        Some(f32::from_bits(self.u32()?))
-    }
-    fn f64(&mut self) -> Option<f64> {
-        Some(f64::from_bits(u64::from_le_bytes(self.take()?)))
-    }
-}
-
-fn encode_command(out: &mut Vec<u8>, seq: u32, c: &Command) {
-    out.extend_from_slice(&seq.to_le_bytes());
-    out.push(c.dir[0] as u8);
-    out.push(c.dir[1] as u8);
-    match c.shot {
-        None => out.push(0),
-        Some(s) => {
-            out.push(1);
-            out.extend_from_slice(&s.view_time.to_bits().to_le_bytes());
-            put_f32(out, s.aim[0]);
-            put_f32(out, s.aim[1]);
-        }
-    }
-}
-
-fn decode_command(b: &mut Bytes<'_>) -> Option<(u32, Command)> {
-    let seq = b.u32()?;
-    let dir = [b.u8()? as i8, b.u8()? as i8];
-    let shot = match b.u8()? {
-        0 => None,
-        _ => Some(Shot {
-            view_time: b.f64()?,
-            aim: [b.f32()?, b.f32()?],
-        }),
-    };
-    Some((seq, Command { dir, shot }))
-}
-
 // Server --------------------------------------------------------------------
 
 struct ServerPlayer {
     conn: ConnectionId,
     index: u32,
     mover: Mover,
-    inputs: InputQueue<(u32, Command)>,
-    /// Last command sequence processed.
-    seq: u32,
+    line: InputLine<Command>,
+    /// Commands that never came.
+    missing: u32,
     hits: u32,
 }
 
@@ -215,8 +148,9 @@ impl ArenaServer {
                         mover: Mover {
                             position: spawn_point(index),
                         },
-                        inputs: InputQueue::new(64),
-                        seq: 0,
+                        // Every command is predicted, so none is left out.
+                        line: InputLine::new(64),
+                        missing: 0,
                         hits: 0,
                     });
                     self.players.sort_by_key(|p| p.index);
@@ -229,16 +163,8 @@ impl ArenaServer {
                     let Some(p) = self.players.iter_mut().find(|p| p.conn == connection) else {
                         continue;
                     };
-                    let mut b = Bytes(&payload);
-                    if b.u8() != Some(CMD) {
-                        continue;
-                    }
-                    let n = b.u8().unwrap_or(0);
-                    for _ in 0..n {
-                        let Some((seq, c)) = decode_command(&mut b) else {
-                            break;
-                        };
-                        p.inputs.push(seq, (seq, c));
+                    if let Some(inputs) = Inputs::read(&payload) {
+                        p.line.hear(inputs);
                     }
                 }
                 _ => {}
@@ -252,38 +178,32 @@ impl ArenaServer {
         let mut model = Movement;
         let mut shots = Vec::new();
         for p in &mut self.players {
-            // One command per tick, two to catch up after a burst. A gap
-            // (a later command arrived, this one never will) repeats the
-            // last command's movement; an empty queue waits.
-            let budget = if p.inputs.buffered() > 2 { 2 } else { 1 };
+            // One command per tick, two to catch up after a burst.
+            let budget = if p.line.waiting() > 2 { 2 } else { 1 };
             for _ in 0..budget {
-                if p.inputs.buffered() == 0 {
+                let before = p.line.used();
+                let Some((seq, command)) = p.line.take() else {
                     break;
-                }
-                let next = p.seq + 1;
-                let (got, mut command) = p.inputs.take(next).unwrap_or_default();
-                if got != next {
-                    command.shot = None;
-                }
-                p.seq = next;
+                };
+                p.missing += seq - before - 1;
                 model.step(&mut p.mover, &command);
-                if let Some(shot) = command.shot {
-                    shots.push((p.index, p.mover.position, shot));
+                if let Some(aim) = command.shot {
+                    shots.push((p.index, p.mover.position, aim, p.line.seen()));
                 }
             }
         }
         // Shots are checked against the world before this tick's hitboxes
         // are recorded, as the shooter could not have seen them yet.
-        for (shooter, origin, shot) in shots {
+        for (shooter, origin, aim, seen) in shots {
             self.shots.shots += 1;
             let origin = Vec3::new(origin[0], 0.0, origin[1]);
-            let aim = Vec3::new(shot.aim[0], 0.0, shot.aim[1]);
-            if self.history.clamp(shot.view_time) != Some(shot.view_time) {
+            let aim = Vec3::new(aim[0], 0.0, aim[1]);
+            if self.history.clamp(seen) != Some(seen) {
                 self.shots.clamped += 1;
             }
             let rewound = self
                 .history
-                .raycast(shot.view_time, origin, aim, 100.0, Some(shooter));
+                .raycast(seen, origin, aim, 100.0, Some(shooter));
             let (_, newest) = self.history.window().unwrap_or_default();
             let present =
                 self.history
@@ -308,32 +228,38 @@ impl ArenaServer {
                 })
                 .collect(),
         );
-        // Snapshot: tick, then every player; each client also gets its own
-        // last processed sequence for reconciliation.
-        let mut body = Vec::with_capacity(8 + self.players.len() * 12);
-        body.extend_from_slice(&self.tick.to_le_bytes());
-        body.extend_from_slice(&(self.players.len() as u32).to_le_bytes());
+        // Where everyone is; each client also gets its own last processed
+        // command for reconciliation.
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut everyone = MovedFrom::default();
         for p in &self.players {
-            body.extend_from_slice(&p.index.to_le_bytes());
-            put_f32(&mut body, p.mover.position[0]);
-            put_f32(&mut body, p.mover.position[1]);
-            for b in p
-                .index
-                .to_le_bytes()
+            let [x, z] = p.mover.position;
+            for b in [p.index, x.to_bits(), z.to_bits()]
                 .iter()
-                .chain(&p.mover.position[0].to_bits().to_le_bytes())
-                .chain(&p.mover.position[1].to_bits().to_le_bytes())
+                .flat_map(|v| v.to_le_bytes())
             {
-                hash = (hash ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
             }
+            everyone.moved.push(Moved {
+                id: p.index,
+                at: Place {
+                    translation: Vec3::new(x, 0.0, z),
+                    ..Place::default()
+                },
+                jumps: 0,
+            });
         }
         self.hashes.push(hash);
+        let mut moves = Moves {
+            tick: self.tick,
+            from: vec![everyone],
+            ..Moves::default()
+        };
         for p in &self.players {
-            let mut message = vec![SNAPSHOT];
-            message.extend_from_slice(&p.seq.to_le_bytes());
-            message.extend_from_slice(&body);
-            self.endpoint.send(p.conn, Channel::Unreliable, &message);
+            moves.used = p.line.used();
+            for packet in moves.write(FRAGMENT) {
+                self.endpoint.send(p.conn, Channel::Unreliable, &packet);
+            }
         }
     }
 }
@@ -346,9 +272,10 @@ pub struct BotClient {
     index: u32,
     prediction: Prediction<Movement>,
     seq: u32,
-    /// Snapshots by server tick: other players' positions.
-    snapshots: BTreeMap<u32, BTreeMap<u32, [f32; 2]>>,
-    /// Snapshots received.
+    clock: HostClock,
+    /// The way of each player, and where they are drawn now.
+    others: BTreeMap<u32, (Following, Option<DVec3>)>,
+    /// Ticks heard of.
     pub received: u32,
     /// Shots fired.
     pub fired: u32,
@@ -369,7 +296,8 @@ impl BotClient {
                 128,
             ),
             seq: 0,
-            snapshots: BTreeMap::new(),
+            clock: HostClock::default(),
+            others: BTreeMap::new(),
             received: 0,
             fired: 0,
             server_tick: 0,
@@ -392,67 +320,30 @@ impl BotClient {
             let Event::Message { payload, .. } = event else {
                 continue;
             };
-            let mut b = Bytes(&payload);
-            if b.u8() != Some(SNAPSHOT) {
-                continue;
-            }
-            let (Some(seq), Some(tick), Some(n)) = (b.u32(), b.u32(), b.u32()) else {
+            let Some(moves) = Moves::read(&payload) else {
                 continue;
             };
-            let mut players = BTreeMap::new();
-            let mut own = None;
-            for _ in 0..n {
-                let (Some(i), Some(x), Some(z)) = (b.u32(), b.f32(), b.f32()) else {
-                    break;
-                };
-                if i == self.index {
-                    own = Some([x, z]);
+            if moves.tick > self.server_tick {
+                self.received += 1;
+                self.server_tick = moves.tick;
+            }
+            self.clock.hear(moves.tick);
+            for moved in moves.from.iter().flat_map(|from| &from.moved) {
+                let at = moved.at.translation;
+                if moved.id != self.index {
+                    let (way, _) = self.others.entry(moved.id).or_default();
+                    way.hear(moves.tick, at.as_dvec3(), moved);
+                    continue;
                 }
-                players.insert(i, [x, z]);
-            }
-            if tick <= self.server_tick && self.snapshots.contains_key(&tick) {
-                continue; // duplicate
-            }
-            self.received += 1;
-            self.server_tick = self.server_tick.max(tick);
-            self.snapshots.insert(tick, players);
-            while self.snapshots.len() > 32 {
-                self.snapshots.pop_first();
-            }
-            if let Some(position) = own
-                && let Reconcile::Corrected { .. } =
-                    self.prediction.reconcile(seq, Mover { position })
-            {
-                corrections += 1;
+                let server = Mover {
+                    position: [at.x, at.z],
+                };
+                if let Reconcile::Corrected { .. } = self.prediction.reconcile(moves.used, server) {
+                    corrections += 1;
+                }
             }
         }
         corrections
-    }
-
-    /// Others as drawn on this client: interpolated at `view_time`.
-    fn view(&self) -> Option<(f64, BTreeMap<u32, [f32; 2]>)> {
-        let view_time = f64::from(self.server_tick) - INTERP_TICKS;
-        let (&t0, a) = self
-            .snapshots
-            .range(..=view_time.floor() as u32)
-            .next_back()?;
-        let (&t1, b) = self.snapshots.range(view_time.ceil() as u32..).next()?;
-        let f = if t1 == t0 {
-            0.0
-        } else {
-            ((view_time - f64::from(t0)) / f64::from(t1 - t0)) as f32
-        };
-        let view = a
-            .iter()
-            .filter_map(|(i, pa)| {
-                let pb = b.get(i)?;
-                Some((
-                    *i,
-                    [pa[0] + (pb[0] - pa[0]) * f, pa[1] + (pb[1] - pa[1]) * f],
-                ))
-            })
-            .collect();
-        Some((view_time, view))
     }
 
     /// One client tick: predict, maybe shoot, send recent commands.
@@ -461,26 +352,29 @@ impl BotClient {
             return;
         }
         self.seq += 1;
+        // At first the time shown is from before the match.
+        if let Some(now) = self.clock.tick().filter(|now| *now >= 1.0) {
+            for (way, at) in self.others.values_mut() {
+                *at = way.at(now).map(|at| at.place);
+            }
+        }
         let mut command = Command {
             dir: bot_dir(self.index, self.seq),
             shot: None,
         };
         // Fire every half second at the nearest player on screen.
-        if (self.seq + self.index * 5).is_multiple_of(30)
-            && let Some((view_time, view)) = self.view()
-        {
+        if (self.seq + self.index * 5).is_multiple_of(30) {
             let me = self.position();
-            if let Some(target) = view
-                .iter()
-                .filter(|(i, _)| **i != self.index)
-                .map(|(_, p)| *p)
+            let others = self.others.values().filter_map(|(_, at)| *at);
+            if let Some(target) = others
+                .map(|at| [at.x as f32, at.z as f32])
                 .min_by(|a, b| dist2(*a, me).total_cmp(&dist2(*b, me)))
             {
                 // Aim from where we will be after this tick's movement.
                 let mut after = *self.prediction.state();
                 Movement.step(&mut after, &command);
-                let aim = [target[0] - after.position[0], target[1] - after.position[1]];
-                command.shot = Some(Shot { view_time, aim });
+                let [x, z] = after.position;
+                command.shot = Some([target[0] - x, target[1] - z]);
                 self.fired += 1;
             }
         }
@@ -491,21 +385,20 @@ impl BotClient {
     /// Sends the newest unconfirmed commands (every tick while playing;
     /// after the match until the server has them all).
     fn resend(&mut self) {
-        if self.prediction.unconfirmed().next().is_none() {
+        let waiting = self.prediction.unconfirmed().count();
+        let recent = self.prediction.unconfirmed();
+        let mut recent = recent.skip(waiting.saturating_sub(REDUNDANCY)).peekable();
+        let Some((first, _)) = recent.peek().copied() else {
             return;
-        }
-        let recent: Vec<_> = self
-            .prediction
-            .unconfirmed()
-            .rev()
-            .take(REDUNDANCY)
-            .map(|(s, c)| (s, *c))
-            .collect();
-        let mut message = vec![CMD, recent.len() as u8];
-        for (seq, c) in recent.iter().rev() {
-            encode_command(&mut message, *seq, c);
-        }
-        self.endpoint.send(Channel::Unreliable, &message);
+        };
+        let inputs = Inputs {
+            round: 0,
+            seen: self.clock.shown().unwrap_or_default(),
+            first,
+            ticks: recent.map(|(_, command)| *command).collect(),
+        };
+        let packet = inputs.write(FRAGMENT);
+        self.endpoint.send(Channel::Unreliable, &packet);
     }
 }
 
@@ -556,11 +449,11 @@ pub struct ArenaReport {
     pub shots: ShotStats,
     /// Shots the bots fired.
     pub fired: u32,
-    /// Fewest snapshots any bot received.
+    /// Fewest server ticks any bot heard of.
     pub min_received: u32,
     /// Prediction corrections across all bots.
     pub corrections: u64,
-    /// Inputs the server had to guess (lost or late commands).
+    /// Commands that never reached the server.
     pub missing_inputs: u64,
     /// Bots whose final predicted position equals the server's.
     pub converged: usize,
@@ -659,11 +552,7 @@ pub fn run_arena(config: ArenaConfig) -> ArenaReport {
         fired: bots.iter().map(|b| b.fired).sum(),
         min_received: bots.iter().map(|b| b.received).min().unwrap_or(0),
         corrections,
-        missing_inputs: server
-            .players
-            .iter()
-            .map(|p| p.inputs.stats().missing)
-            .sum(),
+        missing_inputs: server.players.iter().map(|p| u64::from(p.missing)).sum(),
         converged,
         match_hash: server.hashes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
             (h ^ v).wrapping_mul(0x0000_0100_0000_01b3)

@@ -1,16 +1,19 @@
-//! Client-side prediction with rewind and replay, and the server-side input
-//! queue that feeds it.
+//! A player who doesn't wait for the host, and the line of inputs at the
+//! host.
 //!
-//! The client applies each input locally the tick it is made
+//! With [`Prediction`] the client applies each input locally the tick it is made
 //! ([`Prediction::predict`]) and sends it to the server. When the server's
 //! authoritative state for a tick arrives ([`Prediction::reconcile`]), the
 //! prediction for that tick is compared with it. A match confirms the tick; a
 //! mismatch rewinds to the server state and replays every input the server
 //! has not processed yet, so the client ends up where the server will be.
 //!
-//! On the server, [`InputQueue`] collects inputs that clients send
-//! redundantly over an unreliable channel and hands out exactly one per tick.
-use std::collections::{BTreeMap, VecDeque};
+//! [`SmoothPrediction`] needs no rules that can be run again: it nudges the
+//! player to where the server has it. On the server, [`InputLine`] hands out
+//! one input a tick.
+use crate::Inputs;
+use quasar_math::DVec3;
+use std::collections::VecDeque;
 
 /// Game rules that a [`Prediction`] runs on the client exactly as the
 /// server runs them.
@@ -181,89 +184,233 @@ impl<M: PredictionModel> Prediction<M> {
     }
 }
 
-/// Counters for an [`InputQueue`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct InputStats {
-    /// Inputs accepted.
-    pub received: u64,
-    /// Duplicates and inputs for ticks already processed.
-    pub ignored: u64,
-    /// Ticks with no input, filled by repeating the last one.
-    pub missing: u64,
-}
-
-/// Server-side buffer of one client's inputs by tick.
+/// Our own player, where the rules can't be run again: with physics that
+/// others take part in too, for example. It moves at once by the game's own
+/// systems, notes where it got to ([`note`](Self::note)), and is moved over
+/// bit by bit if the host saw it otherwise ([`correct`](Self::correct)).
 ///
-/// Clients resend recent inputs in every packet; the queue drops duplicates
-/// and late arrivals and [`take`](Self::take)s exactly one input per tick,
-/// repeating the last known input when one never arrived.
-pub struct InputQueue<I> {
-    inputs: BTreeMap<u32, I>,
-    last: Option<(u32, I)>,
-    capacity: usize,
-    stats: InputStats,
+/// Where the rules are a function of the player's state and input alone,
+/// [`Prediction`] is exact instead.
+#[derive(Clone, Debug, Default)]
+pub struct SmoothPrediction {
+    /// Where it was after each of our ticks that the host has yet to see.
+    been: VecDeque<(u32, DVec3)>,
+    jumps: Option<u8>,
 }
 
-impl<I: Clone> InputQueue<I> {
-    /// A queue that holds at most `capacity` future inputs.
-    pub fn new(capacity: usize) -> Self {
-        Self {
-            inputs: BTreeMap::new(),
-            last: None,
-            capacity: capacity.max(1),
-            stats: InputStats::default(),
+/// What [`SmoothPrediction::correct`] wants done.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Correction {
+    /// Move it by this much.
+    By(DVec3),
+    /// Put it where the host has it, at once.
+    There,
+}
+
+/// Further off than this many units, it goes there at once.
+const FAR: f64 = 4.0;
+/// How much of a mistake is made good with every piece of news.
+const SHARE: f64 = 0.2;
+
+impl SmoothPrediction {
+    /// What came before is about another place.
+    pub fn start_over(&mut self) {
+        *self = Self::default();
+    }
+
+    /// After our `tick` it is at `place`.
+    pub fn note(&mut self, tick: u32, place: DVec3) {
+        self.been.push_back((tick, place));
+        if self.been.len() > 256 {
+            self.been.pop_front();
         }
     }
 
-    /// Adds the input for `tick`. Returns whether it was new.
-    pub fn push(&mut self, tick: u32, input: I) -> bool {
-        let done = self.last.as_ref().is_some_and(|(t, _)| tick <= *t);
-        if done || self.inputs.contains_key(&tick) || self.inputs.len() >= self.capacity {
-            self.stats.ignored += 1;
-            return false;
+    /// The host has it at `place`, after our input of the tick `used`.
+    /// `jumps` is its [`Moved::jumps`](crate::Moved::jumps).
+    pub fn correct(&mut self, used: u32, place: DVec3, jumps: u8) -> Option<Correction> {
+        while self.been.front().is_some_and(|(tick, _)| *tick < used) {
+            self.been.pop_front();
         }
-        self.inputs.insert(tick, input);
-        self.stats.received += 1;
-        true
-    }
-
-    /// The input for `tick`, or the last processed input if it is missing
-    /// (`None` before any input arrived). Inputs for earlier ticks are
-    /// discarded.
-    pub fn take(&mut self, tick: u32) -> Option<I> {
-        let input = match self.inputs.remove(&tick) {
-            Some(input) => Some(input),
-            None => {
-                self.stats.missing += 1;
-                self.last.as_ref().map(|(_, i)| i.clone())
-            }
-        };
-        self.inputs.retain(|t, _| *t > tick);
-        if let Some(input) = &input {
-            self.last = Some((tick, input.clone()));
+        let (_, was) = self.been.front().filter(|(tick, _)| *tick == used)?;
+        let off = place - *was;
+        let jumped = self.jumps.replace(jumps).is_some_and(|j| j != jumps);
+        if jumped || off.length() > FAR {
+            self.been.clear();
+            Some(Correction::There)
+        } else if off.length_squared() > 1e-8 {
+            let step = off * SHARE;
+            self.been.iter_mut().for_each(|(_, p)| *p += step);
+            Some(Correction::By(step))
         } else {
-            self.last = None;
+            None
         }
-        input
+    }
+}
+
+/// One player's inputs at the host, waiting for their tick.
+///
+/// They come over an unreliable channel, each of them many times
+/// ([`Inputs`]). The line keeps what is new, and hands out one a tick. If
+/// more wait than are needed for that, those that repeat the one before are
+/// left out first, so that a player's button is never missed and a delay
+/// doesn't stay.
+#[derive(Clone, Debug)]
+pub struct InputLine<T> {
+    line: VecDeque<(u32, T)>,
+    comfort: usize,
+    newest: u32,
+    newest_seen: f64,
+    used: u32,
+    seen: f64,
+    empty: u32,
+}
+
+/// More inputs than this don't wait in line.
+const LONGEST: usize = 20;
+
+impl<T: PartialEq> Default for InputLine<T> {
+    fn default() -> Self {
+        Self::new(3)
+    }
+}
+
+impl<T: PartialEq> InputLine<T> {
+    /// So many may wait before some are left out. With [`Prediction`] each
+    /// one that is left out is a correction, so give it more there.
+    pub fn new(comfort: usize) -> Self {
+        Self {
+            line: VecDeque::new(),
+            comfort,
+            newest: 0,
+            newest_seen: 0.0,
+            used: 0,
+            seen: 0.0,
+            empty: 0,
+        }
     }
 
-    /// The last tick handed out by [`take`](Self::take) with an input.
-    pub fn last_tick(&self) -> Option<u32> {
-        self.last.as_ref().map(|(t, _)| *t)
+    /// What the player sent. Ticks count from 1.
+    pub fn hear(&mut self, inputs: Inputs<T>) {
+        let seen = inputs.seen;
+        for (tick, input) in inputs.each() {
+            if tick > self.newest {
+                self.newest = tick;
+                self.newest_seen = seen;
+                self.line.push_back((tick, input));
+            }
+        }
+        while self.line.len() > self.comfort {
+            let line = &self.line;
+            let same = (1..line.len()).find(|i| line[*i].1 == line[*i - 1].1);
+            match same {
+                Some(i) => {
+                    self.line.remove(i - 1);
+                }
+                None if self.line.len() > LONGEST.max(self.comfort) => {
+                    self.line.pop_front();
+                }
+                None => break,
+            }
+        }
     }
 
-    /// Whether the input for `tick` is waiting.
-    pub fn contains(&self, tick: u32) -> bool {
-        self.inputs.contains_key(&tick)
+    /// The input for the host's next tick, with the player's tick. `None`
+    /// if none came in time: the player goes on as before.
+    pub fn take(&mut self) -> Option<(u32, T)> {
+        let Some((tick, input)) = self.line.pop_front() else {
+            self.empty += 1;
+            return None;
+        };
+        self.empty = 0;
+        self.used = tick;
+        self.seen = self.newest_seen - f64::from(self.newest - tick);
+        Some((tick, input))
     }
 
-    /// Inputs waiting for their tick.
-    pub fn buffered(&self) -> usize {
-        self.inputs.len()
+    /// Those that wait are about something that is over.
+    pub fn clear(&mut self) {
+        self.line.clear();
     }
 
-    /// Counters.
-    pub fn stats(&self) -> InputStats {
-        self.stats
+    /// How many wait.
+    pub fn waiting(&self) -> usize {
+        self.line.len()
+    }
+
+    /// The player's tick whose input was used last, for
+    /// [`Moves::used`](crate::Moves::used). 0 before the first.
+    pub fn used(&self) -> u32 {
+        self.used
+    }
+
+    /// The host's tick that the player saw when making that input: the time
+    /// to look at in a [`HitboxHistory`](crate::HitboxHistory).
+    pub fn seen(&self) -> f64 {
+        self.seen
+    }
+
+    /// For how many ticks in a row none came.
+    pub fn empty(&self) -> u32 {
+        self.empty
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sent(first: u32, ticks: &[u8]) -> Inputs<u8> {
+        Inputs {
+            round: 0,
+            seen: 100.0 + f64::from(first) + ticks.len() as f64 - 1.0,
+            first,
+            ticks: ticks.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_long_line_loses_only_what_repeats() {
+        let mut line = InputLine::default();
+        line.hear(sent(1, &[0, 0, 0, 1, 0, 0]));
+        let left: Vec<_> = std::iter::from_fn(|| line.take()).collect();
+        assert_eq!(left, [(3, 0), (4, 1), (6, 0)]);
+        assert_eq!((line.used(), line.empty()), (6, 1));
+        // The press in the middle is kept, however long it takes.
+        line.hear(sent(7, &[1, 2, 3, 4, 5]));
+        assert_eq!(line.waiting(), 5);
+    }
+
+    #[test]
+    fn repeated_inputs_are_used_once_and_tell_what_was_seen() {
+        let mut line = InputLine::default();
+        line.hear(sent(1, &[1, 2]));
+        line.hear(sent(1, &[1, 2, 3]));
+        line.hear(sent(2, &[2]));
+        for tick in 1..=3 {
+            assert_eq!(line.take(), Some((tick, tick as u8)));
+            assert_eq!(line.seen(), 100.0 + f64::from(tick));
+        }
+        assert_eq!(line.take(), None);
+    }
+
+    #[test]
+    fn small_mistakes_are_made_good_smoothly_and_big_ones_at_once() {
+        let mut own = SmoothPrediction::default();
+        let at = |tick: u32| DVec3::X * f64::from(tick);
+        (1..=10).for_each(|t| own.note(t, at(t)));
+        assert_eq!(own.correct(2, at(2), 0), None);
+        let mut off = DVec3::Z;
+        for tick in 3..=6 {
+            let Some(Correction::By(step)) = own.correct(tick, at(tick) + DVec3::Z, 0) else {
+                panic!("no step")
+            };
+            off -= step;
+        }
+        assert!(off.z < 0.42 && off.z > 0.4, "{off}");
+        assert_eq!(own.correct(6, at(6), 1), Some(Correction::There));
+        assert_eq!(own.correct(7, at(7), 1), None, "it starts over");
+        own.note(11, at(11));
+        assert_eq!(own.correct(11, at(99), 1), Some(Correction::There));
     }
 }

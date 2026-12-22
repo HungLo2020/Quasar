@@ -189,6 +189,7 @@ impl Plugin for MultiplayerPlugin {
                 me: PlayerId::HOST,
                 port: None,
                 problem: None,
+                tick: 0,
                 role: Role::Standalone,
             })
             .add_message::<PlayerJoined>()
@@ -260,6 +261,7 @@ pub struct Multiplayer {
     me: PlayerId,
     port: Option<u16>,
     problem: Option<String>,
+    tick: u32,
     /// What the app's role is to be.
     role: Role,
 }
@@ -421,6 +423,58 @@ impl Multiplayer {
         Some(Duration::from_secs_f64(ms / 1000.0))
     }
 
+    /// The number of the tick that runs, or ran last.
+    pub fn tick(&self) -> u32 {
+        self.tick
+    }
+
+    /// At the host: which of its [`tick`](Self::tick)s `player` saw when
+    /// giving the input that is used now. Others are always seen a little in
+    /// the past, so a shot that hit on the player's screen hits where the
+    /// target was then. Keep that in a [`HitboxHistory`]:
+    ///
+    /// ```
+    /// use quasar_components::GlobalTransform;
+    /// use quasar_ecs::prelude::*;
+    /// use quasar_math::Vec3;
+    /// use quasar_replicate::{Hitbox, HitboxHistory};
+    /// use quasar_systems::multiplayer::{Multiplayer, Owner};
+    ///
+    /// #[derive(Component)]
+    /// struct Shoots { towards: Vec3 }
+    /// #[derive(Resource)]
+    /// struct Boxes(HitboxHistory<Entity>);
+    ///
+    /// fn shoot(
+    ///     mut boxes: ResMut<Boxes>,
+    ///     multiplayer: Res<Multiplayer>,
+    ///     players: Query<(Entity, &Owner, &GlobalTransform, Option<&Shoots>)>,
+    /// ) {
+    ///     for (me, owner, at, shoots) in &players {
+    ///         let Some(shoots) = shoots else { continue };
+    ///         let (from, seen) = (at.translation(), multiplayer.seen_by(owner.0));
+    ///         if let Some(hit) = boxes.0.raycast(seen, from, shoots.towards, 100.0, Some(me)) {
+    ///             println!("{me} hit {}", hit.key);
+    ///         }
+    ///     }
+    ///     let all = players.iter().map(|(entity, _, at, _)| {
+    ///         Hitbox::centered(entity, at.translation(), Vec3::new(0.4, 0.9, 0.4))
+    ///     });
+    ///     boxes.0.record(multiplayer.tick(), all.collect());
+    /// }
+    /// ```
+    ///
+    /// For the host's own player, and for who plays alone, it is now.
+    ///
+    /// [`HitboxHistory`]: quasar_replicate::HitboxHistory
+    pub fn seen_by(&self, player: PlayerId) -> f64 {
+        let seen = match &self.side {
+            Side::Host(host) => host.seen_by(player),
+            _ => None,
+        };
+        seen.unwrap_or(self.tick.into())
+    }
+
     /// Bytes a second that were sent and received lately, to and from
     /// everyone.
     pub fn traffic(&self) -> (u64, u64) {
@@ -482,10 +536,14 @@ impl Multiplayer {
 
 /// `PreTick`: what the others do, and where they are.
 fn before_tick(world: &mut World) {
-    world.resource_scope(|world, mut m: Mut<Multiplayer>| match &mut m.side {
-        Side::Alone => {}
-        Side::Host(host) => host.steer(world),
-        Side::Joined(joined) => joined.follow(world),
+    world.resource_scope(|world, mut m: Mut<Multiplayer>| {
+        let m = &mut *m;
+        m.tick = m.tick.wrapping_add(1);
+        match &mut m.side {
+            Side::Alone => {}
+            Side::Host(host) => host.steer(world, m.tick),
+            Side::Joined(joined) => joined.follow(world),
+        }
     });
 }
 

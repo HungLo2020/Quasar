@@ -1,5 +1,5 @@
 //! The side of one who joined.
-use super::follow::{Clock, Following, Predicted};
+use super::follow::{Following, Predicted};
 use super::host::{is_in_the_open, level_name};
 use super::wire::{self, FromHost, FromPlayer, Input, Inputs, Moves, NetFormat, Thing};
 use super::{Kinds, Outbox};
@@ -8,13 +8,13 @@ use crate::scenes::Scenes;
 use quasar_components::multiplayer::{
     EachPlayer, Elsewhere, Mine, Owner, PlayerId, Replica, Shared,
 };
-use quasar_components::{Origins, Resting, Transform};
+use quasar_components::{Resting, Transform};
 use quasar_core::FxHashMap;
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_net::{AnyAddr, AnyTransport};
 use quasar_reflect::{TypeRegistry, reflect_remove, reflect_set_resource};
-use quasar_replicate::{Channel, Client, EndpointConfig, Event, LinkStats};
+use quasar_replicate::{Channel, Client, EndpointConfig, Event, Followed, HostClock, LinkStats};
 use quasar_scene::ecs::SceneId;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -42,7 +42,7 @@ pub(super) struct Joined {
     /// The trees of [`Shared`] entities, by the first one.
     trees: FxHashMap<NetworkId, Vec<NetworkId>>,
     ids: FxHashMap<NetworkId, Entity>,
-    clock: Clock,
+    clock: HostClock,
     /// Our own ticks.
     tick: u32,
     inputs: VecDeque<Input>,
@@ -77,7 +77,7 @@ impl Joined {
             me: None,
             trees: FxHashMap::default(),
             ids: FxHashMap::default(),
-            clock: Clock::default(),
+            clock: HostClock::default(),
             tick: 0,
             inputs: VecDeque::new(),
             used: 0,
@@ -213,7 +213,7 @@ impl Joined {
         self.ids.clear();
         self.trees.clear();
         self.inputs.clear();
-        self.clock = Clock::default();
+        self.clock = HostClock::default();
     }
 
     /// Tells the host when its scenes are open here.
@@ -367,10 +367,10 @@ impl Joined {
                         }
                     }
                     if let Some(mut own) = world.get_mut::<Predicted>(entity) {
-                        own.start_over();
+                        own.0.start_over();
                     }
                     if let Some(mut following) = world.get_mut::<Following>(entity) {
-                        following.start_over();
+                        following.0.start_over();
                     }
                 }
                 Thing::Ground(id, changes) => {
@@ -453,7 +453,7 @@ impl Joined {
         self.used = self.used.max(moves.used);
         for part in &moves.from {
             for moved in &part.moved {
-                let Some(entity) = self.ids.get(&moved.id).copied() else {
+                let Some(entity) = self.ids.get(&NetworkId(moved.id)).copied() else {
                     continue;
                 };
                 let level = world.get(entity).copied().unwrap_or_default();
@@ -477,7 +477,7 @@ impl Joined {
                     entity.insert(Following::default());
                 }
                 let mut following = entity.get_mut::<Following>().expect("just added");
-                following.hear(moves.tick, place, moved);
+                following.0.hear(moves.tick, place, moved);
             }
         }
     }
@@ -489,24 +489,17 @@ impl Joined {
             return;
         };
         let mut all = world.query_filtered::<(Entity, &mut Following), Allow<Resting>>();
-        let places: Vec<(Entity, super::follow::At)> = all
+        let places: Vec<(Entity, Followed)> = all
             .iter_mut(world)
-            .filter_map(|(e, mut f)| Some((e, f.at(now)?)))
+            .filter_map(|(e, mut f)| Some((e, f.0.at(now)?)))
             .collect();
         for (entity, at) in places {
-            let level = world.get(entity).copied().unwrap_or_default();
-            let translation = match world.get_resource::<Origins>() {
-                Some(origins) if is_in_the_open(world, entity) => origins.to_local(level, at.place),
-                _ => at.place.as_vec3(),
-            };
-            let to = Transform {
-                translation,
+            let turned = Transform {
                 rotation: at.rotation,
                 scale: at.scale,
+                ..Transform::IDENTITY
             };
-            if world.get::<Transform>(entity) != Some(&to) {
-                world.entity_mut(entity).insert(to);
-            }
+            super::follow::put(world, entity, at.place, turned);
             if at.jumped {
                 super::follow::jump(world, entity);
             }
@@ -528,6 +521,7 @@ impl Joined {
             let count = self.inputs.len() as u32;
             let inputs = Inputs {
                 round: self.round,
+                seen: self.clock.shown().unwrap_or_default(),
                 first: (self.tick + 1).saturating_sub(count),
                 ticks: self.inputs.iter().cloned().collect(),
             };
