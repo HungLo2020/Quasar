@@ -1,4 +1,4 @@
-//! Blocks and tiles that were changed: everyone makes the ground itself, and
+//! Blocks, tiles and landscapes that were changed: everyone makes the ground itself, and
 //! gets only what is different.
 use super::host::Root;
 use quasar_components::GlobalTransform;
@@ -29,6 +29,8 @@ enum Kind {
     Map(tiles::Map),
     #[cfg(feature = "tilemap")]
     Tiles(tiles::Chunks),
+    #[cfg(feature = "terrain")]
+    Land(land::Told),
 }
 
 /// What one player knows of one ground.
@@ -88,6 +90,7 @@ impl Grounds {
         roots: &FxHashSet<NetworkId>,
         eye: Option<Vec3>,
     ) -> News {
+        let _ = world;
         let mut news = News {
             texts: Vec::new(),
             is_there: true,
@@ -117,6 +120,11 @@ impl Grounds {
                     let eye =
                         eye.and_then(|eye| tiles::chunk_at(world, ground.entity, &ground.at, eye));
                     tiles.tell(known, eye, &mut texts)
+                }
+                #[cfg(feature = "terrain")]
+                Kind::Land(told) => {
+                    let eye = eye.map(|eye| crate::terrain::TerrainLand::inside(&ground.at, eye));
+                    told.tell(known, eye, &mut texts)
                 }
                 _ => true,
             };
@@ -156,6 +164,15 @@ fn look_at(world: &mut World, entity: Entity, old: Option<Kind>, tick: u32) -> O
         };
         map.look(grid);
         return Some(Kind::Map(map));
+    }
+    #[cfg(feature = "terrain")]
+    if world.get::<crate::terrain::TerrainLand>(entity).is_some() {
+        let mut told = match old {
+            Some(Kind::Land(told)) => told,
+            _ => land::Told::default(),
+        };
+        told.look(world, entity, tick);
+        return Some(Kind::Land(told));
     }
     let _ = (world, entity);
     None
@@ -225,6 +242,10 @@ fn apply(world: &mut World, entity: Entity, texts: &[String]) -> bool {
     #[cfg(feature = "tilemap")]
     if world.get::<crate::tilemap::TileMap>(entity).is_some() {
         return tiles::apply(world, entity, texts, complain);
+    }
+    #[cfg(feature = "terrain")]
+    if world.get::<quasar_components::Terrain>(entity).is_some() {
+        return land::apply(world, entity, texts, complain);
     }
     let _ = (world, entity);
     true
@@ -466,5 +487,165 @@ mod tiles {
             }
         }
         true
+    }
+}
+
+#[cfg(feature = "terrain")]
+mod land {
+    use super::*;
+    use crate::foliage::{Foliage, TerrainPlants};
+    use crate::terrain::TerrainLand;
+    use quasar_terrain::{Changes, PATCH, PLANT_PATCH, Plants, Squares};
+    use serde::{Deserialize, Serialize};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// A square is told whole, so while someone digs it is told less often.
+    const EVERY: u32 = 4;
+    /// What a square is told as that is as it was made.
+    const NOTHING: &str = "{\"format\":1}";
+    /// The third number of a place says what a square is of.
+    const GROUND: i32 = 0;
+    const PLANTS: i32 = 1;
+
+    /// Squares of the ground and of the plants, as in a saved game.
+    #[derive(Default, Serialize, Deserialize)]
+    struct News {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        ground: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        plants: String,
+    }
+
+    /// The squares that someone changed, as they were last told.
+    #[derive(Default)]
+    pub struct Told {
+        id: Option<u64>,
+        spacing: f32,
+        ground: Changes,
+        plants: Option<Plants>,
+        /// Each with the number of its last change.
+        all: BTreeMap<Chunk, (String, u64)>,
+        count: u64,
+    }
+
+    impl Told {
+        pub fn look(&mut self, world: &World, entity: Entity, tick: u32) {
+            if self.id.is_some() && !tick.is_multiple_of(EVERY) {
+                return;
+            }
+            let Some(land) = world.get::<TerrainLand>(entity) else {
+                return;
+            };
+            if self.id != Some(land.id()) {
+                // Those it had are told again, as they are now.
+                self.ground = Changes::default();
+                self.id = Some(land.id());
+                self.spacing = land.spacing();
+            }
+            let had = |of: i32| {
+                let all = self.all.keys().filter(move |c| c[2] == of);
+                all.map(|c| (c[0], c[1])).collect::<BTreeSet<_>>()
+            };
+            let mut news = Vec::new();
+            for at in land.unsaved() | &had(GROUND) {
+                let known = self.all.contains_key(&[at.0, at.1, GROUND]);
+                if !known || !self.ground.is_same(land.changes(), at) {
+                    let text = land.changes().to_json(at, land.grounds());
+                    news.push(([at.0, at.1, GROUND], text));
+                }
+            }
+            self.ground = land.changes().clone();
+            if let Some(plants) = world.get::<TerrainPlants>(entity) {
+                for at in plants.unsaved() | &had(PLANTS) {
+                    let known = self.all.contains_key(&[at.0, at.1, PLANTS]);
+                    let old = self.plants.as_ref().filter(|_| known);
+                    if old.is_none_or(|old| !old.is_same(plants, at)) {
+                        news.push(([at.0, at.1, PLANTS], plants.to_json(at)));
+                    }
+                }
+                self.plants = Some(Plants::clone(plants));
+            }
+            for (at, text) in news {
+                let text = text.unwrap_or_else(|| NOTHING.into());
+                if self.all.get(&at).is_none_or(|(old, _)| *old != text) {
+                    self.count += 1;
+                    self.all.insert(at, (text, self.count));
+                }
+            }
+        }
+
+        pub fn tell(&self, known: &mut Known, eye: Option<Vec3>, texts: &mut Vec<String>) -> bool {
+            let mut is_there = true;
+            let mut news = News::default();
+            for (of, size) in [(GROUND, self.spacing * PATCH as f32), (PLANTS, PLANT_PATCH)] {
+                let new = self.all.iter().filter(|(at, (_, number))| {
+                    at[2] == of && known.chunks.get(*at) != Some(number)
+                });
+                let eye = eye.map(|e| {
+                    let at = |v: f32| (v / size).floor() as i32;
+                    [at(e.x), at(e.z), of]
+                });
+                let (new, near) = nearest(new.map(|(at, _)| *at).collect(), eye);
+                is_there &= near;
+                let mut squares = Squares::default();
+                for at in new {
+                    let (text, number) = &self.all[&at];
+                    known.chunks.insert(at, *number);
+                    let square = serde_json::from_str(text).expect("was just written");
+                    squares.set((at[0], at[1]), Some(square));
+                }
+                if !squares.0.is_empty() {
+                    let text = match of {
+                        GROUND => &mut news.ground,
+                        _ => &mut news.plants,
+                    };
+                    *text = squares.to_json();
+                }
+            }
+            if !news.ground.is_empty() || !news.plants.is_empty() {
+                texts.extend(serde_json::to_string(&news));
+            }
+            is_there
+        }
+    }
+
+    pub fn apply(
+        world: &mut World,
+        entity: Entity,
+        texts: &[String],
+        complain: impl Fn(Result<(), String>),
+    ) -> bool {
+        let mut both =
+            world.query::<(&mut TerrainLand, Option<&mut TerrainPlants>, Has<Foliage>)>();
+        let Ok((mut land, mut plants, grows)) = both.get_mut(world, entity) else {
+            return false;
+        };
+        if grows && plants.is_none() {
+            return false;
+        }
+        for text in texts {
+            let news: News = match serde_json::from_str(text) {
+                Ok(news) => news,
+                Err(e) => {
+                    complain(Err(e.to_string()));
+                    continue;
+                }
+            };
+            let read = |text: &str| Squares::from_json(text).map_err(|e| e.to_string());
+            let wrong = read(&news.ground).map(|s| land.restore(&s));
+            complain(wrong.and_then(all_right));
+            if let Some(plants) = &mut plants {
+                let wrong = read(&news.plants).map(|s| plants.restore(&s));
+                complain(wrong.and_then(all_right));
+            }
+        }
+        true
+    }
+
+    fn all_right(wrong: Vec<String>) -> Result<(), String> {
+        match wrong.is_empty() {
+            true => Ok(()),
+            false => Err(wrong.join(", ")),
+        }
     }
 }

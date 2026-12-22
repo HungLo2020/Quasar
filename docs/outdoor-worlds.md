@@ -216,8 +216,8 @@ value where the camera is.
 * [Saved games](whole-games.md#saved-games) hold what was dug, painted, felled and planted, by themselves. Put
   `Persistent` on the node with the `DayTime`, `Weather` and `WorldValues`, so that they are saved too.
 * Land and waves stay where they are when a [`MovingOrigin`](whole-games.md#very-far-away) moves.
-* When friends [play together](multiplayer.md), each computer makes the same land and plants from the same files. What
-  is dug or felled later isn't sent yet: `Tell` everyone where, and do the same there.
+* Friends who [play together](multiplayer.md) stand on the same land: put `Shared` on the node with the `Terrain`, and on
+  the one with the `DayTime`, `Weather` and `WorldValues`. The host digs and fells; the others ask it to.
 
 ## In the editor
 
