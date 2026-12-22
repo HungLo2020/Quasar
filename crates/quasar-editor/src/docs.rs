@@ -1,4 +1,4 @@
-//! Documents besides the scene: tile maps, voxel structures, brush maps,
+//! Documents besides the scene: tile maps, voxel structures,
 //! animation clips and anything else an [`crate::EditorPlugin`] edits.
 //!
 //! A plugin registers a [`DocumentKind`] (a file suffix and a loader). The

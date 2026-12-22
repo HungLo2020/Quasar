@@ -5,8 +5,8 @@
 //! Queries visit candidates in ascending solid order, so results never
 //! depend on tree shape.
 
-use crate::geom::Aabb;
-use crate::map::Solid;
+use super::geom::Aabb;
+use super::map::Solid;
 
 #[derive(Debug, Clone)]
 enum Node {

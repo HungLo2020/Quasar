@@ -2791,10 +2791,10 @@ dependencies = [
 name = "nightwatch"
 version = "0.2.75"
 dependencies = [
+ "nightwatch",
  "quasar-app",
  "quasar-assets",
  "quasar-audio",
- "quasar-brush",
  "quasar-config",
  "quasar-core",
  "quasar-diagnostics",
@@ -2815,6 +2815,7 @@ dependencies = [
  "quasar-scene",
  "quasar-test",
  "quasar-window",
+ "quasar-world",
  "serde",
  "serde_json",
  "tempfile",
@@ -3863,7 +3864,6 @@ dependencies = [
  "quasar-app",
  "quasar-assets",
  "quasar-audio",
- "quasar-brush",
  "quasar-components",
  "quasar-config",
  "quasar-core",
@@ -3977,16 +3977,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "quasar-brush"
-version = "0.2.75"
-dependencies = [
- "quasar-math",
- "quasar-world",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "quasar-components"
 version = "0.2.75"
 dependencies = [
@@ -4094,7 +4084,6 @@ dependencies = [
  "quasar-app",
  "quasar-assets",
  "quasar-audio",
- "quasar-brush",
  "quasar-components",
  "quasar-config",
  "quasar-document",

@@ -9,7 +9,6 @@
 //! | `content` | `content::ContentPlugin` | the game's own tables (`quasar_systems::content`): lists them, places kinds |
 //! | `voxel` | `voxel::VoxelPlugin` | block worlds (`VoxelWorld`) and `quasar-voxel-world` structures (`.structure.json`): place, remove, fill, sculpt, copy, stamp |
 //! | `terrain` | `terrain::TerrainPlugin` | landscapes (`Terrain`) and what grows on them (`Foliage`): sculpt, paint, cut holes, sow, clear |
-//! | `brush` | `brush::BrushPlugin` | `quasar-brush` maps (`.brush.json`, or `kind: "brush-map"`): add, move, resize, delete brushes |
 //! | `animation` | `timeline::TimelinePlugin` | `quasar-animation` clips (`.clip.json`): keys on a basic timeline |
 //!
 //! Each is an ordinary [`crate::EditorPlugin`]: named actions with schemas,
@@ -20,8 +19,6 @@ use crate::Editor;
 use crate::view::{Rgba, ViewCamera, ViewPaint};
 use serde_json::Value;
 
-#[cfg(feature = "brush")]
-pub mod brush;
 #[cfg(feature = "content")]
 pub mod content;
 #[cfg(feature = "tools")]
@@ -66,8 +63,6 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
     editor.add_plugin(voxel::VoxelPlugin::default())?;
     #[cfg(feature = "terrain")]
     editor.add_plugin(terrain::TerrainPlugin)?;
-    #[cfg(feature = "brush")]
-    editor.add_plugin(brush::BrushPlugin)?;
     #[cfg(feature = "animation")]
     editor.add_plugin(timeline::TimelinePlugin)?;
     Ok(())

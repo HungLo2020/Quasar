@@ -80,7 +80,7 @@ made on.
 [animation](animation.md)
 
 **Voxels:** [block worlds](block-worlds.md), [moving grids](moving-grids.md), [the crates](voxel.md), [specification](voxel-spec.md),
-[world-model backend](voxel-world.md), [brush backend](brush.md)
+[world-model backend](voxel-world.md)
 
 ## Project records
 

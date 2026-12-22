@@ -6,7 +6,7 @@
 //! colour, kind and an optional visibility cell) upload once and stay on the
 //! GPU. Every frame a compute pass tests each instance's bounding sphere
 //! against the frustum and the visible-cell mask (from portal visibility,
-//! for example `quasar-brush`), picks its LOD by distance and appends it to
+//! for example rooms and doorways), picks its LOD by distance and appends it to
 //! that (kind, LOD) batch; one indirect draw per batch then draws the
 //! survivors. CPU work per frame is a few small uploads, whatever the
 //! instance count.

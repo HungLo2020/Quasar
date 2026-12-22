@@ -1,4 +1,4 @@
-use quasar_brush::*;
+use nightwatch::brush::*;
 use quasar_math::{Quat, Vec3};
 
 fn wall(min: [f32; 3], max: [f32; 3]) -> Brush {

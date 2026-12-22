@@ -6,8 +6,8 @@
 //! edges before entering the next cell. Cells are never re-entered along
 //! the same path, so loops terminate; results are sorted.
 
-use crate::geom::{Plane, clip_front};
-use crate::map::BrushMap;
+use super::geom::{Plane, clip_front};
+use super::map::BrushMap;
 use quasar_math::Vec3;
 use std::collections::BTreeSet;
 

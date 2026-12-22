@@ -211,7 +211,7 @@ no CPU work per frame:
 - `set_instances` uploads every `PropInstance` (affine transform, colour,
   kind, optional visibility cell) once. They stay on the GPU.
 - Each `prepare` uploads the camera, lighting and a visible-cell bit mask
-  (for example the cells `quasar_brush::BrushMap::visible_cells` returns
+  (for example the cells `BrushMap::visible_cells` of Nightwatch returns
   through portals). A compute pass tests each instance's bounding sphere
   against the frustum and the mask, picks its LOD by distance and appends it
   to its (kind, LOD) batch; one `draw_indexed_indirect` per batch draws the

@@ -28,7 +28,7 @@ Nothing the editor saves is binary or private to it:
 | File | Format |
 |---|---|
 | Scenes and prefabs (`.scene.json`) | JSON, one field per line, in a stable order |
-| Tile maps (`.tmj`, `.tilemap.json`), what was built in block worlds (`.world.json`), voxel structures (`.structure.json`), brush maps, animation clips (`.clip.json`) | JSON |
+| Tile maps (`.tmj`, `.tilemap.json`), what was built in block worlds (`.world.json`), voxel structures (`.structure.json`), animation clips (`.clip.json`) | JSON |
 | Project settings (`quasar.toml`) | TOML |
 | Code | Rust source |
 | Recovery copies and where you left off (`.quasar/`) | the same JSON; safe to delete, ignored by git |
@@ -760,7 +760,6 @@ A project's editor gets the ones it enables automatically.
 | `tilemap` | `.tmj` (Tiled), `.tilemap.json` | `tilemap.*` (see below) | the Tiles panel and brush |
 | `voxel` | a scene's [block worlds](block-worlds.md#in-the-editor) (`.world.json`) and `.structure.json` (`quasar_voxel_world::structure`) | `voxel.open`, `voxel.create`, `voxel.place`, `voxel.remove`, `voxel.fill`, `voxel.sculpt`, `voxel.restore`, `voxel.copy`, `voxel.stamp`, `voxel.inspect` | Voxel: click places against a face, Shift+click removes, drag fills a box, Ctrl+drag clears one. Sculpt: drag stamps a sphere or cube brush along the pointer (mode add, remove, paint or smooth; Shift removes, Ctrl smooths). Copy: drag over an area. Stamp: click to put it down |
 | `terrain` | the ground and plants of a scene's [landscapes](outdoor-worlds.md#in-the-editor) (`.terrain.json`, `.plants.json`) | `terrain.open`, `terrain.sculpt`, `terrain.plant`, `terrain.inspect` | Sculpt: drag raises, lowers, flattens, smooths, roughens, paints, cuts or fills; Shift does the opposite, Ctrl smooths. Plant: drag sows, Shift clears |
-| `brush` | `quasar-brush` maps (`.brush.json`, or `doc.open` with `kind: "brush-map"`) | `brush.create`, `brush.add`, `brush.move`, `brush.resize`, `brush.delete`, `brush.set`, `brush.insert` | drag adds a box, click selects, Shift+drag moves, Ctrl+click deletes |
 | `content` | the packs of the game ([content in files](content.md)) | `content.list`, `content.get`, `content.place` | a Content panel with all lists; Place puts a kind into the scene, Open file opens its file |
 | `animation` | `.clip.json` (`quasar-animation` clips) | `timeline.key`, `timeline.key.delete`, `timeline.key.move`, `timeline.duration`, `timeline.seek`, `timeline.sample` | a Timeline panel with a playhead and per-track keys |
 
@@ -792,7 +791,7 @@ GPU pass, with as many passes as needed. The rest of `ViewPaint` is drawn
 flat on top.
 
 Every edit is validated by the content's own crate (`Map::set_tiles`,
-`BrushMap::build`, `Clip::new`), so a refused edit leaves the file valid.
+`Clip::new`), so a refused edit leaves the file valid.
 The gates are content made only by actions from a script:
 `examples/voxel-blocks/tests/editor.rs` builds
 `assets/structures/hut.structure.json` from `tests/editor/hut.actions` and

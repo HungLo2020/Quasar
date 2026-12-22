@@ -15,7 +15,7 @@ neighborhood decides which axes it uses:
 | --- | --- | --- | --- |
 | `Columns` | x, z | 8 | Minecraft chunk columns |
 | `Plane` | x, y | 8 | 2D tile maps |
-| `Volume` | x, y, z | 26 | voxel sections, brush-world areas |
+| `Volume` | x, y, z | 26 | voxel sections, areas of a map |
 
 Steps are Chebyshev: diagonals cost one, as in Minecraft's chunk tracker.
 

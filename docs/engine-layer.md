@@ -26,7 +26,7 @@ games keep owning ordinary Cargo projects.
 | `quasar-test` | Parity harness: scripted input, lock-step bots, capture gates, golden images, verify mode | Phase 1 |
 | `quasar-tools` | Cvars, commands, console, remote-control API | Phase 1 |
 | `quasar` | Umbrella crate with a feature per subsystem | Phase 1 |
-| `quasar-reflect`, `quasar-scene`, `quasar-world` | Registration, scene documents, levels and streaming with voxel and brush backends | Phase 2 |
+| `quasar-reflect`, `quasar-scene`, `quasar-world` | Registration, scene documents, levels and streaming with a voxel backend | Phase 2 |
 | `quasar-render-graph` | Frame composer, extract step, submit thread | Phase 3 |
 | `quasar-replicate` | Transports, sessions, replication core, codecs, prediction | Phase 4 |
 | `quasar-systems` | Joins physics, pathfinding, tile maps, sprite sheets, particles, sound and UI to a game's entities ([Game components](components.md)) | After phase 7 |

@@ -1,8 +1,8 @@
 //! Box and ray traces against brushes (Quake's `CM_ClipBoxToBrush`, which
 //! Call of Duty keeps).
 
-use crate::geom::{Aabb, Plane};
-use crate::map::BrushMap;
+use super::geom::{Aabb, Plane};
+use super::map::BrushMap;
 use quasar_math::Vec3;
 
 /// The result of a trace.

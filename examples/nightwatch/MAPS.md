@@ -1,12 +1,14 @@
-# Brush backend (`quasar-brush`)
+# Maps
 
-The brush backend is the world model for map-based games shaped like Black
-Ops: convex brushes for collision, convex cells joined by portals for
-visibility, and static props. Umbrella feature: `brush`.
+The maps of Nightwatch: convex brushes for collision, convex cells joined by
+portals for visibility, and props that stand still. This is code of the game and
+not of the engine; for a game with such maps, copy [src/brush](src/brush/mod.rs).
+[src/brush_tool.rs](src/brush_tool.rs) edits them in Quasar's editor and shows how
+a game adds a tool of its own.
 
-## Maps
+## The file
 
-A map is versioned JSON (`MapFile`, format 1):
+A map is JSON (`MapFile`, format 1):
 
 * **brushes**: `{"shape": {"box": {min, max}}}` or `{"shape": {"planes":
   [...]}}` (the space behind every plane), with `contents` flags
@@ -47,7 +49,7 @@ bounds' center, ready for a `quasar_world::Streamer`.
 
 ## Fixture
 
-`examples/nightwatch/src/map.rs` builds the compound (the courtyard, a
+[src/map.rs](src/map.rs) builds the compound (the courtyard, a
 two-room bunker and a shed) and `assets/maps/compound.json` stores it;
 `cargo test -p nightwatch --no-default-features --test map` loads it and
 checks traces and visibility.

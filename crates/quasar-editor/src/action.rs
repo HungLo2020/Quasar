@@ -1242,7 +1242,7 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "doc.open",
-            "Opens a plugin document (a tile map, voxel structure, brush map, clip...) by its path under the asset folder (as kind, when the file name doesn't say) and, unless activate is false, makes it the one tools edit.",
+            "Opens a plugin document (a tile map, voxel structure, clip...) by its path under the asset folder (as kind, when the file name doesn't say) and, unless activate is false, makes it the one tools edit.",
             object(
                 json!({"path": {"type": "string"}, "kind": {"type": "string"}, "activate": {"type": "boolean"}}),
                 &["path"],

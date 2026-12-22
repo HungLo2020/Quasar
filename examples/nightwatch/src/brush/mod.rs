@@ -1,4 +1,4 @@
-//! Brush world backend for map-based games (Black Ops-shaped).
+//! Maps made of convex brushes, as in Quake and Call of Duty.
 //!
 //! * [`map`]: convex brushes with content flags, convex cells joined by
 //!   portals, static props, and a versioned JSON map format with

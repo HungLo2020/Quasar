@@ -1,7 +1,7 @@
 //! The map: brushes, cells, portals and static props, and its JSON format.
 
-use crate::geom::{Aabb, Plane, inside, solid_bounds};
-use crate::tree::CollisionTree;
+use super::geom::{Aabb, Plane, inside, solid_bounds};
+use super::tree::CollisionTree;
 use quasar_math::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::fmt;

@@ -34,8 +34,6 @@ pub use quasar_app as app;
 pub use quasar_assets as assets;
 #[cfg(feature = "audio")]
 pub use quasar_audio as audio;
-#[cfg(feature = "brush")]
-pub use quasar_brush as brush;
 #[cfg(feature = "components")]
 pub use quasar_components as components;
 #[cfg(feature = "config")]

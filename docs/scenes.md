@@ -97,7 +97,7 @@ Scenes are for authored, hand-placed content. Bulk or generated world data
 belongs to the world backends.
 
 * **FPS map** (the shooter fixture, Black Ops): the brush geometry, BSP and
-  portals live in the brush backend's own map format. A scene holds what a
+  portals live in the game's own map format. A scene holds what a
   designer places on top: spawn points, triggers, script origins and props,
   with prefabs for repeated setups (a guard post with its cover and weapons).
   Entity slots in the 1,024-slot pool are assigned at spawn time, not stored.

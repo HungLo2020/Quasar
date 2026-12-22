@@ -1,6 +1,6 @@
-//! Brush-map editing (feature `brush`): `quasar-brush` maps, the
-//! Black Ops-shaped world format (brushes, visibility cells, portals and
-//! static props).
+//! A tool of this game for Quasar's editor (feature `editor`): draws the
+//! maps of [`brush`](crate::brush) and changes them. A project adds it with
+//! `editor.add_plugin(BrushPlugin)`.
 //!
 //! Files ending in `.brush.json` open as brush maps; any other map file
 //! opens with `doc.open {"path": ..., "kind": "brush-map"}`. Every edit
@@ -16,12 +16,12 @@
 //! The `brush.box` tool: drag on the ground to add a box brush (snapped to
 //! the tool's `snap`, `height` tall), click to select a brush, Shift+drag
 //! to move the brush under the pointer, Ctrl+click to delete it.
-use super::{color_of, doc_path, setting, vec3_arg, wire_box};
-use crate::docs::{Document, DocumentKind};
-use crate::plugin::{EditorPlugin, Panel, PanelItem, ToolInput, ViewportTool};
-use crate::view::{HOT, ViewCamera, ViewPaint};
-use crate::{ActionInfo, ActionRequest, Editor};
-use quasar_brush::{BrushMap, MapFile, Shape};
+use crate::brush::{BrushMap, MapFile, Shape};
+use quasar_editor::docs::{Document, DocumentKind};
+use quasar_editor::plugin::{EditorPlugin, Panel, PanelItem, ToolInput, ViewportTool};
+use quasar_editor::tools::{color_of, doc_path, setting, vec3_arg, wire_box};
+use quasar_editor::view::{HOT, ViewCamera, ViewPaint};
+use quasar_editor::{ActionInfo, ActionRequest, Editor};
 use serde_json::{Value, json};
 use std::any::Any;
 
@@ -175,8 +175,8 @@ pub fn pick(doc: &BrushMapDoc, origin: [f32; 3], dir: [f32; 3]) -> Option<usize>
 
 fn plane(input: &ToolInput, g: [f32; 3]) -> [f32; 2] {
     match input.mode {
-        crate::state::ViewMode::ThreeD => [g[0], g[2]],
-        crate::state::ViewMode::TwoD => [g[0], g[1]],
+        quasar_editor::state::ViewMode::ThreeD => [g[0], g[2]],
+        quasar_editor::state::ViewMode::TwoD => [g[0], g[1]],
     }
 }
 
@@ -194,8 +194,8 @@ fn drag_box(editor: &Editor, input: &ToolInput) -> Option<([f32; 3], [f32; 3])> 
     }
     let h = height_of(editor);
     Some(match input.mode {
-        crate::state::ViewMode::ThreeD => ([x0, 0.0, z0], [x1, h, z1]),
-        crate::state::ViewMode::TwoD => ([x0, z0, 0.0], [x1, z1, h]),
+        quasar_editor::state::ViewMode::ThreeD => ([x0, 0.0, z0], [x1, h, z1]),
+        quasar_editor::state::ViewMode::TwoD => ([x0, z0, 0.0], [x1, z1, h]),
     })
 }
 
@@ -243,7 +243,7 @@ fn paint(editor: &Editor, view: &ViewCamera, input: Option<&ToolInput>) -> Vec<V
         if let Some((min, max)) = doc.bounds(i) {
             let color = if selected == Some(i as u64) {
                 HOT
-            } else if brush.contents == quasar_brush::contents::SOLID {
+            } else if brush.contents == crate::brush::contents::SOLID {
                 [150, 165, 190, 255]
             } else {
                 color_of(&brush.contents.to_string())
@@ -302,7 +302,7 @@ fn doc_for<'a>(editor: &'a Editor, args: &Value) -> Result<&'a BrushMapDoc, Stri
     let doc = match doc_path(args) {
         Some(p) => editor
             .documents()
-            .get_as::<BrushMapDoc>(&crate::docs::clean_path(p)?),
+            .get_as::<BrushMapDoc>(&quasar_editor::docs::clean_path(p)?),
         None => active(editor),
     };
     doc.ok_or_else(|| "open a brush map first (doc.open)".into())
@@ -362,7 +362,7 @@ impl EditorPlugin for BrushPlugin {
             ),
             |editor, args| {
                 let (min, max) = (vec3_arg(args, "min")?, vec3_arg(args, "max")?);
-                let contents = args.get("contents").and_then(Value::as_u64).unwrap_or(quasar_brush::contents::SOLID as u64);
+                let contents = args.get("contents").and_then(Value::as_u64).unwrap_or(crate::brush::contents::SOLID as u64);
                 let index = doc_for(editor, args)?.file.brushes.len();
                 let brush = json!({"shape": {"box": {"min": min, "max": max}}, "contents": contents});
                 editor.edit_document(doc_path(args), &json!({"list": "brushes", "index": index, "insert": brush}))?;
@@ -461,7 +461,7 @@ impl EditorPlugin for BrushPlugin {
                 false,
             ),
             |editor, args| {
-                let path = crate::docs::clean_path(doc_path(args).ok_or("'path' is required")?)?;
+                let path = quasar_editor::docs::clean_path(doc_path(args).ok_or("'path' is required")?)?;
                 let file = editor.assets_root().join(&path);
                 if file.exists() {
                     return Err(format!("'{path}' exists"));

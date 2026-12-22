@@ -1,7 +1,7 @@
 //! The shooter fixture's brush map: loading, traces and portal visibility.
 
+use nightwatch::brush::{BrushMap, contents, frustum};
 use nightwatch::map::compound;
-use quasar_brush::{BrushMap, contents, frustum};
 use quasar_math::Vec3;
 use std::path::Path;
 
@@ -89,7 +89,7 @@ fn shots_hit_walls_and_props_and_pass_through_doors() {
 #[test]
 fn portals_decide_what_each_spot_sees() {
     let map = load();
-    let names = |eye: Vec3, view: Option<&[quasar_brush::Plane]>| -> Vec<String> {
+    let names = |eye: Vec3, view: Option<&[nightwatch::brush::Plane]>| -> Vec<String> {
         map.visible_cells(eye, view)
             .into_iter()
             .map(|c| map.cell_name(c).to_owned())

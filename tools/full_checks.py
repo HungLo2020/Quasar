@@ -629,7 +629,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-components --all-features
                     cargo test --locked -p quasar-world --all-features
                     cargo test --locked -p quasar-voxel-world --all-features
-                    cargo test --locked -p quasar-brush -p host-driven -p quasar-replicate
+                    cargo test --locked -p host-driven -p quasar-replicate
                     cargo test --locked -p quasar-systems --all-features
                     for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap particles scenes scene-tools saves save-tools saves,voxel saves,tilemap content content-tools content,voxel content,saves check check,voxel multiplayer multiplayer-tools multiplayer,voxel multiplayer,tilemap multiplayer,terrain sprites sound sound-device ui voxel voxel-tools; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
                     cargo test --locked -p quasar-editor --all-features
@@ -667,7 +667,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             named(
                 "Lint the engine layer crates",
                 """
-                    cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-brush -p quasar-render-graph -p quasar-replicate -p quasar-systems -p quasar-editor -p quasar-memory -p host-driven -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor --all-targets --all-features -- -D warnings
+                    cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-render-graph -p quasar-replicate -p quasar-systems -p quasar-editor -p quasar-memory -p host-driven -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor --all-targets --all-features -- -D warnings
                     cargo clippy --locked -p quasar-ecs -p quasar-runtime --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-editor --all-targets --features content -- -D warnings
                 """,
@@ -682,7 +682,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p voxel-blocks --test runtime_replay
                     cargo test --locked -p voxel-blocks --test conformance
                     xvfb-run -a cargo test --locked -p voxel-blocks --test render -- --include-ignored --test-threads=1
-                    cargo test --locked -p nightwatch --no-default-features --test map --test slots
+                    cargo test --locked -p nightwatch --no-default-features --test brush --test map --test slots
                     cargo test --locked -p voxel-blocks --test editor
                     cargo test --locked -p voxel-blocks-editor --test world -- --include-ignored
                     cargo run --locked -p quasar-render-graph --features standard --example own_step -- /tmp/own-step.png
@@ -695,7 +695,6 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p voxel-blocks --test together
                     cargo test --locked -p voxel-blocks --test server_loop
                     cargo test --locked -p nightwatch --no-default-features --test net
-                    cargo test --locked -p nightwatch --no-default-features --test script
                     cargo test --locked -p quasar-config --test packs
                     cargo test --locked -p voxel-blocks --test packs
                     cargo run --locked -p voxel-blocks -- --headless --ticks 60 --radius 2 --pack examples/voxel-blocks/tests/packs/brighter

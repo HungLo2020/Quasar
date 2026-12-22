@@ -110,7 +110,6 @@ nav:
       - Save and share moving grids: moving-grids.md
       - Specification: voxel-spec.md
       - World-model backend: voxel-world.md
-      - Brush backend: brush.md
   - Records:
       - History:
           - history/index.md

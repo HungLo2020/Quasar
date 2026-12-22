@@ -2,8 +2,8 @@
 //! Thousands of props in the compound with portal visibility, drawn by the
 //! GPU-driven prop renderer (`--include-ignored` on a Vulkan device). Bless
 //! goldens with `QUASAR_BLESS=1`.
+use nightwatch::brush::{BrushMap, frustum};
 use nightwatch::clutter;
-use quasar_brush::{BrushMap, frustum};
 use quasar_frame::{Gpu, OffscreenTarget};
 use quasar_math::Vec3;
 use quasar_render_3d::{Mat4, PropCull, PropPassOptions, PropRenderer, PropShading, PropView};

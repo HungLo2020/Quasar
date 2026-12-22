@@ -1,7 +1,7 @@
 //! Thousands of static props in the compound, drawn by render-3d's
-//! GPU-driven [`PropRenderer`](quasar_render_3d::PropRenderer) with portal visibility from `quasar-brush`:
+//! GPU-driven [`PropRenderer`](quasar_render_3d::PropRenderer) with portal visibility from [`brush`](crate::brush):
 //! the shooter fixture for Black Ops-sized prop counts.
-use quasar_brush::{BrushMap, Shape, contents};
+use crate::brush::{BrushMap, Shape, contents};
 use quasar_math::Vec3;
 use quasar_render_3d::{Mat4, MeshData, PropInstance, PropKindId, PropSet};
 
