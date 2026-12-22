@@ -801,7 +801,7 @@ fn everyone_sees_the_same_ship() {
 fn everyone_is_on_the_same_land() {
     use quasar_components::{DayTime, WorldValues};
     use quasar_systems::foliage::TerrainPlants;
-    use quasar_systems::physics::{Body, PhysicsPlugin, PhysicsSettings};
+    use quasar_systems::physics::PhysicsPlugin;
     use quasar_systems::sky::SkyPlugin;
     use quasar_systems::terrain::{Brush, Stroke, TerrainLand};
     use quasar_systems::values::ValuesPlugin;
