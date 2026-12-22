@@ -67,6 +67,69 @@ chunks from emitters, the sky and light already in loaded neighbors;
 `on_edit` relights after block changes. `LightRules` (the per-channel
 `PropagationRules`) is public for games that drive a `Propagator` directly.
 
+### Light on ships and other moving grids
+
+A ship, a lift or a falling rock is a grid of its own. `light_grids` gives
+each of its cells the light of the place where it is, however it is turned,
+and gives the world the ship's lamps and shadows. Call it once a tick, after
+things moved:
+
+```rust
+use quasar_voxel_world::grid_light::VolumeHost;
+
+// One for each ship, kept between ticks.
+let mut light = GridLight::new(LightConfig::default());
+
+let mut host = VolumeHost::new(&mut world, &mut engine, &channels, &blocks);
+light_grids(&mut host, GridPlace::default(), &mut [LitGrid {
+    id: ship_id,
+    light: &mut light,
+    volume: &ship,
+    block,
+    props: &ship_blocks,
+    place: GridPlace::new(transform, 2.5), // where it is, metres per cell
+}]);
+```
+
+One grid is the *host* that the others are in: usually the streamed world.
+What happens in a tick:
+
+1. The blocks and lamps of the other grids count as if they were in the
+   host's cells where they are now, and the host relights the cells where
+   that changed. So ships shade and light the ground, and each other.
+2. Each open cell of a ship takes the host's light at its middle. From there
+   and from the ship's own lamps, light spreads through the ship's own cells.
+   A closed cabin is dark until someone opens the door or puts in a lamp.
+
+| To do this | Use |
+| --- | --- |
+| draw it | `light.take_changed()`, then `light.brick(chunk)` for [`VoxelRenderer::set_chunk_light`](voxel.md#light-without-new-geometry). No geometry is made again. |
+| draw the world with it | `host.dirty` has the chunks with other light; make their geometry again, or give the renderer `engine.brick(...)` for them |
+| light a character on deck | `light.light_at(point)`, and the world's light where that is `None` |
+| take a ship out | `light.remove(id, &mut host)` before you forget it |
+| light ships in empty space | a host volume without chunks: `VolumeHost::outside` is the light there. Lamps reach from ship to ship only in loaded chunks. |
+| use other rules | `LightProperties` for each grid, `LightConfig` for the levels |
+| use a world with its own light | implement `LightHost` for it. The live [`Voxels`](block-worlds.md) has it, and `Voxels::lit(id, light, place)` makes a `LitGrid` of one. |
+| shade with something that is no grid | `engine.covered.cover(id, cells)`, then `on_edit` with the cells it returns |
+
+A grid that rests in steady light costs next to nothing. One that moves is
+worked out again after a quarter of a cell (`GridLight::slack`), and when it
+stops. The cost grows with the ship's blocks and lamps. With one core of a
+cloud machine, for each tick, in a world of the same cell size
+(`cargo run --release -p quasar-voxel-world --example grid_light_benchmark`):
+
+| Hull | Blocks | Resting | Flying, 12 cells/s |
+| --- | --- | --- | --- |
+| 5x5x9 | 161 | under 0.001 ms | 0.7 ms |
+| 12x8x24 | 985 | 0.001 ms | 2.4 ms |
+| 32x16x48 | 5,260 | 0.004 ms | 11 ms |
+
+200 small hulls at rest take 0.13 ms together. For very large ships in
+flight, set `slack` to 1 or more, or call `light_grids` every few ticks.
+
+`examples/voxel-drift --walk` has a lander that hovers over a planet with a
+lamp in its floor.
+
 ## Generation pipeline
 
 `Pipeline` is a status pyramid: stage `s` on a cell needs every cell within

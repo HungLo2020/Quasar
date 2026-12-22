@@ -38,6 +38,9 @@ VulkanicGAL device and frame:
   that share a program and a page go out as one multi-draw, in that order.
 * Translucent chunks draw back to front and re-sort their quads when the
   camera crosses a quad plane.
+* Light per cell that changes without new geometry
+  (`VoxelRenderer::set_chunk_light`), for ships that move through a world's
+  light. Game programs see it with `surface_light`, on every grid alike.
 * Lighting and shadows use render-3d's shared `quasar_render_3d::LIGHTING_WGSL`
   module, so voxels and meshes light identically. Voxels can also cast into
   render-3d shadow maps through `VoxelRenderer::prepare_depth`.

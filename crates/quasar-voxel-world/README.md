@@ -8,6 +8,9 @@ Voxel backend for Quasar's world model.
   direction or none, blocks that stop light on some sides, optional
   bounds and a reproducible update order, over `quasar-voxel`'s
   propagator.
+* `grid_light`: light between grids. Ships and other moving grids get the
+  light around them in each cell and give the world their lamps and shadows
+  ([guide](../../docs/voxel-world.md#light-on-ships-and-other-moving-grids)).
 * `generate`: a staged generation pipeline (status pyramid) that runs
   waves of tasks on the job pool with thread-count-independent results.
 * `codec`: a chunk-column codec for `quasar-world` stores.

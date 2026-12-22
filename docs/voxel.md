@@ -354,6 +354,34 @@ on the GPU-culled path, so turn it on where vertex work dominates (many quads
 per chunk), not for small chunks with few quads. `upload_encoded` always keeps
 the groups the game gives.
 
+### Light without new geometry
+
+Light is baked into geometry when it is meshed. For light that changes while
+the blocks stay the same, such as on a ship that flies into a cave, give the
+renderer the light of each cell instead:
+
+```rust
+for chunk in light.take_changed() {
+    if let Some(brick) = light.brick(chunk) {
+        renderer.set_chunk_light(gpu, ChunkKey { grid, chunk, level: 0 }, &brick)?;
+    }
+}
+```
+
+`LightBrick` holds red, green, blue and sky light for the cells of a chunk and
+those around it. `quasar-voxel-world` makes it for
+[moving grids](voxel-world.md#light-on-ships-and-other-moving-grids) and for
+the world; `LightBrick::from_fn` makes it from anything else. It is used until
+`clear_chunk_light` or `remove`, on every kind of geometry, and it looks the
+same as smooth baked light. As baked light it shows with
+`VoxelShading::voxel_light`.
+
+Your own programs get the same light in every chunk, moving or not, baked or
+not: `in.light` (block and sky light) and `surface_light(in, normal)` (red,
+green, blue and sky light on the spot that is drawn). Programs in GLSL or
+SPIR-V find it in the storage buffer at binding 11 of group 0; `pass.rs` has
+the layout.
+
 ### Game vertex formats
 
 The built-in quad formats hold a position, normal, UV, material, AO, a light
@@ -576,7 +604,8 @@ lit identically. `OverlayBox` draws selection outlines and ghost previews.
   planet's grid uses `Up::Radial`: moss grows on whichever face is up for
   each cell, sky light comes in from every side (`Sky { up }`) while tunnels
   stay dark apart from glowing crystals, and the walker's gravity, heading
-  and camera follow the local up over the edges between faces.
+  and camera follow the local up over the edges between faces. A lander
+  hovers over the ground and turns, and its lamp and shadow turn with it.
 - `cargo run --release -p quasar-voxel --example voxel_benchmark -- --check`
 - `cargo run --release -p quasar-voxel --example propagation_benchmark -- --check`
 - `cargo run --release -p quasar-voxel --features liquid --example liquid_benchmark -- --check`

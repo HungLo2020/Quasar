@@ -58,7 +58,11 @@ cargo run --release -p voxel-drift -- --headless --walk --autoplay --ticks 600 -
   texture is drawn by a position-aware model source). A `LightEngine` with
   `Sky { up: UP, keeps_full_strength: true }` lights every face from outside,
   and crystals add block light inside; the renderer turns on
-  `VoxelShading::voxel_light`, so tunnels are dark. The walker's up is the
+  `VoxelShading::voxel_light`, so tunnels are dark. With the first landing a
+  small lander comes along. It hovers over the ground and turns, with a lamp
+  in its floor: `light_grids` moves the lamp's light and the lander's shadow
+  over the ground, and lights the lander by what is around it. Both go to
+  the renderer as light per cell (`set_chunk_light`), without new meshes. The walker's up is the
   normal of a rounded cube, so it is square to each face and turns over
   within a few blocks of an edge. Gravity, the heading (carried round with
   `Quat::from_rotation_arc`) and the camera follow it, and the drill and

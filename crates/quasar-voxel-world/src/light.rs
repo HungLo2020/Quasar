@@ -192,6 +192,7 @@ pub struct LightRules<'a, P> {
 }
 
 impl<P: LightProperties> LightRules<'_, P> {
+    #[inline]
     fn opacity<L: ChunkLayout>(&self, volume: &Volume<L>, cursor: &mut Cursor, at: IVec3) -> u8 {
         let own = self
             .props
@@ -209,6 +210,7 @@ impl<P: LightProperties> LightRules<'_, P> {
     }
 
     /// Whether a side blocks light crossing from `to - travel` into `to`.
+    #[inline]
     fn face_blocked<L: ChunkLayout>(
         &self,
         volume: &Volume<L>,
@@ -266,10 +268,12 @@ impl<L: ChunkLayout, P: LightProperties> PropagationRules<L> for LightRules<'_, 
         self.config.max_level
     }
 
+    #[inline]
     fn cost(&self, volume: &Volume<L>, cursor: &mut Cursor, to: IVec3, travel: Face) -> Option<u8> {
         self.cost_from(volume, cursor, to, travel, 0)
     }
 
+    #[inline]
     fn cost_from(
         &self,
         volume: &Volume<L>,
@@ -293,6 +297,7 @@ impl<L: ChunkLayout, P: LightProperties> PropagationRules<L> for LightRules<'_, 
         self.config.cost(opacity)
     }
 
+    #[inline]
     fn emission(&self, volume: &Volume<L>, cursor: &mut Cursor, at: IVec3) -> u8 {
         match self.kind {
             LightKind::Block(channel) => {

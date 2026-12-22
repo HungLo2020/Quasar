@@ -7,9 +7,12 @@
 //! Sky light comes from every side through `quasar-voxel-world`'s
 //! `LightEngine` with a radial `Sky`, so tunnels into the planet get dark
 //! while crystals in them glow with block light. Drilling and filling
-//! relight and remesh only the touched chunks.
+//! remesh only the touched chunks. Light goes to the renderer per cell, apart
+//! from the meshes, so a ship that hovers over the ground moves its shadow
+//! and its lamps along without any new mesh ([`Planet::light_ships`]).
 use crate::GeometryUpdate;
 use crate::content::mat;
+use crate::ship::Fleet;
 use quasar_core::noise::{Fractal, Noise};
 use quasar_math::{DVec3, IVec3, Quat, Vec3};
 use quasar_voxel::{
@@ -21,8 +24,10 @@ use quasar_voxel_mesh::{
     CatalogFaces, CatalogLayers, CulledInput, CulledModelExtractor, MeshBuffers, ModelQuad,
     ModelSource, VertexShade, cube_quad, opaque_table,
 };
+use quasar_voxel_world::grid_light::VolumeHost;
 use quasar_voxel_world::{
-    LightChannels, LightConfig, LightEngine, LightKind, LightProperties, Sky,
+    GridLightStats, GridPlace, LightChannels, LightConfig, LightEngine, LightKind, LightProperties,
+    Sky, light_grids,
 };
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -164,6 +169,8 @@ pub struct Planet {
     light: LightEngine,
     channels: LightChannels,
     dirty: BTreeSet<(i32, i32, i32)>,
+    /// Chunks with other light than the renderer has.
+    relit: BTreeSet<(i32, i32, i32)>,
     meshed: BTreeSet<(i32, i32, i32)>,
     extractor: CulledModelExtractor,
 }
@@ -220,6 +227,7 @@ impl Planet {
             light,
             channels,
             dirty: coords.iter().map(|&c| key(c)).collect(),
+            relit: BTreeSet::new(),
             meshed: BTreeSet::new(),
             extractor: CulledModelExtractor::default(),
         }
@@ -294,13 +302,27 @@ impl Planet {
         let light = self
             .light
             .on_edit(&mut self.grid.volume, &self.channels, &PlanetLight, &cells);
-        for c in result.dirty.iter().copied().chain(light.dirty()) {
-            self.dirty.insert(key(c));
-        }
+        self.dirty.extend(result.dirty.iter().copied().map(key));
+        self.relit.extend(light.dirty().into_iter().map(key));
         cells.len()
     }
 
-    /// Meshes the dirty chunks and reports the grid's placement.
+    /// The light of the planet and of the ships around it: the ships are in
+    /// the planet's light and give theirs back, with their shadows.
+    pub fn light_ships(&mut self, fleet: &mut Fleet) -> GridLightStats {
+        let place = GridPlace::new(self.grid.transform, self.grid.cell_size);
+        let mut host = VolumeHost::new(
+            &mut self.grid.volume,
+            &mut self.light,
+            &self.channels,
+            &PlanetLight,
+        );
+        let stats = light_grids(&mut host, place, &mut fleet.lit());
+        self.relit.extend(host.dirty.into_iter().map(key));
+        stats
+    }
+
+    /// Meshes the dirty chunks and reports the grid's placement and light.
     pub fn update_meshes(&mut self, out: &mut Vec<GeometryUpdate>) {
         out.push(GeometryUpdate::Grid {
             grid: PLANET,
@@ -313,12 +335,7 @@ impl Planet {
                 continue;
             }
             let mut ids = Snapshot::new();
-            let mut block_light = Snapshot::new();
-            let mut sky_light = Snapshot::new();
-            let volume = &self.grid.volume;
-            volume.snapshot(self.block, coord, 1, &mut ids);
-            volume.snapshot(self.block_light, coord, 1, &mut block_light);
-            volume.snapshot(self.sky_light, coord, 1, &mut sky_light);
+            self.grid.volume.snapshot(self.block, coord, 1, &mut ids);
             // The mesher reads 16-bit block ids.
             let mut blocks = Snapshot::new();
             let narrow = ids.data().iter().map(|&b| b as u16).collect();
@@ -328,8 +345,8 @@ impl Planet {
                 CulledInput {
                     blocks: &blocks,
                     orientation: None,
-                    block_light: Some(&block_light),
-                    sky_light: Some(&sky_light),
+                    block_light: None,
+                    sky_light: None,
                     colour_light: None,
                     opaque: &self.opaque,
                 },
@@ -351,6 +368,7 @@ impl Planet {
                 continue;
             }
             self.meshed.insert(c);
+            self.relit.insert(c);
             out.push(GeometryUpdate::Upload {
                 grid: PLANET,
                 chunk: coord,
@@ -359,6 +377,19 @@ impl Planet {
                 scale: 1.0,
                 mesh,
             });
+        }
+        for c in std::mem::take(&mut self.relit) {
+            let chunk = IVec3::new(c.0, c.1, c.2);
+            let light = self
+                .light
+                .brick(&self.grid.volume, &self.channels, &PlanetLight, chunk);
+            if let Some(light) = light.filter(|_| self.meshed.contains(&c)) {
+                out.push(GeometryUpdate::Light {
+                    grid: PLANET,
+                    chunk,
+                    light,
+                });
+            }
         }
     }
 

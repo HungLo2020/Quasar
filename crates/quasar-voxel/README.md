@@ -29,6 +29,8 @@ visibility, streaming and rendering live in `quasar-voxel-mesh`,
   over a volume channel or the game's own `LevelField` storage) and **connectivity/splitting** with pluggable rules.
 * **Up:** `Up` gives a fixed or per-position (planet) up direction to
   light, navigation and far terrain.
+* **`LightBrick`:** the light in and around the cells of a chunk, as a
+  renderer takes it apart from the geometry.
 
 ```rust
 use quasar_voxel::{Cube16, EditBatch, EditOptions, Schema, StorageKind, TieBreak, Volume};

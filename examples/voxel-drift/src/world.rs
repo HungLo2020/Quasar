@@ -10,6 +10,7 @@ use quasar_math::{DVec3, IVec3, Vec3};
 use quasar_physics::StepConfig;
 use quasar_physics::dim3::{PhysicsWorld, WorldConfig3};
 use quasar_voxel::{Face, GridTransform, codec};
+use quasar_voxel_world::GridLightStats;
 use std::sync::Arc;
 
 const FLY: f64 = 14.0;
@@ -99,6 +100,8 @@ pub struct DriftStats {
     pub levels: [usize; 3],
     pub triangles: usize,
     pub collider_chunks: usize,
+    /// What lighting the planet and the ships took this tick.
+    pub light: GridLightStats,
 }
 
 /// Visual-only events for the renderer (never part of the state hash).
@@ -116,6 +119,8 @@ pub struct DriftWorld {
     pub planet: Planet,
     /// Set while walking on the planet.
     pub walker: Option<Walker>,
+    /// The lander came down with the first landing.
+    lander: bool,
     pub physics: PhysicsWorld,
     pub content: Arc<ShipContent>,
     pub camera: Camera,
@@ -148,18 +153,18 @@ impl DriftWorld {
         let content = Arc::new(ShipContent::new());
         let mut fleet = Fleet::new(content.clone());
         fleet.spawn_starter(physics.raw_mut(), DVec3::new(-26.0, 36.0, 66.0));
-        let mut updates = vec![GeometryUpdate::Grid {
+        let updates = vec![GeometryUpdate::Grid {
             grid: ASTEROID,
             transform: GridTransform::default(),
             cell_size: 1.0,
         }];
-        fleet.update_meshes(&mut updates);
         let planet = Planet::new(seed, PLANET_POSITION);
         let mut world = Self {
             asteroid,
             fleet,
             planet,
             walker: None,
+            lander: false,
             physics,
             content,
             camera: Camera {
@@ -245,6 +250,7 @@ impl DriftWorld {
     }
 
     /// Lands on the planet below the camera (on the side facing it), walking.
+    /// The first time a lander comes along and hovers over the ground ahead.
     pub fn land(&mut self) {
         let local = self
             .planet
@@ -254,6 +260,18 @@ impl DriftWorld {
         let walker = Walker::land(&self.planet, local, self.camera.forward());
         self.camera.position = self.planet.grid.voxel_to_world(walker.eye().as_dvec3());
         self.camera.view = Some((walker.forward(), walker.up));
+        if !std::mem::replace(&mut self.lander, true) {
+            let ahead = self
+                .planet
+                .surface_point(walker.position + walker.heading * 9.0);
+            let up = self.planet.up(ahead);
+            let position = self
+                .planet
+                .grid
+                .voxel_to_world((ahead + up * 3.5).as_dvec3());
+            self.fleet
+                .spawn_lander(self.physics.raw_mut(), position, up);
+        }
         self.walker = Some(walker);
     }
 
@@ -272,6 +290,7 @@ impl DriftWorld {
         let camera = self.camera.position.as_vec3();
         self.asteroid
             .update_lod(camera, &self.pool, &mut self.updates);
+        self.stats.light = self.planet.light_ships(&mut self.fleet);
         self.fleet.update_meshes(&mut self.updates);
         self.planet.update_meshes(&mut self.updates);
         let block = self.fleet.ch.block;
