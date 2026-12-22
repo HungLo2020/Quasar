@@ -1,5 +1,5 @@
-use crate::{AssetError, AssetErrorKind, AssetPath};
-use std::ops::Deref;
+use crate::{AssetCopy, AssetError, AssetErrorKind, AssetPath, AssetServer};
+use std::{cell::RefCell, collections::BTreeSet, ops::Deref};
 
 /// Raw bytes loaded through a mount. Useful for small embedded assets and as a
 /// baseline loader; games normally add format-specific typed loaders.
@@ -73,7 +73,14 @@ pub trait Asset: Send + Sync + 'static {
     }
 }
 
-type DependencyResolver<'a> = dyn Fn(&AssetPath, usize) -> Result<Vec<u8>, AssetError> + 'a;
+/// A path a loader looked at, found or not: an asset made without an
+/// optional file has to be made again once a pack brings one.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) struct Watched {
+    pub path: AssetPath,
+    /// It read every layer's copy, not only the highest.
+    pub all: bool,
+}
 
 /// Context passed to a typed loader.
 pub struct LoadContext<'a> {
@@ -81,8 +88,9 @@ pub struct LoadContext<'a> {
     bytes: &'a [u8],
     source: &'a str,
     schema_version: u32,
-    resolver: Option<&'a DependencyResolver<'a>>,
-    reads: std::cell::RefCell<std::collections::BTreeSet<AssetPath>>,
+    server: Option<&'a AssetServer>,
+    reads: RefCell<BTreeSet<AssetPath>>,
+    watched: RefCell<BTreeSet<Watched>>,
 }
 impl<'a> LoadContext<'a> {
     pub(crate) fn new(
@@ -96,12 +104,13 @@ impl<'a> LoadContext<'a> {
             bytes,
             source,
             schema_version,
-            resolver: None,
+            server: None,
             reads: Default::default(),
+            watched: Default::default(),
         }
     }
-    pub(crate) fn with_resolver(mut self, resolver: &'a DependencyResolver<'a>) -> Self {
-        self.resolver = Some(resolver);
+    pub(crate) fn with_server(mut self, server: &'a AssetServer) -> Self {
+        self.server = Some(server);
         self
     }
     /// Read through mounted sources and automatically register successful dependency reads.
@@ -111,15 +120,51 @@ impl<'a> LoadContext<'a> {
         max_bytes: usize,
     ) -> Result<(AssetPath, Vec<u8>), AssetError> {
         let path = self.path.resolve_relative(relative)?;
-        let resolver = self.resolver.ok_or_else(|| {
+        let server = self.server()?;
+        self.watch(&path, false);
+        let bytes = server.read_limited(&path, max_bytes)?;
+        self.reads.borrow_mut().insert(path.clone());
+        Ok((path, bytes))
+    }
+    /// Every layer's copy of this asset, lowest layer first, for files that
+    /// are merged across packs instead of replaced ([`bytes`](Self::bytes)
+    /// is the last one). A remount that changes any copy reloads the asset.
+    /// `max_bytes` is the limit of each copy.
+    pub fn copies(&self, max_bytes: usize) -> Result<Vec<AssetCopy>, AssetError> {
+        let server = self.server()?;
+        self.watch(self.path, true);
+        server.read_all_limited(self.path, max_bytes)
+    }
+    /// Like [`copies`](Self::copies), for a dependency next to this asset.
+    /// Empty if no layer has it.
+    pub fn copies_relative(
+        &self,
+        relative: &str,
+        max_bytes: usize,
+    ) -> Result<(AssetPath, Vec<AssetCopy>), AssetError> {
+        let path = self.path.resolve_relative(relative)?;
+        let server = self.server()?;
+        self.watch(&path, true);
+        let copies = server.read_all_limited(&path, max_bytes)?;
+        if !copies.is_empty() && path != *self.path {
+            self.reads.borrow_mut().insert(path.clone());
+        }
+        Ok((path, copies))
+    }
+    fn server(&self) -> Result<&'a AssetServer, AssetError> {
+        self.server.ok_or_else(|| {
             AssetError::new(
                 AssetErrorKind::Configuration,
                 "dependency resolver is unavailable",
             )
-        })?;
-        let bytes = resolver(&path, max_bytes)?;
-        self.reads.borrow_mut().insert(path.clone());
-        Ok((path, bytes))
+        })
+    }
+    fn watch(&self, path: &AssetPath, all: bool) {
+        let path = path.clone();
+        self.watched.borrow_mut().insert(Watched { path, all });
+    }
+    pub(crate) fn take_watched(&self) -> Vec<Watched> {
+        self.watched.take().into_iter().collect()
     }
     pub(crate) fn read_dependencies(&self) -> Vec<AssetPath> {
         self.reads.borrow().iter().cloned().collect()

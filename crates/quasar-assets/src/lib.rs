@@ -40,6 +40,7 @@ mod error;
 mod gltf_loader;
 #[cfg(feature = "hot-reload")]
 mod hot_reload;
+mod layers;
 mod loader;
 #[cfg(feature = "model")]
 pub mod model;
@@ -53,18 +54,23 @@ mod path;
 mod server;
 mod source;
 pub mod stream;
+#[cfg(feature = "zip")]
+mod zip_source;
 
 #[cfg(feature = "async")]
 pub use async_runtime::{
-    AsyncAssetServer, AsyncConfig, AsyncInvalidation, AsyncLoaded, AsyncRequest,
+    AsyncAssetServer, AsyncConfig, AsyncInvalidation, AsyncLoaded, AsyncRequest, AsyncTask,
 };
 pub use error::{AssetError, AssetErrorKind};
 #[cfg(feature = "hot-reload")]
 pub use hot_reload::{AssetWatcher, WatchBatch, source_root, watchers_for_server};
+pub use layers::{AssetCopy, Layer, LayeredSource};
 pub use loader::{Asset, AssetLoader, Bytes, BytesLoader, LoadContext};
 pub use path::{AssetPath, StableId};
 pub use server::{AssetId, AssetServer, CacheBudget, CacheStats, Handle, InvalidationReport};
-pub use source::{AssetSource, FileSource, LayeredSource, MemorySource};
+pub use source::{AssetSource, FileSource, MemorySource};
+#[cfg(feature = "zip")]
+pub use zip_source::ZipSource;
 
 pub(crate) use loader::ErasedLoader;
 pub(crate) use source::SharedSource;

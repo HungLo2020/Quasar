@@ -139,7 +139,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                 """
                     cargo test --locked -p quasar-input --features gilrs,diagnostics
                     cargo test --locked -p quasar-assets --features serde,storage,diagnostics
-                    cargo test --locked -p quasar-assets --features async,hot-reload,serde,storage,diagnostics
+                    cargo test --locked -p quasar-assets --features async,hot-reload,serde,storage,diagnostics,zip
                     cargo test --locked -p quasar-diagnostics --features timing,serde
                     cargo test --locked -p quasar-app
                     cargo test --locked -p quasar-app --no-default-features
@@ -212,7 +212,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo check --locked -p quasar-audio --features diagnostics
                     cargo check --locked -p quasar-frame --features diagnostics
                     cargo clippy --locked -p quasar-input --all-targets --features gilrs,diagnostics -- -D warnings
-                    cargo clippy --locked -p quasar-assets --all-targets --features async,hot-reload,serde,storage,diagnostics -- -D warnings
+                    cargo clippy --locked -p quasar-assets --all-targets --features async,hot-reload,serde,storage,diagnostics,zip -- -D warnings
                     cargo clippy --locked -p quasar-diagnostics --all-targets --features timing,serde -- -D warnings
                     cargo clippy --locked -p quasar-app --all-targets -- -D warnings
                     cargo clippy --locked -p quasar-app --all-targets --no-default-features -- -D warnings

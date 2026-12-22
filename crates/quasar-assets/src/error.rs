@@ -18,6 +18,8 @@ pub enum AssetErrorKind {
     WrongType,
     QueueFull,
     Cancelled,
+    /// The source can't do this, such as list its files.
+    Unsupported,
 }
 
 /// Explicit failure from path validation, mounting, loading or cache management.
@@ -87,5 +89,6 @@ fn kind_name(kind: AssetErrorKind) -> &'static str {
         AssetErrorKind::WrongType => "wrong type",
         AssetErrorKind::QueueFull => "queue full",
         AssetErrorKind::Cancelled => "cancelled",
+        AssetErrorKind::Unsupported => "unsupported",
     }
 }

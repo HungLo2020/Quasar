@@ -40,6 +40,59 @@ Reloading is loading again; directory packs are re-read each time.
 the highest layer that has it, so a resource pack overrides single
 textures or sounds. `provider(path)` tells which layer serves a file.
 
+```rust
+let mut stack = LayeredSource::new("game");
+stack.push("base", Arc::new(FileSource::new("assets")?));
+stack.push_layer(
+    Layer::new("winter", Arc::new(ZipSource::open("packs/winter.zip")?))
+        .hide("textures/block/leaves_*")?,
+);
+server.mount("", Arc::new(stack))?;
+```
+
+- **Hiding.** `Layer::hide(pattern)` hides matching files of the layers below,
+  as if they were not there; the layer's own files stay. `*` stands for any
+  part of a name, `?` for one character and `**` for any number of folders.
+  `hide_if` takes a function instead.
+- **Merging.** Some files should add up across packs instead of replacing each
+  other: language tables, sound lists. `AssetServer::read_all(path)` returns
+  every layer's copy, lowest first. A loader gets them with
+  `LoadContext::copies` (its own file) and `copies_relative` (one next to it).
+- **Finding files.** `AssetServer::list(folder, recursive)` names every file
+  that can be read under a folder, across all mounts and layers, for example
+  for a texture atlas. `FileSource`, `MemorySource`, `BundleSource` and
+  `ZipSource` can list. A game's own `AssetSource` can by implementing
+  `list`; until then listing it is an `Unsupported` error.
+- **Zip files.** `ZipSource` (feature `zip`) reads a pack without unpacking it.
+  Files with unsafe names, links and encrypted files are left out and named in
+  `skipped()`. Unpacked size is limited, whatever the archive claims.
+- **Watching.** With `hot-reload`, `watchers_for_server` watches the folders of
+  all layers.
+
+### Changing packs while the game runs
+
+`AssetServer::remount(prefix, source)` swaps the whole stack in one call and
+drops only those cached assets that now come from another source. Its report
+names them, so the game loads just these again:
+
+```rust
+let mut stack = server.layers("").expect("a stack").clone(); // shares the sources
+stack.remove("winter");
+for path in server.remount("", Arc::new(stack))?.paths {
+    // load `path` again and give the renderer the new texture
+}
+```
+
+Use `layers_mut` to put packs in another order. A file counts as unchanged
+while it comes from the same `Arc`, so clone the stack or keep the sources, and
+open a pack again to reload it from disk. An asset also counts as changed if a
+file it was made from did, if an optional file its loader looked for has
+appeared, or if any copy it merged changed. The report knows only cached
+assets: list a folder again to find files that a new pack adds.
+
+With `AsyncAssetServer`, do the same on the worker:
+`assets.run(move |server| server.remount("", Arc::new(stack)))`.
+
 ## Voxel fixture
 
 `examples/voxel-blocks/content/base` is the game's base pack (block

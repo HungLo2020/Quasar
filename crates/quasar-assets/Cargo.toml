@@ -19,6 +19,8 @@ hot-reload = ["async", "dep:notify"]
 bundle = ["dep:serde_json"]
 # LZ4 chunk compression in bundles.
 bundle-lz4 = ["bundle", "dep:lz4_flex"]
+# Zip archives as sources.
+zip = ["dep:zip", "dep:flate2"]
 voxel = ["dep:quasar-voxel", "quasar-voxel/serde", "dep:quasar-math", "dep:serde_json"]
 
 [dependencies]
@@ -33,6 +35,9 @@ serde = { workspace = true, optional = true }
 quasar-storage = { workspace = true, optional = true }
 quasar-diagnostics = { workspace = true, optional = true }
 notify = { version = "8.2", optional = true }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"], optional = true }
+# Picks the decompressor for zip.
+flate2 = { version = "1", optional = true }
 lz4_flex = { version = "0.14", optional = true, default-features = false, features = ["safe-encode", "safe-decode", "checked-decode"] }
 
 [dev-dependencies]
@@ -47,6 +52,10 @@ required-features = ["bundle"]
 [[test]]
 name = "bundle"
 required-features = ["bundle"]
+
+[[test]]
+name = "zip"
+required-features = ["zip"]
 
 [[example]]
 name = "async_benchmark"
