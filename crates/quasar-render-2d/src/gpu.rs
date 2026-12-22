@@ -783,9 +783,6 @@ impl RenderState2D {
                 next_pass += 1;
             }
             let image = assets.dimensions(q.texture).unwrap();
-            let source = q
-                .source
-                .unwrap_or(Rect::new(0., 0., image.0 as f32, image.1 as f32));
             let filter = match q.palette {
                 Some(_) => Filter::Nearest,
                 None => q.filter.unwrap_or(options.filter),
@@ -794,10 +791,14 @@ impl RenderState2D {
             // coordinate (linear), bit 20 at the interpolated one.
             let linear = matches!(filter, Filter::Linear | Filter::LinearSampled);
             let interpolated = matches!(filter, Filter::NearestSampled | Filter::LinearSampled);
+            // Bit 22: the source is normalized already.
+            let normalized = q.source_uv.filter(|_| interpolated);
+            let source = normalized.unwrap_or_else(|| q.texels(image));
             let flags = u32::from(q.palette.is_some())
                 | (u32::from(linear && !interpolated) << 19)
                 | (u32::from(interpolated) << 20)
                 | (u32::from(q.palette.is_none() && assets.is_coverage(q.texture)) << 21)
+                | (u32::from(normalized.is_some()) << 22)
                 | (q.palette
                     .and_then(|p| p.transparent_index)
                     .map_or(0, |i| u32::from(i) + 1)

@@ -153,6 +153,10 @@ Built for Minecraft-style GUIs drawn pixel-identically:
   `gpu_projected_canvases_match_a_standard_sprite_pipeline` draws 2,400 quads,
   upright and rotated, at a 341.33 unit extent with both sampled filters: zero
   differing pixels on llvmpipe. The reference renderer draws it like `Linear`.
+- **Normalized sources.** `Sprite::source_uv` takes the source rectangle in 0 to
+  1 coordinates instead of texels (`source`), as many atlas files have it. The
+  sampled filters use it as it is. Going through texels can round it when the
+  texture's size is not a power of two, which moves exact texel edges by a pixel.
 
 Batching numbers for an inventory-sized screen (854x480, GUI scale 2: 180 slots
 with counts and durability bars, creative tabs, recipe book, a 30-line tooltip,

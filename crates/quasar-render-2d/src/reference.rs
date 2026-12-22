@@ -66,12 +66,7 @@ pub fn rasterize_with_passes(
         let image = textures
             .texels(q.texture)
             .ok_or_else(|| crate::invalid("GPU-only texture has no CPU reference pixels"))?;
-        let source = q.source.unwrap_or(crate::Rect::new(
-            0.0,
-            0.0,
-            image.width as f32,
-            image.height as f32,
-        ));
+        let source = q.texels((image.width, image.height));
         let det = q.x[0] * q.y[1] - q.x[1] * q.y[0];
         if det.abs() < 1e-12 {
             continue;
