@@ -1,4 +1,4 @@
-use crate::canvas::QuadMask;
+use crate::canvas::{MaskId, QuadMask};
 use crate::{
     BlendMode, Canvas, CustomPass, DisplayOptions, Filter, PixelState, Rect, Sprite, TextureId,
     Textures, Transform2D, Viewport,
@@ -203,7 +203,7 @@ impl RenderState2D {
             entries: &[
                 gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: gpu::ShaderStages::VERTEX,
+                    visibility: gpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: gpu::BindingType::Buffer {
                         ty: gpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -762,6 +762,10 @@ impl RenderState2D {
         }
         let viewport = Viewport::calculate((canvas.width, canvas.height), target.size(), options)
             .ok_or_else(|| error("invalid 2D viewport"))?;
+        let unknown = |m: &QuadMask| assets.dimensions(m.texture).is_none() || !m.finite();
+        if canvas.masks.iter().any(unknown) {
+            return Err(error("missing or nonfinite mask"));
+        }
         for q in &canvas.quads {
             if assets.dimensions(q.texture).is_none()
                 || q.palette.is_some_and(|p| {
@@ -777,11 +781,6 @@ impl RenderState2D {
                 .any(|f| !f.is_finite())
             {
                 return Err(error("nonfinite quad geometry"));
-            }
-            if let Some(mask) = q.mask
-                && (assets.dimensions(mask.texture).is_none() || !mask.finite())
-            {
-                return Err(error("missing or nonfinite mask"));
             }
         }
         if canvas.passes.windows(2).any(|w| w[0].at > w[1].at)
@@ -799,8 +798,6 @@ impl RenderState2D {
         };
         let mut data = Vec::with_capacity(canvas.quads.len() * QUAD_BYTES);
         let mut batches: Vec<Batch> = Vec::new();
-        // Neighbours mostly share a mask.
-        let mut quad_masks: Vec<QuadMask> = Vec::new();
         let mut next_pass = 0;
         for (index, q) in canvas.quads.iter().enumerate() {
             // Custom passes end batches, so each batch is in one segment.
@@ -831,14 +828,11 @@ impl RenderState2D {
                     .map_or(0, |i| u32::from(i) + 1)
                     << 1)
                 | (q.pixels.exclude_index.map_or(0, |i| u32::from(i) + 1) << 10);
-            if let Some(mask) = q.mask
-                && quad_masks.last() != Some(&mask)
-            {
-                quad_masks.push(mask);
-            }
-            let masking = q.mask.map_or(0, |mask| {
-                (u32::from(assets.is_coverage(mask.texture)) << 12)
-                    | ((quad_masks.len() as u32) << 16)
+            let mask = q
+                .mask
+                .map(|MaskId(i)| (i, canvas.masks[i as usize].texture));
+            let masking = mask.map_or(0, |(i, texture)| {
+                (u32::from(assets.is_coverage(texture)) << 12) | ((i + 1) << 16)
             });
             let values = [
                 q.origin[0],
@@ -871,7 +865,7 @@ impl RenderState2D {
             let corners = q.corners.map_or([u32::MAX; 4], |c| c.map(pack_color));
             data.extend(corners.into_iter().flat_map(u32::to_ne_bytes));
             let palette = q.palette.map_or(q.texture, |p| p.texture);
-            let mask = q.mask.map_or(q.texture, |m| m.texture);
+            let mask = mask.map_or(q.texture, |(_, texture)| texture);
             if !split
                 && let Some(b) = batches.last_mut()
                 && b.texture == q.texture
@@ -895,13 +889,13 @@ impl RenderState2D {
                 });
             }
         }
-        let entries = canvas.quads.len() + quad_masks.len();
-        if quad_masks.len() > usize::from(u16::MAX)
+        let entries = canvas.quads.len() + canvas.masks.len();
+        if canvas.masks.len() > usize::from(u16::MAX)
             || (entries * QUAD_BYTES) as u64 > gpu.device.limits().max_storage_buffer_binding_size
         {
             return Err(error("2D mask budget exceeded"));
         }
-        for mask in &quad_masks {
+        for mask in &canvas.masks {
             let image = assets.dimensions(mask.texture).unwrap();
             let source = mask.source_in(image);
             let mut entry = [0f32; QUAD_BYTES / 4];

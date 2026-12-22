@@ -484,14 +484,8 @@ fn runs_read_their_own_parts_of_the_games_buffers() {
     let size = tint_block(0.0, 0.0, 0.0).len() as u64;
     let part = |start: u64| blocks.slice(start..start + size);
 
-    // SAFETY: the blocks only ever ask for the second of the four colours.
-    let trusted = unsafe { tint_shader("uniform").trusted() };
-    for shader in [
-        tint_shader("uniform"),
-        tint_shader("storage, read"),
-        trusted,
-    ] {
-        let mut passes = GamePasses::new(&gpu, tint(shader)).unwrap();
+    for space in ["uniform", "storage, read"] {
+        let mut passes = GamePasses::new(&gpu, tint(tint_shader(space))).unwrap();
         fill(&gpu, &frame, Color::TRANSPARENT);
         gpu.queue.write_buffer(&blocks, 0, &[0; 1024]);
         gpu.queue.submit([]);

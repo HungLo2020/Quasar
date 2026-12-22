@@ -150,17 +150,10 @@ pub(super) fn stage(
         });
     }
     let module = quasar_frame::validation_scope(gpu, || {
-        let desc = ShaderModuleDescriptor {
+        gpu.device.create_shader_module(ShaderModuleDescriptor {
             label: Some(label),
             source: ShaderSource::Naga(Cow::Owned(module)),
-        };
-        if shader.trusted {
-            let checks = ShaderRuntimeChecks::unchecked();
-            // SAFETY: `PassShader::trusted` asks the game to vouch for it.
-            unsafe { gpu.device.create_shader_module_trusted(desc, checks) }
-        } else {
-            gpu.device.create_shader_module(desc)
-        }
+        })
     })?;
     Ok(Stage {
         module,

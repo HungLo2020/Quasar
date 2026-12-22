@@ -111,7 +111,6 @@ pub enum ShaderCode {
 pub struct PassShader {
     pub code: ShaderCode,
     pub entry: String,
-    trusted: bool,
 }
 
 impl PassShader {
@@ -120,37 +119,19 @@ impl PassShader {
         Self {
             code: ShaderCode::SpirV(words),
             entry: "main".into(),
-            trusted: false,
         }
     }
     pub fn wgsl(source: impl Into<String>, entry: impl Into<String>) -> Self {
         Self {
             code: ShaderCode::Wgsl(source.into()),
             entry: entry.into(),
-            trusted: false,
         }
     }
     pub fn module(module: ir::Module, entry: impl Into<String>) -> Self {
         Self {
             code: ShaderCode::Module(Box::new(module)),
             entry: entry.into(),
-            trusted: false,
         }
-    }
-
-    /// Leaves out the checks that are otherwise put into the shader: that it
-    /// stays inside its buffers, textures and arrays, and that its loops end.
-    /// They cost GPU time. The shader is still validated.
-    ///
-    /// # Safety
-    ///
-    /// Whatever the shader is given, it must stay inside its buffers,
-    /// textures and arrays, and its loops must end. One that doesn't can read
-    /// or write other memory, or hang the GPU. Don't use this for shaders
-    /// from people you don't know.
-    pub unsafe fn trusted(mut self) -> Self {
-        self.trusted = true;
-        self
     }
 }
 

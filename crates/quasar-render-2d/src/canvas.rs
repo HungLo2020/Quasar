@@ -24,8 +24,8 @@ pub struct Quad {
     pub corners: Option<[Color; 4]>,
     /// How the quad combines with what is already drawn.
     pub blend: BlendMode,
-    /// See [`Canvas::set_mask`].
-    pub mask: Option<QuadMask>,
+    /// One of [`Canvas::masks`]: see [`Canvas::set_mask`].
+    pub mask: Option<MaskId>,
 }
 
 /// A picture whose alpha hides what is drawn outside it
@@ -39,7 +39,11 @@ pub struct Mask {
     pub source: Option<Rect>,
 }
 
-/// A [`Mask`] as a [`Quad`] is drawn through it: placed on the canvas.
+/// One of the [masks](Canvas::masks) of a canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaskId(pub(crate) u32);
+
+/// A [`Mask`] as [`Quad`]s are drawn through it: placed on the canvas.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QuadMask {
     pub texture: TextureId,
@@ -374,7 +378,9 @@ pub struct Canvas {
     camera: Camera2D,
     transform: Transform2D,
     clip: Option<Rect>,
-    mask: Option<QuadMask>,
+    /// The masks of the quads, which are few beside them.
+    pub(crate) masks: Vec<QuadMask>,
+    mask: Option<MaskId>,
     palette: Option<crate::PaletteBinding>,
     pixels: crate::PixelState,
 }
@@ -395,6 +401,7 @@ impl Canvas {
             camera: Camera2D::top_left(width, height),
             transform: Transform2D::IDENTITY,
             clip: None,
+            masks: Vec::new(),
             mask: None,
             palette: None,
             pixels: crate::PixelState::default(),
@@ -560,21 +567,26 @@ impl Canvas {
             let corner = |x: f32, y: f32| to_canvas.point([d.x + x, d.y + y]);
             let origin = corner(0.0, 0.0);
             let axis = |end: [f32; 2]| [end[0] - origin[0], end[1] - origin[1]];
-            QuadMask {
+            self.masks.push(QuadMask {
                 texture: mask.texture,
                 origin,
                 x: axis(corner(d.width, 0.0)),
                 y: axis(corner(0.0, d.height)),
                 source: mask.source,
-            }
+            });
+            MaskId(self.masks.len() as u32 - 1)
         });
     }
-    /// The mask in effect, as placed on the canvas.
-    pub fn mask(&self) -> Option<QuadMask> {
+    /// Every mask that was set, as placed on the canvas.
+    pub fn masks(&self) -> &[QuadMask] {
+        &self.masks
+    }
+    /// The mask in effect.
+    pub fn mask(&self) -> Option<MaskId> {
         self.mask
     }
     /// Puts back a mask that [`mask`](Self::mask) gave.
-    pub fn restore_mask(&mut self, mask: Option<QuadMask>) {
+    pub fn restore_mask(&mut self, mask: Option<MaskId>) {
         self.mask = mask;
     }
     /// Clip is in logical screen coordinates, after camera/object transforms.
@@ -623,6 +635,7 @@ impl Canvas {
         }
         let bounds = self.screen();
         let bounds = clip.map_or(bounds, |c| c.intersection(bounds));
+        let first_mask = self.masks.len() as u32;
         let mut appended = Vec::with_capacity(source.quads.len());
         for q in &source.quads {
             let mut q = q.clone();
@@ -650,16 +663,7 @@ impl Canvas {
             q.clip = q.clip.intersection(bounds);
             q.texture = resolve(q.texture);
             q.mask = match q.mask {
-                Some(m) => Some(QuadMask {
-                    texture: resolve(m.texture),
-                    origin: [
-                        origin[0] + m.origin[0] * scale[0],
-                        origin[1] + m.origin[1] * scale[1],
-                    ],
-                    x: [m.x[0] * scale[0], m.x[1] * scale[1]],
-                    y: [m.y[0] * scale[0], m.y[1] * scale[1]],
-                    source: m.source,
-                }),
+                Some(MaskId(own)) => Some(MaskId(first_mask + own)),
                 None => self.mask,
             };
             if let Some(ref mut palette) = q.palette {
@@ -686,6 +690,16 @@ impl Canvas {
             });
         }
         self.quads.extend(appended);
+        self.masks.extend(source.masks.iter().map(|m| QuadMask {
+            texture: resolve(m.texture),
+            origin: [
+                origin[0] + m.origin[0] * scale[0],
+                origin[1] + m.origin[1] * scale[1],
+            ],
+            x: [m.x[0] * scale[0], m.x[1] * scale[1]],
+            y: [m.y[0] * scale[0], m.y[1] * scale[1]],
+            source: m.source,
+        }));
         Ok(())
     }
 
@@ -882,6 +896,19 @@ impl Canvas {
         if self.quads.len() > 65536 {
             return Err(invalid("a canvas supports at most 65536 quads"));
         }
+        if self.masks.len() > usize::from(u16::MAX) {
+            return Err(invalid("a canvas supports at most 65535 masks"));
+        }
+        for mask in &self.masks {
+            let image = textures
+                .dimensions(mask.texture)
+                .ok_or_else(|| invalid("a mask references a removed or unknown texture"))?;
+            if !mask.finite() || !source_fits(mask.source, image) {
+                return Err(invalid(
+                    "non-finite mask, or its region is outside its texture",
+                ));
+            }
+        }
         for q in &self.quads {
             if let Some(p) = q.palette
                 && (textures.dimensions(p.texture) != Some((256, 1))
@@ -908,16 +935,6 @@ impl Canvas {
                 .ok_or_else(|| invalid("draw references a removed or unknown texture"))?;
             if !source_fits(q.source, image) {
                 return Err(invalid("sprite region is outside its texture"));
-            }
-            if let Some(mask) = q.mask {
-                let image = textures
-                    .dimensions(mask.texture)
-                    .ok_or_else(|| invalid("a mask references a removed or unknown texture"))?;
-                if !mask.finite() || !source_fits(mask.source, image) {
-                    return Err(invalid(
-                        "non-finite mask, or its region is outside its texture",
-                    ));
-                }
             }
             if let Some(r) = q.source_uv {
                 if q.source.is_some() {
