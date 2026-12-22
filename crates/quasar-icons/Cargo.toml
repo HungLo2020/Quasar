@@ -1,0 +1,11 @@
+[package]
+name = "quasar-icons"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Draws the SVG files. Its text and raster-image parts are not needed here.
+resvg = { version = "0.51", default-features = false }

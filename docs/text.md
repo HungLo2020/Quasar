@@ -73,10 +73,11 @@ them into a coherent layout/cursor model, which avoids reimplementing bidi and
 cluster boundary rules in Quasar. Fontdue was not selected because it provides
 rasterization without shaping or bidi. No custom shaping engine is present.
 
-System font discovery is deliberately disabled (`fontconfig` is off). The
+System fonts are not used unless you ask (`fontconfig` is off). The
 caller's registered faces are the complete fallback universe, so Windows,
-macOS, Linux and CI produce the same face set for the same assets. Applications
-that want system fallback can add those font bytes explicitly.
+macOS, Linux and CI produce the same face set for the same assets. A desktop
+program that wants the installed fonts turns on `system-fonts`; see
+[installed fonts](desktop-programs.md#installed-fonts).
 
 ## Feature isolation
 
@@ -84,6 +85,7 @@ that want system fallback can add those font bytes explicitly.
 |---|---|---|
 | `quasar-text` (none) | font loading, shaping, layout, cursor/selection, CPU atlas | yes |
 | `quasar-text/serde` | serializable styles and atlas configuration | no |
+| `quasar-text/system-fonts` | `SystemFonts`: installed fonts and the desktop's default families | no |
 | `quasar-render-2d/text` | `GpuTextAtlas`, persistent dynamic texture pages | no |
 | `quasar-ui/text` | `ShapedTextMeasure`, `UiTextStyles` | no |
 | `quasar-ui/text-render2d` | `TextRenderer` widget integration | no |
@@ -245,7 +247,7 @@ The demo assets are redistributed with their license notices in
   `crates/quasar-text/tests/fonts/`.
 
 Games are responsible for licensing fonts they ship. Quasar does not download
-fonts or scan system font directories.
+fonts, and reads installed ones only with `system-fonts`.
 
 ## Supported scripts
 
@@ -292,8 +294,8 @@ Starfall screenshots are listed in the release report.
 
 ## Known limitations
 
-- No system font discovery by default; applications must register every face
-  they want to use. This is intentional for deterministic fallback and testing.
+- No system fonts by default; applications must register every face
+  they want to use, or turn on `system-fonts`. This is intentional for deterministic fallback and testing.
 - No bundled CJK/emoji font. Fallback is only as broad as the registered faces.
 - No rich-text spans inside one `Widget` label, inline images, ruby or vertical
   writing.

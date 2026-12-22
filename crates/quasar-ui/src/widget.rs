@@ -170,6 +170,10 @@ pub enum LabelWrap {
     /// Greedy word wrapping at the label's width limit. Words longer than the
     /// limit break between characters.
     Word,
+    /// Wraps like [`LabelWrap::Word`] into at most this many lines, the last
+    /// ending in "…" when there is more text. `lines: 1` is one line cut to
+    /// the room it has. See [`crate::shorten_text`] for text a game draws.
+    Shorten { lines: u32 },
 }
 
 /// Former name of [`LabelWrap`]. It clashed with `quasar_text::TextWrap`, a
@@ -182,7 +186,7 @@ impl From<LabelWrap> for quasar_text::TextWrap {
     fn from(wrap: LabelWrap) -> Self {
         match wrap {
             LabelWrap::None => quasar_text::TextWrap::None,
-            LabelWrap::Word => quasar_text::TextWrap::WordOrGlyph,
+            LabelWrap::Word | LabelWrap::Shorten { .. } => quasar_text::TextWrap::WordOrGlyph,
         }
     }
 }
@@ -682,8 +686,21 @@ pub enum StackDirection {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PanelLayout {
-    Stack { direction: StackDirection, gap: f32 },
-    Grid { columns: u32, gap: f32 },
+    Stack {
+        direction: StackDirection,
+        gap: f32,
+    },
+    Grid {
+        columns: u32,
+        gap: f32,
+    },
+    /// A grid with as many equal columns of at least `min_width` logical
+    /// units as fit the panel's width, so cards reflow when a window
+    /// resizes.
+    AutoGrid {
+        min_width: f32,
+        gap: f32,
+    },
     Absolute,
 }
 
@@ -788,6 +805,43 @@ pub enum Widget {
         password: bool,
         action: Option<ActionId>,
     },
+    /// A number to type or step with the arrow keys, PageUp/PageDown (ten
+    /// steps) or its two buttons, kept between `min` and `max`. Enter or
+    /// moving focus away takes what is typed and sends [`UiEvent::Changed`]
+    /// with a [`UiValue::Number`].
+    NumberInput {
+        label: UiText,
+        value: f64,
+        min: f64,
+        max: f64,
+        step: f64,
+        /// Digits after the decimal point (0 for whole numbers).
+        decimals: u8,
+        action: Option<ActionId>,
+    },
+    /// Text of several lines that wraps at the box's width: typing,
+    /// selection, clipboard, and scrolling with the wheel and the caret.
+    /// Enter breaks the line; Ctrl+Enter sends [`UiEvent::Submitted`].
+    TextArea {
+        text: String,
+        placeholder: UiText,
+        cursor: usize,
+        anchor: usize,
+        max_len: usize,
+        /// Lines it shows when its height is automatic.
+        rows: u32,
+        action: Option<ActionId>,
+    },
+    /// A heading that opens and closes the node `body`, usually the panel
+    /// after it: make both with [`crate::Ui::add_section`]. A click or Enter
+    /// toggles it, Right opens and Left closes, each sending
+    /// [`UiEvent::Changed`].
+    Section {
+        title: UiText,
+        open: bool,
+        body: Option<NodeId>,
+        action: Option<ActionId>,
+    },
     Progress {
         label: UiText,
         value: f32,
@@ -857,6 +911,25 @@ impl Widget {
         }
     }
 
+    /// A label cut to at most `lines` lines, ending in "…" when text is
+    /// left over.
+    pub fn shortened_label(text: UiText, style: TextStyle, lines: u32) -> Self {
+        Self::Label {
+            text,
+            style,
+            wrap: LabelWrap::Shorten { lines },
+            max_width: None,
+        }
+    }
+
+    /// Whether the person types text in it.
+    pub(crate) fn takes_text(&self) -> bool {
+        matches!(
+            self,
+            Self::TextInput { .. } | Self::TextArea { .. } | Self::NumberInput { .. }
+        )
+    }
+
     pub fn focusable(&self) -> bool {
         matches!(
             self,
@@ -866,6 +939,9 @@ impl Widget {
                 | Self::Select { .. }
                 | Self::Tabs { .. }
                 | Self::TextInput { .. }
+                | Self::TextArea { .. }
+                | Self::NumberInput { .. }
+                | Self::Section { .. }
                 | Self::List { .. }
                 | Self::Binding { .. }
                 | Self::VirtualList { .. }
@@ -905,6 +981,8 @@ pub struct LayoutEntry {
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiValue {
     Float(f32),
+    /// A [`Widget::NumberInput`]'s value.
+    Number(f64),
     Bool(bool),
     UInt(u32),
     Text(String),
@@ -914,7 +992,16 @@ impl UiValue {
     pub fn as_f32(&self) -> Option<f32> {
         match self {
             Self::Float(value) => Some(*value),
+            Self::Number(value) => Some(*value as f32),
             Self::UInt(value) => Some(*value as f32),
+            _ => None,
+        }
+    }
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Number(value) => Some(*value),
+            Self::Float(value) => Some(f64::from(*value)),
+            Self::UInt(value) => Some(f64::from(*value)),
             _ => None,
         }
     }

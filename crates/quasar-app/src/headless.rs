@@ -36,6 +36,7 @@ pub fn run<A: Application>(
     if config.step.is_zero() {
         return Err("headless step must be nonzero".into());
     }
+    let wakes = crate::wake::Wakes::default();
     let mut state = InputState::default();
     let mut frame = FrameInput::default();
     state.capture_frame(&mut frame, 0);
@@ -43,6 +44,7 @@ pub fn run<A: Application>(
 
     let setup_result = {
         let mut context = context(
+            &wakes,
             &mut frame,
             config.step,
             0,
@@ -80,6 +82,7 @@ pub fn run<A: Application>(
             };
             let flow = {
                 let mut context = context(
+                    &wakes,
                     &mut frame,
                     config.step,
                     index + 1,
@@ -108,6 +111,7 @@ pub fn run<A: Application>(
             };
             let flow = {
                 let mut context = context(
+                    &wakes,
                     &mut frame,
                     config.step,
                     index + 1,
@@ -138,6 +142,7 @@ pub fn run<A: Application>(
 
     {
         let mut context = context(
+            &wakes,
             &mut frame,
             config.step,
             frames_done,
@@ -169,6 +174,7 @@ pub fn run<A: Application>(
 
 #[allow(clippy::too_many_arguments)]
 fn context<'a>(
+    wakes: &'a crate::wake::Wakes,
     frame: &'a mut FrameInput,
     elapsed: Duration,
     frame_index: u64,
@@ -198,6 +204,7 @@ fn context<'a>(
         focus_changed: None,
         #[cfg(feature = "desktop")]
         windows: None,
+        wakes,
     }
 }
 

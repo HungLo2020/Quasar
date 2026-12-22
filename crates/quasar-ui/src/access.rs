@@ -41,6 +41,10 @@ pub enum AccessRole {
     ComboBox,
     TabList,
     TextInput,
+    /// A text box of several lines.
+    TextArea,
+    /// A number with step buttons.
+    SpinButton,
     PasswordInput,
     ProgressIndicator,
     Image,
@@ -61,6 +65,8 @@ impl AccessRole {
             Self::ComboBox => "combobox",
             Self::TabList => "tablist",
             Self::TextInput => "textbox",
+            Self::TextArea => "textarea",
+            Self::SpinButton => "spinbutton",
             Self::PasswordInput => "password",
             Self::ProgressIndicator => "progress",
             Self::Image => "image",
@@ -99,6 +105,8 @@ pub struct AccessNode {
     pub focused: bool,
     pub disabled: bool,
     pub checked: Option<bool>,
+    /// Whether a section is open.
+    pub expanded: Option<bool>,
     pub range: Option<AccessRange>,
     /// The choices of a combo box, tab list or list.
     pub options: Vec<String>,
@@ -125,6 +133,8 @@ impl AccessNode {
                 | AccessRole::ComboBox
                 | AccessRole::TabList
                 | AccessRole::TextInput
+                | AccessRole::TextArea
+                | AccessRole::SpinButton
                 | AccessRole::PasswordInput
                 | AccessRole::List
         ) && !self.disabled
@@ -220,6 +230,11 @@ impl AccessTree {
             match n.checked {
                 Some(true) => states.push("checked"),
                 Some(false) => states.push("unchecked"),
+                None => {}
+            }
+            match n.expanded {
+                Some(true) => states.push("open"),
+                Some(false) => states.push("closed"),
                 None => {}
             }
             if n.offscreen {
@@ -371,6 +386,7 @@ impl crate::Ui {
             focused: self.focus == Some(id),
             disabled: !node.enabled,
             checked: None,
+            expanded: None,
             range: None,
             options: Vec::new(),
             selected: None,
@@ -463,6 +479,42 @@ impl crate::Ui {
                 }
                 a.caret = Some((*cursor, *anchor));
             }
+            Widget::TextArea {
+                text,
+                placeholder,
+                cursor,
+                anchor,
+                ..
+            } => {
+                a.role = AccessRole::TextArea;
+                a.name = t(placeholder);
+                a.value = Some(text.clone());
+                a.caret = Some((*cursor, *anchor));
+            }
+            Widget::NumberInput {
+                label,
+                value,
+                min,
+                max,
+                step,
+                decimals,
+                ..
+            } => {
+                a.role = AccessRole::SpinButton;
+                a.name = t(label);
+                a.value = Some(crate::number::format_number(*value, *decimals));
+                a.range = Some(AccessRange {
+                    value: *value as f32,
+                    min: *min as f32,
+                    max: *max as f32,
+                    step: *step as f32,
+                });
+            }
+            Widget::Section { title, open, .. } => {
+                a.role = AccessRole::Button;
+                a.name = t(title);
+                a.expanded = Some(*open);
+            }
             Widget::Progress { label, value, max } => {
                 a.role = AccessRole::ProgressIndicator;
                 a.name = t(label);
@@ -544,6 +596,8 @@ mod kit {
             AccessRole::ComboBox => Role::ComboBox,
             AccessRole::TabList => Role::TabList,
             AccessRole::TextInput => Role::TextInput,
+            AccessRole::TextArea => Role::MultilineTextInput,
+            AccessRole::SpinButton => Role::SpinButton,
             AccessRole::PasswordInput => Role::PasswordInput,
             AccessRole::ProgressIndicator => Role::ProgressIndicator,
             AccessRole::Image => Role::Image,
@@ -579,6 +633,9 @@ mod kit {
         if let Some(c) = a.checked {
             n.set_toggled(if c { Toggled::True } else { Toggled::False });
         }
+        if let Some(open) = a.expanded {
+            n.set_expanded(open);
+        }
         if let Some(r) = a.range {
             n.set_numeric_value(f64::from(r.value));
             n.set_min_numeric_value(f64::from(r.min));
@@ -596,7 +653,7 @@ mod kit {
         if a.editable() {
             n.add_action(Action::SetValue);
         }
-        if matches!(a.role, AccessRole::Slider) && !a.disabled {
+        if matches!(a.role, AccessRole::Slider | AccessRole::SpinButton) && !a.disabled {
             n.add_action(Action::Increment);
             n.add_action(Action::Decrement);
         }

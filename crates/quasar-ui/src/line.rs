@@ -154,7 +154,7 @@ impl LineEditor {
         width: f32,
     ) -> f32 {
         let caret = self.caret_x(measure, style, size);
-        let total = caret_x(measure, &self.text, style, size, self.text.chars().count());
+        let total = line_caret_x(measure, &self.text, style, size, self.text.chars().count());
         self.scroll = scroll_for_caret(self.scroll, caret, total, width);
         self.scroll
     }
@@ -297,7 +297,7 @@ impl LineEditor {
     /// Caret x offset (physical units) from the start of the text, using
     /// the measure's shaped caret when it has one.
     pub fn caret_x(&self, measure: &dyn TextMeasure, style: TextStyle, size: f32) -> f32 {
-        caret_x(measure, &self.text, style, size, self.cursor)
+        line_caret_x(measure, &self.text, style, size, self.cursor)
     }
     /// Selection span `(x, width)` in physical units, if any.
     pub fn selection_x(
@@ -308,8 +308,8 @@ impl LineEditor {
     ) -> Option<(f32, f32)> {
         let (start, end) = self.selection();
         (start != end).then(|| {
-            let a = caret_x(measure, &self.text, style, size, start);
-            let b = caret_x(measure, &self.text, style, size, end);
+            let a = line_caret_x(measure, &self.text, style, size, start);
+            let b = line_caret_x(measure, &self.text, style, size, end);
             (a, b - a)
         })
     }
@@ -322,27 +322,46 @@ impl LineEditor {
         size: f32,
         x: f32,
     ) -> usize {
-        if let Some(index) = measure.caret_index(&self.text, style, size, x) {
-            return index.min(self.text.chars().count());
-        }
-        let mut best = (0usize, f32::INFINITY);
-        for index in 0..=self.text.chars().count() {
-            let distance = (caret_x(measure, &self.text, style, size, index) - x).abs();
-            if distance < best.1 {
-                best = (index, distance);
-            }
-        }
-        best.0
+        index_at(measure, &self.text, style, size, x)
+    }
+    /// Selects the whole text, with the cursor at its end.
+    pub fn select_all(&mut self) {
+        self.cursor = self.text.chars().count();
+        self.anchor = 0;
+        self.revision += 1;
     }
 }
 
-fn caret_x(
+/// The caret position in one line of text nearest to `x`.
+pub(crate) fn index_at(
+    measure: &dyn TextMeasure,
+    text: &str,
+    style: TextStyle,
+    size: f32,
+    x: f32,
+) -> usize {
+    if let Some(index) = measure.caret_index(text, style, size, x) {
+        return index.min(text.chars().count());
+    }
+    let mut best = (0usize, f32::INFINITY);
+    for index in 0..=text.chars().count() {
+        let distance = (line_caret_x(measure, text, style, size, index) - x).abs();
+        if distance < best.1 {
+            best = (index, distance);
+        }
+    }
+    best.0
+}
+
+/// The caret's x in one line of text, for a position at most its length.
+pub(crate) fn line_caret_x(
     measure: &dyn TextMeasure,
     text: &str,
     style: TextStyle,
     size: f32,
     index: usize,
 ) -> f32 {
+    let index = index.min(text.chars().count());
     measure
         .caret_x(text, style, size, index)
         .unwrap_or_else(|| {
@@ -374,10 +393,13 @@ pub enum PastePolicy {
     /// Only the text before the first line break is pasted; tabs become
     /// spaces.
     FirstLine,
+    /// Line breaks are kept and tabs become four spaces, for text of several
+    /// lines ([`Widget::TextArea`](crate::Widget::TextArea)).
+    KeepLines,
 }
 
 impl PastePolicy {
-    /// `text` made into one line by this policy.
+    /// `text` as this policy pastes it.
     pub fn apply(self, text: &str) -> String {
         match self {
             Self::LinesToSpaces => text
@@ -394,6 +416,10 @@ impl PastePolicy {
                 .next()
                 .unwrap_or_default()
                 .replace('\t', " "),
+            Self::KeepLines => text
+                .replace("\r\n", "\n")
+                .replace('\r', "\n")
+                .replace('\t', "    "),
         }
     }
 }
@@ -662,7 +688,13 @@ pub(crate) fn edit_line(
         if room > 0 || start != end {
             let filtered: String = typed
                 .chars()
-                .filter(|ch| !ch.is_control() && filter.is_none_or(|accept| accept(*ch)))
+                .filter(|ch| {
+                    if *ch == '\n' {
+                        rules.paste == PastePolicy::KeepLines
+                    } else {
+                        !ch.is_control() && filter.is_none_or(|accept| accept(*ch))
+                    }
+                })
                 .take(room)
                 .collect();
             if !filtered.is_empty() || start != end {

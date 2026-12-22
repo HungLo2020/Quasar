@@ -864,7 +864,7 @@ fn respond(
                                 c.chosen = v;
                             }
                         }
-                        UiValue::Text(_) => {}
+                        UiValue::Text(_) | UiValue::Number(_) => {}
                     }
                     (entity, UiActionKind::Changed)
                 }

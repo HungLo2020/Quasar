@@ -23,6 +23,9 @@ pub struct MenuItem {
     pub enabled: bool,
     /// A tick mark for toggles.
     pub checked: Option<bool>,
+    /// The name of an icon left of the label ([`crate::Icon`]). A checked
+    /// item shows its tick there instead.
+    pub icon: Option<String>,
     /// Draw a divider above this item.
     pub separator: bool,
 }
@@ -35,6 +38,7 @@ impl MenuItem {
             shortcut: None,
             enabled: true,
             checked: None,
+            icon: None,
             separator: false,
         }
     }
@@ -51,6 +55,11 @@ impl MenuItem {
 
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = Some(checked);
+        self
+    }
+
+    pub fn icon(mut self, name: impl Into<String>) -> Self {
+        self.icon = Some(name.into());
         self
     }
 
@@ -239,6 +248,14 @@ fn add_items(ui: &mut Ui, panel: NodeId, items: &[MenuItem], row: f32) -> UiResu
         } else {
             theme.disabled
         };
+        if let Some(name) = item.icon.as_ref().filter(|_| item.checked != Some(true)) {
+            let icon = ui.add_child(
+                row_node,
+                Widget::label(UiText::literal(""), crate::TextStyle::Body),
+                LayoutItem::anchored(crate::Anchor::Left).with_offset(Vec2::new(5.0, 0.0)),
+            )?;
+            ui.set_icon(icon, Some(crate::Icon::new(name.as_str()).tinted(text)))?;
+        }
         let mut label = |content: String, item: LayoutItem, color: crate::Color| -> UiResult<()> {
             let l = ui.add_child(
                 row_node,

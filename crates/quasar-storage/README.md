@@ -1,6 +1,14 @@
 # quasar-storage
 
-Basalt v1 portable data locations and atomic JSON persistence.
+Basalt v1 portable data locations, the standard per-user folders of a desktop
+program, and atomic JSON persistence.
+
+- `BasaltPaths`: portable game folders, resolved from the launcher's
+  environment or the executable.
+- `ProgramPaths::discover("notes")`: where an installed desktop program keeps
+  its settings (`config`), files (`data`), remembered state (`state`) and
+  `cache`: the XDG folders on Linux, `Library` on macOS, `AppData` on Windows.
+- `read_json` and `write_json` for either.
 
 ## Using it
 

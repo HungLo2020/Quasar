@@ -63,6 +63,7 @@ nav:
       - Bridges: bridges.md
   - Running a game:
       - App runner: app-runner.md
+      - Desktop programs: desktop-programs.md
       - Adopting the app runner: app-adoption.md
       - Fixed-step timing: timing.md
       - Background jobs: jobs.md

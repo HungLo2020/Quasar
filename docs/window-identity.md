@@ -92,6 +92,31 @@ removes `x11rb` but keeps winit identity attributes and Wayland/Windows support:
 cargo check -p quasar-window --no-default-features
 ```
 
+### Remembering the window, and its icon
+
+`GameWindow::placement()` says how the window is: its size while neither
+maximized nor fullscreen, and whether it is maximized or fullscreen now. Save
+it when the program closes (feature `serde`) and pass it to
+`WindowConfig::with_placement` at the next start:
+
+```rust
+let paths = ProgramPaths::discover("notes")?;
+let file = paths.state.join("window.json");
+let placement: WindowPlacement = read_json(&file)?.unwrap_or_default();
+let window = GameWindow::create(event_loop, &config.with_placement(&placement))?;
+// When closing:
+write_json(&file, &window.placement())?;
+```
+
+The position is not kept, because Wayland does not tell programs where their
+windows are.
+
+`WindowConfig::icon` (or `GameWindow::set_icon`) takes a
+`WindowIcon::from_rgba(width, height, pixels)`. It shows on X11 and Windows.
+Wayland and macOS take the icon from the installed program (the `.desktop`
+file or the app bundle), so ship one there as well.
+`GameWindow::set_maximized` maximizes and restores.
+
 ### Cursor capture, pointer shapes, fullscreen modes, layouts and clipboard
 
 - `GameWindow::capture_cursor` returns the active `CursorCapture`. On X11,

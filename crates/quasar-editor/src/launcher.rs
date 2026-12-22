@@ -968,6 +968,7 @@ mod window {
                 minimum_size: (800, 520),
                 fullscreen: false,
                 resizable: true,
+                ..Default::default()
             },
             desktop: DesktopConfig::for_application("quasar-launcher"),
             timing: TimingConfig::Variable,

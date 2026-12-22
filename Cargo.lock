@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "app-stress"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-app",
  "quasar-core",
@@ -287,9 +287,9 @@ checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
 
 [[package]]
 name = "arrayvec"
-version = "0.7.8"
+version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 dependencies = [
  "serde",
 ]
@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "audio-example"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "hound",
  "quasar-audio",
@@ -1186,6 +1186,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
+name = "data-url"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
+
+[[package]]
 name = "derive_more"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1209,6 +1215,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop-notes"
+version = "0.2.53"
+dependencies = [
+ "quasar-app",
+ "quasar-desktop",
+ "quasar-frame",
+ "quasar-icons",
+ "quasar-input",
+ "quasar-render-2d",
+ "quasar-storage",
+ "quasar-text",
+ "quasar-ui",
+ "quasar-window",
+ "serde",
+ "tempfile",
+ "vulkanic-gal",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1221,6 +1246,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -1268,7 +1295,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "editor-hello"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar",
  "serde",
@@ -1277,7 +1304,7 @@ dependencies = [
 
 [[package]]
 name = "editor-hello-editor"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "editor-hello",
  "png 0.17.16",
@@ -1321,7 +1348,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine-hello"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar",
 ]
@@ -1381,6 +1408,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
+name = "euclid"
+version = "0.22.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "event-listener"
 version = "5.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1402,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "falling-sand"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
@@ -1438,6 +1474,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "fearless_simd"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
+
+[[package]]
+name = "filtra"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4fe2f96c3e8a70b25d12e19aee14e2680d8a8655e568debdc42803873014adc"
+dependencies = [
+ "filtra_core",
+ "filtra_kernels",
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_core"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d882e6081d3977a22432dd752f4b031e0ec36b0dc7b038dd245b48c79b59a85"
+dependencies = [
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_kernels"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db6d702fd6fdb7ee6853aa518ede0e9eeb872f3ae0808e461d9f9c0ab2b851dc"
+dependencies = [
+ "fearless_simd",
+ "filtra_core",
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_types"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41f1c187a92e1ee39a2e70ca7c569d53302c13ed721cce8deefe834595263d9f"
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1459,6 +1538,12 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "zlib-rs",
 ]
+
+[[package]]
+name = "float-cmp"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 
 [[package]]
 name = "fnv"
@@ -1497,11 +1582,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fontconfig-parser"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371ed091fc542446597d799cc6fe2839f763edd49b89208b4cad2973674452dd"
+dependencies = [
+ "roxmltree",
+]
+
+[[package]]
 name = "fontdb"
 version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "457e789b3d1202543297a350643cf459f836cade38934e7a4cf6a39e7cde2905"
 dependencies = [
+ "fontconfig-parser",
  "log",
  "memmap2",
  "slotmap",
@@ -1538,7 +1633,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "framebuffer"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-memory",
  "quasar-render-2d",
@@ -1820,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "graveyard"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
@@ -1944,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "host-driven"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-bridge",
  "quasar-components",
@@ -1976,6 +2071,12 @@ dependencies = [
  "zune-core",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "imagesize"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
 
 [[package]]
 name = "indexmap"
@@ -2017,7 +2118,7 @@ dependencies = [
 
 [[package]]
 name = "island-chase"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar",
  "serde",
@@ -2168,6 +2269,18 @@ checksum = "07293a4e297ac234359b510362495713f75ea345d5307140414f20c69ffeb087"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
+]
+
+[[package]]
+name = "kurbo"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d81955189231c3ba88324091588384f55ff31b2b651958892675a852cc0237ed"
+dependencies = [
+ "arrayvec",
+ "euclid",
+ "polycool",
+ "smallvec",
 ]
 
 [[package]]
@@ -2526,7 +2639,7 @@ dependencies = [
 
 [[package]]
 name = "nightwatch"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-app",
  "quasar-assets",
@@ -2764,9 +2877,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers 0.3.2",
 ]
 
 [[package]]
@@ -2995,7 +3110,7 @@ dependencies = [
  "objc2-link-presentation",
  "objc2-quartz-core 0.2.2",
  "objc2-symbols",
- "objc2-uniform-type-identifiers",
+ "objc2-uniform-type-identifiers 0.2.2",
  "objc2-user-notifications",
 ]
 
@@ -3008,6 +3123,16 @@ dependencies = [
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-uniform-type-identifiers"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7902ac02859fc1f7045f8b598c63f1ae0cc7efeaa06a9bc9f3d9a3c955974fa4"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -3102,7 +3227,7 @@ dependencies = [
 
 [[package]]
 name = "outpost"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar",
  "serde",
@@ -3271,7 +3396,7 @@ dependencies = [
 
 [[package]]
 name = "physics-playground"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "quasar-animation",
@@ -3291,6 +3416,12 @@ dependencies = [
  "quasar-window",
  "vulkanic-gal",
 ]
+
+[[package]]
+name = "pico-args"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
 
 [[package]]
 name = "pin-project"
@@ -3382,8 +3513,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "polycool"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50596ddc09eb5ad5f75cacd40209568e66df71baf86e1499a0e99c4cff12a5a6"
+dependencies = [
+ "arrayvec",
+]
+
+[[package]]
 name = "pong"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
@@ -3506,7 +3646,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "quasar"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-animation",
  "quasar-app",
@@ -3517,10 +3657,12 @@ dependencies = [
  "quasar-components",
  "quasar-config",
  "quasar-core",
+ "quasar-desktop",
  "quasar-diagnostics",
  "quasar-ecs",
  "quasar-editor",
  "quasar-frame",
+ "quasar-icons",
  "quasar-input",
  "quasar-jobs",
  "quasar-math",
@@ -3558,7 +3700,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-animation"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "proptest",
  "quasar-assets",
@@ -3570,7 +3712,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-app"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-core",
  "quasar-input",
@@ -3579,7 +3721,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-assets"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "base64",
  "gltf",
@@ -3598,7 +3740,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-audio"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "cpal",
  "crossbeam-channel",
@@ -3614,7 +3756,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-bridge"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-ecs",
  "quasar-runtime",
@@ -3626,7 +3768,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-brush"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-math",
  "quasar-world",
@@ -3636,7 +3778,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-components"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-ecs",
  "quasar-math",
@@ -3648,7 +3790,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-composition"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "quasar-frame",
@@ -3664,7 +3806,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-config"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-storage",
  "serde",
@@ -3675,14 +3817,22 @@ dependencies = [
 
 [[package]]
 name = "quasar-core"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "serde",
 ]
 
 [[package]]
+name = "quasar-desktop"
+version = "0.2.53"
+dependencies = [
+ "rfd",
+ "zbus",
+]
+
+[[package]]
 name = "quasar-diagnostics"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "serde",
  "serde_json",
@@ -3690,7 +3840,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-ecs"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "bevy_ecs",
  "bevy_tasks",
@@ -3700,7 +3850,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-ecs-macros"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "bevy_ecs_macro_logic",
  "bevy_macro_utils",
@@ -3710,7 +3860,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-editor"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "alacritty_terminal",
  "quasar-animation",
@@ -3747,7 +3897,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-frame"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "tempfile",
@@ -3755,8 +3905,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quasar-icons"
+version = "0.2.53"
+dependencies = [
+ "resvg",
+]
+
+[[package]]
 name = "quasar-input"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "gilrs",
  "quasar-diagnostics",
@@ -3766,7 +3923,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-jobs"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "proptest",
  "quasar-diagnostics",
@@ -3774,7 +3931,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-math"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "glam 0.33.12",
  "serde_json",
@@ -3782,11 +3939,11 @@ dependencies = [
 
 [[package]]
 name = "quasar-memory"
-version = "0.2.52"
+version = "0.2.53"
 
 [[package]]
 name = "quasar-nav"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "proptest",
  "quasar-core",
@@ -3801,14 +3958,14 @@ dependencies = [
 
 [[package]]
 name = "quasar-net"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-sim",
 ]
 
 [[package]]
 name = "quasar-physics"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "proptest",
  "quasar-assets",
@@ -3823,7 +3980,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-profile"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-config",
  "quasar-diagnostics",
@@ -3836,7 +3993,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-reflect"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-ecs",
  "quasar-runtime",
@@ -3847,7 +4004,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-render-2d"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "quasar-assets",
@@ -3860,7 +4017,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-render-3d"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-animation",
  "quasar-assets",
@@ -3875,7 +4032,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-render-graph"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "quasar-animation",
@@ -3901,7 +4058,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-render-voxel"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-frame",
  "quasar-math",
@@ -3915,7 +4072,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-replicate"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "polling",
  "postcard",
@@ -3927,7 +4084,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-runtime"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-app",
  "quasar-core",
@@ -3940,7 +4097,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-scene"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-ecs",
  "quasar-reflect",
@@ -3952,7 +4109,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-script"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-ecs",
  "quasar-reflect",
@@ -3963,7 +4120,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-sim"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "proptest",
  "quasar-core",
@@ -3974,7 +4131,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-spatial"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "proptest",
  "quasar-core",
@@ -3983,7 +4140,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-storage"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "serde",
  "serde_json",
@@ -3992,7 +4149,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-systems"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "hound",
  "quasar-assets",
@@ -4018,7 +4175,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-test"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "quasar-ecs",
@@ -4029,9 +4186,10 @@ dependencies = [
 
 [[package]]
 name = "quasar-text"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "cosmic-text",
+ "fontconfig-parser",
  "proptest",
  "serde",
  "unicode-script",
@@ -4040,7 +4198,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-tilemap"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "quasar-render-2d",
@@ -4051,7 +4209,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-tools"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-ecs",
  "quasar-input",
@@ -4061,11 +4219,12 @@ dependencies = [
 
 [[package]]
 name = "quasar-ui"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "accesskit",
  "quasar-config",
  "quasar-frame",
+ "quasar-icons",
  "quasar-input",
  "quasar-math",
  "quasar-render-2d",
@@ -4077,7 +4236,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-voxel"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-core",
  "quasar-jobs",
@@ -4088,7 +4247,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-voxel-mesh"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-core",
  "quasar-jobs",
@@ -4099,7 +4258,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-voxel-view"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-core",
  "quasar-math",
@@ -4109,7 +4268,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-voxel-world"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-jobs",
  "quasar-math",
@@ -4122,7 +4281,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-window"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4130,17 +4289,18 @@ dependencies = [
  "quasar-diagnostics",
  "quasar-input",
  "raw-window-handle",
+ "serde",
  "winit",
  "x11rb",
 ]
 
 [[package]]
 name = "quasar-workspace-checks"
-version = "0.2.52"
+version = "0.2.53"
 
 [[package]]
 name = "quasar-world"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "quasar-components",
  "quasar-ecs",
@@ -4376,6 +4536,54 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "resvg"
+version = "0.51.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "30b1d5d388d99fc4d575e4bb7c649638990e4468b1f4ac17ac6a92f974f96851"
+dependencies = [
+ "filtra",
+ "log",
+ "pico-args",
+ "rgb",
+ "svgtypes",
+ "tiny-skia 0.12.0",
+ "usvg",
+]
+
+[[package]]
+name = "rfd"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4b9d4857b10297ffb0f64cae711e983a7aeaee561848d56d429d3858bd8ed93"
+dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
+ "js-sys",
+ "libc",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers 0.3.2",
+ "percent-encoding",
+ "raw-window-handle",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rgb"
+version = "0.8.53"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "robust"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4393,6 +4601,15 @@ dependencies = [
  "serde_derive",
  "typeid",
  "unicode-ident",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
@@ -4522,7 +4739,7 @@ dependencies = [
  "log",
  "memmap2",
  "smithay-client-toolkit",
- "tiny-skia",
+ "tiny-skia 0.11.4",
 ]
 
 [[package]]
@@ -4668,6 +4885,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
+name = "simplecss"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a9c6883ca9c3c7c90e888de77b7a5c849c779d25d74a1269b0218b14e8b136c"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "siphasher"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4710,9 +4936,9 @@ dependencies = [
 
 [[package]]
 name = "smallvec"
-version = "1.16.3"
+version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
+checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 dependencies = [
  "serde",
 ]
@@ -4795,7 +5021,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "starfall"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
@@ -4834,6 +5060,19 @@ name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
+dependencies = [
+ "float-cmp",
+]
+
+[[package]]
+name = "svgtypes"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f12b12995e3638c70618c1facb1ce65302f6a6f706b675f07c58a5d7391120e"
+dependencies = [
+ "kurbo",
+ "siphasher",
+]
 
 [[package]]
 name = "swash"
@@ -4950,7 +5189,7 @@ dependencies = [
 
 [[package]]
 name = "tilequest"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
@@ -4978,7 +5217,22 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "log",
- "tiny-skia-path",
+ "tiny-skia-path 0.11.4",
+]
+
+[[package]]
+name = "tiny-skia"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
+dependencies = [
+ "arrayref",
+ "arrayvec",
+ "bytemuck",
+ "cfg-if",
+ "log",
+ "png 0.18.1",
+ "tiny-skia-path 0.12.0",
 ]
 
 [[package]]
@@ -4986,6 +5240,17 @@ name = "tiny-skia-path"
 version = "0.11.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c9e7fc0c2e86a30b117d0462aa261b72b7a99b7ebd7deb3a14ceda95c5bdc93"
+dependencies = [
+ "arrayref",
+ "bytemuck",
+ "strict-num",
+]
+
+[[package]]
+name = "tiny-skia-path"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edca365c3faccca67d06593c5980fa6c57687de727a03131735bb85f01fdeeb9"
 dependencies = [
  "arrayref",
  "bytemuck",
@@ -5201,6 +5466,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "usvg"
+version = "0.51.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df9fda038c83cfdaa2e872e0ca3256df6e5c31961285e316e642520c66d72074"
+dependencies = [
+ "data-url",
+ "filtra_types",
+ "imagesize",
+ "kurbo",
+ "log",
+ "pico-args",
+ "roxmltree",
+ "simplecss",
+ "siphasher",
+ "strict-num",
+ "svgtypes",
+ "tiny-skia-path 0.12.0",
+]
+
+[[package]]
 name = "uuid"
 version = "1.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5236,7 +5521,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voxel-blocks"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
@@ -5274,7 +5559,7 @@ dependencies = [
 
 [[package]]
 name = "voxel-drift"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
@@ -5313,7 +5598,7 @@ dependencies = [
 
 [[package]]
 name = "vulkanic-gal"
-version = "0.2.52"
+version = "0.2.53"
 dependencies = [
  "wgpu",
 ]

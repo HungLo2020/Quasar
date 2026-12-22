@@ -26,6 +26,22 @@ pub type GraphicsResult<T> = Result<T, GraphicsError>;
 pub fn error(message: impl fmt::Display) -> GraphicsError {
     GraphicsError::new(message)
 }
+/// What to tell the person when no graphics device can be used.
+fn no_device(reason: impl fmt::Display) -> GraphicsError {
+    let help = if cfg!(target_os = "linux") {
+        "Install a Vulkan or OpenGL driver; Mesa has them for most hardware, and one that needs no graphics card"
+    } else {
+        "Update the graphics driver"
+    };
+    let chosen = ["WGPU_BACKEND", "WGPU_ADAPTER_NAME"]
+        .into_iter()
+        .filter(|name| std::env::var_os(name).is_some())
+        .map(|name| format!(", or unset {name}"))
+        .collect::<String>();
+    error(format!(
+        "no graphics device can be used on this computer. {help}{chosen}. ({reason})"
+    ))
+}
 pub fn nanos(duration: std::time::Duration) -> u64 {
     duration.as_nanos().min(u64::MAX as u128) as u64
 }
@@ -69,7 +85,7 @@ impl Gpu {
         let adapter = block_on(util::initialize_adapter_from_env_or_default(
             &instance, surface,
         ))
-        .map_err(error)?;
+        .map_err(no_device)?;
         // Optional capabilities are requested only when the adapter has them;
         // renderers check `device.features()` and fall back otherwise.
         let optional = Features::TIMESTAMP_QUERY
@@ -862,7 +878,7 @@ impl FrameSurface {
     {
         descriptor.display = Some(Box::new(window.clone()));
         let instance = Instance::new(descriptor);
-        let surface = instance.create_surface(window.clone()).map_err(error)?;
+        let surface = instance.create_surface(window.clone()).map_err(no_device)?;
         let gpu = Gpu::request(instance, Some(&surface))?;
         let result = Self::configured(&gpu, surface, window, width, height)?;
         Ok((gpu, result))

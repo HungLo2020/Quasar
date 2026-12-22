@@ -151,6 +151,7 @@ pub fn run(mut app: App, explicit_controls: Option<controls::Controls>) -> Resul
             minimum_size: (320, 200),
             fullscreen: display.fullscreen,
             resizable: true,
+            ..Default::default()
         },
         desktop: DesktopConfig::for_application("quasar-pong"),
         // The runtime clock schedules ticks; this only documents the rate.

@@ -23,7 +23,7 @@ gles = ["gal", "vulkanic-gal?/gles"]
 # 2D and 3D; a game that needs one builds faster with `physics-2d` or
 # `physics-3d`.
 # Everything (renderers with their default native backends).
-full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "navigation", "text", "ui", "game-ui", "audio", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "components", "systems", "world", "voxel-world", "brush", "bridge", "render-graph", "render", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test"]
+full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "navigation", "text", "ui", "game-ui", "audio", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "components", "systems", "world", "voxel-world", "brush", "bridge", "render-graph", "render", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test"]
 core = ["dep:quasar-core"]
 math = ["dep:quasar-math"]
 input = ["dep:quasar-input"]
@@ -33,6 +33,8 @@ jobs = ["dep:quasar-jobs"]
 sim = ["dep:quasar-sim"]
 config = ["dep:quasar-config"]
 storage = ["dep:quasar-storage"]
+desktop-services = ["dep:quasar-desktop"]
+icons = ["dep:quasar-icons", "quasar-ui?/icons"]
 assets = ["dep:quasar-assets"]
 diagnostics = ["dep:quasar-diagnostics"]
 profile = ["dep:quasar-profile"]
@@ -45,6 +47,7 @@ nav = ["dep:quasar-nav"]
 # The Agent component. Needs `physics-2d` or `physics-3d` too.
 navigation = ["nav", "systems", "quasar-systems/navigation"]
 text = ["dep:quasar-text"]
+system-fonts = ["text", "quasar-text/system-fonts"]
 ui = ["dep:quasar-ui"]
 # Pieces that preview, snap and are placed. Needs `physics-2d` or `physics-3d` too.
 building = ["systems", "scene", "quasar-systems/building"]
@@ -105,6 +108,8 @@ quasar-jobs = { path = "../quasar-jobs", optional = true }
 quasar-sim = { path = "../quasar-sim", optional = true }
 quasar-config = { path = "../quasar-config", optional = true }
 quasar-storage = { path = "../quasar-storage", optional = true }
+quasar-desktop = { path = "../quasar-desktop", optional = true }
+quasar-icons = { path = "../quasar-icons", optional = true }
 quasar-assets = { path = "../quasar-assets", optional = true }
 quasar-diagnostics = { path = "../quasar-diagnostics", optional = true }
 quasar-profile = { path = "../quasar-profile", optional = true }

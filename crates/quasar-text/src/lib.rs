@@ -22,6 +22,8 @@ mod font;
 mod layout;
 mod raster;
 mod style;
+#[cfg(feature = "system-fonts")]
+mod system;
 
 pub use error::{TextError, TextResult};
 pub use font::{FontData, FontFace, FontStack, TextEngine};
@@ -33,6 +35,8 @@ pub use raster::{
     GlyphRasterizer, RasterGlyph, TextFrame, TextQuad,
 };
 pub use style::{TextAlign, TextStyle, TextWrap};
+#[cfg(feature = "system-fonts")]
+pub use system::{FontFamily, SystemFonts};
 
 /// Re-export the font database used for loading and matching.
 pub use cosmic_text::fontdb;

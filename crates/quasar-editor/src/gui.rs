@@ -1412,6 +1412,7 @@ impl WorkbenchApp {
                 minimum_size: (200, 120),
                 fullscreen: false,
                 resizable: true,
+                ..Default::default()
             };
             if let Some(key) = context.open_window(config) {
                 self.floats.insert(
@@ -1954,6 +1955,7 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
             minimum_size: (960, 600),
             fullscreen: false,
             resizable: true,
+            ..Default::default()
         },
         desktop: DesktopConfig::for_application("quasar-editor"),
         timing: TimingConfig::Variable,

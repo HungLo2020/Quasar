@@ -161,6 +161,13 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-core --features serde
                     cargo test --locked -p quasar-storage
                     cargo clippy --locked -p quasar-storage --all-targets -- -D warnings
+                    cargo test --locked -p quasar-desktop
+                    dbus-run-session --config-file crates/quasar-desktop/tests/bus.conf -- env QUASAR_DBUS_TESTS=1 cargo test --locked -p quasar-desktop --test portal
+                    cargo clippy --locked -p quasar-desktop --all-targets -- -D warnings
+                    cargo test --locked -p quasar-icons
+                    cargo test --locked -p desktop-notes --no-default-features
+                    cargo clippy --locked -p desktop-notes --all-targets --no-default-features -- -D warnings
+                    cargo clippy --locked -p quasar-icons --all-targets -- -D warnings
                     cargo test --locked -p quasar-sim --features serde --test rng
                     cargo test --locked -p quasar-frame --features png --test image
                     cargo test --locked -p quasar-ui --features math,render2d
@@ -189,6 +196,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-text
                     cargo test --locked -p quasar-text --no-default-features
                     cargo test --locked -p quasar-text --features serde
+                    cargo test --locked -p quasar-text --features system-fonts
                     cargo test --locked -p starfall
                     cargo test --locked -p starfall --no-default-features
                     cargo test --locked -p falling-sand
@@ -249,6 +257,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                 "Run quasar-app secondary windows and screen-reader bridge on X11",
                 """
                     xvfb-run -a env QUASAR_X11_TESTS=1 cargo test --locked -p quasar-app --test windows_x11
+                    xvfb-run -a env QUASAR_X11_TESTS=1 cargo test --locked -p quasar-app --test idle_x11
                     xvfb-run -a env QUASAR_X11_TESTS=1 cargo test --locked -p quasar-app --features accesskit --test windows_x11
                     cargo clippy --locked -p quasar-app --all-targets --features accesskit -- -D warnings
                     cargo clippy --locked -p quasar-window --all-targets --features accesskit -- -D warnings
@@ -407,7 +416,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ),
             named(
                 "Test quasar-ui shared-GAL rendering",
-                "xvfb-run -a cargo test --locked -p quasar-ui --all-features --test render -- --ignored --test-threads=1",
+                "xvfb-run -a cargo test --locked -p quasar-ui --all-features --test render --test icons -- --ignored --test-threads=1",
             ),
             named(
                 "Check native re-export and renderer conformance",
@@ -626,7 +635,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ),
             named(
                 "Check the umbrella crate's features one at a time",
-                "for f in core math input window app jobs sim config storage assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text ui game-ui audio sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
+                "for f in core math input window app jobs sim config storage desktop-services icons assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text system-fonts ui game-ui audio sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
             ),
             named(
                 "Run the engine fixture gates",

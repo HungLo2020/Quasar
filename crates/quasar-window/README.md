@@ -31,6 +31,11 @@ The repository document `docs/window-identity.md` contains the reference-game
 audit, property contract, migration examples and native X11/KWin validation
 procedure.
 
+## Remembered size and icon
+
+`GameWindow::placement` and `WindowConfig::with_placement` reopen a window as it
+was left (feature `serde` saves it). `WindowConfig::icon` sets the window icon.
+
 ## Using it
 
 ```toml

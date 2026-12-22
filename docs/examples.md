@@ -28,6 +28,12 @@ screenshots; each README lists its options.
 | [Editor Hello](https://github.com/HungLo2020/Quasar/tree/main/examples/editor-hello) | `editor-hello`, `editor-hello-editor` | The project template as a workspace member: the game and its own editor binary ([editor guide](editor.md)) |
 | [Host-driven](https://github.com/HungLo2020/Quasar/tree/main/examples/host-driven) | `host-driven` | A legacy-style game that keeps its own loop and storage while driving Quasar's runtime ([bridges](bridges.md)) |
 
+## Desktop programs
+
+| Example | Package | What it shows |
+|---|---|---|
+| [Desktop Notes](https://github.com/HungLo2020/Quasar/tree/main/examples/desktop-notes) | `desktop-notes` | A notes program with menus, icons, file pickers, the desktop's look and fonts, and a window that uses no CPU while idle ([guide](desktop-programs.md)) |
+
 ## Rendering, audio and harnesses
 
 | Example | Package | What it shows |

@@ -27,6 +27,7 @@ pub fn run(settings: Settings) -> Result<()> {
             minimum_size: (640, 360),
             fullscreen: settings.fullscreen,
             resizable: true,
+            ..Default::default()
         },
         desktop: DesktopConfig::for_application("quasar-nightwatch"),
         timing: TimingConfig::Fixed(FixedStepConfig::for_rate(60., 8)),

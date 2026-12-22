@@ -41,6 +41,7 @@ pub fn run(settings: Settings, diagnostics: quasar_diagnostics::Diagnostics) -> 
             minimum_size: (640, 360),
             fullscreen: false,
             resizable: true,
+            ..Default::default()
         },
         desktop: DesktopConfig::for_application("voxel-drift"),
         timing: TimingConfig::Fixed(FixedStepConfig::for_rate(60.0, 8)),

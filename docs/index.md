@@ -42,6 +42,7 @@ made on.
 [bridges](bridges.md)
 
 **Running a game:** [app runner](app-runner.md),
+[desktop programs](desktop-programs.md),
 [adopting the app runner](app-adoption.md), [fixed-step timing](timing.md),
 [background jobs](jobs.md), [memory tools](memory.md),
 [configuration](configuration.md), [diagnostics](diagnostics.md),

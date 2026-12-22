@@ -52,9 +52,10 @@ The GPU adapter lives in `quasar-render-2d/text`; the widget adapter lives in
 
 - **Established shaping:** cosmic-text/Harfrust, fontdb and swash are reused.
   Quasar does not implement a shaping engine.
-- **No system font scan:** registered fonts are the complete fallback universe,
-  which keeps tests and cross-platform behavior deterministic. Add system fonts
-  explicitly if desired.
+- **No system font scan by default:** registered fonts are the complete fallback universe,
+  which keeps tests and cross-platform behavior deterministic. Desktop
+  programs can add the installed fonts with feature `system-fonts`
+  (`SystemFonts::scan`, `FontStack::with_system_fonts`).
 - **TTF and OTF:** both are loaded through skrifa/fontdb; collections contribute
   every face.
 - **Raster masks, not SDF:** UI workloads use a small set of DPI-derived sizes.

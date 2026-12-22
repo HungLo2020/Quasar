@@ -188,6 +188,7 @@ fn parse_options() -> Options {
             minimum_size: (320, 200),
             fullscreen,
             resizable: true,
+            ..Default::default()
         },
         desktop,
         hold: Duration::from_millis(hold_ms),
