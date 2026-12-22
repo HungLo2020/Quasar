@@ -67,7 +67,7 @@ pub use model_assets::{
 pub use models::{ModelBuffer, ModelDraws, ModelId, ModelRange, VertexLayout};
 pub use occlusion::{AmbientOcclusion, OcclusionSettings};
 pub use outline::{MAX_OUTLINE_STYLES, OutlineDraw, OutlineRenderer, OutlineStyle};
-pub use particles::{Particle, ParticleBurst, ParticleCamera, ParticleSettings, ParticleSystem};
+pub use particles::{ParticleCamera, ParticleSystem};
 pub use picture_array::{Pixels, picture_array};
 pub use pipelines::{BuildFailure, BuiltPipelines, Installed, PipelineBuild, PipelineRequest};
 pub use post::{

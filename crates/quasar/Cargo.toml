@@ -85,13 +85,13 @@ frame = ["dep:quasar-frame"]
 # PNG encoding for frames (`quasar::frame::Image::write_png`).
 png = ["frame", "quasar-frame?/png"]
 render-2d = ["dep:quasar-render-2d", "quasar-text-view?/render-2d"]
-render-3d = ["dep:quasar-render-3d"]
+render-3d = ["dep:quasar-render-3d", "dep:quasar-particles"]
 # Sprite sheets and their animations. `render` includes it.
 sprites = ["systems", "quasar-systems/sprites"]
 # Tile maps and tile worlds.
 tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap", "quasar-render-graph?/tilemap", "quasar-editor?/tilemap"]
 # Smoke, sparks and rain.
-particles = ["systems", "quasar-systems/particles", "quasar-render-graph?/particles"]
+particles = ["dep:quasar-particles", "systems", "quasar-systems/particles", "quasar-render-graph?/particles"]
 # Light and darkness in 2D scenes: `render_2d::lights`, and with `render` the
 # components that use it.
 lights-2d = ["render-2d", "quasar-render-2d/lights", "quasar-tilemap?/lights", "quasar-render-graph?/lights-2d"]
@@ -171,6 +171,7 @@ quasar-assets = { path = "../quasar-assets", optional = true }
 quasar-diagnostics = { path = "../quasar-diagnostics", optional = true }
 quasar-profile = { path = "../quasar-profile", optional = true }
 quasar-spatial = { path = "../quasar-spatial", optional = true }
+quasar-particles = { path = "../quasar-particles", optional = true }
 quasar-physics = { path = "../quasar-physics", default-features = false, optional = true }
 quasar-animation = { path = "../quasar-animation", optional = true }
 quasar-liquid = { path = "../quasar-liquid", optional = true }

@@ -297,13 +297,18 @@ value, so a file only says what is different:
 Two numbers are the least and the most, except for `size`, which goes from the
 first to the second while a particle lives, as `colors` do. `rate` is how many
 appear a second and `burst` how many at once. Set `flat` in a 2D game.
-[`ParticleEffect`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-components/src/particles.rs)
+[`ParticleEffect`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-particles/src/effect.rs)
 explains every field. An effect can also be written in the component itself, as
 `effect`.
 
 ```rust
 commands.spawn((Particles::once("effects/explosion.particles.json"), place)); // gone when it is over
 ```
+
+An effect can have up to 20,000 particles in the air. With `"many": true` the graphics
+card moves them, and there can be a million: for a snowstorm or a waterfall. Those
+are not sorted, so ones that glow or are small look best, and they don't light up a
+2D scene.
 
 `playing` turns one on and off. Particles are only for show: they don't bump
 into anything, and a server without a renderer doesn't move them. The editor

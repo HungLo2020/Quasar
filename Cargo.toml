@@ -21,6 +21,7 @@ quasar-profile = { path = "crates/quasar-profile", default-features = false }
 quasar-sim = { path = "crates/quasar-sim", default-features = false }
 quasar-net = { path = "crates/quasar-net" }
 quasar-spatial = { path = "crates/quasar-spatial", default-features = false }
+quasar-particles = { path = "crates/quasar-particles" }
 quasar-physics = { path = "crates/quasar-physics", default-features = false }
 quasar-animation = { path = "crates/quasar-animation", default-features = false }
 quasar-ui = { path = "crates/quasar-ui", default-features = false }

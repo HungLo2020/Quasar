@@ -270,7 +270,7 @@ fn who_walks_across_a_move_does_not_notice() {
         last = now;
         let from = origin(&app);
         let state = app.world().get::<ParticleState>(smoke).unwrap();
-        for p in state.parts().iter().flat_map(|p| &p.live) {
+        for p in state.0.clouds().iter().flat_map(|p| &p.live) {
             let from_smoke = from + p.at.as_dvec3() - DVec3::new(3.0, 1.0, 3.0);
             assert!(from_smoke.length() < 20.0, "tick {i}: {from_smoke}");
         }

@@ -2,7 +2,9 @@
 #![cfg(all(feature = "standard", feature = "particles"))]
 use quasar_components::render::{Camera, Mesh, Shape, Sprite};
 use quasar_components::{AssetRoot, ParticleEffect, Particles, Transform};
+use quasar_frame::Gpu;
 use quasar_math::{Quat, Vec3};
+use quasar_render_graph::runtime::{LastFrame, RenderRequests, RenderSetup, Renderer, flush};
 use quasar_render_graph::standard::{StandardRenderPlugin, screenshot};
 use quasar_runtime::prelude::*;
 use std::time::Duration;
@@ -154,4 +156,59 @@ fn particles_keep_to_their_layer_among_sprites() {
     assert_eq!(pixel(&picture, 50, 60), [0, 0, 255]);
     let [r, _, b] = pixel(&picture, 110, 60);
     assert!(r > 240 && b < 60, "{:?}", pixel(&picture, 110, 60));
+}
+
+/// What the game looks like after `seconds`, drawn all along.
+fn film(effect: ParticleEffect, seconds: f32) -> Vec<u8> {
+    let mut app = evening();
+    let gpu = Gpu::headless().unwrap();
+    let composer = app.world().resource::<RenderSetup>().build(&gpu).unwrap();
+    let renderer = Renderer::inline_offscreen(gpu, composer, SIZE.0, SIZE.1).unwrap();
+    let w = app.world_mut();
+    w.insert_non_send(renderer);
+    w.resource_mut::<RenderRequests>().readback = true;
+    w.spawn((Particles::from(effect), Transform::from_xyz(0.0, 0.5, 0.0)));
+    run(&mut app, seconds);
+    flush(app.world_mut()).unwrap();
+    app.world().resource::<LastFrame>().rgba.clone().unwrap()
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn the_graphics_card_moves_them_as_the_processor_does() {
+    let few = ParticleEffect {
+        rate: 400.0,
+        life: [0.4, 1.2],
+        spread: 25.0,
+        speed: [1.0, 2.5],
+        size: [0.25, 0.1],
+        size_varies: 0.5,
+        pull: [0.5, -1.0, 0.0],
+        drag: 0.6,
+        sway: 0.4,
+        glow: true,
+        colors: vec![[1.0, 0.5, 0.1, 0.5], [0.8, 0.1, 0.05, 0.0]],
+        ..Default::default()
+    };
+    let many = ParticleEffect {
+        many: true,
+        ..few.clone()
+    };
+    let (a, b) = (film(few, 1.5), film(many.clone(), 1.5));
+    save("few.png", &a);
+    save("many.png", &b);
+    let differs = a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > 24);
+    assert!(brightness(&a) > 10.0, "{}", brightness(&a));
+    let differs = differs.count();
+    assert!(differs < a.len() / 200, "{differs}");
+
+    // A picture taken without having drawn the time before shows them too.
+    let mut app = evening();
+    app.world_mut()
+        .spawn((Particles::from(many), Transform::from_xyz(0.0, 0.5, 0.0)));
+    run(&mut app, 1.5);
+    let c = screenshot(&mut app, SIZE).unwrap();
+    save("many-later.png", &c);
+    let (b, c) = (brightness(&b), brightness(&c));
+    assert!((b - c).abs() < b * 0.2, "{b} {c}");
 }

@@ -23,6 +23,7 @@ quasar-frame = { workspace = true, features = ["vulkan"] }
 quasar-input.workspace = true
 quasar-jobs.workspace = true
 quasar-math.workspace = true
+quasar-particles.workspace = true
 quasar-physics = { workspace = true, features = ["dim3", "dynamics", "voxel"] }
 quasar-profile = { workspace = true, features = ["json", "frame"] }
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }

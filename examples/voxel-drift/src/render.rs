@@ -5,22 +5,24 @@
 use crate::GeometryUpdate;
 use crate::content::{TILE, mat, texture_layers};
 use crate::world::{DriftWorld, Effect, Target};
+use quasar_core::Rng;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
-use quasar_math::{DVec3, Vec3};
+use quasar_math::{Affine3A, DVec3, Vec3};
+use quasar_particles::{Particle, ParticleEffect};
 use quasar_profile::RendererStats;
 use quasar_render_2d::{Canvas, Color, DisplayOptions, LoadOp, Rect, RenderState2D, Textures};
 use quasar_render_3d::{
     BlendMode, ColorGrade, Decal, DecalRenderer, EdgeSettings, GodRaySource, GodRays, Light,
     LitCamera3D, LitMaterial, Mat4, Mesh, MeshData, OutlineDraw, OutlineRenderer, OutlineStyle,
-    ParticleBurst, ParticleCamera, ParticleSettings, ParticleSystem, PostChain, PostSettings,
-    SceneLook, SceneTarget, ScreenEffects, ShadingModel, SurfaceDraw3D, SurfaceMaterial,
-    SurfaceRenderState3D, ToonSettings,
+    ParticleCamera, ParticleSystem, PostChain, PostSettings, SceneLook, SceneTarget, ScreenEffects,
+    ShadingModel, SurfaceDraw3D, SurfaceMaterial, SurfaceRenderState3D, ToonSettings,
 };
 use quasar_render_voxel::{
     ChunkKey, ChunkPlacement, HybridFrame, MaterialDef, MaterialFilter, OverlayBox, Stage,
     VoxelCamera, VoxelMaterials, VoxelPassOptions, VoxelRenderer, VoxelRendererConfig,
     VoxelShading, VoxelStats,
 };
+use std::sync::Arc;
 use vulkanic_gal::{CommandBuffer, Texture, TextureView};
 
 const SPACE: [f32; 3] = [0.004, 0.005, 0.012];
@@ -32,7 +34,9 @@ const MAX_DECALS: usize = 48;
 pub struct Graphics {
     voxels: VoxelRenderer,
     surfaces: SurfaceRenderState3D,
-    particles: ParticleSystem,
+    /// Dust of digging and of filling, and sparks.
+    particles: [ParticleSystem; 3],
+    rng: Rng,
     /// Sun shafts past the asteroid's silhouette, and ink edges.
     screen: ScreenEffects,
     /// The scene's sun, fill, grade and style.
@@ -110,30 +114,58 @@ fn materials(gal: &Gpu) -> GraphicsResult<VoxelMaterials> {
     VoxelMaterials::new(gal, TILE, &texture_layers(), &defs, MaterialFilter::Nearest)
 }
 
+/// A puff of glowing dust that goes every way.
+fn dust([r, g, b]: [f32; 3]) -> ParticleEffect {
+    ParticleEffect {
+        burst: 160,
+        area: [5.0; 3],
+        spread: 180.0,
+        speed: [1.0, 6.0],
+        drag: 0.8,
+        life: [0.6, 1.6],
+        size: [0.35, 0.08],
+        colors: vec![[r, g, b, 0.9], [r * 0.5, g * 0.4, b * 0.3, 0.0]],
+        glow: true,
+        ..Default::default()
+    }
+}
+
+/// What flies off a block that is cut away.
+fn sparks() -> ParticleEffect {
+    ParticleEffect {
+        burst: 90,
+        area: [0.8; 3],
+        speed: [3.0, 9.0],
+        life: [0.3, 0.8],
+        size: [0.12, 0.02],
+        colors: vec![[3.0, 2.2, 1.0, 1.0], [2.0, 0.3, 0.05, 0.0]],
+        ..dust([1.0; 3])
+    }
+}
+
 impl Graphics {
     pub fn new(gal: &Gpu) -> GraphicsResult<Self> {
         let voxels = VoxelRenderer::new(gal, materials(gal)?, VoxelRendererConfig::default())?;
         let (white, white_view) = rgba_texture(gal, "drift white", 1, &[255; 4])?;
         let (scorch, scorch_view) = rgba_texture(gal, "drift scorch", 64, &scorch_pixels(64))?;
-        let particles = ParticleSystem::new(
-            gal,
-            4096,
-            ParticleSettings {
-                gravity: [0.0; 3],
-                drag: 0.8,
-                blend: BlendMode::Additive,
-            },
-            0xd51f7,
-        )?;
         // Soft dust: puffs fade where they meet rock instead of clipping.
-        let mut particles = particles;
-        particles.set_soft_distance(1.5)?;
+        let particles = |effect| -> GraphicsResult<ParticleSystem> {
+            let mut system = ParticleSystem::new(gal, Arc::new(effect), 4096)?;
+            system.set_soft_distance(1.5)?;
+            Ok(system)
+        };
+        let particles = [
+            particles(dust([1.0, 0.7, 0.35]))?,
+            particles(dust([0.5, 0.8, 1.0]))?,
+            particles(sparks())?,
+        ];
         let mut drone = MeshData::sphere(1.2, 10, 16);
         drone.append(&MeshData::cuboid([2.2, 0.12, 0.5]));
         Ok(Self {
             voxels,
             surfaces: SurfaceRenderState3D::new(gal, 4, 0)?,
             particles,
+            rng: Rng::seed_from_u64(0xd51f7),
             screen: ScreenEffects::new(gal)?,
             look: look(false),
             decals: DecalRenderer::new(gal)?,
@@ -163,8 +195,17 @@ impl Graphics {
 
     /// Removes every particle and scorch mark at once.
     pub fn clear_effects(&mut self) {
-        self.particles.clear();
+        self.particles.iter_mut().for_each(ParticleSystem::clear);
         self.scorches.clear();
+    }
+
+    /// Lets out one burst of an effect at `point`.
+    fn puff(&mut self, which: usize, point: Vec3) {
+        let system = &mut self.particles[which];
+        let effect = system.effect().clone();
+        let place = Affine3A::from_translation(point);
+        let new = (0..effect.burst).map(|_| Particle::new(&effect, &place, &mut self.rng));
+        system.emit(new);
     }
 
     /// Turns world events into particles and decals.
@@ -172,22 +213,7 @@ impl Graphics {
         for effect in world.take_effects() {
             match effect {
                 Effect::Dig { point, fill } => {
-                    let color = if fill {
-                        [0.5, 0.8, 1.0, 0.9]
-                    } else {
-                        [1.0, 0.7, 0.35, 0.9]
-                    };
-                    self.particles.emit(&ParticleBurst {
-                        position: point.to_array(),
-                        position_jitter: 2.5,
-                        count: 160,
-                        speed: [1.0, 6.0],
-                        life: [0.6, 1.6],
-                        size: [0.35, 0.08],
-                        color_start: color,
-                        color_end: [color[0] * 0.5, color[1] * 0.4, color[2] * 0.3, 0.0],
-                        ..ParticleBurst::default()
-                    })?;
+                    self.puff(usize::from(fill), point);
                     if !fill {
                         if self.scorches.len() == MAX_DECALS {
                             self.scorches.remove(0);
@@ -196,17 +222,7 @@ impl Graphics {
                     }
                 }
                 Effect::BlockRemoved { point } => {
-                    self.particles.emit(&ParticleBurst {
-                        position: point.to_array(),
-                        position_jitter: 0.4,
-                        count: 90,
-                        speed: [3.0, 9.0],
-                        life: [0.3, 0.8],
-                        size: [0.12, 0.02],
-                        color_start: [3.0, 2.2, 1.0, 1.0],
-                        color_end: [2.0, 0.3, 0.05, 0.0],
-                        ..ParticleBurst::default()
-                    })?;
+                    self.puff(2, point);
                 }
             }
         }
@@ -397,15 +413,15 @@ impl Graphics {
             self.decals
                 .prepare(gal, scene, view_projection, &decals, BlendMode::Alpha)?,
         )?;
-        frame.push(
-            Stage::Effects,
-            self.particles.prepare(
-                gal,
-                scene.target(),
-                ParticleCamera::from_view(Mat4::from_glam(view), Mat4::from_glam(projection)),
-                1.0 / 60.0,
-            )?,
-        )?;
+        let camera = ParticleCamera::from_view(Mat4::from_glam(view), Mat4::from_glam(projection));
+        for system in &mut self.particles {
+            let pull = Vec3::from(system.effect().pull);
+            let step = system.simulate(gal, pull, 1.0 / 60.0, 1)?;
+            let draw = system.draw(gal, scene.target(), camera, &Affine3A::IDENTITY)?;
+            for commands in step.into_iter().chain(draw) {
+                frame.push(Stage::Effects, commands)?;
+            }
+        }
         // Ink edges for the cel-shaded look.
         if let Some(edges) = look.edges {
             frame.push(
@@ -486,7 +502,9 @@ impl Graphics {
 
     pub fn release(&mut self, gal: &Gpu) -> GraphicsResult<()> {
         self.finish(gal)?;
-        self.particles.release(gal)?;
+        for system in &mut self.particles {
+            system.release(gal)?;
+        }
         self.decals.release(gal)?;
         self.outlines.release(gal)?;
         self.surfaces.release(gal)?;

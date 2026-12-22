@@ -22,7 +22,12 @@ fn frames(app: &mut App, n: u32, ms: u64) {
 
 fn live(app: &App, e: Entity) -> Vec<Particle> {
     let state = app.world().get::<ParticleState>(e).unwrap();
-    state.parts().iter().flat_map(|p| p.live.clone()).collect()
+    state
+        .0
+        .clouds()
+        .iter()
+        .flat_map(|p| p.live.clone())
+        .collect()
 }
 
 fn still() -> ParticleEffect {

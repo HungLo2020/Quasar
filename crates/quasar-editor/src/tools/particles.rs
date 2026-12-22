@@ -85,6 +85,7 @@ const FIELDS: &[(&str, &[Field])] = &[
         ("repeat", "Again", "start over when `duration` has passed"),
         ("delay", "Waits (s)", "seconds before it starts"),
         ("life", "Lives (s)", "how many seconds each lives, at least and at most"),
+        ("many", "Very many", "let the graphics card move them, for tens of thousands and more"),
     ]),
     ("Way", &[
         ("area", "Area", "the size of the box they appear in"),

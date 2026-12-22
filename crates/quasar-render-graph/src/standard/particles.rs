@@ -1,11 +1,13 @@
 //! Particle effects in the standard renderer: each effect is one mesh of
 //! squares that face the camera, sorted among sprites and see-through
-//! shapes like one of them.
+//! shapes like one of them. The graphics card moves and draws those of an
+//! effect with `many`.
 
 use super::facing::Facing;
 use super::objects::{Placed, draw, surface, unlit};
 use super::pictures::{Image, Pictures};
 use super::{OBJECTS_ORDER, SceneView, SeeThrough, StandardPart, StandardParts, Step, StepContext};
+use crate::RenderSnapshot;
 use crate::runtime::Extracted;
 use quasar_assets::AssetFiles;
 use quasar_components::{GlobalTransform, InLevel, MotionSystems, ViewedLevel};
@@ -13,12 +15,15 @@ use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::Vec3;
 use quasar_render_3d::{
-    BlendMode, Mat4 as Mat, Material, Mesh as GpuMesh, MeshFacePolicy, SurfaceRenderState3D, Vertex,
+    BlendMode, Mat4 as Mat, Material, Mesh as GpuMesh, MeshFacePolicy, ParticleCamera,
+    ParticleSystem, SurfaceRenderState3D, Vertex,
 };
 use quasar_runtime::{App, Extract};
 use quasar_systems::particles::{
-    Particle, ParticleEffect, ParticlePlugin, ParticleState, ParticleSystems, Particles, size_of,
+    Cloud, Particle, ParticleEffect, ParticlePlugin, ParticleState, ParticleSystems, Particles,
+    size_of,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The particles of one effect, in the world.
@@ -33,6 +38,30 @@ pub struct ParticleItem {
 /// The particles drawn this frame (in the extracted snapshot).
 #[derive(Clone, Debug, Default)]
 pub struct ParticleFrame(pub Vec<ParticleItem>);
+
+/// An effect whose particles the graphics card moves
+/// ([`ParticleEffect::many`]).
+#[derive(Clone, Debug)]
+pub struct ManyParticles {
+    pub entity: Entity,
+    /// Which of the entity's effects.
+    pub index: usize,
+    /// The effect, and the particles that are new in this frame.
+    pub cloud: Cloud,
+    /// Seconds that the effect went on for, up to this frame.
+    pub age: f64,
+    /// The last of these seconds, as steps: how long each, and how many.
+    pub steps: (f32, u32),
+    /// By how much numbers have got smaller since the start.
+    pub shifted: Vec3,
+    /// Where the entity is.
+    pub at: Vec3,
+}
+
+/// The effects with very many particles in this frame (in the extracted
+/// snapshot).
+#[derive(Clone, Debug, Default)]
+pub struct ManyParticlesFrame(pub Vec<ManyParticles>);
 
 /// Draws the [`Particles`] of a game.
 pub(super) fn install(app: &mut App, parts: &StandardParts, files: &AssetFiles) {
@@ -49,7 +78,8 @@ pub(super) fn install(app: &mut App, parts: &StandardParts, files: &AssetFiles) 
     });
 }
 
-/// `Extract`: copies the particles into a [`ParticleFrame`].
+/// `Extract`: copies the particles into a [`ParticleFrame`] and a
+/// [`ManyParticlesFrame`].
 pub fn extract_particles(
     mut out: ResMut<Extracted>,
     viewed: Option<Res<ViewedLevel>>,
@@ -62,8 +92,23 @@ pub fn extract_particles(
     let mut all: Vec<_> = shown.collect();
     all.sort_unstable_by_key(|(e, ..)| *e);
     let mut items = Vec::new();
-    for (_, state, place, _) in all {
-        for part in state.parts().iter().filter(|p| !p.live.is_empty()) {
+    let mut many = Vec::new();
+    for (entity, ParticleState(clouds), place, _) in all {
+        for (index, part) in clouds.clouds().iter().enumerate() {
+            if part.effect.many && !part.over() {
+                many.push(ManyParticles {
+                    entity,
+                    index,
+                    cloud: part.clone(),
+                    age: clouds.age(),
+                    steps: clouds.steps(),
+                    shifted: clouds.shifted(),
+                    at: place.translation(),
+                });
+            }
+            if part.effect.many || part.live.is_empty() {
+                continue;
+            }
             let mut particles = part.live.clone();
             if part.effect.follow {
                 let size = size_of(&part.space);
@@ -82,6 +127,9 @@ pub fn extract_particles(
     }
     if !items.is_empty() {
         out.insert(ParticleFrame(items));
+    }
+    if !many.is_empty() {
+        out.insert(ManyParticlesFrame(many));
     }
 }
 
@@ -136,13 +184,72 @@ pub(super) fn squares(item: &ParticleItem, facing: &Facing, eye: Vec3, forward: 
     (vertices, colors, indices)
 }
 
-/// Draws a [`ParticleFrame`].
+/// The particles of a [`ManyParticles`] on the graphics card.
+struct Many {
+    system: ParticleSystem,
+    /// Up to when they moved.
+    age: f64,
+    shifted: Vec3,
+}
+
+/// The longest time that nothing was drawn for after which the particles in
+/// the air go on, without those that were let out meanwhile.
+const LONGEST_GAP: f64 = 1.0;
+
+impl Many {
+    fn new(gpu: &Gpu, item: &ManyParticles) -> GraphicsResult<Self> {
+        let effect = &item.cloud.effect;
+        Ok(Self {
+            system: ParticleSystem::new(gpu, effect.clone(), effect.most() as u32)?,
+            age: f64::NEG_INFINITY,
+            shifted: item.shifted,
+        })
+    }
+
+    /// Moves them on to the frame of `item`.
+    fn advance(&mut self, item: &ManyParticles, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
+        let cloud = &item.cloud;
+        self.system.set_effect(cloud.effect.clone());
+        let by = item.shifted - self.shifted;
+        self.shifted = item.shifted;
+        if by != Vec3::ZERO && !cloud.effect.follow {
+            self.system.shift(by);
+        }
+        let passed = item.age - self.age;
+        self.age = item.age;
+        if passed == 0.0 {
+            // This frame's were moved already, for another view of it.
+            return Ok(());
+        }
+        let (dt, mut steps) = item.steps;
+        let missed = passed - f64::from(dt) * f64::from(steps);
+        let gone = missed > 1e-4 && self.system.is_empty();
+        if passed < 0.0 || missed > LONGEST_GAP || gone {
+            self.system.clear();
+            self.system.emit(cloud.so_far());
+        } else {
+            if dt > 0.0 {
+                steps = (passed / f64::from(dt)).round().max(1.0) as u32;
+            }
+            self.system.emit(cloud.live.iter().copied());
+        }
+        if let Some(commands) = self.system.simulate(ctx.gpu, cloud.pull, dt, steps)? {
+            ctx.submit(commands);
+        }
+        Ok(())
+    }
+}
+
+/// Draws a [`ParticleFrame`] and a [`ManyParticlesFrame`].
 pub(super) struct ParticlePart {
     surface: SurfaceRenderState3D,
     /// What a particle without a picture looks like.
     dot: Image,
     pictures: Pictures,
     effects: Vec<(SeeThrough, Placed)>,
+    many: HashMap<(Entity, usize), Many>,
+    /// Where each of the [`ManyParticlesFrame`] goes.
+    many_at: Vec<SeeThrough>,
 }
 
 impl ParticlePart {
@@ -152,6 +259,8 @@ impl ParticlePart {
             dot: Image::new(gpu, "particle dot", (64, 64), &dot(64))?,
             pictures: Pictures::new(files),
             effects: Vec::new(),
+            many: HashMap::new(),
+            many_at: Vec::new(),
         })
     }
 
@@ -209,6 +318,69 @@ impl ParticlePart {
     }
 }
 
+impl ParticlePart {
+    /// Moves the particles that the graphics card has.
+    fn advance_many(&mut self, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
+        let items = many_of(ctx.snapshot);
+        self.many
+            .retain(|key, _| items.iter().any(|i| (i.entity, i.index) == *key));
+        self.many_at.clear();
+        for item in items {
+            self.many_at.push(SeeThrough {
+                layer: item.cloud.effect.layer,
+                distance: ctx.view.distance(item.at),
+            });
+            let key = (item.entity, item.index);
+            let effect = &item.cloud.effect;
+            let fits = |m: &Many| m.system.capacity() as usize >= effect.most();
+            if !self.many.get(&key).is_some_and(fits) {
+                self.many.insert(key, Many::new(ctx.gpu, item)?);
+            }
+            let many = self.many.get_mut(&key).expect("just added");
+            let picture = if effect.image.is_empty() {
+                None
+            } else {
+                self.pictures.need(ctx.gpu, &effect.image, true);
+                self.pictures.get(&effect.image, true)
+            };
+            many.system.set_sprite(picture.map(|p| &p.view));
+            many.system.set_decode_colors(ctx.realistic().is_some());
+            many.advance(item, ctx)?;
+        }
+        Ok(())
+    }
+
+    /// Whether one of the see-through things glows; `None` for one that the
+    /// graphics card has.
+    fn kind(&self, item: usize) -> Option<bool> {
+        let (_, placed) = self.effects.get(item)?;
+        Some(placed.material.blend.is_some())
+    }
+
+    fn draw_many(&mut self, index: usize, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
+        let item = &many_of(ctx.snapshot)[index];
+        let Some(many) = self.many.get_mut(&(item.entity, item.index)) else {
+            return Ok(());
+        };
+        let facing = Facing::new(ctx.view.view_projection);
+        let camera = ParticleCamera {
+            view_projection: Mat::from_glam(ctx.view.view_projection),
+            right: facing.right.to_array(),
+            up: facing.up.to_array(),
+        };
+        let space = &item.cloud.space;
+        if let Some(commands) = many.system.draw(ctx.gpu, ctx.target, camera, space)? {
+            ctx.submit(commands);
+            ctx.count(1, 0);
+        }
+        Ok(())
+    }
+}
+
+fn many_of<'f>(snapshot: &'f RenderSnapshot<'_>) -> &'f [ManyParticles] {
+    snapshot.get::<ManyParticlesFrame>().map_or(&[], |f| &f.0)
+}
+
 impl StandardPart for ParticlePart {
     fn name(&self) -> &str {
         "particles"
@@ -224,12 +396,14 @@ impl StandardPart for ParticlePart {
             if let Some(frame) = ctx.snapshot.get::<ParticleFrame>() {
                 self.arrange(frame, ctx)?;
             }
+            self.advance_many(ctx)?;
         }
         Ok(())
     }
 
     fn see_through(&self, _view: &SceneView) -> Vec<SeeThrough> {
-        self.effects.iter().map(|(at, _)| *at).collect()
+        let few = self.effects.iter().map(|(at, _)| *at);
+        few.chain(self.many_at.iter().copied()).collect()
     }
 
     fn draw_see_through(
@@ -237,8 +411,14 @@ impl StandardPart for ParticlePart {
         items: &[usize],
         ctx: &mut StepContext<'_>,
     ) -> GraphicsResult<()> {
-        let glows = |i: &usize| self.effects[*i].1.material.blend.is_some();
-        for run in items.chunk_by(|a, b| glows(a) == glows(b)) {
+        let runs = items.chunk_by(|a, b| self.kind(*a) == self.kind(*b));
+        for run in runs.collect::<Vec<_>>() {
+            if self.kind(run[0]).is_none() {
+                for i in run {
+                    self.draw_many(i - self.effects.len(), ctx)?;
+                }
+                continue;
+            }
             let draws: Vec<_> = run.iter().map(|&i| self.effects[i].1.draw()).collect();
             draw(&mut self.surface, &draws, ctx)?;
         }
@@ -247,6 +427,7 @@ impl StandardPart for ParticlePart {
 
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
         self.clear(gpu)?;
+        self.many.clear();
         self.pictures.clear();
         self.surface.release(gpu)
     }

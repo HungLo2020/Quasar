@@ -16,6 +16,7 @@ quasar-assets.workspace = true
 quasar-core = { workspace = true, features = ["serde"] }
 quasar-ecs = { workspace = true, features = ["serde"] }
 quasar-math = { workspace = true, features = ["serde"] }
+quasar-particles.workspace = true
 quasar-reflect.workspace = true
 quasar-runtime.workspace = true
 quasar-sim.workspace = true

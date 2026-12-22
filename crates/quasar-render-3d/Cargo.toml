@@ -26,6 +26,7 @@ diagnostics = ["dep:quasar-diagnostics"]
 [dependencies]
 quasar-frame.workspace = true
 quasar-math.workspace = true
+quasar-particles.workspace = true
 quasar-assets = { workspace = true, optional = true, features = ["model"] }
 vulkanic-gal = { workspace = true }
 quasar-terrain = { workspace = true, optional = true }
@@ -34,6 +35,7 @@ quasar-config = { workspace = true, optional = true }
 quasar-diagnostics = { workspace = true, optional = true }
 
 [dev-dependencies]
+quasar-core.workspace = true
 quasar-profile.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan"] }
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }

@@ -3881,6 +3881,7 @@ dependencies = [
  "quasar-memory",
  "quasar-nav",
  "quasar-net",
+ "quasar-particles",
  "quasar-physics",
  "quasar-pictures",
  "quasar-process",
@@ -3983,6 +3984,7 @@ dependencies = [
  "quasar-core",
  "quasar-ecs",
  "quasar-math",
+ "quasar-particles",
  "quasar-reflect",
  "quasar-runtime",
  "quasar-sim",
@@ -4214,6 +4216,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "quasar-particles"
+version = "0.2.76"
+dependencies = [
+ "quasar-core",
+ "quasar-math",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "quasar-physics"
 version = "0.2.76"
 dependencies = [
@@ -4291,9 +4303,11 @@ dependencies = [
  "quasar-animation",
  "quasar-assets",
  "quasar-config",
+ "quasar-core",
  "quasar-diagnostics",
  "quasar-frame",
  "quasar-math",
+ "quasar-particles",
  "quasar-profile",
  "quasar-render-2d",
  "quasar-spatial",
@@ -4444,6 +4458,7 @@ dependencies = [
  "quasar-math",
  "quasar-nav",
  "quasar-net",
+ "quasar-particles",
  "quasar-physics",
  "quasar-pictures",
  "quasar-reflect",
@@ -6192,6 +6207,7 @@ dependencies = [
  "quasar-input",
  "quasar-jobs",
  "quasar-math",
+ "quasar-particles",
  "quasar-physics",
  "quasar-profile",
  "quasar-render-2d",

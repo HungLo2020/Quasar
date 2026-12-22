@@ -291,6 +291,6 @@ Clustered point/spot lights and distance fog (`set_light_clusters`,
 `set_fog`), per-vertex colours (`Mesh::upload_colored`, glTF `COLOR_0`),
 normal-mapped transparency (`SurfaceRenderState3D::prepare_transparent`),
 one-dispatch skinned crowds (`SkinnedCrowd`), GPU particles
-(`ParticleSystem`), projected decals (`DecalRenderer`) and screen-space
+(`ParticleSystem`, for the effects of `quasar-particles`), projected decals (`DecalRenderer`) and screen-space
 outlines with see-through fills (`OutlineRenderer`). See
 [docs/effects-3d.md](../../docs/effects-3d.md).

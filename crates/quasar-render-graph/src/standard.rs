@@ -88,7 +88,9 @@ pub use looks::{LookFrame, extract_looks};
 pub use models::{Models, SceneModel};
 pub use pack::{PackFrame, extract_pack};
 #[cfg(feature = "particles")]
-pub use particles::{ParticleFrame, ParticleItem, extract_particles};
+pub use particles::{
+    ManyParticles, ManyParticlesFrame, ParticleFrame, ParticleItem, extract_particles,
+};
 pub use probes::ProbeItem;
 #[cfg(feature = "sky")]
 pub use sky::{SkyFrame, extract_sky};

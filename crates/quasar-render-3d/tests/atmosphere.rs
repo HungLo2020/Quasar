@@ -3,7 +3,10 @@
 mod support;
 
 use quasar_frame::{Gpu, OffscreenTarget};
+use quasar_math::{Affine3A, Vec3};
+use quasar_particles::{Particle, ParticleEffect};
 use quasar_render_3d::*;
+use std::sync::Arc;
 use support::upload_color;
 use vulkanic_gal::TextureView;
 
@@ -546,34 +549,27 @@ fn soft_particles_fade_where_they_meet_geometry() {
         model: Mat4::IDENTITY,
         material: black,
     }];
-    let settings = ParticleSettings {
-        gravity: [0.; 3],
-        drag: 0.,
-        blend: BlendMode::Additive,
-    };
+    // One large puff just in front of the wall.
+    let effect = Arc::new(ParticleEffect {
+        size: [1.5; 2],
+        glow: true,
+        colors: vec![[1.0; 4]],
+        ..Default::default()
+    });
     let view = Mat4::look_at([0., 0., 3.], [0., 0., 0.], [0., 1., 0.]).unwrap();
     let projection = Mat4::perspective(1., 1., 0.1, 100.).unwrap();
     let cam = ParticleCamera::from_view(view, projection);
     let camera = front_camera();
     let mut brightness = Vec::new();
     for soft in [0., 1.5] {
-        let mut particles = ParticleSystem::new(&bench.gpu, 4, settings, 1).unwrap();
+        let mut particles = ParticleSystem::new(&bench.gpu, effect.clone(), 4).unwrap();
         particles.set_soft_distance(soft).unwrap();
-        // One large puff just in front of the wall.
-        particles
-            .emit(&ParticleBurst {
-                count: 1,
-                position: [0., 0., -0.9],
-                speed: [0., 0.],
-                life: [5., 5.],
-                size: [1.5, 1.5],
-                color_start: [1., 1., 1., 1.],
-                color_end: [1., 1., 1., 1.],
-                ..ParticleBurst::default()
-            })
-            .unwrap();
+        particles.emit([Particle::still(Vec3::new(0., 0., -0.9), 5.)]);
         let rgba = bench.render_with(camera, &draws, |gpu, scene| {
-            vec![particles.prepare(gpu, scene.target(), cam, 0.).unwrap()]
+            let step = particles.simulate(gpu, Vec3::ZERO, 0., 1).unwrap();
+            let space = Affine3A::IDENTITY;
+            let draw = particles.draw(gpu, scene.target(), cam, &space);
+            step.into_iter().chain(draw.unwrap()).collect()
         });
         brightness.push(pixel(&rgba, SIZE / 2, SIZE / 2)[0]);
     }
@@ -582,7 +578,7 @@ fn soft_particles_fade_where_they_meet_geometry() {
         brightness[1] < brightness[0] / 2,
         "soft fades near the wall: {brightness:?}"
     );
-    let mut particles = ParticleSystem::new(&bench.gpu, 4, settings, 1).unwrap();
+    let mut particles = ParticleSystem::new(&bench.gpu, effect, 4).unwrap();
     assert!(particles.set_soft_distance(-1.).is_err());
 }
 

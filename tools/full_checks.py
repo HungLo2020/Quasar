@@ -555,6 +555,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                 """
                     cargo test --locked -p quasar-voxel
                     cargo test --locked -p quasar-liquid
+                    cargo test --locked -p quasar-particles
                     cargo test --locked -p quasar-voxel --no-default-features
                     cargo test --locked -p quasar-voxel --all-features
                     cargo test --locked -p quasar-voxel-mesh
@@ -567,6 +568,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked --release -p voxel-blocks
                     cargo test --locked --release -p voxel-drift
                     cargo clippy --locked -p quasar-liquid --all-targets -- -D warnings
+                    cargo clippy --locked -p quasar-particles --all-targets -- -D warnings
                     cargo clippy --locked -p quasar-voxel --all-targets --all-features -- -D warnings
                     cargo clippy --locked -p quasar-voxel --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-voxel-mesh --all-targets --all-features -- -D warnings

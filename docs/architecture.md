@@ -62,10 +62,11 @@ library, not a pattern to follow.
 | `quasar-nav` | `Agent`, `AgentState` | Navigation meshes, flow fields | |
 | `quasar-animation` | `Animation`, `AnimationState` | State machines, blending by a value | |
 | `quasar-audio` | `Sound`, `SoundState`, `SoundListener` | Limiter, headphone sound, random variation | |
-| `quasar-render-3d` | `Mesh`, `Material`, `Light`, `Lighting3d`, `BouncedLight`, `ReflectionProbe`, `Look`, `ShaderPack`, `Sprite`, `Text`, `Camera` | Decals, volumetric fog, thousands of copies of a prop | `Particles`: a second simulation, on the processor. |
+| `quasar-render-3d` | `Mesh`, `Material`, `Light`, `Lighting3d`, `BouncedLight`, `ReflectionProbe`, `Look`, `ShaderPack`, `Sprite`, `Text`, `Camera` | Decals, volumetric fog, thousands of copies of a prop | |
 | `quasar-render-2d` | `Lighting2d`, `Light2d`, `BlocksLight` | Canvas, palettes, masks | |
 | `quasar-terrain` | `Terrain`, `Foliage`, `LoosePlant` | | |
 | `quasar-tilemap` | `TileMap`, `TileWorld`, `TileViewer` | | |
+| `quasar-particles` | `Particles` | | |
 | `quasar-liquid` | `InLiquid`, `Floats`; liquid tiles | Liquid in blocks | `Water`: waves and rivers |
 | `quasar-voxel`, `quasar-voxel-mesh`, `quasar-voxel-view`, `quasar-voxel-world`, `quasar-render-voxel` | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` | Smooth ground, cut edges | Some rules for light |
 | `quasar-ui` | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiTip`, `UiEffect`, `UiSlot`, `UiSlots`, `UiStacks` | Translated text, controls screen, docks, console | |
@@ -158,6 +159,11 @@ games own decision-making and movement. See [navigation](nav.md).
 `quasar-liquid` moves liquids through any grid of cells. `quasar-tilemap` and
 `quasar-voxel` lend it theirs; it knows neither. See
 [big 2D worlds](tile-worlds.md#water-lava-and-honey).
+
+`quasar-particles` says what particles look like and how they move. The
+standard renderer draws them as squares, and `ParticleSystem` of `quasar-render-3d`
+moves and draws very many of them on the graphics card by the same rules. See
+[particles](components.md#particles).
 
 `quasar-terrain` holds smooth landscapes and what grows on them, and picks what to
 draw how finely. It draws nothing and knows no entities. See
