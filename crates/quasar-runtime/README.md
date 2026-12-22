@@ -37,6 +37,8 @@ exactly one tick.
 
 `game_dir("scenes/main.scene.json", project)` finds the game's files: beside
 the program in a finished build, else in the source project.
+`main_scene(include_str!("../../quasar.toml"))` is the scene a game starts
+with, as its project file says.
 
 ## Server loops
 

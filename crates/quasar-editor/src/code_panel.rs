@@ -751,7 +751,7 @@ impl CodePanels {
                     let status = if ws.build_status.is_empty() {
                         match ws.error_count() {
                             (0, 0) => "No problems. Check looks for them".to_owned(),
-                            (e, w) => format!("{e} errors, {w} warnings"),
+                            (e, w) => format!("{}, {}", count(e, "error"), count(w, "warning")),
                         }
                     } else {
                         ws.build_status.clone()
@@ -2401,6 +2401,11 @@ fn diagnostics_at(diagnostics: &[crate::code::view::Diagnostic], at: Pos) -> Opt
         .collect::<Vec<_>>()
         .join("\n\n");
     Some(text)
+}
+
+/// "1 error", "2 errors".
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 #[cfg(test)]

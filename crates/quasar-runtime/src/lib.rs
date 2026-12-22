@@ -76,7 +76,7 @@ pub use clock::{
     Backlog, Clock, ClockMode, FramePlanner, FrameTime, SprintReport, TickPlan, TickPlanner,
     TimeSource,
 };
-pub use files::game_dir;
+pub use files::{game_dir, main_scene};
 pub use input::{ActionBindings, Input, VirtualInput};
 pub use jobs::{EngineJobs, JobsPlugin, split_workers};
 #[cfg(feature = "desktop")]

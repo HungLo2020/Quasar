@@ -17,7 +17,9 @@
 //! "ctrl+shift+b" = "brush.delete"
 //! "f9" = "camera.zoom factor=0.5"
 //! ```
+use crate::{ActionInfo, Editor};
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// The project file's name.
@@ -159,6 +161,61 @@ impl Project {
     }
 }
 
+/// Registers `project.main_scene`.
+pub fn install(editor: &mut Editor) -> Result<(), String> {
+    let info = ActionInfo {
+        name: "project.main_scene".into(),
+        description: "Makes a scene the one that the game starts with, in quasar.toml. \
+                      Without `scene`, the open one"
+            .into(),
+        args: json!({"type": "object", "properties": {
+            "scene": {"type": ["string", "null"], "description": "file in the project"}}}),
+        edits_scene: false,
+    };
+    editor.register_action(info, |editor, args| {
+        let root = editor.project_root().ok_or("no project is open")?;
+        let file = match args["scene"].as_str() {
+            Some(file) => root.join(file),
+            None => match &editor.state().scene_path {
+                Some(file) => file.clone(),
+                None => return Err("save the scene first: it has no file yet".into()),
+            },
+        };
+        set_main_scene(root, &file).map(Value::from)
+    })
+}
+
+/// Writes `scene` as `main_scene` in the project file in `root`, and keeps
+/// the rest of the file. Returns it as it is written there.
+fn set_main_scene(root: &Path, scene: &Path) -> Result<String, String> {
+    let full = |p: &Path| {
+        p.canonicalize()
+            .map_err(|e| format!("{}: {e}", p.display()))
+    };
+    let (base, scene) = (full(root)?, full(scene)?);
+    let inside = scene.strip_prefix(&base).map_err(|_| {
+        let (scene, base) = (scene.display(), base.display());
+        format!("{scene} is not in the project ({base})")
+    })?;
+    let parts: Vec<_> = inside.iter().map(|p| p.to_string_lossy()).collect();
+    let name = parts.join("/");
+    let path = root.join(PROJECT_FILE);
+    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let text = std::fs::read_to_string(&path).map_err(|e| failed(&e))?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| failed(&e))?;
+    let mut value = toml_edit::Value::from(name.as_str());
+    match doc.get_mut("main_scene").and_then(|v| v.as_value_mut()) {
+        Some(old) => {
+            // With the comment behind it.
+            *value.decor_mut() = old.decor().clone();
+            *old = value;
+        }
+        None => doc["main_scene"] = toml_edit::Item::Value(value),
+    }
+    std::fs::write(&path, doc.to_string()).map_err(|e| failed(&e))?;
+    Ok(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +239,30 @@ mod tests {
             ("x", PathBuf::from("/g/a.scene.json"))
         );
         assert!(Project::from_toml(Path::new("/g"), "colour = 1").is_err());
+    }
+
+    #[test]
+    fn another_scene_can_be_the_first_and_the_file_stays_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join(PROJECT_FILE);
+        let title = root.join("scenes/menus/title.scene.json");
+        std::fs::create_dir_all(title.parent().unwrap()).unwrap();
+        std::fs::write(&title, "{}").unwrap();
+        let before =
+            "# My game.\nname = \"x\"\nmain_scene = \"a.scene.json\" # first\n[shortcuts]\n";
+        std::fs::write(&file, before).unwrap();
+        set_main_scene(root, &title).unwrap();
+        let now = "scenes/menus/title.scene.json";
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text, before.replace("a.scene.json", now));
+        // One that names none gets the line above its tables.
+        std::fs::write(&file, "name = \"x\"\n\n[shortcuts]\n").unwrap();
+        set_main_scene(root, &title).unwrap();
+        assert_eq!(Project::load(root).unwrap().main_scene, Path::new(now));
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        let refused = set_main_scene(root, outside.path()).unwrap_err();
+        assert!(refused.contains("not in the project"), "{refused}");
     }
 
     #[test]

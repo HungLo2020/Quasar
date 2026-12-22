@@ -135,11 +135,18 @@ The project's `Cargo.toml` optimizes Quasar lightly in dev builds, and what
 costs the most while playing (physics, vector math, pictures) fully. `cargo
 run --release` has everything at full speed.
 
+### The first scene
+
+`main_scene` in `quasar.toml` is the scene that the game starts with, and the
+one that the editor opens first. File > Start the game with this scene (the
+action `project.main_scene {scene?}`) makes it the open one. The game builds
+the line in with `quasar::runtime::main_scene`, so nothing else has to change.
+
 ### Finished builds
 
 `cargo editor build [--out DIR]` (File > Build finished game, or the action
 `build.game {out?, wait?}`) runs `cargo build --release` and puts the
-program in `dist/` with the asset folder and the main scene's folder beside
+program in `dist/` with the asset folder and the folder of scenes beside
 it. That folder runs from anywhere and holds no trace of the editor. By
 hand it is the same two steps:
 
