@@ -10,6 +10,8 @@ One component turns a 3D scene from the classic, simpler look into one that is l
 commands.spawn(Lighting3d::default());
 ```
 
+In the editor it is **Add > Realistic light**.
+
 Now
 
 * metal looks like metal and plastic like plastic, and polished things mirror what is around them;

@@ -3,6 +3,7 @@ use crate::schema::Schema;
 use quasar_scene::{AssetResolver, Instance, Node, Scene, SceneError, asset_refs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// One scene edit. The editor shell, the command line and remote control
@@ -29,6 +30,16 @@ pub enum EditCommand {
         #[serde(default)]
         parent: Option<String>,
     },
+    /// Puts a node, with everything under it, right before the node `before`
+    /// in the document, or (`None`) after everything else under its parent.
+    /// Nodes of one parent are listed in this order.
+    Order {
+        id: String,
+        #[serde(default)]
+        before: Option<String>,
+    },
+    /// Gives a node another ID. The nodes under it stay under it.
+    SetId { id: String, to: String },
     /// Sets a node's display name.
     Rename { id: String, name: String },
     /// Adds or replaces a whole component.
@@ -87,6 +98,11 @@ impl EditCommand {
                 Some(p) => format!("Move {id} under {p}"),
                 None => format!("Move {id} to the top level"),
             },
+            Self::Order { id, before } => match before {
+                Some(other) => format!("Put {id} before {other}"),
+                None => format!("Put {id} last"),
+            },
+            Self::SetId { id, to } => format!("Rename {id} to {to}"),
             Self::Rename { id, name } => format!("Rename {id} to \"{name}\""),
             Self::SetComponent { id, component, .. } => format!("Set {component} on {id}"),
             Self::RemoveComponent { id, component } => format!("Remove {component} from {id}"),
@@ -204,6 +220,10 @@ enum Restore {
     Remove(usize),
     /// Put removed nodes back at their indices (ascending).
     Insert(Vec<(usize, Node)>),
+    /// Put every node back at the index it had.
+    Order(Vec<usize>),
+    /// Give the node at this index its ID back.
+    Id(usize, String),
     /// Put a node back as it was.
     Node(usize, Node),
     /// Put a metadata entry back.
@@ -389,6 +409,15 @@ impl EditSession {
                     self.scene.nodes.insert(index, node);
                 }
             }
+            Restore::Order(places) => {
+                let mut nodes: Vec<_> =
+                    places.into_iter().zip(self.scene.nodes.drain(..)).collect();
+                nodes.sort_unstable_by_key(|(place, _)| *place);
+                self.scene
+                    .nodes
+                    .extend(nodes.into_iter().map(|(_, node)| node));
+            }
+            Restore::Id(index, old) => self.set_id(index, old),
             Restore::Node(index, node) => self.scene.nodes[index] = node,
             Restore::Metadata(key, old) => match old {
                 Some(v) => {
@@ -407,6 +436,15 @@ impl EditSession {
             .iter()
             .position(|n| n.id == id)
             .ok_or_else(|| EditError::NoNode(id.to_owned()))
+    }
+
+    fn set_id(&mut self, index: usize, id: String) {
+        let old = std::mem::replace(&mut self.scene.nodes[index].id, id.clone());
+        for node in &mut self.scene.nodes {
+            if node.parent.as_ref() == Some(&old) {
+                node.parent = Some(id.clone());
+            }
+        }
     }
 
     fn check_component(&self, component: &str, value: &Value) -> Result<(), EditError> {
@@ -608,6 +646,50 @@ impl EditSession {
                     n.parent = parent;
                     Ok(())
                 })
+            }
+            EditCommand::Order { id, before } => {
+                self.structural = true;
+                let index = self.index(id)?;
+                let mut moved = crate::xform::below(&self.scene, id);
+                moved.push(id.clone());
+                let moved: BTreeSet<String> = moved.into_iter().collect();
+                let end = match before {
+                    Some(other) if moved.contains(other) => {
+                        let text = format!("'{id}' can't go before '{other}', which is in it");
+                        return Err(EditError::Invalid(text));
+                    }
+                    Some(other) => self.index(other)?,
+                    None => match self.scene.nodes[index].parent.clone() {
+                        Some(parent) => {
+                            let mut near = crate::xform::below(&self.scene, &parent);
+                            near.push(parent);
+                            let near: BTreeSet<String> = near.into_iter().collect();
+                            let last = self.scene.nodes.iter().rposition(|n| near.contains(&n.id));
+                            last.map_or(0, |last| last + 1)
+                        }
+                        None => self.scene.nodes.len(),
+                    },
+                };
+                let (mut head, mut block, mut tail) = (Vec::new(), Vec::new(), Vec::new());
+                for (i, node) in self.scene.nodes.drain(..).enumerate() {
+                    match (moved.contains(&node.id), i < end) {
+                        (true, _) => block.push((i, node)),
+                        (_, true) => head.push((i, node)),
+                        (_, false) => tail.push((i, node)),
+                    }
+                }
+                let (places, nodes) = head.into_iter().chain(block).chain(tail).unzip();
+                self.scene.nodes = nodes;
+                Ok(Restore::Order(places))
+            }
+            EditCommand::SetId { id, to } => {
+                self.structural = true;
+                let index = self.index(id)?;
+                if to.is_empty() || to.contains(['/', ':']) || self.scene.node(to).is_some() {
+                    return Err(EditError::BadId(to.clone()));
+                }
+                self.set_id(index, to.clone());
+                Ok(Restore::Id(index, id.clone()))
             }
             EditCommand::Rename { id, name } => {
                 let name = name.clone();

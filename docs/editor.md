@@ -212,7 +212,7 @@ Every change is an `EditCommand`, one JSON object:
 {"op":"set_instance","id":"crate","scene":"props/crate.scene.json"}
 ```
 
-Commands: `add_node`, `remove_node` (with its subtree), `reparent`,
+Commands: `add_node`, `remove_node` (with its subtree), `reparent`, `order`, `set_id`,
 `rename`, `set_component`, `remove_component`, `set_field`
 (`node:Component.field.path`), `set_instance` (prefab), `set_override`
 (prefab override `child:Component.field`), `set_metadata`.
@@ -275,7 +275,7 @@ toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
 
 | Panel | What it does |
 |---|---|
-| Scene | node tree with folding and a filter; `+ Node` adds a child of the selection; right-click for Duplicate, Delete, Hide, Lock, Focus |
+| Scene | the nodes as a tree with a filter, and **Add** for new things (see [The scene tree](#the-scene-tree) below) |
 | Viewport | the scene as the game draws it, with a grid, gizmos and icons for what can't be seen (see [The viewport](#the-viewport) below) |
 | Inspector | the primary selection's name and components as a property grid (vectors, colours, numbers, text, assets, enums as dropdowns; rotations as Euler degrees). Leaving a field applies what was typed, Esc drops it;, every field of each component with defaults filled in for fields the scene file leaves out; **Add component** opens a menu of the components the node doesn't have yet; remove component |
 | Assets | the asset folder as tiles with thumbnails of pictures: double-click a folder to enter it, or a model, picture or scene to add it to the scene; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and Find uses (see Assets below) |
@@ -284,11 +284,43 @@ toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
 | Profiler | window frame times, how many frames drew, and the latest actions with their times |
 | Memory | heap in use and at peak, allocation count, scene size, undo depth |
 
-Shortcuts: Ctrl+Z, Ctrl+Shift+Z (or Ctrl+Y), Ctrl+O (open a scene), Ctrl+S, Ctrl+D, Ctrl+A,
-Delete, Esc, W / E / R (gizmo mode), F (focus), End (drop to the floor),
+Shortcuts: Ctrl+Z, Ctrl+Shift+Z (or Ctrl+Y), Ctrl+O (open a scene), Ctrl+S, Ctrl+A,
+Ctrl+C / X / V / D (copy, cut, paste, duplicate), Delete, F2 (rename), Shift+A (add), Esc, W / E / R (gizmo mode), F (focus), End (drop to the floor),
 Num 1 / 3 / 7 (views from the front, right and top), F5 to F8 (play controls),
 Ctrl+Shift+P or F1 (command palette). Your own bindings come first (see
 below).
+
+### The scene tree
+
+- **Add** (or Shift+A) lists things that work as they are: shapes, a camera,
+  lights, a sky, a floor and walls to stand on, a crate that falls, a
+  character, a trigger area, particles, sounds. Type to search, choose with
+  the arrow keys and Enter. The new thing stands on what is in the middle of
+  the view. **Add inside** (Ctrl+Shift+A, or right-click) puts it into the
+  selected node.
+- **Select** with a click; Shift takes all rows up to there, Ctrl adds and
+  removes one. A double-click looks at the node. The arrow folds.
+- **Drag** rows to rearrange them: onto a row goes into it, between two rows
+  goes there. Nodes stay where they are in the world.
+- **F2** changes a node's ID in place. Fields that still have the old one are
+  named in the status line; code that looks for it has to be changed by hand.
+- **Copy, cut and paste** work between scenes and projects: the clipboard holds
+  the nodes as the same JSON as in a scene file. Copies of `coin1` are called
+  `coin2`, `coin3` and so on.
+- Hidden and locked nodes have an icon at the end of their row; click it to
+  show or unlock them.
+
+The Add list is only a start. What it adds is a node with ordinary components
+and stays as it is, and you can change or remove any of them.
+
+| Action | What it does |
+|---|---|
+| `node.kinds` | the ready-made things, with their components |
+| `node.add {kind, at?, parent?, id?}` | adds one, standing on `at` in the world |
+| `node.reparent {ids?, parent, before?, keep_local?}` | moves nodes in the tree |
+| `node.rename {id, to}` | gives a node another ID; `mentions` in the answer are fields with the old one |
+| `node.copy {ids?}`, `node.paste {nodes?, parent?}` | copies nodes, as JSON |
+| `node.duplicate {ids?}` | puts copies right after the originals |
 
 ### The viewport
 

@@ -1393,11 +1393,11 @@ impl CodePanels {
         }
     }
 
-    fn clipboard_get(&self) -> Option<String> {
+    pub(crate) fn clipboard_get(&self) -> Option<String> {
         self.clipboard.as_ref().and_then(|c| c.lock().ok()?.get())
     }
 
-    fn clipboard_set(&self, text: String) {
+    pub(crate) fn clipboard_set(&self, text: String) {
         if let Some(c) = &self.clipboard
             && let Ok(mut c) = c.lock()
         {

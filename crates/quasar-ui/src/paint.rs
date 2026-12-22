@@ -259,7 +259,7 @@ impl Ui {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn text(
+    pub(crate) fn text(
         &self,
         out: &mut Vec<PaintCommand>,
         x: f32,
@@ -422,7 +422,7 @@ impl Ui {
                     fill_rounded(out, rect, fill, paint.radius * scale);
                 }
                 let text = self.resolve_text(text);
-                let color = if node.enabled {
+                let color = if node.enabled || paint.text.a == 0 {
                     paint.text
                 } else {
                     theme.disabled
@@ -881,9 +881,16 @@ impl Ui {
                             color: theme.selection,
                         });
                     }
+                    let text = self.resolve_text(item);
+                    let chosen = index == *selected;
+                    if self.paint_list_row(
+                        out, node, row_rect, index, text, chosen, font, measure, paint.text,
+                    ) {
+                        continue;
+                    }
                     let shown = crate::shorten_text(
                         measure,
-                        self.resolve_text(item),
+                        text,
                         TextStyle::Body,
                         font,
                         rect.width - padding * 2.0,
@@ -898,6 +905,7 @@ impl Ui {
                         paint.text,
                     );
                 }
+                self.paint_list_drop(out, node, rect, *scroll);
                 if node.state.focus_t > 0.01 {
                     focus(out, theme.focus);
                 }

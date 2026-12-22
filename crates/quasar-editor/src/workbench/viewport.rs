@@ -182,6 +182,31 @@ impl Workbench {
         out
     }
 
+    /// Where a new thing goes: on what is in the middle of the view. Things
+    /// that are everywhere go to the middle of the world.
+    pub(super) fn middle(&self, editor: &Editor, kind: &crate::kinds::Kind) -> Option<[f32; 3]> {
+        if kind.anywhere() {
+            return None;
+        }
+        let view = self.view(editor)?;
+        let r = view.rect;
+        let p = [r.x + r.width / 2.0, r.y + r.height / 2.0];
+        if view.mode == ViewMode::TwoD {
+            return view::ground_point(&view, p);
+        }
+        let ray = view.ray(p);
+        let world = self.world(editor);
+        let near = crate::xform::length(crate::xform::sub(view.target, ray.0)) * 3.0;
+        let hit = marks::meets(editor, &world, ray, &editor.state().hidden)
+            .map(|(far, _)| crate::xform::add(ray.0, crate::xform::mul(ray.1, far)))
+            .or_else(|| view::ground_point(&view, p))
+            .filter(|at| crate::xform::length(crate::xform::sub(*at, ray.0)) <= near);
+        let [x, y, z] = hit.unwrap_or(view.target);
+        // Tidy numbers are easier to go on with.
+        let tidy = |v: f32| (v * 4.0).round() / 4.0;
+        Some([tidy(x), (y * 1000.0).round() / 1000.0, tidy(z)])
+    }
+
     /// Where an asset let go at `p` goes: on what is there, standing on it
     /// in 3D, or else on the ground.
     pub(super) fn landing(

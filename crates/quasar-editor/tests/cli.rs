@@ -40,7 +40,7 @@ fn run_performs_an_action_script_and_saves() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = std::fs::read_to_string(&out_path).unwrap();
-    assert!(text.contains("\"torch_copy\""), "{text}");
+    assert!(text.contains("\"torch2\""), "{text}");
     // A refused action fails the run and writes nothing.
     std::fs::write(
         &script,

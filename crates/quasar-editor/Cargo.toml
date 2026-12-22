@@ -69,6 +69,7 @@ gui = [
     "dep:quasar-render-2d",
     "quasar-render-2d/png",
     "dep:vulkanic-gal",
+    "quasar-ui/icons",
     "quasar-ui/input",
     "quasar-ui/render2d",
     "quasar-ui/viewport-gpu",

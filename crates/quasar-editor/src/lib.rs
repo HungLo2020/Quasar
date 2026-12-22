@@ -50,6 +50,7 @@ pub mod form;
 pub mod gui;
 pub mod inspect;
 pub mod keys;
+pub mod kinds;
 #[cfg(feature = "gui")]
 pub mod launcher;
 pub mod marks;

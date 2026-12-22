@@ -1,6 +1,8 @@
 //! The editor without a window: the scene session, the editor state and
 //! every action. The window, the command line, action scripts and remote
 //! control all drive an [`Editor`] through [`Editor::perform`].
+mod nodes;
+
 use crate::Placeable;
 use crate::action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog};
 use crate::command::{EditCommand, EditSession};
@@ -165,6 +167,8 @@ pub struct Editor {
     plugins: Plugins,
     stats: crate::stats::EditorStats,
     shapes: crate::shapes::Shapes,
+    /// What `node.copy` copied.
+    copied: Vec<quasar_scene::Node>,
     /// State kept by built-in subsystems and plugins, one value per type
     /// (the code editor's open files, terminals).
     extensions: BTreeMap<std::any::TypeId, Box<dyn std::any::Any + Send>>,
@@ -228,6 +232,7 @@ impl Editor {
             plugins: Plugins::default(),
             stats: Default::default(),
             shapes: Default::default(),
+            copied: Vec::new(),
             extensions: BTreeMap::new(),
             scene_autosaved: None,
             scene_recovery: None,
@@ -1489,78 +1494,13 @@ impl Editor {
                     .collect();
                 self.edit(commands)
             }
-            A::NodeDuplicate { ids } => {
-                let ids = self.ids(ids)?;
-                let roots = self.roots_of(&ids);
-                let scene = self.scene().clone();
-                let mut map: BTreeMap<String, String> = BTreeMap::new();
-                let mut commands = Vec::new();
-                let mut copies = Vec::new();
-                for root in &roots {
-                    // The subtree in document order.
-                    let mut members = vec![root.clone()];
-                    for n in &scene.nodes {
-                        if n.parent.as_ref().is_some_and(|p| members.contains(p))
-                            && !members.contains(&n.id)
-                        {
-                            members.push(n.id.clone());
-                        }
-                    }
-                    for n in scene.nodes.iter().filter(|n| members.contains(&n.id)) {
-                        let taken: Vec<String> = map.values().cloned().collect();
-                        let new_id = self.unused_id(&format!("{}_copy", n.id), &taken);
-                        let parent = if n.id == *root {
-                            n.parent.clone()
-                        } else {
-                            n.parent.as_ref().and_then(|p| map.get(p).cloned())
-                        };
-                        map.insert(n.id.clone(), new_id.clone());
-                        if n.id == *root {
-                            copies.push(new_id.clone());
-                        }
-                        commands.push(EditCommand::AddNode {
-                            id: new_id.clone(),
-                            parent,
-                            name: n.name.clone(),
-                        });
-                        for (component, value) in &n.components {
-                            commands.push(EditCommand::SetComponent {
-                                id: new_id.clone(),
-                                component: component.clone(),
-                                value: value.clone(),
-                            });
-                        }
-                        if let Some(instance) = &n.instance {
-                            commands.push(EditCommand::SetInstance {
-                                id: new_id.clone(),
-                                scene: Some(instance.scene.clone()),
-                            });
-                            for (key, value) in &instance.overrides {
-                                commands.push(EditCommand::SetOverride {
-                                    id: new_id.clone(),
-                                    key: key.clone(),
-                                    value: Some(value.clone()),
-                                });
-                            }
-                        }
-                    }
-                }
-                self.edit(commands)?;
-                self.state.selection = copies.clone();
-                Ok(json!({"ids": copies, "revision": self.session.revision()}))
-            }
-            A::NodeReparent { ids, parent } => {
-                let ids = self.ids(ids)?;
-                let commands = self
-                    .roots_of(&ids)
-                    .into_iter()
-                    .map(|id| EditCommand::Reparent {
-                        id,
-                        parent: parent.clone(),
-                    })
-                    .collect();
-                self.edit(commands)
-            }
+            A::NodeAdd { .. }
+            | A::NodeKinds {}
+            | A::NodeRename { .. }
+            | A::NodeCopy { .. }
+            | A::NodePaste { .. }
+            | A::NodeDuplicate { .. }
+            | A::NodeReparent { .. } => self.arrange(action),
             A::Translate { ref ids, .. } | A::Rotate { ref ids, .. } | A::Scale { ref ids, .. } => {
                 self.transform_edit(ids.clone(), |_, _, x, parent| {
                     action.transform(x, parent);

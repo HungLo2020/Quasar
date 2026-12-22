@@ -1,0 +1,196 @@
+//! Ready-made things to add to a scene: a cube, a lamp, a crate that falls,
+//! a character. The list is [`KINDS`]; `node.add` adds one, and the window's
+//! **+ Add** shows them.
+//!
+//! A kind is only a node with components. What is added stays as it is when
+//! the list changes, and needs nothing of the editor.
+use crate::schema::Schema;
+use crate::xform::TRANSFORM;
+use quasar_scene::Node;
+use serde_json::{Map, Value, json};
+
+/// A thing that can be added to a scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind {
+    /// The heading it is listed under.
+    pub group: &'static str,
+    /// What `node.add` calls it, and what new nodes are named after.
+    pub id: &'static str,
+    /// What people read.
+    pub name: &'static str,
+    pub about: &'static str,
+    /// Its components in JSON. Fields left out have their defaults; the
+    /// place in `Transform` is from the spot where it is put.
+    components: &'static str,
+}
+
+/// Everything there is to add, in the order of the menu. A kind that the
+/// project has no component for isn't offered.
+#[rustfmt::skip]
+pub const KINDS: &[Kind] = &[
+    kind("Basics", "node", "Empty node", "holds other nodes together, or your own components",
+        r#"{"Transform": {}}"#),
+    kind("Basics", "camera", "Camera", "what the player sees",
+        r#"{"Transform": {"translation": [0, 2, 6]}, "Camera": {}}"#),
+    kind("Shapes", "cube", "Cube", "a box",
+        r#"{"Transform": {}, "Mesh": {"shape": "cube"}}"#),
+    kind("Shapes", "ball", "Ball", "a sphere",
+        r#"{"Transform": {}, "Mesh": {"shape": "sphere"}}"#),
+    kind("Shapes", "cylinder", "Cylinder", "a post, a pillar or a wheel",
+        r#"{"Transform": {}, "Mesh": {"shape": "cylinder"}}"#),
+    kind("Shapes", "sign", "Text", "words in the world",
+        r#"{"Transform": {}, "Text": {"text": "Text"}}"#),
+    kind("Lights and sky", "sun", "Sun", "light from one direction, with shadows",
+        r#"{"Transform": {"translation": [0, 5, 0], "rotation": [-0.403, -0.273, -0.127, 0.864]},
+            "Light": {"kind": "directional"}}"#),
+    kind("Lights and sky", "lamp", "Lamp", "light all around it",
+        r#"{"Transform": {"translation": [0, 2, 0]}, "Light": {"kind": "point"}}"#),
+    kind("Lights and sky", "spotlight", "Spotlight", "a cone of light",
+        r#"{"Transform": {"translation": [0, 4, 0], "rotation": [-0.7071068, 0, 0, 0.7071068]},
+            "Light": {"kind": "spot"}}"#),
+    kind("Lights and sky", "sky", "Sky", "a sky with clouds",
+        r#"{"Transform": {}, "Sky": {}}"#),
+    kind("Lights and sky", "lighting", "Realistic light", "makes metal, reflections and light look real in the whole scene",
+        r#"{"Transform": {}, "Lighting3d": {}}"#),
+    kind("Physics", "floor", "Floor", "a flat ground to stand on",
+        r#"{"Transform": {"scale": [20, 1, 20]}, "Mesh": {"shape": "plane", "color": [0.35, 0.4, 0.36, 1]},
+            "Collider": {}}"#),
+    kind("Physics", "wall", "Wall", "solid, and stays where it is",
+        r#"{"Transform": {"scale": [4, 2.5, 0.25]}, "Mesh": {"shape": "cube"}, "Collider": {}}"#),
+    kind("Physics", "crate", "Crate", "falls and can be pushed",
+        r#"{"Transform": {}, "Mesh": {"shape": "cube", "color": [0.72, 0.5, 0.3, 1]}, "Collider": {},
+            "Body": {}}"#),
+    kind("Physics", "character", "Character", "walks, jumps and climbs when your code says so",
+        r#"{"Transform": {"scale": [0.8, 1.8, 0.8]}, "Mesh": {"shape": "cylinder", "color": [0.35, 0.6, 1, 1]},
+            "Collider": {"shape": {"kind": "capsule", "radius": 0.5, "height": 1}}, "Character": {}}"#),
+    kind("Physics", "trigger", "Trigger area", "notices what is in it (Touching), and stops nothing",
+        r#"{"Transform": {"translation": [0, 1, 0]},
+            "Collider": {"shape": {"kind": "box", "size": [2, 2, 2]}, "trigger": true}}"#),
+    kind("Effects", "particles", "Particles", "sparks, smoke or rain",
+        r#"{"Transform": {}, "Particles": {}}"#),
+    kind("Effects", "sound", "Sound", "heard from where it is",
+        r#"{"Transform": {"translation": [0, 1, 0]}, "Sound": {"reach": 12}}"#),
+    kind("Effects", "water", "Water", "a sea without an end",
+        r#"{"Transform": {}, "Water": {}}"#),
+];
+
+const fn kind(
+    group: &'static str,
+    id: &'static str,
+    name: &'static str,
+    about: &'static str,
+    components: &'static str,
+) -> Kind {
+    Kind {
+        group,
+        id,
+        name,
+        about,
+        components,
+    }
+}
+
+impl Kind {
+    pub fn components(&self) -> Map<String, Value> {
+        serde_json::from_str(self.components).expect("a test reads every kind")
+    }
+
+    /// A node of this kind, as the icons and shapes know it.
+    pub fn node(&self) -> Node {
+        Node {
+            id: self.id.into(),
+            components: self.components().into_iter().collect(),
+            ..Node::default()
+        }
+    }
+
+    /// Whether it doesn't matter where it is, or it is best in the middle of
+    /// the world.
+    pub(crate) fn anywhere(&self) -> bool {
+        matches!(
+            self.id,
+            "node" | "sun" | "sky" | "lighting" | "floor" | "water"
+        )
+    }
+
+    /// Whether the project has all its components.
+    pub fn fits(&self, schema: &dyn Schema) -> bool {
+        self.components().keys().all(|name| schema.known(name))
+    }
+}
+
+pub fn find(id: &str) -> Option<&'static Kind> {
+    KINDS.iter().find(|k| k.id == id)
+}
+
+/// The kinds for a project whose name, heading or description has `text` in
+/// it, the ones that start with it first.
+pub fn matching(schema: &dyn Schema, text: &str) -> Vec<&'static Kind> {
+    let text = text.trim().to_lowercase();
+    let score = |kind: &Kind| {
+        let name = kind.name.to_lowercase();
+        if name.starts_with(&text) || kind.id.starts_with(&text) {
+            Some(0)
+        } else if name.contains(&text) {
+            Some(1)
+        } else {
+            let more = [kind.group, kind.about];
+            let any = more.iter().any(|t| t.to_lowercase().contains(&text));
+            any.then_some(2)
+        }
+    };
+    let fitting = KINDS.iter().filter(|kind| kind.fits(schema));
+    let mut found: Vec<(u8, &Kind)> = fitting.filter_map(|k| Some((score(k)?, k))).collect();
+    found.sort_by_key(|(score, _)| *score);
+    found.into_iter().map(|(_, kind)| kind).collect()
+}
+
+/// `components` with the `Transform` that stands at `at`, `low` being the
+/// lowest point of the shape around it.
+pub(crate) fn placed(
+    mut components: Map<String, Value>,
+    at: [f32; 3],
+    low: f32,
+) -> Map<String, Value> {
+    if let Some(Value::Object(place)) = components.get_mut(TRANSFORM) {
+        let own: [f32; 3] = crate::xform::read_n(place.get("translation"), [0.0; 3]);
+        let spot = [at[0] + own[0], at[1] + own[1] - low, at[2] + own[2]];
+        let spot = spot.map(|v| (f64::from(v) * 1000.0).round() / 1000.0);
+        place.insert("translation".into(), json!(spot));
+    }
+    components
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DataSchema, OpenSchema};
+
+    #[test]
+    fn kinds_are_sound_and_only_offered_where_they_work() {
+        let mut ids: Vec<&str> = KINDS.iter().map(|k| k.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), KINDS.len());
+        for kind in KINDS {
+            assert!(kind.components().contains_key(TRANSFORM), "{}", kind.id);
+            assert!(kind.fits(&OpenSchema));
+        }
+        let mut schema = DataSchema::default();
+        schema.components.insert(TRANSFORM.into(), json!({}));
+        schema.components.insert("Light".into(), json!({}));
+        let all: Vec<&str> = matching(&schema, "").iter().map(|k| k.id).collect();
+        assert_eq!(all, ["node", "sun", "lamp", "spotlight"]);
+        assert_eq!(matching(&schema, "spot")[0].id, "spotlight");
+        assert_eq!(matching(&OpenSchema, "physics")[0].group, "Physics");
+    }
+
+    #[test]
+    fn things_stand_on_their_spot() {
+        let lamp = find("lamp").unwrap().components();
+        let lamp = placed(lamp, [1.0, 3.0, 0.0], 0.0);
+        assert_eq!(lamp[TRANSFORM]["translation"], json!([1.0, 5.0, 0.0]));
+        let cube = placed(find("cube").unwrap().components(), [0.0, 1.0, 0.0], -0.5);
+        assert_eq!(cube[TRANSFORM]["translation"], json!([0.0, 1.5, 0.0]));
+    }
+}
