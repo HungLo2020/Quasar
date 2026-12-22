@@ -68,6 +68,7 @@ impl<T> Files<T> {
     }
 
     /// Why files could not be used, by file.
+    #[cfg(any(feature = "particles", feature = "sprites"))]
     pub fn problems(&self) -> impl Iterator<Item = (&str, &str)> {
         self.files
             .iter()

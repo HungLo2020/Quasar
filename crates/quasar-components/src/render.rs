@@ -10,7 +10,9 @@
 use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::GlobalTransform;
 use crate::sprites::SpriteClip;
+use quasar_math::Vec3;
 
 /// How a [`Camera`] projects the world.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,6 +104,32 @@ impl Camera {
             },
             ..Self::default()
         }
+    }
+
+    /// Where a pixel of the picture looks from, and which way: from the
+    /// camera's `place`, for a window of `size` pixels.
+    pub fn ray(&self, place: &GlobalTransform, pixel: [f32; 2], size: [f32; 2]) -> (Vec3, Vec3) {
+        let across = 2.0 * pixel[0] / size[0].max(1.0) - 1.0;
+        let up = 1.0 - 2.0 * pixel[1] / size[1].max(1.0);
+        let shape = size[0].max(1.0) / size[1].max(1.0);
+        let (from, way) = match self.projection {
+            Projection::Perspective { fov_y, .. } => {
+                let half = (fov_y.to_radians() / 2.0).tan();
+                (
+                    Vec3::ZERO,
+                    Vec3::new(across * half * shape, up * half, -1.0),
+                )
+            }
+            Projection::Orthographic { height, .. } => {
+                let half = height / 2.0;
+                (
+                    Vec3::new(across * half * shape, up * half, 0.0),
+                    Vec3::NEG_Z,
+                )
+            }
+        };
+        let way = place.0.transform_vector3(way).normalize_or(Vec3::NEG_Z);
+        (place.0.transform_point3(from), way)
     }
 }
 

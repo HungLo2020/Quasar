@@ -8,6 +8,7 @@
 //! - `physics-2d`, `physics-3d`: `physics::PhysicsPlugin`
 //! - `sound` (heard with `sound-device`): `sound::SoundPlugin`
 //! - `navigation` (with a physics part): `navigation::NavigationPlugin`
+//! - `building` (with a physics part): `building::BuildPlugin`
 //! - `particles`: `particles::ParticlePlugin`, which the standard renderer
 //!   adds by itself
 //! - `sprites`: `sprites::SpritePlugin`, which the standard renderer adds by
@@ -16,7 +17,12 @@
 //!   add by themselves
 //! - `ui`: `ui::UiPlugin`, drawn by `quasar-render-graph`'s standard renderer
 
-#[cfg(any(feature = "particles", feature = "sprites"))]
+#[cfg(all(
+    feature = "building",
+    any(feature = "physics-2d", feature = "physics-3d")
+))]
+pub mod building;
+#[cfg(any(feature = "particles", feature = "sprites", feature = "building"))]
 mod files;
 #[cfg(all(
     feature = "navigation",

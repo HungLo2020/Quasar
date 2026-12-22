@@ -34,6 +34,7 @@
 //! and section updates.
 
 pub mod assets;
+pub mod building;
 pub mod items;
 pub mod look;
 pub mod motion;
@@ -51,6 +52,7 @@ pub mod transform;
 pub mod ui;
 
 pub use assets::AssetRoot;
+pub use building::{Piece, PieceKind, PieceKinds, Socket, Surface};
 pub use items::{DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems};
 pub use look::{Fog, Look, LookQuality, ToneCurve};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
@@ -115,6 +117,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<TileMap>()
             .register_component::<Particles>()
             .with_default::<Particles>()
+            .register_component::<Piece>()
+            .with_default::<Piece>()
             .register_component::<Inventory>()
             .with_default::<Inventory>()
             .register_component::<Look>()

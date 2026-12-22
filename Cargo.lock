@@ -3998,6 +3998,7 @@ dependencies = [
  "quasar-physics",
  "quasar-reflect",
  "quasar-runtime",
+ "quasar-scene",
  "quasar-text",
  "quasar-tilemap",
  "quasar-ui",
