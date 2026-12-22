@@ -43,7 +43,8 @@ feature reads it. The sound decoders for these formats come from
 
 | What for | Components |
 |---|---|
-| Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look` ([the standard renderer](render-graph.md#standard-renderer)) |
+| Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look`, `ShaderPack` ([the standard renderer](render-graph.md#standard-renderer)) |
+| Block worlds | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` |
 | Physics | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
 | Finding a way | `Agent` |
 | Items and building | `Inventory`, `Piece` |
@@ -201,6 +202,17 @@ The map's file stays as it is. `TileGrid::write_to` puts the changed tiles into
 a `Map` that can be saved. A file that is changed while the game runs is loaded
 again. More on the format: [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-tilemap/README.md).
 
+## Block worlds
+
+```json
+{ "id": "land", "components": {
+    "VoxelWorld": { "blocks": "blocks.toml", "terrain": "hills", "seed": 7 } } }
+```
+
+is a world of blocks without end, loaded around the camera, lit, solid and
+ready to dig in (feature `voxel-world`, plugin `VoxelPlugin`). Its own page
+shows everything: [Block worlds](block-worlds.md).
+
 ## Particles
 
 `Particles` lets out smoke, sparks, rain or magic where the entity is:
@@ -261,6 +273,11 @@ around it, so repeat what should stay the same.
 * `fog` has fog by distance (`start`, `end`), which also covers the background,
   and fog on the ground (`ground`, `ground_height`, `ground_falloff`).
 * `sun_rays` and `outline` are what they say.
+
+A `ShaderPack` draws the whole picture through a pack of shaders instead:
+`"ShaderPack": { "file": "packs/dusk/pipeline.json" }`. `buffers` and `options`
+change its settings, also while the game runs, and a changed file shows at once.
+See [Shader packs](render-graph.md#shader-packs-data-defined-pipelines).
 
 The usual values change nothing, and a scene without a `Look` is drawn as
 before at no cost. For slower computers, offer the `LookQuality` resource in the

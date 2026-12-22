@@ -1,7 +1,7 @@
 # quasar-systems
 
 What makes the components of `quasar-components` work in a game on
-`quasar-runtime`. `quasar-physics`, `quasar-nav`, `quasar-tilemap`,
+`quasar-runtime`. `quasar-physics`, `quasar-nav`, `quasar-tilemap`, `quasar-voxel-world`,
 `quasar-audio` and `quasar-ui` do the work and stay usable on their own, without entities; this crate joins them
 to a game's entities.
 
@@ -11,6 +11,8 @@ to a game's entities.
 | `navigation` (with a physics feature) | `navigation::NavigationPlugin`: `Agent` |
 | `building` (with a physics feature) | `building::BuildPlugin`: previews, snaps, places and removes the pieces of a `PieceKinds` |
 | `tilemap` | `tilemap::TileMapPlugin`: `TileMap`, whose tiles are in a `TileGrid`. Physics makes its solid tiles solid; the standard renderer draws it. |
+| `voxel` | `voxel::VoxelPlugin`: `VoxelWorld`, whose blocks are in a `Voxels`. Physics makes them solid; the standard renderer draws them. |
+| `voxel-tools` | the remote query `voxel.inspect`, and what the editor needs to edit block worlds |
 | `sprites` | `sprites::SpritePlugin`: plays the clips of sprite sheets and sends their `AnimationEvent`s. The standard renderer adds it and draws them. |
 | `particles` | `particles::ParticlePlugin`: `Particles`. The standard renderer adds and draws it. |
 | `sound`, `sound-device` | `sound::SoundPlugin`: `Sound`, heard on the computer's speakers with `sound-device` |
@@ -26,7 +28,7 @@ quasar-systems = { git = "https://github.com/HungLo2020/Quasar", features = ["ph
 ```
 
 Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate the
-features are `physics-2d`, `physics-3d`, `navigation`, `tilemap`, `sound` and `game-ui`
+features are `physics-2d`, `physics-3d`, `navigation`, `tilemap`, `voxel-world`, `sound` and `game-ui`
 (`quasar::systems`), and the names are in `quasar::prelude`.
 
 Guide: [Game components](../../docs/components.md). All crates: [docs/crates.md](../../docs/crates.md).

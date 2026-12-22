@@ -607,6 +607,8 @@ pub struct WorkbenchView {
     mono: Option<crate::mono::MonoFont>,
     /// Draws the code.
     code: quasar_text_view::TextViewPainter,
+    /// It draws a picture, not a window: nothing may be missing in it.
+    still: bool,
 }
 
 /// Longest side of a thumbnail texture.
@@ -657,6 +659,7 @@ impl WorkbenchView {
             mono: None,
             code: quasar_text_view::TextViewPainter::new(crate::code::fonts::shared())
                 .map_err(|e| quasar_frame::error(e.to_string()))?,
+            still: false,
         })
     }
 
@@ -831,6 +834,7 @@ impl WorkbenchView {
                 camera: crate::scene_view::camera_override(&view, target.size()),
                 world: &world,
                 ui: bench.ui_preview(),
+                wait: self.still,
             };
             // Without a game renderer the target only holds the solids,
             // drawn over the full grid, so the rest stays transparent.
@@ -842,6 +846,7 @@ impl WorkbenchView {
             if let Some(renderer) = layer.renderer.as_mut() {
                 commands.extend(renderer.render(gpu, target.target(), &frame)?);
                 bench.set_ui_view(renderer.ui());
+                bench.set_loading(renderer.is_loading());
             }
             if !solids.is_empty() {
                 let pass = match layer.solids.as_mut() {
@@ -999,7 +1004,10 @@ impl WorkbenchView {
                     // The game's frame, with a fainter grid over it.
                     Some((sprite, true)) => {
                         canvas.sprite(sprite);
-                        draw_view_paint(canvas, &fade(view.grid(), 0.3));
+                        draw_view_paint(
+                            canvas,
+                            &fade(crate::view::ground_grid(editor, &view), 0.3),
+                        );
                         // The game's UI is in front of the grid.
                         let area = quasar_ui::Rect::new(r.x, r.y, r.width, r.height);
                         for part in bench.ui_view().parts.iter().filter(|p| p.visible) {
@@ -1018,10 +1026,10 @@ impl WorkbenchView {
                     }
                     // Tools' solids only: they hide the grid behind them.
                     Some((sprite, false)) => {
-                        draw_view_paint(canvas, &view.grid());
+                        draw_view_paint(canvas, &crate::view::ground_grid(editor, &view));
                         canvas.sprite(sprite);
                     }
-                    None => draw_view_paint(canvas, &view.grid()),
+                    None => draw_view_paint(canvas, &crate::view::ground_grid(editor, &view)),
                 }
                 let world = bench.world(editor);
                 if let Some(p) = painter.as_mut() {
@@ -1115,6 +1123,7 @@ pub fn render_workbench(
     bench.prepare(editor, rect, 1.0, &measure);
     let mut view = WorkbenchView::new(&gpu, Some(text)).map_err(|e| e.to_string())?;
     view.set_mono(mono);
+    view.still = true;
     view.set_content(&gpu, content).map_err(|e| e.to_string())?;
     let report = target
         .render(&gpu, |gpu, t| view.commands(gpu, t, bench, editor))

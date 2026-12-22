@@ -23,6 +23,9 @@ use vulkanic_gal::{
     RenderPassDescriptor, StoreOp, TextureFormat, TextureUsages, TextureView,
 };
 
+/// The format of [`StandardPart::normals`].
+pub(super) const NORMALS: TextureFormat = TextureFormat::Rgba16Float;
+
 /// The steps of a frame, in the order they run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Step {
@@ -30,7 +33,8 @@ pub enum Step {
     /// Nothing is drawn yet, and there are no shadow maps yet.
     Prepare,
     /// Draw into the shadow maps ([`StepContext::shadow_maps`]). Runs only
-    /// when a light casts shadows and there is something to cast them.
+    /// when there are any and something casts shadows, and once more for
+    /// those that parts brought ([`StandardPart::shadow_maps`]).
     Shadows,
     /// Everything solid. Colour and depth start out cleared.
     Solid,
@@ -102,6 +106,9 @@ pub struct StepContext<'f> {
     pub shadows: Option<&'f ShadowBinding>,
     /// The maps to draw into in [`Step::Shadows`]; empty in other steps.
     pub shadow_maps: &'f [ShadowMap],
+    /// Where solid things write their normals beside their colour, if a part
+    /// asked for them ([`StandardPart::normals`]).
+    pub normals: Option<&'f TextureView>,
     /// The current colour and depth. In [`Step::Post`], for a part with
     /// its own [`StandardPart::scene_target`], that target.
     pub target: &'f RenderTarget,
@@ -168,6 +175,21 @@ pub trait StandardPart: Any {
         false
     }
 
+    /// Shadow maps of this part's own, for everything that casts shadows
+    /// to be drawn into. Called after [`Step::Prepare`]. The maps are
+    /// square; Quasar clears them.
+    fn shadow_maps(&self) -> Vec<ShadowMap> {
+        Vec::new()
+    }
+
+    /// A texture this part needs the world-space normals of solid things in
+    /// (`Rgba16Float`, as large as the frame, with an alpha of 1 where
+    /// there is one). The part clears it in [`Step::Prepare`]. Block worlds
+    /// write to it; models do not yet.
+    fn normals(&self) -> Option<TextureView> {
+        None
+    }
+
     /// The see-through things to draw this frame, in any order.
     fn see_through(&self, view: &SceneView) -> Vec<SeeThrough> {
         let _ = view;
@@ -193,6 +215,12 @@ pub trait StandardPart: Any {
     fn scene_target(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<Option<RenderTarget>> {
         let _ = ctx;
         Ok(None)
+    }
+
+    /// Whether something it should draw is still on its way.
+    /// [`screenshot`](super::screenshot) waits until nothing is.
+    fn is_loading(&self) -> bool {
+        false
     }
 
     /// What it could not draw and why, for people.
@@ -334,6 +362,8 @@ pub struct StandardFeature {
     registry: StandardParts,
     parts: Vec<Built>,
     shadows: shadows::Shadows,
+    /// For the maps that parts bring.
+    own_shadows: Vec<shadows::OwnMap>,
     /// For targets that come without a depth.
     depth: Option<vulkanic_gal::Texture>,
     problems: Vec<String>,
@@ -345,6 +375,7 @@ impl StandardFeature {
             registry: parts,
             parts: Vec::new(),
             shadows: shadows::Shadows::default(),
+            own_shadows: Vec::new(),
             depth: None,
             problems: Vec::new(),
         }
@@ -435,6 +466,10 @@ impl RenderFeature for StandardFeature {
         &self.problems
     }
 
+    fn is_loading(&self) -> bool {
+        self.parts.iter().any(|b| b.enabled && b.part.is_loading())
+    }
+
     fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {
         let gpu = ctx.gpu;
         self.sync(gpu)?;
@@ -453,16 +488,16 @@ impl RenderFeature for StandardFeature {
 
         // Targets nest: the first part's post step draws the last output.
         let mut targets = vec![output];
-        let mut own = vec![None; parts.len()];
+        let mut nested = vec![None; parts.len()];
         for (i, part) in parts.iter_mut().enumerate().rev() {
             let output = targets.last().expect("never empty");
-            let nested = FeatureContext {
+            let around = FeatureContext {
                 target: output,
                 ..*ctx
             };
-            if let Some(mut target) = part.scene_target(&nested)? {
+            if let Some(mut target) = part.scene_target(&around)? {
                 target.depth = target.depth.or_else(|| output.depth.clone());
-                own[i] = Some(targets.len());
+                nested[i] = Some(targets.len());
                 targets.push(target);
             }
         }
@@ -470,6 +505,7 @@ impl RenderFeature for StandardFeature {
 
         let mut commands = Vec::new();
         let mut stats = FeatureStats::default();
+        let mut normals: Option<TextureView> = None;
         macro_rules! step {
             ($target:expr, $output:expr, $shadows:expr, $maps:expr) => {
                 &mut StepContext {
@@ -480,6 +516,7 @@ impl RenderFeature for StandardFeature {
                     lights: &lights,
                     shadows: $shadows,
                     shadow_maps: $maps,
+                    normals: normals.as_ref(),
                     target: $target,
                     output: $output,
                     commands: &mut commands,
@@ -490,6 +527,8 @@ impl RenderFeature for StandardFeature {
         for part in &mut parts {
             part.draw(Step::Prepare, step!(&scene, &scene, None, &[]))?;
         }
+
+        normals = parts.iter().find_map(|p| p.normals());
 
         // Shadows: meshes through one pass, then parts with their own.
         let casters: Vec<ShadowCaster<'_>> =
@@ -515,6 +554,20 @@ impl RenderFeature for StandardFeature {
             drop(casters);
         }
         let shadows = binding.as_ref();
+        let own: Vec<ShadowMap> = parts.iter().flat_map(|p| p.shadow_maps()).collect();
+        self.own_shadows.resize_with(own.len(), Default::default);
+        for (map, state) in own.iter().zip(&mut self.own_shadows) {
+            let casters: Vec<ShadowCaster<'_>> =
+                parts.iter().flat_map(|p| p.shadow_casters()).collect();
+            let (work, draws) = state.prepare(gpu, map, &casters)?;
+            commands.extend(work);
+            stats.draws += draws;
+        }
+        if !own.is_empty() {
+            for part in parts.iter_mut().filter(|p| p.casts_shadows()) {
+                part.draw(Step::Shadows, step!(&scene, &scene, None, &own))?;
+            }
+        }
 
         commands.push(clear(gpu, &scene, view.clear));
         for part in &mut parts {
@@ -544,8 +597,8 @@ impl RenderFeature for StandardFeature {
             part.draw(Step::AfterSeeThrough, step!(&scene, &scene, shadows, &[]))?;
         }
         let mut current = targets.len() - 1;
-        for (part, own) in parts.iter_mut().zip(own) {
-            let (target, output) = match own {
+        for (part, nested) in parts.iter_mut().zip(nested) {
+            let (target, output) = match nested {
                 Some(at) => (at, at - 1),
                 None => (current, current),
             };
@@ -567,6 +620,9 @@ impl RenderFeature for StandardFeature {
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
         for mut built in self.parts.drain(..) {
             built.part.release(gpu)?;
+        }
+        for mut map in self.own_shadows.drain(..) {
+            map.release(gpu)?;
         }
         self.shadows.release(gpu)
     }

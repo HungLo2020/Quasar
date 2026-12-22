@@ -20,7 +20,9 @@ features from any renderer, from one extracted snapshot.
   the `Render` schedule composes it inline or on the submit thread.
 * `standard` (feature): `StandardRenderPlugin` draws the scene components
   with shadows, animated models and the on-screen UI, with no game code.
-  Games add their own drawing to its steps with `standard::StandardParts`.
+  Games add their own drawing to its steps with `standard::StandardParts`,
+  or replace any of them (`examples/own_step.rs`).
+* `voxel` (feature): the standard renderer draws `VoxelWorld`s too.
 
 ## Using it
 

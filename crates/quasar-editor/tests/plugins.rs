@@ -404,6 +404,15 @@ fn the_voxel_tool_turns_a_click_into_one_place_action() {
     act(&mut e, "tool.select", json!({"tool": "voxel.place"}));
     let mut p = Person::new(e);
     let v = p.at("viewport");
+    // Pointing at a place shows where the block will go.
+    let view = p.bench.view(&p.editor).unwrap();
+    let before = p.bench.tool_paint(&p.editor, &view).len();
+    p.frame(UiInput {
+        pointer: Some(v),
+        ..UiInput::default()
+    });
+    let edges = p.bench.tool_paint(&p.editor, &view).len() - before;
+    assert_eq!(edges, 24, "a box, each line with a rim");
     p.drag(v, v);
     let placed = p.performed.last().unwrap().clone();
     assert_eq!(placed.action, "voxel.place");

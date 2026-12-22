@@ -96,7 +96,9 @@ components = ["dep:quasar-components", "reflect"]
 # `navigation`, `building`, `sound`, `tilemap`, `sprites` and `game-ui`.
 systems = ["dep:quasar-systems", "components"]
 world = ["dep:quasar-world", "quasar-world/runtime", "components"]
-voxel-world = ["dep:quasar-voxel-world", "world", "voxel"]
+# Block worlds: the `VoxelWorld` component, what runs it, and with `render`
+# what draws it.
+voxel-world = ["dep:quasar-voxel-world", "quasar-voxel-world/live", "math", "world", "voxel", "systems", "quasar-systems/voxel-tools", "quasar-render-graph?/voxel", "quasar-editor?/voxel"]
 brush = ["dep:quasar-brush", "world"]
 bridge = ["dep:quasar-bridge", "world", "tools"]
 render-graph = ["dep:quasar-render-graph", "quasar-render-graph/runtime", "frame"]

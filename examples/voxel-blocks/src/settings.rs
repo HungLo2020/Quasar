@@ -10,6 +10,10 @@ pub struct Settings {
     /// Run the 20 Hz server simulation (mobs, ordered tick) on the runtime.
     pub server: bool,
     pub ticks: u64,
+    /// Another scene file than the game's own.
+    pub scene: Option<PathBuf>,
+    /// Where scripts and the editor may watch and control the game.
+    pub remote: Option<String>,
     pub seed: u64,
     pub width: u32,
     pub height: u32,
@@ -66,6 +70,8 @@ impl Default for Settings {
             headless: false,
             server: false,
             ticks: 600,
+            scene: None,
+            remote: None,
             seed: 0xb10c,
             width: 1280,
             height: 720,
@@ -156,6 +162,10 @@ impl Settings {
                 "--night" => settings.night = true,
                 "--benchmark" => settings.benchmark = true,
                 "--ticks" => settings.ticks = number(&mut arguments, "--ticks")?,
+                "--scene" => {
+                    settings.scene = Some(PathBuf::from(value(&mut arguments, "--scene")?))
+                }
+                "--remote" => settings.remote = Some(value(&mut arguments, "--remote")?),
                 "--seed" => settings.seed = number(&mut arguments, "--seed")?,
                 "--width" => settings.width = number(&mut arguments, "--width")?,
                 "--height" => settings.height = number(&mut arguments, "--height")?,
@@ -223,6 +233,9 @@ OPTIONS:
     --connect ADDR             Headless TCP client; --name player drives the player, others are bots
     --pack DIR                 Layer a data pack over the base blocks (repeatable)
     --ticks N                  Headless tick budget (default 600)
+    --scene FILE               Play another scene file (default: scenes/main.scene.json)
+    --remote ADDR              Let a script, an AI agent or the editor watch and control the
+                               game in the window, for example --remote 127.0.0.1:7777
     --seed N                   World seed
     --radius N                 View radius in chunks (default 8)
     --far N                    Far terrain LOD levels beyond the view radius (0-8, default 0)

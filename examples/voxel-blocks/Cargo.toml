@@ -10,37 +10,44 @@ publish.workspace = true
 default = ["desktop"]
 desktop = [
   "dep:quasar-window",
+  "dep:quasar-app",
+  "dep:quasar-profile",
+  "dep:quasar-tools",
   "quasar-app/desktop",
+  "quasar-runtime/desktop",
+  "quasar-render-graph/window",
+  "quasar-scene/tools",
+  "quasar-systems/voxel-tools",
   "quasar-window/diagnostics",
 ]
 
 [dependencies]
-quasar-app.workspace = true
+quasar-app = { workspace = true, optional = true }
+quasar-components.workspace = true
 quasar-config = { workspace = true, features = ["content", "toml"] }
 quasar-core.workspace = true
 quasar-ecs.workspace = true
 quasar-runtime.workspace = true
 quasar-sim.workspace = true
 quasar-diagnostics.workspace = true
-quasar-frame = { workspace = true, features = ["vulkan"] }
+quasar-frame = { workspace = true, features = ["vulkan", "png"] }
 quasar-input.workspace = true
 quasar-jobs.workspace = true
 quasar-memory = { workspace = true, features = ["counting-alloc"] }
 quasar-math.workspace = true
-quasar-profile = { workspace = true, features = ["json", "frame"] }
-quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }
-quasar-render-3d = { workspace = true, features = ["native"] }
-quasar-render-voxel = { workspace = true, features = ["vulkan"] }
-quasar-render-graph.workspace = true
+quasar-profile = { workspace = true, optional = true, features = ["json", "frame"] }
+quasar-reflect.workspace = true
+quasar-render-graph = { workspace = true, features = ["standard", "voxel"] }
+quasar-scene = { workspace = true, features = ["ecs"] }
+quasar-systems = { workspace = true, features = ["voxel"] }
+quasar-tools = { workspace = true, optional = true }
 quasar-voxel = { workspace = true, features = ["jobs"] }
 quasar-voxel-mesh = { workspace = true, features = ["jobs"] }
 quasar-voxel-view.workspace = true
-quasar-voxel-world.workspace = true
+quasar-voxel-world = { workspace = true, features = ["live"] }
 quasar-window = { workspace = true, optional = true }
 quasar-replicate.workspace = true
 serde.workspace = true
-png.workspace = true
-vulkanic-gal = { workspace = true, features = ["vulkan"] }
 
 [[bin]]
 name = "voxel-blocks"
@@ -50,6 +57,6 @@ path = "src/main.rs"
 quasar-test.workspace = true
 tempfile.workspace = true
 quasar-editor = { workspace = true, features = ["voxel", "gui"] }
-quasar-scene.workspace = true
+quasar-render-voxel = { workspace = true, features = ["vulkan"] }
 serde_json.workspace = true
 quasar-ui.workspace = true

@@ -358,8 +358,21 @@ impl BlockCatalog {
         orientation: Orientation,
         anchor: IVec3,
     ) -> Result<(), PlaceError> {
-        let cells = self.check_place(volume, ch, id, orientation, anchor)?;
-        for cell in cells {
+        self.check_place(volume, ch, id, orientation, anchor)?;
+        self.put(batch, ch, id, orientation, anchor);
+        Ok(())
+    }
+    /// Writes block `id` anchored at `anchor` over whatever is there. See
+    /// [`place`](Self::place) for one that looks first.
+    pub fn put(
+        &self,
+        batch: &mut EditBatch,
+        ch: BlockChannels,
+        id: u16,
+        orientation: Orientation,
+        anchor: IVec3,
+    ) {
+        for cell in self.footprint(id, orientation, anchor) {
             batch.set(ch.block, cell, id);
             batch.set(ch.orientation, cell, orientation.0);
             let part = if cell == anchor {
@@ -369,7 +382,6 @@ impl BlockCatalog {
             };
             batch.set(ch.part, cell, part);
         }
-        Ok(())
     }
     /// Appends the edits that remove the block occupying `cell` (all its
     /// footprint cells). Returns the removed block's anchor.

@@ -32,7 +32,7 @@ struct Frame {
     // rgb: fog colour, a: fog enabled (fog itself is applied from the
     // shared lighting header)
     fog_color: vec4<f32>,
-    // x: fog start, y: fog end, z: minimum light, w: reserved
+    // x: fog start, y: fog end, z: minimum light, w: undecoded colours
     fog_range: vec4<f32>,
 };
 
@@ -240,7 +240,10 @@ fn shade(in: VertexOutput, front: bool) -> vec4<f32> {
     var brightness = 1.0;
     if (frame.shading.y > 0.5) {
         let level = max(in.light.x, in.light.y * frame.shading.z);
-        brightness = mix(frame.fog_range.z, 1.0, level * level);
+        var light = level * level;
+        // Undecoded colours are lit as the eye sees it.
+        if (frame.fog_range.w > 0.5) { light = encode_srgb(vec3<f32>(light)).x; }
+        brightness = mix(frame.fog_range.z, 1.0, light);
     }
     let base = albedo.rgb * ao * brightness;
     var result = lit_color(base, n, n, in.position, frame.shading.w, frame.specular, true);

@@ -2,6 +2,7 @@
 use quasar_math::{Vec2, Vec3};
 use quasar_voxel::{BlockCatalog, BlockDef, FaceShape, Layer};
 use quasar_voxel_mesh::{ModelLibrary, ModelQuad, opaque_table};
+use quasar_voxel_world::live::{BlockSet, Tile, TileImage};
 
 /// Texture tile edge in texels.
 pub const TILE: u32 = 16;
@@ -540,6 +541,47 @@ impl Content {
             sculpted: true,
             ..Self::new()
         }
+    }
+    /// The blocks as the engine's block worlds take them.
+    pub fn block_set(&self) -> BlockSet {
+        let tiles = texture_layers()
+            .iter()
+            .zip(0..)
+            .map(|(pixels, layer)| Tile {
+                cutout: matches!(
+                    layer,
+                    tex::LEAVES
+                        | tex::TUFT
+                        | tex::TUFT_TALL
+                        | tex::FLOWER_RED
+                        | tex::FLOWER_YELLOW
+                        | tex::FLOWER_BLUE
+                ),
+                glow: match layer {
+                    tex::LAMP => [0.55, 0.42, 0.2],
+                    tex::LAMP_RED => [0.7, 0.12, 0.08],
+                    tex::LAMP_GREEN => [0.12, 0.6, 0.16],
+                    tex::LAMP_BLUE => [0.1, 0.25, 0.75],
+                    tex::ORE => [0.25, 0.9, 0.75],
+                    _ => [0.0; 3],
+                },
+                // Only the crystal flecks glow.
+                glow_mask: (layer == tex::ORE).then(|| {
+                    TileImage::Pixels(texture_layers().swap_remove(tex::ORE_GLOW as usize))
+                }),
+                ..Tile::new(TileImage::Pixels(pixels.clone()))
+            })
+            .collect();
+        let mut set = BlockSet::from_parts(self.catalog.clone(), self.library.clone(), tiles);
+        for block in 0..set.len() {
+            let (light, dims) = if self.showcase {
+                (self.light_colour[block], self.light_filter[block])
+            } else {
+                ([self.emission[block]; 3], [self.filter[block]; 3])
+            };
+            set.set_light(block as u16, light, dims);
+        }
+        set
     }
     pub fn name(&self, id: u16) -> &str {
         self.catalog.get(id).map_or("?", |d| d.name.as_str())

@@ -178,14 +178,19 @@ fn a_games_own_drawing_shares_the_depth_and_runs_every_step() {
         part.steps = seen.clone();
         Ok(Box::new(part))
     });
+    let mut names = parts.names();
+    if cfg!(feature = "voxel") {
+        assert_eq!(names.remove(0), "voxels");
+    }
     assert_eq!(
-        parts.names(),
+        names,
         [
             "tile maps",
             "objects",
             "sprites",
             "particles",
             "cubes",
+            "shader pack",
             "looks"
         ]
     );

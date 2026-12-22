@@ -24,7 +24,7 @@
 use crate::runtime::{Extracted, RenderGraphPlugin, RenderSetup};
 use crate::{CameraOverride, Composer};
 use quasar_components::render::{
-    Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Sprite, Text,
+    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Sprite, Text,
 };
 use quasar_components::{DrawnTransforms, GlobalTransform, MotionSystems, SmoothMotion};
 use quasar_ecs::prelude::*;
@@ -38,15 +38,19 @@ use std::sync::Arc;
 mod looks;
 mod models;
 mod objects;
+mod pack;
 mod particles;
 mod shadows;
 mod sprites;
 mod steps;
 mod tilemap;
 mod ui;
+#[cfg(feature = "voxel")]
+mod voxel;
 
 pub use looks::{LookFrame, extract_looks};
 pub use models::{Models, SceneModel};
+pub use pack::{PackFrame, extract_pack};
 pub use particles::{ParticleFrame, ParticleItem, extract_particles};
 pub use steps::{
     SceneView, SeeThrough, ShadowMap, StandardFeature, StandardPart, StandardParts, Step,
@@ -54,6 +58,10 @@ pub use steps::{
 };
 pub use tilemap::{TileMapFrame, TileMapItem, extract_tile_maps};
 pub use ui::{UI_ORDER, UiFeature, extract_ui};
+#[cfg(feature = "voxel")]
+pub use voxel::{
+    RunningVoxels, VoxelDrawStats, VoxelDrawing, VoxelFrame, VoxelItem, extract_voxels,
+};
 
 pub use quasar_components::AssetRoot;
 
@@ -231,6 +239,12 @@ pub fn extract_standard(
     out.insert(frame);
 }
 
+/// Most frames a screenshot takes to load everything.
+const LOADING_ROUNDS: usize = 1024;
+
+/// Where a scene without a camera is looked at from.
+const NO_CAMERA: Vec3 = Vec3::new(6.0, 5.0, 8.0);
+
 /// Draws `app`'s game as it is now, as RGBA pixels, without a window: for
 /// tests, tools and `--screenshot` options.
 pub fn screenshot(app: &mut App, size: (u32, u32)) -> Result<Vec<u8>, String> {
@@ -251,15 +265,39 @@ pub fn screenshot(app: &mut App, size: (u32, u32)) -> Result<Vec<u8>, String> {
         scale_factor: 1.0,
     });
     quasar_components::propagate_transforms(world);
-    world.insert_resource(Extracted::default());
-    world.run_schedule(Extract);
-    let snapshot = std::mem::take(&mut world.resource_mut::<Extracted>().0);
+    let preview = world.remove_resource::<PreviewEye>();
+    let mut rounds = 0;
+    let report = loop {
+        world.insert_resource(Extracted::default());
+        world.run_schedule(Extract);
+        let snapshot = std::mem::take(&mut world.resource_mut::<Extracted>().0);
+        // What the scene's own camera sees has to be there.
+        let camera = snapshot
+            .view()
+            .get::<StandardFrame>()
+            .and_then(|f| f.camera);
+        let position = camera.map_or(NO_CAMERA.to_array(), |c| {
+            [c.world[3][0], c.world[3][1], c.world[3][2]]
+        });
+        world.insert_resource(PreviewEye {
+            position,
+            wait: true,
+        });
+        let report = composer.render_offscreen(&gpu, &target, &snapshot.view());
+        rounds += 1;
+        if report.is_err() || !composer.is_loading() || rounds == LOADING_ROUNDS {
+            break report;
+        }
+    };
+    world.remove_resource::<PreviewEye>();
+    if let Some(preview) = preview {
+        world.insert_resource(preview);
+    }
     world.remove_resource::<WindowSize>();
     if let Some(window) = window {
         world.insert_resource(window);
     }
     world.insert_resource(smooth.unwrap_or_default());
-    let report = composer.render_offscreen(&gpu, &target, &snapshot.view());
     let report = report.map_err(text)?;
     composer.release(&gpu).map_err(text)?;
     target.release(&gpu).map_err(text)?;
@@ -275,6 +313,10 @@ const MAX_LIGHTS: usize = 32;
 /// Where Quasar's `objects` part is among the [`StandardParts`].
 pub const OBJECTS_ORDER: i32 = 0;
 
+/// Where the part `voxels` (feature `voxel`) is among the
+/// [`StandardParts`].
+#[cfg(feature = "voxel")]
+pub const VOXELS_ORDER: i32 = -20;
 /// Where Quasar's `looks` part is among the [`StandardParts`].
 pub const LOOKS_ORDER: i32 = 100;
 
@@ -322,7 +364,7 @@ impl Plugin for StandardRenderPlugin {
                         .after(MotionSystems)
                         .after(quasar_systems::tilemap::TileMapSystems),
                     extract_particles.after(quasar_systems::particles::ParticleSystems),
-                    extract_looks,
+                    (extract_looks, extract_pack),
                     extract_ui,
                 ),
             );
@@ -339,12 +381,32 @@ impl Plugin for StandardRenderPlugin {
             let part = objects::Objects::new(gpu, assets.clone(), models.clone())?;
             Ok(Box::new(part))
         });
+        #[cfg(feature = "voxel")]
+        {
+            let root = root.clone();
+            let drawing = VoxelDrawing::of(app.world_mut());
+            parts.add(VOXELS_ORDER, "voxels", move |_gpu| {
+                let part = voxel::VoxelWorlds::new(root.clone(), drawing.clone());
+                Ok(Box::new(part))
+            });
+            app.add_plugins(quasar_systems::voxel::VoxelPlugin)
+                .add_systems(
+                    Extract,
+                    extract_voxels
+                        .after(MotionSystems)
+                        .after(quasar_systems::voxel::VoxelSystems::Mesh),
+                );
+        }
         let assets = root.clone();
         parts.add(OBJECTS_ORDER + 1, "sprites", move |gpu| {
             Ok(Box::new(sprites::Sprites::new(gpu, assets.clone())?))
         });
         // Of what is equally far on one layer, sprites are in front of tiles
         // and particles in front of both.
+        let assets = root.clone();
+        parts.add(LOOKS_ORDER - 10, "shader pack", move |_| {
+            Ok(Box::new(pack::Pack::new(assets.clone())))
+        });
         parts.add(LOOKS_ORDER, "looks", |_| {
             Ok(Box::new(looks::Looks::default()))
         });
@@ -435,7 +497,7 @@ fn camera_view(
         };
     }
     // No camera: look at the origin from above and in front.
-    let eye = Vec3::new(6.0, 5.0, 8.0);
+    let eye = NO_CAMERA;
     let view = Mat4::look_at(eye.to_array(), [0.0; 3], [0.0, 1.0, 0.0])
         .map_or(GMat4::IDENTITY, Mat4::to_glam);
     SceneView {

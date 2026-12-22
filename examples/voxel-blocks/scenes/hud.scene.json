@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "name": "hud",
+  "nodes": [
+    {
+      "id": "info",
+      "components": {
+        "UiPlace": {"anchor": "top_left", "fill": [true, false], "margin": 6},
+        "UiPanel": {"color": [0.03, 0.04, 0.055, 0.6], "padding": 8, "gap": 2, "radius": 6}
+      }
+    },
+    {
+      "id": "keys",
+      "parent": "info",
+      "components": {
+        "UiLabel": {
+          "text": "WASD move   Space jump   F fly   left click dig   right click build   1-9 or wheel choose   N night   F11 full screen   Esc quit",
+          "size": 14,
+          "color": [0.92, 0.95, 0.98, 1]
+        }
+      }
+    },
+    {
+      "id": "numbers",
+      "name": "numbers",
+      "parent": "info",
+      "components": {"UiLabel": {"text": "", "size": 14, "color": [0.67, 0.75, 0.82, 1]}}
+    },
+    {
+      "id": "aim",
+      "name": "aim",
+      "parent": "info",
+      "components": {"UiLabel": {"text": "", "size": 14, "color": [1, 0.84, 0.47, 1]}}
+    },
+    {
+      "id": "cross",
+      "components": {
+        "UiPlace": {"anchor": "center", "size": [16, 2]},
+        "UiPanel": {"color": [0.94, 0.94, 0.94, 0.86], "padding": 0, "radius": 0}
+      }
+    },
+    {
+      "id": "cross-up",
+      "components": {
+        "UiPlace": {"anchor": "center", "size": [2, 16]},
+        "UiPanel": {"color": [0.94, 0.94, 0.94, 0.86], "padding": 0, "radius": 0}
+      }
+    },
+    {
+      "id": "hotbar",
+      "name": "hotbar",
+      "components": {
+        "UiPlace": {"anchor": "bottom", "margin": 12},
+        "UiPanel": {"layout": "row", "color": [0, 0, 0, 0], "padding": 0, "gap": 4}
+      }
+    }
+  ]
+}

@@ -1,9 +1,14 @@
 # Voxel Blocks
 
-A small block world built on Quasar's voxel stack with MattMC-style defaults:
-16³ chunks in 80-block columns, per-block models through the culled-model
-extractor, AO, block and sky light, and cutout and translucent layers. Block
-textures are procedural and the game is original. Edits stay in memory.
+A small block world, put together the way a large game on Quasar is: a
+scene file with a `VoxelWorld`, the engine's loop, loading, light, geometry and
+drawing, and only what is special about this game in code. The guide walks
+through it: [Block worlds](../../docs/block-worlds.md#putting-a-large-game-together).
+
+It has MattMC-style defaults: 16³ chunks in 80-block columns, per-block models
+with AO, block and sky light, and cutout and translucent layers. Block textures
+are procedural and the game is original. What the player builds stays in
+memory; what is built in the editor is saved in `assets/worlds`.
 
 ```sh
 cargo run --release -p voxel-blocks
@@ -14,6 +19,19 @@ cargo run --release -p voxel-blocks -- --headless --tall --travel --radius 32 --
 cargo run --release -p voxel-blocks -- --showcase --night
 cargo run --release -p voxel-blocks -- --headless --showcase --night --ticks 400 --screenshot /tmp/garden.png
 ```
+
+## Build in its world
+
+```sh
+cargo run --release -p voxel-blocks-editor
+```
+
+opens `scenes/main.scene.json` in the [editor](../../docs/editor.md), with this
+game's terrain and renderer. Press **Edit its blocks** on the node `world`, or run
+the action `voxel.open`; Play tries it out. `editor/tests/world.rs` builds
+something and finds it again in the game that runs without the editor.
+`--scene FILE` plays another scene, and `--remote ADDR` lets scripts, an AI agent
+or the editor watch and control the game in the window.
 
 ## Controls
 
@@ -82,22 +100,15 @@ recompute, the flow, draining and the vertex format, and the
 
 ## What it uses
 
-- `quasar-voxel`: a five-channel `Schema` (paletted blocks and orientation,
-  sparse multi-cell parts, nibble block and sky light). It also provides a
-  deterministic `VoxelSource`, `BlockCatalog` placement and removal through
-  `EditBatch`, DDA raycasts, and `Propagator` light with game
-  `PropagationRules`. Sky light falls without loss, leaves dim it, and lamps
-  emit. Edits relight incrementally with `Propagator::update`.
-- `quasar-voxel-view`: a `StreamingPlanner` loads whole columns around the
-  player (4 per tick, ahead of the view first). In the window their chunks
-  generate in the background (`quasar_voxel::GenerationQueue`), and
-  finished columns are lit within 3 ms per tick (`world::LOAD_BUDGET`). Per-chunk `Connectivity`
-  masks feed a `VisibilityGraph` traversal, which skips chunks hidden behind
-  terrain ("cave culling") through `VoxelRenderer::set_visible_chunks`.
-- `quasar-voxel-mesh`: `CulledModelExtractor` jobs on a `quasar-jobs` pool,
-  tracked by a `RemeshQueue` so stale results are dropped.
-- `quasar-render-voxel`: packed quads and model vertices in paged arenas, GPU
-  culling with multi-draw indirect, fog, an outline overlay and a 2D HUD.
+- `VoxelPlugin` runs the `VoxelWorld` of the scene: it loads whole columns
+  around the player, the ones ahead first, lights them within a time limit per
+  tick, and makes geometry in the background.
+- `StandardRenderPlugin` draws the blocks, the sky's fog and the hotbar, culls on
+  the GPU and leaves out chunks behind terrain ("cave culling").
+- `src/game.rs` is the game's plugin, with its systems. `src/world.rs` has its
+  rules: blocks made in code, the player, water and what a tick does.
+  `src/terrain.rs` makes the ground, and `src/showcase.rs` gives the world
+  channels, light and geometry of its own through `VoxelSetup`.
 
 Newly loaded columns fill their all-air chunks with sky light uniformly and
 seed only the cells whose light can still raise a neighbour: the bottom of
@@ -114,9 +125,10 @@ to about y 200. `--travel` flies straight ahead so terrain streams in every
 tick (headless runs then mesh in the background like the window). At
 radius 32 that is about 88,000 chunks and 33 million quads.
 `tests/editor_stress.rs` (ignored; run with `--release -- --ignored`) opens
-a full-height 48 x 384 x 48 region of it in the editor's voxel tool. Results
+a full-height 48 x 384 x 48 region of it in the editor's voxel tool, and
+edits the whole world in place. Results
 and fixes: [docs/measurements/voxel-stress.md](../../docs/measurements/voxel-stress.md).
-A dedicated server (`--server`) sets `BlockWorld::meshing = false`.
+A server never makes geometry, because nothing draws it.
 
 ## Headless and benchmarks
 

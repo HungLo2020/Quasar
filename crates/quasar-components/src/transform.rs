@@ -77,6 +77,13 @@ impl GlobalTransform {
         self.0.translation.into()
     }
 
+    /// Which way it looks: where a camera's picture is, along -Z.
+    pub fn forward(&self) -> Vec3 {
+        self.0
+            .transform_vector3(Vec3::NEG_Z)
+            .normalize_or(Vec3::NEG_Z)
+    }
+
     /// Transforms a point from local to world space.
     pub fn transform_point(&self, point: Vec3) -> Vec3 {
         self.0.transform_point3(point)

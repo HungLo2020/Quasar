@@ -5,6 +5,12 @@ The voxel backend joins `quasar-voxel` (storage, propagation) to
 crate ships general mechanisms and no presets for any one game. Umbrella
 feature: `voxel-world`.
 
+Its module `live` (feature `live`) is a whole block world that runs: blocks
+from a file, loading around viewers, light, geometry, edits with undo, and
+what was built as a readable file. Games use it as a component:
+[Block worlds](block-worlds.md). The rest of this page is about the parts
+underneath.
+
 ## Section policies
 
 `SectionPolicy` decides how chunks store blocks and light: the block

@@ -4,6 +4,10 @@ Quasar's voxel stack is four layered crates plus optional adapters. Each
 layer works alone and depends only on the layers below it. The design and its
 rationale are in [`voxel-spec.md`](voxel-spec.md); this page shows how to use it.
 
+To put a world of blocks into a game, start with [Block worlds](block-worlds.md):
+one component that uses all of this. Read on here to work with the layers
+directly.
+
 | Crate | Owns | Graphics? |
 |---|---|---|
 | `quasar-voxel` | chunks, channels, volumes, grids, scenes, block catalogs, edits, queries, propagation, connectivity, codecs, conformance harness | no |

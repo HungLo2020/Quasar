@@ -1,0 +1,744 @@
+//! Block worlds for games on Quasar's runtime: [`VoxelPlugin`] runs the
+//! entities that have a [`VoxelWorld`].
+//!
+//! It gives each of them a [`Voxels`] component: the blocks themselves,
+//! loaded and lit around the camera or the [`VoxelViewer`]s. Game systems
+//! read and change blocks through it.
+//!
+//! ```
+//! use quasar_systems::voxel::{VoxelPlugin, VoxelViewer, VoxelWorld, Voxels};
+//! use quasar_math::IVec3;
+//! use quasar_runtime::prelude::*;
+//!
+//! # let dir = std::env::temp_dir().join(format!("quasar-voxel-doc-{}", std::process::id()));
+//! # std::fs::create_dir_all(&dir).unwrap();
+//! # std::fs::write(dir.join("blocks.toml"), r##"
+//! # [[block]]
+//! # name = "grass"
+//! # color = "#50a040"
+//! # [[block]]
+//! # name = "lamp"
+//! # color = "#ffe0a0"
+//! # light = 14
+//! # "##).unwrap();
+//! fn build(mut worlds: Query<&mut Voxels>) {
+//!     for mut world in &mut worlds {
+//!         world.set(IVec3::new(0, 3, 0), "lamp").unwrap();
+//!     }
+//! }
+//!
+//! let mut app = App::new();
+//! # app.insert_resource(quasar_components::AssetRoot(dir.clone()));
+//! app.add_plugins(VoxelPlugin).add_systems(FixedTick, build);
+//! let world = app.world_mut().spawn(VoxelWorld::new("blocks.toml")).id();
+//! app.world_mut().spawn(VoxelViewer::default());
+//! app.startup();
+//! app.run_ticks(2);
+//! let voxels = app.world().get::<Voxels>(world).unwrap();
+//! assert_eq!(voxels.name(IVec3::new(5, -1, 5)), "grass");
+//! assert_eq!(voxels.light(IVec3::new(0, 1, 0)).block, 12);
+//! # std::fs::remove_dir_all(dir).unwrap();
+//! ```
+//!
+//! # A game's own terrain
+//!
+//! [`VoxelTerrains`] holds what [`VoxelWorld::terrain`] can name. One gets
+//! the world's [`VoxelSetup`] and may change any part of it: where the
+//! blocks come from, how light spreads, how blocks become geometry and what
+//! else each cell holds.
+//!
+//! ```
+//! use quasar_systems::voxel::{VoxelPlugin, VoxelTerrains};
+//! # use quasar_runtime::prelude::*;
+//! # use quasar_voxel::{Chunk, ChannelId, Cube16, Schema, VoxelSource};
+//! # use quasar_math::IVec3;
+//! struct Layers { block: ChannelId<u16>, stone: u16 }
+//! impl VoxelSource<Cube16> for Layers {
+//!     fn generate(&self, _: &Schema, at: IVec3, _lod: u32, chunk: &mut Chunk<Cube16>) {
+//!         if at.y % 3 == 0 {
+//!             chunk.fill(self.block, self.stone);
+//!         }
+//!     }
+//! }
+//! # let mut app = App::new();
+//! app.add_plugins(VoxelPlugin);
+//! app.world_mut().resource_mut::<VoxelTerrains>().add("layers", |_world, setup| {
+//!     let stone = setup.blocks.find("stone").ok_or("the layers need a stone block")?;
+//!     let block = setup.channels.block;
+//!     Ok(setup.with_source(Layers { block, stone }))
+//! });
+//! ```
+
+pub use quasar_components::voxel::*;
+pub use quasar_voxel_world::live::{
+    BlockSet, CellLight, ChunkState, FarGround, MeshFeed, VoxelChanges, VoxelSetup, Voxels,
+    VoxelsConfig,
+};
+
+use quasar_components::render::{Camera, PreviewEye};
+use quasar_components::{AssetRoot, ComponentsPlugin, GlobalTransform, Sections, Transform};
+use quasar_ecs::prelude::*;
+use quasar_math::{Affine3A, IVec3, Vec3};
+use quasar_reflect::TypeRegistry;
+use quasar_runtime::{
+    App, Clock, EngineJobs, Extract, Plugin, TickDeadline, TickEnd, TimeSource, WindowState,
+};
+use quasar_voxel::{ChannelId, Chunk, ChunkLayout, Cube16, Face, Schema, VoxelSource};
+use quasar_voxel_mesh::{Column, ColumnSampler};
+use quasar_voxel_world::live::{EDGE, Viewer};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+/// How long a file that is missing or has a mistake in it is left alone,
+/// and how often block files are looked at for changes.
+const RETRY: Duration = Duration::from_secs(1);
+
+/// Runs the game's [`VoxelWorld`]s and registers the components for scenes
+/// and the editor.
+pub struct VoxelPlugin;
+
+/// The systems that run block worlds: loading in `TickEnd`, geometry in
+/// `Extract`.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VoxelSystems {
+    /// Starts worlds, and loads and lights the blocks around the viewers.
+    Load,
+    /// Makes the geometry of what changed, if something draws it.
+    Mesh,
+}
+
+impl Plugin for VoxelPlugin {
+    fn build(&self, app: &mut App) {
+        if !app.world().contains_resource::<Sections>() {
+            app.add_plugins(ComponentsPlugin::default());
+        }
+        app.init_resource::<TypeRegistry>()
+            .init_resource::<AssetRoot>()
+            .init_resource::<VoxelTerrains>()
+            .init_resource::<VoxelLoading>()
+            .add_systems(TickEnd, load.in_set(VoxelSystems::Load))
+            .add_systems(LoadNow, load.in_set(VoxelSystems::Load))
+            .add_systems(
+                Extract,
+                (
+                    load.run_if(is_still).in_set(VoxelSystems::Load),
+                    mesh.in_set(VoxelSystems::Mesh),
+                )
+                    .chain(),
+            );
+        app.world_mut()
+            .resource_mut::<TypeRegistry>()
+            .register_component::<VoxelWorld>()
+            .with_default::<VoxelWorld>()
+            .register_component::<VoxelViewer>()
+            .with_default::<VoxelViewer>()
+            .register_component::<VoxelOutline>()
+            .with_default::<VoxelOutline>();
+        #[cfg(feature = "voxel-tools")]
+        quasar_tools::RemoteExt::add_remote_query(app, "voxel.inspect", inspect);
+    }
+}
+
+/// Loads everything around the viewers, for [`load_now`].
+#[derive(ScheduleLabel, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct LoadNow;
+
+/// Starts the block worlds in `world` and loads everything around the
+/// viewers, waiting for it: behind a loading screen, or before the first
+/// tick of a server or a test.
+pub fn load_now(world: &mut World) {
+    quasar_components::propagate_transforms(world);
+    let mut loading = world.resource_mut::<VoxelLoading>();
+    let before = std::mem::replace(&mut *loading, VoxelLoading::Wait);
+    world.run_schedule(LoadNow);
+    world.insert_resource(before);
+}
+
+/// Whether a tick waits for terrain (a resource).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VoxelLoading {
+    /// In a window or a server loop, terrain loads in the background. A
+    /// game that is stepped (tests, replays, `--ticks`) waits for it, so
+    /// that every run is the same.
+    #[default]
+    Automatic,
+    Background,
+    Wait,
+}
+
+type Build = Arc<dyn Fn(&VoxelWorld, VoxelSetup) -> Result<VoxelSetup, String> + Send + Sync>;
+
+/// The kinds of ground by the name [`VoxelWorld::terrain`] has for them (a
+/// resource).
+#[derive(Resource, Clone)]
+pub struct VoxelTerrains(BTreeMap<String, Build>);
+
+impl Default for VoxelTerrains {
+    fn default() -> Self {
+        let mut terrains = Self(BTreeMap::new());
+        terrains
+            .add("", |_, setup| Ok(setup))
+            .add("flat", |_, setup| ground(setup, None))
+            .add("hills", |world, setup| ground(setup, Some(world.seed)));
+        terrains
+    }
+}
+
+impl VoxelTerrains {
+    /// Adds a kind, or replaces it. `build` gets a setup with the world's
+    /// blocks and nothing in it. For a [`VoxelWorld`] without a block file
+    /// it has only air: `build` then brings the blocks, with a
+    /// [`VoxelSetup::new`] of its own.
+    pub fn add(
+        &mut self,
+        name: impl Into<String>,
+        build: impl Fn(&VoxelWorld, VoxelSetup) -> Result<VoxelSetup, String> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.0.insert(name.into(), Arc::new(build));
+        self
+    }
+
+    /// The names, in order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+}
+
+/// Why a [`VoxelWorld`] does not run as it should: a missing file, a
+/// mistake in one. Its entity has this for as long as that is so.
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
+pub struct VoxelProblem(pub String);
+
+/// What a [`Voxels`] was started from.
+#[derive(Component)]
+struct Started {
+    from: VoxelWorld,
+    /// The block file as it was.
+    blocks: Option<SystemTime>,
+    looked: Instant,
+}
+
+impl Started {
+    /// Whether `now` asks for another world, and not just another look.
+    fn is_other(&self, now: &VoxelWorld) -> bool {
+        !has_same_blocks(&self.from, now) || self.from.changes != now.changes
+    }
+}
+
+/// Whether two [`VoxelWorld`]s have the same ground made of the same
+/// blocks. What was built in them and how they look may differ.
+pub fn has_same_blocks(a: &VoxelWorld, b: &VoxelWorld) -> bool {
+    let made_of = |w: &VoxelWorld| {
+        let VoxelWorld {
+            blocks,
+            terrain,
+            seed,
+            bottom,
+            height,
+            sky,
+            ..
+        } = w.clone();
+        (blocks, terrain, seed, bottom, height, sky)
+    };
+    made_of(a) == made_of(b)
+}
+
+/// Makes the blocks of a [`VoxelWorld`] without an entity for them, for
+/// tools: with the terrains and the asset folder that `world` has.
+pub fn create(world: &World, of: &VoxelWorld) -> Result<Voxels, String> {
+    let (Some(root), Some(terrains)) = (
+        world.get_resource::<AssetRoot>(),
+        world.get_resource::<VoxelTerrains>(),
+    ) else {
+        return Err("the game has no VoxelPlugin".into());
+    };
+    start(of, &root.0, terrains, world.get_resource(), false)
+}
+
+/// Gives an entity with a [`VoxelWorld`] blocks that were made elsewhere
+/// (or why there are none), instead of its own. They take part in the next
+/// `Extract` as if [`VoxelPlugin`] had started them.
+/// [`take_back`] returns them.
+pub fn lend(world: &mut World, entity: Entity, voxels: Result<Voxels, String>) {
+    let Some(from) = world.get::<VoxelWorld>(entity).cloned() else {
+        return;
+    };
+    let mut entity = world.entity_mut(entity);
+    entity.insert(Started {
+        from,
+        blocks: None,
+        looked: Instant::now(),
+    });
+    match voxels {
+        Ok(voxels) => entity.insert(voxels).remove::<VoxelProblem>(),
+        Err(e) => entity.insert(VoxelProblem(e)).remove::<Voxels>(),
+    };
+}
+
+/// Takes the blocks that [`lend`] gave away.
+pub fn take_back(world: &mut World, entity: Entity) -> Option<Voxels> {
+    let mut entity = world.get_entity_mut(entity).ok()?;
+    entity.remove::<Started>();
+    entity.take::<Voxels>()
+}
+
+/// What a tool wants to know about one cell of a block world, as JSON. As
+/// the remote query `voxel.inspect` (feature `voxel-tools`) it works in any
+/// running game.
+///
+/// `args` has a `cell`, or a ray from `origin` along `direction` for the
+/// block it hits; and the `node` of the world when there are several.
+#[cfg(feature = "voxel-tools")]
+pub fn inspect(world: &mut World, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let node = args.get("node").and_then(serde_json::Value::as_str);
+    let mut found = world.query::<(
+        Entity,
+        &Voxels,
+        &GlobalTransform,
+        Option<&quasar_scene::ecs::SceneId>,
+    )>();
+    let mut worlds = found
+        .iter(world)
+        .filter(|(.., id)| node.is_none_or(|n| id.is_some_and(|i| i.0 == n)));
+    let (_, voxels, at, _) = worlds
+        .next()
+        .ok_or("there is no such block world running")?;
+    if worlds.next().is_some() {
+        return Err("there are several block worlds: name the 'node' of one".into());
+    }
+    inspect_in(voxels, &at.0, args)
+}
+
+/// [`inspect`] for one block world that is at `at`.
+#[cfg(feature = "voxel-tools")]
+pub fn inspect_in(
+    voxels: &Voxels,
+    at: &Affine3A,
+    args: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let cell = match args.get("cell") {
+        Some(cell) => {
+            let cell = serde_json::from_value::<[i32; 3]>(cell.clone());
+            IVec3::from(cell.map_err(|_| "'cell' must be [x, y, z] integers")?)
+        }
+        None => {
+            let mut ray = [Vec3::ZERO; 2];
+            for (value, key) in ray.iter_mut().zip(["origin", "direction"]) {
+                let numbers = args.get(key).cloned().unwrap_or_default();
+                let numbers = serde_json::from_value::<[f32; 3]>(numbers)
+                    .ok()
+                    .ok_or("give a 'cell', or 'origin' and 'direction' [x, y, z]")?;
+                *value = numbers.into();
+            }
+            let back = at.inverse();
+            let (from, along) = (
+                back.transform_point3(ray[0]),
+                back.transform_vector3(ray[1]),
+            );
+            match voxels.raycast(from, along, 4096.0, |_| true) {
+                Some(hit) => hit.voxel,
+                None => return Ok(serde_json::Value::Null),
+            }
+        }
+    };
+    let chunk = cell.div_euclid(IVec3::splat(EDGE));
+    let light = voxels.light(cell);
+    let def = voxels.blocks().catalog.get(voxels.block(cell));
+    let anchor =
+        voxels
+            .blocks()
+            .catalog
+            .anchor_of(voxels.volume(), voxels.channels().blocks(), cell);
+    let stats = voxels.stats();
+    let data = voxels.volume().chunk(chunk);
+    Ok(json!({
+        "cell": cell.to_array(),
+        "block": voxels.name(cell),
+        "turn": voxels.orientation(cell).0,
+        "anchor": anchor.map(|a| a.to_array()),
+        "solid": def.is_some_and(|d| d.collision),
+        "light": {"block": light.block, "color": light.color, "sky": light.sky},
+        "chunk": {
+            "at": chunk.to_array(),
+            "state": match voxels.chunk_state(chunk) {
+                ChunkState::NotLoaded => "not loaded",
+                ChunkState::Loading => "loading",
+                ChunkState::Loaded => "loaded",
+            },
+            "edited": data.is_some_and(Chunk::is_edited),
+        },
+        "world": {"columns": stats.columns, "chunks": stats.chunks, "waiting": stats.pending_meshes},
+    }))
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Starts a world.
+fn start(
+    world: &VoxelWorld,
+    root: &Path,
+    terrains: &VoxelTerrains,
+    pool: Option<&EngineJobs>,
+    wait: bool,
+) -> Result<Voxels, String> {
+    let read = |file: &str| {
+        let path = root.join(file);
+        std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let of = |file: &str, e: String| format!("{file}: {e}");
+    let blocks = if world.blocks.is_empty() {
+        BlockSet::new()
+    } else {
+        BlockSet::from_toml(&read(&world.blocks)?).map_err(|e| of(&world.blocks, e))?
+    };
+    let build = terrains.0.get(&world.terrain).ok_or_else(|| {
+        let known: Vec<_> = terrains.names().filter(|n| !n.is_empty()).collect();
+        format!(
+            "there is no terrain called \"{}\"; there is {}",
+            world.terrain,
+            known.join(", ")
+        )
+    })?;
+    let mut setup = build(world, VoxelSetup::new(blocks))?;
+    if setup.blocks.is_empty() {
+        return Err("the voxel world has no block file, or no blocks in it".into());
+    }
+    if setup.pool.is_none() {
+        setup.pool = pool.map(|p| p.0.clone());
+    }
+    let mut voxels = Voxels::new(
+        setup,
+        VoxelsConfig {
+            bottom: world.bottom,
+            // No more than can be loaded on any machine.
+            height: world.height.clamp(1, 4096),
+            sky: world.sky,
+            wait,
+            ..VoxelsConfig::default()
+        },
+    );
+    if !world.changes.is_empty() {
+        let text = match read(&world.changes) {
+            Ok(text) => text,
+            // Nothing was built yet.
+            Err(_) if !root.join(&world.changes).exists() => return Ok(voxels),
+            Err(e) => return Err(e),
+        };
+        VoxelChanges::from_json(&text)
+            .and_then(|changes| voxels.apply_changes(&changes))
+            .map_err(|e| of(&world.changes, e))?;
+    }
+    Ok(voxels)
+}
+
+/// Whether no ticks go by: a tool shows the scene, or the game is paused.
+fn is_still(clock: Res<Clock>, eye: Option<Res<PreviewEye>>) -> bool {
+    eye.is_some() || clock.tick() == 0 || clock.is_frozen()
+}
+
+/// Everyone the blocks load around, in the world: their place, where they
+/// look and how far they see (0 for as far as the world says).
+type Viewers = Vec<(Vec3, Option<Vec3>, u32)>;
+
+type Watchers<'w, 's> = (
+    Option<Res<'w, PreviewEye>>,
+    Query<'w, 's, (&'static VoxelViewer, &'static GlobalTransform)>,
+    Query<'w, 's, (&'static Camera, &'static GlobalTransform)>,
+);
+
+fn watching((eye, viewers, cameras): &Watchers) -> Viewers {
+    let place = |at: &GlobalTransform| Vec3::from(at.0.translation);
+    let mut list: Viewers = viewers
+        .iter()
+        .map(|(v, at)| (place(at), None, v.distance))
+        .collect();
+    if let Some(eye) = eye {
+        list.push((Vec3::from_array(eye.position), None, 0));
+    }
+    if list.is_empty() {
+        let active = cameras.iter().filter(|(c, _)| c.active);
+        let first = active.min_by_key(|(c, _)| c.order);
+        list.extend(first.map(|(_, at)| (place(at), Some(at.0.transform_vector3(Vec3::NEG_Z)), 0)));
+    }
+    list.retain(|v| v.0.is_finite());
+    // The same whatever order the entities are stored in.
+    list.sort_by(|a, b| {
+        let order = a.0.to_array().partial_cmp(&b.0.to_array());
+        order.expect("finite").then(a.2.cmp(&b.2))
+    });
+    list
+}
+
+type Found<'a> = (
+    Entity,
+    &'a VoxelWorld,
+    &'a GlobalTransform,
+    Option<&'a mut Voxels>,
+    Option<&'a mut Started>,
+    Option<&'a VoxelProblem>,
+);
+
+/// What tells a game in real time from one that is stepped.
+type Pace<'w> = (
+    Option<Res<'w, TimeSource>>,
+    Option<Res<'w, WindowState>>,
+    Option<Res<'w, TickDeadline>>,
+);
+
+#[allow(clippy::too_many_arguments)]
+fn load(
+    mut commands: Commands,
+    mut worlds: Query<Found>,
+    gone: Query<Entity, (With<Started>, Without<VoxelWorld>)>,
+    watchers: Watchers,
+    root: Res<AssetRoot>,
+    terrains: Res<VoxelTerrains>,
+    pool: Option<Res<EngineJobs>>,
+    loading: Res<VoxelLoading>,
+    (time, window, server): Pace,
+) {
+    for entity in &gone {
+        commands
+            .entity(entity)
+            .remove::<(Voxels, Started, VoxelProblem)>();
+    }
+    if worlds.is_empty() {
+        return;
+    }
+    let real = matches!(time.as_deref(), Some(TimeSource::Real));
+    let wait = match (&watchers.0, *loading) {
+        (Some(eye), _) => eye.wait,
+        (_, VoxelLoading::Automatic) => !(real && (window.is_some() || server.is_some())),
+        (_, loading) => loading == VoxelLoading::Wait,
+    };
+    let viewers = watching(&watchers);
+    for (entity, world, at, voxels, started, problem) in &mut worlds {
+        let file = (!world.blocks.is_empty()).then(|| root.0.join(&world.blocks));
+        let modified = || file.as_deref().and_then(modified);
+        let mut old = None;
+        if let Some(mut started) = started {
+            let mut fresh = !started.is_other(world);
+            if fresh && !wait && started.looked.elapsed() > RETRY {
+                started.looked = Instant::now();
+                // It has a mistake in it, or was edited.
+                fresh = voxels.is_some() && modified() == started.blocks;
+            }
+            if fresh {
+                if let Some(mut voxels) = voxels {
+                    step(&mut voxels, world, at, &viewers, wait);
+                }
+                continue;
+            }
+            old = voxels.map(|v| (v.changes(), started.from.changes == world.changes));
+        }
+        let blocks = modified();
+        let made = start(world, &root.0, &terrains, pool.as_deref(), wait).and_then(|mut new| {
+            // What was built stays when the blocks or the ground change.
+            if let Some((changes, true)) = old {
+                new.apply_changes(&changes)?;
+            }
+            Ok(new)
+        });
+        let mut entity = commands.entity(entity);
+        entity.insert(Started {
+            from: world.clone(),
+            blocks,
+            looked: Instant::now(),
+        });
+        match made {
+            Ok(mut new) => {
+                step(&mut new, world, at, &viewers, wait);
+                entity.insert(new).remove::<VoxelProblem>();
+            }
+            Err(e) => {
+                if problem.is_none_or(|p| p.0 != e) {
+                    eprintln!("voxel world: {e}");
+                    entity.insert(VoxelProblem(e));
+                }
+            }
+        }
+    }
+}
+
+fn step(
+    voxels: &mut Voxels,
+    world: &VoxelWorld,
+    at: &GlobalTransform,
+    viewers: &Viewers,
+    wait: bool,
+) {
+    let inside = inverse(at);
+    let viewers: Vec<Viewer> = viewers
+        .iter()
+        .map(|(eye, forward, distance)| {
+            let distance = if *distance == 0 {
+                world.distance
+            } else {
+                *distance
+            };
+            // One more than is seen: a chunk is drawn when those next to it
+            // are there.
+            let radius = distance.clamp(1, 256) as i32 + 1;
+            Viewer {
+                forward: forward.map(|f| inside.transform_vector3(f).normalize_or_zero()),
+                ..Viewer::new(inside.transform_point3(*eye), radius)
+            }
+        })
+        .collect();
+    voxels.set_viewers(&viewers);
+    voxels.set_wait(wait);
+    if wait {
+        voxels.load_all();
+    } else {
+        voxels.load();
+    }
+}
+
+/// From the world to a voxel world's cells. All zeros for one that is
+/// squashed flat.
+fn inverse(at: &GlobalTransform) -> Affine3A {
+    let inverse = at.0.inverse();
+    if inverse.is_finite() {
+        inverse
+    } else {
+        Affine3A::ZERO
+    }
+}
+
+fn mesh(mut worlds: Query<(&mut Voxels, &GlobalTransform)>, watchers: Watchers) {
+    if worlds.is_empty() {
+        return;
+    }
+    let preview = watchers.0.as_deref();
+    let eye = match preview {
+        Some(eye) => Vec3::from_array(eye.position),
+        None => watching(&watchers).first().map_or(Vec3::ZERO, |v| v.0),
+    };
+    for (mut voxels, at) in &mut worlds {
+        let eye = inverse(at).transform_point3(eye);
+        if preview.is_some_and(|p| p.wait) {
+            voxels.mesh_all(eye);
+        } else {
+            voxels.mesh(eye);
+        }
+    }
+}
+
+/// The ground of the terrains `flat` and `hills`: the first block of the
+/// file on top, the second below it.
+struct Ground {
+    block: ChannelId<u16>,
+    top: u16,
+    below: u16,
+    /// The tiles on top of the first block and at its sides.
+    tiles: [u32; 2],
+    /// `None` is flat.
+    seed: Option<u64>,
+}
+
+fn ground(setup: VoxelSetup, seed: Option<u64>) -> Result<VoxelSetup, String> {
+    let blocks = setup.blocks.len() as u16;
+    let top = 1.min(blocks - 1);
+    let tiles = setup.blocks.catalog.get(top).map(|b| b.materials);
+    let tiles = tiles.unwrap_or_default();
+    let source = Arc::new(Ground {
+        block: setup.channels.block,
+        top,
+        below: 2.min(blocks - 1),
+        tiles: [Face::PosY, Face::PosX].map(|f| tiles[f as usize]),
+        seed,
+    });
+    Ok(VoxelSetup {
+        source: Some(source.clone()),
+        far: Some(FarGround::Heights(source)),
+        ..setup
+    })
+}
+
+impl ColumnSampler for Ground {
+    fn sample(&self, x: i32, z: i32, step: i32) -> Column {
+        Column {
+            height: self.height(x + step / 2, z + step / 2) - 1,
+            top: self.tiles[0],
+            side: self.tiles[1],
+        }
+    }
+}
+
+/// How thick the layer of the first block is.
+const TOPSOIL: i32 = 3;
+
+impl Ground {
+    /// The first cell above the ground.
+    fn height(&self, x: i32, z: i32) -> i32 {
+        let Some(seed) = self.seed else { return 0 };
+        let mut height = 0.0;
+        for (i, (size, rise)) in [(128, 26.0), (48, 10.0), (14, 2.5)].into_iter().enumerate() {
+            let corner = |x: i32, z: i32| {
+                let mut h = seed ^ (i as u64) << 60;
+                for v in [x, z] {
+                    h = (h ^ v as u32 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                    h ^= h >> 29;
+                }
+                (h >> 40) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+            };
+            let (cx, cz) = (x.div_euclid(size), z.div_euclid(size));
+            let smooth = |v: i32| {
+                let t = (v.rem_euclid(size) as f32 + 0.5) / size as f32;
+                t * t * (3.0 - 2.0 * t)
+            };
+            let (tx, tz) = (smooth(x), smooth(z));
+            let near = corner(cx, cz) * (1.0 - tx) + corner(cx + 1, cz) * tx;
+            let far = corner(cx, cz + 1) * (1.0 - tx) + corner(cx + 1, cz + 1) * tx;
+            height += (near * (1.0 - tz) + far * tz) * rise;
+        }
+        height.round() as i32
+    }
+}
+
+impl VoxelSource<Cube16> for Ground {
+    fn generate(&self, schema: &Schema, at: IVec3, _: u32, chunk: &mut Chunk<Cube16>) {
+        let corner = at * EDGE;
+        let heights: Vec<i32> = (0..EDGE * EDGE)
+            .map(|i| self.height(corner.x + i % EDGE, corner.z + i / EDGE) - corner.y)
+            .collect();
+        if heights.iter().all(|h| *h <= 0) {
+            return;
+        }
+        if heights.iter().all(|h| *h - TOPSOIL >= EDGE) {
+            chunk.fill(self.block, self.below);
+            return;
+        }
+        let cells: Vec<u16> = (0..Cube16::VOLUME)
+            .map(|i| {
+                let cell = Cube16::local(i).as_ivec3();
+                match heights[(cell.x + cell.z * EDGE) as usize] - cell.y {
+                    ..=0 => quasar_voxel::AIR,
+                    1..=TOPSOIL => self.top,
+                    _ => self.below,
+                }
+            })
+            .collect();
+        chunk.write_all(schema, self.block, &cells);
+    }
+}
+
+/// The cell of a voxel world that a point in the game's world is in.
+pub fn cell_at(at: &GlobalTransform, point: Vec3) -> IVec3 {
+    inverse(at).transform_point3(point).floor().as_ivec3()
+}
+
+/// A [`Transform`] that puts a voxel world's cell (0, 0, 0) at `corner`,
+/// with blocks of `size`.
+pub fn placed(corner: Vec3, size: f32) -> Transform {
+    Transform {
+        translation: corner,
+        scale: Vec3::splat(size),
+        ..Transform::default()
+    }
+}

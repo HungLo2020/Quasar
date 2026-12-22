@@ -163,6 +163,15 @@ impl ShadowTarget {
     pub fn layer_view(&self, index: usize) -> Option<&TextureView> {
         self.layers.get(index)
     }
+    /// Draws map `index` into `depth` instead of this target's own layer: a
+    /// `Depth32Float` attachment of the same size. The
+    /// [`PreparedShadows::binding`] does not see that map.
+    pub fn with_layer(mut self, index: usize, depth: TextureView) -> Self {
+        if let Some(layer) = self.layers.get_mut(index) {
+            *layer = depth;
+        }
+        self
+    }
     pub fn layer_count(&self) -> usize {
         self.layers.len()
     }

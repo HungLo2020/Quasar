@@ -6,9 +6,8 @@
 //! lower-resolution channel that tints the grass, and a custom vertex format
 //! that carries the coloured light to the GPU.
 use crate::content::{Content, tex};
-use crate::world::{BlockWorld, EDGE};
+use crate::world::{EDGE, Player, Site};
 use quasar_math::{IVec3, Vec3};
-use quasar_render_voxel::VoxelVertexFormat;
 use quasar_voxel::{AIR, EditBatch, Layer, Orientation, Snapshot};
 use quasar_voxel_mesh::{
     CatalogModels, FineShade, FluidExtractor, FluidInput, FluidOptions, FluidStyle, MeshSink,
@@ -210,82 +209,6 @@ pub fn mesh_fluids(content: &Content, input: FluidSnapshots<'_>, out: &mut dyn M
     );
 }
 
-/// 32-bit words per quad of [`vertex_format`].
-const WORDS: u32 = 24;
-
-/// The showcase's vertex format: full-precision positions, texture
-/// coordinates in 1/256 steps, and per-corner red, green, blue and sky light with ambient
-/// occlusion (from `Quad::fine_shade`), 96 bytes per quad. Where block light
-/// outshines the sky the vertex tint takes the light's colour, so lamps
-/// cast coloured pools of light.
-pub fn vertex_format() -> VoxelVertexFormat {
-    let wgsl = r#"
-fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
-    let base = quad * 24u;
-    let at = base + corner * 3u;
-    let position = vec3<f32>(
-        bitcast<f32>(geometry[at]),
-        bitcast<f32>(geometry[at + 1u]),
-        bitcast<f32>(geometry[at + 2u]),
-    );
-    let normal = unpack4x8snorm(geometry[base + 12u]).xyz;
-    var out = place(instance, position, normal);
-    let uv = geometry[base + 13u + corner];
-    out.uv = vec2<f32>(f32(uv & 0xffffu), f32(uv >> 16u)) / 256.0 - 64.0;
-    out.material0 = geometry[base + 17u];
-    out.material1 = out.material0;
-    // Red, green, blue and sky light, 0..1.
-    let light = unpack4x8unorm(geometry[base + 18u + corner]);
-    let ao = unpack4x8unorm(geometry[base + 22u]);
-    out.ao = ao[corner];
-    let block = max(light.r, max(light.g, light.b));
-    out.light = vec2<f32>(block, light.a);
-    var hue = vec3<f32>(1.0);
-    if (block > 0.001) {
-        hue = light.rgb / block;
-    }
-    // Coloured where the block light outshines the sky.
-    let weight = clamp((block - light.a * frame.shading.z) * 3.0, 0.0, 1.0);
-    let tint = unpack_tint(geometry[base + 23u]);
-    out.tint = vec4<f32>(tint.rgb * mix(vec3<f32>(1.0), hue, weight), tint.a);
-    out.custom = light;
-    return out;
-}
-"#;
-    VoxelVertexFormat::new(WORDS, wgsl, |quad: &Quad, words: &mut Vec<u32>| {
-        let shade = quad.fine_shade();
-        // A flipped quad splits along its other diagonal: start one corner on.
-        let start = usize::from(quad.flipped);
-        let corner = |i: usize| (i + start) % 4;
-        for i in 0..4 {
-            let p = quad.positions[corner(i)];
-            words.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
-        }
-        let snorm = |v: f32| u32::from((v.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8);
-        let n = quad.normal;
-        words.push(snorm(n.x) | (snorm(n.y) << 8) | (snorm(n.z) << 16));
-        for i in 0..4 {
-            let uv = quad.uv[corner(i)];
-            // Fixed point, 1/256 steps over -64..192 tiles.
-            let fixed = |v: f32| ((v + 64.0) * 256.0).round().clamp(0.0, 65535.0) as u32;
-            words.push(fixed(uv.x) | (fixed(uv.y) << 16));
-        }
-        words.push(quad.material);
-        let unorm = |level: f32| (level / 15.0 * 255.0).round().clamp(0.0, 255.0) as u32;
-        for i in 0..4 {
-            let l = shade.light[corner(i)];
-            words
-                .push(unorm(l[0]) | (unorm(l[1]) << 8) | (unorm(l[2]) << 16) | (unorm(l[3]) << 24));
-        }
-        let mut ao = 0;
-        for i in 0..4 {
-            ao |= ((shade.ao[corner(i)].clamp(0.0, 1.0) * 255.0).round() as u32) << (8 * i);
-        }
-        words.push(ao);
-        words.push(quad.tint);
-    })
-}
-
 /// The rock arch the editor's sculpt brush made
 /// (`assets/structures/arch.structure.json`).
 pub fn arch() -> Structure {
@@ -296,19 +219,20 @@ pub fn arch() -> Structure {
 /// Builds the showcase garden in front of the spawn point: a sand terrace
 /// with red, green and blue lamp posts, a white lamp in a rose-glass
 /// lantern, and a spring on a stone pillar whose water falls onto the
-/// terrace and spreads, under a rock arch sculpted in the editor. Moves the player to overlook it (flying) and
-/// returns the water sources placed.
-pub fn build_garden(world: &mut BlockWorld) -> Vec<IVec3> {
-    let b = world.content.blocks;
-    let ch = world.ch;
+/// terrace and spreads, under a rock arch sculpted in the editor. Moves the
+/// player, whose feet are at `stands`, to overlook it (flying).
+pub fn build_garden(site: &mut Site<'_>, player: &mut Player, stands: &mut Vec3) {
+    let rules = site.rules;
+    let b = rules.content.blocks;
+    let ch = rules.ch;
     let level = ch.showcase.map(|s| s.level);
-    let forward = world.player.forward();
+    let forward = player.forward();
     let ahead = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
-    let centre = (world.player.position + ahead * 11.0).floor().as_ivec3();
-    let floor = world
+    let centre = (*stands + ahead * 11.0).floor().as_ivec3();
+    let floor = rules
         .terrain
         .height(centre.x, centre.z)
-        .max(world.terrain.shape.sea)
+        .max(rules.terrain.shape.sea)
         + 1;
     let mut batch = EditBatch::new();
     let set = |batch: &mut EditBatch, p: IVec3, block: u16| {
@@ -385,7 +309,7 @@ pub fn build_garden(world: &mut BlockWorld) -> Vec<IVec3> {
     let arch = arch();
     let mut feet: std::collections::BTreeMap<(i32, i32), i32> = Default::default();
     for (cell, name) in arch.cells() {
-        let Some(id) = world.content.catalog.find(name).filter(|&id| id != AIR) else {
+        let Some(id) = rules.content.catalog.find(name).filter(|&id| id != AIR) else {
             continue;
         };
         set(&mut batch, at(cell[0], cell[1] + 1, R + cell[2]), id);
@@ -398,18 +322,17 @@ pub fn build_garden(world: &mut BlockWorld) -> Vec<IVec3> {
         }
         let mut below = at(r, low, R + d);
         for _ in 0..12 {
-            if below.y < floor - 3 && world.is_solid(below) {
+            if below.y < floor - 3 && rules.is_solid(site.voxels, below) {
                 break;
             }
             set(&mut batch, below, b.stone);
             below.y -= 1;
         }
     }
-    world.apply(&batch);
+    site.apply(&batch);
     // Hover in front of the terrace, looking square across it at the arch.
     let back_f = back.as_vec3();
-    let player = &mut world.player;
-    player.position = Vec3::new(
+    *stands = Vec3::new(
         centre.x as f32 + 0.5,
         floor as f32 + 5.0,
         centre.z as f32 + 0.5,
@@ -418,5 +341,4 @@ pub fn build_garden(world: &mut BlockWorld) -> Vec<IVec3> {
     player.pitch = -0.3;
     player.flying = true;
     player.velocity = Vec3::ZERO;
-    vec![spring]
 }

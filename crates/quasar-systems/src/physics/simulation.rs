@@ -14,7 +14,7 @@ use quasar_components::{GlobalTransform, Transform};
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
 use rapier::control::{
-    CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
+    CharacterCollision, CharacterLength, KinematicCharacterController,
 };
 use rapier::dynamics::{
     CoefficientCombineRule, GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, LockedAxes, RigidBody,
@@ -105,6 +105,10 @@ pub(super) struct Simulation {
     hulls: Hulls,
     /// Entities whose collider could not be made, with why.
     failed: BTreeMap<Entity, String>,
+    /// Voxel worlds.
+    blocks: Blocks,
+    /// Bodies that wait for the ground around them to load.
+    held: BTreeSet<Entity>,
 }
 
 impl Simulation {
@@ -146,11 +150,12 @@ impl Simulation {
             let _ = self.world.set_gravity(config.gravity);
             let _ = self.world.set_step_config(config.step);
         }
+        self.follow_blocks(world, gravity, dt);
         let lifts = self.drive(world, dt);
         let walkers: Vec<Entity> = self
             .bodies
             .iter()
-            .filter(|(_, b)| b.character)
+            .filter(|(e, b)| b.character && !self.held.contains(e))
             .map(|(e, _)| *e)
             .collect();
         let mut walks: Vec<Walk> = walkers
@@ -323,6 +328,57 @@ impl Simulation {
             }
             self.place_joint(world, e);
         }
+    }
+
+    /// Gives what moves the parts of voxel worlds that it can reach.
+    fn follow_blocks(&mut self, world: &mut World, gravity: Vec3, dt: f32) {
+        if !self.blocks.is_needed(world) {
+            return;
+        }
+        let raw = self.world.raw();
+        let mut movers = Vec::new();
+        for (e, entry) in &self.bodies {
+            if entry.kind == BodyKind::Static {
+                continue;
+            }
+            let Some(body) = raw.bodies.get(entry.handle) else {
+                continue;
+            };
+            let set = world.get::<Velocity>(*e).copied().unwrap_or_default();
+            let mut speed = set.linear.abs().max(vec3(body.linvel()).abs());
+            if let (true, Some(c)) = (entry.character, world.get::<Character>(*e)) {
+                let rise = world.get::<CharacterState>(*e).map_or(0.0, |s| s.rise);
+                speed = speed.max(c.walk.abs() + Vec3::splat(rise.abs().max(c.jump)));
+            }
+            if !speed.is_finite() {
+                speed = Vec3::ZERO;
+            }
+            let reach = (speed + gravity.abs() * dt) * dt;
+            let (mut min, mut max) = (entry.place.at, entry.place.at);
+            for collider in body.colliders().iter().filter_map(|h| raw.colliders.get(*h)) {
+                let around = collider.compute_aabb();
+                min = min.min(vec3(around.mins));
+                max = max.max(vec3(around.maxs));
+            }
+            movers.push(Mover {
+                entity: *e,
+                center: entry.place.at,
+                min: min - reach,
+                max: max + reach,
+            });
+        }
+        let feel = Collider::default();
+        let style = style(self.groups(&feel), &feel);
+        let held = self.blocks.follow(world, &mut self.world, &style, &movers);
+        for e in self.held.symmetric_difference(&held) {
+            let Some(entry) = self.bodies.get(e).filter(|b| b.kind == BodyKind::Dynamic) else {
+                continue;
+            };
+            if let Some(body) = self.world.raw_mut().bodies.get_mut(entry.handle) {
+                body.set_enabled(!held.contains(e));
+            }
+        }
+        self.held = held;
     }
 
     /// Makes or updates an entity's body. Returns whether it is new.
@@ -832,11 +888,8 @@ impl Simulation {
         let controller = KinematicCharacterController {
             up,
             offset: CharacterLength::Absolute((size * 0.02).clamp(1e-4, 0.02)),
-            autostep: (step > 0.0 && falls).then_some(CharacterAutostep {
-                max_height: CharacterLength::Absolute(step),
-                min_width: CharacterLength::Absolute(size * 0.25),
-                include_dynamic_bodies: false,
-            }),
+            // See `climb`.
+            autostep: None,
             max_slope_climb_angle: slope,
             min_slope_slide_angle: slope,
             snap_to_ground: (falls && walk.on_ground && !rising)
@@ -893,9 +946,17 @@ impl Simulation {
             wanted,
             |hit| hits.push(hit),
         );
-        let own = moved.translation + freed.translation;
+        let ahead = moved.translation.dot(wish.normalize_or_zero());
+        let stuck = walk.on_ground && !rising && ahead < wish.length() * h * 0.9;
+        let climbed = if stuck && step > 0.0 {
+            let from = Pose::from_translation(carried) * free * offset;
+            climb(&queries, shape.as_ref(), &from, up, wish * h, step, slope, size)
+        } else {
+            None
+        };
+        let own = climbed.unwrap_or(moved.translation) + freed.translation;
         walk.moved += own;
-        walk.on_ground = falls && moved.grounded && !rising;
+        walk.on_ground = falls && !rising && (moved.grounded || climbed.is_some());
         if walk.on_ground {
             walk.rise = 0.0;
         } else if rising && moved.translation.dot(up) < walk.rise * h * 0.5 {
@@ -1007,8 +1068,10 @@ impl Simulation {
         wanted: &dyn Fn(Entity) -> bool,
     ) -> Option<RayHit> {
         let raw = self.world.raw();
+        let block = self.blocks.cast_ray(from, direction, distance, wanted);
+        let distance = block.map_or(distance, |hit| hit.distance);
         let wanted = |handle: ColliderHandle, _: &rapier::geometry::Collider| {
-            owner(raw, handle).is_some_and(|(_, e)| wanted(e))
+            owner(raw, handle).is_some_and(|(_, e)| !self.blocks.contains(e) && wanted(e))
         };
         let hit = self.world.raycast_filtered(
             vector(from).to_array(),
@@ -1020,7 +1083,10 @@ impl Simulation {
                 predicate: Some(&wanted),
                 ..Default::default()
             },
-        )?;
+        );
+        let Some(hit) = hit else {
+            return block;
+        };
         let (collider, entity) = owner(raw, hit.collider)?;
         let mut point = vec3(Vector::from_array(hit.point));
         if DIM == 2 {
@@ -1039,10 +1105,10 @@ impl Simulation {
         if !center.is_finite() || !radius.is_finite() || radius <= 0.0 {
             return Vec::new();
         }
-        self.within_shape(
-            Pose::from_translation(vector(center)),
-            &SharedShape::ball(radius),
-        )
+        let at = Pose::from_translation(vector(center));
+        self.within_shape(at, &SharedShape::ball(radius))
+            .chain(self.blocks.within(center, radius))
+            .collect()
     }
 
     pub fn within_box(&self, center: Vec3, half: Vec3, turn: Quat) -> Vec<Entity> {
@@ -1050,22 +1116,75 @@ impl Simulation {
         if !fine || half.min_element() <= 0.0 {
             return Vec::new();
         }
-        self.within_shape(pose(Place { at: center, turn }), &cuboid(half * 2.0))
+        let at = pose(Place { at: center, turn });
+        self.within_shape(at, &cuboid(half * 2.0))
+            .chain(self.blocks.within_box(center, half, turn))
+            .collect()
     }
 
-    fn within_shape(&self, at: Pose, shape: &SharedShape) -> Vec<Entity> {
+    /// The entities in a shape, other than block worlds.
+    fn within_shape(&self, at: Pose, shape: &SharedShape) -> impl Iterator<Item = Entity> + '_ {
         let raw = self.world.raw();
-        raw.intersect_shape(
-            at,
-            shape.as_ref(),
-            QueryFilter {
-                flags: QueryFilterFlags::EXCLUDE_SENSORS,
-                ..Default::default()
+        let filter = QueryFilter {
+            flags: QueryFilterFlags::EXCLUDE_SENSORS,
+            ..Default::default()
+        };
+        let found: Vec<_> = raw
+            .intersect_shape(at, shape.as_ref(), filter)
+            .map(|(handle, _)| handle)
+            .collect();
+        let entities = found.into_iter().filter_map(|h| Some(owner(raw, h)?.1));
+        entities.filter(|e| !self.blocks.contains(*e))
+    }
+}
+
+/// The way onto a step of at most `height` that stops a character from going
+/// `ahead`. Rapier has this too, but leaves round shapes hanging on the
+/// edge, where they slide off again.
+#[allow(clippy::too_many_arguments)]
+fn climb(
+    queries: &QueryPipeline,
+    shape: &dyn rapier::geometry::Shape,
+    from: &Pose,
+    up: Vector,
+    ahead: Vector,
+    height: f32,
+    slope: f32,
+    size: f32,
+) -> Option<Vector> {
+    let gap = (size * 0.02).clamp(1e-4, 0.02);
+    let cast = |at: Vector, way: Vector, distance: f32| {
+        let filter = QueryFilter {
+            flags: queries.filter.flags | QueryFilterFlags::EXCLUDE_DYNAMIC,
+            ..queries.filter
+        };
+        QueryPipeline { filter, ..*queries }.cast_shape(
+            &(Pose::from_translation(at) * *from),
+            way,
+            shape,
+            rapier::parry::query::ShapeCastOptions {
+                max_time_of_impact: distance,
+                target_distance: gap,
+                stop_at_penetration: false,
+                compute_impact_geometry_on_penetration: true,
             },
         )
-        .filter_map(|(handle, _)| Some(owner(raw, handle)?.1))
-        .collect()
+    };
+    let distance = ahead.length();
+    let way = ahead.try_normalize()?;
+    // Far enough to stand on it.
+    let onto = distance.max(size * 0.3);
+    let lift = cast(Vector::ZERO, up, height).map_or(height, |(_, hit)| hit.time_of_impact);
+    let above = up * lift;
+    if let Some((_, hit)) = cast(above, way, onto)
+        && hit.time_of_impact < onto
+    {
+        return None;
     }
+    let (_, hit) = cast(above + way * onto, -up, lift)?;
+    let rise = lift - hit.time_of_impact;
+    let level = hit.normal1.dot(up) >= slope.cos() - 1e-4;
+    (level && rise > gap).then_some(up * rise + way * onto)
 }
 
 /// A character on its way through a tick.

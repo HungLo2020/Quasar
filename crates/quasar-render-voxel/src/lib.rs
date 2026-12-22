@@ -35,6 +35,7 @@
 //! * [`FarTerrain`] fills the ground beyond the loaded area with heightfield
 //!   LOD tiles on their own grid.
 mod batch;
+mod colored;
 mod encoded;
 pub mod far;
 pub mod hybrid;
@@ -42,6 +43,7 @@ mod materials;
 mod pass;
 
 pub use batch::QuadIndices;
+pub use colored::colored_light_format;
 pub use encoded::{EncodedLayer, FaceGroup};
 pub use far::{FarStats, FarTerrain};
 pub use hybrid::{HybridCommands, HybridFrame, Stage};
@@ -309,6 +311,12 @@ pub struct VoxelPassOptions {
     pub opaque: bool,
     pub cutout: bool,
     pub translucent: bool,
+    /// With `translucent`: only the translucent geometry of these chunks,
+    /// in this order (skipping what is out of view), instead of all of it
+    /// far to near. For a game that sorts chunks together with see-through
+    /// things of its own, drawing a few at a time: see
+    /// [`VoxelRenderer::translucent_chunks`].
+    pub translucent_order: Option<Vec<ChunkKey>>,
     pub overlays: Vec<OverlayBox>,
     /// A normal G-buffer ([`GBUFFER_FORMAT`], frame-sized) written beside
     /// colour by opaque and cutout geometry: the world-space normal in
@@ -373,6 +381,7 @@ impl Default for VoxelPassOptions {
             opaque: true,
             cutout: true,
             translucent: true,
+            translucent_order: None,
             overlays: Vec::new(),
             gbuffer: None,
             programs: None,
@@ -951,6 +960,18 @@ impl VoxelRenderer {
     }
     pub fn contains(&self, key: ChunkKey) -> bool {
         self.chunks.contains_key(&key)
+    }
+    /// The chunks with translucent geometry and the box around it, in its
+    /// grid's voxel space, in a stable order.
+    pub fn translucent_chunks(&self) -> impl Iterator<Item = (ChunkKey, [Vec3; 2])> {
+        self.translucent_keys.iter().filter_map(|key| {
+            let records = &self.chunks.get(key)?.records;
+            let boxes = records
+                .iter()
+                .filter(|r| r.key.layer == Layer::Translucent)
+                .map(|r| [r.min, r.max]);
+            Some((*key, boxes.reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])?))
+        })
     }
     /// Restricts colour passes for `grid` to `chunks` (for example the
     /// result of a `quasar_voxel_view::VisibilityGraph` traversal), or draws
@@ -1927,7 +1948,7 @@ impl VoxelRenderer {
             fog.map_or(0.0, |f| f.start),
             fog.map_or(1.0, |f| f.end),
             shading.min_light,
-            0.0,
+            f32::from(self.materials.undecoded),
         ]);
         let frame = f32_bytes(frame);
         debug_assert_eq!(frame.len() as u64, FRAME_BYTES);
@@ -2013,10 +2034,15 @@ impl VoxelRenderer {
     }
 
     /// Re-sorts translucent chunks whose camera side changed.
-    fn resort(&mut self, gpu: &Gpu, camera: DVec3) -> usize {
+    /// Sorts the quads of `only`, or of all chunks, for `camera`.
+    fn resort(&mut self, gpu: &Gpu, camera: DVec3, only: Option<&[ChunkKey]>) -> usize {
         let mut resorted = 0;
         let mut bytes = std::mem::take(&mut self.upload_scratch);
-        for &key in &self.translucent_keys {
+        let all = only.is_none().then_some(&self.translucent_keys);
+        for &key in all.into_iter().flatten().chain(only.into_iter().flatten()) {
+            if !self.translucent_keys.contains(&key) {
+                continue;
+            }
             let Some(&slot) = self.grid_index.get(&key.grid) else {
                 continue;
             };
@@ -2108,7 +2134,7 @@ impl VoxelRenderer {
         let planes = frustum_planes(vp);
         let mut stats = VoxelStats {
             resorted_chunks: if options.translucent {
-                self.resort(gpu, camera.position)
+                self.resort(gpu, camera.position, options.translucent_order.as_deref())
             } else {
                 0
             },
@@ -2134,10 +2160,21 @@ impl VoxelRenderer {
         .filter(|(_, _, on)| *on)
         .map(|(i, l, _)| (i, l))
         .collect();
+        let listed = options
+            .translucent_order
+            .as_ref()
+            .filter(|_| options.translucent);
         // Record lists and GPU cull input only change when geometry or the
         // visibility filter does: cache them so a static scene costs one
         // plane upload and a dispatch per frame.
-        let layer_ids: Vec<u8> = layers.iter().map(|(i, _)| *i).collect();
+        let layer_ids: Vec<u8> = layers
+            .iter()
+            .filter(|(_, l)| listed.is_none() || *l != Layer::Translucent)
+            .map(|(i, _)| *i)
+            .collect();
+        // A pass of listed chunks alone leaves the lists of the last full
+        // pass as they are.
+        let kept = layer_ids.is_empty().then(|| self.cull_cache.take());
         let fresh = matches!(&self.cull_cache, Some(c) if c.version == self.draw_version && c.layers == layer_ids);
         let mut upload_records: Option<Vec<u8>> = None;
         if !fresh {
@@ -2149,8 +2186,11 @@ impl VoxelRenderer {
             let mut cull_bytes: Vec<u8> = Vec::new();
             let filters = &self.visible_filters;
             let mut grouped: BTreeMap<(u8, u8, u32), Vec<DrawRecord>> = BTreeMap::new();
-            for r in self.draws.records() {
-                let Some(&(layer_index, _)) = layers.iter().find(|(_, l)| *l == r.key.layer) else {
+            let records = (!cache.layers.is_empty()).then(|| self.draws.records());
+            for r in records.into_iter().flatten() {
+                let layer = layers.iter().find(|(_, l)| *l == r.key.layer);
+                let Some(&(layer_index, _)) = layer.filter(|(i, _)| cache.layers.contains(i))
+                else {
                     continue;
                 };
                 if !filters
@@ -2218,6 +2258,22 @@ impl VoxelRenderer {
         // (layer, record) in draw order
         let mut direct: Vec<(u8, DrawRecord)> = Vec::new();
         for &(layer_index, layer) in &layers {
+            if let Some(keys) = listed.filter(|_| layer == Layer::Translucent) {
+                let records = keys.iter().filter_map(|key| self.chunks.get(key));
+                for r in records
+                    .flat_map(|c| &c.records)
+                    .filter(|r| r.key.layer == layer)
+                {
+                    let model = self.grid_matrix(self.instance_grid(r.instance), origin);
+                    stats.records += 1;
+                    if box_visible(&planes, &model, r.min, r.max) {
+                        direct.push((layer_index, *r));
+                    } else {
+                        stats.cpu_culled += 1;
+                    }
+                }
+                continue;
+            }
             let mut visible: Vec<DrawRecord> = Vec::new();
             for (l, r) in &cache.cpu {
                 if *l != layer_index {
@@ -2472,7 +2528,7 @@ impl VoxelRenderer {
                 pass.draw(0..options.overlays.len() as u32 * 24, 0..1);
             }
         }
-        self.cull_cache = Some(cache);
+        self.cull_cache = kept.unwrap_or(Some(cache));
         Ok(PreparedVoxels {
             commands: encoder.finish(),
             stats,

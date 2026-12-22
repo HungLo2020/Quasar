@@ -78,7 +78,13 @@ const MAX_LOCAL: i32 = 63;
 impl HeightfieldMesher {
     /// Meshes the tile whose minimum corner is block `(x0, z0)`, with cells
     /// `step` blocks wide.
-    pub fn mesh(&self, x0: i32, z0: i32, step: i32, sampler: &impl ColumnSampler) -> HeightTile {
+    pub fn mesh(
+        &self,
+        x0: i32,
+        z0: i32,
+        step: i32,
+        sampler: &(impl ColumnSampler + ?Sized),
+    ) -> HeightTile {
         let n = self.cells as i32;
         let edge = (n + 2) as usize;
         // Samples with a one-cell border; heights in cells (column occupies

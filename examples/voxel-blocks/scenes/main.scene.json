@@ -1,0 +1,53 @@
+{
+  "format": 1,
+  "name": "main",
+  "nodes": [
+    {
+      "id": "world",
+      "components": {
+        "Transform": {},
+        "VoxelWorld": {
+          "terrain": "classic",
+          "seed": 45324,
+          "bottom": 0,
+          "height": 80,
+          "distance": 7,
+          "darkness": 0.2,
+          "corner_shade": 0.27
+        }
+      }
+    },
+    {
+      "id": "player",
+      "components": {
+        "Transform": {"translation": [8.5, 32, 8.5]},
+        "Player": {"yaw": 0.6, "pitch": -0.25}
+      }
+    },
+    {
+      "id": "eyes",
+      "parent": "player",
+      "components": {
+        "Transform": {"translation": [0, 1.62, 0]},
+        "Camera": {
+          "projection": {"kind": "perspective", "fov_y": 75, "near": 0.05, "far": 208},
+          "clear_color": [0.7, 0.83, 0.96, 1],
+          "ambient": [0.8, 0.8, 0.8]
+        }
+      }
+    },
+    {
+      "id": "sun",
+      "components": {
+        "Transform": {"translation": [0, 60, 0], "rotation": [-0.50689, 0.20872, 0, 0.83636]},
+        "Light": {"color": [1, 0.97, 0.9], "intensity": 0.24, "shadows": false}
+      }
+    },
+    {
+      "id": "sky",
+      "components": {
+        "Look": {"fog": {"color": [0.7, 0.83, 0.96], "start": 79.2, "end": 136.8}}
+      }
+    }
+  ]
+}

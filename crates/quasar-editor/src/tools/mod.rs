@@ -3,7 +3,7 @@
 //! | Feature | Plugin | Edits |
 //! |---|---|---|
 //! | `tilemap` | `tilemap::TilemapPlugin` | `quasar-tilemap` maps (`.tmj`, `.tilemap.json`): paint, erase, rectangle fill |
-//! | `voxel` | `voxel::VoxelPlugin` | `quasar-voxel-world` structures (`.structure.json`): place, remove, box fill |
+//! | `voxel` | `voxel::VoxelPlugin` | block worlds (`VoxelWorld`) and `quasar-voxel-world` structures (`.structure.json`): place, remove, fill, sculpt, copy, stamp |
 //! | `brush` | `brush::BrushPlugin` | `quasar-brush` maps (`.brush.json`, or `kind: "brush-map"`): add, move, resize, delete brushes |
 //! | `animation` | `timeline::TimelinePlugin` | `quasar-animation` clips (`.clip.json`): keys on a basic timeline |
 //!

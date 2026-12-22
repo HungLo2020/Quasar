@@ -192,7 +192,9 @@ impl ViewCamera {
         self.to_camera(p)[2]
     }
 
-    /// The world segment `a`..`b` on screen, clipped at the near plane.
+    /// The world segment `a`..`b` on screen: the part of it in front of the
+    /// camera and in or close to the viewport. Next to the camera a line
+    /// can be millions of pixels long, more than graphics cards draw right.
     pub fn project_segment(&self, a: V3, b: V3) -> Option<([f32; 2], [f32; 2])> {
         let (mut ca, mut cb) = (self.to_camera(a), self.to_camera(b));
         if self.mode == ViewMode::ThreeD {
@@ -209,7 +211,40 @@ impl ViewCamera {
                 cb = clip(cb, ca);
             }
         }
-        Some((self.camera_to_screen(ca)?, self.camera_to_screen(cb)?))
+        self.clip(self.camera_to_screen(ca)?, self.camera_to_screen(cb)?)
+    }
+
+    /// The part of a line that is less than a viewport away from the
+    /// viewport.
+    fn clip(&self, a: [f32; 2], b: [f32; 2]) -> Option<([f32; 2], [f32; 2])> {
+        let r = self.rect;
+        let (start, size) = ([r.x, r.y], [r.width.max(1.0), r.height.max(1.0)]);
+        let (mut from, mut to) = (0.0_f64, 1.0_f64);
+        for i in 0..2 {
+            let (at, along) = (f64::from(a[i]), f64::from(b[i]) - f64::from(a[i]));
+            let low = f64::from(start[i] - size[i]);
+            let high = f64::from(start[i] + size[i] * 2.0);
+            if along == 0.0 {
+                if at < low || at > high {
+                    return None;
+                }
+                continue;
+            }
+            let (one, other) = ((low - at) / along, (high - at) / along);
+            from = from.max(one.min(other));
+            to = to.min(one.max(other));
+        }
+        let point = |t: f64| {
+            let part =
+                |i: usize| (f64::from(a[i]) + (f64::from(b[i]) - f64::from(a[i])) * t) as f32;
+            [part(0), part(1)]
+        };
+        let (first, last) = if from > 0.0 {
+            (point(from), to)
+        } else {
+            (a, to)
+        };
+        (from <= to).then(|| (first, if last < 1.0 { point(last) } else { b }))
     }
 
     /// The world ray under a window pixel: origin and unit direction.
@@ -302,6 +337,16 @@ impl ViewCamera {
         }
         out
     }
+}
+
+/// The grid under `editor`'s scene. A block world has none: its ground
+/// shows where things are, and the grid would lie over it.
+pub fn ground_grid(editor: &Editor, view: &ViewCamera) -> Vec<ViewPaint> {
+    let blocks = |n: &quasar_scene::Node| n.components.contains_key("VoxelWorld");
+    if view.mode == ViewMode::ThreeD && editor.scene().nodes.iter().any(blocks) {
+        return Vec::new();
+    }
+    view.grid()
 }
 
 /// Nodes the viewport shows: those with a `Transform`, by world transform.
@@ -938,7 +983,7 @@ pub fn paint(
     world: &BTreeMap<String, Xform>,
     hot: Option<GizmoHandle>,
 ) -> Vec<ViewPaint> {
-    let mut out = view.grid();
+    let mut out = ground_grid(editor, view);
     out.extend(crate::outlines::paint(editor, view, world));
     out.extend(markers(
         view,
@@ -1030,6 +1075,15 @@ mod tests {
         let (a, b) = view.project_segment(behind, view.target).unwrap();
         assert!(a[0].is_finite() && b[0].is_finite());
         assert!(!view.grid().is_empty());
+        for line in view.grid() {
+            let ViewPaint::Line { a, b, .. } = line else {
+                continue;
+            };
+            assert!(
+                [a, b].into_iter().flatten().all(|x| x.abs() < 10_000.0),
+                "{a:?} to {b:?}"
+            );
+        }
     }
 
     #[test]

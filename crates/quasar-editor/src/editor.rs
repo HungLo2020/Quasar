@@ -54,6 +54,12 @@ pub trait PlayHost: Send {
     fn stop(&mut self);
     /// Live component values of a scene node in the play world.
     fn inspect(&mut self, id: &str) -> Option<BTreeMap<String, Value>>;
+    /// Asks the running game something, as a remote query of that name does
+    /// (`quasar-tools`).
+    fn query(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        let _ = args;
+        Err(format!("this game does not answer '{name}'"))
+    }
     /// Player input for the game's next frame.
     fn input(&mut self, commands: &[InputCommand]) -> Result<(), String> {
         let _ = commands;
@@ -113,6 +119,9 @@ pub struct Editor {
     /// Why the last play ended by itself, if it did.
     play_error: Option<String>,
     play_starting: bool,
+    /// Block worlds with unsaved changes, as the running game has them.
+    #[cfg(feature = "voxel")]
+    play_copies: Option<crate::tools::voxel::world::PlayCopies>,
     windowed: bool,
     docs: Documents,
     plugins: Plugins,
@@ -165,6 +174,8 @@ impl Editor {
             process_play: None,
             play_error: None,
             play_starting: false,
+            #[cfg(feature = "voxel")]
+            play_copies: None,
             windowed: false,
             docs: {
                 let mut docs = Documents::default();
@@ -488,6 +499,9 @@ impl Editor {
         let path = self.docs.open(&self.assets_root, &path, None)?;
         self.docs.reconcile(self.session.undo_len());
         let undo = self.docs.apply(&path, op, true)?;
+        if undo.is_null() {
+            return Ok(json!({"path": path}));
+        }
         self.docs.undo.push(Step::Doc {
             path: path.clone(),
             op: op.clone(),
@@ -702,6 +716,10 @@ impl Editor {
             (PlayMode::Stopped, _) | (_, None) => None,
             (_, Some(play)) => play.capture().ok(),
         };
+        #[cfg(feature = "voxel")]
+        if let (Some(copies), Some(live)) = (&self.play_copies, &mut self.live) {
+            copies.restore(live);
+        }
     }
 
     /// Performs a built-in action.
@@ -863,7 +881,7 @@ impl Editor {
             .expect("an unused id")
     }
 
-    fn edit(&mut self, commands: Vec<EditCommand>) -> Result<Value, String> {
+    pub(crate) fn edit(&mut self, commands: Vec<EditCommand>) -> Result<Value, String> {
         let command = match <[EditCommand; 1]>::try_from(commands) {
             Ok([one]) => one,
             Err(many) if many.is_empty() => {
@@ -900,6 +918,17 @@ impl Editor {
             });
         }
         self.edit(commands)
+    }
+
+    /// Tells the window that something it shows changed, for plugins that
+    /// keep their own state.
+    pub fn touch(&mut self) {
+        self.revision += 1;
+    }
+
+    /// Asks the running game ([`PlayHost::query`]).
+    pub fn ask_play(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        self.play_host_mut()?.query(name, args)
     }
 
     fn bump(&mut self) -> Result<Value, String> {
@@ -1606,6 +1635,10 @@ impl Editor {
                     PlayMode::Stopped => {
                         self.play_error = None;
                         self.state.play.process = process;
+                        #[cfg(feature = "voxel")]
+                        {
+                            self.play_copies = crate::tools::voxel::world::PlayCopies::of(self)?;
+                        }
                         // Borrow the scene and the host apart (no copy of
                         // the scene: large scenes enter play faster).
                         let host = if process {
@@ -1613,8 +1646,11 @@ impl Editor {
                         } else {
                             self.play.as_mut()
                         };
+                        let scene = self.session.scene();
+                        #[cfg(feature = "voxel")]
+                        let scene = self.play_copies.as_ref().map_or(scene, |c| &c.scene);
                         let started = match host {
-                            Some(host) => host.start(self.session.scene()),
+                            Some(host) => host.start(scene),
                             None => self.play_host_mut().map(|_| ()),
                         };
                         if let Err(e) = started {
@@ -1646,7 +1682,13 @@ impl Editor {
             }
             A::Step { ticks } => {
                 if self.state.play.mode == PlayMode::Stopped {
+                    #[cfg(feature = "voxel")]
+                    {
+                        self.play_copies = crate::tools::voxel::world::PlayCopies::of(self)?;
+                    }
                     let scene = self.scene().clone();
+                    #[cfg(feature = "voxel")]
+                    let scene = self.play_copies.as_ref().map_or(scene, |c| c.scene.clone());
                     self.play_host_mut()?.start(&scene)?;
                     self.state.play.tick = 0;
                 }
@@ -1669,12 +1711,17 @@ impl Editor {
                     return Ok(Value::Null);
                 }
                 let host = self.play_host_mut()?;
-                let captured = if keep { Some(host.capture()?) } else { None };
+                #[cfg_attr(not(feature = "voxel"), allow(unused_mut))]
+                let mut captured = if keep { Some(host.capture()?) } else { None };
                 host.stop();
                 self.state.play = self.state.play.stopped();
                 self.live = None;
                 self.scene_epoch += 1;
                 self.revision += 1;
+                #[cfg(feature = "voxel")]
+                if let (Some(copies), Some(scene)) = (self.play_copies.take(), &mut captured) {
+                    copies.restore(scene);
+                }
                 match captured {
                     Some(scene) => {
                         let commands = keep_commands(self.scene(), &scene);

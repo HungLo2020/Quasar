@@ -36,7 +36,8 @@ pub const AUTOSAVE_SECONDS: f32 = 20.0;
 /// A document a plugin edits (see the module docs).
 pub trait Document: Any + Send {
     /// Applies one operation and returns the operation that undoes it.
-    /// A refused operation must leave the document unchanged.
+    /// A refused operation must leave the document unchanged. One that
+    /// changes nothing may return null; it then is no undo step.
     fn apply(&mut self, op: &Value) -> Result<Value, String>;
     /// The file's bytes.
     fn save(&self) -> Result<Vec<u8>, String>;
@@ -390,6 +391,9 @@ impl Documents {
             .get_mut(path)
             .ok_or_else(|| format!("'{path}' is not open"))?;
         let undo = open.doc.apply(op)?;
+        if undo.is_null() && forward {
+            return Ok(undo);
+        }
         open.depth += if forward { 1 } else { -1 };
         Ok(undo)
     }

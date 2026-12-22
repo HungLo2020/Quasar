@@ -16,6 +16,7 @@
 //! - `tilemap`: `tilemap::TileMapPlugin`, which the physics and render plugins
 //!   add by themselves
 //! - `ui`: `ui::UiPlugin`, drawn by `quasar-render-graph`'s standard renderer
+//! - `voxel`: `voxel::VoxelPlugin`
 
 #[cfg(all(
     feature = "building",
@@ -41,3 +42,5 @@ pub mod sprites;
 pub mod tilemap;
 #[cfg(feature = "ui")]
 pub mod ui;
+#[cfg(feature = "voxel")]
+pub mod voxel;

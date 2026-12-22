@@ -10,6 +10,10 @@ use quasar_render_3d::{
     MAX_INSTANCES, Mat4, PreparedShadows, ShadowCaster, ShadowConfig, ShadowFilter,
     ShadowRenderState3D, ShadowSettings, ShadowTarget, ShadowView, SubmissionConfig,
 };
+use vulkanic_gal::{
+    CommandBuffer, LoadOp, Operations, RenderPassDepthStencilAttachment, RenderPassDescriptor,
+    StoreOp,
+};
 
 /// Maps a directional light uses, near to far.
 const CASCADES: usize = 3;
@@ -219,24 +223,7 @@ impl Shadows {
         });
         if !fits {
             self.release(gpu)?;
-            let config = ShadowConfig {
-                resolution,
-                max_maps,
-                max_casters: MAX_INSTANCES,
-                max_depth_bytes: 128 * 1024 * 1024,
-                ..ShadowConfig::default()
-            };
-            let state = ShadowRenderState3D::with_submission(
-                gpu,
-                config,
-                SubmissionConfig {
-                    instancing: true,
-                    frustum_culling: true,
-                    max_instances: MAX_INSTANCES,
-                },
-            )?;
-            let target = state.create_target(gpu)?;
-            self.state = Some((state, target));
+            self.state = Some(new_state(gpu, resolution, max_maps)?);
         }
         let (state, target) = self.state.as_mut().expect("just made");
         let views: Vec<ShadowView<'_>> = maps
@@ -273,6 +260,85 @@ impl Shadows {
         }
         Ok(())
     }
+}
+
+/// Draws meshes into a map that a part brought.
+#[derive(Default)]
+pub(super) struct OwnMap {
+    state: Option<(ShadowRenderState3D, ShadowTarget)>,
+}
+
+impl OwnMap {
+    /// Clears `map` and draws `casters` into it. Returns the work and the
+    /// number of draws.
+    pub fn prepare(
+        &mut self,
+        gpu: &Gpu,
+        map: &ShadowMap,
+        casters: &[ShadowCaster<'_>],
+    ) -> GraphicsResult<(Vec<CommandBuffer>, u64)> {
+        if casters.is_empty() {
+            let mut encoder = gpu.encoder("clear shadow map");
+            encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("clear shadow map"),
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &map.depth,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(1.0),
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            return Ok((vec![encoder.finish()], 0));
+        }
+        let resolution = map.depth.texture().width();
+        let fits = |s: &(ShadowRenderState3D, _)| s.0.config().resolution == resolution;
+        if !self.state.as_ref().is_some_and(fits) {
+            self.release(gpu)?;
+            self.state = Some(new_state(gpu, resolution, 1)?);
+        }
+        let (state, target) = self.state.as_mut().expect("just made");
+        let view = ShadowView {
+            light_index: map.light,
+            view_projection: Mat4::from_glam(map.view_projection),
+            settings: ShadowSettings::default(),
+            casters,
+        };
+        let target = target.clone().with_layer(0, map.depth.clone());
+        let prepared = state.prepare_into(gpu, &[view], &target)?;
+        Ok((vec![prepared.commands], prepared.stats.draws as u64))
+    }
+
+    pub fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        if let Some((mut state, _)) = self.state.take() {
+            state.release(gpu)?;
+        }
+        Ok(())
+    }
+}
+
+fn new_state(
+    gpu: &Gpu,
+    resolution: u32,
+    max_maps: usize,
+) -> GraphicsResult<(ShadowRenderState3D, ShadowTarget)> {
+    let config = ShadowConfig {
+        resolution,
+        max_maps,
+        max_casters: MAX_INSTANCES,
+        max_depth_bytes: 128 * 1024 * 1024,
+        ..ShadowConfig::default()
+    };
+    let submission = SubmissionConfig {
+        instancing: true,
+        frustum_culling: true,
+        max_instances: MAX_INSTANCES,
+    };
+    let state = ShadowRenderState3D::with_submission(gpu, config, submission)?;
+    let target = state.create_target(gpu)?;
+    Ok((state, target))
 }
 
 #[cfg(test)]

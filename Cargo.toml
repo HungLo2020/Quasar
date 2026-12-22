@@ -1,10 +1,10 @@
 [workspace]
-members = ["crates/*", "examples/pong", "examples/composition", "examples/tilequest", "examples/framebuffer", "examples/audio", "examples/starfall", "examples/falling-sand", "examples/physics-playground", "examples/app-stress", "examples/nightwatch", "examples/voxel-blocks", "examples/voxel-drift", "examples/graveyard", "examples/island-chase", "examples/outpost", "examples/desktop-notes", "examples/picture-shelf", "examples/engine-hello", "examples/host-driven", "examples/editor-hello/game", "examples/editor-hello/editor"]
+members = ["crates/*", "examples/pong", "examples/composition", "examples/tilequest", "examples/framebuffer", "examples/audio", "examples/starfall", "examples/falling-sand", "examples/physics-playground", "examples/app-stress", "examples/nightwatch", "examples/voxel-blocks", "examples/voxel-blocks/editor", "examples/voxel-drift", "examples/graveyard", "examples/island-chase", "examples/outpost", "examples/desktop-notes", "examples/picture-shelf", "examples/engine-hello", "examples/host-driven", "examples/editor-hello/game", "examples/editor-hello/editor"]
 default-members = ["examples/pong"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.56"
+version = "0.2.58"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"

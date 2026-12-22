@@ -141,7 +141,7 @@ pub mod prelude {
         DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems,
     };
     #[cfg(feature = "render")]
-    pub use quasar_components::look::{Fog, Look, LookQuality, ToneCurve};
+    pub use quasar_components::look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
     #[cfg(feature = "render")]
     pub use quasar_components::particles::{ParticleEffect, Particles};
     #[cfg(any(feature = "render", feature = "sprites"))]
@@ -199,6 +199,11 @@ pub mod prelude {
     pub use quasar_systems::tilemap::{TileGrid, TileMap, TileMapFiles, TileMapPlugin};
     #[cfg(feature = "game-ui")]
     pub use quasar_systems::ui::{UiPlugin, UiScreen, UiSystems};
+    #[cfg(feature = "voxel-world")]
+    pub use quasar_systems::voxel::{
+        BlockSet, VoxelLoading, VoxelOutline, VoxelPlugin, VoxelProblem, VoxelSetup, VoxelSystems,
+        VoxelTerrains, VoxelViewer, VoxelWorld, Voxels,
+    };
     #[cfg(feature = "test")]
     pub use quasar_test::{InputScript, LockStep, ScriptedInputPlugin, VerifyExt, run_until};
     #[cfg(feature = "tools")]

@@ -97,6 +97,7 @@ nav:
       - Navigation: nav.md
       - Animation: animation.md
   - Voxels:
+      - Block worlds: block-worlds.md
       - Overview: voxel.md
       - Specification: voxel-spec.md
       - World-model backend: voxel-world.md

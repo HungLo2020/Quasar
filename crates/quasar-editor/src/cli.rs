@@ -92,6 +92,10 @@ pub struct Context {
     pub program: String,
     /// Play mode for the game, in a project's editor.
     pub play: Option<PlayFactory>,
+    /// Builds the game's app, for tools that need what the game adds (its
+    /// kinds of voxel terrain).
+    #[cfg(feature = "tools")]
+    pub game: Option<crate::play::AppFactory>,
     /// Extra setup for every editor this context makes.
     pub setup: Option<EditorSetup>,
     /// Draws the game's content in the window's viewport (2D, on top).
@@ -315,6 +319,10 @@ impl Context {
         }
         #[cfg(feature = "gui")]
         editor.set_screenshot_hook(Some(crate::gui::offscreen_hook(self.viewport())));
+        #[cfg(feature = "voxel")]
+        if let Some(game) = &self.game {
+            editor.set_extension(crate::tools::voxel::world::GameApp(game.clone()));
+        }
         crate::tools::install(&mut editor)?;
         crate::code::install(&mut editor)?;
         crate::reload::install(&mut editor)?;

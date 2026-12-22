@@ -248,7 +248,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app-stress"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-app",
  "quasar-core",
@@ -508,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "audio-example"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "hound",
  "quasar-audio",
@@ -1267,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-notes"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-app",
  "quasar-desktop",
@@ -1346,7 +1346,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "editor-hello"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar",
  "serde",
@@ -1355,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "editor-hello-editor"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "editor-hello",
  "png 0.17.16",
@@ -1413,7 +1413,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine-hello"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar",
 ]
@@ -1503,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "falling-sand"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
@@ -1720,7 +1720,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "framebuffer"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-memory",
  "quasar-render-2d",
@@ -2014,7 +2014,7 @@ dependencies = [
 
 [[package]]
 name = "graveyard"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
@@ -2138,7 +2138,7 @@ dependencies = [
 
 [[package]]
 name = "host-driven"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-bridge",
  "quasar-components",
@@ -2230,7 +2230,7 @@ dependencies = [
 
 [[package]]
 name = "island-chase"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar",
  "serde",
@@ -2757,7 +2757,7 @@ dependencies = [
 
 [[package]]
 name = "nightwatch"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-app",
  "quasar-assets",
@@ -3357,7 +3357,7 @@ dependencies = [
 
 [[package]]
 name = "outpost"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar",
  "serde",
@@ -3526,7 +3526,7 @@ dependencies = [
 
 [[package]]
 name = "physics-playground"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "png 0.17.16",
  "quasar-animation",
@@ -3555,7 +3555,7 @@ checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
 
 [[package]]
 name = "picture-shelf"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "image",
  "quasar-app",
@@ -3672,7 +3672,7 @@ dependencies = [
 
 [[package]]
 name = "pong"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
@@ -3825,7 +3825,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "quasar"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-animation",
  "quasar-app",
@@ -3886,7 +3886,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-animation"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "proptest",
  "quasar-assets",
@@ -3898,7 +3898,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-app"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-core",
  "quasar-input",
@@ -3908,7 +3908,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-assets"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "base64",
  "flate2",
@@ -3929,7 +3929,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-audio"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "cpal",
  "crossbeam-channel",
@@ -3946,7 +3946,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-bridge"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-ecs",
  "quasar-runtime",
@@ -3958,7 +3958,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-brush"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-math",
  "quasar-world",
@@ -3968,7 +3968,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-components"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-ecs",
  "quasar-math",
@@ -3980,7 +3980,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-composition"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "png 0.17.16",
  "quasar-frame",
@@ -3996,7 +3996,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-config"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-storage",
  "serde",
@@ -4007,14 +4007,14 @@ dependencies = [
 
 [[package]]
 name = "quasar-core"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "quasar-desktop"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "rfd",
  "rustix 1.1.5",
@@ -4023,7 +4023,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-diagnostics"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "serde",
  "serde_json",
@@ -4031,7 +4031,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-document"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "encoding_rs",
  "regex",
@@ -4045,7 +4045,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-ecs"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "bevy_ecs",
  "bevy_tasks",
@@ -4055,7 +4055,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-ecs-macros"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "bevy_ecs_macro_logic",
  "bevy_macro_utils",
@@ -4065,7 +4065,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-editor"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-animation",
  "quasar-app",
@@ -4099,6 +4099,7 @@ dependencies = [
  "quasar-tilemap",
  "quasar-tools",
  "quasar-ui",
+ "quasar-voxel",
  "quasar-voxel-world",
  "quasar-window",
  "serde",
@@ -4109,7 +4110,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-frame"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "png 0.17.16",
  "tempfile",
@@ -4118,14 +4119,14 @@ dependencies = [
 
 [[package]]
 name = "quasar-icons"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "resvg",
 ]
 
 [[package]]
 name = "quasar-input"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "gilrs",
  "quasar-diagnostics",
@@ -4135,7 +4136,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-jobs"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "proptest",
  "quasar-diagnostics",
@@ -4143,7 +4144,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-lsp"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-document",
  "quasar-process",
@@ -4154,7 +4155,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-math"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "glam 0.33.12",
  "serde_json",
@@ -4162,11 +4163,11 @@ dependencies = [
 
 [[package]]
 name = "quasar-memory"
-version = "0.2.56"
+version = "0.2.58"
 
 [[package]]
 name = "quasar-nav"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "proptest",
  "quasar-core",
@@ -4181,14 +4182,14 @@ dependencies = [
 
 [[package]]
 name = "quasar-net"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-sim",
 ]
 
 [[package]]
 name = "quasar-physics"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "proptest",
  "quasar-assets",
@@ -4203,7 +4204,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-pictures"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "image",
  "quasar-jobs",
@@ -4212,7 +4213,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-process"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "libc",
  "tempfile",
@@ -4220,7 +4221,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-profile"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-config",
  "quasar-diagnostics",
@@ -4233,7 +4234,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-reflect"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-ecs",
  "quasar-runtime",
@@ -4244,7 +4245,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-render-2d"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "png 0.17.16",
  "quasar-assets",
@@ -4258,7 +4259,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-render-3d"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-animation",
  "quasar-assets",
@@ -4273,7 +4274,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-render-graph"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "png 0.17.16",
  "quasar-animation",
@@ -4287,11 +4288,15 @@ dependencies = [
  "quasar-reflect",
  "quasar-render-2d",
  "quasar-render-3d",
+ "quasar-render-voxel",
  "quasar-runtime",
  "quasar-systems",
  "quasar-text",
  "quasar-tilemap",
  "quasar-ui",
+ "quasar-voxel",
+ "quasar-voxel-view",
+ "quasar-voxel-world",
  "serde",
  "serde_json",
  "tempfile",
@@ -4300,7 +4305,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-render-voxel"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-frame",
  "quasar-math",
@@ -4314,7 +4319,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-replicate"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "polling",
  "postcard",
@@ -4326,7 +4331,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-runtime"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-app",
  "quasar-core",
@@ -4339,7 +4344,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-scene"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-ecs",
  "quasar-reflect",
@@ -4351,7 +4356,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-script"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-ecs",
  "quasar-reflect",
@@ -4362,7 +4367,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-sim"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "proptest",
  "quasar-core",
@@ -4373,7 +4378,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-spatial"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "proptest",
  "quasar-core",
@@ -4382,7 +4387,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-storage"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "libc",
  "serde",
@@ -4393,7 +4398,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-syntax"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-document",
  "serde",
@@ -4404,7 +4409,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-systems"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "hound",
  "quasar-assets",
@@ -4423,7 +4428,11 @@ dependencies = [
  "quasar-scene",
  "quasar-text",
  "quasar-tilemap",
+ "quasar-tools",
  "quasar-ui",
+ "quasar-voxel",
+ "quasar-voxel-mesh",
+ "quasar-voxel-world",
  "serde",
  "serde_json",
  "tempfile",
@@ -4431,7 +4440,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-terminal"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "alacritty_terminal",
  "portable-pty",
@@ -4442,7 +4451,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-test"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "png 0.17.16",
  "quasar-ecs",
@@ -4453,7 +4462,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-text"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "cosmic-text",
  "fontconfig-parser",
@@ -4465,7 +4474,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-text-view"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-document",
  "quasar-frame",
@@ -4477,7 +4486,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-tilemap"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "png 0.17.16",
  "quasar-render-2d",
@@ -4488,7 +4497,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-tools"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-ecs",
  "quasar-input",
@@ -4498,7 +4507,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-ui"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "accesskit",
  "image",
@@ -4517,7 +4526,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-voxel"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-core",
  "quasar-jobs",
@@ -4528,7 +4537,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-voxel-mesh"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-core",
  "quasar-jobs",
@@ -4539,7 +4548,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-voxel-view"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-core",
  "quasar-math",
@@ -4549,20 +4558,24 @@ dependencies = [
 
 [[package]]
 name = "quasar-voxel-world"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
+ "quasar-ecs",
  "quasar-jobs",
  "quasar-math",
  "quasar-voxel",
+ "quasar-voxel-mesh",
+ "quasar-voxel-view",
  "quasar-world",
  "serde",
  "serde_json",
  "tempfile",
+ "toml",
 ]
 
 [[package]]
 name = "quasar-window"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4583,11 +4596,11 @@ dependencies = [
 
 [[package]]
 name = "quasar-workspace-checks"
-version = "0.2.56"
+version = "0.2.58"
 
 [[package]]
 name = "quasar-world"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "quasar-components",
  "quasar-ecs",
@@ -5384,7 +5397,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "starfall"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
@@ -5683,7 +5696,7 @@ dependencies = [
 
 [[package]]
 name = "tilequest"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
@@ -6042,10 +6055,10 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voxel-blocks"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
- "png 0.17.16",
  "quasar-app",
+ "quasar-components",
  "quasar-config",
  "quasar-core",
  "quasar-diagnostics",
@@ -6057,15 +6070,16 @@ dependencies = [
  "quasar-math",
  "quasar-memory",
  "quasar-profile",
- "quasar-render-2d",
- "quasar-render-3d",
+ "quasar-reflect",
  "quasar-render-graph",
  "quasar-render-voxel",
  "quasar-replicate",
  "quasar-runtime",
  "quasar-scene",
  "quasar-sim",
+ "quasar-systems",
  "quasar-test",
+ "quasar-tools",
  "quasar-ui",
  "quasar-voxel",
  "quasar-voxel-mesh",
@@ -6075,12 +6089,22 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "vulkanic-gal",
+]
+
+[[package]]
+name = "voxel-blocks-editor"
+version = "0.2.58"
+dependencies = [
+ "png 0.17.16",
+ "quasar",
+ "serde_json",
+ "tempfile",
+ "voxel-blocks",
 ]
 
 [[package]]
 name = "voxel-drift"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
@@ -6119,7 +6143,7 @@ dependencies = [
 
 [[package]]
 name = "vulkanic-gal"
-version = "0.2.56"
+version = "0.2.58"
 dependencies = [
  "wgpu",
 ]

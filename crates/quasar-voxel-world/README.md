@@ -14,7 +14,14 @@ Voxel backend for Quasar's world model.
 * `conformance`: a kit games run from their own tests to check their
   section policy and light rules against independent references.
 * `structure`: named-block structures (prefabs) saved as JSON, which
-  games stamp into their worlds and the editor's voxel tools edit.
+  games stamp into their worlds, turned if they like, and the editor's
+  voxel tools edit.
+* `sculpt`: brushes that add, remove, paint and smooth blocks.
+* `live` (feature): a whole block world that runs. `Voxels` loads blocks
+  around viewers, lights them, makes their geometry in the background and
+  records changes, which can be undone and saved as text. `BlockSet` reads
+  the blocks from a file, and a `VoxelSetup` swaps any part for the game's
+  own. As a component: [Block worlds](../../docs/block-worlds.md).
 
 ## Using it
 

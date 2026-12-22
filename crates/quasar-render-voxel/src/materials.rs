@@ -74,6 +74,8 @@ pub struct VoxelMaterials {
     pub(crate) sampler: Sampler,
     pub(crate) table: Buffer,
     count: u32,
+    /// Lit as they are, without going through linear light.
+    pub(crate) undecoded: bool,
     pub(crate) generation: u64,
 }
 
@@ -87,6 +89,31 @@ impl VoxelMaterials {
         layers: &[Vec<u8>],
         defs: &[MaterialDef],
         filter: MaterialFilter,
+    ) -> GraphicsResult<Self> {
+        Self::create(gpu, size, layers, defs, filter, false)
+    }
+
+    /// Like [`new`](Self::new), for a frame whose colors are never decoded
+    /// or encoded (`Lighting::output_color_space` is `Linear` and the target
+    /// not sRGB): a block in full light has exactly the colors of its
+    /// picture, as meshes with undecoded textures do.
+    pub fn undecoded(
+        gpu: &Gpu,
+        size: u32,
+        layers: &[Vec<u8>],
+        defs: &[MaterialDef],
+        filter: MaterialFilter,
+    ) -> GraphicsResult<Self> {
+        Self::create(gpu, size, layers, defs, filter, true)
+    }
+
+    fn create(
+        gpu: &Gpu,
+        size: u32,
+        layers: &[Vec<u8>],
+        defs: &[MaterialDef],
+        filter: MaterialFilter,
+        undecoded: bool,
     ) -> GraphicsResult<Self> {
         let expected = size as usize * size as usize * 4;
         if size == 0 || layers.is_empty() || layers.iter().any(|l| l.len() != expected) {
@@ -112,7 +139,11 @@ impl VoxelMaterials {
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8UnormSrgb,
+            format: if undecoded {
+                TextureFormat::Rgba8Unorm
+            } else {
+                TextureFormat::Rgba8UnormSrgb
+            },
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -189,6 +220,7 @@ impl VoxelMaterials {
             sampler,
             table,
             count: defs.len() as u32,
+            undecoded,
             generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         })
     }

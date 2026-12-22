@@ -159,6 +159,7 @@ pub fn game_context(game: impl quasar_runtime::Plugin + Clone) -> Result<cli::Co
     let renderer = scene_view::GameViewport::available(&make).then(|| {
         scene_view::GameViewport::factory(make.clone(), assets.clone(), Some(frame.clone()))
     });
+    let app = make.clone();
     let play: cli::PlayFactory = std::sync::Arc::new(move || {
         let play = play::GamePlay::new(make.clone(), assets.clone());
         #[cfg(feature = "gui")]
@@ -170,6 +171,7 @@ pub fn game_context(game: impl quasar_runtime::Plugin + Clone) -> Result<cli::Co
         project,
         program,
         play: Some(play),
+        game: Some(app),
         #[cfg(feature = "gui")]
         renderer,
         ..Default::default()

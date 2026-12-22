@@ -3,7 +3,13 @@ use quasar_physics::dim2::{PhysicsWorld, Pose};
 use quasar_physics::rapier2d as rapier;
 use rapier::math::{AngVector, Rotation, Vector};
 
+use super::no_blocks::{Blocks, Mover, Style};
+
 const DIM: usize = 2;
+
+fn style(_: InteractionGroups, _: &Collider) -> Style {
+    Style
+}
 
 fn vector(v: Vec3) -> Vector {
     v.truncate()

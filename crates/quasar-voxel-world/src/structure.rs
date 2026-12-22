@@ -5,7 +5,8 @@
 //! that renumber blocks; the game maps names to its own IDs when it stamps
 //! one. Cells are relative to the structure's origin. The file lists
 //! `[x, y, z, palette index]` sorted by position, so saving is
-//! deterministic and diffs stay small.
+//! deterministic and diffs stay small. A turned block has a fifth number,
+//! its [`Orientation`].
 //!
 //! ```
 //! use quasar_voxel_world::structure::Structure;
@@ -16,7 +17,9 @@
 //! assert_eq!(Structure::from_json(&text).unwrap(), hut);
 //! assert_eq!(hut.get([1, 1, 1]), Some("lamp"));
 //! ```
-use serde::{Deserialize, Serialize};
+use quasar_math::IVec3;
+use quasar_voxel::{Face, Orientation};
+use serde::Deserialize;
 use std::collections::BTreeMap;
 
 /// The largest number of cells one `fill` may touch.
@@ -28,12 +31,12 @@ pub const FORMAT: u32 = 1;
 /// A cell position relative to the structure's origin.
 pub type Cell = [i32; 3];
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct File {
     format: u32,
     name: String,
     palette: Vec<String>,
-    blocks: Vec<[i32; 4]>,
+    blocks: Vec<Vec<i32>>,
 }
 
 /// See the module docs.
@@ -41,6 +44,8 @@ struct File {
 pub struct Structure {
     pub name: String,
     cells: BTreeMap<Cell, String>,
+    /// How the blocks that are turned are turned.
+    turns: BTreeMap<Cell, Orientation>,
 }
 
 impl Structure {
@@ -48,6 +53,7 @@ impl Structure {
         Self {
             name: name.into(),
             cells: BTreeMap::new(),
+            turns: BTreeMap::new(),
         }
     }
 
@@ -62,7 +68,21 @@ impl Structure {
             return Err("empty block name in the palette".into());
         }
         let mut cells = BTreeMap::new();
-        for [x, y, z, i] in file.blocks {
+        let mut turns = BTreeMap::new();
+        for entry in file.blocks {
+            let (x, y, z, i, turn) = match entry[..] {
+                [x, y, z, i] => (x, y, z, i, 0),
+                [x, y, z, i, turn] => (x, y, z, i, turn),
+                _ => return Err(format!("{entry:?} is not [x, y, z, block]")),
+            };
+            let turn = u8::try_from(turn)
+                .ok()
+                .map(Orientation)
+                .filter(|o| o.is_valid())
+                .ok_or_else(|| format!("a block cannot be turned by {turn} (0 to 23)"))?;
+            if turn != Orientation::default() {
+                turns.insert([x, y, z], turn);
+            }
             let block = usize::try_from(i)
                 .ok()
                 .and_then(|i| file.palette.get(i))
@@ -74,6 +94,7 @@ impl Structure {
         Ok(Self {
             name: file.name,
             cells,
+            turns,
         })
     }
 
@@ -86,7 +107,11 @@ impl Structure {
         let blocks: Vec<String> = self
             .cells
             .iter()
-            .map(|(c, b)| format!("    [{}, {}, {}, {}]", c[0], c[1], c[2], index(b)))
+            .map(|(c, b)| {
+                let turn = self.turns.get(c);
+                let turn = turn.map_or(String::new(), |o| format!(", {}", o.0));
+                format!("    [{}, {}, {}, {}{turn}]", c[0], c[1], c[2], index(b))
+            })
             .collect();
         let mut out = String::new();
         let palette = palette
@@ -115,11 +140,51 @@ impl Structure {
 
     /// Sets `cell` to `block` (none is air); returns what was there.
     pub fn set(&mut self, cell: Cell, block: Option<&str>) -> Result<Option<String>, String> {
+        if block != Some("") {
+            self.turns.remove(&cell);
+        }
         match block {
             Some("") => Err("empty block name".into()),
             Some(b) => Ok(self.cells.insert(cell, b.to_owned())),
             None => Ok(self.cells.remove(&cell)),
         }
+    }
+
+    /// How the block at `cell` is turned.
+    pub fn orientation(&self, cell: Cell) -> Orientation {
+        self.turns.get(&cell).copied().unwrap_or_default()
+    }
+
+    /// Turns the block at `cell`. Does nothing to air.
+    pub fn turn(&mut self, cell: Cell, orientation: Orientation) {
+        if !self.cells.contains_key(&cell) || orientation == Orientation::default() {
+            self.turns.remove(&cell);
+        } else {
+            self.turns.insert(cell, orientation);
+        }
+    }
+
+    /// All of it turned about the vertical axis, by quarters of a full
+    /// turn. Its lowest corner stays where it is.
+    pub fn turned(&self, quarters: u32) -> Self {
+        let quarter = Orientation::from_up_forward(Face::PosY, Face::PosX).expect("a turn");
+        let mut turn = Orientation::default();
+        for _ in 0..quarters % 4 {
+            turn = quarter.compose(turn);
+        }
+        let mut out = Self::new(self.name.clone());
+        for (cell, block) in self.cells() {
+            let at = turn.rotate(IVec3::from(cell)).to_array();
+            out.cells.insert(at, block.to_owned());
+            out.turn(at, turn.compose(self.orientation(cell)));
+        }
+        let (Some((from, _)), Some((to, _))) = (out.bounds(), self.bounds()) else {
+            return out;
+        };
+        let moved = |c: Cell| std::array::from_fn(|i| c[i] - from[i] + to[i]);
+        out.cells = out.cells.into_iter().map(|(c, b)| (moved(c), b)).collect();
+        out.turns = out.turns.into_iter().map(|(c, o)| (moved(c), o)).collect();
+        out
     }
 
     /// Sets every cell in the box from `a` to `b` (inclusive, any corner
@@ -193,6 +258,26 @@ impl Structure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_keeps_the_corner_and_turns_each_block() {
+        let mut s = Structure::new("row");
+        s.fill([2, 1, 3], [4, 1, 3], Some("stone")).unwrap();
+        s.set([4, 2, 3], Some("stairs")).unwrap();
+        let turned = s.turned(1);
+        assert_eq!(turned.bounds(), Some(([2, 1, 3], [2, 2, 5])));
+        assert_eq!(turned.len(), s.len());
+        let stairs = turned.cells().find(|c| c.1 == "stairs").unwrap().0;
+        assert_ne!(turned.orientation(stairs), Orientation::default());
+        let text = turned.to_json();
+        assert_eq!(Structure::from_json(&text).unwrap(), turned);
+        assert_eq!(turned.turned(3), s);
+        assert_eq!(s.turned(4), s);
+        // Another block in its place is not turned.
+        let mut other = turned.clone();
+        other.set(stairs, Some("stone")).unwrap();
+        assert_eq!(other.orientation(stairs), Orientation::default());
+    }
 
     #[test]
     fn fill_reports_what_it_replaced_and_files_are_canonical() {

@@ -10,10 +10,12 @@
 //! tall world as a `.structure.json`, opens it with the editor's voxel
 //! plugin and times what a person does with it: open, workbench frames
 //! with the voxel tool, the tool's viewport paint, single-block edits,
-//! undo, a box fill and save. Prints `key=value` lines and asserts every
+//! undo, a box fill and save. Then it edits the whole tall world in place:
+//! single blocks, brush strokes and a shaft from bottom to top. Prints `key=value` lines and asserts every
 //! visible block is drawn and edits and frames stay interactive. Results:
 //! `docs/measurements/voxel-stress.md`.
 use quasar_editor::tools::voxel::VoxelPlugin;
+use quasar_editor::tools::voxel::world::GameApp;
 use quasar_editor::workbench::Workbench;
 use quasar_editor::{ActionRequest, Editor, OpenSchema};
 use quasar_math::IVec3;
@@ -25,8 +27,8 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Instant;
 use voxel_blocks::content::Content;
-use voxel_blocks::terrain::Shape;
-use voxel_blocks::world::BlockWorld;
+use voxel_blocks::session::Session;
+use voxel_blocks::settings::Settings;
 
 fn ms(started: Instant) -> f64 {
     started.elapsed().as_secs_f64() * 1e3
@@ -39,15 +41,20 @@ fn p99(mut v: Vec<f64>) -> f64 {
 
 /// The tall world's blocks in `[0, 48)` x `[0, top)` x `[0, 48)`.
 fn region() -> Structure {
-    let mut world = BlockWorld::with_shape(Content::new(), Shape::tall(), 0xb10c, 2, 0);
-    world.sync_meshing = true;
-    world.settle_with(|w| drop(w.take_mesh_updates()));
+    let world = Session::of(Settings {
+        tall: true,
+        seed: 0xb10c,
+        radius: 2,
+        ..Settings::default()
+    });
     let mut s = Structure::new("region");
-    let catalog = &world.content.catalog;
-    for y in 0..world.top() {
+    let catalog = &world.rules.content.catalog;
+    for y in 0..world.rules.top() {
         for z in 0..48 {
             for x in 0..48 {
-                let id = world.volume.get(world.ch.block, IVec3::new(x, y, z));
+                let id = world
+                    .volume()
+                    .get(world.rules.ch.block, IVec3::new(x, y, z));
                 if id != AIR {
                     s.set([x, y, z], Some(&catalog.get(id).unwrap().name))
                         .unwrap();
@@ -195,6 +202,72 @@ fn a_mattmc_sized_region_stays_interactive_in_the_editor() {
         frame_p99 < 16.7 && paint_p99 < 16.7 && repaint_p99 < 16.7,
         "60 fps with the region open and while editing it"
     );
+}
+
+/// The whole tall world, edited in place: 384 blocks high, with the light
+/// and the ground of the game.
+#[test]
+#[ignore = "stress run: a few seconds, longer to build"]
+fn a_full_height_world_is_edited_smoothly() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = include_str!("../scenes/main.scene.json")
+        .replace("\"classic\"", "\"mountains\"")
+        .replace("\"height\": 80", "\"height\": 384");
+    let scene = Scene::from_text(&scene).unwrap();
+    let mut editor = Editor::new(scene, Arc::new(OpenSchema), dir.path()).unwrap();
+    editor.set_extension(GameApp(Arc::new(|| {
+        let mut app = quasar_runtime::App::new();
+        app.add_plugins(voxel_blocks::game::VoxelBlocks::default().unseen());
+        app
+    })));
+    editor.add_plugin(VoxelPlugin::default()).unwrap();
+    let mut act = |name: &str, args: serde_json::Value| {
+        let started = Instant::now();
+        let done = editor.perform(ActionRequest::new(name, args));
+        (done.unwrap_or_else(|e| panic!("{name}: {e}")), ms(started))
+    };
+    let (_, open_ms) = act("voxel.open", json!({}));
+
+    // Around one place, as people build. The first edit of an area loads it.
+    let ground = json!({"origin": [24.5, 383, 24.5], "direction": [0, -1, 0]});
+    let (hit, first_ms) = act("voxel.inspect", ground);
+    let y = hit["cell"][1].as_i64().unwrap();
+    assert!(y > 40, "{hit}");
+    let (mut place, mut undo, mut sculpt, mut back) = (vec![], vec![], vec![], vec![]);
+    act(
+        "voxel.sculpt",
+        json!({"center": [24, y, 24], "radius": 24, "mode": "paint", "block": "grass"}),
+    );
+    for i in 0..60_i64 {
+        let cell = [10 + i * 5 % 28, y + 2 + i % 3, 10 + i * 11 % 28];
+        place.push(act("voxel.place", json!({"cell": cell, "block": "lamp"})).1);
+        undo.push(act("undo", json!({})).1);
+    }
+    for i in 0..12_i64 {
+        let mode = ["add", "remove", "smooth"][i as usize % 3];
+        let at = [14 + i * 2, y, 30 - i];
+        let brush = json!({"center": at, "radius": 5, "mode": mode, "block": "stone"});
+        sculpt.push(act("voxel.sculpt", brush).1);
+        back.push(act("undo", json!({})).1);
+    }
+    // From the bottom to the top of the world.
+    let shaft = json!({"from": [20, 1, 20], "to": [23, 380, 23], "air": true});
+    let (dug, shaft_ms) = act("voxel.fill", shaft);
+    assert!(dug["changed"].as_u64().unwrap() > 500, "{dug}");
+    let (_, shaft_undo_ms) = act("undo", json!({}));
+    let (_, save_ms) = act("doc.save", json!({}));
+    let (place_p99, undo_p99, sculpt_p99, back_p99) =
+        (p99(place), p99(undo), p99(sculpt), p99(back));
+    println!(
+        "world open_ms={open_ms:.0} first_look_ms={first_ms:.0} place_p99_ms={place_p99:.2} undo_p99_ms={undo_p99:.2} \
+         sculpt_p99_ms={sculpt_p99:.1} sculpt_undo_p99_ms={back_p99:.1} shaft_ms={shaft_ms:.1} shaft_undo_ms={shaft_undo_ms:.1} save_ms={save_ms:.1}"
+    );
+    assert!(place_p99 < 5.0 && undo_p99 < 5.0, "one block at once");
+    assert!(
+        sculpt_p99 < 16.7 && back_p99 < 16.7,
+        "a stroke within a frame"
+    );
+    assert!(shaft_ms < 100.0 && shaft_undo_ms < 100.0);
 }
 
 /// Cells with at least one open face.
