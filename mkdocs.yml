@@ -52,6 +52,7 @@ nav:
   - Engine layer:
       - Game components: components.md
       - Menus, scenes, levels and saves: whole-games.md
+      - Playing together: multiplayer.md
       - Decision record: engine-layer.md
       - Reference fixtures: engine-fixtures.md
       - World model: world.md

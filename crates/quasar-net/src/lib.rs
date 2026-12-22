@@ -62,7 +62,8 @@ mod transport;
 
 pub use session::{Advance, NetError, NetEvent, Session, SessionConfig, SessionStats, SyncMode};
 pub use transport::{
-    LinkConditions, MAX_DATAGRAM, MemoryNetwork, MemoryTransport, Transport, UdpTransport,
+    AnyAddr, AnyTransport, Delayed, LinkConditions, MAX_DATAGRAM, MemoryNetwork, MemoryTransport,
+    Transport, UdpTransport,
 };
 
 /// A player's input for one frame, with a fixed-size wire encoding.

@@ -471,7 +471,32 @@ impl TileWorldState {
         }
     }
 
-    fn arrive(&mut self, grid: &mut Grid, at: (i32, i32), made: Made) -> bool {
+    /// Puts chunks from another computer in, as [`write_chunks`] wrote them.
+    #[cfg(feature = "multiplayer")]
+    pub(crate) fn put(&mut self, grid: &mut TileGrid, text: &str) -> Result<(), String> {
+        let mut new = Kept::new();
+        read_chunks(text, &self.maker.blank, &mut new)?;
+        let Store::Memory(kept) = &self.maker.store else {
+            return Err("a shared `TileWorld` can't have a folder of its own".into());
+        };
+        for (at, (chunk, number)) in new {
+            if grid.grid.has_chunk(at) {
+                grid.grid.insert_chunk(chunk.clone());
+            }
+            let mut kept = kept.lock().expect("kept chunks");
+            kept.insert(at, (chunk, number));
+        }
+        Ok(())
+    }
+
+    fn arrive(&mut self, grid: &mut Grid, at: (i32, i32), mut made: Made) -> bool {
+        if let Store::Memory(kept) = &self.maker.store
+            && let Some((chunk, _)) = kept.lock().expect("kept chunks").get(&at)
+        {
+            // It may have come while this one was made.
+            made.chunk = chunk.clone();
+            made.fresh = false;
+        }
         self.streamer.complete(cell(at), made.chunk.bytes() as u64);
         if let Some(problem) = made.problem {
             self.problem(problem);

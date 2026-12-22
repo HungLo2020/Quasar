@@ -77,7 +77,8 @@ pub use quasar_voxel_world::live::{
 
 use quasar_components::render::{Camera, PreviewEye};
 use quasar_components::{
-    AssetRoot, ComponentsPlugin, GlobalTransform, InLevel, Sections, Transform, ViewedLevel,
+    AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Sections, Transform,
+    ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, DMat3, DVec3, IVec3, Vec3};
@@ -466,7 +467,16 @@ type Watchers<'w, 's> = (
             &'static InLevel,
         ),
     >,
-    Query<'w, 's, (&'static Camera, &'static GlobalTransform, &'static InLevel)>,
+    Query<
+        'w,
+        's,
+        (
+            &'static Camera,
+            &'static GlobalTransform,
+            &'static InLevel,
+            Has<Elsewhere>,
+        ),
+    >,
     Option<Res<'w, ViewedLevel>>,
 );
 
@@ -482,11 +492,15 @@ fn watching((eye, viewers, cameras, viewed): &Watchers, level: InLevel) -> Viewe
         list.push((Vec3::from_array(eye.position), None, 0));
     }
     if list.is_empty() {
-        let active = cameras.iter().filter(|(c, _, l)| c.active && **l == level);
-        let first = active.min_by_key(|(c, _, _)| c.order);
-        list.extend(
-            first.map(|(_, at, _)| (place(at), Some(at.0.transform_vector3(Vec3::NEG_Z)), 0)),
-        );
+        let active = cameras
+            .iter()
+            .filter(|(c, _, l, _)| c.active && **l == level);
+        // Through one of them we look, and through the rest other players.
+        let (others, ours): (Vec<_>, Vec<_>) = active.partition(|(.., elsewhere)| *elsewhere);
+        let first = ours.into_iter().min_by_key(|(c, ..)| c.order);
+        let ahead = |at: &GlobalTransform| at.0.transform_vector3(Vec3::NEG_Z);
+        let all = first.into_iter().chain(others);
+        list.extend(all.map(|(_, at, ..)| (place(at), Some(ahead(at)), 0)));
     }
     list.retain(|v| v.0.is_finite());
     // The same whatever order the entities are stored in.

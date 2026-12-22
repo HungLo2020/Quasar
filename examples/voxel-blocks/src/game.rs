@@ -9,11 +9,11 @@ use crate::menu::{self, Screen};
 use crate::settings::Settings;
 use crate::showcase::FLOW_INTERVAL;
 use crate::terrain::{Shape, Terrain};
-use crate::world::{self, EDGE, Player, Rules, Site, Water};
+use crate::world::{self, EDGE, Player, Rules, Site, Steering, Water};
 use crate::{BlocksError, Result, hud};
 use quasar_components::{
-    AssetRoot, Camera, ComponentsPlugin, InLevel, Light, Look, Origins, Projection, Resting,
-    ShaderPack, Transform, ViewedLevel,
+    AssetRoot, Camera, ComponentsPlugin, Elsewhere, InLevel, Light, Look, Mine, Origins,
+    Projection, Resting, ShaderPack, Transform, ViewedLevel,
 };
 use quasar_ecs::query::Allow;
 use quasar_input::{Key, MouseButton};
@@ -23,6 +23,9 @@ use quasar_reflect::TypeRegistry;
 use quasar_render_graph::standard::{StandardRenderPlugin, VoxelDrawing};
 use quasar_runtime::prelude::*;
 use quasar_scene::Scene;
+use quasar_systems::multiplayer::{
+    Multiplayer, MultiplayerAppExt, MultiplayerPlugin, MultiplayerSettings, Replica, decides,
+};
 use quasar_systems::scenes::{SceneAppExt, Scenes, ScenesPlugin, open_now};
 use quasar_systems::voxel::{
     VoxelOutline, VoxelPlugin, VoxelSystems, VoxelTerrains, VoxelWorld, Voxels, load_now,
@@ -78,8 +81,20 @@ impl VoxelBlocks {
             let scene = Scene::from_text(&text).map_err(|e| wrong(e.to_string()))?;
             world.resource_mut::<Scenes>().define(menu::WORLD, scene);
         }
+        if let Some(address) = &settings.join {
+            let joined = world.resource_mut::<Multiplayer>().join(address);
+            joined.map_err(BlocksError::invalid)?;
+            return Ok(app);
+        }
         if settings.menu {
             return Ok(app);
+        }
+        if let Some(port) = settings.host {
+            let mut multiplayer = world.resource_mut::<Multiplayer>();
+            multiplayer.host_on_port(port).map_err(crate::err)?;
+            if settings.headless {
+                multiplayer.without_me();
+            }
         }
         match &settings.world {
             Some(slot) => {
@@ -140,7 +155,21 @@ impl Plugin for VoxelBlocks {
             .add_plugins(ComponentsPlugin::default())
             .insert_resource(AssetRoot(folder.join("assets")))
             .add_plugins((VoxelPlugin, ScenesPlugin::new(folder.join("scenes"))));
-        let first = if self.settings.menu {
+        app.add_plugins(MultiplayerPlugin {
+            settings: MultiplayerSettings {
+                // Of creatures, for example. Blocks see to it themselves.
+                reach: Some(128.0),
+                ..MultiplayerSettings::default()
+            },
+            ..MultiplayerPlugin::default()
+        })
+        .add_player_input::<Steering>()
+        .share_resource::<Night>()
+        .share_resource::<Day>();
+        app.world_mut().resource_mut::<Multiplayer>().name = self.settings.name.clone();
+        let first = if self.settings.join.is_some() {
+            Screen::Loading
+        } else if self.settings.menu {
             Screen::Menu
         } else {
             Screen::Playing
@@ -149,7 +178,7 @@ impl Plugin for VoxelBlocks {
         if self.draws {
             app.add_plugins(StandardRenderPlugin::default());
             VoxelDrawing::of(app.world_mut()).set_show_hidden(!self.settings.occlusion);
-        } else if self.settings.menu {
+        } else if self.settings.menu || self.settings.join.is_some() {
             // Its buttons work without a picture too.
             app.add_plugins(quasar_systems::ui::UiPlugin);
         }
@@ -171,13 +200,25 @@ impl Plugin for VoxelBlocks {
             .insert_resource(Herd(self.settings.creatures.unwrap_or(0)))
             .add_systems(
                 FixedTick,
-                (play, creatures::wander, creatures::pass_gates)
+                (
+                    steer,
+                    play,
+                    (creatures::wander, creatures::pass_gates)
+                        .chain()
+                        .run_if(decides),
+                )
                     .chain()
                     .run_if(in_state(Screen::Playing)),
             )
             .add_systems(
                 TickEnd,
-                (prepare, find_home, garden_and_water, creatures::settle)
+                (
+                    prepare,
+                    (land, garden_and_water, creatures::settle)
+                        .chain()
+                        .run_if(decides),
+                    find_home,
+                )
                     .chain()
                     .after(VoxelSystems::Load),
             )
@@ -206,6 +247,8 @@ impl Plugin for VoxelBlocks {
             .resource_mut::<TypeRegistry>()
             .register_component::<Player>()
             .with_default::<Player>()
+            .register_component::<Steering>()
+            .with_default::<Steering>()
             .register_component::<Gate>()
             .with_default::<Gate>()
             .register_component::<Creature>()
@@ -272,11 +315,13 @@ pub fn load(app: &mut App) {
     app.startup();
     load_now(app.world_mut());
     app.world_mut().run_system_cached(prepare).expect("runs");
+    app.world_mut().run_system_cached(land).expect("runs");
     app.world_mut().run_system_cached(find_home).expect("runs");
 }
 
 /// The entities of the game that runs (a resource), once its blocks are
-/// there: the player, and the blocks of the level that it is in.
+/// there: the player of this computer, and the blocks of the level that it
+/// is in. Where nobody plays there is none.
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct Home {
     pub world: Entity,
@@ -330,33 +375,52 @@ pub struct Played(pub u64);
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Night(pub bool);
 
-/// Gives a world that has started the rules of this game, and puts a new
-/// player on its ground.
+type Joined = (With<Mine>, Without<Player>);
+type Ours = (With<Player>, Without<Elsewhere>);
+
+/// Gives a world that has started the rules of this game, and our player at
+/// someone else's what the host keeps to itself.
 fn prepare(
     game: Res<Game>,
-    worlds: Query<(Entity, &VoxelWorld, &InLevel), Added<Voxels>>,
-    mut players: Query<(&mut Player, &mut Transform, &InLevel)>,
-    origins: Res<Origins>,
+    worlds: Query<(Entity, &VoxelWorld), Added<Voxels>>,
+    joined: Query<(Entity, &Transform), Joined>,
     mut commands: Commands,
 ) {
-    for (world, settings, level) in &worlds {
+    for (world, settings) in &worlds {
         let (_, rules) = game.0.make(settings);
-        for (mut player, mut at, _) in players.iter_mut().filter(|(.., l)| *l == level) {
-            if !player.landed {
-                let mut place = origins.to_world(*level, at.translation);
-                let [x, _, z] = place.floor().as_ivec3().to_array();
-                place.y = f64::from(rules.terrain.height(x, z) + 1);
-                at.translation = origins.to_local(*level, place);
-                player.landed = true;
-            }
-        }
         commands.entity(world).insert((rules, Water::default()));
+    }
+    for (player, at) in &joined {
+        let north = at.rotation * Vec3::NEG_Z;
+        commands.entity(player).insert(Player {
+            yaw: north.x.atan2(-north.z),
+            landed: true,
+            ..Player::default()
+        });
     }
 }
 
-/// Follows the player from level to level.
+/// Puts a new player on the ground.
+fn land(
+    worlds: Query<(&Rules, &InLevel)>,
+    mut players: Query<(&mut Player, &mut Transform, &InLevel)>,
+    origins: Res<Origins>,
+) {
+    for (mut player, mut at, level) in players.iter_mut().filter(|(p, ..)| !p.landed) {
+        let Some((rules, _)) = worlds.iter().find(|(_, l)| *l == level) else {
+            continue;
+        };
+        let mut place = origins.to_world(*level, at.translation);
+        let [x, _, z] = place.floor().as_ivec3().to_array();
+        place.y = f64::from(rules.terrain.height(x, z) + 1);
+        at.translation = origins.to_local(*level, place);
+        player.landed = true;
+    }
+}
+
+/// Follows our player from level to level.
 fn find_home(
-    players: Query<(Entity, &InLevel), With<Player>>,
+    players: Query<(Entity, &InLevel), Ours>,
     worlds: Query<(Entity, &InLevel), With<Rules>>,
     home: Option<Res<Home>>,
     mut commands: Commands,
@@ -404,38 +468,72 @@ fn controls(input: &Input) -> world::Input {
     }
 }
 
+/// What our player does.
+#[allow(clippy::too_many_arguments)]
+fn steer(
+    input: Res<Input>,
+    pilot: Res<Pilot>,
+    screen: Res<State<Screen>>,
+    mut next: ResMut<NextInput>,
+    mut played: ResMut<Played>,
+    mut mine: Query<(&Player, &Transform, &InLevel, &mut Steering), Without<Elsewhere>>,
+    worlds: Query<(&Rules, &InLevel)>,
+    origins: Res<Origins>,
+) {
+    let next = next.0.take();
+    for (player, at, level, mut steering) in &mut mine {
+        let Some((rules, _)) = worlds.iter().find(|(_, l)| *l == level) else {
+            // The blocks over there are still being made.
+            *steering = Steering::default();
+            return;
+        };
+        // With others the world goes on behind the menu, without us.
+        let on = *screen.get() == Screen::Playing;
+        let does = match (next, *pilot) {
+            _ if !on => world::Input::default(),
+            (Some(input), _) => input,
+            (_, Pilot::Keys) => controls(&input),
+            (_, Pilot::Script) => world::autoplay_input(played.0),
+            (_, Pilot::Travel) => {
+                let place = origins.of(*level).as_ivec3().as_vec3() + at.translation;
+                world::travel_input(rules, player, place)
+            }
+        };
+        *steering = does.steer(player, rules.content.hotbar.len());
+        steering.switch_night = on && input.0.pressed(Key::KeyN);
+    }
+    played.0 += 1;
+}
+
 type Blocks<'a> = (&'a mut Voxels, &'a Rules, &'a mut Water, &'a InLevel);
 type Players<'a> = (
     Entity,
+    &'a Steering,
     &'a mut Player,
     &'a mut Transform,
     &'a InLevel,
     Option<&'a Children>,
+    Has<Elsewhere>,
 );
 type Eyes = (With<Camera>, Without<Player>);
 
-/// One tick of the player.
-#[allow(clippy::too_many_arguments)]
+/// One tick of the players: all of them at the host, and our own anywhere.
 fn play(
-    input: Res<Input>,
-    pilot: Res<Pilot>,
-    mut next: ResMut<NextInput>,
-    mut played: ResMut<Played>,
+    role: Res<Role>,
     mut night: ResMut<Night>,
     mut worlds: Query<Blocks>,
-    mut players: Query<Players>,
+    mut players: Query<Players, Without<Replica>>,
     mut eyes: Query<&mut Transform, Eyes>,
     origins: Res<Origins>,
     mut commands: Commands,
 ) {
-    if input.0.pressed(Key::KeyN) {
-        night.0 = !night.0;
-    }
-    for (entity, mut player, mut at, level, children) in players.iter_mut().take(1) {
+    for (entity, steering, mut player, mut at, level, children, elsewhere) in &mut players {
+        if steering.switch_night && role.is_server() {
+            night.0 = !night.0;
+        }
         let Some((mut voxels, rules, mut water, _)) = worlds.iter_mut().find(|(.., l)| *l == level)
         else {
-            // The blocks over there are still being made.
-            return;
+            continue;
         };
         let mut site = Site {
             voxels: &mut voxels,
@@ -443,16 +541,10 @@ fn play(
             water: &mut water,
             base: origins.of(*level).as_ivec3(),
         };
-        let input = match (next.0.take(), *pilot) {
-            (Some(input), _) => input,
-            (_, Pilot::Keys) => controls(&input),
-            (_, Pilot::Script) => world::autoplay_input(played.0),
-            (_, Pilot::Travel) => {
-                let place = site.base.as_vec3() + at.translation;
-                world::travel_input(rules, &player, place)
-            }
-        };
-        site.play(&mut player, &mut at.translation, input);
+        site.play(&mut player, &mut at.translation, steering);
+        if role.is_server() {
+            site.work(&mut player, at.translation, steering);
+        }
         let [turn, tilt] = player.turns();
         at.rotation = turn;
         for child in children.into_iter().flatten() {
@@ -460,14 +552,13 @@ fn play(
                 eyes.rotation = tilt;
             }
         }
-        match player.target {
+        match player.target.filter(|_| !elsewhere) {
             Some(hit) => commands
                 .entity(entity)
                 .insert(VoxelOutline::around(hit.voxel.to_array())),
             None => commands.entity(entity).remove::<VoxelOutline>(),
         };
     }
-    played.0 += 1;
 }
 
 /// Builds the showcase's garden when its ground is there, and lets water
@@ -500,7 +591,7 @@ fn see_far(
     worlds: Query<(Ref<VoxelWorld>, &InLevel)>,
     viewed: Res<ViewedLevel>,
     mut looks: Query<(&mut Look, &InLevel)>,
-    mut cameras: Query<&mut Camera>,
+    mut cameras: Query<&mut Camera, Without<Elsewhere>>,
 ) {
     let level = viewed.level();
     let Some((blocks, _)) = worlds.iter().find(|(_, l)| **l == level) else {
@@ -560,7 +651,8 @@ fn daylight(
     viewed: Res<ViewedLevel>,
     mut day: ResMut<Day>,
     mut was: Local<Option<(Entity, bool, InLevel)>>,
-    mut cameras: Query<&mut Camera>,
+    mut cameras: Query<&mut Camera, Without<Elsewhere>>,
+    role: Res<Role>,
     mut lights: Query<(&mut Light, &InLevel)>,
     mut looks: Query<(&mut Look, &InLevel)>,
     mut worlds: Query<(Entity, &mut VoxelWorld, &InLevel), Allow<Resting>>,
@@ -600,7 +692,8 @@ fn daylight(
         sky_brightness: blocks.sky_brightness,
         darkness: blocks.darkness,
     };
-    if is_day {
+    // Who joined gets it from the host.
+    if is_day && role.is_server() {
         day.0 = Some(seen);
     }
     let now = match day.0 {

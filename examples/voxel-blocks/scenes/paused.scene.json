@@ -31,6 +31,21 @@
       }
     },
     {
+      "id": "host",
+      "parent": "menu",
+      "components": {
+        "UiButton": {"text": "Let friends join", "action": "host"}
+      }
+    },
+    {
+      "id": "others",
+      "name": "others",
+      "parent": "menu",
+      "components": {
+        "UiLabel": {"text": "", "size": 14, "align": "center"}
+      }
+    },
+    {
       "id": "leave",
       "parent": "menu",
       "components": {

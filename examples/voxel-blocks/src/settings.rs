@@ -52,25 +52,15 @@ pub struct Settings {
     pub benchmark_frames: usize,
     pub benchmark_file: Option<PathBuf>,
     pub log_level: Level,
-    /// Networked play (`--listen`, `--serve`, `--connect`).
-    pub net: Option<NetMode>,
-    /// Clients a `--serve` server waits for before ticking.
-    pub clients: usize,
-    /// Client name for `--connect` (`player` drives the player; others are bots).
+    /// Let others join on this port (0 is any free one). Without a window
+    /// nobody plays here: it is a server for the others.
+    pub host: Option<u16>,
+    /// Join the game at this address.
+    pub join: Option<String>,
+    /// What other players see us as.
     pub name: String,
     /// Data pack directories layered over the base content, lowest first.
     pub packs: Vec<PathBuf>,
-}
-
-/// How a headless networked run plays.
-#[derive(Clone, Debug, PartialEq)]
-pub enum NetMode {
-    /// Server and player in one process over the in-memory link.
-    Listen,
-    /// A dedicated TCP server on this address.
-    Serve(String),
-    /// A headless client connecting to this address.
-    Connect(String),
 }
 
 impl Default for Settings {
@@ -105,9 +95,9 @@ impl Default for Settings {
             benchmark_frames: 240,
             benchmark_file: None,
             log_level: Level::Info,
-            net: None,
-            clients: 1,
-            name: "player".into(),
+            host: None,
+            join: None,
+            name: "Player".into(),
             packs: Vec::new(),
         }
     }
@@ -158,22 +148,11 @@ impl Settings {
                     settings.server = true;
                     settings.headless = true;
                 }
-                "--listen" => {
-                    settings.net = Some(NetMode::Listen);
-                    settings.headless = true;
-                }
-                "--serve" => {
-                    settings.net = Some(NetMode::Serve(value(&mut arguments, "--serve")?));
-                    settings.headless = true;
-                }
-                "--connect" => {
-                    settings.net = Some(NetMode::Connect(value(&mut arguments, "--connect")?));
-                    settings.headless = true;
-                }
+                "--host" => settings.host = Some(number(&mut arguments, "--host")?),
+                "--join" => settings.join = Some(value(&mut arguments, "--join")?),
                 "--pack" => settings
                     .packs
                     .push(PathBuf::from(value(&mut arguments, "--pack")?)),
-                "--clients" => settings.clients = number(&mut arguments, "--clients")?,
                 "--name" => settings.name = value(&mut arguments, "--name")?,
                 "--autoplay" => settings.autoplay = true,
                 "--travel" => settings.travel = true,
@@ -226,6 +205,9 @@ impl Settings {
         if !(64..=7680).contains(&settings.width) || !(64..=4320).contains(&settings.height) {
             return Err(BlocksError::invalid("window dimensions are out of range"));
         }
+        if settings.host.is_some() && settings.join.is_some() {
+            return Err(BlocksError::invalid("either --host or --join, not both"));
+        }
         if settings.showcase && settings.far_levels == 0 {
             // The showcase includes layered far terrain.
             settings.far_levels = 3;
@@ -255,9 +237,10 @@ USAGE:
 OPTIONS:
     --headless                 Run deterministic ticks without a window
     --server                   Run the 20 Hz server (mobs, ordered tick) headless
-    --listen                   Singleplayer in listen mode (server + player over an in-memory link)
-    --serve ADDR               Dedicated TCP server (waits for --clients N, default 1)
-    --connect ADDR             Headless TCP client; --name player drives the player, others are bots
+    --host PORT                Let others join the world; with --headless it is a server, where
+                               nobody plays at this computer
+    --join ADDR                Join a game, for example --join 192.168.1.5:7600
+    --name NAME                What others see you as
     --pack DIR                 Layer a data pack over the base blocks (repeatable)
     --ticks N                  Headless tick budget (default 600)
     --scene FILE               Play another scene file (default: scenes/main.scene.json)

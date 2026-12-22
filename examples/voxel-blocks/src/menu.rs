@@ -9,13 +9,14 @@ use crate::creatures::Settled;
 use crate::game::{Day, Game, Home, Night, Played};
 use quasar_components::Resting;
 use quasar_components::ui::{
-    UiAction, UiAlign, UiBar, UiButton, UiLabel, UiLayout, UiPanel, UiPicture, UiPlace, UiTextBox,
-    UiToggle,
+    UiAction, UiActionKind, UiAlign, UiBar, UiButton, UiLabel, UiLayout, UiPanel, UiPicture,
+    UiPlace, UiTextBox, UiToggle,
 };
 use quasar_components::voxel::VoxelWorld;
 use quasar_ecs::query::Allow;
 use quasar_input::Key;
 use quasar_runtime::prelude::*;
+use quasar_systems::multiplayer::{Multiplayer, MultiplayerEnded};
 use quasar_systems::saves::{
     GameLoaded, SaveFailed, Saved, Saves, SavesPlugin, load_now, save_now,
 };
@@ -34,6 +35,9 @@ pub enum Screen {
     /// time.
     Leaving,
 }
+
+/// Where others join, unless another game has it already.
+pub const PORT: u16 = 7600;
 
 /// The scene that is a world.
 pub const WORLD: &str = "main";
@@ -72,6 +76,8 @@ pub(crate) fn add(app: &mut App, first: Screen, saves: std::path::PathBuf) {
                 choose_in_pause.run_if(on_top(Screen::Paused)),
                 leave.run_if(in_state(Screen::Leaving)),
                 pause,
+                who_plays,
+                follow_the_host,
                 say_problems,
             ),
         )
@@ -190,10 +196,14 @@ fn choose_world(
     mut saves: ResMut<Saves>,
     mut scenes: ResMut<Scenes>,
     mut screen: ResMut<NextState<Screen>>,
+    mut multiplayer: ResMut<Multiplayer>,
     mut exit: ResMut<AppExit>,
     mut commands: Commands,
 ) {
     for action in actions.read() {
+        if action.kind == UiActionKind::Changed {
+            continue;
+        }
         let (what, slot) = action
             .action
             .split_once(' ')
@@ -219,6 +229,20 @@ fn choose_world(
                 start(&mut scenes, &mut saves, &text("name"));
                 screen.set(Screen::Loading);
                 Ok(())
+            }
+            "join" => {
+                let address = boxes.iter().find(|(n, _)| n.as_str() == "address");
+                let address = address.map_or("", |(_, b)| b.text.trim());
+                // Without a port it is the usual one.
+                let address = match address.contains(':') {
+                    true => address.to_owned(),
+                    false => format!("{address}:{PORT}"),
+                };
+                // If it fails, the menu says why.
+                if multiplayer.join(&address).is_ok() {
+                    screen.set(Screen::Loading);
+                }
+                continue;
             }
             "play" => {
                 saves.load(slot);
@@ -285,14 +309,22 @@ fn pause(input: Res<Input>, now: Res<State<Screen>>, mut next: ResMut<NextState<
 fn choose_in_pause(
     mut actions: MessageReader<UiAction>,
     mut saves: ResMut<Saves>,
+    mut multiplayer: ResMut<Multiplayer>,
     mut screen: ResMut<NextState<Screen>>,
 ) {
     for action in actions.read() {
         match action.action.as_str() {
             "continue" => screen.pop(),
-            "save" => saves.save(),
+            // Of a game that was joined the host has the world.
+            "save" if !multiplayer.is_joined() => saves.save(),
+            "host" if multiplayer.is_alone() => {
+                let hosted = multiplayer.host_on_port(PORT);
+                if let Err(e) = hosted.or_else(|_| multiplayer.host_on_port(0)) {
+                    eprintln!("voxel-blocks: {e}");
+                }
+            }
             "leave" => {
-                if saves.slot().is_some() {
+                if saves.slot().is_some() && !multiplayer.is_joined() {
                     saves.save();
                 }
                 screen.push(Screen::Leaving);
@@ -306,6 +338,7 @@ fn choose_in_pause(
 fn leave(
     mut saves: ResMut<Saves>,
     mut scenes: ResMut<Scenes>,
+    mut multiplayer: ResMut<Multiplayer>,
     mut screen: ResMut<NextState<Screen>>,
     mut commands: Commands,
 ) {
@@ -317,10 +350,48 @@ fn leave(
         screen.pop();
         return;
     }
+    multiplayer.leave();
     saves.leave();
     scenes.close_all();
     commands.remove_resource::<Home>();
     screen.set(Screen::Menu);
+}
+
+/// Where others can join, in the pause menu, and why we couldn't, in the
+/// main menu.
+fn who_plays(multiplayer: Res<Multiplayer>, mut labels: Query<(&Name, &mut UiLabel)>) {
+    let text = match (multiplayer.address(), multiplayer.problem()) {
+        (Some(at), _) => {
+            let names: Vec<&str> = multiplayer.players().values().map(String::as_str).collect();
+            format!("Friends join at {at}\n{}", names.join(", "))
+        }
+        _ if multiplayer.is_joined() => "The host saves this world".into(),
+        (None, Some(problem)) => problem.to_owned(),
+        _ => String::new(),
+    };
+    for (_, mut label) in labels.iter_mut().filter(|(n, _)| n.as_str() == "others") {
+        if label.text != text {
+            label.text.clone_from(&text);
+        }
+    }
+}
+
+/// Where the host goes, we go too, or home.
+fn follow_the_host(
+    multiplayer: Res<Multiplayer>,
+    mut ended: MessageReader<MultiplayerEnded>,
+    now: Res<State<Screen>>,
+    mut scenes: ResMut<Scenes>,
+    mut screen: ResMut<NextState<Screen>>,
+    mut commands: Commands,
+) {
+    if ended.read().count() > 0 {
+        scenes.close_all();
+        commands.remove_resource::<Home>();
+        screen.set(Screen::Menu);
+    } else if multiplayer.is_joining() && now.is_in(Screen::Playing) {
+        screen.set(Screen::Loading);
+    }
 }
 
 fn say_problems(mut failed: MessageReader<SaveFailed>, mut loaded: MessageReader<GameLoaded>) {

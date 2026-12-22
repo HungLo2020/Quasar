@@ -36,6 +36,11 @@ cargo run --release -p voxel-blocks -- --headless --showcase --night --ticks 400
   a ceiling of rock, with glowing ore, blocks and creatures of its own. It stands
   still while nobody is there. Creatures walk through the gate as well.
 
+- **Friends.** Press `Escape` and "Let friends join"; it shows the address that
+  they type into their menu. All build in the same world, each in the dimension
+  they like, and the host's computer saves it. Who comes back under the same name is
+  where they were.
+
 The screens are scene files (`scenes/menu.scene.json`, `loading`, `paused`,
 `leaving` and `hud`), and `src/menu.rs` says what their buttons do. A game is
 always in one of the states `Menu`, `Loading`, `Playing`, `Paused` or `Leaving`;
@@ -182,21 +187,21 @@ hash of the visit orders (equal hashes mean identical culling).
 
 ## Server, networking, packs and pipelines
 
-The same world runs as a 20 Hz server with mobs and an ordered tick
-(`--server`), and over `quasar-replicate` with this game's own wire format
-(`VoxelCodec`):
+`--host PORT` lets others join, and `--join ADDR` joins, with `--name` as what
+others see. With `--headless` a host is a server where nobody plays, and one who joins
+is moved by `--autoplay`. `--server` is something else: a 20 Hz tick with mobs in a fixed order, to check that
+every run gives the same results.
 
 ```sh
-cargo run --release -p voxel-blocks -- --server --autoplay --ticks 200      # headless server tick
-cargo run --release -p voxel-blocks -- --listen --ticks 100 --radius 2      # singleplayer: server + player in one process
-cargo run --release -p voxel-blocks -- --serve 127.0.0.1:25600 --clients 2  # dedicated TCP server
-cargo run --release -p voxel-blocks -- --connect 127.0.0.1:25600 --name player
-cargo run --release -p voxel-blocks -- --connect 127.0.0.1:25600 --name bot1
+cargo run --release -p voxel-blocks -- --host 7600                                  # play, and let others join
+cargo run --release -p voxel-blocks -- --join 127.0.0.1:7600 --name Ann
+cargo run --release -p voxel-blocks -- --headless --host 7600 --ticks 100000        # only a server
+cargo run --release -p voxel-blocks -- --headless --join 127.0.0.1:7600 --autoplay
+cargo run --release -p voxel-blocks -- --server --autoplay --ticks 200
 ```
 
-The server steps a tick only when every client's command for it has
-arrived, so a run gives the same results over TCP, UDP or the in-memory
-link. `--pack DIR` layers a data pack over the base blocks (repeatable; see
+[Playing together](../../docs/multiplayer.md) explains how it is made.
+`--pack DIR` layers a data pack over the base blocks (repeatable; see
 `tests/packs/`), `--far N` adds far-terrain LOD levels beyond the view
 radius (`--far-layered` builds them from layered columns, so tree crowns
 overhang the ground), `--pipeline FILE` draws through a shader-pack pipeline (for example

@@ -5,6 +5,7 @@
 //! (`quasar-physics`, `quasar-audio`, `quasar-ui`) know nothing of entities.
 //! This crate joins the two on `quasar-runtime`. Each part has a feature:
 //!
+//! - `multiplayer`: `multiplayer::MultiplayerPlugin`
 //! - `physics-2d`, `physics-3d`: `physics::PhysicsPlugin`
 //! - `saves`: `saves::SavesPlugin`
 //! - `scenes`: `scenes::ScenesPlugin`
@@ -45,6 +46,8 @@ mod eye;
 mod files;
 #[cfg(feature = "terrain")]
 pub mod foliage;
+#[cfg(feature = "multiplayer")]
+pub mod multiplayer;
 #[cfg(all(
     feature = "navigation",
     any(feature = "physics-2d", feature = "physics-3d")

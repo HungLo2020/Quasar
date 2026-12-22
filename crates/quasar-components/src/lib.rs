@@ -6,6 +6,8 @@
 //! * [`level`]: several places at once (`Level`), such as dimensions and
 //!   houses, whose things never meet.
 //! * [`motion`]: what ticks move is drawn smoothly between them.
+//! * [`multiplayer`]: what everyone in a game sees (`Shared`), and whose it
+//!   is (`EachPlayer`, `Owner`), acted on by `quasar-systems`.
 //! * [`sections`]: spatial-section membership with range queries that visit
 //!   sections in key order and entities in insertion order.
 //! * [`replication`]: tracking ranges and intervals, synched data with dirty
@@ -54,6 +56,7 @@ pub mod light2d;
 pub mod liquid;
 pub mod look;
 pub mod motion;
+pub mod multiplayer;
 pub mod navigation;
 pub mod particles;
 pub mod physics;
@@ -81,6 +84,7 @@ pub use light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
 pub use liquid::{Floats, InLiquid, LiquidTouched};
 pub use look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
+pub use multiplayer::{EachPlayer, Elsewhere, Mine, Owner, PlayerId, SeenByOthers, Shared};
 pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
 pub use particles::{ParticleEffect, Particles};
 pub use position::{MovingOrigin, OriginAppExt, OriginMoved, Origins, WorldPosition};
@@ -151,6 +155,13 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Level>()
             .register_component::<KeepsAwake>()
             .with_default::<KeepsAwake>()
+            .register_component::<Shared>()
+            .with_default::<Shared>()
+            .register_component::<EachPlayer>()
+            .with_default::<EachPlayer>()
+            .register_component::<Owner>()
+            .register_component::<SeenByOthers>()
+            .with_default::<SeenByOthers>()
             .register_component::<Camera>()
             .with_default::<Camera>()
             .register_component::<Mesh>()

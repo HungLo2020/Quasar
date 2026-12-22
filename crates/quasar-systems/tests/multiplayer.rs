@@ -1,0 +1,799 @@
+//! Games of several players, over a network that loses things.
+use quasar_components::voxel::{VoxelViewer, VoxelWorld};
+use quasar_components::{
+    Camera, ComponentsPlugin, InLevel, Level, Persistent, TileMap, Transform, physics::Velocity,
+};
+use quasar_ecs::prelude::*;
+use quasar_math::{IVec3, Vec3};
+use quasar_net::{LinkConditions, MemoryNetwork};
+use quasar_reflect::ReflectExt;
+use quasar_runtime::{App, Clock, FixedTick, Role};
+use quasar_scene::Scene;
+use quasar_scene::ecs::SceneId;
+use quasar_systems::multiplayer::*;
+use quasar_systems::physics::PhysicsPlugin;
+use quasar_systems::saves::{Saves, SavesPlugin};
+use quasar_systems::scenes::{Scenes, ScenesPlugin};
+use quasar_systems::tilemap::{TileGrid, TileMapPlugin};
+use quasar_systems::voxel::{VoxelPlugin, Voxels};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::Path;
+
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Steering {
+    x: f32,
+    z: f32,
+}
+
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Health(u32);
+
+/// Nobody is told.
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Secret(u32);
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Say {
+    text: String,
+}
+
+#[derive(Message, Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Heard {
+    by: PlayerId,
+    text: String,
+}
+
+#[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Score(u32);
+
+/// All messages that were heard.
+#[derive(Resource, Default)]
+struct Log(Vec<Heard>);
+
+/// What the player at this computer presses.
+#[derive(Resource, Default)]
+struct Keys(Steering);
+
+const SPEED: f32 = 0.1;
+
+fn steer(keys: Res<Keys>, mut mine: Query<&mut Steering, With<Mine>>) {
+    for mut steering in &mut mine {
+        *steering = keys.0.clone();
+    }
+}
+
+fn walk(mut players: Query<(&Steering, &mut Transform), Without<Replica>>) {
+    for (steering, mut at) in &mut players {
+        if *steering != Steering::default() {
+            at.translation += Vec3::new(steering.x, 0.0, steering.z) * SPEED;
+        }
+    }
+}
+
+fn chat(mut asked: MessageReader<Asked<Say>>, mut tell: Tell<Heard>) {
+    for Asked { by, what } in asked.read() {
+        tell.everyone(Heard {
+            by: *by,
+            text: what.text.clone(),
+        });
+    }
+}
+
+fn hear(mut heard: MessageReader<Heard>, mut log: ResMut<Log>) {
+    log.0.extend(heard.read().cloned());
+}
+
+fn at(x: f32, y: f32, z: f32) -> Value {
+    json!({"translation": [x, y, z]})
+}
+
+fn town() -> Scene {
+    Scene::builder("town")
+        .node("player", |n| {
+            n.component("Transform", at(0.0, 0.0, 0.0))
+                .component("Steering", json!({"x": 0.0, "z": 0.0}))
+                .component("Health", json!(10))
+                .component("EachPlayer", json!({"apart": 2.0}))
+        })
+        .node("eyes", |n| {
+            n.parent("player")
+                .component("Transform", at(0.0, 1.5, 0.0))
+                .component("Camera", json!({}))
+        })
+        .node("door", |n| {
+            n.component("Transform", at(5.0, 0.0, 0.0))
+                .component("Health", json!(3))
+                .component("Secret", json!(42))
+                .component("Shared", json!({"except": ["Secret"]}))
+        })
+        .node("handle", |n| {
+            n.parent("door").component("Transform", at(0.5, 1.0, 0.0))
+        })
+        .node("tree", |n| n.component("Transform", at(-5.0, 0.0, 0.0)))
+        .build()
+}
+
+fn menu() -> Scene {
+    Scene::builder("menu")
+        .node("title", |n| n.component("Transform", at(0.0, 0.0, 0.0)))
+        .build()
+}
+
+fn game() -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        ComponentsPlugin::default(),
+        ScenesPlugin::new("nowhere"),
+        MultiplayerPlugin::default(),
+    ));
+    app.register_component::<Steering>()
+        .register_component::<Health>()
+        .register_component::<Secret>()
+        .add_player_input::<Steering>()
+        .add_request::<Say>()
+        .add_notice::<Heard>()
+        .share_resource::<Score>()
+        .init_resource::<Score>()
+        .init_resource::<Log>()
+        .init_resource::<Keys>()
+        .add_systems(FixedTick, (steer, walk, chat.run_if(decides), hear).chain());
+    let mut scenes = app.world_mut().resource_mut::<Scenes>();
+    scenes.define("town", town());
+    scenes.define("menu", menu());
+    app
+}
+
+/// Frames of one tick each.
+fn step(app: &mut App, ticks: u32) {
+    for _ in 0..ticks {
+        let tick = app.world().resource::<Clock>().step_duration();
+        app.frame(tick);
+    }
+}
+
+/// A host and those who join it.
+struct Party {
+    network: MemoryNetwork,
+    apps: Vec<App>,
+}
+
+/// A bad line: 5 to 8 ticks there and as many back, one in ten is lost.
+const BAD: LinkConditions = LinkConditions {
+    latency: 5,
+    jitter: 3,
+    loss: 0.1,
+    duplicate: 0.05,
+};
+
+impl Party {
+    fn new(conditions: LinkConditions, mut host: App) -> Self {
+        let network = MemoryNetwork::new(conditions, 7);
+        let line = AnyTransport::new(network.endpoint());
+        let mut m = host.world_mut().resource_mut::<Multiplayer>();
+        m.name = "host".into();
+        m.host_on(line);
+        Self {
+            network,
+            apps: vec![host],
+        }
+    }
+
+    fn join(&mut self, name: &str, mut app: App) -> usize {
+        let line = AnyTransport::new(self.network.endpoint());
+        let mut m = app.world_mut().resource_mut::<Multiplayer>();
+        m.name = name.into();
+        m.join_on(line, AnyAddr::Number(0));
+        self.apps.push(app);
+        self.apps.len() - 1
+    }
+
+    fn run(&mut self, ticks: u32) {
+        for _ in 0..ticks {
+            self.network.step();
+            for app in &mut self.apps {
+                step(app, 1);
+            }
+        }
+    }
+
+    /// Runs until everyone is there.
+    fn arrive(&mut self) {
+        for _ in 0..600 {
+            self.run(1);
+            let joining = |a: &App| a.world().resource::<Multiplayer>().is_joining();
+            if !self.apps.iter().any(joining) {
+                return;
+            }
+        }
+        panic!("someone never arrived");
+    }
+
+    fn world(&mut self, i: usize) -> &mut World {
+        self.apps[i].world_mut()
+    }
+
+    #[track_caller]
+    fn player(&mut self, i: usize, player: u32) -> Entity {
+        find_player(self.world(i), player).expect("the player is there")
+    }
+
+    #[track_caller]
+    fn place(&mut self, i: usize, player: u32) -> Vec3 {
+        let entity = self.player(i, player);
+        self.world(i).get::<Transform>(entity).unwrap().translation
+    }
+
+    fn press(&mut self, i: usize, x: f32, z: f32) {
+        self.world(i).resource_mut::<Keys>().0 = Steering { x, z };
+    }
+}
+
+fn find_player(world: &mut World, player: u32) -> Option<Entity> {
+    let mut all = world.query_filtered::<(Entity, &Owner), With<EachPlayer>>();
+    let mut all = all.iter(world).filter(|(_, o)| o.0.0 == player);
+    let first = all.next().map(|(e, _)| e);
+    assert!(all.next().is_none(), "two of player {player}");
+    first
+}
+
+fn node(world: &mut World, id: &str) -> Option<Entity> {
+    let mut all = world.query::<(Entity, &SceneId)>();
+    let mut all = all.iter(world);
+    all.find(|(_, n)| n.0 == id).map(|(e, _)| e)
+}
+
+fn open(mut app: App, scene: &str) -> App {
+    app.world_mut().resource_mut::<Scenes>().open(scene);
+    step(&mut app, 3);
+    app
+}
+
+#[test]
+fn everyone_sees_the_same_and_moves_at_once() {
+    let mut party = Party::new(BAD, open(game(), "town"));
+    // One comes from the menu.
+    let ann = party.join("ann", open(game(), "menu"));
+    party.arrive();
+    let bob = party.join("bob", game());
+    party.arrive();
+    party.run(60);
+    let names: Vec<String> = party
+        .world(0)
+        .resource::<Multiplayer>()
+        .players()
+        .values()
+        .cloned()
+        .collect();
+    assert_eq!(names[0], "host");
+    assert_eq!(names.len(), 3);
+    for i in 0..3 {
+        let world = party.world(i);
+        let m = world.resource::<Multiplayer>();
+        assert_eq!(m.players().len(), 3);
+        let me = m.me();
+        assert_eq!(me.0, i as u32 + 1);
+        let role = *world.resource::<Role>();
+        assert_eq!(role, if i == 0 { Role::Listen } else { Role::Client });
+        assert!(world.resource::<Scenes>().is_open("town"));
+        assert!(node(world, "tree").is_some() && node(world, "title").is_none());
+        let mut mine = world.query_filtered::<&Owner, (With<Mine>, Without<Replica>)>();
+        assert_eq!(mine.iter(world).collect::<Vec<_>>(), [&Owner(me)]);
+        // Everyone looks through their own eyes.
+        let mut cameras = world.query_filtered::<Entity, (With<Camera>, Without<Elsewhere>)>();
+        assert_eq!(cameras.iter(world).count(), 1);
+        for (player, x) in [(1, 0.0), (2, 2.0), (3, 4.0)] {
+            assert_eq!(
+                party.place(i, player),
+                Vec3::new(x, 0.0, 0.0),
+                "{player} at {i}"
+            );
+        }
+    }
+
+    // Our own player moves in the same tick.
+    let start = party.place(ann, 2);
+    party.press(ann, 0.0, 1.0);
+    party.run(1);
+    assert!(party.place(ann, 2).z > start.z);
+    assert_eq!(party.place(0, 2).z, start.z);
+    let mut before = [party.place(bob, 2).z, party.place(ann, 2).z];
+    for _ in 0..150 {
+        party.run(1);
+        let now = [party.place(bob, 2).z, party.place(ann, 2).z];
+        for (now, before) in now.iter().zip(before) {
+            // Smoothly, though the line is bad, and never back.
+            assert!(
+                (0.0..=SPEED * 1.6).contains(&(now - before)),
+                "{before} to {now}"
+            );
+        }
+        before = now;
+    }
+    party.press(ann, 0.0, 0.0);
+    party.run(90);
+    let end = party.place(0, 2);
+    assert!((end.z - 15.1).abs() < 0.5, "{end}");
+    for i in 0..3 {
+        assert!(
+            (party.place(i, 2) - end).length() < 0.01,
+            "{}",
+            party.place(i, 2)
+        );
+    }
+}
+
+#[test]
+fn what_the_host_changes_arrives_and_what_it_hides_does_not() {
+    let mut party = Party::new(BAD, open(game(), "town"));
+    // Things that changed or went before someone came.
+    let world = party.world(0);
+    let door = node(world, "door").unwrap();
+    world.get_mut::<Health>(door).unwrap().0 = 2;
+    world.get_mut::<Transform>(door).unwrap().translation.y = 7.0;
+    world.resource_mut::<Score>().0 = 5;
+    let ann = party.join("ann", game());
+    party.arrive();
+    party.run(40);
+    let world = party.world(ann);
+    let copy = node(world, "door").unwrap();
+    assert_eq!(world.get::<Health>(copy), Some(&Health(2)));
+    // The scene file is there for all, but that is not told.
+    assert_eq!(world.get::<Secret>(copy), Some(&Secret(42)));
+    assert_eq!(world.get::<Transform>(copy).unwrap().translation.y, 7.0);
+    assert_eq!(world.resource::<Score>().0, 5);
+    let handle = node(world, "handle").unwrap();
+    assert_eq!(world.get::<ChildOf>(handle).unwrap().parent(), copy);
+
+    // Now everything at once.
+    let world = party.world(0);
+    world.get_mut::<Health>(door).unwrap().0 = 1;
+    world.get_mut::<Secret>(door).unwrap().0 = 43;
+    world.entity_mut(door).insert(Name::new("the door"));
+    let handle = node(world, "handle").unwrap();
+    world.entity_mut(handle).despawn();
+    let knob = world
+        .spawn((Transform::from_xyz(0.2, 1.0, 0.0), Health(9), ChildOf(door)))
+        .id();
+    let wolf = world
+        .spawn((
+            Shared::default(),
+            Transform::from_xyz(3.0, 0.0, 3.0),
+            Health(4),
+        ))
+        .id();
+    world.resource_mut::<Score>().0 = 6;
+    party.run(60);
+    let world = party.world(ann);
+    assert_eq!(world.get::<Health>(copy), Some(&Health(1)));
+    assert_eq!(world.get::<Secret>(copy), Some(&Secret(42)));
+    assert_eq!(world.resource::<Score>().0, 6);
+    assert!(node(world, "handle").is_none());
+    let mut healths = world.query::<(&Health, &Transform, Option<&ChildOf>, Has<Replica>)>();
+    let nine = healths.iter(world).find(|(h, ..)| h.0 == 9).unwrap();
+    assert_eq!(
+        (nine.1.translation.x, nine.2.unwrap().parent(), nine.3),
+        (0.2, copy, true)
+    );
+    let four = healths.iter(world).find(|(h, ..)| h.0 == 4).unwrap();
+    assert_eq!(
+        (four.1.translation, four.3),
+        (Vec3::new(3.0, 0.0, 3.0), true)
+    );
+
+    let world = party.world(0);
+    world.entity_mut(knob).remove::<Health>();
+    world.entity_mut(wolf).despawn();
+    party.run(60);
+    let world = party.world(ann);
+    let mut healths = world.query::<&Health>();
+    assert!(!healths.iter(world).any(|h| h.0 == 9 || h.0 == 4));
+}
+
+#[test]
+fn asking_and_telling() {
+    let say = |world: &mut World, text: &str| {
+        let text = text.to_owned();
+        world
+            .run_system_cached_with(
+                |In(text): In<String>, mut ask: Ask<Say>| ask.send(Say { text }),
+                text,
+            )
+            .unwrap();
+    };
+    // Alone it works as well.
+    let mut alone = open(game(), "town");
+    say(alone.world_mut(), "hello?");
+    step(&mut alone, 2);
+    let heard = |by: u32, text: &str| Heard {
+        by: PlayerId(by),
+        text: text.into(),
+    };
+    assert_eq!(alone.world().resource::<Log>().0, [heard(1, "hello?")]);
+
+    let mut party = Party::new(BAD, open(game(), "town"));
+    let ann = party.join("ann", game());
+    party.arrive();
+    for i in 0..20 {
+        say(party.world(ann), &i.to_string());
+        party.run(1);
+    }
+    party.run(100);
+    say(party.world(0), "and me");
+    party.run(60);
+    let mut all: Vec<Heard> = (0..20).map(|i| heard(2, &i.to_string())).collect();
+    all.push(heard(1, "and me"));
+    for i in [0, ann] {
+        assert_eq!(party.world(i).resource::<Log>().0, all);
+    }
+}
+
+#[test]
+fn who_leaves_can_come_back_and_all_follow_the_host() {
+    let mut party = Party::new(LinkConditions::default(), open(game(), "town"));
+    let ann = party.join("ann", game());
+    party.arrive();
+    party.press(ann, 1.0, 0.0);
+    party.run(20);
+    party.press(ann, 0.0, 0.0);
+    party.run(30);
+    let there = party.player(0, 2);
+    party.world(0).get_mut::<Health>(there).unwrap().0 = 6;
+    let place = party.place(0, 2);
+    assert!(place.x > 3.5);
+    party.world(ann).resource_mut::<Multiplayer>().leave();
+    party.run(30);
+    let host = party.world(0);
+    assert_eq!(host.resource::<Multiplayer>().players().len(), 1);
+    assert_eq!(find_player(host, 2), None);
+    assert_eq!(
+        host.resource::<Remembered>().names().collect::<Vec<_>>(),
+        ["ann"]
+    );
+
+    let ann = party.join("ann", game());
+    party.arrive();
+    party.run(30);
+    let there = party.player(ann, 3);
+    assert_eq!(party.world(ann).get::<Health>(there), Some(&Health(6)));
+    assert!((party.place(ann, 3) - place).length() < 1e-3);
+
+    // To another scene, and back.
+    party.world(0).resource_mut::<Scenes>().open("menu");
+    party.run(60);
+    for i in [0, ann] {
+        let world = party.world(i);
+        assert!(node(world, "title").is_some() && node(world, "door").is_none());
+        assert_eq!(find_player(world, 1), None);
+    }
+    party.world(0).resource_mut::<Scenes>().open("town");
+    party.run(60);
+    for i in [0, ann] {
+        assert!(party.place(i, 1) == Vec3::ZERO && node(party.world(i), "door").is_some());
+        assert_eq!(party.place(i, 3).x, 2.0, "a new one, at {i}");
+    }
+
+    // The host ends it, and plays on alone.
+    party.world(0).resource_mut::<Multiplayer>().leave();
+    party.run(60);
+    let host = party.world(0);
+    assert_eq!(*host.resource::<Role>(), Role::Standalone);
+    assert!(find_player(host, 1).is_some() && find_player(host, 3).is_none());
+    let world = party.world(ann);
+    let m = world.resource::<Multiplayer>();
+    assert!(
+        m.is_alone() && m.problem() == Some("the host left"),
+        "{:?}",
+        m.problem()
+    );
+}
+
+#[test]
+fn a_computer_where_nobody_plays() {
+    let mut party = Party::new(LinkConditions::default(), game());
+    let mut m = party.world(0).resource_mut::<Multiplayer>();
+    m.without_me();
+    party.world(0).resource_mut::<Scenes>().open("town");
+    party.run(3);
+    assert_eq!(*party.world(0).resource::<Role>(), Role::Server);
+    assert_eq!(find_player(party.world(0), 1), None);
+    let ann = party.join("ann", game());
+    party.arrive();
+    party.press(ann, 1.0, 0.0);
+    party.run(30);
+    assert!(party.place(0, 2).x > 3.0);
+    assert_eq!(find_player(party.world(ann), 1), None);
+}
+
+#[test]
+fn only_what_is_near_or_for_everyone() {
+    let mut party = Party::new(BAD, open(game(), "town"));
+    party.world(0).resource_mut::<Multiplayer>().settings.reach = Some(50.0);
+    let near = |x: f32, health: u32, shared: Shared| {
+        (Transform::from_xyz(x, 0.0, 0.0), Health(health), shared)
+    };
+    let world = party.world(0);
+    let goes = world.spawn(near(40.0, 100, Shared::default())).id();
+    world.spawn(near(80.0, 101, Shared::default()));
+    let everywhere = Shared {
+        everywhere: true,
+        ..Shared::default()
+    };
+    world.spawn(near(9000.0, 102, everywhere));
+    let wide = Shared {
+        reach: 100.0,
+        ..Shared::default()
+    };
+    world.spawn(near(80.0, 103, wide));
+    let cellar = world.spawn(Level::new("cellar")).id();
+    world.spawn((near(0.0, 104, Shared::default()), ChildOf(cellar)));
+    let ann = party.join("ann", game());
+    party.arrive();
+    party.run(30);
+    let seen = |party: &mut Party| -> Vec<u32> {
+        let world = party.world(ann);
+        let mut all = world.query::<&Health>();
+        let mut all: Vec<u32> = all.iter(world).map(|h| h.0).filter(|h| *h >= 100).collect();
+        all.sort_unstable();
+        all
+    };
+    assert_eq!(seen(&mut party), [100, 102, 103]);
+    // A little beyond it stays, further off it goes.
+    let put = |party: &mut Party, x: f32| {
+        let mut at = party.world(0).get_mut::<Transform>(goes).unwrap();
+        at.translation.x = x;
+        party.run(50);
+    };
+    put(&mut party, 54.0);
+    assert_eq!(seen(&mut party), [100, 102, 103]);
+    put(&mut party, 70.0);
+    assert_eq!(seen(&mut party), [102, 103]);
+    put(&mut party, 10.0);
+    assert_eq!(seen(&mut party), [100, 102, 103]);
+}
+
+#[test]
+fn bodies_are_moved_by_the_host_only() {
+    let make = || {
+        let mut app = game();
+        app.add_plugins(PhysicsPlugin::three_d());
+        let scene = Scene::builder("yard")
+            .node("floor", |n| {
+                n.component("Transform", at(0.0, -0.5, 0.0)).component(
+                    "Collider",
+                    json!({"shape": {"kind": "box", "size": [40.0, 1.0, 40.0]}}),
+                )
+            })
+            .node("ball", |n| {
+                n.component("Transform", at(0.0, 6.0, 0.0))
+                    .component("Body", json!({}))
+                    .component("Velocity", json!({"linear": [2.0, 0.0, 0.0]}))
+                    .component(
+                        "Collider",
+                        json!({"shape": {"kind": "sphere", "radius": 0.5}}),
+                    )
+                    .component("Shared", json!({}))
+            })
+            .node("player", |n| {
+                n.component("Transform", at(0.0, 0.0, 9.0))
+                    .component("EachPlayer", json!({}))
+            })
+            .build();
+        app.world_mut()
+            .resource_mut::<Scenes>()
+            .define("yard", scene);
+        app
+    };
+    let mut party = Party::new(BAD, open(make(), "yard"));
+    let ann = party.join("ann", make());
+    party.arrive();
+    let mut before = None;
+    for _ in 0..200 {
+        party.run(1);
+        let world = party.world(ann);
+        let ball = node(world, "ball").unwrap();
+        let now = world.get::<Transform>(ball).unwrap().translation;
+        if let Some(before) = before {
+            assert!((now - before as Vec3).length() < 0.5, "{before} to {now}");
+        }
+        before = Some(now);
+    }
+    let ball = node(party.world(0), "ball").unwrap();
+    let world = party.world(0);
+    let there = world.get::<Transform>(ball).unwrap().translation;
+    let speed = world.get::<Velocity>(ball).unwrap().linear.length();
+    let off = (before.unwrap() - there).length();
+    assert!(
+        there.x > 1.0 && off < 0.05 + speed * 0.5,
+        "{there}, {off} away"
+    );
+}
+
+#[test]
+fn everyone_digs_in_the_same_ground() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(
+        folder.path().join("blocks.toml"),
+        "[[block]]\nname = \"stone\"\ncolor = \"#888888\"\n[[block]]\nname = \"wood\"\ncolor = \"#886644\"",
+    )
+    .unwrap();
+    let make = |folder: &Path| {
+        let mut app = game();
+        app.insert_resource(quasar_components::AssetRoot(folder.to_owned()))
+            .add_plugins((VoxelPlugin, TileMapPlugin));
+        let world: VoxelWorld = serde_json::from_value(json!({
+            "blocks": "blocks.toml", "distance": 3, "bottom": 0, "height": 64
+        }))
+        .unwrap();
+        let world = serde_json::to_value(world).unwrap();
+        let scene = Scene::builder("mine")
+            .node("ground", |n| {
+                n.component("Transform", at(0.0, 0.0, 0.0))
+                    .component("VoxelWorld", world)
+                    .component("Shared", json!({}))
+            })
+            .node("player", |n| {
+                n.component("Transform", at(0.0, 20.0, 0.0))
+                    .component("EachPlayer", json!({}))
+                    .component("VoxelViewer", json!({}))
+            })
+            .build();
+        app.world_mut()
+            .resource_mut::<Scenes>()
+            .define("mine", scene);
+        app
+    };
+    let _ = VoxelViewer::default();
+    let ground = |world: &mut World| node(world, "ground").unwrap();
+    let mut party = Party::new(BAD, open(make(folder.path()), "mine"));
+    party.run(5);
+    let set = |party: &mut Party, cell: IVec3, name: &str| {
+        let world = party.world(0);
+        let ground = ground(world);
+        world
+            .get_mut::<Voxels>(ground)
+            .unwrap()
+            .set(cell, name)
+            .unwrap();
+    };
+    for x in 0..60 {
+        set(&mut party, IVec3::new(x, 3, 0), "stone");
+    }
+    let ann = party.join("ann", make(folder.path()));
+    party.arrive();
+    let name = |party: &mut Party, i: usize, cell: IVec3| {
+        let world = party.world(i);
+        let ground = ground(world);
+        world.get::<Voxels>(ground).unwrap().name(cell).to_owned()
+    };
+    assert_eq!(name(&mut party, ann, IVec3::new(5, 3, 0)), "stone");
+    party.run(60);
+    assert_eq!(name(&mut party, ann, IVec3::new(59, 3, 0)), "stone");
+    // One more, one less, one other, and one that is as before.
+    set(&mut party, IVec3::new(5, 4, 0), "wood");
+    set(&mut party, IVec3::new(6, 3, 0), "air");
+    set(&mut party, IVec3::new(7, 3, 0), "wood");
+    set(&mut party, IVec3::new(40, 30, 0), "wood");
+    party.run(60);
+    for i in [0, ann] {
+        for (x, y, is) in [
+            (5, 4, "wood"),
+            (6, 3, "air"),
+            (7, 3, "wood"),
+            (8, 3, "stone"),
+        ] {
+            assert_eq!(
+                name(&mut party, i, IVec3::new(x, y, 0)),
+                is,
+                "{x} {y} at {i}"
+            );
+        }
+        assert_eq!(name(&mut party, i, IVec3::new(40, 30, 0)), "wood");
+    }
+    let _ = (InLevel::MAIN, std::any::type_name::<(TileMap, TileGrid)>());
+}
+
+#[test]
+fn a_saved_game_has_everyone_in_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let make = || {
+        let mut app = game();
+        app.add_plugins(SavesPlugin::new(folder.path()));
+        app
+    };
+    let mut party = Party::new(LinkConditions::default(), open(make(), "town"));
+    party.world(0).resource_mut::<Saves>().start("one", "One");
+    let ann = party.join("ann", game());
+    party.arrive();
+    let bob = party.join("bob", game());
+    party.arrive();
+    party.run(10);
+    let give = |party: &mut Party, player: u32, health: u32| {
+        let entity = party.player(0, player);
+        let world = party.world(0);
+        world.get_mut::<Health>(entity).unwrap().0 = health;
+        world.entity_mut(entity).insert(Persistent);
+    };
+    give(&mut party, 1, 1);
+    give(&mut party, 2, 2);
+    give(&mut party, 3, 3);
+    party.world(bob).resource_mut::<Multiplayer>().leave();
+    party.run(10);
+    quasar_systems::saves::save_now(party.world(0)).unwrap();
+    // It changes for the worse, and the host goes back.
+    let two = party.player(0, 2);
+    party.world(0).get_mut::<Health>(two).unwrap().0 = 0;
+    party.world(0).resource_mut::<Saves>().load("one");
+    party.run(60);
+    let health = |party: &mut Party, i: usize, player: u32| {
+        let entity = party.player(i, player);
+        party.world(i).get::<Health>(entity).unwrap().0
+    };
+    for i in [0, ann] {
+        assert_eq!([1, 2].map(|p| health(&mut party, i, p)), [1, 2], "at {i}");
+    }
+    drop(party);
+
+    // Another day: bob is first.
+    let mut host = open(make(), "menu");
+    host.world_mut().resource_mut::<Saves>().load("one");
+    step(&mut host, 5);
+    let mut party = Party::new(LinkConditions::default(), host);
+    let bob = party.join("bob", game());
+    party.arrive();
+    party.run(10);
+    assert_eq!(health(&mut party, bob, 2), 3);
+    assert_eq!(health(&mut party, bob, 1), 1);
+}
+
+/// What a crowd costs. Prints it with `--release -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures"]
+fn a_crowd() {
+    #[derive(Component)]
+    struct Restless(f32);
+    let mut host = game();
+    host.world_mut().resource_mut::<Scenes>().open("town");
+    step(&mut host, 3);
+    for i in 0..4000 {
+        let place = Vec3::new((i % 64) as f32, 0.0, (i / 64) as f32);
+        let mut one = host.world_mut().spawn((
+            Shared::default(),
+            Health(i),
+            Transform::from_translation(place),
+        ));
+        if i % 4 == 0 {
+            one.insert(Restless(i as f32));
+        }
+    }
+    host.add_systems(FixedTick, |mut all: Query<(&mut Transform, &Restless)>| {
+        for (mut at, restless) in &mut all {
+            at.translation.x += (at.translation.z + restless.0).sin() * 0.05;
+        }
+    });
+    let time = |app: &mut App, ticks: u32| {
+        let start = std::time::Instant::now();
+        step(app, ticks);
+        start.elapsed().as_secs_f64() * 1e3 / f64::from(ticks)
+    };
+    let alone = time(&mut host, 100);
+    let mut party = Party::new(LinkConditions::default(), host);
+    for i in 0..4 {
+        party.join(&format!("guest {i}"), game());
+    }
+    party.arrive();
+    party.run(60);
+    let (mut hosting, mut joined) = (0.0, 0.0);
+    for _ in 0..300 {
+        party.network.step();
+        hosting += time(&mut party.apps[0], 1) / 300.0;
+        for app in &mut party.apps[1..] {
+            joined += time(app, 1) / 1200.0;
+        }
+    }
+    let (sent, _) = party.world(0).resource::<Multiplayer>().traffic();
+    println!(
+        "4000 shared, 1000 moving, 4 guests: tick alone {alone:.2} ms, hosting {hosting:.2} ms, joined {joined:.2} ms, {} kB/s to each",
+        sent / 4000
+    );
+}

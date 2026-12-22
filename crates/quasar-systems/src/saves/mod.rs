@@ -58,7 +58,7 @@
 //! [`SavesPlugin::with_version`] and say with
 //! [`SavesPlugin::upgrade_entities`] how to bring an old entity up to date.
 
-mod record;
+pub(crate) mod record;
 mod sleep;
 
 pub use quasar_components::Persistent;
@@ -66,6 +66,8 @@ pub use quasar_storage::slots::{PICTURE, SaveInfo, Saved, Slots};
 pub use record::Components;
 pub use sleep::Sleepers;
 
+#[cfg(feature = "multiplayer")]
+use crate::multiplayer::Remembered;
 use crate::scenes::{self, Opened, Scenes};
 #[cfg(any(feature = "voxel", feature = "tilemap", feature = "terrain"))]
 use quasar_components::Resting;
@@ -409,6 +411,10 @@ struct WorldFile {
     /// The names of the block worlds that `blocks` is about.
     block_worlds: Vec<String>,
     resources: Components,
+    /// What players had who joined.
+    #[cfg(feature = "multiplayer")]
+    #[serde(default, skip_serializing_if = "Remembered::is_empty")]
+    players: Remembered,
     entities: Vec<Record>,
 }
 
@@ -490,6 +496,12 @@ impl Saves {
         self.game += 1;
         self.is_over = true;
         self.forget();
+    }
+
+    /// Another number for each game that is started or loaded.
+    #[cfg(feature = "multiplayer")]
+    pub(crate) fn game(&self) -> u64 {
+        self.game
     }
 
     /// The world is another one: nothing in it is in the last save.
@@ -675,6 +687,8 @@ fn step(world: &mut World) {
         written(world, writing, done);
     }
     go_on_loading(world);
+    #[cfg(feature = "multiplayer")]
+    let is_joined = world.get_resource() == Some(&quasar_runtime::Role::Client);
     // One after the other, in the order they were asked for.
     loop {
         let mut saves = world.resource_mut::<Saves>();
@@ -683,6 +697,12 @@ fn step(world: &mut World) {
         }
         match saves.asks[0].clone() {
             Ask::Save { .. } if saves.loading.is_some() => return,
+            // Who joined has only a part of the game: its host saves it.
+            #[cfg(feature = "multiplayer")]
+            Ask::Save { .. } if is_joined => {
+                saves.asks.remove(0);
+                failed(world, String::new(), "the host saves this game".into());
+            }
             Ask::Save { auto } => {
                 if saves.slot.is_some() && in_background(world) && !has_picture(world) {
                     return;
@@ -816,6 +836,12 @@ fn start_saving(world: &mut World, auto: bool) {
             resources.insert(name, value);
         }
     }
+    #[cfg(feature = "multiplayer")]
+    let players = {
+        let mut players = crate::multiplayer::for_save(world);
+        players.each_record(|r| r.version = version);
+        players
+    };
     let scenes = world.get_resource::<Scenes>();
     let data = WorldFile {
         version,
@@ -823,6 +849,8 @@ fn start_saving(world: &mut World, auto: bool) {
         scenes: scenes.map_or(Vec::new(), Scenes::opened),
         block_worlds: block_worlds.keys().cloned().collect(),
         resources,
+        #[cfg(feature = "multiplayer")]
+        players,
         entities,
     };
     let content = move || {
@@ -1281,6 +1309,8 @@ fn read_copy(saved: Saved, is_older: bool, upgrades: &Upgrades) -> Result<Found,
     }
     Upgrades::run(&upgrades.resources, data.version, &mut data.resources);
     data.entities.iter_mut().for_each(|r| r.upgrade(upgrades));
+    #[cfg(feature = "multiplayer")]
+    data.players.each_record(|r| r.upgrade(upgrades));
     let mut blocks: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for world in &data.block_worlds {
         blocks.insert(world.clone(), Vec::new());
@@ -1415,6 +1445,8 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
     saves.since_save = Duration::ZERO;
     saves.base = Some((base, files));
 
+    #[cfg(feature = "multiplayer")]
+    crate::multiplayer::remember(world, data.players);
     world.resource_mut::<Uuids>().skip_to(data.last_id);
     for (name, value) in data.resources {
         if let Err(e) = reflect_set_resource(world, &name, value) {

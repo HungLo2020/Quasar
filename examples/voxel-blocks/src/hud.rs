@@ -3,7 +3,7 @@
 use crate::showcase;
 use crate::world::{Player, Rules};
 use quasar_components::ui::{UiAlign, UiLabel, UiLayout, UiPanel, UiPlace};
-use quasar_components::{InLevel, Origins, Transform};
+use quasar_components::{Elsewhere, InLevel, Origins, Transform};
 use quasar_ecs::prelude::*;
 use quasar_render_graph::standard::VoxelDrawing;
 use quasar_systems::voxel::Voxels;
@@ -43,7 +43,7 @@ fn describe(player: &Player, voxels: &Voxels, rules: &Rules) -> String {
 pub(crate) fn update(
     drawing: Res<VoxelDrawing>,
     worlds: Query<(&Voxels, &Rules, &InLevel)>,
-    players: Query<(&Player, &Transform, &InLevel)>,
+    players: Query<(&Player, &Transform, &InLevel), Without<Elsewhere>>,
     origins: Res<Origins>,
     mut labels: Query<(&Name, &mut UiLabel)>,
     mut slots: Query<(&Slot, &mut UiPanel)>,

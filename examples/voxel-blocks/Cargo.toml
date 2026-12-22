@@ -17,6 +17,7 @@ desktop = [
   "quasar-runtime/desktop",
   "quasar-render-graph/window",
   "quasar-scene/tools",
+  "quasar-systems/multiplayer-tools",
   "quasar-systems/save-tools",
   "quasar-systems/voxel-tools",
   "quasar-window/diagnostics",
@@ -41,14 +42,13 @@ quasar-reflect.workspace = true
 quasar-render-graph = { workspace = true, features = ["saves", "standard", "voxel"] }
 quasar-scene = { workspace = true, features = ["ecs"] }
 quasar-storage.workspace = true
-quasar-systems = { workspace = true, features = ["saves", "voxel"] }
+quasar-systems = { workspace = true, features = ["multiplayer", "saves", "voxel"] }
 quasar-tools = { workspace = true, optional = true }
 quasar-voxel = { workspace = true, features = ["jobs"] }
 quasar-voxel-mesh = { workspace = true, features = ["jobs"] }
 quasar-voxel-view.workspace = true
 quasar-voxel-world = { workspace = true, features = ["live"] }
 quasar-window = { workspace = true, optional = true }
-quasar-replicate.workspace = true
 serde.workspace = true
 
 [[bin]]
@@ -56,6 +56,8 @@ name = "voxel-blocks"
 path = "src/main.rs"
 
 [dev-dependencies]
+quasar-net.workspace = true
+quasar-replicate.workspace = true
 quasar-test.workspace = true
 tempfile.workspace = true
 quasar-editor = { workspace = true, features = ["voxel", "gui"] }

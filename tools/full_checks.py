@@ -630,7 +630,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-brush -p quasar-bridge -p host-driven -p quasar-replicate -p quasar-script
                     cargo test --locked -p quasar-script --all-features
                     cargo test --locked -p quasar-systems --all-features
-                    for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap building,physics-2d building,physics-3d particles scenes scene-tools saves save-tools saves,voxel saves,tilemap sprites sound sound-device ui voxel voxel-tools; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
+                    for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap building,physics-2d building,physics-3d particles scenes scene-tools saves save-tools saves,voxel saves,tilemap multiplayer multiplayer-tools multiplayer,voxel multiplayer,tilemap sprites sound sound-device ui voxel voxel-tools; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
                     cargo test --locked -p quasar-editor --all-features
                     cargo test --locked -p quasar-editor --features terminal --test code_panels -- --ignored
                     cargo test --locked -p quasar-memory --all-features
@@ -685,7 +685,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     xvfb-run -a cargo test --locked -p nightwatch --test props -- --include-ignored --nocapture --test-threads=1
                     cargo test --locked -p pong --bin pong scripted
                     cargo run --locked -p voxel-blocks -- --server --autoplay --ticks 200
-                    cargo test --locked -p voxel-blocks --test net
+                    cargo test --locked -p voxel-blocks --test together
                     cargo test --locked -p voxel-blocks --test server_loop
                     cargo test --locked -p nightwatch --no-default-features --test net
                     cargo test --locked -p nightwatch --no-default-features --test script
@@ -693,7 +693,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p voxel-blocks --test packs
                     cargo run --locked -p voxel-blocks -- --headless --ticks 60 --radius 2 --pack examples/voxel-blocks/tests/packs/brighter
                     cargo run --locked -p nightwatch --no-default-features -- --net-bots 64 --ticks 300
-                    cargo run --locked -p voxel-blocks -- --listen --ticks 100 --radius 2
+                    (cargo run --locked -p voxel-blocks -- --headless --host 47811 --ticks 900 --radius 2 & host=$!; sleep 3; cargo run --locked -p voxel-blocks -- --headless --join 127.0.0.1:47811 --autoplay --ticks 200 --radius 2 && wait $host)
                     cargo test --locked -p quasar-jobs --test scaling
                     python3 tools/check_budgets.py --self-test
                     python3 tools/check_budgets.py

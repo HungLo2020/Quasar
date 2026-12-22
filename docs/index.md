@@ -24,7 +24,8 @@ made on.
 - **Build a game:** [Game components](components.md) covers movement, shadows,
   animated models, physics, sound and the on-screen UI, in the editor, in
   scene files and from code. [Menus, scenes, levels and
-  saves](whole-games.md) makes a whole game of it
+  saves](whole-games.md) makes a whole game of it, and [Playing
+  together](multiplayer.md) lets friends join
 - **See examples:** the [examples](examples.md) page lists every example
   game and demo and what it shows
 - **Pick crates:** the [crate directory](crates.md) says what each crate is for
@@ -36,6 +37,7 @@ made on.
 
 **Engine layer:** [game components](components.md),
 [menus, scenes, levels and saves](whole-games.md),
+[playing together](multiplayer.md),
 [decision record](engine-layer.md),
 [reference fixtures](engine-fixtures.md), [world model](world.md),
 [scenes](scenes.md), [frame composer](render-graph.md),

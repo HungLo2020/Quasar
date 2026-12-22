@@ -39,6 +39,7 @@
 //! level with [`Level::rests`] stands still while nobody is in it.
 
 use crate::motion::Motion;
+use crate::multiplayer::Elsewhere;
 use crate::position::{Origins, Synced, WorldPosition};
 use crate::render::Camera;
 use crate::tilemap::TileViewer;
@@ -428,7 +429,7 @@ pub fn rest_now(world: &mut World) {
 
 /// Finds the [`ViewedLevel`].
 pub fn find_viewed(
-    cameras: Query<(&Camera, &InLevel)>,
+    cameras: Query<(&Camera, &InLevel), Without<Elsewhere>>,
     levels: Levels,
     mut viewed: ResMut<ViewedLevel>,
 ) {

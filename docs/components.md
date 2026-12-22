@@ -51,6 +51,7 @@ feature reads it. The sound decoders for these formats come from
 | Finding a way | `Agent` |
 | Items and building | `Inventory`, `Piece` |
 | Places and saved games | `Level`, `Persistent`, `Keep`, `KeepsAwake`, `MovingOrigin`, `WorldPosition` ([guide](whole-games.md)) |
+| Friends who join | `Shared`, `EachPlayer`, `Owner`, `SeenByOthers` ([guide](multiplayer.md)) |
 | Sound | `Sound`, `SoundListener` |
 | On-screen UI | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiSlot`, `UiSlots`, `UiTip` |
 
@@ -72,7 +73,8 @@ In a scene file, fields that are left out have their usual value:
 values, for scripts and AI agents.
 
 For a menu, a pause, several scenes and saved games, go on with
-[Menus, scenes, levels and saves](whole-games.md).
+[Menus, scenes, levels and saves](whole-games.md), and then with
+[Playing together](multiplayer.md).
 
 ## Smooth movement
 

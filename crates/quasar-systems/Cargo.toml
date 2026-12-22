@@ -67,6 +67,10 @@ scene-tools = ["scenes", "dep:quasar-tools"]
 saves = ["scenes", "dep:quasar-storage", "dep:quasar-math"]
 # Saving and loading from the console and remote control.
 save-tools = ["saves", "scene-tools"]
+# `Multiplayer`: `Shared` things and a player for everyone who joins.
+multiplayer = ["saves", "dep:quasar-core", "dep:quasar-net", "dep:quasar-replicate", "dep:postcard"]
+# Hosting and joining from the console and remote control.
+multiplayer-tools = ["multiplayer", "scene-tools"]
 
 [dependencies]
 quasar-components.workspace = true
@@ -80,6 +84,7 @@ quasar-core = { workspace = true, optional = true }
 quasar-jobs = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-physics = { workspace = true, optional = true, features = ["dynamics", "events"] }
+quasar-net = { workspace = true, optional = true }
 quasar-nav = { workspace = true, optional = true }
 quasar-terrain = { workspace = true, optional = true }
 quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
@@ -90,6 +95,8 @@ quasar-ui = { workspace = true, optional = true, features = ["input", "text"] }
 quasar-voxel = { workspace = true, optional = true }
 quasar-voxel-mesh = { workspace = true, optional = true }
 quasar-voxel-world = { workspace = true, optional = true, features = ["live"] }
+quasar-replicate = { workspace = true, optional = true }
+postcard = { workspace = true, optional = true }
 quasar-scene = { workspace = true, optional = true, features = ["ecs"] }
 quasar-storage = { workspace = true, optional = true }
 quasar-tools = { workspace = true, optional = true }
@@ -97,6 +104,7 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
+quasar-input.workspace = true
 quasar-reflect = { workspace = true, features = ["tools"] }
 hound = "3.5"
 serde_json.workspace = true
@@ -157,3 +165,7 @@ required-features = ["save-tools", "tilemap", "voxel"]
 [[test]]
 name = "far"
 required-features = ["navigation", "particles", "physics-3d", "save-tools", "voxel"]
+
+[[test]]
+name = "multiplayer"
+required-features = ["multiplayer", "physics-3d", "tilemap", "voxel"]

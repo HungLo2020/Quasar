@@ -410,6 +410,12 @@ impl Scenes {
         all
     }
 
+    /// The file of the open scene called `name`.
+    #[cfg(feature = "multiplayer")]
+    pub(crate) fn file_of(&self, name: &str) -> Option<String> {
+        self.open.get(name).map(|o| o.scene.clone())
+    }
+
     /// Whether there is anything still to come.
     pub fn is_loading(&self) -> bool {
         !self.queue.is_empty()
@@ -947,6 +953,47 @@ pub fn open_now(world: &mut World, scene: &str) -> Result<BTreeMap<String, Entit
     Ok(nodes)
 }
 
+/// Another one of a node, with all below it, as it is in the scene file. It
+/// belongs to no scene and hangs on nothing.
+#[cfg(feature = "multiplayer")]
+pub(crate) fn copy_node(world: &mut World, scene: &str, node: &str) -> Result<Entity, String> {
+    let scenes = world.get_resource::<Scenes>();
+    let scenes = scenes.ok_or("the game has no ScenesPlugin")?;
+    let read = Reader::of(world, scenes).read(scene)?;
+    let mut made: BTreeMap<String, Entity> = BTreeMap::new();
+    for part in read.nodes {
+        let parent = part.parent.as_ref().and_then(|p| made.get(p).copied());
+        if part.path != node && parent.is_none() {
+            continue;
+        }
+        let mut entity = world.spawn_empty();
+        if !part.name.is_empty() {
+            entity.insert(Name::new(part.name));
+        }
+        if let Some(parent) = parent {
+            entity.insert(ChildOf(parent));
+        }
+        for component in part.components {
+            component.insert(&mut entity);
+        }
+        made.insert(part.path, entity.id());
+    }
+    let first = made.get(node).copied();
+    let first = first.ok_or_else(|| format!("scene {scene} has no {node}"))?;
+    // A scene file says where things are in the world.
+    let at = world
+        .get::<Transform>(first)
+        .map(|t| t.translation.as_dvec3());
+    let origin = world.get_resource_or_init::<Origins>().of(InLevel::MAIN);
+    if let Some(at) = at.filter(|_| origin != DVec3::ZERO) {
+        if world.get::<WorldPosition>(first).is_none() {
+            world.entity_mut(first).insert(WorldPosition(at));
+        }
+        catch_up(world, first, DVec3::ZERO);
+    }
+    Ok(first)
+}
+
 /// Scenes that go with the state of a game.
 pub trait SceneAppExt {
     /// Shows a scene for as long as the game is in `state`: a menu, a
@@ -1025,7 +1072,7 @@ pub struct LoadingState<S: States> {
 
 impl<S: States> LoadingState<S> {
     /// From `during` to `then`, or to `otherwise` when a scene could not be
-    /// loaded.
+    /// loaded or a game not be joined.
     pub fn new(during: S, then: S, otherwise: S) -> Self {
         Self {
             during,
@@ -1051,18 +1098,40 @@ impl<S: States> Plugin for LoadingState<S> {
                        next: Option<ResMut<NextState<S>>>,
                        live: (Option<Res<WindowState>>, Option<Res<TimeSource>>),
                        #[cfg(feature = "saves")] saves: Option<Res<crate::saves::Saves>>,
+                       #[cfg(feature = "multiplayer")] others: Option<
+            Res<crate::multiplayer::Multiplayer>,
+        >,
+                       #[cfg(feature = "multiplayer")] mut joins: Local<bool>,
                        mut since: Local<Option<Instant>>| {
             let (Some(now), Some(mut next)) = (now, next) else {
                 return;
             };
             if *now.get() != of.during {
                 *since = None;
+                #[cfg(feature = "multiplayer")]
+                {
+                    *joins = false;
+                }
                 return;
             }
             let since = *since.get_or_insert_with(Instant::now);
             #[cfg(feature = "saves")]
             if saves.is_some_and(|s| s.is_loading()) {
                 return;
+            }
+            #[cfg(feature = "multiplayer")]
+            if let Some(others) = others {
+                if others.is_joining() {
+                    *joins = true;
+                    return;
+                }
+                // It ended before it began, perhaps before we even looked.
+                let nothing = !scenes.is_loading() && scenes.names().next().is_none();
+                if others.problem().is_some() && (*joins || nothing) {
+                    *joins = false;
+                    next.set(of.otherwise.clone());
+                    return;
+                }
             }
             let live = live.0.is_some() && matches!(live.1.as_deref(), Some(TimeSource::Real));
             if scenes.has_failed() && !scenes.is_loading() {
