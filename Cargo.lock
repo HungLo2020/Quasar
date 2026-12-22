@@ -4464,6 +4464,7 @@ dependencies = [
  "quasar-ecs",
  "quasar-input",
  "quasar-jobs",
+ "quasar-machines",
  "quasar-math",
  "quasar-nav",
  "quasar-net",

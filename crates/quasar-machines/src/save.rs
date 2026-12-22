@@ -19,33 +19,46 @@ struct Saved {
     state: State,
 }
 
-impl Machines {
-    /// Everything there is, as readable text.
-    pub fn to_json(&self) -> String {
+impl Serialize for Machines {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         let saving = Saving {
             rules: &self.rules.source,
             items: &self.rules.items,
             state: &self.state,
         };
-        serde_json::to_string(&saving).expect("only numbers and names")
+        saving.serialize(to)
     }
+}
 
-    /// Goes on where [`to_json`](Self::to_json) was. The rules may have
-    /// changed since, as with [`set_rules`](Self::set_rules).
-    pub fn from_json(rules: &MachineRules, json: &str) -> Result<Self, MachineError> {
-        rules.check()?;
-        let saved: Saved =
-            serde_json::from_str(json).map_err(|e| MachineError::Saved(e.to_string()))?;
-        saved.rules.check()?;
-        let mut machines = Self {
+impl<'de> Deserialize<'de> for Machines {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let saved = Saved::deserialize(from)?;
+        saved.rules.check().map_err(D::Error::custom)?;
+        let machines = Self {
             rules: Compiled::new(&saved.rules, &saved.items),
             state: saved.state,
             happened: 0,
         };
         if !machines.is_whole() {
-            let text = "something in it leads nowhere".to_owned();
-            return Err(MachineError::Saved(text));
+            return Err(D::Error::custom("something in it leads nowhere"));
         }
+        Ok(machines)
+    }
+}
+
+impl Machines {
+    /// Everything there is, as readable text. It can be serialized with
+    /// `serde` too.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("only numbers and names")
+    }
+
+    /// Goes on where [`to_json`](Self::to_json) was. The rules may have
+    /// changed since, as with [`set_rules`](Self::set_rules).
+    pub fn from_json(rules: &MachineRules, json: &str) -> Result<Self, MachineError> {
+        let mut machines: Self =
+            serde_json::from_str(json).map_err(|e| MachineError::Saved(e.to_string()))?;
         machines.set_rules(rules)?;
         Ok(machines)
     }

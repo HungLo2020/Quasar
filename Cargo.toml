@@ -27,6 +27,7 @@ quasar-ui = { path = "crates/quasar-ui", default-features = false }
 quasar-text = { path = "crates/quasar-text", default-features = false }
 quasar-nav = { path = "crates/quasar-nav", default-features = false }
 quasar-liquid = { path = "crates/quasar-liquid" }
+quasar-machines = { path = "crates/quasar-machines" }
 quasar-terrain = { path = "crates/quasar-terrain" }
 quasar-window = { path = "crates/quasar-window" }
 quasar-audio = { path = "crates/quasar-audio", default-features = false }

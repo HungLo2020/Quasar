@@ -114,7 +114,7 @@ pub struct Power {
 }
 
 /// Any number of machines and what connects them. See the [crate].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Machines {
     rules: Compiled,
     state: State,
@@ -129,6 +129,10 @@ impl Machines {
             state: State::default(),
             happened: 0,
         })
+    }
+
+    pub fn rules(&self) -> &MachineRules {
+        &self.rules.source
     }
 
     /// How many ticks it has done.
@@ -321,6 +325,9 @@ impl Machines {
                 Some(known.ok_or_else(|| MachineError::Unknown(name.to_owned()))?)
             }
         };
+        if self.state.machines[i].recipe == recipe {
+            return Ok(());
+        }
         self.state.machines[i].recipe = recipe;
         self.soon(i);
         self.call_ins(i);
@@ -514,6 +521,17 @@ impl Machines {
             room: net.room,
             speed: net.rate as f32 / WHOLE as f32,
         })
+    }
+
+    /// How fast it works, or would: 1 with all the power it needs.
+    pub fn speed(&self, id: MachineId) -> f32 {
+        let Some(m) = self.machine(id) else {
+            return 0.0;
+        };
+        if self.rules.kinds[m.kind as usize].power == 0 {
+            return 1.0;
+        }
+        self.state.nets[m.net].rate as f32 / WHOLE as f32
     }
 
     pub fn doing(&self, id: MachineId) -> Doing {
