@@ -90,6 +90,61 @@ the clip is. Without a name the first clip plays. The inspector shows the
 model's clips in a drop-down; `cargo editor` action `asset.clips {"path":
 "fox.glb"}` lists them.
 
+## Sprite sheets
+
+A sheet is a picture with many frames, and a small `.sprites.json` file that
+says how it is cut and which clips the frames make:
+
+```json
+{
+  "image": "sprites/hero.png",
+  "frame": [16, 24],
+  "clips": {
+    "idle": { "frames": [0, 1], "fps": 3 },
+    "run": { "frames": [4, 5, 6, 7], "events": { "1": "step", "3": "step" } }
+  }
+}
+```
+
+Name the file where a picture would go, and add an `Animation` to play a clip:
+
+```json
+"Sprite": { "image": "sprites/hero.sprites.json", "smooth": false },
+"Animation": { "clip": "idle" }
+```
+
+Frames are counted from 0 at the top left, row by row. `margin` and `spacing`
+are for sheets with pixels around or between them, `times` gives every frame its
+own number of seconds, and `areas` lists frames that differ in size.
+[`SpriteSheet`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-components/src/sprites.rs)
+explains every field. `smooth: false` keeps pixel art sharp. Without an
+`Animation`, `frame` says which frame to show.
+
+`play`, `play_once` and `AnimationState` work as they do for models; only
+fading is left out. A clip can also tell the game when it comes to a frame, so
+that the sound of a step is heard when the foot is down:
+
+```rust
+fn steps(mut events: MessageReader<AnimationEvent>) {
+    for event in events.read().filter(|e| e.event == "step") {
+        println!("{} put a foot down", event.entity);
+    }
+}
+```
+
+`events` are counted by the place in `frames`, from 0. Clips move on with the
+ticks, so events also come on a server that draws nothing. The standard
+renderer adds all of this. A server without it uses the feature `sprites` and
+`SpritePlugin`.
+
+Sprites from the same picture are drawn together, so thousands of them cost
+little. A PNG that is only a collection of pictures needs no sheet: `area` picks
+the part to show, in pixels.
+
+In the editor, `asset.sheet {"path": "sprites/hero.png", "width": 16, "height":
+24}` makes a sheet of a picture to start from. Dropped into a scene, a sheet
+plays while you edit, and a changed file shows within a second.
+
 ## Tile maps
 
 ```json

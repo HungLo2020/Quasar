@@ -13,7 +13,7 @@ so tools, scenes, streaming and replication can work with any game.
   entities, keyed by stable game IDs.
 * `render`: what entities look like (`Camera`, `Mesh`, `Sprite`,
   `Light`, `Text`, `Animation`), drawn by the standard render plugin in
-  `quasar-render-graph`, as are `tilemap` (`TileMap`), `particles`
+  `quasar-render-graph`, as are `sprites` (`SpriteSheet`), `tilemap` (`TileMap`), `particles`
   (`Particles`) and `look` (`Look`: fog, bloom and colors).
 * `physics`: `Body`, `Collider`, `Character`, `Joint`..., moved by
   `quasar-systems`.

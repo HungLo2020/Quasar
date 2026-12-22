@@ -122,10 +122,12 @@ pub mod prelude {
     pub use quasar_components::look::{Fog, Look, LookQuality, ToneCurve};
     #[cfg(feature = "render")]
     pub use quasar_components::particles::{ParticleEffect, Particles};
-    #[cfg(feature = "render")]
+    #[cfg(any(feature = "render", feature = "sprites"))]
     pub use quasar_components::render::{
         Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
     };
+    #[cfg(any(feature = "render", feature = "sprites"))]
+    pub use quasar_components::sprites::{AnimationEvent, SpriteClip, SpriteSheet};
     #[cfg(feature = "game-ui")]
     pub use quasar_components::ui::{
         UiAction, UiAlign, UiAnchor, UiBar, UiButton, UiChoice, UiLabel, UiLayout, UiPanel,
@@ -161,6 +163,8 @@ pub mod prelude {
     pub use quasar_systems::sound::{
         Sound, SoundListener, SoundPlugin, SoundSettings, SoundState, Sounds,
     };
+    #[cfg(any(feature = "render", feature = "sprites"))]
+    pub use quasar_systems::sprites::SpritePlugin;
     #[cfg(all(feature = "systems", feature = "tilemap"))]
     pub use quasar_systems::tilemap::{TileGrid, TileMap, TileMapFiles, TileMapPlugin};
     #[cfg(feature = "game-ui")]
