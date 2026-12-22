@@ -29,13 +29,13 @@ impl WakeHandle {
     /// Asks for a frame. Cheap to call often.
     pub fn wake(&self) {
         // Only the first call since the last frame has to reach the loop.
-        if self.pending.swap(true, Ordering::AcqRel) {
-            return;
-        }
+        let first = !self.pending.swap(true, Ordering::AcqRel);
         #[cfg(feature = "desktop")]
-        if let Some(proxy) = &self.proxy {
+        if let (true, Some(proxy)) = (first, &self.proxy) {
             let _ = proxy.send_event(());
         }
+        #[cfg(not(feature = "desktop"))]
+        let _ = first;
     }
 }
 
