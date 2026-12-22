@@ -395,3 +395,39 @@ fn closing_asks_before_it_loses_work() {
     p.click("button:unsaved discard");
     assert_eq!(read(), "fn b() {}\n");
 }
+
+/// A script begins the build; the person sees how it goes all the same.
+#[test]
+fn the_status_line_follows_a_build_of_the_finished_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |file: &str, text: &str| {
+        let path = dir.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("quasar.toml", "name = \"tiny\"\n");
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+    );
+    write("src/main.rs", "fn main() {}\n");
+    write("scenes/main.scene.json", "{}");
+    let mut p = Person::new(dir.path());
+    let build = ActionRequest::new("build.game", json!({}));
+    p.editor.perform(build).unwrap();
+    p.frame(UiInput::default());
+    let status = p.bench.status();
+    assert!(status.starts_with("building the finished game"), "{status}");
+    let begun = std::time::Instant::now();
+    while !p.bench.status().starts_with("built the game in") {
+        assert!(begun.elapsed().as_secs() < 100, "{}", p.bench.status());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        p.frame(UiInput::default());
+    }
+    let status = p.bench.status();
+    assert!(
+        status.contains("dist (") && status.contains(" MB)"),
+        "{status}"
+    );
+    assert!(dir.path().join("dist/scenes/main.scene.json").is_file());
+}
