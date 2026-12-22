@@ -1,39 +1,146 @@
-//! The list of things to add to a scene, with a search field.
+//! A list with a search field: things to add to a scene, components to add
+//! to a node, and files for a field.
 use super::*;
+use crate::about::about;
 use crate::kinds::{self, Kind};
 use quasar_ui::{Icon, ListRow};
 
 /// The list while it is open.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(super) struct Adding {
-    /// What the new thing goes into.
-    parent: Option<String>,
+    what: What,
     text: String,
-    /// The highlighted one of [`Adding::kinds`].
+    /// The highlighted one of [`Adding::choices`].
     index: usize,
 }
 
-/// A row of the list: a heading, or one of the kinds.
+/// What the list has.
+#[derive(Clone, Debug)]
+enum What {
+    /// Things to add to the scene, or into a node.
+    Node { parent: Option<String> },
+    /// Components the selected node doesn't have.
+    Component,
+    /// The files that fit an inspector field.
+    File {
+        row: PropertyRow,
+        files: Vec<String>,
+    },
+}
+
+/// Something to choose.
+#[derive(Clone, Debug)]
+enum Choice {
+    Kind(&'static Kind),
+    /// A component, and what it is for if it isn't the game's own.
+    Component(String, Option<&'static str>),
+    File(String),
+}
+
+/// A row of the list: a heading, or one of the choices.
 enum Row {
     Heading(&'static str),
-    Kind(usize, &'static Kind),
+    Choice(usize, Choice),
+}
+
+impl Choice {
+    fn group(&self) -> &'static str {
+        match self {
+            Self::Kind(kind) => kind.group,
+            Self::Component(_, None) => "This game",
+            Self::Component(_, Some(_)) => "Quasar",
+            Self::File(_) => "",
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Self::Kind(kind) => format!("{}: {}", kind.name, kind.about),
+            Self::Component(name, Some(about)) => format!("{name}: {about}"),
+            Self::Component(name, None) => name.clone(),
+            Self::File(path) if path.is_empty() => "No file".to_owned(),
+            Self::File(path) => path.clone(),
+        }
+    }
+
+    fn icon(&self) -> &'static str {
+        match self {
+            Self::Kind(kind) => crate::marks::icon(&kind.node()),
+            Self::Component(name, _) => crate::marks::icon(&quasar_scene::Node {
+                components: [(name.clone(), json!({}))].into(),
+                ..Default::default()
+            }),
+            Self::File(path) if path.is_empty() => "close",
+            Self::File(path) if crate::assets::is_picture(path) => "image",
+            Self::File(path) => match path.rsplit('.').next() {
+                Some("glb" | "gltf") => "cube",
+                Some("ogg" | "wav" | "mp3" | "flac") => "sound",
+                Some("ttf" | "otf") => "text",
+                _ => "file",
+            },
+        }
+    }
+}
+
+/// How well `name` fits what is typed: at its start, in it, or not.
+fn fit(name: &str, typed: &str) -> Option<u8> {
+    let name = name.to_ascii_lowercase();
+    let mut words = typed.split_whitespace();
+    if name.starts_with(typed) {
+        Some(0)
+    } else {
+        words.all(|w| name.contains(w)).then_some(1)
+    }
 }
 
 impl Adding {
-    fn kinds(&self, editor: &Editor) -> Vec<&'static Kind> {
-        kinds::matching(editor.schema().as_ref(), &self.text)
+    fn choices(&self, editor: &Editor) -> Vec<Choice> {
+        let typed = self.text.trim().to_ascii_lowercase();
+        let mut found: Vec<(u8, Choice)> = match &self.what {
+            What::Node { .. } => {
+                let kinds = kinds::matching(editor.schema().as_ref(), &self.text);
+                return kinds.into_iter().map(Choice::Kind).collect();
+            }
+            What::Component => {
+                let node = editor.state().primary();
+                let node = node.and_then(|id| editor.scene().node(id));
+                let has = |name: &String| node.is_some_and(|n| n.components.contains_key(name));
+                let all = editor.schema().components().into_iter();
+                all.filter(|name| !has(name))
+                    .filter_map(|name| {
+                        let about = about(&name);
+                        let fit = fit(&name, &typed).or_else(|| Some(2 + fit(about?, &typed)?))?;
+                        Some((fit, Choice::Component(name, about)))
+                    })
+                    .collect()
+            }
+            What::File { files, .. } => (files.iter())
+                .filter_map(|path| {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    let fit = fit(name, &typed).or_else(|| Some(2 + fit(path, &typed)?))?;
+                    Some((fit, Choice::File(path.clone())))
+                })
+                .collect(),
+        };
+        if typed.is_empty() {
+            // The game's own components come first.
+            found.sort_by_key(|(_, c)| matches!(c, Choice::Component(_, Some(_))));
+        } else {
+            found.sort_by_key(|(fit, _)| *fit);
+        }
+        found.into_iter().map(|(_, choice)| choice).collect()
     }
 
     fn rows(&self, editor: &Editor) -> Vec<Row> {
         let mut rows = Vec::new();
         let mut group = "";
-        for (i, kind) in self.kinds(editor).into_iter().enumerate() {
+        for (i, choice) in self.choices(editor).into_iter().enumerate() {
             // Results of a search are in another order.
-            if self.text.trim().is_empty() && kind.group != group {
-                group = kind.group;
+            if self.text.trim().is_empty() && choice.group() != group {
+                group = choice.group();
                 rows.push(Row::Heading(group));
             }
-            rows.push(Row::Kind(i, kind));
+            rows.push(Row::Choice(i, choice));
         }
         rows
     }
@@ -44,10 +151,43 @@ impl Workbench {
     /// selected node.
     pub fn open_add(&mut self, editor: &Editor, inside: bool) {
         let parent = editor.state().primary().filter(|_| inside);
-        self.adding = Some(Adding {
-            parent: parent.map(str::to_owned),
-            ..Adding::default()
+        let parent = parent.map(str::to_owned);
+        self.open_list(What::Node { parent });
+    }
+
+    /// Opens the list of components for the selected node.
+    pub(super) fn open_components(&mut self) {
+        self.open_list(What::Component);
+    }
+
+    /// Opens the list of files for the inspector field `row`.
+    pub(super) fn open_files(&mut self, editor: &Editor, row: &PropertyRow) {
+        let entries = AssetBrowser::new(editor.assets_root());
+        let paths = entries.entries().iter().map(|e| e.path.clone());
+        let mut files: Vec<String> = paths
+            .filter(|path| inspector::file_fits(&row.path, path))
+            .collect();
+        if matches!(&row.value, PropertyValue::Text(now) if !now.is_empty()) {
+            files.insert(0, String::new());
+        }
+        if files.is_empty() {
+            self.status = format!("no file in {} fits here", editor.assets_root().display());
+            self.generation += 1;
+            return;
+        }
+        self.open_list(What::File {
+            row: row.clone(),
+            files,
         });
+    }
+
+    fn open_list(&mut self, what: What) {
+        self.adding = Some(Adding {
+            what,
+            text: String::new(),
+            index: 0,
+        });
+        self.picking = None;
         self.popup_in = self.current_float;
         self.generation += 1;
     }
@@ -62,27 +202,42 @@ impl Workbench {
         self.generation += 1;
     }
 
-    /// Adds the highlighted thing in the middle of the view, or where its
-    /// parent is.
+    /// Takes the highlighted choice. A new node goes to the middle of the
+    /// view, or where its parent is.
     pub(super) fn submit_add(&mut self, editor: &mut Editor) {
         let Some(adding) = self.adding.clone() else {
             return;
         };
-        let Some(kind) = adding.kinds(editor).get(adding.index).copied() else {
+        let Some(choice) = adding.choices(editor).into_iter().nth(adding.index) else {
             self.status = format!("nothing is called '{}'", adding.text);
             self.generation += 1;
             return;
         };
         self.close_add();
-        let at = match &adding.parent {
-            Some(parent) => self.shown(editor).get(parent).map(|x| x.translation),
-            None => self.middle(editor, kind),
-        };
-        let action = EditorAction::NodeAdd {
-            kind: kind.id.into(),
-            id: None,
-            parent: adding.parent,
-            at,
+        let action = match (adding.what, choice) {
+            (What::Node { parent }, Choice::Kind(kind)) => {
+                let at = match &parent {
+                    Some(parent) => self.shown(editor).get(parent).map(|x| x.translation),
+                    None => self.middle(editor, kind),
+                };
+                EditorAction::NodeAdd {
+                    kind: kind.id.into(),
+                    id: None,
+                    parent,
+                    at,
+                }
+            }
+            (What::Component, Choice::Component(name, _)) => {
+                self.add_component(editor, &name);
+                return;
+            }
+            (What::File { row, .. }, Choice::File(path)) => {
+                let Some(edit) = inspector::file_edit(editor, &row, &path) else {
+                    return;
+                };
+                EditorAction::Edit(edit)
+            }
+            _ => return,
         };
         self.perform_action(editor, action);
     }
@@ -90,7 +245,7 @@ impl Workbench {
     /// Moves the highlight of the open list up or down.
     pub(super) fn step_add(&mut self, editor: &Editor, by: isize) {
         if let Some(adding) = &mut self.adding {
-            let last = adding.kinds(editor).len().saturating_sub(1);
+            let last = adding.choices(editor).len().saturating_sub(1);
             adding.index = adding.index.saturating_add_signed(by).min(last);
             self.generation += 1;
         }
@@ -108,21 +263,21 @@ impl Workbench {
     pub(super) fn choose_add(&mut self, editor: &mut Editor, row: usize) {
         let rows = self.adding.as_ref().map(|a| a.rows(editor));
         let chosen = rows.and_then(|rows| rows.into_iter().nth(row));
-        if let (Some(Row::Kind(index, _)), Some(adding)) = (chosen, &mut self.adding) {
+        if let (Some(Row::Choice(index, _)), Some(adding)) = (chosen, &mut self.adding) {
             adding.index = index;
             self.submit_add(editor);
         }
     }
 }
 
-/// Builds the open list. Returns the search field and the list.
+/// Builds the open list. Returns its panel, the search field and the list.
 pub(super) fn build(
     ui: &mut Ui,
     editor: &Editor,
     adding: &Adding,
     rect: Rect,
     row: f32,
-) -> (NodeId, NodeId) {
+) -> (NodeId, NodeId, NodeId) {
     let theme = ui.theme().clone();
     let rows = adding.rows(editor);
     let scale = ui.scale().max(1e-3);
@@ -140,19 +295,12 @@ pub(super) fn build(
         Layer::Overlay,
         false,
     );
-    let style = NodeStyle {
-        background: Some(theme.panel_alt),
-        border: Some(quasar_ui::Border {
-            width: 1.0,
-            color: theme.accent,
-        }),
-        radius: 4.0,
-        ..NodeStyle::default()
-    };
-    let _ = ui.set_style(panel, Some(style));
-    let hint = match &adding.parent {
-        Some(parent) => format!("Add inside {parent}: search..."),
-        None => "Add to the scene: search...".to_owned(),
+    let _ = ui.set_style(panel, Some(inspector::popup_style(&theme)));
+    let hint = match &adding.what {
+        What::Node { parent: None } => "Add to the scene: search...".to_owned(),
+        What::Node { parent: Some(p) } => format!("Add inside {p}: search..."),
+        What::Component => "Add a component: search...".to_owned(),
+        What::File { row, .. } => format!("{}: search files...", row.label),
     };
     let size = LayoutItem::size(Length::Fill, Length::Fixed(row));
     let input = add(ui, panel, text_input(&adding.text, &hint), size);
@@ -167,13 +315,13 @@ pub(super) fn build(
                     ..ListRow::default()
                 });
             }
-            Row::Kind(index, kind) => {
+            Row::Choice(index, choice) => {
                 if *index == adding.index {
                     selected = i;
                 }
-                items.push(UiText::literal(format!("{}: {}", kind.name, kind.about)));
+                items.push(UiText::literal(choice.text()));
                 looks.push(ListRow {
-                    icon: Some(Icon::new(crate::marks::icon(&kind.node())).sized(14.0)),
+                    icon: Some(Icon::new(choice.icon()).sized(14.0)),
                     ..ListRow::default()
                 });
             }
@@ -187,5 +335,5 @@ pub(super) fn build(
     };
     let list = add(ui, panel, list, LayoutItem::fill());
     let _ = ui.set_list_rows(list, looks);
-    (input, list)
+    (panel, input, list)
 }

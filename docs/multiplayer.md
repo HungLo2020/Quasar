@@ -149,6 +149,37 @@ voxel-blocks --join 127.0.0.1:7600 --name Ann
 voxel-blocks --headless --join 127.0.0.1:7600 --name Robot --autoplay --ticks 600
 ```
 
+## Joining by name instead of address
+
+Players expect to click a friend, not to type an address. Stores where they have an
+account can do that, and `FriendsPlugin` connects the game to one:
+
+```rust
+app.add_plugins(FriendsPlugin::new(store));
+
+// In the menu.
+friends.host(&mut multiplayer);     // friends can join from now on
+friends.invite(Some(friend.id));    // `None` opens the store's own window
+for friend in friends.list() { /* friend.name, friend.online, friend.game */ }
+friends.join(friend.game.unwrap());
+```
+
+Somebody who accepts an invitation outside of your game sends a `WantsToJoin`. Ask
+whether to leave the game that is on, and then call `friends.join(wish.game)`.
+`friends.problem()` says what didn't work.
+
+A store is a `Platform`, a trait with nine small functions. **None is built in yet**;
+Steam is planned ([#247](https://github.com/HungLo2020/Quasar/issues/247)). Until then
+`PretendStore` lets you build and test the menus: everyone who is signed in to it is
+friends with everyone else, inside one program.
+
+```rust
+let store = PretendStore::new();
+app.add_plugins(FriendsPlugin::new(store.player("Ada")));
+```
+
+All of it is in `quasar::systems::multiplayer::friends`.
+
 ## Trying a bad line
 
 At home everything is fast. Try it as if your friend lived far away:
@@ -184,7 +215,8 @@ each. With a `reach` it is only what is near them. (`a_crowd` in
 ## What it doesn't do
 
 * Friends outside your home network need the host's port opened in the router.
-  There is no meeting place on the internet and no list of games.
+  There is no meeting place on the internet and no list of games, unless
+  you connect [a store](#joining-by-name-instead-of-address).
 * What is sent is not encrypted, and anyone who knows the address can join.
 * A shared `TileWorld` can't have a `folder` of its own, nor a shared `Terrain` or
   `Foliage` a `saves`; their changes belong in the game's saves.

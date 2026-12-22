@@ -33,7 +33,8 @@ assert_eq!(reflect_get(&world, e, "Health.current").unwrap(), 9);
 ```
 
 `Registration::check` says whether a value fits a type, and `normalize` fills
-in every field the value leaves out.
+in every field the value leaves out. `field_order` lists a value's fields as the
+Rust type declares them, which a JSON object does not keep.
 
 ## Using it
 

@@ -30,6 +30,7 @@
 //! assert_eq!(reflect_get(&world, e, "Health.current").unwrap(), 9);
 //! ```
 
+mod order;
 #[cfg(feature = "tools")]
 mod remote;
 
@@ -89,6 +90,7 @@ type Remover = fn(&mut World, Option<Entity>) -> bool;
 type Defaulter = fn() -> Option<Value>;
 type Checker = fn(&Value) -> Result<(), String>;
 type Normalizer = fn(&Value) -> Result<Value, String>;
+type Orderer = fn(&Value) -> Result<Vec<String>, String>;
 type Preparer = fn(Value) -> Result<Insert, String>;
 type Insert = Box<dyn FnOnce(&mut EntityWorldMut) + Send + Sync>;
 
@@ -122,6 +124,7 @@ pub struct Registration {
     default: Defaulter,
     check: Checker,
     normalize: Normalizer,
+    order: Orderer,
     prepare: Preparer,
 }
 
@@ -161,6 +164,13 @@ impl Registration {
     /// has, defaults included, and none it does not.
     pub fn normalize(&self, value: &Value) -> Result<Value, String> {
         (self.normalize)(value)
+    }
+
+    /// The paths of the fields of `value` (`shape`, `shape.size`), as the
+    /// Rust type declares them. A [`Value`] has them in order of the
+    /// alphabet.
+    pub fn field_order(&self, value: &Value) -> Result<Vec<String>, String> {
+        (self.order)(value)
     }
 }
 
@@ -203,6 +213,12 @@ pub fn short_name(type_name: &str) -> String {
 fn round_trip<T: Serialize + DeserializeOwned>(value: &Value) -> Result<Value, String> {
     let t = T::deserialize(value).map_err(|e| e.to_string())?;
     serde_json::to_value(t).map_err(|e| e.to_string())
+}
+
+fn fields_in_order<T: Serialize + DeserializeOwned>(value: &Value) -> Result<Vec<String>, String> {
+    let t = T::deserialize(value).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string(&t).map_err(|e| e.to_string())?;
+    order::paths(&text)
 }
 
 fn no_default() -> Option<Value> {
@@ -254,6 +270,7 @@ impl TypeRegistry {
                     .map_err(|e| e.to_string())
             },
             normalize: round_trip::<C>,
+            order: fields_in_order::<C>,
             prepare: |value| {
                 let c: C = serde_json::from_value(value).map_err(|e| e.to_string())?;
                 Ok(Box::new(move |e| {
@@ -298,6 +315,7 @@ impl TypeRegistry {
                     .map_err(|e| e.to_string())
             },
             normalize: round_trip::<R>,
+            order: fields_in_order::<R>,
             prepare: |_| Err("it is a resource".to_owned()),
         })
     }

@@ -177,6 +177,12 @@ mod tests {
         for kind in KINDS {
             assert!(kind.components().contains_key(TRANSFORM), "{}", kind.id);
             assert!(kind.fits(&OpenSchema));
+            for name in kind.components().keys() {
+                assert!(
+                    crate::about::about(name).is_some(),
+                    "{name} isn't in about.rs"
+                );
+            }
         }
         let mut schema = DataSchema::default();
         schema.components.insert(TRANSFORM.into(), json!({}));

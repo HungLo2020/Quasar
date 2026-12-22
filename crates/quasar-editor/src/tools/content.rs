@@ -57,6 +57,9 @@ impl Schema for WithKinds {
     fn normalize(&self, component: &str, value: &Value) -> Option<Value> {
         self.schema.normalize(component, value)
     }
+    fn field_order(&self, component: &str, value: &Value) -> Vec<String> {
+        self.schema.field_order(component, value)
+    }
     fn choices(&self, component: &str, value: &Value, path: &str) -> Vec<String> {
         if component != KIND || !path.is_empty() {
             return self.schema.choices(component, value, path);

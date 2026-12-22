@@ -23,6 +23,11 @@ pub trait Schema {
     fn choices(&self, _component: &str, _value: &Value, _path: &str) -> Vec<String> {
         Vec::new()
     }
+    /// The paths of the fields of `value` (`shape`, `shape.size`) in the
+    /// order the component declares them; empty if this schema can't tell.
+    fn field_order(&self, _component: &str, _value: &Value) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl<S: Schema + ?Sized> Schema for std::sync::Arc<S> {
@@ -43,6 +48,9 @@ impl<S: Schema + ?Sized> Schema for std::sync::Arc<S> {
     }
     fn choices(&self, component: &str, value: &Value, path: &str) -> Vec<String> {
         (**self).choices(component, value, path)
+    }
+    fn field_order(&self, component: &str, value: &Value) -> Vec<String> {
+        (**self).field_order(component, value)
     }
 }
 
@@ -94,6 +102,11 @@ impl Schema for TypeRegistry {
     fn choices(&self, component: &str, value: &Value, path: &str) -> Vec<String> {
         crate::choices::probe(value, path, |v| self.check(component, v))
     }
+    fn field_order(&self, component: &str, value: &Value) -> Vec<String> {
+        self.get(component)
+            .and_then(|r| r.field_order(value).ok())
+            .unwrap_or_default()
+    }
 }
 
 /// A schema written as data: each component with its default value, and
@@ -106,6 +119,9 @@ pub struct DataSchema {
     /// The names a field accepts, by `Component.field.path` (Rust enums).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub choices: BTreeMap<String, Vec<String>>,
+    /// The fields of each component in the order it declares them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub order: BTreeMap<String, Vec<String>>,
 }
 
 impl DataSchema {
@@ -207,5 +223,8 @@ impl Schema for DataSchema {
             .get(&format!("{component}.{path}"))
             .cloned()
             .unwrap_or_default()
+    }
+    fn field_order(&self, component: &str, _: &Value) -> Vec<String> {
+        self.order.get(component).cloned().unwrap_or_default()
     }
 }

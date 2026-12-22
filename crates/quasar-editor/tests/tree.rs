@@ -330,6 +330,6 @@ fn keys_copy_rename_and_add() {
     hand.type_text("light");
     hand.chord("down");
     hand.enter();
-    assert_eq!(hand.selection(), ["sun"], "after the spotlight");
+    assert_eq!(hand.selection(), ["spotlight"], "after the realistic light");
     assert!(!hand.bench.add_open());
 }

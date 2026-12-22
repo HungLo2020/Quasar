@@ -235,3 +235,37 @@ fn command_lists_round_trip_as_lines_and_arrays() {
     assert!(EditCommand::parse_lines("{\"op\":\"fly\"}").is_err());
     assert!(EditCommand::parse_lines("{\"op\":\"add_node\",\"id\":\"a\",\"bogus\":1}").is_err());
 }
+
+#[test]
+fn a_tried_command_leaves_no_trace() {
+    let mut scene = quasar_scene::Scene::new("level");
+    scene.nodes.push(quasar_scene::Node {
+        id: "box".into(),
+        components: [("Size".to_owned(), serde_json::json!(1))].into(),
+        ..Default::default()
+    });
+    let mut s = EditSession::new(scene, quasar_editor::OpenSchema, NoAssets).unwrap();
+    let size = |n: i32| EditCommand::SetComponent {
+        id: "box".into(),
+        component: "Size".into(),
+        value: serde_json::json!(n),
+    };
+    let now = |s: &EditSession| s.scene().get("box:Size").cloned().unwrap();
+    s.apply(size(2)).unwrap();
+    s.undo().unwrap();
+    s.mark_saved();
+    s.try_out(Some(&size(3))).unwrap();
+    s.try_out(Some(&size(4))).unwrap();
+    assert!(s.is_trying() && s.is_dirty());
+    assert_eq!(now(&s), 4);
+    // Taken back: nothing to save, and what was undone can be redone.
+    s.try_out(None).unwrap();
+    assert_eq!(now(&s), 1);
+    assert!(!s.is_trying() && !s.is_dirty() && s.can_redo());
+    // The real change is a step from what was there before.
+    s.try_out(Some(&size(5))).unwrap();
+    s.apply(size(6)).unwrap();
+    assert_eq!((now(&s), s.undo_len()), (6.into(), 1));
+    s.undo().unwrap();
+    assert_eq!(now(&s), 1);
+}

@@ -261,6 +261,7 @@ same through remote control.
 * `DataSchema`: `{"components": {"Name": default}, "choices":
   {"Light.kind": ["directional", "point", "spot"]}}`, values checked to
   have the default's shape and fields with choices to hold one of them.
+  `order` lists each component's fields as the code declares them.
   `cargo editor schema` writes it for a game. Tools without the game's Rust types (the
   command line) use it.
 * `OpenSchema`: anything goes.
@@ -277,7 +278,7 @@ toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
 |---|---|
 | Scene | the nodes as a tree with a filter, and **Add** for new things (see [The scene tree](#the-scene-tree) below) |
 | Viewport | the scene as the game draws it, with a grid, gizmos and icons for what can't be seen (see [The viewport](#the-viewport) below) |
-| Inspector | the primary selection's name and components as a property grid (vectors, colours, numbers, text, assets, enums as dropdowns; rotations as Euler degrees). Leaving a field applies what was typed, Esc drops it;, every field of each component with defaults filled in for fields the scene file leaves out; **Add component** opens a menu of the components the node doesn't have yet; remove component |
+| Inspector | the selected node's components with a field for each value (see [The inspector](#the-inspector)) |
 | Assets | the asset folder as tiles with thumbnails of pictures: double-click a folder to enter it, or a model, picture or scene to add it to the scene; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and Find uses (see Assets below) |
 | Console | the action log (follows new lines; long arguments shortened; panel moves and tab switches left out), and a line that runs typed actions (`camera.zoom factor=0.5` or JSON) |
 | History | the undo stack with Undo / Redo |
@@ -321,6 +322,30 @@ and stays as it is, and you can change or remove any of them.
 | `node.rename {id, to}` | gives a node another ID; `mentions` in the answer are fields with the old one |
 | `node.copy {ids?}`, `node.paste {nodes?, parent?}` | copies nodes, as JSON |
 | `node.duplicate {ids?}` | puts copies right after the originals |
+
+### The inspector
+
+The fields are in the order the code declares them, with the defaults filled in
+for what the scene file leaves out.
+
+- **Numbers**: type one and press Enter, or drag the name of the field, or the
+  x, y or z before it, sideways. Shift makes it slow. The scene follows while
+  you drag, and one undo takes the whole drag back. Rotations are in degrees.
+- **Colours**: click the swatch for a picker with a code (`#ffcc00`) and a
+  strength. A strength above 1 makes things that give off light glow. The
+  numbers beside it are the linear ones in the scene file.
+- **Files**: the folder button lists the files that fit the field, with a
+  search. You can also drop a file from the Assets panel on the field.
+- **Reset**: the arrow at the end of a changed field puts the default back.
+- **Several nodes**: a change goes to all selected nodes that have the
+  component. Moving one up moves all up and leaves them where they are
+  sideways.
+- **Components**: **Add component** lists those the node doesn't have, your
+  game's first. Click the name of one to fold it away. Right-click it to copy
+  it, paste it onto another node as JSON text, reset or remove it.
+
+All of it is the `edit` action, so scripts and agents do the same:
+`edit {"op": "set_field", "address": "lamp:Light.intensity", "value": 3}`.
 
 ### The viewport
 

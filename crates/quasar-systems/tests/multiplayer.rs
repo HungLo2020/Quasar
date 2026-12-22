@@ -897,3 +897,74 @@ fn a_crowd() {
         sent / 4000
     );
 }
+
+/// By name, through a store that is only pretended.
+#[test]
+fn friends_find_each_other_without_an_address() {
+    use quasar_systems::multiplayer::friends::*;
+    fn invited(mut asked: MessageReader<WantsToJoin>, mut friends: ResMut<Friends>) {
+        for wish in asked.read() {
+            friends.join(wish.game);
+        }
+    }
+    let network = MemoryNetwork::new(BAD, 3);
+    let store = PretendStore::on(network.clone());
+    let signed_in = |name: &str, scene: &str| {
+        let mut app = game();
+        app.add_plugins(FriendsPlugin::new(store.player(name)))
+            .add_systems(FixedTick, invited);
+        open(app, scene)
+    };
+    let mut party = Party {
+        network,
+        apps: vec![
+            signed_in("ada", "town"),
+            signed_in("ben", "menu"),
+            signed_in("cy", "menu"),
+        ],
+    };
+    let host = |world: &mut World| {
+        world.resource_scope(|world, mut friends: Mut<Friends>| {
+            friends.host(&mut world.resource_mut::<Multiplayer>());
+        });
+    };
+    host(party.world(0));
+    party.run(2);
+    assert!(party.world(0).resource::<Friends>().game().is_some());
+    // Ben is invited, Cy sees that Ada plays.
+    party.world(0).resource_mut::<Friends>().invite(Some(1));
+    party.run(3);
+    assert!(party.world(1).resource::<Multiplayer>().is_joined());
+    let ada = party.world(2).resource::<Friends>().list().remove(0);
+    assert_eq!((ada.name.as_str(), ada.online), ("ada", true));
+    party
+        .world(2)
+        .resource_mut::<Friends>()
+        .join(ada.game.unwrap());
+    assert!(party.world(2).resource::<Friends>().is_looking());
+    party.run(2);
+    party.arrive();
+    party.run(30);
+    for i in 0..3 {
+        let players = party.world(i).resource::<Multiplayer>().players().clone();
+        let names: Vec<_> = players.values().map(String::as_str).collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(
+            ["ada", "ben", "cy"].iter().all(|n| names.contains(n)),
+            "{names:?}"
+        );
+    }
+    // The game ends, and is not on the list any more.
+    party.world(0).resource_mut::<Multiplayer>().leave();
+    party.run(5);
+    let friends = party.world(2).resource_mut::<Friends>();
+    assert!(friends.list().iter().all(|f| f.game.is_none()));
+    party
+        .world(2)
+        .resource_mut::<Friends>()
+        .join(ada.game.unwrap());
+    party.run(2);
+    let friends = party.world(2).resource::<Friends>();
+    assert_eq!(friends.problem(), Some("That game is over."));
+    assert!(!friends.is_looking());
+}
