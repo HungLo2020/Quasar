@@ -12,7 +12,7 @@
 //! how to install it.
 use super::view::{CodeEditor, Diagnostic};
 use super::workspace::{
-    CodeWorkspace, Completion, HoverInfo, Problem, SearchHit, SidePane, workspace,
+    CodeWorkspace, Completion, HoverInfo, MAX_CODE, Problem, SearchHit, SidePane, workspace,
 };
 use crate::{ActionInfo, Editor};
 use quasar_document::{Document, Pos, ReplaceEdit, Selection, TextCommand, expand_snippet};
@@ -85,7 +85,7 @@ impl LanguageServer {
 
     /// Tells the server about a file, when it is one of its own.
     pub fn open(&mut self, f: &CodeEditor) {
-        if f.language() == Language::RUST {
+        if f.language() == Language::RUST && f.document().len() as u64 <= MAX_CODE {
             self.client.open(&f.path, "rust", f.document());
         }
     }

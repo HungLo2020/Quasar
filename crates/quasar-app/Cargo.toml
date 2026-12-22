@@ -35,3 +35,12 @@ required-features = ["desktop"]
 name = "idle_x11"
 harness = false
 required-features = ["desktop"]
+
+[[test]]
+name = "files_x11"
+harness = false
+required-features = ["desktop"]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Plays the program that files are dragged from.
+x11rb = "0.13.2"

@@ -29,6 +29,8 @@ standard = [
     "dep:quasar-render-2d",
     "dep:quasar-tilemap",
 ]
+# Pictures can be more than PNG: what `quasar-pictures` reads.
+pictures = ["dep:quasar-pictures", "quasar-render-2d?/pictures", "quasar-systems?/pictures"]
 # With `standard`: also draws `VoxelWorld`s, together with everything else.
 voxel = [
     "quasar-systems/voxel",
@@ -60,6 +62,7 @@ quasar-systems = { workspace = true, optional = true, features = ["ui", "tilemap
 quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
 quasar-ui = { workspace = true, optional = true }
 quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "text"] }
+quasar-pictures = { workspace = true, optional = true }
 quasar-voxel = { workspace = true, optional = true }
 quasar-voxel-view = { workspace = true, optional = true }
 quasar-voxel-world = { workspace = true, optional = true, features = ["live"] }

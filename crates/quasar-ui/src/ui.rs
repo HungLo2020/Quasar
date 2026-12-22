@@ -462,6 +462,19 @@ impl Ui {
         self.focus
     }
 
+    /// Where the focused text field is, in physical pixels; `None` when no
+    /// field has the focus. An input method's window belongs beside it
+    /// (`quasar-window`'s `GameWindow::set_ime_area`).
+    pub fn focused_text(&self) -> Option<Rect> {
+        let id = self.focus?;
+        let types = matches!(
+            self.nodes.get(&id)?.widget,
+            Widget::TextInput { .. } | Widget::TextArea { .. } | Widget::NumberInput { .. }
+        );
+        let entry = self.layout.iter().find(|e| e.id == id)?;
+        types.then_some(entry.rect)
+    }
+
     /// Where focus was when its node was removed, while nothing has taken
     /// focus since (see [`FocusAnchor`]).
     pub fn focus_anchor(&self) -> Option<&FocusAnchor> {
@@ -2508,6 +2521,11 @@ impl Ui {
             R::Increment(_) => self.adjust_selection(id, 1, frame),
             R::Decrement(_) => self.adjust_selection(id, -1, frame),
             R::SetValue(_, value) => self.set_access_value(id, value, frame),
+            R::SelectText(_, anchor, focus) => frame.events.push(UiEvent::TextSelected {
+                id,
+                anchor: *anchor,
+                focus: *focus,
+            }),
         }
     }
 

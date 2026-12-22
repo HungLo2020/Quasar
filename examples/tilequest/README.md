@@ -83,7 +83,7 @@ zero-sized-surface recovery and checks final resource balance.
 ## Preloaded assets and retro rendering example
 
 Tilequest loads atlas images through the existing mounted asset service's
-`PngLoader`. The texture store shares its immutable pixels, and
+`ImageLoader`. The texture store shares its immutable pixels, and
 `LoadedTilesets::from_textures` reuses the resulting texture identity.
 
 The additional example applies a live batch without rebuilding the map index,

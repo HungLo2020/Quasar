@@ -4,6 +4,7 @@ use crate::{GamepadAxis, GamepadButton, InputState, Key, MouseButton};
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 /// One thing a player does, as a short line of text.
@@ -21,6 +22,8 @@ use std::str::FromStr;
 /// | `text hello` | typed text |
 /// | `padpress south` / `padrelease south` | a gamepad button |
 /// | `padaxis left_stick_x 0.5` | a gamepad stick or trigger |
+/// | `hoverfile /a.txt` / `filesleave` | a file dragged over the window / out of it |
+/// | `dropfile /a.txt` | a file let go at the pointer |
 /// | `releaseall` | lets go of everything |
 ///
 /// Keys use [`Key::from_name`]'s names; single letters and digits are
@@ -60,6 +63,12 @@ pub enum InputCommand {
     PadRelease(GamepadButton),
     /// Gamepad stick or trigger position.
     PadAxis(GamepadAxis, f32),
+    /// A dragged file is over the window.
+    HoverFile(PathBuf),
+    /// The dragged files left the window.
+    FilesLeave,
+    /// A dragged file is let go at the pointer.
+    DropFile(PathBuf),
     /// Releases every held key, button and axis.
     ReleaseAll,
 }
@@ -177,6 +186,12 @@ impl FromStr for InputCommand {
                         .ok_or_else(|| error(format!("'{value}' is not a number")))?,
                 )
             }
+            "hoverfile" | "dropfile" if rest.is_empty() => {
+                return Err(error(format!("{verb} needs a path")));
+            }
+            "hoverfile" => Self::HoverFile(rest.into()),
+            "dropfile" => Self::DropFile(rest.into()),
+            "filesleave" => Self::FilesLeave,
             "releaseall" => Self::ReleaseAll,
             other => return Err(error(format!("unknown input '{other}'"))),
         })
@@ -201,6 +216,9 @@ impl fmt::Display for InputCommand {
             Self::PadPress(b) => write!(f, "padpress {}", snake(b)),
             Self::PadRelease(b) => write!(f, "padrelease {}", snake(b)),
             Self::PadAxis(a, v) => write!(f, "padaxis {} {v}", snake(a)),
+            Self::HoverFile(path) => write!(f, "hoverfile {}", path.display()),
+            Self::DropFile(path) => write!(f, "dropfile {}", path.display()),
+            Self::FilesLeave => f.write_str("filesleave"),
             Self::ReleaseAll => f.write_str("releaseall"),
         }
     }
@@ -253,6 +271,9 @@ impl InputState {
             InputCommand::PadPress(b) => self.gamepad_button(*b, true),
             InputCommand::PadRelease(b) => self.gamepad_button(*b, false),
             InputCommand::PadAxis(axis, value) => self.gamepad_axis(*axis, *value),
+            InputCommand::HoverFile(path) => self.hover_file(path),
+            InputCommand::DropFile(path) => self.drop_file(path),
+            InputCommand::FilesLeave => self.files_left(),
             InputCommand::ReleaseAll => self.release_all(),
         }
         None
@@ -281,6 +302,9 @@ mod tests {
             "padpress d_pad_up",
             "padrelease south",
             "padaxis left_stick_x -0.5",
+            "hoverfile /tmp/a b.txt",
+            "dropfile /tmp/a b.txt",
+            "filesleave",
             "releaseall",
         ] {
             let command: InputCommand = line.parse().unwrap_or_else(|e| panic!("{line}: {e}"));
@@ -294,7 +318,15 @@ mod tests {
         }
         assert_eq!("press w".parse(), Ok(InputCommand::Press(Key::KeyW)));
         assert_eq!("tap 5".parse(), Ok(InputCommand::Tap(Key::Digit5)));
-        for bad in ["", "press", "press Nope", "cursor 1", "padaxis up", "jump"] {
+        for bad in [
+            "",
+            "press",
+            "press Nope",
+            "cursor 1",
+            "padaxis up",
+            "dropfile",
+            "jump",
+        ] {
             assert!(bad.parse::<InputCommand>().is_err(), "{bad}");
         }
     }

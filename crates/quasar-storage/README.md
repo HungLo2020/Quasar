@@ -1,9 +1,9 @@
 # quasar-storage
 
 Basalt v1 portable data locations, the standard per-user folders of a desktop
-program, and atomic JSON persistence.
+program, atomic JSON persistence, and safe saving of the user's files.
 
-- `BasaltPaths`: portable game folders, resolved from the launcher's
+- `GamePaths`: portable game folders, resolved from the launcher's
   environment or the executable.
 - `ProgramPaths::discover("notes")`: where an installed desktop program keeps
   its settings (`config`), files (`data`), remembered state (`state`) and
@@ -11,6 +11,9 @@ program, and atomic JSON persistence.
 - `slots`: save slots, folders that keep the last few copies of a saved game
   each and never half of one. `quasar-systems` saves whole games in them.
 - `read_json` and `write_json` for either.
+- `save_file` saves a document that belongs to the user. A failed save leaves the
+  old contents, permissions and links stay, and a change by another program is
+  refused instead of overwritten. `FileWatch` also notices such changes.
 
 ## Using it
 

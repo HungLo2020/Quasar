@@ -11,8 +11,11 @@ launcher, thumbnails in a file list, screenshots in a save menu.
 - A broken file fails by itself, once, and `failures()` says why.
 - `on_ready` wakes a window that sleeps. `with_reader` reads from somewhere other
   than files.
-- `decode` and `shrink` do the work for one picture: PNG or JPEG to straight-alpha
+- `decode` and `shrink` do the work for one picture: a file to straight-alpha
   RGBA, averaged down so that fine lines do not flicker.
+- PNG and JPEG always work. The features `webp`, `gif` and `bmp` add those formats;
+  of an animation, the first picture is read. `size` reads only the width and
+  height.
 
 It needs no window and no GPU. Feature `pictures` of `quasar-ui` shows these
 pictures on `Image` widgets:

@@ -37,14 +37,14 @@ wiki page that explains how to use it.
 | [`quasar-math`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-math) | glam re-export with Quasar's coordinate conventions and projection helpers | - |
 | [`quasar-app`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-app) | Optional winit/headless lifecycle runner with explicit phases | [App runner](app-runner.md) |
 | [`quasar-config`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-config) | Typed TOML/JSON settings, env/CLI precedence, migrations, content tables | [Configuration](configuration.md) |
-| [`quasar-storage`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-storage) | Basalt v1 paths, standard per-user program folders, atomic JSON persistence and save slots | - |
-| [`quasar-desktop`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-desktop) | Dark/light, accent colour and fonts from the desktop, and its own file pickers | [Desktop programs](desktop-programs.md) |
+| [`quasar-storage`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-storage) | Basalt v1 paths, standard per-user program folders, atomic JSON persistence, save slots and safe saving of the user's files | [Desktop programs](desktop-programs.md#saving-the-persons-files) |
+| [`quasar-desktop`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-desktop) | Dark/light, accent colour and fonts from the desktop, its own file pickers, and one running copy | [Desktop programs](desktop-programs.md) |
 | [`quasar-pictures`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-pictures) | Many pictures from files, loaded and shrunk in the background within a memory limit | [Desktop programs](desktop-programs.md#pictures-from-files) |
 | [`quasar-document`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-document) | A text editor without a window: text, undo, cursors, commands, search, folding, wrapping and encodings | [Text editors](text-editors.md) |
 | [`quasar-syntax`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-syntax) | Syntax colours for texts that are being edited, worked out in the background; about 200 languages as an option | [Text editors](text-editors.md) |
 | [`quasar-lsp`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-lsp) | A language server client: completion, problems, hover, definitions, rename, formatting | [Text editors](text-editors.md) |
 | [`quasar-terminal`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-terminal) | A shell or program in a terminal, as cells to draw and text to read | [Text editors](text-editors.md) |
-| [`quasar-process`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-process) | Starts programs in a clean environment, finds them safely and ends them with everything they started | [Text editors](text-editors.md) |
+| [`quasar-process`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-process) | Runs other programs: found safely, with live output, a time limit and cancelling, and stopped with everything they started | [Desktop programs](desktop-programs.md#running-other-programs) |
 | [`quasar-assets`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-assets) | Virtual paths, mounts, stacked packs and mods, typed loaders, dependency graphs, cache, hot reload, glTF | [Asset management](asset-management.md) |
 | [`quasar-diagnostics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-diagnostics) | Structured logs, spans, counters and optional CPU frame timing | [Diagnostics](diagnostics.md) |
 | [`quasar-jobs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-jobs) | Bounded worker pool with progress, cancellation, dependencies, priorities and a deterministic mode | [Background jobs](jobs.md) |
@@ -59,7 +59,7 @@ wiki page that explains how to use it.
 |---|---|---|
 | [`quasar-input`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-input) | Keyboard, mouse and gamepad state, actions, bindings, hotplug and prompts | [Controller input](controller-input.md) |
 | [`quasar-window`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-window) | Native windows, desktop identity, fullscreen, DPI, cursor capture and pointer shapes | [Window identity](window-identity.md) |
-| [`quasar-audio`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-audio) | WAV/Ogg decoding, deterministic mixing, buses, spatial audio, HRTF, surround, streaming | [Audio audit](history/audio-audit.md) |
+| [`quasar-audio`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-audio) | WAV/Ogg decoding (MP3, FLAC and AAC as features), deterministic mixing, buses, spatial audio, HRTF, surround, streaming | [Audio audit](history/audio-audit.md) |
 
 ## Rendering and UI
 
@@ -71,6 +71,7 @@ wiki page that explains how to use it.
 | [`quasar-render-3d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-3d) | Meshes, lighting, materials, shadows, transparency, post effects, particles, record batches, models with your own shader | [3D lighting](lighting-3d.md) |
 | [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tilemap) | Versioned and Tiled maps, tile queries, tiles that pick their own edges, chunks of big worlds, atlases, animation and culled draw lists | [Big 2D worlds](tile-worlds.md), [Indexed 2D rendering](retro-rendering.md) |
 | [`quasar-text`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text) | Fonts, shaping, bidi, wrapping, caret/selection and glyph atlases | [Text](text.md) |
+| [`quasar-text-view`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text-view) | What a text editor shows: huge files, any font and script, wrapping, folding, several cursors, input methods | [Text editors](text-editors.md#showing-the-text) |
 | [`quasar-ui`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ui) | Retained menus and HUDs: layout, focus, themes, localisation, controls screen | [UI](ui.md) |
 | [`quasar-icons`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-icons) | Named SVG icons, built in or a program's own, drawn at any pixel size | [Desktop programs](desktop-programs.md#icons) |
 

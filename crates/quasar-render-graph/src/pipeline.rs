@@ -879,7 +879,7 @@ impl PackFiles for PackDir {
             .map_err(|e| error(format!("read shader {path}: {e}")))
     }
     fn image(&self, path: &str) -> GraphicsResult<ImageData> {
-        let (width, height, rgba) = read_png(&self.0.join(path)).map_err(error)?;
+        let (width, height, rgba) = read_picture(&self.0.join(path)).map_err(error)?;
         Ok(ImageData {
             width,
             height,
@@ -910,22 +910,46 @@ type Picture = (u32, u32, Vec<u8>);
 static AHEAD: quasar_components::assets::ReadAhead<Picture> =
     quasar_components::assets::ReadAhead::new(256);
 
-/// Reads a PNG that [`read_png`] will be asked for.
+/// The endings of what [`read_picture`] reads.
 #[cfg(feature = "standard")]
-pub(crate) fn read_png_ahead(path: &Path) {
-    AHEAD.read(path, |p| decode_png(p).ok());
+pub(crate) const PICTURES: &[&str] = if cfg!(feature = "pictures") {
+    &["png", "jpg", "jpeg", "webp", "gif", "bmp"]
+} else {
+    &["png"]
+};
+
+/// Reads a picture that [`read_picture`] will be asked for.
+#[cfg(feature = "standard")]
+pub(crate) fn read_picture_ahead(path: &Path) {
+    AHEAD.read(path, |p| decode_picture(p).ok());
 }
 
-/// Reads a PNG as RGBA8.
-pub(crate) fn read_png(path: &Path) -> Result<Picture, String> {
+/// Reads a picture as RGBA8: a PNG and, with the feature `pictures`, what
+/// `quasar-pictures` reads.
+pub(crate) fn read_picture(path: &Path) -> Result<Picture, String> {
     #[cfg(feature = "standard")]
     if let Some(picture) = AHEAD.take(path) {
         return Ok(picture);
     }
-    decode_png(path)
+    decode_picture(path)
 }
 
-fn decode_png(path: &Path) -> Result<Picture, String> {
+fn decode_picture(path: &Path) -> Result<Picture, String> {
+    #[cfg(feature = "pictures")]
+    {
+        let named = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let bytes = std::fs::read(path).map_err(|e| named(&e))?;
+        if !bytes.starts_with(b"\x89PNG") {
+            // More than any texture needs.
+            let limit = 1024 * 1024 * 1024;
+            let picture = quasar_pictures::decode(&bytes, limit).map_err(|e| named(&e))?;
+            return Ok((picture.width, picture.height, picture.rgba));
+        }
+    }
+    read_png(path)
+}
+
+fn read_png(path: &Path) -> Result<Picture, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);

@@ -7,6 +7,7 @@ Quasar.
 
 ```sh
 cargo run --release -p desktop-notes
+cargo run --release -p desktop-notes -- README.md
 cargo run -p desktop-notes -- --headless --folder /tmp/notes --do "new" --do "write Milk\nBread" --do save
 cargo run -p desktop-notes -- --folder /tmp/notes --screenshot /tmp/notes.png --size 1800x1200 --scale 2
 ```
@@ -23,6 +24,9 @@ one folder; without it notes and settings go in the usual per-user folders.
 - The desktop's dark or light look, accent colour and fonts, followed while it
   runs, or a look chosen by the person.
 - The desktop's file pickers, answered in advance in the tests.
+- Files dropped on the window become notes.
+- One window: starting it again with a file opens the file in the window that is
+  already there and brings it forward.
 - Icons on buttons, menu items and labels, and a window icon from an SVG.
 - Menus, a list with shortened titles, a multi-line text box, a number box, a
   section that opens and closes, and a start page whose cards reflow.

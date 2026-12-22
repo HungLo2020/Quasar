@@ -12,8 +12,10 @@
 //! Quasar dependency is pinned to a release tag (or a branch, or a local
 //! checkout) and a git repository is started unless `git` is missing or
 //! `no_git` is set. The same function backs the `project.new` action.
+use quasar_process::{Run, Running, Stream};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// The template's files: path in the project, contents.
 pub const TEMPLATE: &[(&str, &str)] = &[
@@ -370,32 +372,25 @@ fn write(root: &Path, rel: &str, text: &str) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Runs git in the project; whether it did what it was told.
+fn git(root: &Path, args: &[&str]) -> bool {
+    let mut command = Command::new("git");
+    command.args(args).current_dir(root);
+    // The user's own hooks and signing can ask a question nobody sees.
+    Run::new(command)
+        .time_limit(std::time::Duration::from_secs(60))
+        .run()
+        .is_ok_and(|done| done.success())
+}
+
 fn git_init(root: &Path) -> bool {
-    let run = |args: &[&str]| {
-        std::process::Command::new("git")
-            .args(args)
-            .current_dir(root)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    run(&["init", "-q"])
+    git(root, &["init", "-q"])
 }
 
 /// Commits the new project, so the first change shows as a diff. Skipped
 /// quietly when git has no user name and email set up.
 fn git_first_commit(root: &Path) -> bool {
-    let run = |args: &[&str]| {
-        std::process::Command::new("git")
-            .args(args)
-            .current_dir(root)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    run(&["add", "-A"]) && run(&["commit", "-q", "-m", "New Quasar project"])
+    git(root, &["add", "-A"]) && git(root, &["commit", "-q", "-m", "New Quasar project"])
 }
 
 /// The project list the launcher shows, kept in the user's config folder
@@ -486,94 +481,61 @@ pub enum BuildEvent {
     Failed(String),
 }
 
-/// `cargo build` of a project's editor on background threads.
+/// `cargo build` of a project's editor in the background. Dropping it stops
+/// cargo and the compilers it started.
 pub struct EditorBuild {
     pub root: PathBuf,
-    events: std::sync::mpsc::Receiver<BuildEvent>,
-    child: Option<std::process::Child>,
+    lines: std::sync::mpsc::Receiver<String>,
+    run: Option<Running>,
 }
 
 impl EditorBuild {
     /// Starts building the editor of the project at `root`.
     pub fn start(root: &Path) -> Result<Self, String> {
-        use std::io::BufRead;
         let package = editor_package(root)?;
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let mut child = std::process::Command::new(cargo)
+        let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+        cargo
             .args([
                 "build",
                 "-p",
                 &package,
                 "--message-format=json-render-diagnostics",
             ])
-            .current_dir(root)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
+            // The lines are shown as they are.
+            .env("CARGO_TERM_COLOR", "never")
+            .current_dir(root);
+        let (tx, lines) = std::sync::mpsc::channel();
+        let run = Run::new(cargo)
+            .on_line(move |stream, line| {
+                if stream == Stream::Err && !line.trim().is_empty() {
+                    let _ = tx.send(line.trim_end().to_owned());
+                }
+            })
+            .start()
             .map_err(|e| format!("cargo: {e}"))?;
-        let (tx, events) = std::sync::mpsc::channel();
-        let stderr = child.stderr.take().expect("piped");
-        let progress = tx.clone();
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(stderr)
-                .lines()
-                .map_while(Result::ok)
-            {
-                let line = line.trim_end().to_owned();
-                if !line.is_empty() && progress.send(BuildEvent::Line(line)).is_err() {
-                    break;
-                }
-            }
-        });
-        let stdout = child.stdout.take().expect("piped");
-        let editor_manifest = std::fs::canonicalize(root.join("editor/Cargo.toml")).ok();
-        std::thread::spawn(move || {
-            let mut exe = None;
-            for line in std::io::BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
-            {
-                let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
-                    continue;
-                };
-                if msg["reason"] != "compiler-artifact" {
-                    continue;
-                }
-                let manifest = msg["manifest_path"].as_str().map(PathBuf::from);
-                let ours = match (&manifest, &editor_manifest) {
-                    (Some(m), Some(e)) => std::fs::canonicalize(m).ok().as_ref() == Some(e),
-                    _ => false,
-                };
-                if ours && let Some(path) = msg["executable"].as_str() {
-                    exe = Some(PathBuf::from(path));
-                }
-            }
-            let _ = tx.send(match exe {
-                Some(exe) => BuildEvent::Built(exe),
-                None => BuildEvent::Failed("the editor did not build; see the output above".into()),
-            });
-        });
         Ok(Self {
             root: root.to_path_buf(),
-            events,
-            child: Some(child),
+            lines,
+            run: Some(run),
         })
     }
 
     /// Events since the last call. A failed build ends with `Failed`.
     pub fn poll(&mut self) -> Vec<BuildEvent> {
-        let mut out: Vec<BuildEvent> = self.events.try_iter().collect();
-        if let Some(i) = out.iter().position(|e| matches!(e, BuildEvent::Built(_))) {
-            // Cargo may still be writing; the exit status decides.
-            let status = self.child.take().and_then(|mut c| c.wait().ok());
-            if !status.is_some_and(|s| s.success()) {
-                out[i] = BuildEvent::Failed("cargo build failed".into());
+        // Looked at first: every line is there once the build has ended.
+        let done = self.run.as_ref().and_then(Running::finished).map(|done| {
+            if !done.success() {
+                return BuildEvent::Failed(format!("cargo build {done}; see the output above"));
             }
-        } else if out.iter().any(|e| matches!(e, BuildEvent::Failed(_)))
-            && let Some(mut c) = self.child.take()
-        {
-            let _ = c.wait();
+            match built_editor(&self.root, &done.out_text()) {
+                Some(exe) => BuildEvent::Built(exe),
+                None => BuildEvent::Failed("the project's editor package has no program".into()),
+            }
+        });
+        let mut out: Vec<BuildEvent> = self.lines.try_iter().map(BuildEvent::Line).collect();
+        if let Some(done) = done {
+            self.run = None;
+            out.push(done);
         }
         out
     }
@@ -595,17 +557,26 @@ impl EditorBuild {
 
     /// Stops the build.
     pub fn cancel(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
+        self.run = None;
     }
 }
 
-impl Drop for EditorBuild {
-    fn drop(&mut self) {
-        self.cancel();
-    }
+/// The editor's program, from cargo's messages.
+fn built_editor(root: &Path, messages: &str) -> Option<PathBuf> {
+    let editor = std::fs::canonicalize(root.join("editor/Cargo.toml")).ok()?;
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|m| m["reason"] == "compiler-artifact")
+        .filter(|m| {
+            let manifest = m["manifest_path"].as_str();
+            manifest
+                .and_then(|m| std::fs::canonicalize(m).ok())
+                .as_ref()
+                == Some(&editor)
+        })
+        .filter_map(|m| m["executable"].as_str().map(PathBuf::from))
+        .next_back()
 }
 
 /// Starts the built editor `exe` in the project at `root`, with `args`,
@@ -784,6 +755,39 @@ mod tests {
                 assert!(String::from_utf8_lossy(&log.stdout).contains("New Quasar project"));
             }
         }
+    }
+
+    /// The real cargo on a stand-in editor.
+    #[test]
+    fn building_a_projects_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("Cargo.toml", "[workspace]\nmembers = [\"editor\"]\n");
+        write(
+            "editor/Cargo.toml",
+            "[package]\nname = \"toy-editor\"\nedition = \"2024\"\n[[bin]]\nname = \"toy\"\npath = \"main.rs\"\n",
+        );
+        write("editor/main.rs", "fn main() {}");
+        let build = || {
+            let mut lines = String::new();
+            let built = EditorBuild::start(dir.path()).unwrap().wait(|e| {
+                if let BuildEvent::Line(line) = e {
+                    lines += &format!("{line}\n");
+                }
+            });
+            (built, lines)
+        };
+        let (built, lines) = build();
+        assert!(built.unwrap().is_file());
+        assert!(lines.contains("Compiling toy-editor"), "{lines}");
+        write("editor/main.rs", "fn main() { oops() }");
+        let (built, lines) = build();
+        assert!(built.unwrap_err().contains("ended with"), "no old program");
+        assert!(lines.contains("cannot find function `oops`"), "{lines}");
     }
 
     #[test]

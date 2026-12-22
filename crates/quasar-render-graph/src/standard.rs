@@ -424,7 +424,10 @@ impl Plugin for StandardRenderPlugin {
             .add_systems(Frame, models::animate)
             .init_resource::<Preloads>();
         let mut ahead = app.world_mut().resource_mut::<Preloads>();
-        ahead.add(&["png"], crate::pipeline::read_png_ahead);
+        ahead.add(
+            crate::pipeline::PICTURES,
+            crate::pipeline::read_picture_ahead,
+        );
         let library = models.clone();
         ahead.add(&["glb", "gltf"], move |file| library.read(file));
         let parts = StandardParts::of(app.world_mut());

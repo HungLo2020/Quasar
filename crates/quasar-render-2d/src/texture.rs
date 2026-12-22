@@ -210,7 +210,26 @@ impl Textures {
 
 #[cfg(feature = "png")]
 impl Image {
-    /// Bounded CPU decode of PNG RGB/RGBA/grayscale/indexed images to RGBA8.    /// No graphics device is required. Both decoder and output have 64 MiB caps.
+    /// Decodes a picture: a PNG and, with the feature `pictures`, whatever
+    /// `quasar-pictures` reads. Limited like [`decode_png`](Self::decode_png).
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        #[cfg(feature = "pictures")]
+        if !bytes.starts_with(b"\x89PNG") {
+            let picture = quasar_pictures::decode(bytes, 64 * 1024 * 1024)
+                .map_err(|e| invalid(e.to_string()))?;
+            return Self::new(picture.width, picture.height, picture.rgba);
+        }
+        Self::decode_png(bytes)
+    }
+    /// [`decode`](Self::decode) for a file.
+    pub fn load(path: impl AsRef<std::path::Path>) -> Result<Self> {
+        let named =
+            |e: &dyn std::fmt::Display| invalid(format!("{}: {e}", path.as_ref().display()));
+        let bytes = std::fs::read(path.as_ref()).map_err(|e| named(&e))?;
+        Self::decode(&bytes).map_err(|e| named(&e))
+    }
+    /// Bounded CPU decode of PNG RGB/RGBA/grayscale/indexed images to RGBA8.
+    /// No graphics device is required. Both decoder and output have 64 MiB caps.
     pub fn decode_png(reader: impl std::io::Read) -> Result<Self> {
         let mut decoder = png::Decoder::new(reader);
         decoder.set_limits(png::Limits {
@@ -299,12 +318,12 @@ impl quasar_assets::Asset for Image {
         self.rgba.len()
     }
 }
-/// Bounded PNG decoding through the existing mounted asset service/cache.
+/// [`Image::decode`] through the existing mounted asset service/cache.
 #[cfg(feature = "assets")]
 #[derive(Debug, Default, Clone, Copy)]
-pub struct PngLoader;
+pub struct ImageLoader;
 #[cfg(feature = "assets")]
-impl quasar_assets::AssetLoader for PngLoader {
+impl quasar_assets::AssetLoader for ImageLoader {
     type Asset = Image;
     fn max_source_bytes(&self) -> usize {
         64 * 1024 * 1024
@@ -313,7 +332,7 @@ impl quasar_assets::AssetLoader for PngLoader {
         &self,
         context: &quasar_assets::LoadContext<'_>,
     ) -> std::result::Result<Image, quasar_assets::AssetError> {
-        Image::decode_png(context.bytes()).map_err(|e| {
+        Image::decode(context.bytes()).map_err(|e| {
             quasar_assets::AssetError::new(quasar_assets::AssetErrorKind::Loader, e.to_string())
         })
     }

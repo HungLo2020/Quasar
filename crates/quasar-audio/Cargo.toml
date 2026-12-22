@@ -12,6 +12,11 @@ default = ["native"]
 native = ["dep:cpal", "dep:libloading"]
 settings = ["dep:serde", "dep:quasar-storage"]
 diagnostics = ["dep:quasar-diagnostics"]
+# More formats than WAV and Ogg Vorbis. Each adds only its own decoder.
+mp3 = ["dep:symphonia", "symphonia/mp3", "symphonia/id3v2", "symphonia/id3v1"]
+flac = ["dep:symphonia", "symphonia/flac"]
+# AAC, also inside MP4 files (`.m4a`).
+aac = ["dep:symphonia", "symphonia/aac", "symphonia/isomp4"]
 
 [dependencies]
 crossbeam-channel = "0.5"
@@ -19,6 +24,7 @@ hound = "3.5"
 quasar-core.workspace = true
 lewton = "0.10"
 cpal = { version = "0.15.3", optional = true }
+symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd"], optional = true }
 serde = { workspace = true, optional = true }
 quasar-storage = { workspace = true, optional = true }
 quasar-diagnostics = { workspace = true, optional = true }

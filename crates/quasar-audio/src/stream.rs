@@ -1,4 +1,4 @@
-//! Streaming Ogg Vorbis playback.
+//! Streaming playback of compressed sound.
 //!
 //! Decoding runs on a bounded producer thread; the mixing callback only drains
 //! decoded stereo chunks. Whole-file loops and sample-frame regions are decoded
@@ -8,15 +8,14 @@
 //! a [`Clip`](crate::Clip); converting one into a stream would not save memory.
 //! This is a documented limitation, not a silent fallback.
 
-use crate::decode::{AudioFormat, MAX_CHANNELS, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
+use crate::decode::{AudioFormat, validate_format};
 use crate::error::{AudioError, AudioResult};
 use crate::mixer::LoopMode;
+use crate::packets::{self, Packets, Source};
 use crossbeam_channel::{Receiver, Sender};
-use lewton::inside_ogg::OggStreamReader;
-use lewton::samples::InterleavedSamples;
 use std::{
     fs::File,
-    io::{Cursor, Read, Seek},
+    io::{Cursor, Read},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -30,24 +29,23 @@ enum Input {
     Memory(Arc<[u8]>),
 }
 impl Input {
-    fn open(&self) -> AudioResult<Box<dyn ReadSeek>> {
+    fn open(&self) -> AudioResult<Box<dyn Source>> {
         match self {
             Self::File(path) => Ok(Box::new(std::io::BufReader::new(File::open(path)?))),
             Self::Memory(bytes) => Ok(Box::new(Cursor::new(bytes.clone()))),
         }
     }
 }
-trait ReadSeek: Read + Seek {}
-impl<T: Read + Seek> ReadSeek for T {}
 
 #[derive(Clone)]
 struct StreamSpec {
     input: Input,
+    format: AudioFormat,
     channels: u16,
     sample_rate: u32,
     label: Arc<str>,
 }
-/// A file- or memory-backed Ogg Vorbis stream. Starting a voice spawns a
+/// A file- or memory-backed stream of any enabled [`AudioFormat`] but WAV. Starting a voice spawns a
 /// bounded decoder thread; dropping the last stream voice closes the channel and
 /// lets the thread exit.
 #[derive(Clone)]
@@ -55,55 +53,47 @@ pub struct StreamSource {
     spec: Arc<StreamSpec>,
 }
 impl StreamSource {
-    /// Opens an Ogg file for streaming. The container is detected from bytes,
+    /// Opens a file for streaming. The container is detected from bytes,
     /// not the filename extension.
     pub fn from_path(path: impl AsRef<Path>) -> AudioResult<Self> {
         let path = path.as_ref().to_path_buf();
         let mut file = File::open(&path)?;
-        let mut signature = [0u8; 4];
-        file.read_exact(&mut signature)?;
-        if &signature == b"RIFF" {
-            return Err(AudioError::Unsupported(
-                "streaming WAV is not supported; load WAV with Clip::load".into(),
-            ));
-        }
-        if &signature != b"OggS" {
-            return Err(AudioError::Decode(format!(
-                "{} is not an Ogg Vorbis stream",
-                path.display()
-            )));
-        }
+        let mut start = Vec::new();
+        file.by_ref().take(64).read_to_end(&mut start)?;
         drop(file);
-        Self::new(Input::File(path.clone()), path.to_string_lossy().into())
+        let label = path.to_string_lossy().into();
+        Self::new(Input::File(path), AudioFormat::detect(&start), label)
     }
-    /// Opens an in-memory Ogg Vorbis stream.
+    /// Opens an in-memory stream.
     pub fn from_bytes(
         bytes: impl Into<Arc<[u8]>>,
         label: impl Into<Arc<str>>,
     ) -> AudioResult<Self> {
         let bytes = bytes.into();
-        if AudioFormat::detect(&bytes) != Some(AudioFormat::Ogg) {
-            return Err(AudioError::Unsupported(
-                "streaming memory sources must be Ogg Vorbis".into(),
-            ));
-        }
-        Self::new(Input::Memory(bytes), label.into())
+        let format = AudioFormat::detect(&bytes);
+        Self::new(Input::Memory(bytes), format, label.into())
     }
-    fn new(input: Input, label: Arc<str>) -> AudioResult<Self> {
-        let (channels, sample_rate) = probe(&input)?;
-        if !(1..=MAX_CHANNELS).contains(&channels) {
-            return Err(AudioError::Unsupported(
-                "stream must be mono or stereo".into(),
-            ));
-        }
-        if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
-            return Err(AudioError::Unsupported(
-                "stream sample rate is outside the supported range".into(),
-            ));
-        }
+    fn new(input: Input, format: Option<AudioFormat>, label: Arc<str>) -> AudioResult<Self> {
+        let format = match format {
+            None => {
+                return Err(AudioError::Decode(format!(
+                    "{label} is not in a known sound format"
+                )));
+            }
+            Some(AudioFormat::Wav) => {
+                return Err(AudioError::Unsupported(
+                    "streaming WAV is not supported; load WAV with Clip::load".into(),
+                ));
+            }
+            Some(format) => format,
+        };
+        let packets = packets::open(format, input.open()?)?;
+        let (channels, sample_rate) = (packets.channels(), packets.sample_rate());
+        validate_format(channels, sample_rate)?;
         Ok(Self {
             spec: Arc::new(StreamSpec {
                 input,
+                format,
                 channels,
                 sample_rate,
                 label,
@@ -132,11 +122,12 @@ impl StreamSource {
         }
         let (sender, receiver) = crossbeam_channel::bounded(STREAM_QUEUE_DEPTH);
         let input = self.spec.input.clone();
+        let format = self.spec.format;
         let channels = self.spec.channels;
         let sample_rate = self.spec.sample_rate;
         std::thread::Builder::new()
             .name("quasar-audio-stream".into())
-            .spawn(move || stream_worker(input, looping, channels, sender))
+            .spawn(move || stream_worker(input, format, looping, channels, sender))
             .map_err(|error| AudioError::Device(format!("start stream decoder: {error}")))?;
         Ok(StreamReader {
             receiver,
@@ -152,23 +143,16 @@ impl StreamSource {
     }
 }
 
-fn probe(input: &Input) -> AudioResult<(u16, u32)> {
-    let reader = OggStreamReader::new(input.open()?)?;
-    Ok((
-        reader.ident_hdr.audio_channels as u16,
-        reader.ident_hdr.audio_sample_rate,
-    ))
-}
-
 fn stream_worker(
     input: Input,
+    format: AudioFormat,
     looping: LoopMode,
     channels: u16,
     sender: Sender<Result<Vec<[f32; 2]>, AudioError>>,
 ) {
     let mut skip_after_loop = false;
     loop {
-        let mut decoder = match OggDecoder::open(input.clone(), channels) {
+        let mut decoder = match ChunkDecoder::open(&input, format, channels) {
             Ok(decoder) => decoder,
             Err(error) => {
                 let _ = sender.send(Err(error));
@@ -229,23 +213,22 @@ fn stream_worker(
     }
 }
 
-struct OggDecoder {
-    reader: OggStreamReader<Box<dyn ReadSeek>>,
+struct ChunkDecoder {
+    packets: Box<dyn Packets>,
     channels: u16,
     pending: Vec<f32>,
     eof: bool,
 }
-impl OggDecoder {
-    fn open(input: Input, channels: u16) -> AudioResult<Self> {
-        let reader = OggStreamReader::new(input.open()?)?;
-        let actual_channels = reader.ident_hdr.audio_channels as u16;
-        if actual_channels != channels {
+impl ChunkDecoder {
+    fn open(input: &Input, format: AudioFormat, channels: u16) -> AudioResult<Self> {
+        let packets = packets::open(format, input.open()?)?;
+        if packets.channels() != channels {
             return Err(AudioError::Decode(
                 "stream channel layout changed while reopening".into(),
             ));
         }
         Ok(Self {
-            reader,
+            packets,
             channels,
             pending: Vec::new(),
             eof: false,
@@ -256,25 +239,9 @@ impl OggDecoder {
             .checked_mul(self.channels as usize)
             .ok_or_else(|| AudioError::Decode("stream frame count overflow".into()))?;
         while self.pending.len() < wanted && !self.eof {
-            match self
-                .reader
-                .read_dec_packet_generic::<InterleavedSamples<f32>>()?
-            {
-                Some(packet) => {
-                    let next = self
-                        .pending
-                        .len()
-                        .checked_add(packet.samples.len())
-                        .ok_or_else(|| AudioError::Decode("stream sample count overflow".into()))?;
-                    if next > 64 * 1024 * 1024 {
-                        return Err(AudioError::Decode("stream chunk exceeds budget".into()));
-                    }
-                    self.pending.extend(packet.samples);
-                }
-                None => {
-                    self.eof = true;
-                    break;
-                }
+            self.eof = !self.packets.next(&mut self.pending)?;
+            if self.pending.len() > 64 * 1024 * 1024 {
+                return Err(AudioError::Decode("stream chunk exceeds budget".into()));
             }
         }
         if self.pending.is_empty() {

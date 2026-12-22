@@ -6,6 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+# More formats than PNG and JPEG. The first picture of an animation is read.
+webp = ["image/webp"]
+gif = ["image/gif"]
+bmp = ["image/bmp"]
+
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 quasar-jobs.workspace = true

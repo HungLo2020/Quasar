@@ -153,7 +153,8 @@ fn typing_in_the_code_panel_edits_and_saves_the_file() {
     assert!(!p.typed("x"));
     let area = p.node_rect(p.bench.code().code_node().unwrap());
     let (cw, ch) = p.bench.code().cell;
-    let gutter = quasar_editor::code_panel::gutter_cols(3) as f32 * cw;
+    let ws = p.editor.extension::<CodeWorkspace>().unwrap();
+    let gutter = ws.active_file().unwrap().view().gutter_width();
     // Click after `1.0` on line 2.
     p.click_at(Vec2::new(
         area.x + gutter + 7.0 * cw + 1.0,

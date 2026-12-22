@@ -63,6 +63,8 @@ pub struct App {
     /// The last thing that happened, at the bottom of the window.
     pub status: String,
     pub quit: bool,
+    /// Files held over the window.
+    hovering: usize,
     pub picker: Picker,
     appearance: Appearance,
     pick: Option<(Asked, Pick)>,
@@ -94,6 +96,7 @@ impl App {
             settings,
             status: String::new(),
             quit: false,
+            hovering: 0,
             picker: Picker::system(),
             appearance: Appearance::default(),
             pick: None,
@@ -169,6 +172,7 @@ impl App {
                     .filter("Text", &["txt", "md"]);
                 self.ask(Asked::Import, request);
             }
+            ("import", _) if !rest.is_empty() => self.import(&[PathBuf::from(rest)]),
             ("export", _) => {
                 let request = PickRequest::new(PickKind::Save)
                     .title("Save a copy")
@@ -198,6 +202,37 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// Opens copies of files that were dropped on the window or named by
+    /// another launch.
+    pub fn import(&mut self, files: &[PathBuf]) {
+        self.stale = true;
+        let mut opened = 0;
+        let mut problem = None;
+        for file in files {
+            match self.notes.import(file) {
+                Ok(index) => {
+                    self.selected = Some(index);
+                    self.to_editor = true;
+                    opened += 1;
+                }
+                Err(error) => problem = Some(format!("{}: {error}", name(file))),
+            }
+        }
+        self.status = match (problem, files) {
+            (Some(problem), _) => problem,
+            (None, [file]) => format!("Opened {}", name(file)),
+            (None, _) => format!("Opened {opened} files"),
+        };
+    }
+
+    /// Says what letting go of this many dragged files would do.
+    pub fn hover_files(&mut self, count: usize) {
+        if self.hovering != count {
+            self.hovering = count;
+            self.stale = true;
+        }
     }
 
     fn save(&mut self) {
@@ -237,19 +272,15 @@ impl App {
         let Some(file) = file else {
             return; // cancelled
         };
-        let done = match asked {
-            Asked::Import => self.notes.import(&file).map(|index| {
-                self.selected = Some(index);
-                self.to_editor = true;
-            }),
-            Asked::Export => self.export(&file),
-        };
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        self.status = match (done, asked) {
-            (Ok(()), Asked::Import) => format!("Opened {name}"),
-            (Ok(()), Asked::Export) => format!("Saved a copy as {name}"),
-            (Err(error), _) => format!("{name}: {error}"),
-        };
+        match asked {
+            Asked::Import => self.import(&[file]),
+            Asked::Export => {
+                self.status = match self.export(&file) {
+                    Ok(()) => format!("Saved a copy as {}", name(&file)),
+                    Err(error) => format!("{}: {error}", name(&file)),
+                };
+            }
+        }
     }
 
     fn export(&self, file: &Path) -> std::io::Result<()> {
@@ -394,7 +425,12 @@ impl App {
             LayoutItem::size(Length::Fill, Length::fixed(26.0)),
             Some(theme.panel),
         )?;
-        let text = if self.status.is_empty() {
+        let text = if self.hovering > 0 {
+            match self.hovering {
+                1 => "Let go to open the file as a note".to_owned(),
+                count => format!("Let go to open {count} files as notes"),
+            }
+        } else if self.status.is_empty() {
             let unsaved = self.notes.list.iter().filter(|note| note.changed).count();
             match unsaved {
                 0 => "All notes are saved".to_owned(),
@@ -689,6 +725,11 @@ impl App {
         }
         Ok(())
     }
+}
+
+/// A file's name without its folder.
+fn name(file: &Path) -> std::borrow::Cow<'_, str> {
+    file.file_name().unwrap_or_default().to_string_lossy()
 }
 
 fn stack(direction: StackDirection, gap: f32, padding: f32) -> Widget {

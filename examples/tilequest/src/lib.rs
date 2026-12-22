@@ -239,7 +239,7 @@ impl Art {
     pub fn load(world: &World) -> Result<Self> {
         let mut textures = Textures::default();
         let mut server = quasar_assets::AssetServer::new();
-        server.register(quasar_render_2d::PngLoader);
+        server.register(quasar_render_2d::ImageLoader);
         server.mount(
             "",
             std::sync::Arc::new(quasar_assets::FileSource::new(world.root.path())?),
@@ -247,7 +247,7 @@ impl Art {
         let mut images = std::collections::BTreeMap::new();
         for set in &world.runtime.map().tilesets {
             if !images.contains_key(&set.image) {
-                let asset = server.load::<quasar_render_2d::PngLoader>(&set.image)?;
+                let asset = server.load::<quasar_render_2d::ImageLoader>(&set.image)?;
                 images.insert(set.image.clone(), textures.insert((*asset).clone()));
             }
         }

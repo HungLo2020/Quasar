@@ -24,6 +24,8 @@ sound = ["dep:quasar-audio", "dep:quasar-math"]
 sound-device = ["sound", "quasar-audio/native"]
 # `UiPanel`, `UiButton`...
 ui = ["dep:quasar-ui", "dep:quasar-text", "dep:quasar-input"]
+# Pictures on the screen can be more than PNG: what `quasar-pictures` reads.
+pictures = ["dep:quasar-pictures"]
 # `TileMap` and `TileWorld`: loads maps, and makes their tiles solid with
 # physics.
 tilemap = [
@@ -71,6 +73,7 @@ quasar-math = { workspace = true, optional = true }
 quasar-physics = { workspace = true, optional = true, features = ["dynamics", "events"] }
 quasar-nav = { workspace = true, optional = true }
 quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
+quasar-pictures = { workspace = true, optional = true }
 quasar-world = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
 quasar-ui = { workspace = true, optional = true, features = ["input", "text"] }

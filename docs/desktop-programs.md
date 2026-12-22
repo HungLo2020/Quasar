@@ -23,6 +23,10 @@ shows the pictures and the progress bar.
 | A progress bar and a cancel button | [Job progress](jobs.md#progress) |
 | A text or code editor, or a terminal | [Text editors and terminals](text-editors.md) |
 | The desktop's file picker | [`quasar_desktop::Picker`](#file-pickers) |
+| Files dropped on the window | [`FrameInput::take_dropped_files`](#files-dropped-on-the-window) |
+| One window, however often it is started | [`quasar_desktop::SingleInstance`](#one-window) |
+| To save the person's files without losing any | [`quasar_storage::save_file`](#saving-the-persons-files) |
+| To run other programs, with their output | [`quasar_process::Run`](#running-other-programs) |
 
 ## Dark, light and the accent colour
 
@@ -150,7 +154,8 @@ renderer.prepare_pictures(&mut state, gpu, &mut textures, &mut pictures)?;
 - When the window is resized, the old size shows until the new one is ready.
 - `pictures.failures()` says which files failed and why. They are not tried again
   until `pictures.forget(path)`; use that for a file that changed, too.
-- PNG and JPEG files work, and photos are turned the way the camera was held. Very
+- PNG and JPEG files work, and with the features `webp`, `gif` and `bmp` those
+  too. Photos are turned the way the camera was held. Very
   large files are refused; the limits are in `PictureConfig`.
 - `with_reader` reads from somewhere else, such as an asset bundle.
 
@@ -195,6 +200,141 @@ yourself if it is missing.
 - `QUASAR_PICKER_ANSWERS=answers.txt` does it for a finished program: one line
   for each question, tabs between several paths, an empty line to cancel. Lines
   can be added while the program runs.
+
+## Files dropped on the window
+
+```rust
+// In frame_update:
+for drop in context.input.take_dropped_files() {
+    self.open(&drop.paths, drop.position);
+}
+self.show_target(!context.input.hovered_files().is_empty());
+```
+
+`hovered_files` lists the files held over the window, and the cursor position
+follows the drag, so what is under the cursor can light up. A program that sleeps
+between events wakes up for all of this. Without `quasar-app`, call
+`GameWindow::follow_files` in each frame while `files_over` is true.
+
+Tests and agents write `cursor 40 30`, `hoverfile /tmp/a.txt` and
+`dropfile /tmp/a.txt` as [input commands](tools.md#playing-the-game).
+
+| System | |
+|---|---|
+| X11 | Works. Files that do not exist are not reported |
+| Wayland | winit 0.30 reports nothing there, so `quasar-window` listens for drags itself (feature `wayland`, on by default). Files are always copied, never moved |
+| Windows, macOS | winit names the files and Quasar asks for the pointer. Compiled, not run |
+
+## One window
+
+A second launch can hand its files to the window that is already open:
+
+```rust
+use quasar_desktop::{Claim, Launch, SingleInstance};
+
+let instance = match SingleInstance::claim("org.example.notes", &Launch::current()) {
+    Ok(Claim::First(instance)) => Some(instance),
+    Ok(Claim::HandedOver) => return Ok(()),
+    Err(error) => {
+        eprintln!("{error}"); // better a second window than none
+        None
+    }
+};
+
+// Once there is a window:
+let wake = context.wake_handle();
+instance.on_launch(move || wake.wake());
+
+// In frame_update:
+for launch in instance.launches() {
+    for argument in &launch.arguments {
+        self.open(&launch.path(argument));
+    }
+    window.bring_forward(launch.token.as_deref());
+}
+```
+
+- Claim before anything slow. A second launch of Desktop Notes ends after about
+  5 ms.
+- `launch.path` reads a relative path from the folder the second launch was made
+  in.
+- After a crash the next launch starts normally: the claim ends with the process.
+- Only the same person's launches are heard.
+- Use another name, or `claim_in` with a folder, for programs that may have one
+  window for each project.
+
+`bring_forward` passes on the click that started the second launch, which is what
+desktops ask for before they let a program take the focus. Without one, for
+example from a terminal, some desktops only mark the window in the task bar. On
+macOS, files opened from Finder reach the running program in another way that
+winit 0.30 does not pass on.
+
+## Saving the person's files
+
+A program's own settings can be written with `write_json`. A document belongs to
+the person, so more has to stay as it was:
+
+```rust
+use quasar_storage::{FileWatch, SaveOptions, SaveProblem};
+
+let mut file = FileWatch::new(&path)?;
+let text = std::fs::read(&path)?;
+// About once a second, or when the window gets the focus:
+if file.check()?.is_some() {
+    // Another program changed or deleted the file.
+}
+match file.save(&new_text, &SaveOptions::default()) {
+    Ok(()) => {}
+    Err(e) if e.problem == SaveProblem::Changed => {
+        // Ask: `file.overwrite(..)` keeps the program's text.
+    }
+    Err(e) => eprintln!("{e}"),
+}
+```
+
+- A failed save, for example on a full disk, leaves the old contents.
+- Permissions, owner and extended attributes stay, and links are followed.
+- What another program wrote in the meantime is not overwritten.
+- `SaveOptions` can keep a backup (`notes.txt~`) and, after asking, replace a
+  file that is marked read-only.
+- `SaveError::problem` says why it did not work: changed, removed, read-only, not
+  allowed, or failed.
+
+`save_file` does one save without watching. A file with several hard links is
+written in place, which is the one case where a power cut can leave it half
+written; a copy of the old contents then lies beside it.
+
+## Running other programs
+
+```rust
+use quasar_process::{Ended, Run};
+use std::{process::Command, time::Duration};
+
+let mut git = Command::new("git");
+git.args(["clone", "--progress", url]).current_dir(&folder);
+let clone = Run::new(git)
+    .time_limit(Duration::from_secs(600))
+    .on_line(move |_stream, line| { let _ = lines.send(line.to_owned()); })
+    .on_end(move || wake.wake())
+    .start()?;
+
+// On the cancel button:
+clone.stopper().stop();
+// Later:
+if let Some(done) = clone.finished() {
+    match done.ended {
+        Ended::Exited if done.success() => {}
+        _ => eprintln!("git {done}: {}", done.err_text()),
+    }
+}
+```
+
+- `start` returns at once; `run` waits for the end.
+- Cancelling, the time limit and dropping a running program stop everything it
+  started, not only the first process.
+- `input` gives it something to read. The output is kept too, up to a limit.
+- `find_program` finds a program without ever running one from the folder that
+  happens to be open.
 
 ## Drawing only when needed
 
@@ -245,5 +385,7 @@ on the same computer: half of the frames take about 17 ms and 99 of 100 under
 ## What has been tested
 
 The Linux parts run in the full checks against a stand-in portal, and the
-window parts under X11. The Windows and macOS parts are compiled but have not
+window parts under X11. Dropped files and bringing the window forward were also
+tried by hand on Wayland, in Sway 1.9 with a GTK program as the other side. The
+Windows and macOS parts are compiled but have not
 been run.

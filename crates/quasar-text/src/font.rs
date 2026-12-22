@@ -141,6 +141,16 @@ impl std::fmt::Debug for TextEngine {
     }
 }
 
+fn check(style: &TextStyle, width: Option<f32>) -> TextResult<()> {
+    style.validate()?;
+    match width {
+        Some(width) if !width.is_finite() || width < 0.0 => Err(TextError::InvalidLayout(format!(
+            "layout width must be finite and non-negative, got {width}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 impl TextEngine {
     pub fn from_stack(stack: &FontStack, locale: String) -> TextResult<Self> {
         let mut db = Database::new();
@@ -250,14 +260,7 @@ impl TextEngine {
         width: Option<f32>,
     ) -> TextResult<SharedLayout> {
         self.stats.calls += 1;
-        style.validate()?;
-        if let Some(width) = width
-            && (!width.is_finite() || width < 0.0)
-        {
-            return Err(TextError::InvalidLayout(format!(
-                "layout width must be finite and non-negative, got {width}"
-            )));
-        }
+        check(style, width)?;
         let key = LayoutKey {
             text: text.to_owned(),
             style: style.key(),
@@ -279,6 +282,19 @@ impl TextEngine {
         self.layouts.insert(key.clone(), layout.clone());
         self.layout_order.push_back(key);
         Ok(layout)
+    }
+
+    /// Shapes text without keeping it: for callers with a cache of their
+    /// own, such as a view of a large document. [`Self::layout`] otherwise.
+    pub fn shape(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        width: Option<f32>,
+    ) -> TextResult<TextLayout> {
+        self.stats.calls += 1;
+        check(style, width)?;
+        TextLayout::shape(&mut self.font_system, text, style, width)
     }
 
     /// Measures the natural (unwrapped) extent of text.

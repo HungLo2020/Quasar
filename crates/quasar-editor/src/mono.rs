@@ -1,18 +1,17 @@
-//! Monospace text for the code editor and terminal (feature `gui`).
+//! Monospace text for the terminal and the code editor's pop-ups (feature
+//! `gui`); the code itself is drawn by `quasar-text-view`.
 //!
 //! Every character is drawn in a fixed cell, so a glyph atlas with one
 //! slot per (character, weight) is all that is needed: text is a row of
 //! sprites. Glyphs are shaped and rasterized with `quasar-text` from the
 //! bundled DejaVu Sans Mono the first time they are drawn, and the atlas
 //! texture is uploaded again only when a new glyph was added.
+use crate::code::fonts::{self, FAMILY};
 use crate::code_panel::CellPaint;
 use quasar_render_2d::{Canvas, Color, Image, Rect, Sprite, TextureId, Textures};
-use quasar_text::{FontData, FontStack, GlyphRasterizer, TextEngine, TextStyle};
+use quasar_text::{GlyphRasterizer, TextEngine, TextStyle};
 use std::collections::HashMap;
 
-/// DejaVu Sans Mono 2.37 (Bitstream Vera licence, see DejaVu-LICENSE.txt).
-const MONO: &[u8] = include_bytes!("../assets/fonts/DejaVuSansMono.ttf");
-const FAMILY: &str = "DejaVu Sans Mono";
 /// Slots per atlas row.
 const COLUMNS: u32 = 32;
 /// Most slots the atlas holds; later new characters draw as `?`.
@@ -36,14 +35,9 @@ pub struct MonoFont {
 impl MonoFont {
     /// The font at `size` pixels.
     pub fn new(size: f32) -> Result<Self, String> {
-        let mut stack = FontStack::new();
-        stack.add_font(
-            FontData::new("DejaVuSansMono.ttf", MONO.to_vec())
-                .with_license("Bitstream Vera / public-domain changes"),
-        );
-        stack.with_default_family(FAMILY);
-        stack.with_default_monospace(FAMILY);
-        let mut engine = stack.build("en-US").map_err(|e| format!("fonts: {e}"))?;
+        let mut engine = fonts::stack()
+            .build("en-US")
+            .map_err(|e| format!("fonts: {e}"))?;
         let style = Self::style(size, false);
         let layout = engine
             .layout("M", &style, None)

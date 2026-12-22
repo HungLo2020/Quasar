@@ -867,6 +867,7 @@ impl Workbench {
         self.scale = scale;
         self.ensure_built(editor, measure);
         self.sync_play_focus(editor, input);
+        let composing = (input.preedit.clone(), input.preedit_cursor);
         let sanitized;
         let input = if self.game_takes_input(editor)
             || (self.code.focus != KeyFocus::None && !self.ui_field_focused())
@@ -900,7 +901,9 @@ impl Workbench {
         if let Some(change) = self.dock.wheel(input.pointer, input.scroll) {
             self.dock_changed(editor, change);
         }
-        self.code.update(editor, &self.ui, input.pointer);
+        let composing = (composing.0.as_str(), composing.1);
+        self.code
+            .update(editor, &self.ui, input.pointer, composing, dt);
         if let Some(status) = self.code.status.take() {
             self.status = status;
         }
@@ -1786,6 +1789,38 @@ impl Workbench {
         }
     }
 
+    /// Where text is being typed in the main window, or in a floating one,
+    /// for an input method's window to be beside; `None` when nowhere.
+    pub fn ime_area(&self, editor: &Editor, float: Option<u32>) -> Option<[f32; 4]> {
+        let (ui, code) = match float {
+            Some(id) => (self.float_ui(id)?, self.float_code_nodes(id).0),
+            None => (&self.ui, self.code.code_node()),
+        };
+        if let Some(r) = ui.focused_text() {
+            return Some([r.x, r.y, r.width, r.height]);
+        }
+        let rect = ui
+            .layout_entries()
+            .iter()
+            .find(|e| Some(e.id) == code)?
+            .rect;
+        self.code.ime_area(editor, rect)
+    }
+
+    /// Gives the main window's screen reader the code that shows.
+    pub fn update_access_text(&mut self, editor: &Editor) {
+        let Some(node) = self.code.code_node() else {
+            return;
+        };
+        let entries = self.ui.layout_entries();
+        let Some(rect) = entries.iter().find(|e| e.id == node).map(|e| e.rect) else {
+            return;
+        };
+        let text = self.code.access_text(editor, rect);
+        let _ = self.ui.set_access_text(node, text);
+        let _ = self.ui.set_access_name(node, Some("Code".into()));
+    }
+
     /// The code editor and terminal panels.
     pub fn code(&self) -> &crate::code_panel::CodePanels {
         &self.code
@@ -1928,6 +1963,7 @@ impl Workbench {
         // them through [`Workbench::keys`], not the widgets' focus. A game
         // that takes input gets it from the window.
         self.sync_play_focus(editor, input);
+        let composing = (input.preedit.clone(), input.preedit_cursor);
         let sanitized;
         let input = if self.game_takes_input(editor)
             || (self.code.focus != KeyFocus::None && !self.ui_field_focused())
@@ -1968,7 +2004,9 @@ impl Workbench {
         {
             self.last_panel = Some(panel);
         }
-        self.code.update(editor, &self.ui, input.pointer);
+        let composing = (composing.0.as_str(), composing.1);
+        self.code
+            .update(editor, &self.ui, input.pointer, composing, dt);
         if let Some(status) = self.code.status.take() {
             self.status = status;
         }
@@ -3840,6 +3878,7 @@ fn menus(
                 MenuItem::new("Save all", "code.save all=true").separated(),
                 MenuItem::new("Format file", "code.format"),
                 MenuItem::new("Check (cargo check)", format!("ui:show:{CODE}:build.check")),
+                MenuItem::new("Stop building", "build.stop"),
                 MenuItem::new("New component...", "ui:form:code.component.new").separated(),
                 MenuItem::new("New system...", "ui:form:code.system.new"),
                 MenuItem::new("Add field...", "ui:form:code.field.add"),
@@ -4083,7 +4122,7 @@ fn build_panel(
                 );
                 let name = item.path.rsplit('/').next().unwrap_or(&item.path);
                 let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-                let image = matches!(ext.as_deref(), Some("png"));
+                let image = crate::assets::is_picture(name);
                 if image {
                     let next = THUMB_BASE + s.thumbs.len() as u64;
                     let id = *s.thumbs.entry(item.path.clone()).or_insert(next);

@@ -126,14 +126,19 @@ program.
   (`✗ message (file:line)`, this project's files only); opening a file
   brings the Code tab forward; syntax
   colours for Rust, TOML, JSON, WGSL and Markdown; multiple cursors
-  (Ctrl+D, Alt+click), find and replace, go to line (Ctrl+G), bracket
+  (Ctrl+D, Alt+click), find and replace, go to line (Ctrl+G), folding (the
+  marks beside the line numbers, Ctrl+Shift+[ and ]), word wrap (Alt+Z), bracket
   matching, auto-indent and pairs, comment toggling (Ctrl+/), line moves and
-  grouped undo.
+  grouped undo. Text in any script, input methods and screen readers work, and
+  files open up to 256 MB. A file that another program changes is read again; if it has
+  unsaved edits, saving stops and asks whether to keep yours or take the
+  file's (`code.save force=true`, `code.reload`).
 - **rust-analyzer**, when it is installed (`rustup component add
   rust-analyzer`): completion (Ctrl+Space), hover (as plain text; hovering an
   error or warning shows its message), go to definition (F12),
   references, rename (F2) and errors as you type. `cargo check` (Code >
-  Check) adds its problems, and rustfmt formats a file (Code > Format file;
+  Check) adds its problems and shows what cargo is doing (Code > Stop
+  building ends it), and rustfmt formats a file (Code > Format file;
   `format_on_save = true` in `quasar.toml` formats every save).
 - **Terminal panel**: the user's shell in a real pseudo-terminal, with
   colours, scrollback, selection, bracketed paste and several terminals
@@ -174,7 +179,7 @@ don't survive the reload.
 Agents use the same actions (`code.open`, `code.edit`, `code.write`,
 `code.read`, `code.find`, `code.search`, `code.complete`, `code.hover`,
 `code.definition`, `code.references`, `code.rename`, `code.problems`,
-`build.check`, `code.format`, `terminal.new`/`send`/`read`/`close`) over
+`build.check`, `build.stop`, `code.reload`, `code.format`, `terminal.new`/`send`/`read`/`close`) over
 the command line, remote control or MCP.
 
 ## One command list, three front ends
@@ -255,7 +260,7 @@ toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
 | Scene | node tree with folding and a filter; `+ Node` adds a child of the selection; right-click for Duplicate, Delete, Hide, Lock, Focus |
 | Viewport | grid, node markers, parent links and labels (on a dark backing; nearest and selected labels win, crowded ones move down a line or hide); click to select (Shift/Ctrl toggles), drag gizmo handles, right-drag orbits, middle-drag (or Shift+right) pans, wheel zooms |
 | Inspector | the primary selection's name and components as a property grid (vectors, colours, numbers, text, assets, enums as dropdowns; rotations as Euler degrees). Leaving a field applies what was typed, Esc drops it;, every field of each component with defaults filled in for fields the scene file leaves out; **Add component** opens a menu of the components the node doesn't have yet; remove component |
-| Assets | the asset folder as tiles with PNG thumbnails: double-click a folder to enter it, or a model, picture or scene to add it to the scene; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and Find uses (see Assets below) |
+| Assets | the asset folder as tiles with thumbnails of pictures: double-click a folder to enter it, or a model, picture or scene to add it to the scene; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and Find uses (see Assets below) |
 | Console | the action log (follows new lines; long arguments shortened; panel moves and tab switches left out), and a line that runs typed actions (`camera.zoom factor=0.5` or JSON) |
 | History | the undo stack with Undo / Redo |
 | Profiler | window frame times, how many frames drew, and the latest actions with their times |

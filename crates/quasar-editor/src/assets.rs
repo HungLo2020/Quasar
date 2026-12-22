@@ -40,7 +40,7 @@ impl Placeable {
             Some(Self::Scene)
         } else if path.ends_with(".glb") || path.ends_with(".gltf") {
             Some(Self::Model)
-        } else if path.ends_with(".png") {
+        } else if is_picture(&path) {
             Some(Self::Picture)
         } else if path.ends_with(SHEET) {
             Some(Self::Sheet)
@@ -54,9 +54,31 @@ impl Placeable {
     }
 }
 
-/// A PNG file's width and height, from its header.
-pub fn png_size(path: &Path) -> Option<(u32, u32)> {
+/// Whether the file at `path` is a picture that this editor and its game can
+/// show, going by its extension: PNG and, with the feature `pictures`, what
+/// `quasar-pictures` reads.
+pub fn is_picture(path: &str) -> bool {
+    let Some((_, extension)) = path.rsplit_once('.') else {
+        return false;
+    };
+    #[cfg(feature = "pictures")]
+    let readable = quasar_pictures::can_read(extension);
+    #[cfg(not(feature = "pictures"))]
+    let readable = extension.eq_ignore_ascii_case("png");
+    readable
+}
+
+/// A picture's width and height, from the start of its file.
+pub fn picture_size(path: &Path) -> Option<(u32, u32)> {
     use std::io::Read;
+    #[cfg(feature = "pictures")]
+    if path
+        .extension()
+        .is_none_or(|e| !e.eq_ignore_ascii_case("png"))
+    {
+        let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+        return quasar_pictures::size(file).ok();
+    }
     let mut head = [0; 24];
     std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
     let number = |i: usize| Some(u32::from_be_bytes(head[i..i + 4].try_into().ok()?));
@@ -110,7 +132,8 @@ pub fn make_sheet(
     spacing: u32,
 ) -> Result<(String, u32), String> {
     use quasar_components::{SpriteClip, SpriteSheet};
-    let (width, height) = png_size(&root.join(path)).ok_or_else(|| format!("{path}: not a PNG"))?;
+    let (width, height) =
+        picture_size(&root.join(path)).ok_or_else(|| format!("{path}: not a picture"))?;
     let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
     let file = format!("{stem}{SHEET}");
     if root.join(&file).exists() {

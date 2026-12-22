@@ -28,7 +28,7 @@ pub use math::{Camera2D, Color, Rect, Transform2D};
 pub use quasar_core::{DisplayOptions, Filter, Scaling, Viewport};
 use std::{error::Error as StdError, fmt};
 #[cfg(feature = "assets")]
-pub use texture::PngLoader;
+pub use texture::ImageLoader;
 #[cfg(feature = "png")]
 pub use texture::write_png;
 pub use texture::{CoverageImage, Image, TextureId, Textures};

@@ -30,14 +30,14 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-core` | Fixed-step timing, shared viewport/scaling math and a seeded, splittable deterministic `Rng` | None |
 | `quasar-math` | Shared glam re-export (Vec/Quat/Mat4) with documented right-handed, Y-up, `[0,1]`-depth conventions plus look-at, projection, project/unproject/picking-ray, angle and model-forward (`yaw_rotation_for`, glTF +Z) helpers | None |
 | `quasar-config` | Typed TOML/JSON settings, env/CLI precedence, validation, migrations, common arguments and validated content tables with cross-table references and reload-safe registries | Optional quasar-storage |
-| `quasar-storage` | Basalt v1 paths, standard per-user program folders, atomic JSON persistence and save slots | None |
-| `quasar-desktop` | Dark/light, accent colour and fonts from the desktop, and its own file pickers | None |
+| `quasar-storage` | Basalt v1 paths, standard per-user program folders, atomic JSON persistence, save slots and safe saving of the user's files | None |
+| `quasar-desktop` | Dark/light, accent colour and fonts from the desktop, its own file pickers, and one running copy | None |
 | `quasar-pictures` | Many pictures from files, loaded and shrunk in the background within a memory limit | quasar-jobs |
 | `quasar-document` | A text editor without a window: text, undo, cursors, commands, search, folding, wrapping and encodings | None |
 | `quasar-syntax` | Syntax colours for texts that are being edited, worked out in the background; about 200 languages as an option | quasar-document |
 | `quasar-lsp` | A language server client: completion, problems, hover, definitions, rename, formatting | quasar-document, quasar-process |
 | `quasar-terminal` | A shell or program in a terminal, as cells to draw and text to read | quasar-process |
-| `quasar-process` | Starts programs in a clean environment, finds them safely and ends them with everything they started | None |
+| `quasar-process` | Runs other programs: found safely, with live output, a time limit and cancelling, and stopped with everything they started | None |
 | `quasar-icons` | Named SVG icons, built in or a program's own, drawn at any pixel size | None |
 | `quasar-assets` | Validated virtual paths, mounts, stacked packs and mods (folders, zip files, hide rules), typed loaders (several named configurations per type), dependency graphs, schema checks, bounded cache, async worker, hot reload and glTF models with vertex colours and an opt-in node hierarchy, skins and animation channels | Optional quasar-storage (Basalt mounts), diagnostics and notify |
 | `quasar-diagnostics` | Explicit structured logs, spans, counters, bounded failure diagnostics and optional CPU frame timing | None |
@@ -50,10 +50,11 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-animation` | Renderer-neutral clips/tracks/interpolation, playback, blending, events and layered state machines; optional sprite/serde adapters and a `model` adapter for glTF clips, skeletons and joint palettes | Optional quasar-render-2d |
 | `quasar-nav` | Generic A*/Dijkstra, 2D/3D grids, dynamic costs/blocking, smoothing, many-to-goal distance/flow fields with incremental repair, optional tilemap/spatial/jobs adapters and built-in triangle navmesh paths | quasar-core; optional quasar-tilemap, spatial, jobs |
 | `quasar-text` | Caller-owned TTF/OTF fonts (and installed ones, if asked), Harfrust shaping via cosmic-text, bidi/wrapping/alignment, caret/selection, glyph rasterization and cache-friendly CPU atlases | None |
+| `quasar-text-view` | What a text editor shows: huge files, any font and script, wrapping, folding, several cursors, input methods | quasar-document, quasar-text, optional quasar-ui and quasar-render-2d |
 | `quasar-ui` | Retained in-game menus/HUD: widget tree, stack/grid/absolute layout, DPI/safe areas, focus/modal scopes, text editing, word-wrapped labels, per-node styles, anchors, themes, localisation (string tables, fallback chains, formatting, pseudo-locale QA), a ready controls screen (rebind capture, conflicts, reset, persistence) and consumed-input reporting; optional input/render2d/config/text adapters | Optional quasar-input, quasar-render-2d, quasar-config, quasar-text |
 | `quasar-sim` | Optional fixed-step coordination, deterministic journals, snapshots, replay verification and divergence reports | quasar-core, optional quasar-jobs |
 | `quasar-net` | Peer-to-peer lockstep and rollback input synchronisation for `quasar-sim` games over UDP or an in-memory network, with redundant inputs, desync detection and confirmed-input journals | quasar-sim |
-| `quasar-audio` | WAV/Ogg decode, deterministic mixing, buses, spatial audio (pan laws, unspatialized stereo, per-speaker gains, HRTF), quad/5.1/7.1 output, gain ramps, a limiter, point/linear/cubic/Lagrange resampling, scheduling, streaming Ogg, offline WAV, deterministic per-play pitch/gain variation and output through PulseAudio/PipeWire, CPAL or a silent stand-in | Optional quasar-storage (settings) |
+| `quasar-audio` | WAV/Ogg decode (MP3, FLAC and AAC as features), deterministic mixing, buses, spatial audio (pan laws, unspatialized stereo, per-speaker gains, HRTF), quad/5.1/7.1 output, gain ramps, a limiter, point/linear/cubic/Lagrange resampling, scheduling, streaming Ogg, offline WAV, deterministic per-play pitch/gain variation and output through PulseAudio/PipeWire, CPAL or a silent stand-in | Optional quasar-storage (settings) |
 | `vulkanic-gal` | Minimal re-export of unmodified upstream wgpu | None |
 | `quasar-render-2d` | Ordered instanced quads, sprites/atlases, per-quad blend modes (presets or custom factors), nearest/linear/sampler-parity filtering, bitmap text, optional shaped glyph-atlas pages, camera/transforms, fractional UI units, clipping, GPU readback, persistent software-framebuffer presentation | VulkanicGAL, quasar-core, quasar-frame; optional quasar-text |
 | `quasar-tilemap` | Versioned/Tiled maps, indexed tile/object queries, tiles that pick their own edges, chunks of big worlds, liquids, PNG atlases, animation, culled draw lists and CLI | quasar-liquid; optional quasar-render-2d |
@@ -202,7 +203,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.60`, with workspace package versions set to `0.2.60`.
+release is `v0.2.61`, with workspace package versions set to `0.2.61`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain

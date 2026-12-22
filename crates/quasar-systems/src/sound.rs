@@ -80,13 +80,13 @@ impl Plugin for SoundPlugin {
             .register_resource::<SoundSettings>()
             .with_default::<SoundSettings>();
         let mut ahead = app.world_mut().resource_mut::<Preloads>();
-        ahead.add(&["ogg", "wav"], |file| {
+        ahead.add(&["ogg", "wav", "mp3", "flac", "aac", "m4a"], |file| {
             AHEAD.read(file, |f| load(f).ok());
         });
     }
 }
 
-/// Ogg files over this size are decoded while they play.
+/// Compressed files over this size are decoded while they play.
 const STREAMED: u64 = 256 * 1024;
 /// How long a missing file or sound card is left alone.
 const RETRY: Duration = Duration::from_secs(1);
@@ -179,8 +179,8 @@ static AHEAD: ReadAhead<(SoundKind, f32)> = ReadAhead::new(256);
 
 fn load(file: &Path) -> Loaded {
     let ending = file.extension().and_then(|e| e.to_str());
-    let ogg = ending.is_some_and(|e| e.eq_ignore_ascii_case("ogg"));
-    if ogg && std::fs::metadata(file).is_ok_and(|m| m.len() > STREAMED) {
+    let compressed = !ending.is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+    if compressed && std::fs::metadata(file).is_ok_and(|m| m.len() > STREAMED) {
         StreamSource::from_path(file).map(|s| {
             let rate = s.sample_rate() as f32;
             (SoundKind::Stream(s), rate)

@@ -20,7 +20,7 @@ GAL images. The new `LoadedTilesets::from_textures` connects these APIs rather
 than introducing another texture owner/uploader.
 
 ```rust,ignore
-// Existing image service handle, e.g. server.load::<PngLoader>("atlas.png")?.
+// Existing image service handle, e.g. server.load::<ImageLoader>("atlas.png")?.
 let texture = textures.insert((*image_asset).clone()); // Arc clone, no pixel copy
 let tiles = LoadedTilesets::from_textures(&map, &textures, |_| Ok(texture))?;
 ```
@@ -39,8 +39,9 @@ view/samplers/bindings while the source texture remains caller-owned. Order
 producer writes before shader reads. No GPU texture or pixel upload is duplicated.
 The CPU reference renderer explicitly rejects GPU-only images without CPU pixels.
 
-`quasar-render-2d/assets` provides the optional `PngLoader` and an `Asset`
-implementation for `Image`. This reuses the bounded PNG decoder and the mounted
+`quasar-render-2d/assets` provides the optional `ImageLoader` and an `Asset`
+implementation for `Image`. This reuses the bounded PNG decoder (and, with the feature `pictures`, reads what
+`quasar-pictures` reads) and the mounted
 asset service's cache, dependency metadata, async loading and invalidation model.
 Source and decoded pixels each have a 64 MiB limit. It adds no dependency unless
 selected. Tilequest now loads its atlas through this service and builds preloaded

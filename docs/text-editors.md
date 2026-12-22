@@ -2,14 +2,15 @@
 
 A code editor, a notes program, an in-game console or a tool with a script box
 needs the same parts: text that can be edited, colours, help from a language
-server, a terminal. Quasar has each as its own crate. None of them draws or
-needs a window, so they also work in a command-line program or a test, and a
-script or an AI agent can do everything a person can. The
+server, a terminal. Quasar has each as its own crate. None of them needs a
+window, so they also work in a test, and all but the view in a command-line
+program. A script or an AI agent can do everything a person can. The
 [Quasar editor](editor.md#writing-the-games-code) is built from them.
 
 | You want | Use |
 |---|---|
 | Text with undo, several cursors, search and folding | [`quasar-document`](#editing-text) |
+| To show that text and edit it by mouse and keyboard | [`quasar-text-view`](#showing-the-text) |
 | Syntax colours | [`quasar-syntax`](#colours) |
 | Completion, errors, go to definition | [`quasar-lsp`](#language-servers) |
 | A shell or another program in a terminal | [`quasar-terminal`](#terminals) |
@@ -46,6 +47,59 @@ edits after it, and `map_since(version)` moves a remembered place, such as a
 bookmark, along with them. `Folds` and `WrapCache` do this for folded regions and
 wrapped lines.
 
+## Showing the text
+
+`TextView` lays out the part of the text that is on screen, in any font and
+script, and says what to draw. Files of 100 MB scroll and take typing without a
+hitch.
+
+```rust
+use quasar_text::{FontStack, TextStyle};
+use quasar_text_view::{Decorations, TextView, ViewColors, ViewOptions};
+
+let mut stack = FontStack::new();
+stack.add_bytes("My Mono", std::fs::read("assets/mono.ttf")?);
+let fonts = Arc::new(Mutex::new(stack.build("en-US")?));
+
+let mut view = TextView::new(fonts.clone(), TextStyle::new(14.0).with_family("My Mono"))?;
+view.set_options(ViewOptions { wrap: true, ..Default::default() });
+
+// Commands go through the view, so that Down goes a row down on screen:
+view.run(&mut editor, command);
+
+// The pointer, in pixels from the view's corner:
+view.press(&mut editor, point, clicks, shift, alt);
+view.drag(&mut editor, point);
+view.release();
+view.glide_by([0.0, 60.0]); // the wheel, smoothly
+
+// Each frame:
+view.set_size([width, height]);
+let scrolling = view.update(&editor, dt); // true: draw another frame
+let paint = view.paint(&editor, [x, y], &ViewColors::DARK, &Decorations::default());
+```
+
+`paint` is a list of rectangles and glyphs. With feature `render-2d`,
+`TextViewPainter` draws it on a `quasar-render-2d` canvas; clip the canvas to the
+view first.
+
+`Decorations` adds syntax colours, search results, underlines and marks beside the
+line numbers. Folding is on the view: people click the marks, and code calls
+`toggle_fold`, `fold_all` and `unfold_all`.
+
+For Chinese, Japanese, Korean and other input methods, call
+`GameWindow::set_ime_area` each frame with `view.ime_area(&editor)` (moved to
+where the view is in the window), and `view.set_preedit` with the text being
+composed (`UiInput::preedit`). For the text fields of `quasar-ui`, `Ui::focused_text`
+gives the area.
+
+In a `quasar-ui` interface, draw the view in a `Widget::Custom` cell. With feature
+`ui`, `view.access_text` gives `Ui::set_access_text` what a screen reader should
+read, and `view.select_places` follows what the person selects there.
+
+Lines of more than 10,000 bytes are laid out on a grid of equal cells, left to
+right.
+
 ## Colours
 
 ```rust
@@ -55,13 +109,16 @@ let mut colours = Highlights::new(Language::for_path(path));
 
 // Each frame, with the lines on screen:
 colours.update(editor.document(), &[first..last]);
-for line in first..last {
-    for span in colours.line(line).unwrap_or_default().iter() {
-        // Draw bytes span.start..span.end of the line in the colour
-        // your theme has for span.token.
-    }
-}
+let of_line = |line| {
+    let spans = colours.line(line).unwrap_or_default();
+    let coloured = |s: &Span| (s.start as usize..s.end as usize, theme(s.token));
+    spans.iter().map(coloured).collect()
+};
+let decorations = Decorations { text: Some(&of_line), ..Default::default() };
 ```
+
+`theme` is your own: a colour for each `Token`. `view.shown_ranges(document)` gives
+the lines on screen for `update`.
 
 For files of many megabytes, share one `HighlightWorker` between all texts and
 use `Highlights::with_worker`. The work then happens on its thread, which wakes the
@@ -125,15 +182,21 @@ has the rest.
 ## Other programs
 
 ```rust
+use quasar_process::Run;
 use std::process::Command;
 
-let mut child = quasar_process::prepare(&mut Command::new("make")).spawn()?;
-// To give up: ends it and everything it started.
-quasar_process::stop(&mut child, Duration::from_secs(1));
+let mut rustfmt = Command::new("rustfmt");
+rustfmt.args(["--emit", "stdout"]);
+let done = Run::new(rustfmt)
+    .input(document.text())
+    .time_limit(Duration::from_secs(10))
+    .run()?;
 ```
 
-`find_program` finds a program without ever running one from the folder that
-happens to be open.
+Live output, cancelling and the rest are in
+[Running other programs](desktop-programs.md#running-other-programs), and
+[Saving the person's files](desktop-programs.md#saving-the-persons-files) is
+about writing the text back.
 
 All of this runs on Linux, and compiles for Windows and macOS, where it has not
 been run yet.

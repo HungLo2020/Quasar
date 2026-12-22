@@ -1,7 +1,7 @@
 //! The built-in part `objects`: meshes, models and text.
 use super::models::{self, Models};
 use super::{SceneModel, SeeThrough, StandardFrame, StandardPart, Step, StepContext};
-use crate::pipeline::read_png;
+use crate::pipeline::read_picture;
 use quasar_components::render::Shape;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4 as GMat4, Vec3};
@@ -61,7 +61,7 @@ impl Pictures {
             None => {}
         }
         let own = format!("{path}: ");
-        let loaded = read_png(&self.root.join(path)).and_then(|(w, h, rgba)| {
+        let loaded = read_picture(&self.root.join(path)).and_then(|(w, h, rgba)| {
             Image::new(gpu, path, (w, h), &rgba).map_err(|e| own.clone() + &e.to_string())
         });
         self.problems.retain(|p| !p.starts_with(&own));
@@ -377,7 +377,7 @@ impl Objects {
             return;
         }
         let file = self.root.join(path);
-        let read = read_png(&file).map_err(|e| {
+        let read = read_picture(&file).map_err(|e| {
             let full = format!("{}: ", file.display());
             e.strip_prefix(&full).unwrap_or(&e).to_owned()
         });

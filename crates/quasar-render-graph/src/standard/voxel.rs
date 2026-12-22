@@ -1,6 +1,6 @@
 //! The built-in part `voxels`: block worlds (feature `voxel`).
 use super::{SceneView, SeeThrough, StandardPart, Step, StepContext};
-use crate::pipeline::read_png;
+use crate::pipeline::read_picture;
 use crate::runtime::Extracted;
 use quasar_components::{DrawnTransforms, GlobalTransform, InLevel, ViewedLevel};
 use quasar_ecs::prelude::*;
@@ -358,7 +358,7 @@ fn materials(
                     Err("a block's picture is not square".to_owned())
                 }
             }
-            TileImage::File(path) => match read_png(&root.join(path)) {
+            TileImage::File(path) => match read_picture(&root.join(path)) {
                 Ok((w, h, _)) if w != h => Err(format!("{path}: {w} by {h} is not square")),
                 Ok((w, _, rgba)) => Ok((w, rgba)),
                 Err(e) => Err(e),

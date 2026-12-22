@@ -23,7 +23,7 @@ gles = ["gal", "vulkanic-gal?/gles"]
 # 2D and 3D; a game that needs one builds faster with `physics-2d` or
 # `physics-3d`.
 # Everything (renderers with their default native backends).
-full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "document", "syntax", "syntax-grammars", "lsp", "terminal", "process", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "navigation", "text", "ui", "game-ui", "audio", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "liquid", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "saves", "components", "systems", "world", "voxel-world", "brush", "bridge", "render-graph", "render", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test"]
+full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "jpeg", "webp", "gif", "bmp", "document", "syntax", "syntax-grammars", "lsp", "terminal", "process", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "navigation", "text", "text-view", "ui", "game-ui", "audio", "mp3", "flac", "aac", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "liquid", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "saves", "components", "systems", "world", "voxel-world", "brush", "bridge", "render-graph", "render", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test"]
 core = ["dep:quasar-core"]
 math = ["dep:quasar-math"]
 input = ["dep:quasar-input"]
@@ -36,6 +36,11 @@ storage = ["dep:quasar-storage"]
 desktop-services = ["dep:quasar-desktop"]
 icons = ["dep:quasar-icons", "quasar-ui?/icons"]
 pictures = ["dep:quasar-pictures", "quasar-ui?/pictures-gpu"]
+# More picture formats than PNG, for `pictures` and everything a game draws.
+jpeg = ["pictures", "quasar-render-2d?/pictures", "quasar-render-graph?/pictures", "quasar-systems?/pictures", "quasar-editor?/pictures"]
+webp = ["jpeg", "quasar-pictures/webp"]
+gif = ["jpeg", "quasar-pictures/gif"]
+bmp = ["jpeg", "quasar-pictures/bmp"]
 document = ["dep:quasar-document"]
 syntax = ["dep:quasar-syntax"]
 # Colours for about 200 more languages.
@@ -58,12 +63,17 @@ liquid = ["dep:quasar-liquid", "quasar-voxel?/liquid"]
 navigation = ["nav", "systems", "quasar-systems/navigation"]
 text = ["dep:quasar-text"]
 system-fonts = ["text", "quasar-text/system-fonts"]
-ui = ["dep:quasar-ui"]
+text-view = ["document", "text", "dep:quasar-text-view"]
+ui = ["dep:quasar-ui", "quasar-text-view?/ui"]
 # Pieces that preview, snap and are placed. Needs `physics-2d` or `physics-3d` too.
 building = ["systems", "scene", "quasar-systems/building"]
 # The on-screen UI components (`UiPanel`, `UiButton`...).
 game-ui = ["ui", "systems", "quasar-systems/ui"]
 audio = ["dep:quasar-audio"]
+# More sound formats than WAV and Ogg Vorbis.
+mp3 = ["audio", "quasar-audio/mp3"]
+flac = ["audio", "quasar-audio/flac"]
+aac = ["audio", "quasar-audio/aac"]
 # The Sound component.
 sound = ["audio", "systems", "quasar-systems/sound-device"]
 net = ["dep:quasar-net"]
@@ -71,7 +81,7 @@ gal = ["dep:vulkanic-gal"]
 frame = ["dep:quasar-frame"]
 # PNG encoding for frames (`quasar::frame::Image::write_png`).
 png = ["frame", "quasar-frame?/png"]
-render-2d = ["dep:quasar-render-2d"]
+render-2d = ["dep:quasar-render-2d", "quasar-text-view?/render-2d"]
 render-3d = ["dep:quasar-render-3d"]
 # Sprite sheets and their animations. `render` includes it.
 sprites = ["systems", "quasar-systems/sprites"]
@@ -139,6 +149,7 @@ quasar-animation = { path = "../quasar-animation", optional = true }
 quasar-liquid = { path = "../quasar-liquid", optional = true }
 quasar-nav = { path = "../quasar-nav", optional = true }
 quasar-text = { path = "../quasar-text", optional = true }
+quasar-text-view = { path = "../quasar-text-view", optional = true }
 quasar-ui = { path = "../quasar-ui", optional = true }
 quasar-audio = { path = "../quasar-audio", optional = true }
 quasar-net = { path = "../quasar-net", optional = true }

@@ -2,6 +2,8 @@
 
 Running other programs safely.
 
+- `Run` runs a program to its end: input, output line by line as it comes, a time
+  limit, and a way to cancel.
 - `prepare` readies a `std::process::Command`: it gets a clean environment and a
   process group of its own.
 - `stop` ends it together with everything it started. It is asked first, then
@@ -20,9 +22,17 @@ Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is
 the `process` feature (`quasar::process`).
 
 ```rust,no_run
+use quasar_process::Run;
 use std::{process::Command, time::Duration};
 
-let mut child = quasar_process::prepare(&mut Command::new("make")).spawn()?;
+let done = Run::new(Command::new("make"))
+    .on_line(|_stream, line| println!("{line}"))
+    .time_limit(Duration::from_secs(60))
+    .run()?;
+println!("make {done}"); // "make ended with exit status: 0"
+
+// Or by hand, for a program that keeps running:
+let mut child = quasar_process::prepare(&mut Command::new("server")).spawn()?;
 quasar_process::stop(&mut child, Duration::from_secs(1));
 # Ok::<(), std::io::Error>(())
 ```

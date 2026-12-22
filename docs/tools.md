@@ -67,6 +67,7 @@ language of `quasar-test` input scripts:
 | `mousedown Left`, `mouseup Left`, `click Left` | mouse buttons |
 | `cursor 400 300`, `cursorleave`, `motion 12 -4`, `scroll 0 1` | pointer position, raw motion, wheel |
 | `text hello` | typed text |
+| `hoverfile /a.txt`, `filesleave`, `dropfile /a.txt` | files dragged onto the window |
 | `padpress south`, `padrelease south`, `padaxis left_stick_x 0.5` | gamepad |
 | `releaseall` | lets everything go |
 

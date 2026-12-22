@@ -49,7 +49,7 @@ scene components of `quasar-components` with no game code:
 | `Camera` | the view: `Projection::Perspective { fov_y, near, far }` or `Orthographic { height, near, far }`, a clear colour and the `ambient` light; the active camera with the lowest `order` wins |
 | `Mesh` | `shape`: `Cube`, `Sphere`, `Cylinder`, `Plane`, `Quad` or `Model("models/ship.glb")` (glTF under the asset root, with or without a skeleton); `color`, optional `texture` (PNG), `emissive`, `unlit`, `shadows` |
 | `Animation` | plays a clip of the entity's model or sprite sheet |
-| `Sprite` | a PNG or a frame of a [sprite sheet](components.md#sprite-sheets) on a card of `size`, with `tint`, `layer` and flips |
+| `Sprite` | a picture ([formats](components.md#picture-and-sound-formats)) or a frame of a [sprite sheet](components.md#sprite-sheets) on a card of `size`, with `tint`, `layer` and flips |
 | `TileMap` | a [tile map](components.md#tile-maps), its layers among the sprites, and its liquids in front of them |
 | `Lighting2d`, `Light2d`, `BlocksLight` | [light and darkness in 2D](tile-worlds.md#light-and-darkness) |
 | `VoxelWorld` | a [block world](block-worlds.md), with `VoxelOutline`s (feature `voxel`) |

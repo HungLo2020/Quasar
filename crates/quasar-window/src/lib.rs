@@ -33,10 +33,14 @@ pub mod access;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
 pub mod cursor;
+mod files;
+mod front;
 mod fullscreen;
 mod icon;
 pub mod input;
 mod placement;
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+mod wayland;
 #[cfg(all(target_os = "linux", feature = "x11"))]
 mod x11_keymap;
 #[cfg(feature = "accesskit")]
@@ -534,12 +538,17 @@ pub struct GameWindow {
     capture: std::cell::Cell<CursorCapture>,
     /// The pointer shape last set (so setting the same one is free).
     cursor_shape: std::cell::Cell<CursorShape>,
+    ime_area: std::cell::Cell<Option<[f32; 4]>>,
     fullscreen_mode: std::cell::Cell<FullscreenMode>,
     windowed_geometry: std::cell::Cell<Option<WindowedGeometry>>,
     /// X11: the connection that reads the keymap and reports XKB group
     /// changes, opened on the first refresh.
     #[cfg(all(target_os = "linux", feature = "x11"))]
     keymap: Option<x11_keymap::X11Keymap>,
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    wayland: Option<wayland::Wayland>,
+    /// Files another program is dragging over the window.
+    file_drag: Option<files::FileDrag>,
     #[cfg(feature = "diagnostics")]
     diagnostics: Option<Diagnostics>,
     #[cfg(feature = "accesskit")]
@@ -662,10 +671,27 @@ impl GameWindow {
             use winit::platform::windows::WindowAttributesExtWindows;
             WindowAttributesExtWindows::with_class_name(attributes, config.application_id.clone())
         };
+        // The token of the click that started the program ends the desktop's
+        // "starting" sign and lets the first window take the focus.
+        #[cfg(target_os = "linux")]
+        let attributes = {
+            use winit::platform::startup_notify::{
+                EventLoopExtStartupNotify, WindowAttributesExtStartupNotify,
+            };
+            static USED: std::sync::Once = std::sync::Once::new();
+            let mut token = None;
+            USED.call_once(|| token = event_loop.read_token_from_env());
+            match token {
+                Some(token) => attributes.with_activation_token(token),
+                None => attributes,
+            }
+        };
         let platform = fullscreen::detect_platform(event_loop);
         let window = Arc::new(event_loop.create_window(attributes)?);
         #[cfg(feature = "accesskit")]
         let screen_reader = access::ScreenReader::new(event_loop, &window);
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        let wayland = wayland::Wayland::attach(&window);
         let mut desktop_manager = DesktopManager::new(&window, desktop)?;
         let size = window.inner_size();
         let mut desktop_size = None;
@@ -697,10 +723,14 @@ impl GameWindow {
             platform,
             capture: std::cell::Cell::new(CursorCapture::None),
             cursor_shape: std::cell::Cell::new(CursorShape::Default),
+            ime_area: std::cell::Cell::new(None),
             fullscreen_mode: std::cell::Cell::new(fullscreen_mode),
             windowed_geometry: std::cell::Cell::new(None),
             #[cfg(all(target_os = "linux", feature = "x11"))]
             keymap: None,
+            file_drag: None,
+            #[cfg(all(target_os = "linux", feature = "wayland"))]
+            wayland,
             #[cfg(feature = "diagnostics")]
             diagnostics: None,
             #[cfg(feature = "accesskit")]
@@ -1005,6 +1035,45 @@ impl GameWindow {
     /// graphics initialization or after a caller-owned resize request.
     pub fn sync_desktop(&mut self) {
         self.reconcile_desktop();
+        self.follow_files();
+    }
+
+    /// Whether files from another program are held over the window. The
+    /// system sends no events for their movement, so keep running frames
+    /// while this is true, and call [`Self::follow_files`] in each.
+    pub fn files_over(&self) -> bool {
+        !self.input.hovered_files().is_empty()
+    }
+
+    /// Moves the cursor in [`Self::input`] to where files are held over the
+    /// window, and on Wayland collects the files themselves. The runner of
+    /// `quasar-app` calls it through [`Self::sync_desktop`].
+    pub fn follow_files(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        if let Some(wayland) = &mut self.wayland {
+            wayland.follow_files(self.window.scale_factor(), &mut self.input);
+            return;
+        }
+        if !self.files_over() {
+            self.file_drag = None;
+        } else if let Some(drag) = &self.file_drag {
+            drag.follow(&self.window, &mut self.input);
+        }
+    }
+
+    /// Un-minimizes the window and brings it to the front, for a program
+    /// whose second launch handed its files to this one. `token` is what the
+    /// desktop gave that launch (`XDG_ACTIVATION_TOKEN` or
+    /// `DESKTOP_STARTUP_ID`); it proves the person asked. A desktop that
+    /// refuses marks the window in its task bar instead.
+    pub fn bring_forward(&self, token: Option<&str>) {
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        if let (Some(wayland), Some(token)) = (&self.wayland, token)
+            && wayland.activate(token)
+        {
+            return;
+        }
+        front::bring(&self.window, token);
     }
 
     fn reconcile_desktop(&mut self) {
@@ -1089,6 +1158,28 @@ impl GameWindow {
         self.cursor_shape.get()
     }
 
+    /// Says where text is being typed, as `[x, y, width, height]` in
+    /// physical pixels, or `None` when nowhere. While it is set, input
+    /// methods (for Chinese, Japanese, dead keys and more) work, with their
+    /// window beside that place. What is being composed is in the input's
+    /// `preedit`, and finished text comes like typed text. Call it every
+    /// frame; the same place again costs nothing.
+    pub fn set_ime_area(&self, area: Option<[f32; 4]>) {
+        let before = self.ime_area.replace(area);
+        if before == area {
+            return;
+        }
+        if before.is_some() != area.is_some() {
+            self.window.set_ime_allowed(area.is_some());
+        }
+        if let Some([x, y, width, height]) = area {
+            self.window.set_ime_cursor_area(
+                winit::dpi::PhysicalPosition::new(x, y),
+                winit::dpi::PhysicalSize::new(width.max(1.0), height.max(1.0)),
+            );
+        }
+    }
+
     /// The active cursor capture mode.
     pub fn cursor_capture(&self) -> CursorCapture {
         self.capture.get()
@@ -1110,6 +1201,7 @@ impl GameWindow {
     }
 
     pub fn process(&mut self, event: &WindowEvent) -> WindowUpdate {
+        files::before_event(&mut self.file_drag, &self.window, &mut self.input, event);
         #[cfg(feature = "accesskit")]
         self.screen_reader.process_event(&self.window, event);
         input::process_window_event(&mut self.input, event);

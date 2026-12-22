@@ -37,6 +37,12 @@ pub struct TextStyle {
     pub italic: bool,
     pub align: TextAlign,
     pub wrap: TextWrap,
+    /// Spaces between tab stops.
+    pub tab_width: u16,
+    /// Puts text on a grid of cells this many pixels wide, as terminals and
+    /// code editors do: monospaced glyphs are scaled to fill one cell (or
+    /// two), and every advance is a whole number of cells.
+    pub cell: Option<f32>,
 }
 
 impl TextStyle {
@@ -49,6 +55,8 @@ impl TextStyle {
             italic: false,
             align: TextAlign::Start,
             wrap: TextWrap::None,
+            tab_width: 8,
+            cell: None,
         }
     }
 
@@ -87,6 +95,18 @@ impl TextStyle {
         self
     }
 
+    /// Spaces between tab stops (0 counts as 1).
+    pub fn with_tab_width(mut self, spaces: u16) -> Self {
+        self.tab_width = spaces.max(1);
+        self
+    }
+
+    /// Puts the text on a grid of cells (see [`Self::cell`]).
+    pub fn with_cell(mut self, width: Option<f32>) -> Self {
+        self.cell = width;
+        self
+    }
+
     pub(crate) fn validate(&self) -> crate::TextResult<()> {
         if !self.size.is_finite() || self.size < 1.0 || self.size > 1024.0 {
             return Err(crate::TextError::InvalidStyle(format!(
@@ -98,6 +118,13 @@ impl TextStyle {
             return Err(crate::TextError::InvalidStyle(format!(
                 "line height must be finite and at least half the font size, got {}",
                 self.line_height
+            )));
+        }
+        if let Some(cell) = self.cell
+            && !(cell.is_finite() && cell >= 1.0)
+        {
+            return Err(crate::TextError::InvalidStyle(format!(
+                "a cell must be at least one pixel wide, got {cell}"
             )));
         }
         Ok(())
@@ -112,6 +139,8 @@ impl TextStyle {
             italic: self.italic,
             align: self.align,
             wrap: self.wrap,
+            tab_width: self.tab_width,
+            cell_bits: self.cell.map(f32::to_bits),
         }
     }
 }
@@ -131,4 +160,6 @@ pub(crate) struct StyleKey {
     pub italic: bool,
     pub align: TextAlign,
     pub wrap: TextWrap,
+    pub tab_width: u16,
+    pub cell_bits: Option<u32>,
 }
