@@ -134,6 +134,9 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
 | `Select` | One-of-many choice with a chevron; a click or Enter opens a drop-down of its options (mouse, arrows, Enter, Escape) → `Changed(UInt)`; `Ui::open_select`, `set_open_select`, `select_option_rect` | yes |
 | `Tabs` | One-of-many tab row → `Changed(UInt)` | yes |
 | `TextInput` | Committed text, cursor/anchor, max length, password | yes |
+| `NumberInput` | A number to type or step, kept within limits (see [Number boxes](#number-boxes)) → `Changed(Number)` | yes |
+| `TextArea` | Text of several lines with wrapping and scrolling (see [Text editing](#text-editing)) | yes |
+| `Section` | A heading that opens and closes the panel under it (see [Sections](#sections)) → `Changed(Bool)` | yes |
 | `Progress` | Read-only bounded bar | no |
 | `Image` | Texture id, optional source rect, size | no |
 | `List` | Selectable rows that fill the list's height, scroll with the wheel and keep the keyboard selection in view; `Ui::list_scroll`, `set_list_scroll`, `scroll_list_to`, `list_at_end` | yes |
@@ -223,7 +226,51 @@ geometry.
   becomes a binding string. This mirrors MicroMages/Jackal rebind flows without
   putting key encoding in the UI crate.
 
+### Shortened text
+
+`Widget::shortened_label(text, style, lines)` (`LabelWrap::Shorten`) shows at
+most `lines` lines and ends in "…" when text is left over. `List` rows shorten
+the same way. For text a game draws itself, `shorten_text` and `shorten_lines`
+return the cut text.
+
+### Reflowing grids
+
+`PanelLayout::AutoGrid { min_width, gap }` puts as many equal columns of at
+least `min_width` as fit, so cards move to new rows when the window resizes.
+
+### Number boxes
+
+`Widget::NumberInput` has a label, a value, `min`, `max`, `step` and the digits
+it shows after the point.
+
+- Up and Down step it, PageUp and PageDown step ten times. The two buttons step
+  too, and repeat while held.
+- Typing edits the text. Enter or moving focus away takes it, limited to `min`
+  and `max`. Escape, or text that is no number, leaves the value as it was.
+- `Changed` with `UiValue::Number` is sent when the value changes, not for each
+  key. `Ui::number` and `Ui::set_number` read and set it.
+
+### Sections
+
+`Ui::add_section(parent, title, open, body, item)` adds a heading and the panel
+it opens and closes, and returns both. A click or Enter toggles it, Right opens
+and Left closes. `Ui::set_section_open` does it from code.
+
+### Sleeping between changes
+
+`Ui::next_change()` says how many seconds until the UI looks different with no
+input: 0 while a hover fades, the time to the next caret blink or tooltip, or
+`None` when it is still. A program that sleeps
+([Desktop programs](app-runner.md#desktop-programs)) passes it to
+`AppContext::wake_after`.
+
 ## Text editing
+
+`TextArea` is a box of several lines for notes and messages. It wraps at its
+width, scrolls with the wheel and the caret, and draws only the lines in view.
+Enter breaks the line, Ctrl+Enter sends `Submitted`, and Tab moves on. Up and
+Down go by the lines on screen; Ctrl+Home and Ctrl+End reach the ends. It has no
+undo and no syntax colours, so it is not a code editor.
 
 `TextInput` supports committed text, cursor and anchor selection, insertion,
 backspace/delete, home/end and shift-selection. Committed text arrives as a

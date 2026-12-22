@@ -51,10 +51,14 @@ mod line;
 mod locale;
 mod math;
 pub mod menu;
+mod number;
 mod paint;
 mod pointer;
 pub mod property;
+mod section;
+mod shorten;
 mod sprite;
+mod text_area;
 mod theme;
 pub mod tree;
 mod ui;
@@ -78,6 +82,7 @@ pub use pointer::{
     ActiveTooltip, ButtonState, Clipboard, CursorHint, DoubleClick, DragPayload, DragState,
     DropTarget, FnClipboard, MemoryClipboard, Modifiers, PointerButton, Tooltip, TooltipPlacement,
 };
+pub use shorten::{shorten_lines, shorten_text};
 pub use sprite::{SliceMode, SlicePiece, SpriteSlice, SpriteStyle, ThemeSprites, nine_slice};
 pub use theme::{Color, TextStyle, Theme};
 pub use ui::{

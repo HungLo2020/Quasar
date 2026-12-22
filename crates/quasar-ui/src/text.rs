@@ -286,7 +286,7 @@ mod gpu {
                 if !node.visible {
                     continue;
                 }
-                for (text, style, size) in self.texts(ui, node, scale) {
+                for (text, style, size) in self.texts(ui, node, entry, scale) {
                     let format = self.measure.styles().format(style, size);
                     let mut engine = self.engine.borrow_mut();
                     if let Ok(layout) = engine.layout(&text, &format, None) {
@@ -319,7 +319,9 @@ mod gpu {
                     let size = ui.text_size(node, *style) * scale;
                     let limit = match wrap {
                         crate::LabelWrap::None => f32::INFINITY,
-                        crate::LabelWrap::Word => entry.rect.width,
+                        crate::LabelWrap::Word | crate::LabelWrap::Shorten { .. } => {
+                            entry.rect.width
+                        }
                     };
                     let rich = ui.rich_layout(node, &self.measure, limit, scale);
                     for item in &rich.items {
@@ -408,6 +410,8 @@ mod gpu {
                 } => {
                     let size = ui.text_size(node, *style) * scale;
                     let layout = match wrap {
+                        // Drawn line by line, like the other cut text.
+                        crate::LabelWrap::Shorten { .. } => return false,
                         crate::LabelWrap::None => self.layout(ui.resolve_text(text), *style, size),
                         crate::LabelWrap::Word => self.measure.wrapped_layout(
                             ui.resolve_text(text),
@@ -769,9 +773,14 @@ mod gpu {
                         if index == *selected {
                             canvas.rect(row_rect, render_color(theme.selection));
                         }
-                        if let Some(layout) =
-                            self.layout(ui.resolve_text(item), TextStyle::Body, font)
-                        {
+                        let shown = crate::shorten_text(
+                            &self.measure,
+                            ui.resolve_text(item),
+                            TextStyle::Body,
+                            font,
+                            rect.width - padding * 2.0,
+                        );
+                        if let Some(layout) = self.layout(&shown, TextStyle::Body, font) {
                             let y = rect.y
                                 + (index - *scroll) as f32 * row
                                 + (row - layout.height()).max(0.0) * 0.5;
@@ -818,10 +827,36 @@ mod gpu {
             }
         }
 
-        fn texts(&self, ui: &Ui, node: &UiNode, scale: f32) -> Vec<(String, TextStyle, f32)> {
+        fn texts(
+            &self,
+            ui: &Ui,
+            node: &UiNode,
+            entry: &LayoutEntry,
+            scale: f32,
+        ) -> Vec<(String, TextStyle, f32)> {
             let font = ui.text_size(node, TextStyle::Body) * scale;
             let small = ui.text_size(node, TextStyle::Small) * scale;
             match &node.widget {
+                Widget::Label {
+                    wrap: crate::LabelWrap::Shorten { .. },
+                    ..
+                }
+                | Widget::NumberInput { .. }
+                | Widget::TextArea { .. }
+                | Widget::Section { .. } => {
+                    // Exactly the runs that will be painted.
+                    let mut commands = Vec::new();
+                    ui.paint_widget(node, entry, &self.measure, &mut commands);
+                    commands
+                        .into_iter()
+                        .filter_map(|command| match command {
+                            crate::PaintCommand::Text {
+                                text, size, style, ..
+                            } => Some((text, style, size)),
+                            _ => None,
+                        })
+                        .collect()
+                }
                 Widget::Label { text, style, .. } => vec![(
                     ui.resolve_text(text).to_owned(),
                     *style,
@@ -888,10 +923,17 @@ mod gpu {
                 Widget::Progress { label, .. } => {
                     vec![(ui.resolve_text(label).to_owned(), TextStyle::Small, small)]
                 }
-                Widget::List { items, .. } => items
-                    .iter()
-                    .map(|item| (ui.resolve_text(item).to_owned(), TextStyle::Body, font))
-                    .collect(),
+                Widget::List { items, .. } => {
+                    let room = entry.rect.width - ui.theme().padding * scale * 2.0;
+                    let shown = |item| {
+                        let text = ui.resolve_text(item);
+                        crate::shorten_text(&self.measure, text, TextStyle::Body, font, room)
+                    };
+                    items
+                        .iter()
+                        .map(|item| (shown(item), TextStyle::Body, font))
+                        .collect()
+                }
                 Widget::Binding { label, value, .. } => vec![
                     (ui.resolve_text(label).to_owned(), TextStyle::Body, font),
                     (value.clone(), TextStyle::Body, font),

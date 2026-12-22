@@ -117,6 +117,9 @@ game semantics.
 | `Image` | Texture id + source rect + size | no |
 | `List` | Selectable rows that fill the list's height, scroll with the wheel and keep the keyboard selection in view (`Ui::list_scroll`, `scroll_list_to`, `list_at_end`) | yes |
 | `VirtualList` | Thousands of fixed-height rows; paints only the rows in view, as slots the game fills | yes |
+| `NumberInput` | A number to type or step with keys and buttons, kept within limits | yes |
+| `TextArea` | Text of several lines: wraps, scrolls, selects, copies and pastes | yes |
+| `Section` | A heading that opens and closes the panel under it (`Ui::add_section`) | yes |
 | `RichText` | Words, key caps and inline images in wrapped rows | no |
 | `Custom` | A cell the game paints itself, with layout, clipping, hit tests and pointer events | when `focusable` |
 | `Binding` | Rebindable action label/value row | yes |
