@@ -71,7 +71,8 @@
 
 pub use quasar_components::voxel::*;
 pub use quasar_voxel_world::live::{
-    BlockSet, CellLight, ChunkState, MeshFeed, VoxelChanges, VoxelSetup, Voxels, VoxelsConfig,
+    BlockSet, CellLight, ChunkState, FarGround, MeshFeed, VoxelChanges, VoxelSetup, Voxels,
+    VoxelsConfig,
 };
 
 use quasar_components::render::{Camera, PreviewEye};
@@ -82,7 +83,8 @@ use quasar_reflect::TypeRegistry;
 use quasar_runtime::{
     App, Clock, EngineJobs, Extract, Plugin, TickDeadline, TickEnd, TimeSource, WindowState,
 };
-use quasar_voxel::{ChannelId, Chunk, ChunkLayout, Cube16, Schema, VoxelSource};
+use quasar_voxel::{ChannelId, Chunk, ChunkLayout, Cube16, Face, Schema, VoxelSource};
+use quasar_voxel_mesh::{Column, ColumnSampler};
 use quasar_voxel_world::live::{EDGE, Viewer};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -117,6 +119,7 @@ impl Plugin for VoxelPlugin {
             .init_resource::<VoxelTerrains>()
             .init_resource::<VoxelLoading>()
             .add_systems(TickEnd, load.in_set(VoxelSystems::Load))
+            .add_systems(LoadNow, load.in_set(VoxelSystems::Load))
             .add_systems(
                 Extract,
                 (
@@ -130,8 +133,25 @@ impl Plugin for VoxelPlugin {
             .register_component::<VoxelWorld>()
             .with_default::<VoxelWorld>()
             .register_component::<VoxelViewer>()
-            .with_default::<VoxelViewer>();
+            .with_default::<VoxelViewer>()
+            .register_component::<VoxelOutline>()
+            .with_default::<VoxelOutline>();
     }
+}
+
+/// Loads everything around the viewers, for [`load_now`].
+#[derive(ScheduleLabel, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct LoadNow;
+
+/// Starts the block worlds in `world` and loads everything around the
+/// viewers, waiting for it: behind a loading screen, or before the first
+/// tick of a server or a test.
+pub fn load_now(world: &mut World) {
+    quasar_components::propagate_transforms(world);
+    let mut loading = world.resource_mut::<VoxelLoading>();
+    let before = std::mem::replace(&mut *loading, VoxelLoading::Wait);
+    world.run_schedule(LoadNow);
+    world.insert_resource(before);
 }
 
 /// Whether a tick waits for terrain (a resource).
@@ -166,7 +186,9 @@ impl Default for VoxelTerrains {
 
 impl VoxelTerrains {
     /// Adds a kind, or replaces it. `build` gets a setup with the world's
-    /// blocks and nothing in it.
+    /// blocks and nothing in it. For a [`VoxelWorld`] without a block file
+    /// it has only air: `build` then brings the blocks, with a
+    /// [`VoxelSetup::new`] of its own.
     pub fn add(
         &mut self,
         name: impl Into<String>,
@@ -228,16 +250,16 @@ fn start(
     pool: Option<&EngineJobs>,
     wait: bool,
 ) -> Result<Voxels, String> {
-    if world.blocks.is_empty() {
-        return Err("the voxel world has no block file".into());
-    }
     let read = |file: &str| {
         let path = root.join(file);
         std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
     };
     let of = |file: &str, e: String| format!("{file}: {e}");
-    let text = read(&world.blocks)?;
-    let blocks = BlockSet::from_toml(&text).map_err(|e| of(&world.blocks, e))?;
+    let blocks = if world.blocks.is_empty() {
+        BlockSet::new()
+    } else {
+        BlockSet::from_toml(&read(&world.blocks)?).map_err(|e| of(&world.blocks, e))?
+    };
     let build = terrains.0.get(&world.terrain).ok_or_else(|| {
         let known: Vec<_> = terrains.names().filter(|n| !n.is_empty()).collect();
         format!(
@@ -247,6 +269,9 @@ fn start(
         )
     })?;
     let mut setup = build(world, VoxelSetup::new(blocks))?;
+    if setup.blocks.is_empty() {
+        return Err("the voxel world has no block file, or no blocks in it".into());
+    }
     if setup.pool.is_none() {
         setup.pool = pool.map(|p| p.0.clone());
     }
@@ -357,14 +382,15 @@ fn load(
     };
     let viewers = watching(&watchers);
     for (entity, world, at, voxels, started, problem) in &mut worlds {
-        let file = root.0.join(&world.blocks);
+        let file = (!world.blocks.is_empty()).then(|| root.0.join(&world.blocks));
+        let modified = || file.as_deref().and_then(modified);
         let mut old = None;
         if let Some(mut started) = started {
             let mut fresh = !started.is_other(world);
             if fresh && !wait && started.looked.elapsed() > RETRY {
                 started.looked = Instant::now();
                 // It has a mistake in it, or was edited.
-                fresh = voxels.is_some() && modified(&file) == started.blocks;
+                fresh = voxels.is_some() && modified() == started.blocks;
             }
             if fresh {
                 if let Some(mut voxels) = voxels {
@@ -374,7 +400,7 @@ fn load(
             }
             old = voxels.map(|v| (v.changes(), started.from.changes == world.changes));
         }
-        let blocks = modified(&file);
+        let blocks = modified();
         let made = start(world, &root.0, &terrains, pool.as_deref(), wait).and_then(|mut new| {
             // What was built stays when the blocks or the ground change.
             if let Some((changes, true)) = old {
@@ -472,19 +498,39 @@ struct Ground {
     block: ChannelId<u16>,
     top: u16,
     below: u16,
+    /// The tiles on top of the first block and at its sides.
+    tiles: [u32; 2],
     /// `None` is flat.
     seed: Option<u64>,
 }
 
 fn ground(setup: VoxelSetup, seed: Option<u64>) -> Result<VoxelSetup, String> {
     let blocks = setup.blocks.len() as u16;
-    let source = Ground {
+    let top = 1.min(blocks - 1);
+    let tiles = setup.blocks.catalog.get(top).map(|b| b.materials);
+    let tiles = tiles.unwrap_or_default();
+    let source = Arc::new(Ground {
         block: setup.channels.block,
-        top: 1.min(blocks - 1),
+        top,
         below: 2.min(blocks - 1),
+        tiles: [Face::PosY, Face::PosX].map(|f| tiles[f as usize]),
         seed,
-    };
-    Ok(setup.with_source(source))
+    });
+    Ok(VoxelSetup {
+        source: Some(source.clone()),
+        far: Some(FarGround::Heights(source)),
+        ..setup
+    })
+}
+
+impl ColumnSampler for Ground {
+    fn sample(&self, x: i32, z: i32, step: i32) -> Column {
+        Column {
+            height: self.height(x + step / 2, z + step / 2) - 1,
+            top: self.tiles[0],
+            side: self.tiles[1],
+        }
+    }
 }
 
 /// How thick the layer of the first block is.

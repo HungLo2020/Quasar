@@ -48,6 +48,10 @@ pub struct VoxelWorld {
     pub height: u32,
     /// How far around the camera it is loaded, in chunks of 16 blocks.
     pub distance: u32,
+    /// How much of the ground beyond that is seen from afar, without trees
+    /// and buildings: 0 is none, and each step after that sees twice as
+    /// far. The terrain has to know what it looks like from there.
+    pub far: u32,
     /// Whether light comes from the sky.
     pub sky: bool,
     /// The strength of that light: less at night.
@@ -72,6 +76,7 @@ impl Default for VoxelWorld {
             bottom: -64,
             height: 192,
             distance: 8,
+            far: 0,
             sky: true,
             sky_brightness: 1.0,
             darkness: 0.06,
@@ -91,6 +96,18 @@ impl VoxelWorld {
         }
     }
 
+    /// How far one can see in it, in blocks: right for a camera's `far`, and
+    /// for where fog hides everything.
+    pub fn reach(&self) -> f32 {
+        let loaded = (self.distance as f32 + 1.0) * 16.0;
+        let far = match self.far.min(8) {
+            0 => 0.0,
+            // As far as the tiles of the coarsest step reach.
+            n => 32.0 * (1u32 << n) as f32,
+        };
+        loaded.max(far)
+    }
+
     /// With another kind of ground.
     pub fn with_terrain(mut self, terrain: impl Into<String>, seed: u64) -> Self {
         self.terrain = terrain.into();
@@ -108,4 +125,41 @@ impl VoxelWorld {
 pub struct VoxelViewer {
     /// In chunks of 16 blocks; 0 takes the world's own distance.
     pub distance: u32,
+}
+
+/// Lines around some blocks: the one the player looks at, or what a tool
+/// is about to change.
+///
+/// It belongs to the [`VoxelWorld`] on its entity, or on the one above it
+/// in the scene; without one there, to all of them.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoxelOutline {
+    /// The first and last block, both included.
+    pub from: [i32; 3],
+    pub to: [i32; 3],
+    /// Red, green, blue and alpha, 0 to 1. With an alpha of 0 it is not
+    /// drawn.
+    pub color: [f32; 4],
+}
+
+impl Default for VoxelOutline {
+    fn default() -> Self {
+        Self {
+            from: [0; 3],
+            to: [0; 3],
+            color: [0.02, 0.02, 0.02, 1.0],
+        }
+    }
+}
+
+impl VoxelOutline {
+    /// Around one block.
+    pub fn around(cell: [i32; 3]) -> Self {
+        Self {
+            from: cell,
+            to: cell,
+            ..Self::default()
+        }
+    }
 }

@@ -2,11 +2,13 @@
 #![cfg(feature = "voxel")]
 
 use quasar_components::render::{Camera, Light, LightKind, Mesh, Shape};
-use quasar_components::{AssetRoot, Transform};
+use quasar_components::{AssetRoot, Projection, ShaderPack, Transform};
 use quasar_math::{IVec3, Quat, Vec3};
-use quasar_render_graph::standard::{StandardParts, StandardRenderPlugin, screenshot};
+use quasar_render_graph::standard::{
+    StandardParts, StandardRenderPlugin, VoxelDrawing, screenshot,
+};
 use quasar_runtime::prelude::*;
-use quasar_systems::voxel::{VoxelWorld, Voxels, placed};
+use quasar_systems::voxel::{VoxelOutline, VoxelWorld, Voxels, placed};
 
 const SIZE: (u32, u32) = (320, 200);
 
@@ -280,4 +282,133 @@ fn a_missing_picture_is_told_and_shows_up_later() {
     let picture = game.picture();
     assert_eq!(picture.at(0.25, 0.75, 1.0), [0, 0, 255]);
     assert_eq!(picture.at(0.75, 0.25, 1.0), [255, 255, 0]);
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn the_ground_goes_on_beyond_the_loaded_chunks() {
+    let mut game = game(BLOCKS, false);
+    // Look out over it from above.
+    let world = game.app.world_mut();
+    let camera = world.query_filtered::<Entity, With<Camera>>().single(world);
+    world.entity_mut(camera.unwrap()).insert((
+        Transform::from_xyz(0.0, 20.0, 0.0),
+        Camera {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ambient: [1.0; 3],
+            projection: Projection::Perspective {
+                fov_y: 60.0,
+                near: 0.1,
+                far: 4000.0,
+            },
+            ..Camera::default()
+        },
+    ));
+    let mut world = world.get_mut::<VoxelWorld>(game.world).unwrap();
+    world.terrain = "flat".into();
+    let ground = |p: Picture| p.count(|c| c[0] > 0);
+    let near = ground(game.picture());
+    let set = |game: &mut Game, far| {
+        let world = game.app.world_mut();
+        world.get_mut::<VoxelWorld>(game.world).unwrap().far = far;
+    };
+    set(&mut game, 5);
+    let picture = game.picture();
+    let half = (SIZE.0 * SIZE.1 / 2) as usize;
+    let all = ground(picture);
+    assert!(near < half * 9 / 10, "{near} of {half}");
+    assert!(all > half * 19 / 20 && all <= half, "{all} of {half}");
+    let stats = VoxelDrawing::of(game.app.world_mut()).stats();
+    assert!(stats.far.tiles > 20 && stats.far.pending == 0, "{stats:?}");
+    set(&mut game, 0);
+    assert_eq!(ground(game.picture()), near);
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn outlines_go_around_blocks() {
+    let mut game = game(BLOCKS, false);
+    game.fill([-2, -2, 0], [1, 1, 0], "white");
+    let blue = |p: &Picture| p.count(|c| c == [0, 0, 255]);
+    assert_eq!(blue(&game.picture()), 0);
+    let mut mark = VoxelOutline::around([0, 0, 0]);
+    mark.color = [0.0, 0.0, 1.0, 1.0];
+    let of_world = ChildOf(game.world);
+    let mark = game.app.world_mut().spawn((mark, of_world)).id();
+    let one = blue(&game.picture());
+    assert!(one > 20, "{one}");
+    let mut outline = game.app.world_mut().get_mut::<VoxelOutline>(mark).unwrap();
+    outline.from = [-2, -2, 0];
+    let four = blue(&game.picture());
+    assert!(four > one * 3 / 2, "{four} and {one}");
+}
+
+/// A pack that shows where the sun's shadows are, in red, and where solid
+/// blocks face up, in green, with a number of its own in blue.
+const PACK: &str = r#"{
+    "format": 1,
+    "name": "test",
+    "shadow": { "size": 512, "extent": 16.0, "depth": 64.0 },
+    "gbuffers": [{ "name": "normal", "format": "rgba16float" }],
+    "buffers": [{ "name": "own", "values": [0.0, 0.0, 0.0, 0.0] }],
+    "passes": [{
+        "name": "show",
+        "inputs": ["scene", "depth", "normal", "shadow"],
+        "buffers": ["own"],
+        "output": "output",
+        "shader": { "path": "show.wgsl" }
+    }]
+}"#;
+
+const SHOW: &str = r#"
+@fragment
+fn fs(in: QuasarVertex) -> @location(0) vec4<f32> {
+    let texel = vec2<i32>(in.uv * vec2<f32>(textureDimensions(depth)));
+    let d = textureLoad(depth, texel, 0);
+    if (d >= 1.0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    let up = textureLoad(normal, texel, 0).y;
+    let dark = 1.0 - quasar_shadow(quasar_world(in.uv, d), 0.01);
+    return vec4<f32>(dark, up, own.v[0].x, 1.0);
+}"#;
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_shader_pack_draws_the_scene_with_its_own_shader() {
+    let mut game = game(BLOCKS, true);
+    // The sun straight above a floor, with a block and a cube over it.
+    let world = game.app.world_mut();
+    let sun = world.query_filtered::<Entity, With<Light>>().single(world);
+    let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    world
+        .entity_mut(sun.unwrap())
+        .insert(Transform::default().with_rotation(down));
+    game.fill([-6, -3, -6], [5, -3, 3], "white");
+    game.fill([-3, 1, 0], [-2, 1, 1], "red");
+    game.cube(Vec3::new(2.0, 1.0, 1.0), [1.0; 4], false);
+    let dir = game.dir.path().join("pack");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("pipeline.json"), PACK).unwrap();
+    std::fs::write(dir.join("show.wgsl"), SHOW).unwrap();
+    let pack = ShaderPack::new("pack/pipeline.json");
+    let pack = game.app.world_mut().spawn(pack).id();
+    let picture = game.picture();
+    let floor = |x: f32, z: f32| {
+        // Down to the floor's top along the line of sight.
+        let t = 6.0 - z;
+        picture.at(x * 1.0, -2.0, 6.0 - t)
+    };
+    assert_eq!(floor(0.0, 1.0), [0, 255, 0], "in the sun");
+    assert_eq!(floor(-2.0, 1.0), [255, 255, 0], "below the block");
+    assert_eq!(floor(2.0, 1.0), [255, 255, 0], "below the cube");
+    // Its numbers can be changed from the component.
+    let mut settings = game.app.world_mut().get_mut::<ShaderPack>(pack).unwrap();
+    settings
+        .buffers
+        .insert("own".into(), vec![1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(game.picture().at(0.0, -2.0, 1.0), [0, 255, 255]);
+    // A mistake is told, and the scene is drawn without the pack.
+    let mut settings = game.app.world_mut().get_mut::<ShaderPack>(pack).unwrap();
+    settings.file = "pack/other.json".into();
+    let picture = game.picture();
+    assert!(picture.at(0.0, -2.0, 1.0)[0] > 200);
 }

@@ -37,6 +37,7 @@ use std::sync::Arc;
 mod looks;
 mod models;
 mod objects;
+mod pack;
 mod particles;
 mod shadows;
 mod steps;
@@ -47,6 +48,7 @@ mod voxel;
 
 pub use looks::{LookFrame, extract_looks};
 pub use models::{Models, SceneModel};
+pub use pack::{PackFrame, extract_pack};
 pub use particles::{ParticleFrame, ParticleItem, extract_particles};
 pub use steps::{
     SceneView, SeeThrough, ShadowMap, StandardFeature, StandardPart, StandardParts, Step,
@@ -55,7 +57,9 @@ pub use steps::{
 pub use tilemap::{TileMapFrame, TileMapItem, extract_tile_maps};
 pub use ui::{UI_ORDER, UiFeature, extract_ui};
 #[cfg(feature = "voxel")]
-pub use voxel::{VoxelFrame, VoxelItem, extract_voxels};
+pub use voxel::{
+    RunningVoxels, VoxelDrawStats, VoxelDrawing, VoxelFrame, VoxelItem, extract_voxels,
+};
 
 pub use quasar_components::AssetRoot;
 
@@ -207,7 +211,7 @@ pub fn extract_standard(
 }
 
 /// Most frames a screenshot takes to load everything.
-const LOADING_ROUNDS: usize = 64;
+const LOADING_ROUNDS: usize = 1024;
 
 /// Where a scene without a camera is looked at from.
 const NO_CAMERA: Vec3 = Vec3::new(6.0, 5.0, 8.0);
@@ -329,7 +333,7 @@ impl Plugin for StandardRenderPlugin {
                         .after(MotionSystems)
                         .after(quasar_systems::tilemap::TileMapSystems),
                     extract_particles.after(quasar_systems::particles::ParticleSystems),
-                    extract_looks,
+                    (extract_looks, extract_pack),
                     extract_ui,
                 ),
             );
@@ -348,8 +352,10 @@ impl Plugin for StandardRenderPlugin {
         #[cfg(feature = "voxel")]
         {
             let root = root.clone();
+            let drawing = VoxelDrawing::of(app.world_mut());
             parts.add(VOXELS_ORDER, "voxels", move |_gpu| {
-                Ok(Box::new(voxel::VoxelWorlds::new(root.clone())))
+                let part = voxel::VoxelWorlds::new(root.clone(), drawing.clone());
+                Ok(Box::new(part))
             });
             app.add_plugins(quasar_systems::voxel::VoxelPlugin)
                 .add_systems(
@@ -361,6 +367,10 @@ impl Plugin for StandardRenderPlugin {
         }
         // Of what is equally far on one layer, sprites are in front of tiles
         // and particles in front of both.
+        let assets = root.clone();
+        parts.add(LOOKS_ORDER - 10, "shader pack", move |_| {
+            Ok(Box::new(pack::Pack::new(assets.clone())))
+        });
         parts.add(LOOKS_ORDER, "looks", |_| {
             Ok(Box::new(looks::Looks::default()))
         });

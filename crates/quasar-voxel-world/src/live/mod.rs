@@ -52,6 +52,6 @@ pub use light::{Fall, VoxelLight};
 pub use mesh::{BlockMesher, MeshFeed, MeshInput, MeshReader, MeshUpdate, VoxelMesher};
 pub use quasar_voxel_view::Viewer;
 pub use voxels::{
-    CellLight, ChunkState, EDGE, VoxelChannels, VoxelSetup, VoxelStats, VoxelTimings, Voxels,
-    VoxelsConfig,
+    CellLight, ChunkState, EDGE, FarGround, VoxelChannels, VoxelSetup, VoxelStats, VoxelTimings,
+    Voxels, VoxelsConfig,
 };

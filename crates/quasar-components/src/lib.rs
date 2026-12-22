@@ -52,7 +52,7 @@ pub mod ui;
 pub mod voxel;
 
 pub use assets::AssetRoot;
-pub use look::{Fog, Look, LookQuality, ToneCurve};
+pub use look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
 pub use particles::{ParticleEffect, Particles};
@@ -118,6 +118,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Particles>()
             .register_component::<Look>()
             .with_default::<Look>()
+            .register_component::<ShaderPack>()
+            .with_default::<ShaderPack>()
             .register_resource::<LookQuality>()
             .with_default::<LookQuality>()
             .register_component::<Light>()

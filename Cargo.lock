@@ -4005,6 +4005,7 @@ dependencies = [
  "quasar-tilemap",
  "quasar-ui",
  "quasar-voxel",
+ "quasar-voxel-mesh",
  "quasar-voxel-world",
  "serde",
  "serde_json",

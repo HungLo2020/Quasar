@@ -2,6 +2,7 @@
 use crate::Transform;
 use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// How bright colors are fit to the screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,4 +134,50 @@ pub enum LookQuality {
     Medium,
     #[default]
     High,
+}
+
+/// Draws the scene through a shader pack: a `pipeline.json` with its own
+/// shaders for the steps after the scene is drawn, such as sunlight, haze,
+/// glow or a drawn look. Changes to its files show at once.
+///
+/// It works for the whole picture. Of several, the first counts.
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShaderPack {
+    /// The pack's `.json` in the asset folder. Empty is none.
+    pub file: String,
+    pub enabled: bool,
+    /// Numbers for its shaders, in place of those in the file, by the name
+    /// of the buffer. All of a buffer's numbers are given.
+    pub buffers: BTreeMap<String, Vec<f32>>,
+    /// Its options, in place of what the file says.
+    pub options: BTreeMap<String, PackValue>,
+}
+
+/// The value of an option of a [`ShaderPack`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PackValue {
+    Switch(bool),
+    Number(f32),
+}
+
+impl Default for ShaderPack {
+    fn default() -> Self {
+        Self {
+            file: String::new(),
+            enabled: true,
+            buffers: BTreeMap::new(),
+            options: BTreeMap::new(),
+        }
+    }
+}
+
+impl ShaderPack {
+    pub fn new(file: impl Into<String>) -> Self {
+        Self {
+            file: file.into(),
+            ..Self::default()
+        }
+    }
 }

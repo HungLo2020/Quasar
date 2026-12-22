@@ -5,21 +5,26 @@ use crate::runtime::Extracted;
 use quasar_components::{DrawnTransforms, GlobalTransform};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
-use quasar_math::{DMat4, IVec3, Mat4};
+use quasar_math::{DMat4, IVec3, Mat4, Vec3};
 use quasar_render_voxel::{
-    ChunkKey, ChunkPlacement, MaterialDef, MaterialFilter, VoxelCamera, VoxelMaterials,
-    VoxelPassOptions, VoxelRenderer, VoxelRendererConfig, VoxelShading, colored_light_format,
+    ChunkKey, ChunkPlacement, CullMode, FarStats, FarTerrain, MaterialDef, MaterialFilter,
+    OverlayBox, VoxelCamera, VoxelMaterials, VoxelPassOptions, VoxelRenderer, VoxelRendererConfig,
+    VoxelShading, VoxelStats, colored_light_format,
 };
-use quasar_systems::voxel::{BlockSet, MeshFeed, VoxelProblem, VoxelWorld, Voxels};
+use quasar_systems::voxel::{
+    BlockSet, FarGround, MeshFeed, VoxelOutline, VoxelProblem, VoxelWorld, Voxels,
+};
 use quasar_voxel::{GridId, GridTransform};
-use quasar_voxel_view::{ChunkFrustum, FrustumPolicy, VisibilityGraph};
+use quasar_voxel_view::{ChunkFrustum, FarConfig, FrustumPolicy, VisibilityGraph};
 use quasar_voxel_world::live::{EDGE, MeshReader, MeshUpdate, Tile, TileImage};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const GRID: GridId = GridId(1);
+/// The ground beyond the loaded chunks.
+const FAR: GridId = GridId(2);
 /// How long a picture that did not load is left alone.
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -32,9 +37,83 @@ pub struct VoxelItem {
     /// Where it is.
     pub world: [[f32; 4]; 4],
     /// Its blocks and geometry, if it runs.
-    pub running: Option<(Arc<BlockSet>, MeshFeed)>,
+    pub running: Option<RunningVoxels>,
+    /// Lines to draw around blocks.
+    pub outlines: Vec<VoxelOutline>,
     /// Why it does not run.
     pub problem: Option<String>,
+}
+
+/// The parts of a running world ([`Voxels`]) that its picture is made from.
+#[derive(Clone)]
+pub struct RunningVoxels {
+    pub blocks: Arc<BlockSet>,
+    pub feed: MeshFeed,
+    pub far: Option<FarGround>,
+    /// Chunks from bottom to top.
+    pub layers: usize,
+}
+
+/// How the standard renderer draws block worlds, and what that took (a
+/// resource). The defaults are right for games; tools and tests change
+/// them to compare.
+#[derive(Resource, Clone, Default)]
+pub struct VoxelDrawing(Arc<Mutex<Drawing>>);
+
+#[derive(Default)]
+struct Drawing {
+    settings: DrawSettings,
+    stats: VoxelDrawStats,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct DrawSettings {
+    cpu_culling: bool,
+    show_hidden: bool,
+}
+
+/// What it took to draw the block worlds of the last frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VoxelDrawStats {
+    /// Chunks whose geometry went to the GPU, and its bytes.
+    pub uploaded_chunks: usize,
+    pub uploaded_bytes: usize,
+    /// Everything there, in bytes.
+    pub geometry_bytes: u64,
+    /// Chunks that no wall hides from the camera.
+    pub visible_chunks: usize,
+    /// Of the passes that draw the picture, not shadows.
+    pub pass: VoxelStats,
+    /// Time spent on getting those ready, in microseconds.
+    pub prepare_micros: f64,
+    /// The ground beyond the loaded chunks.
+    pub far: FarStats,
+}
+
+impl VoxelDrawing {
+    /// The world's, made if this is the first use. Clones are the same one.
+    pub fn of(world: &mut World) -> Self {
+        world.get_resource_or_init::<Self>().clone()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Drawing> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn stats(&self) -> VoxelDrawStats {
+        self.lock().stats
+    }
+
+    /// Leaves it to the CPU to find out what is in view, as on GPUs that
+    /// can't.
+    pub fn set_cpu_culling(&self, on: bool) {
+        self.lock().settings.cpu_culling = on;
+    }
+
+    /// Draws chunks also when walls hide them.
+    pub fn set_show_hidden(&self, on: bool) {
+        self.lock().settings.show_hidden = on;
+    }
 }
 
 /// The block worlds of a frame (in the extracted snapshot).
@@ -56,15 +135,36 @@ pub fn extract_voxels(
     mut out: ResMut<Extracted>,
     drawn: Option<Res<DrawnTransforms>>,
     worlds: Query<Found>,
+    outlines: Query<(Entity, &VoxelOutline, Option<&ChildOf>)>,
 ) {
     let mut frame = VoxelFrame::default();
+    let mut marks: Vec<(Option<Entity>, VoxelOutline)> = outlines
+        .iter()
+        .filter(|(_, outline, _)| outline.color[3] > 0.0)
+        .map(|(entity, outline, parent)| {
+            let near = [Some(entity), parent.map(|p| p.parent())];
+            let of = near.into_iter().flatten().find(|e| worlds.contains(*e));
+            (of, *outline)
+        })
+        .collect();
+    marks.sort_by_key(|(of, outline)| (*of, outline.from, outline.to));
     for (entity, settings, at, voxels, problem) in &worlds {
         let at = drawn.as_ref().map_or(*at, |d| d.get(entity, at));
         frame.worlds.push(VoxelItem {
             entity,
             settings: settings.clone(),
             world: super::cols(&at),
-            running: voxels.map(|v| (v.blocks().clone(), v.feed().clone())),
+            running: voxels.map(|v| RunningVoxels {
+                blocks: v.blocks().clone(),
+                feed: v.feed().clone(),
+                far: v.far().cloned(),
+                layers: v.layers().len(),
+            }),
+            outlines: marks
+                .iter()
+                .filter(|(of, _)| of.is_none_or(|of| of == entity))
+                .map(|(_, outline)| *outline)
+                .collect(),
             problem: problem.map(|p| p.0.clone()),
         });
     }
@@ -72,9 +172,29 @@ pub fn extract_voxels(
     out.insert(frame);
 }
 
+/// The ground beyond the loaded chunks.
+struct Far {
+    ground: FarGround,
+    levels: u32,
+    terrain: FarTerrain,
+    /// The camera's chunk and which columns were loaded at the last update.
+    seen: Option<((i32, i32), u64)>,
+    /// What the last update did.
+    stats: FarStats,
+}
+
 /// What a world looks like on the GPU.
 struct Drawn {
     entity: Entity,
+    far: Option<Far>,
+    /// How many chunks of each column are here, and how often that changed
+    /// from or to all of them.
+    columns: BTreeMap<(i32, i32), usize>,
+    layers: usize,
+    changes: u64,
+    outlines: Vec<VoxelOutline>,
+    drawing: DrawSettings,
+    stats: VoxelDrawStats,
     blocks: Arc<BlockSet>,
     feed: MeshFeed,
     reader: MeshReader,
@@ -91,19 +211,36 @@ struct Drawn {
     looked: Instant,
 }
 
+/// The most steps the ground reaches beyond what is loaded.
+const MAX_FAR: u32 = 8;
+
+fn outline(o: &VoxelOutline) -> OverlayBox {
+    let (from, to) = (IVec3::from(o.from), IVec3::from(o.to));
+    // A little larger, or it would be in the blocks' faces.
+    let out = Vec3::splat(0.002);
+    OverlayBox {
+        grid: GRID,
+        min: from.min(to).as_vec3() - out,
+        max: (from.max(to) + 1).as_vec3() + out,
+        color: o.color,
+    }
+}
+
 /// Draws a [`VoxelFrame`].
 pub(super) struct VoxelWorlds {
     root: PathBuf,
+    drawing: VoxelDrawing,
     worlds: Vec<Drawn>,
-    /// The see-through chunks of this frame: their world and place in it.
-    see_through: Vec<(usize, IVec3, f32)>,
+    /// The see-through chunks of this frame: their world, name and distance.
+    see_through: Vec<(usize, ChunkKey, f32)>,
     problems: Vec<String>,
 }
 
 impl VoxelWorlds {
-    pub fn new(root: PathBuf) -> Self {
+    pub fn new(root: PathBuf, drawing: VoxelDrawing) -> Self {
         Self {
             root,
+            drawing,
             worlds: Vec::new(),
             see_through: Vec::new(),
             problems: Vec::new(),
@@ -112,20 +249,28 @@ impl VoxelWorlds {
 
     /// Follows the frame's worlds and takes in their new geometry.
     fn update(&mut self, frame: &VoxelFrame, ctx: &StepContext<'_>) -> GraphicsResult<()> {
+        let drawing = self.drawing.lock().settings;
         let mut old = std::mem::take(&mut self.worlds);
         let mut problems = Vec::new();
         for item in &frame.worlds {
             problems.extend(item.problem.clone());
-            let Some((blocks, feed)) = &item.running else {
+            let Some(running) = &item.running else {
                 continue;
             };
-            let same = |d: &Drawn| d.entity == item.entity && d.feed.is_same(feed);
+            let same = |d: &Drawn| {
+                d.entity == item.entity
+                    && d.feed.is_same(&running.feed)
+                    && d.drawing.cpu_culling == drawing.cpu_culling
+            };
             let mut drawn = match old.iter().position(same) {
                 Some(i) => old.swap_remove(i),
-                None => Drawn::new(ctx.gpu, &self.root, item, blocks, feed)?,
+                None => Drawn::new(ctx.gpu, &self.root, item, running, drawing)?,
             };
             drawn.settings = item.settings.clone();
+            drawn.outlines.clone_from(&item.outlines);
+            drawn.drawing = drawing;
             drawn.update(ctx, &self.root, Mat4::from_cols_array_2d(&item.world))?;
+            drawn.update_far(ctx, running.far.as_ref())?;
             problems.extend(drawn.missing.iter().cloned());
             self.worlds.push(drawn);
         }
@@ -138,10 +283,10 @@ impl VoxelWorlds {
         self.see_through.clear();
         for (i, drawn) in self.worlds.iter().enumerate() {
             for (key, [min, max]) in drawn.voxels.translucent_chunks() {
-                if drawn.shows(key.chunk) {
+                if key.grid == FAR || drawn.shows(key.chunk) {
                     let middle = drawn.world.transform_point3((min + max) / 2.0);
                     let distance = ctx.view.distance(middle);
-                    self.see_through.push((i, key.chunk, distance));
+                    self.see_through.push((i, key, distance));
                 }
             }
         }
@@ -231,11 +376,19 @@ impl Drawn {
         gpu: &Gpu,
         root: &Path,
         item: &VoxelItem,
-        blocks: &Arc<BlockSet>,
-        feed: &MeshFeed,
+        running: &RunningVoxels,
+        drawing: DrawSettings,
     ) -> GraphicsResult<Self> {
+        let RunningVoxels { blocks, feed, .. } = running;
         let (materials, missing) = materials(gpu, root, blocks)?;
-        let config = VoxelRendererConfig::default();
+        let config = VoxelRendererConfig {
+            cull: if drawing.cpu_culling {
+                CullMode::Cpu
+            } else {
+                CullMode::Auto
+            },
+            ..VoxelRendererConfig::default()
+        };
         let voxels = if blocks.has_colored_light() {
             VoxelRenderer::with_vertex_format(gpu, materials, config, colored_light_format())?
         } else {
@@ -243,6 +396,13 @@ impl Drawn {
         };
         Ok(Self {
             entity: item.entity,
+            far: None,
+            columns: BTreeMap::new(),
+            layers: running.layers,
+            changes: 0,
+            outlines: Vec::new(),
+            drawing,
+            stats: VoxelDrawStats::default(),
             blocks: blocks.clone(),
             reader: feed.subscribe(),
             feed: feed.clone(),
@@ -264,6 +424,7 @@ impl Drawn {
 
     fn update(&mut self, ctx: &StepContext<'_>, root: &Path, world: Mat4) -> GraphicsResult<()> {
         let gpu = ctx.gpu;
+        self.stats = VoxelDrawStats::default();
         if let Some(submission) = self.submitted.take() {
             self.voxels.submitted(gpu, submission);
         }
@@ -278,11 +439,18 @@ impl Drawn {
             let key = ChunkKey::new(GRID, chunk);
             match update {
                 MeshUpdate::Show { connectivity, mesh } => {
+                    if self.graph.get(chunk).is_none() {
+                        let here = self.columns.entry((chunk.x, chunk.z)).or_default();
+                        *here += 1;
+                        self.changes += u64::from(*here == self.layers);
+                    }
                     self.graph.set(chunk, connectivity);
                     match mesh {
                         Some(mesh) => {
                             let place = ChunkPlacement::new(chunk * EDGE);
-                            self.voxels.upload(gpu, key, place, &mesh)?;
+                            let uploaded = self.voxels.upload(gpu, key, place, &mesh)?;
+                            self.stats.uploaded_chunks += 1;
+                            self.stats.uploaded_bytes += uploaded.bytes;
                         }
                         None => {
                             self.voxels.remove(key);
@@ -290,6 +458,16 @@ impl Drawn {
                     }
                 }
                 MeshUpdate::Remove => {
+                    let column = (chunk.x, chunk.z);
+                    if self.graph.get(chunk).is_some()
+                        && let Some(here) = self.columns.get_mut(&column)
+                    {
+                        self.changes += u64::from(*here == self.layers);
+                        *here -= 1;
+                        if *here == 0 {
+                            self.columns.remove(&column);
+                        }
+                    }
                     self.graph.remove(chunk);
                     self.voxels.remove(key);
                 }
@@ -304,7 +482,7 @@ impl Drawn {
         let eye = world.inverse().transform_point3(ctx.view.eye);
         let start = (eye / EDGE as f32).floor().as_ivec3();
         self.visible = None;
-        if eye.is_finite() && self.graph.get(start).is_some() {
+        if !self.drawing.show_hidden && eye.is_finite() && self.graph.get(start).is_some() {
             let to_clip = ctx.view.view_projection * world;
             let frustum = ChunkFrustum::new(to_clip, EDGE as usize, eye, f32::INFINITY);
             let policy = FrustumPolicy {
@@ -317,6 +495,73 @@ impl Drawn {
         } else {
             self.voxels.set_visible_chunks(GRID, None);
         }
+        let visible = self.visible.as_ref();
+        self.stats.visible_chunks = visible.map_or(self.graph.len(), BTreeSet::len);
+        Ok(())
+    }
+
+    /// Follows the ground beyond the loaded chunks.
+    fn update_far(
+        &mut self,
+        ctx: &StepContext<'_>,
+        ground: Option<&FarGround>,
+    ) -> GraphicsResult<()> {
+        let levels = self.settings.far.min(MAX_FAR);
+        let fits = |f: &Far| f.levels == levels && ground.is_some_and(|g| g.is_same(&f.ground));
+        if !self.far.as_ref().is_some_and(fits) {
+            if let Some(mut far) = self.far.take() {
+                far.terrain.clear(&mut self.voxels);
+            }
+            self.far = ground.filter(|_| levels > 0).map(|ground| {
+                let config = FarConfig {
+                    tile_cells: EDGE as u32,
+                    max_level: levels,
+                    radius: 2,
+                    split: 1.5,
+                    ..FarConfig::default()
+                };
+                Far {
+                    ground: ground.clone(),
+                    levels,
+                    terrain: FarTerrain::new(&mut self.voxels, FAR, config),
+                    seen: None,
+                    stats: FarStats::default(),
+                }
+            });
+        }
+        let Some(far) = &mut self.far else {
+            return Ok(());
+        };
+        let (scale, rotation, position) = self.world.to_scale_rotation_translation();
+        let place = GridTransform::new(position.as_dvec3(), rotation.as_dquat());
+        self.voxels.set_grid(FAR, place, f64::from(scale.x));
+        let eye = self.world.inverse().transform_point3(ctx.view.eye);
+        if !eye.is_finite() {
+            return Ok(());
+        }
+        // Tiles move with the camera's chunk, so that they stay the same
+        // while it is in one.
+        let chunk = (eye / EDGE as f32).floor().as_ivec3();
+        let seen = Some(((chunk.x, chunk.z), self.changes));
+        if far.seen == seen && far.stats.pending == 0 {
+            self.stats.far = FarStats {
+                uploaded: 0,
+                removed: 0,
+                quads: 0,
+                ..far.stats
+            };
+            return Ok(());
+        }
+        far.seen = seen;
+        let middle = |c: i32| f64::from(c * EDGE + EDGE / 2);
+        let camera = [middle(chunk.x), middle(chunk.z)];
+        let loaded = |x: i32, z: i32| self.columns.get(&(x, z)) == Some(&self.layers);
+        let (terrain, voxels) = (&mut far.terrain, &mut self.voxels);
+        far.stats = match &far.ground {
+            FarGround::Heights(g) => terrain.update(ctx.gpu, voxels, camera, loaded, &**g),
+            FarGround::Layers(g) => terrain.update_layered(ctx.gpu, voxels, camera, loaded, &**g),
+        }?;
+        self.stats.far = far.stats;
         Ok(())
     }
 
@@ -338,6 +583,7 @@ impl Drawn {
             ..VoxelShading::default()
         };
         let shadows = ctx.shadows.filter(|_| look.shadows);
+        let started = Instant::now();
         let prepared = self.voxels.prepare(
             ctx.gpu,
             ctx.target,
@@ -348,12 +594,28 @@ impl Drawn {
             options,
         )?;
         self.submitted = Some(prepared.submission);
+        self.stats.prepare_micros += started.elapsed().as_secs_f64() * 1e6;
         let stats = prepared.stats;
+        add(&mut self.stats.pass, stats);
         let draws = stats.direct_draws + stats.indirect_batches;
         ctx.count(draws as u64, 0);
         ctx.submit(prepared.commands);
         Ok(())
     }
+}
+
+/// Adds up what several passes did.
+fn add(sum: &mut VoxelStats, pass: VoxelStats) {
+    sum.records += pass.records;
+    sum.cpu_culled += pass.cpu_culled;
+    sum.gpu_culled_records += pass.gpu_culled_records;
+    sum.triangles += pass.triangles;
+    sum.indirect_batches += pass.indirect_batches;
+    sum.direct_draws += pass.direct_draws;
+    sum.batched_draws += pass.batched_draws;
+    sum.resorted_chunks += pass.resorted_chunks;
+    sum.occlusion_culled += pass.occlusion_culled;
+    sum.facing_culled += pass.facing_culled;
 }
 
 fn camera(view: &SceneView) -> VoxelCamera {
@@ -374,7 +636,8 @@ impl StandardPart for VoxelWorlds {
     }
 
     fn is_loading(&self) -> bool {
-        self.worlds.iter().any(|w| w.reader.is_waiting())
+        let far = |w: &Drawn| w.far.as_ref().is_some_and(|f| f.stats.pending > 0);
+        self.worlds.iter().any(|w| w.reader.is_waiting() || far(w))
     }
 
     fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
@@ -400,13 +663,36 @@ impl StandardPart for VoxelWorlds {
                 Ok(())
             }
             Step::Solid => {
-                let options = VoxelPassOptions {
-                    translucent: false,
-                    ..VoxelPassOptions::load()
-                };
-                self.worlds
-                    .iter_mut()
-                    .try_for_each(|w| w.draw(ctx, &options))
+                for world in &mut self.worlds {
+                    let options = VoxelPassOptions {
+                        translucent: false,
+                        gbuffer: ctx.normals.cloned(),
+                        overlays: world.outlines.iter().map(outline).collect(),
+                        ..VoxelPassOptions::load()
+                    };
+                    world.draw(ctx, &options)?;
+                }
+                Ok(())
+            }
+            Step::Post => {
+                let mut stats = VoxelDrawStats::default();
+                for world in &self.worlds {
+                    let s = world.stats;
+                    stats.uploaded_chunks += s.uploaded_chunks;
+                    stats.uploaded_bytes += s.uploaded_bytes;
+                    stats.geometry_bytes += world.voxels.geometry_bytes();
+                    stats.visible_chunks += s.visible_chunks;
+                    stats.prepare_micros += s.prepare_micros;
+                    add(&mut stats.pass, s.pass);
+                    let far = &mut stats.far;
+                    far.uploaded += s.far.uploaded;
+                    far.removed += s.far.removed;
+                    far.pending += s.far.pending;
+                    far.tiles += s.far.tiles;
+                    far.quads += s.far.quads;
+                }
+                self.drawing.lock().stats = stats;
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -434,7 +720,7 @@ impl StandardPart for VoxelWorlds {
     ) -> GraphicsResult<()> {
         let things: Vec<_> = items.iter().map(|i| self.see_through[*i]).collect();
         for run in things.chunk_by(|a, b| a.0 == b.0) {
-            let chunks = run.iter().map(|(_, chunk, _)| ChunkKey::new(GRID, *chunk));
+            let chunks = run.iter().map(|(_, chunk, _)| *chunk);
             let options = VoxelPassOptions {
                 opaque: false,
                 cutout: false,

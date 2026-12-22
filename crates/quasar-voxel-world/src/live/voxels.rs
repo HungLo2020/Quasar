@@ -12,7 +12,7 @@ use quasar_voxel::{
     PropagationRules, Propagator, QueueDiscipline, RayHit, Schema, Snapshot, Storage, StorageKind,
     TieBreak, Volume, VoxelSource,
 };
-use quasar_voxel_mesh::{MeshBuffers, RemeshQueue};
+use quasar_voxel_mesh::{ColumnSampler, LayerSampler, MeshBuffers, RemeshQueue};
 use quasar_voxel_view::{StreamBudget, StreamPlan, StreamingPlanner, Viewer, chunk_connectivity};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::BuildHasherDefault;
@@ -110,8 +110,32 @@ pub struct VoxelSetup {
     pub source: Option<Arc<dyn VoxelSource<Cube16>>>,
     pub light: Arc<dyn VoxelLight>,
     pub mesher: Arc<dyn VoxelMesher>,
+    /// What the ground looks like beyond what is loaded.
+    pub far: Option<FarGround>,
     /// Threads to share with others.
     pub pool: Option<Arc<JobPool>>,
+}
+
+/// The ground as seen from far away, where no blocks are loaded. It gives
+/// tiles for the faces, as [`BlockDef::materials`](quasar_voxel::BlockDef)
+/// does.
+#[derive(Clone)]
+pub enum FarGround {
+    /// The height of each column.
+    Heights(Arc<dyn ColumnSampler + Send + Sync>),
+    /// Several layers in a column, for overhangs and floating islands.
+    Layers(Arc<dyn LayerSampler + Send + Sync>),
+}
+
+impl FarGround {
+    /// Whether both are the same one.
+    pub fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Heights(a), Self::Heights(b)) => Arc::ptr_eq(a, b),
+            (Self::Layers(a), Self::Layers(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 
 impl VoxelSetup {
@@ -143,6 +167,7 @@ impl VoxelSetup {
             schema,
             source: None,
             mesher: Arc::new(BlockMesher),
+            far: None,
             pool: None,
         }
     }
@@ -154,6 +179,11 @@ impl VoxelSetup {
 
     pub fn with_light(mut self, light: impl VoxelLight + 'static) -> Self {
         self.light = Arc::new(light);
+        self
+    }
+
+    pub fn with_far(mut self, far: FarGround) -> Self {
+        self.far = Some(far);
         self
     }
 
@@ -236,6 +266,7 @@ pub struct Voxels {
     config: VoxelsConfig,
     /// The world's chunk layers.
     layers: Range<i32>,
+    far: Option<FarGround>,
     mesher: Arc<dyn VoxelMesher>,
     mesher_channels: Vec<ChannelId<u8>>,
     /// The kinds of light, that from the sky first.
@@ -322,6 +353,7 @@ impl Voxels {
             channels,
             blocks: setup.blocks,
             layers: lowest..highest,
+            far: setup.far,
             mesher_channels: setup.mesher.extra_channels(),
             mesher: setup.mesher,
             propagator: Propagator::new(QueueDiscipline::BucketFifo),
@@ -1155,6 +1187,11 @@ impl Voxels {
         &self.feed
     }
 
+    /// What the ground looks like beyond what is loaded, if that is known.
+    pub fn far(&self) -> Option<&FarGround> {
+        self.far.as_ref()
+    }
+
     /// Whether a column of chunks is drawn: the four next to it have to be
     /// loaded, so that its edges are right.
     pub fn draws_column(&self, x: i32, z: i32) -> bool {
@@ -1170,9 +1207,10 @@ impl Voxels {
     }
 
     /// [`mesh`](Self::mesh) until everything loaded has its geometry,
-    /// waiting for it.
+    /// waiting for it, or until there is so much of it that the readers
+    /// have to take some first.
     pub fn mesh_all(&mut self, eye: Vec3) {
-        while self.mesh_step(eye, true, false) > 0 {}
+        while self.mesh_step(eye, true, true) > 0 && self.feed.backlog() < MESH_BACKLOG {}
     }
 
     /// Returns how many chunks are left.
@@ -1214,7 +1252,7 @@ impl Voxels {
             })
             .collect();
         let mut left = ready.len();
-        if !limit || wait || self.feed.backlog() < MESH_BACKLOG {
+        if !limit || self.feed.backlog() < MESH_BACKLOG {
             ready.sort_unstable();
             for (distance, c) in ready.into_iter().take(MESH_BATCH) {
                 if !self.start_mesh(c, -(distance.min(i64::from(i32::MAX)) as i32)) {

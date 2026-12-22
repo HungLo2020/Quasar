@@ -25,7 +25,7 @@ sound-device = ["sound", "quasar-audio/native"]
 # `UiPanel`, `UiButton`...
 ui = ["dep:quasar-ui", "dep:quasar-text", "dep:quasar-input"]
 # `VoxelWorld`: blocks that load, light and mesh around the camera.
-voxel = ["dep:quasar-voxel", "dep:quasar-voxel-world", "dep:quasar-math"]
+voxel = ["dep:quasar-voxel", "dep:quasar-voxel-mesh", "dep:quasar-voxel-world", "dep:quasar-math"]
 # `TileMap`: loads maps, and makes their tiles solid with physics.
 tilemap = ["dep:quasar-tilemap", "dep:quasar-math", "dep:serde_json"]
 # `Agent`: finds its way between the colliders. Needs one of the physics parts.
@@ -50,6 +50,7 @@ quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optiona
 quasar-text = { workspace = true, optional = true }
 quasar-ui = { workspace = true, optional = true, features = ["input", "text"] }
 quasar-voxel = { workspace = true, optional = true }
+quasar-voxel-mesh = { workspace = true, optional = true }
 quasar-voxel-world = { workspace = true, optional = true, features = ["live"] }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
