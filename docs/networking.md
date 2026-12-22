@@ -112,7 +112,8 @@ a time in arrival order. The game supplies what defines its protocol:
 `memory_stream_pair`), `StreamListener` accepts them (`TcpListener`,
 `MemoryListener`) and `StreamServer` runs many connections: call
 `update(now_ms)`, then `receive()` one packet at a time and
-`take_events()` for connects and disconnects. No threads are created. The
+`take_events()` for connects and disconnects. No threads are created, except
+by [`StreamDriver`](#a-connection-on-its-own-thread). The
 TCP transport of `Server`/`Client` is itself a `StreamConnection` with
 `u32` framing.
 
@@ -144,6 +145,50 @@ A game that runs its own connection loop gets more control per connection:
   they are safe with an edge-triggered poller registered on `stream_mut()`.
   `fill` returns `true` when it stopped at the read-buffer limit instead:
   call it again after taking packets.
+
+#### A connection on its own thread
+
+Polling once per frame makes a packet wait for the frame, both ways.
+`StreamDriver` moves a connection to a named thread that sleeps while there is
+nothing to do, reads and decodes as soon as bytes arrive, and writes as soon as
+the game sends (well under a millisecond on one machine):
+
+```rust
+let driver = StreamDriver::spawn(connection, DriverConfig::default())?;
+driver.send(packet)?;
+while let Some((stage, packet)) = driver.next_packet() {
+    // ...
+}
+if let Some(reason) = driver.closed() {
+    // Every packet from before the close has come out by now.
+}
+```
+
+- No call waits for the network. `send`, `send_buffered`, `mark_flush`,
+  `set_stage` and `run` take effect on the thread in the order they were
+  called, so `run(|connection| connection.set_packet_transform(...))` changes
+  the form of what is sent after it, and of nothing before it.
+- A received packet that changes how the next one is read (encryption or
+  compression starts) must be handled before the next one is decoded. Give
+  `spawn_with` a function for that: it runs on the thread for each packet, may
+  change the connection, answer or close it, and returns what the game should
+  get. It is also the place for heavy decoding, since it can return any type.
+- `max_waiting` limits the packets that wait for the game. Past it the thread
+  stops decoding and then reading, so the other end is slowed down. Such a
+  pause never counts as an idle timeout.
+- `close(reason)` first writes what was flushed, for at most `close_timeout`;
+  `close_and_join` also waits for that. Dropping the driver closes it.
+- `written()`, `stats()` and `try_next_packet()` work as on the connection.
+  `wait(timeout)` lets another thread of the game sleep until there is a
+  packet.
+
+A game with its own loop can sleep too. `StreamConnection::wait(&config,
+timeout)` returns when there is something to read, a blocked write fits again,
+the connection closed, a `waker()` was used from another thread, or the time is
+over. After each wait, call `update` and take every packet. `PacketLink` has
+the same `wait` and `waker`, with its simulated latency included. A game's own
+`ByteStream` gets all this by implementing `WaitStream`, with `Waiter::tcp` for
+the socket underneath or `Waiter::told` when there is none.
 
 Bursts are cheap to take apart: `fill` can read thousands of small packets at
 once, and taking them one by one costs the same per packet however many wait

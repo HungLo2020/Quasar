@@ -13,6 +13,8 @@ quasar-ecs.workspace = true
 quasar-math.workspace = true
 serde = { workspace = true }
 postcard = { workspace = true }
+# Sleeping until a socket is ready: epoll, kqueue or the Windows equivalent.
+polling = "3.11"
 
 [dev-dependencies]
 quasar-ecs.workspace = true

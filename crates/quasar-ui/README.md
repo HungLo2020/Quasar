@@ -250,7 +250,9 @@ same input from a person, respecting modals and disabled widgets. Feature
 backgrounds as nine-slice atlas sprites (`SpriteSlice`, stretched or tiled)
 with per-state variants (normal, hovered, pressed, disabled, focused).
 `Ui::set_pixel_grid(Some(n))` resolves layout and text in whole logical pixels
-multiplied by `n`, so every integer scale gives identical relative positions.
+multiplied by `n`, so every integer scale gives identical relative positions. A
+panel's content is laid out from the panel as drawn and keeps its place in it at
+every window size.
 
 ## Rendering
 

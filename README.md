@@ -161,7 +161,7 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-scene` | Versioned scene documents: stable authoring IDs, hierarchy, components, asset references, prefabs with overrides, migrations, validation and deterministic JSON; `ecs` feature spawns and captures them ([docs/scenes.md](docs/scenes.md)) |
 | `quasar-components` | Shared engine components: transforms with hierarchy propagation, what entities look like, tile maps, sprite sheets, particles, fog and colours, agents, physics, sound and on-screen UI as data ([guide](docs/components.md)), spatial sections with ordered range queries, replication data (tracking rules, synched data, viewers) and save/load of registered components |
 | `quasar-render-graph` | Frame composer: features draw from an immutable snapshot, on the caller's thread or a submit thread; data-defined post pipelines (shader packs) ([docs/render-graph.md](docs/render-graph.md)) |
-| `quasar-replicate` | Client/server networking: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, ECS replication with interest and budgets, prediction, lag compensation, listen mode, byte-stream connections for a game's own protocol and in-process packet links ([docs/networking.md](docs/networking.md)) |
+| `quasar-replicate` | Client/server networking: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, ECS replication with interest and budgets, prediction, lag compensation, listen mode, byte-stream connections for a game's own protocol (polled, or on a thread of their own) and in-process packet links ([docs/networking.md](docs/networking.md)) |
 | `quasar-systems` | Makes the physics, pathfinding, tile map, particle, sound and on-screen UI components work in a game, on top of `quasar-physics`, `quasar-nav`, `quasar-tilemap`, `quasar-audio` and `quasar-ui`, which stay usable without entities ([docs/components.md](docs/components.md)) |
 | `quasar-script` | Hosted script VMs: a trait for content-script interpreters run as a budgeted tick step, with GSC-style threads (wait, waittill, notify, endon), natives, reflected fields, console and debugger hooks ([docs/scripting.md](docs/scripting.md)) |
 | `quasar-editor` | Optional editor a game builds as its own binary (`cargo editor`): every change is a named, undoable action shared by the docked workbench window (scene tree, viewport with gizmos, inspector, assets, console, profiler; panels tear off into windows of their own), the command line, remote control and an MCP server for AI agents; play mode in process or as a separate process; plugins and domain tools ([docs/editor.md](docs/editor.md)) |
@@ -184,7 +184,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.51`, with workspace package versions set to `0.2.51`.
+release is `v0.2.52`, with workspace package versions set to `0.2.52`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain

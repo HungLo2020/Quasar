@@ -195,9 +195,10 @@ impl Ui {
     /// padding, gap and text extent is resolved in whole logical pixels and
     /// multiplied by `scale`, which replaces the scale passed to
     /// [`Ui::update`] and [`Ui::layout`]. Layout rectangles are floored to
-    /// the grid (centring and fill remainders round toward the top-left), so
-    /// every scale produces the same relative positions and pixel-exact
-    /// screenshots. Text measures are asked at logical font sizes and their
+    /// the grid (centring and fill remainders round toward the top-left), and
+    /// a panel's children are laid out from its floored rectangle. So every
+    /// scale and window size produces the same positions within a panel and
+    /// pixel-exact screenshots. Text measures are asked at logical font sizes and their
     /// extents rounded up to whole pixels. `None` returns to float layout.
     pub fn set_pixel_grid(&mut self, scale: Option<u32>) {
         self.pixel_grid = scale.filter(|scale| *scale > 0);

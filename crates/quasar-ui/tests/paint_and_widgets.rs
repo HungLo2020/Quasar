@@ -383,6 +383,60 @@ fn pixel_grid_can_be_turned_off() {
     assert_eq!(ui.pixel_grid(), None);
 }
 
+/// A 176 x 60 panel in the middle of a `width` wide screen, holding one that
+/// is 39 wide, top centre, which holds a third.
+fn centred_panel(width: f32, grid: u32) -> (Ui, [NodeId; 3]) {
+    let mut ui = Ui::new(Theme::retro());
+    ui.set_pixel_grid(Some(grid));
+    let size = |w, h| LayoutItem::size(Length::fixed(w), Length::fixed(h));
+    let free = || Widget::Panel {
+        layout: PanelLayout::Absolute,
+        padding: Edges::ZERO,
+        clip: true,
+        scrollable: false,
+    };
+    let outer = ui.add_root(
+        free(),
+        LayoutItem::size(Length::Fill, Length::Fill),
+        Layer::Normal,
+        false,
+    );
+    let middle = size(176.0, 60.0).with_anchor(quasar_ui::Anchor::Center);
+    let middle = ui.add_child(outer, free(), middle).unwrap();
+    let title = size(39.0, 9.0).with_anchor(quasar_ui::Anchor::Top);
+    let title = ui.add_child(middle, free(), title).unwrap();
+    let deep = size(10.0, 5.0).with_anchor(quasar_ui::Anchor::Center);
+    let deep = ui.add_child(title, free(), deep).unwrap();
+    let scale = grid as f32;
+    ui.update(
+        &UiInput::default(),
+        Rect::new(0.0, 0.0, width * scale, 101.0 * scale),
+        1.0,
+        Edges::ZERO,
+        &MonospaceMeasure,
+        DT,
+    );
+    (ui, [middle, title, deep])
+}
+
+#[test]
+fn pixel_grid_content_keeps_its_place_in_a_panel_at_every_window_size() {
+    let (ui, [middle, title, _]) = centred_panel(427.0, 3);
+    assert_eq!(rect(&ui, middle).x, 125.0 * 3.0);
+    assert_eq!(rect(&ui, title).x, 193.0 * 3.0);
+    for grid in 1..=4 {
+        for width in 200..=230 {
+            let (ui, [middle, title, deep]) = centred_panel(width as f32, grid);
+            let within = |inner, outer| {
+                let (inner, outer) = (rect(&ui, inner), rect(&ui, outer));
+                Vec2::new(inner.x - outer.x, inner.y - outer.y) * (1.0 / grid as f32)
+            };
+            assert_eq!(within(title, middle), Vec2::new(68.0, 0.0), "{width}");
+            assert_eq!(within(deep, title), Vec2::new(14.0, 2.0), "{width}");
+        }
+    }
+}
+
 // ---- #63 tooltips ----
 
 #[test]
