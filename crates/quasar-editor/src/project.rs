@@ -104,12 +104,18 @@ impl Project {
     }
 
     /// The project for this process: `QUASAR_PROJECT` if set, else the
-    /// nearest one at or above the working directory.
+    /// nearest one at or above the working directory, else the one that the
+    /// program belongs to which `cargo run` started. So `cargo run -p
+    /// mygame-editor` finds its game from anywhere in the workspace.
     pub fn discover() -> Option<Result<Self, String>> {
         if let Some(dir) = std::env::var_os("QUASAR_PROJECT") {
             return Some(Self::load(Path::new(&dir)));
         }
-        Self::find(&std::env::current_dir().ok()?)
+        let near = Self::find(&std::env::current_dir().ok()?);
+        near.or_else(|| {
+            let package = std::env::var_os("CARGO_MANIFEST_DIR")?;
+            Self::find(Path::new(&package))
+        })
     }
 
     /// The main scene's path.

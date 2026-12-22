@@ -661,6 +661,13 @@ impl Context {
                     ))?;
                 }
                 if command == "gui" {
+                    // All of the scene is in view to begin with.
+                    if session.is_none() && !editor.scene().nodes.is_empty() {
+                        editor.perform(crate::ActionRequest::new(
+                            "camera.focus",
+                            serde_json::json!({}),
+                        ))?;
+                    }
                     let options = crate::gui::WindowOptions {
                         quit_after: args.frames,
                         listen: args.remote.clone(),
