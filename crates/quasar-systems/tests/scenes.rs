@@ -443,6 +443,23 @@ fn a_scene_waits_for_what_the_game_makes() {
     assert_eq!(log(&mut app), ["two is there"]);
 }
 
+/// Also when it appears in a frame that is too short for a tick.
+#[test]
+fn frames_without_a_tick_do_not_end_the_wait() {
+    let mut app = app();
+    app.add_systems(FixedTick, |mut scenes: ResMut<Scenes>| {
+        if scenes.is_settling() {
+            scenes.wait_for("grass", 0, 1);
+        }
+    });
+    scenes(&mut app).open("two");
+    for _ in 0..200 {
+        app.frame(Duration::from_millis(1));
+    }
+    assert!(scenes(&mut app).is_settling());
+    assert_eq!(log(&mut app), [""; 0]);
+}
+
 /// With a block world in it, a scene is ready when there is ground to stand
 /// on.
 #[test]

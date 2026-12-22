@@ -59,8 +59,8 @@ use quasar_jobs::{JobHandle, JobPool};
 use quasar_math::DVec3;
 use quasar_reflect::{Prepared, TypeRegistry};
 use quasar_runtime::{
-    App, EngineJobs, FrozenTick, InputSchedule, JobsPlugin, Plugin, TickDeadline, TickEnd,
-    TimeSource, WindowState,
+    App, EngineJobs, FrameTime, FrozenTick, InputSchedule, JobsPlugin, Plugin, TickDeadline,
+    TickEnd, TimeSource, WindowState,
 };
 use quasar_scene::ecs::SceneId;
 use quasar_scene::{DirAssets, Migrations, Scene};
@@ -116,9 +116,15 @@ impl Plugin for ScenesPlugin {
             .insert_resource(scenes)
             .add_message::<SceneReady>()
             .add_message::<SceneFailed>()
-            .add_systems(InputSchedule, step.in_set(SceneSystems))
+            .add_systems(
+                InputSchedule,
+                (|w: &mut World| go_on(w, When::Input)).in_set(SceneSystems),
+            )
             .add_systems(TickEnd, step.in_set(SceneSystems))
-            .add_systems(FrozenTick, step.in_set(SceneSystems));
+            .add_systems(
+                FrozenTick,
+                (|w: &mut World| go_on(w, When::Frozen)).in_set(SceneSystems),
+            );
         let mut types = app.world_mut().resource_mut::<TypeRegistry>();
         types.register_component::<Keep>().with_default::<Keep>();
         #[cfg(feature = "scene-tools")]
@@ -250,7 +256,8 @@ enum Stage {
     /// Reads the files in it: how many there are, and what is left.
     Files(Read, usize, Vec<JobHandle<()>>),
     /// It is there, and waits for [`Scenes::wait_for`].
-    Settling(Arc<BTreeMap<String, Entity>>),
+    /// With the frame it appeared in.
+    Settling(Arc<BTreeMap<String, Entity>>, u64),
     Failed(String),
 }
 
@@ -279,7 +286,7 @@ impl Request {
             Stage::Files(_, all, left) if *all > 0 => {
                 0.1 + 0.8 * (all - left.len()) as f32 / *all as f32
             }
-            Stage::Files(..) | Stage::Settling(_) => 0.9,
+            Stage::Files(..) | Stage::Settling(..) => 0.9,
             _ => 0.0,
         }
     }
@@ -316,7 +323,7 @@ impl Scenes {
     /// Forgets what isn't there yet.
     fn call_off(&mut self) {
         // One that is there already is only waiting to say so.
-        let settling = |r: &Request| matches!(r.stage, Stage::Settling(_));
+        let settling = |r: &Request| matches!(r.stage, Stage::Settling(..));
         let queue = std::mem::take(&mut self.queue);
         for request in queue {
             if settling(&request) {
@@ -456,7 +463,7 @@ impl Scenes {
     /// when nothing has to be [waited for](Self::wait_for).
     pub fn is_settling(&self) -> bool {
         let first = self.queue.front();
-        first.is_some_and(|r| matches!(r.stage, Stage::Settling(_)))
+        first.is_some_and(|r| matches!(r.stage, Stage::Settling(..)))
     }
 
     /// Makes a new scene wait until something in it is done: ground that
@@ -588,6 +595,25 @@ fn is_live(world: &World) -> bool {
 
 /// Goes on with what was asked for.
 pub(crate) fn step(world: &mut World) {
+    go_on(world, When::Tick);
+}
+
+/// When scenes go on. A new one is ready once everyone had the time to say
+/// that it has to [wait](Scenes::wait_for).
+enum When {
+    /// Before the ticks of a frame, of which there may be none.
+    Input,
+    Tick,
+    /// In place of a tick in a game that stands still, where the systems of
+    /// ticks don't run but those of `Extract` do, once a frame.
+    Frozen,
+}
+
+fn frame(world: &World) -> u64 {
+    world.get_resource::<FrameTime>().map_or(0, |t| t.frame)
+}
+
+fn go_on(world: &mut World, when: When) {
     let mut scenes = world.resource_mut::<Scenes>();
     if scenes.queue.is_empty() {
         return;
@@ -614,8 +640,13 @@ pub(crate) fn step(world: &mut World) {
         } else if first.kind == Kind::CloseAll {
             clear(world, None, false);
             world.resource_mut::<Scenes>().open.clear();
-        } else if let Stage::Settling(nodes) = &first.stage {
-            if !world.resource::<Scenes>().waits.is_empty() {
+        } else if let Stage::Settling(nodes, since) = &first.stage {
+            let seen = match when {
+                When::Input => false,
+                When::Tick => true,
+                When::Frozen => *since < frame(world),
+            };
+            if !seen || !world.resource::<Scenes>().waits.is_empty() {
                 break;
             }
             let ready = SceneReady {
@@ -690,7 +721,10 @@ fn appear(world: &mut World, request: &mut Request) {
         world.resource_mut::<Scenes>().open.clear();
     }
     let nodes = bring_in(world, request, read);
-    request.stage = Stage::Settling(Arc::new(nodes));
+    // What loads around a player looks at where they are before the next tick
+    // works it out.
+    quasar_components::propagate_transforms(world);
+    request.stage = Stage::Settling(Arc::new(nodes), frame(world));
     let mut scenes = world.resource_mut::<Scenes>();
     scenes.waits.clear();
     scenes.note(request);
