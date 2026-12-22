@@ -46,7 +46,7 @@ quasar-storage.workspace = true
 quasar-systems = { workspace = true, features = ["content", "multiplayer", "saves", "voxel"] }
 quasar-tools = { workspace = true, optional = true }
 quasar-voxel = { workspace = true, features = ["jobs"] }
-quasar-voxel-mesh = { workspace = true, features = ["jobs"] }
+quasar-voxel-mesh = { workspace = true, features = ["bevel", "jobs"] }
 quasar-voxel-view.workspace = true
 quasar-voxel-world = { workspace = true, features = ["live"] }
 quasar-window = { workspace = true, optional = true }
@@ -60,7 +60,7 @@ path = "src/main.rs"
 [dev-dependencies]
 quasar-net.workspace = true
 quasar-replicate.workspace = true
-quasar-test.workspace = true
+quasar-test = { workspace = true, features = ["voxel"] }
 tempfile.workspace = true
 quasar-editor = { workspace = true, features = ["voxel", "gui"] }
 quasar-render-voxel = { workspace = true, features = ["vulkan"] }

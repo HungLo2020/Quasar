@@ -75,7 +75,7 @@ Put `Checked(…)` around a new format, for files (`saves::Checked`) and for mes
 ## Is it still the same?
 
 It needs the feature `check` of the `quasar` crate; the names are in
-`quasar::systems::check`.
+`quasar::test::check`.
 
 **Both versions in one test:**
 

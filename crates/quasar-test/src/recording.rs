@@ -1,4 +1,4 @@
-//! Record/replay harness for parity checks.
+//! Records the stages of a voxel pipeline and compares them with a reference.
 //!
 //! A [`Recording`] captures a policy-driven stage's inputs and outputs as
 //! named byte sections (snapshots, visit orders, propagated levels, emitted
@@ -6,11 +6,8 @@
 //! the same policies produce identical recordings, and [`Recording::compare`]
 //! reports the first differing byte. Games point the same tooling at their
 //! own reference data to prove parity.
-use crate::chunk::ChannelId;
-use crate::layout::ChunkLayout;
-use crate::storage::Raw;
-use crate::volume::{Snapshot, Volume};
 use quasar_math::IVec3;
+use quasar_voxel::{ChannelId, ChunkLayout, Raw, Snapshot, Volume};
 
 const MAGIC: &[u8; 4] = b"QVR1";
 
@@ -215,9 +212,7 @@ pub fn record_levels<L: ChunkLayout>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chunk::Schema;
-    use crate::layout::Cube16;
-    use crate::storage::StorageKind;
+    use quasar_voxel::{Cube16, Schema, StorageKind};
 
     #[test]
     fn recordings_round_trip_and_report_the_first_difference() {

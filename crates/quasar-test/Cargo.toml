@@ -7,11 +7,61 @@ license.workspace = true
 publish.workspace = true
 description = "Quasar's parity harness: scripted input, lock-step stepping, capture gates, golden images, saved-state diffs and verify mode."
 
+[features]
+default = []
+# `SideBySide` and `CheckPlugin`: compares a game with another version of it, or
+# with a recording, after every tick.
+check = [
+    "dep:quasar-components",
+    "dep:quasar-reflect",
+    "dep:quasar-scene",
+    "dep:quasar-systems",
+    "dep:serde",
+    "dep:serde_json",
+]
+# For block worlds: `conformance` and `recording`; `check` looks at blocks and
+# light too.
+voxel = [
+    "dep:quasar-math",
+    "dep:quasar-voxel",
+    "dep:quasar-voxel-world",
+    "quasar-systems?/voxel",
+]
+
 [dependencies]
+quasar-components = { workspace = true, optional = true }
+quasar-math = { workspace = true, optional = true }
+quasar-reflect = { workspace = true, optional = true }
+quasar-scene = { workspace = true, optional = true, features = ["ecs"] }
+quasar-systems = { workspace = true, optional = true, features = ["scenes"] }
+quasar-voxel = { workspace = true, optional = true }
+quasar-voxel-world = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true, features = ["float_roundtrip"] }
 quasar-ecs.workspace = true
 quasar-input.workspace = true
 quasar-runtime.workspace = true
 png.workspace = true
 
 [dev-dependencies]
+quasar-components.workspace = true
+quasar-math.workspace = true
+quasar-net.workspace = true
+quasar-reflect = { workspace = true, features = ["tools"] }
+quasar-scene.workspace = true
+quasar-systems = { workspace = true, features = ["multiplayer", "voxel"] }
+quasar-core.workspace = true
+quasar-voxel.workspace = true
+quasar-voxel-mesh.workspace = true
+quasar-voxel-world = { workspace = true, features = ["live"] }
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "parts"
+required-features = ["check", "voxel"]
+
+[[test]]
+name = "recording"
+required-features = ["voxel"]

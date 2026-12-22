@@ -316,6 +316,7 @@ fn udp_on_localhost() {
     session(&mut server, &mut clients, real_clock(1), 1, 20_000);
 }
 
+#[cfg(feature = "streams")]
 #[test]
 fn tcp_on_localhost() {
     let config = EndpointConfig {

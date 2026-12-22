@@ -23,7 +23,6 @@ to a game's entities.
 | `saves` | `saves::SavesPlugin`: `Saves`, save slots with everything that is `Persistent`, and `Sleepers`, what sleeps while its part of the world is unloaded |
 | `multiplayer` | `multiplayer::MultiplayerPlugin`: `Multiplayer`, which hosts and joins; what is `Shared` is seen by all, and there is one of `EachPlayer` for everyone. `multiplayer::friends`: join by name through a store |
 | `content` | `content::ContentPlugin`: `Content`, objects (`Kind`), blocks and other lists from the files of packs, read again when they change |
-| `check` | `check::SideBySide` and `check::CheckPlugin`: compare a game with another version of it, or with a recording, after every tick |
 | `scene-tools`, `content-tools`, `save-tools`, `multiplayer-tools` | the same for the editor and remote control |
 | `ui` | `ui::UiPlugin`: `UiPanel`, `UiButton` and the rest, and `UiSlots`, whose pictures can be dragged. The standard renderer of `quasar-render-graph` adds and draws it. |
 

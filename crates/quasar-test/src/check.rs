@@ -15,7 +15,7 @@
 //! use quasar_ecs::prelude::*;
 //! use quasar_math::Vec3;
 //! use quasar_runtime::{App, FixedTick};
-//! use quasar_systems::check::{Compared, SideBySide};
+//! use quasar_test::check::{Compared, SideBySide};
 //!
 //! fn game(speed: fn(u64) -> f32) -> App {
 //!     let mut app = App::new();
@@ -41,7 +41,6 @@
 //!     "tick 5: Transform.translation[0] of ball is 10.5, should be 10.0"
 //! );
 //! ```
-use crate::scenes::OfScene;
 use quasar_components::{Resting, Turn};
 use quasar_ecs::ids::{GameUuid, NetworkId};
 use quasar_ecs::prelude::*;
@@ -49,6 +48,7 @@ use quasar_ecs::query::Allow;
 use quasar_reflect::{TypeRegistry, reflect_entity, reflect_resource, short_name};
 use quasar_runtime::{AfterTick, App, Clock, Plugin};
 use quasar_scene::ecs::SceneId;
+use quasar_systems::scenes::OfScene;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -560,7 +560,7 @@ impl SideBySide {
 /// What is loaded must not depend on how fast that goes.
 #[cfg(feature = "voxel")]
 fn wait_for_blocks(world: &mut World) {
-    world.insert_resource(crate::voxel::VoxelLoading::Wait);
+    world.insert_resource(quasar_systems::voxel::VoxelLoading::Wait);
 }
 
 /// The first line of a recording.

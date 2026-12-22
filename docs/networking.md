@@ -91,6 +91,9 @@ priority.
 
 ### Byte streams: a game's own protocol
 
+This needs the feature `streams` of `quasar` or `quasar-replicate`, and so does the TCP
+transport. The rest of the networking works without it.
+
 `Server` and `Client` speak Quasar's own wire format. A game that must speak
 an existing protocol byte for byte (its own established format, a
 third-party server, a ported game) uses the stream layer instead. The engine

@@ -4490,9 +4490,21 @@ name = "quasar-test"
 version = "0.2.75"
 dependencies = [
  "png 0.17.16",
+ "quasar-components",
+ "quasar-core",
  "quasar-ecs",
  "quasar-input",
+ "quasar-math",
+ "quasar-net",
+ "quasar-reflect",
  "quasar-runtime",
+ "quasar-scene",
+ "quasar-systems",
+ "quasar-voxel",
+ "quasar-voxel-mesh",
+ "quasar-voxel-world",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -4605,6 +4617,7 @@ dependencies = [
  "quasar-math",
  "quasar-net",
  "quasar-replicate",
+ "quasar-test",
  "quasar-voxel",
  "quasar-voxel-mesh",
  "quasar-voxel-view",

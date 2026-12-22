@@ -219,7 +219,7 @@ impl MeshSink for CountingSink {
 
 /// Deterministic bytes of extractor output in emission order (layers in
 /// order; every quad field; smooth vertices and indices) for the
-/// `quasar_voxel::conformance` harness.
+/// `recording` tools of `quasar-test`.
 pub fn record_mesh(mesh: &MeshBuffers) -> Vec<u8> {
     let mut out = Vec::new();
     let layer_tag = |layer: &Layer| -> u16 {

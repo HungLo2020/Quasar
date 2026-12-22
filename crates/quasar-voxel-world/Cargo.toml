@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Voxel backend for Quasar's world model: section policies, a configurable light engine (levels, colour channels, any sky direction, per-side blocking), a staged generation pipeline on the job pool, chunk-column codecs and a conformance kit."
+description = "Voxel backend for Quasar's world model: section policies, a configurable light engine (levels, colour channels, any sky direction, per-side blocking), a staged generation pipeline on the job pool and chunk-column codecs."
 
 [features]
 default = []
@@ -34,6 +34,7 @@ toml = { version = "0.9", optional = true }
 
 [dev-dependencies]
 quasar-ecs.workspace = true
+quasar-test = { workspace = true, features = ["voxel"] }
 quasar-net.workspace = true
 quasar-replicate.workspace = true
 tempfile.workspace = true

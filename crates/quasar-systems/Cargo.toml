@@ -88,9 +88,6 @@ save-tools = ["saves", "scene-tools"]
 multiplayer = ["saves", "dep:quasar-core", "dep:quasar-net", "dep:quasar-replicate", "dep:postcard"]
 # Hosting and joining from the console and remote control.
 multiplayer-tools = ["multiplayer", "scene-tools"]
-# `SideBySide` and `CheckPlugin`: compares a game with another version of it, or
-# with a recording, after every tick.
-check = ["scenes"]
 
 [dependencies]
 quasar-components.workspace = true
@@ -194,8 +191,4 @@ required-features = ["multiplayer", "physics-3d", "tilemap", "voxel"]
 [[test]]
 name = "vehicles"
 required-features = ["vehicles"]
-
-[[test]]
-name = "parts"
-required-features = ["check", "multiplayer", "voxel"]
 

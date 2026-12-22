@@ -1,7 +1,7 @@
 //! The old game: one struct and one function, nothing of Quasar's plugins.
 use quasar_ecs::prelude::*;
 use quasar_math::{IVec3, Vec3};
-use quasar_systems::check::{Parts, State};
+use quasar_test::check::{Parts, State};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 

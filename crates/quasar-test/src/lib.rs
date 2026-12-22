@@ -1,8 +1,7 @@
 //! Quasar's parity harness.
 //!
-//! MattMC proves every change against a reference build with scripted bot
-//! sessions, saved-state diffs and image comparisons. This crate makes those
-//! tools engine features for any `quasar-runtime` game:
+//! What a game needs to prove that a change did what it should and nothing
+//! else, for any `quasar-runtime` game:
 //!
 //! * [`script`]: scripted input, applied by frame number, headless or
 //!   windowed.
@@ -14,10 +13,23 @@
 //! * [`verify`]: verify mode, which runs an old and a new implementation of
 //!   a step on the same state, compares their results and applies one, as
 //!   an ECS step or inline with a plain [`Verifier`].
+//! * `check` (feature `check`): `check::SideBySide` and `check::CheckPlugin`
+//!   compare a game with another version of it, or with a recording, after
+//!   every tick.
+//! * `conformance` (feature `voxel`): checks of a game's own block storage
+//!   and light rules.
+//! * `recording` (feature `voxel`): inputs and outputs of a voxel stage as
+//!   bytes, to compare it with a reference.
 
+#[cfg(feature = "check")]
+pub mod check;
+#[cfg(feature = "voxel")]
+pub mod conformance;
 pub mod gate;
 pub mod image;
 pub mod lockstep;
+#[cfg(feature = "voxel")]
+pub mod recording;
 pub mod script;
 pub mod state;
 pub mod verify;

@@ -10,12 +10,12 @@ use quasar_net::{LinkConditions, MemoryNetwork};
 use quasar_reflect::ReflectExt;
 use quasar_runtime::{App, FixedTick};
 use quasar_scene::Scene;
-use quasar_systems::check::{Check, CheckError, CheckPlugin, Compared, SideBySide};
 use quasar_systems::multiplayer::wire::{self, FromHost, FromPlayer, Inputs, Moves, NetFormat};
 use quasar_systems::multiplayer::*;
 use quasar_systems::saves::{self, SaveFormat, SavePart, Saves, SavesPlugin};
 use quasar_systems::scenes::{self, Scenes, ScenesPlugin};
 use quasar_systems::voxel::{VoxelPlugin, VoxelTerrains, Voxels};
+use quasar_test::check::{Check, CheckError, CheckPlugin, Compared, SideBySide};
 use quasar_voxel::{Chunk, Cube16, Schema, VoxelSource};
 use quasar_voxel_world::LightKind;
 use quasar_voxel_world::live::{

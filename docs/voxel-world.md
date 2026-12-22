@@ -89,6 +89,8 @@ Grids that move have a store, an index and messages of their own in `grids`:
 
 ## Conformance kit
 
+It is in `quasar-test`, with the feature `voxel`: `quasar_test::conformance`.
+
 `conformance::sections::<L>(policy)` checks that chunks store what the
 policy says: bits per entry at every palette threshold, words per chunk,
 first-use palette order, the word packing and the nibble layout, both for

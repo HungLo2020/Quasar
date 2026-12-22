@@ -1,10 +1,10 @@
 use quasar_jobs::{JobPool, JobPoolConfig};
 use quasar_math::IVec3;
+use quasar_test::conformance::{self, LightBlocks};
 use quasar_voxel::{
     BitPacking, Chunk, Cube16, Cube32, Face, PaletteGrowth, QueueDiscipline, ThresholdPalette,
     Volume,
 };
-use quasar_voxel_world::conformance::{self, LightBlocks};
 use quasar_voxel_world::*;
 use quasar_world::{Cell, CellStore, DirStore, Neighborhood, Persistence};
 use std::collections::BTreeMap;

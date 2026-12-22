@@ -14,10 +14,12 @@
 //! The kit returns a [`Report`]; games call it from their own tests with
 //! their own block ids and properties.
 
-use crate::light::{LightChannels, LightConfig, LightEngine, LightKind, LightProperties};
-use crate::policy::SectionPolicy;
 use quasar_math::IVec3;
 use quasar_voxel::{BitPacking, Chunk, ChunkLayout, Cube16, Face, Storage, Volume};
+use quasar_voxel_world::light::{
+    LightChannels, LightConfig, LightEngine, LightKind, LightProperties,
+};
+use quasar_voxel_world::policy::SectionPolicy;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::fmt;

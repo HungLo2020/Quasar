@@ -9,8 +9,6 @@
 //! * [`generate`]: a staged generation pipeline (status pyramid) that runs
 //!   waves of tasks on the job pool with thread-count-independent results.
 //! * [`codec`]: a chunk-column codec for `quasar-world` stores.
-//! * [`conformance`]: a kit games run from their own tests to check their
-//!   section policy and light rules against independent references.
 //! * [`grids`]: saving moving grids and sharing them with other players.
 //! * `live` (feature `live`): a running block world that loads, lights,
 //!   meshes and edits the chunks around its viewers.
@@ -20,7 +18,6 @@
 //!   games stamp into their worlds and the editor's voxel tools edit.
 
 pub mod codec;
-pub mod conformance;
 pub mod generate;
 pub mod grids;
 pub mod light;

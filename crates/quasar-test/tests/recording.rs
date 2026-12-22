@@ -1,6 +1,6 @@
 //! Recorded extractions replay byte-for-byte; policy changes are reported.
 use quasar_math::IVec3;
-use quasar_voxel::conformance::{Mismatch, Recording, record_snapshot, snapshot_from_bytes};
+use quasar_test::recording::{Mismatch, Recording, record_snapshot, snapshot_from_bytes};
 use quasar_voxel::{
     AIR, BlockCatalog, BlockDef, Cube16, Face, Schema, Snapshot, StorageKind, Volume,
 };

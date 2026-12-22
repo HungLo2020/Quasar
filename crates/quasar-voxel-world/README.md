@@ -11,8 +11,6 @@ Voxel backend for Quasar's world model.
 * `generate`: a staged generation pipeline (status pyramid) that runs
   waves of tasks on the job pool with thread-count-independent results.
 * `codec`: a chunk-column codec for `quasar-world` stores.
-* `conformance`: a kit games run from their own tests to check their
-  section policy and light rules against independent references.
 * `structure`: named-block structures (prefabs) saved as JSON, which
   games stamp into their worlds, turned if they like, and the editor's
   voxel tools edit.
