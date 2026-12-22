@@ -9,12 +9,17 @@ publish.workspace = true
 [features]
 default = []
 serde = ["dep:serde"]
+# `SystemFonts`: the fonts installed on the computer, for programs that ask.
+system-fonts = ["cosmic-text/fontconfig", "dep:fontconfig-parser"]
 
 [dependencies]
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 serde = { workspace = true, optional = true }
 unicode-segmentation = "1"
 unicode-script = "0.5"
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))'.dependencies]
+fontconfig-parser = { version = "0.5", default-features = false, optional = true }
 
 [dev-dependencies]
 proptest = "1"

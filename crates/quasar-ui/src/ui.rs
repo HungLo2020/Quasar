@@ -74,9 +74,13 @@ pub struct UiNode {
     /// Body text size in logical units, instead of the theme's
     /// ([`Ui::set_text_size`]).
     pub text_size: Option<f32>,
+    /// Drawn before the text ([`Ui::set_icon`]).
+    pub icon: Option<crate::Icon>,
     /// The size its contents need, in logical units, instead of what the
     /// widget works out ([`Ui::set_content_size`]).
     pub needs: Option<Vec2>,
+    /// The wrapped lines of a [`Widget::TextArea`].
+    pub(crate) area: crate::text_area::AreaLines,
 }
 
 impl UiNode {
@@ -117,7 +121,9 @@ impl UiNode {
             paint_overflow: false,
             hover_pass_through: false,
             text_size: None,
+            icon: None,
             needs: None,
+            area: Default::default(),
         }
     }
 }
@@ -299,6 +305,9 @@ pub struct Ui {
     pub(crate) focus_navigation: FocusNavigation,
     /// The [`Widget::Select`] whose option list is open.
     pub(crate) select_open: Option<NodeId>,
+    /// The number box being typed in, and the step button held down.
+    pub(crate) number_edit: Option<crate::number::NumberEdit>,
+    pub(crate) number_hold: Option<crate::number::NumberHold>,
 }
 
 impl Ui {
@@ -347,6 +356,8 @@ impl Ui {
             hover_policy: HoverPolicy::FocusFollowsHover,
             focus_navigation: FocusNavigation::TreeOrder,
             select_open: None,
+            number_edit: None,
+            number_hold: None,
         }
     }
 
@@ -405,8 +416,11 @@ impl Ui {
     /// in `Ui` time (summed `dt`), for a game driving its own blink.
     pub fn caret_age(&self, id: NodeId) -> Option<f64> {
         let node = self.nodes.get(&id)?;
-        matches!(node.widget, Widget::TextInput { .. })
-            .then(|| (self.time - node.caret_epoch).max(0.0))
+        matches!(
+            node.widget,
+            Widget::TextInput { .. } | Widget::TextArea { .. }
+        )
+        .then(|| (self.time - node.caret_epoch).max(0.0))
     }
 
     /// Whether text field `id`'s caret shows now under
@@ -580,6 +594,8 @@ impl Ui {
                 *slot = None;
             }
         }
+        self.number_edit = self.number_edit.take().filter(|edit| !dead(&edit.id));
+        self.number_hold = self.number_hold.filter(|hold| !dead(&hold.id));
         if self.capturing.as_ref().is_some_and(|(id, _)| dead(id)) {
             self.capturing = None;
         }
@@ -648,6 +664,14 @@ impl Ui {
         let pointer_hover = old.pointer_hover.and_then(same);
         let tooltip_node = old.tooltip_node.and_then(same);
         let select_open = old.select_open.and_then(same);
+        let number_edit = old.number_edit.clone().and_then(|mut edit| {
+            edit.id = same(edit.id)?;
+            Some(edit)
+        });
+        let number_hold = old.number_hold.and_then(|mut hold| {
+            hold.id = same(hold.id)?;
+            Some(hold)
+        });
         let button_capture = old
             .button_capture
             .map(|c| c.and_then(|(id, at)| Some((same(id)?, at))));
@@ -680,51 +704,28 @@ impl Ui {
             let node = self.nodes.get_mut(&to).expect("just found");
             node.state = from.state;
             if from.edited
-                && let (
-                    Widget::TextInput {
-                        text: old_text,
-                        cursor: old_cursor,
-                        anchor: old_anchor,
-                        ..
-                    },
-                    Widget::TextInput {
-                        text,
-                        cursor,
-                        anchor,
-                        ..
-                    },
-                ) = (&from.widget, &mut node.widget)
+                && let Some((old_text, old_cursor, old_anchor)) = typed_text(&from.widget)
+                && let Some((text, cursor, anchor)) = typed_text_mut(&mut node.widget)
             {
-                text.clone_from(old_text);
-                (*cursor, *anchor) = (*old_cursor, *old_anchor);
+                old_text.clone_into(text);
+                (*cursor, *anchor) = (old_cursor, old_anchor);
                 node.edited = true;
             }
         }
         // The caret stays put in a focused field whose text is the same.
         if let (Some(from), Some(to)) = (old.focus, focus)
-            && let (
-                Some(Widget::TextInput {
-                    text: old_text,
-                    cursor: old_cursor,
-                    anchor: old_anchor,
-                    ..
-                }),
-                Some(node),
-            ) = (
-                old.nodes.get(&from).map(|n| &n.widget),
-                self.nodes.get_mut(&to),
-            )
-            && let Widget::TextInput {
-                text,
-                cursor,
-                anchor,
-                ..
-            } = &mut node.widget
+            && let Some(from) = old.nodes.get(&from)
+            && let Some((old_text, old_cursor, old_anchor)) = typed_text(&from.widget)
+            && let Some(node) = self.nodes.get_mut(&to)
+            && let Some((text, cursor, anchor)) = typed_text_mut(&mut node.widget)
             && text == old_text
         {
-            (*cursor, *anchor) = (*old_cursor, *old_anchor);
-            node.text_scroll = old.nodes[&from].text_scroll;
-            node.caret_epoch = old.nodes[&from].caret_epoch;
+            (*cursor, *anchor) = (old_cursor, old_anchor);
+            node.text_scroll = from.text_scroll;
+            if matches!(node.widget, Widget::TextArea { .. }) {
+                node.scroll = from.scroll;
+            }
+            node.caret_epoch = from.caret_epoch;
         }
         if focus.is_some() {
             self.focus = focus;
@@ -739,6 +740,8 @@ impl Ui {
         self.tooltip_time = old.tooltip_time;
         self.active_tooltip = active_tooltip;
         self.set_open_select(select_open);
+        self.number_edit = number_edit;
+        self.number_hold = number_hold;
         self.button_capture = button_capture;
         self.last_click = last_click;
         self.drag = drag;
@@ -794,13 +797,17 @@ impl Ui {
                 Widget::Slider { label, .. }
                 | Widget::Checkbox { label, .. }
                 | Widget::Progress { label, .. }
+                | Widget::NumberInput { label, .. }
+                | Widget::Section { title: label, .. }
                 | Widget::Binding { label, .. } => check(label),
                 Widget::Select { label, options, .. } => {
                     check(label);
                     options.iter().for_each(&mut check);
                 }
                 Widget::Tabs { tabs, .. } => tabs.iter().for_each(&mut check),
-                Widget::TextInput { placeholder, .. } => check(placeholder),
+                Widget::TextInput { placeholder, .. } | Widget::TextArea { placeholder, .. } => {
+                    check(placeholder)
+                }
                 Widget::List { items, .. } => items.iter().for_each(&mut check),
                 Widget::RichText { spans, .. } => {
                     for span in spans {
@@ -991,8 +998,12 @@ impl Ui {
             | Widget::Checkbox { label: value, .. }
             | Widget::Select { label: value, .. }
             | Widget::Progress { label: value, .. }
+            | Widget::NumberInput { label: value, .. }
+            | Widget::Section { title: value, .. }
             | Widget::Binding { label: value, .. } => *value = text,
-            Widget::TextInput { placeholder, .. } => *placeholder = text,
+            Widget::TextInput { placeholder, .. } | Widget::TextArea { placeholder, .. } => {
+                *placeholder = text
+            }
             _ => return Err(UiError::InvalidValue),
         }
         Ok(())
@@ -1376,6 +1387,20 @@ impl Ui {
         };
         self.layout = entries;
         self.content_sizes = content_sizes;
+        let areas: Vec<NodeId> = self
+            .layout
+            .iter()
+            .map(|entry| entry.id)
+            .filter(|id| {
+                matches!(
+                    self.nodes.get(id).map(|node| &node.widget),
+                    Some(Widget::TextArea { .. })
+                )
+            })
+            .collect();
+        for id in areas {
+            self.wrap_area(id, measure);
+        }
         self.focus_order = self
             .layout
             .iter()
@@ -1585,14 +1610,14 @@ impl Ui {
         let editing = self.focus.is_some_and(|id| {
             self.nodes
                 .get(&id)
-                .is_some_and(|node| matches!(node.widget, Widget::TextInput { .. }))
+                .is_some_and(|node| node.widget.takes_text())
         });
         if pointer_moved
             && self.pointer_active
             && !independent
             && !editing
             && let Some(id) = hovered
-            && !matches!(self.nodes[&id].widget, Widget::TextInput { .. })
+            && !self.nodes[&id].widget.takes_text()
         {
             self.set_focus_internal(Some(id), &mut frame);
         }
@@ -1638,6 +1663,11 @@ impl Ui {
             && self.reports_pointer(id)
             && let Some(node) = self.nodes.get_mut(&id)
         {
+            if !node.state.hovered {
+                // It faded above, before this hover was known.
+                node.state.hover_t =
+                    (node.state.hover_t + 2.0 * dt * self.theme.transition_rate).min(1.0);
+            }
             node.state.hovered = true;
         }
 
@@ -1681,6 +1711,20 @@ impl Ui {
 
         if input.primary_down
             && let (Some(id), Some(pointer)) = (self.text_drag, input.pointer)
+        {
+            match self.nodes.get(&id).map(|node| &node.widget) {
+                Some(Widget::NumberInput { .. }) => self.drag_number(id, pointer, measure),
+                Some(Widget::TextArea { .. }) => {
+                    if let Some(index) = self.area_index_at(id, pointer, measure) {
+                        self.move_area_caret(id, index, true);
+                        self.show_area_caret(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if input.primary_down
+            && let (Some(id), Some(pointer)) = (self.text_drag, input.pointer)
             && let Some(position) = self.text_position_at(id, pointer, measure)
             && let Some(node) = self.nodes.get_mut(&id)
             && let Widget::TextInput { cursor, .. } = &mut node.widget
@@ -1718,6 +1762,19 @@ impl Ui {
             self.access_request(request, &mut frame);
             frame.consumed = true;
         }
+
+        self.sync_number_edit(&mut frame);
+        self.hold_number(input, dt, &mut frame);
+        // Text areas and number boxes take the editing keys; the rest of
+        // this update sees the input without them.
+        let rest;
+        let input = match self.text_keys(input, measure, &mut frame) {
+            Some(left) => {
+                rest = left;
+                &rest
+            }
+            None => input,
+        };
 
         if input.next || input.previous {
             self.move_focus(if input.next { 1 } else { -1 }, &mut frame);
@@ -1786,7 +1843,12 @@ impl Ui {
             if let Some(id) = self.focus {
                 if matches!(
                     self.nodes.get(&id).map(|node| &node.widget),
-                    Some(Widget::Slider { .. } | Widget::Select { .. } | Widget::Tabs { .. })
+                    Some(
+                        Widget::Slider { .. }
+                            | Widget::Select { .. }
+                            | Widget::Tabs { .. }
+                            | Widget::Section { .. }
+                    )
                 ) {
                     self.adjust_selection(id, if input.right { 1 } else { -1 }, &mut frame);
                     frame.consumed = true;
@@ -1832,11 +1894,12 @@ impl Ui {
 
         if input.cancel {
             if let Some(id) = self.focus
-                && matches!(
-                    self.nodes.get(&id).map(|node| &node.widget),
-                    Some(Widget::TextInput { .. })
-                )
+                && self
+                    .nodes
+                    .get(&id)
+                    .is_some_and(|node| node.widget.takes_text())
             {
+                self.number_edit = None;
                 self.focus = None;
                 frame.events.push(UiEvent::FocusChanged(None));
             }
@@ -1860,7 +1923,7 @@ impl Ui {
         if let Some(id) = self.focus
             && matches!(
                 self.nodes.get(&id).map(|node| &node.widget),
-                Some(Widget::TextInput { .. })
+                Some(Widget::TextInput { .. } | Widget::TextArea { .. })
             )
         {
             if !input.preedit.is_empty() {
@@ -1872,17 +1935,21 @@ impl Ui {
                 frame.consumed_keyboard = true;
                 frame.consumed_text = true;
             }
-            if input.select_all
-                || input.copy
-                || input.cut
-                || input.paste
-                || !input.text.is_empty()
-                || input.backspace
-                || input.delete
-                || input.home
-                || input.end
-                || input.left
-                || input.right
+            if self
+                .nodes
+                .get(&id)
+                .is_some_and(|node| matches!(node.widget, Widget::TextInput { .. }))
+                && (input.select_all
+                    || input.copy
+                    || input.cut
+                    || input.paste
+                    || !input.text.is_empty()
+                    || input.backspace
+                    || input.delete
+                    || input.home
+                    || input.end
+                    || input.left
+                    || input.right)
             {
                 frame.consumed = true;
                 frame.consumed_keyboard = true;
@@ -1892,10 +1959,97 @@ impl Ui {
             }
         }
 
+        self.sync_number_edit(&mut frame);
         self.update_tooltip(input, measure, dt);
         frame.focus = self.focus;
         self.animate(dt);
         frame
+    }
+
+    /// Gives the keyboard to a focused text area or number box. Returns the
+    /// input that is left when it took some.
+    fn text_keys(
+        &mut self,
+        input: &UiInput,
+        measure: &dyn TextMeasure,
+        frame: &mut UiFrame,
+    ) -> Option<UiInput> {
+        let keys = input.select_all
+            || input.copy
+            || input.cut
+            || input.paste
+            || !input.text.is_empty()
+            || input.backspace
+            || input.delete
+            || input.home
+            || input.end
+            || input.left
+            || input.right
+            || input.up
+            || input.down
+            || input.page_up
+            || input.page_down
+            || input.activate;
+        let id = self.focus.filter(|_| keys)?;
+        match &self.nodes.get(&id)?.widget {
+            Widget::TextArea { .. } => self.area_keys(id, input, measure, frame),
+            Widget::NumberInput { .. } => self.number_keys(id, input, measure, frame),
+            _ => return None,
+        }
+        frame.consumed = true;
+        frame.consumed_keyboard = true;
+        frame.consumed_text = true;
+        Some(UiInput {
+            select_all: false,
+            copy: false,
+            cut: false,
+            paste: false,
+            text: String::new(),
+            backspace: false,
+            delete: false,
+            home: false,
+            end: false,
+            left: false,
+            right: false,
+            up: false,
+            down: false,
+            page_up: false,
+            page_down: false,
+            activate: false,
+            ..input.clone()
+        })
+    }
+
+    /// Seconds until this UI looks different with no more input: 0 while a
+    /// hover or press fades, the time to the next caret blink, tooltip or
+    /// repeat of a held button, or `None` when nothing is under way. A
+    /// program that sleeps between events (`AppConfig::for_program`) wakes
+    /// itself after that long.
+    pub fn next_change(&self) -> Option<f32> {
+        let fading = self.nodes.values().any(|node| {
+            let state = &node.state;
+            let hover = if state.hovered { 1.0 } else { 0.0 };
+            let press = if state.pressed { 1.0 } else { 0.0 };
+            node.visible && (state.hover_t != hover || state.press_t != press)
+        });
+        if fading {
+            return Some(0.0);
+        }
+        let caret = self.caret_blink.and_then(|period| {
+            let age = self.caret_age(self.focus?)?;
+            let half = period * 0.5;
+            Some((half - age % half) as f32)
+        });
+        let tooltip = self
+            .tooltip_node
+            .filter(|_| self.active_tooltip.is_none())
+            .and_then(|id| self.nodes.get(&id)?.tooltip.as_ref())
+            .map(|tooltip| (tooltip.delay - self.tooltip_time).max(0.0));
+        let hold = self.number_hold.map(|hold| hold.wait);
+        [caret, tooltip, hold]
+            .into_iter()
+            .flatten()
+            .min_by(f32::total_cmp)
     }
 
     fn animate(&mut self, dt: f32) {
@@ -1906,7 +2060,7 @@ impl Ui {
                 && (self.hover_policy == HoverPolicy::Independent
                     || !self.pointer_active
                     || node.state.hovered
-                    || matches!(node.widget, Widget::TextInput { .. }))
+                    || node.widget.takes_text())
             {
                 1.0
             } else {
@@ -1916,6 +2070,10 @@ impl Ui {
             node.state.focus_t = focus_target;
             let press_target = if node.state.pressed { 1.0 } else { 0.0 };
             node.state.press_t += (press_target - node.state.press_t) * rate;
+            // The fade only ever gets closer; settle it once it cannot be seen.
+            if (press_target - node.state.press_t).abs() < 0.004 {
+                node.state.press_t = press_target;
+            }
         }
     }
 
@@ -2057,7 +2215,12 @@ impl Ui {
             .and_then(|id| self.nodes.get(&id))
             .map(|n| &n.widget)
         {
-            Some(Widget::TextInput { .. }) => crate::CursorHint::Text,
+            Some(Widget::TextInput { .. } | Widget::TextArea { .. }) => crate::CursorHint::Text,
+            Some(Widget::NumberInput { .. })
+                if pointer.is_some_and(|pointer| self.over_number_text(pointer)) =>
+            {
+                crate::CursorHint::Text
+            }
             _ => crate::CursorHint::Default,
         }
     }
@@ -2100,6 +2263,7 @@ impl Ui {
                                     scrollable: true,
                                     ..
                                 } | Widget::VirtualList { .. }
+                                    | Widget::TextArea { .. }
                                     | Widget::List { .. }
                             )
                             && self
@@ -2248,6 +2412,16 @@ impl Ui {
                 self.text_drag = (!double || shift).then_some(id);
                 self.ensure_text_visible(id, measure);
             }
+            Some(Widget::NumberInput { .. }) => {
+                self.press_number(id, pointer, shift, measure, frame)
+            }
+            Some(Widget::TextArea { .. }) => {
+                let double = self.last_click.is_some_and(|click| {
+                    click.id == id && click.clicks >= 2 && click.time == self.time
+                });
+                self.press_area(id, pointer, shift, double, measure);
+            }
+            Some(Widget::Section { open, .. }) => self.change_section(id, !open, frame),
             Some(Widget::Binding { action, .. }) => {
                 let _ = self.begin_rebind(id);
                 frame.events.push(UiEvent::RebindRequested { id, action });
@@ -2324,6 +2498,24 @@ impl Ui {
                 *v = new.clamp(*min, *max);
                 (UiValue::Float(*v), *action)
             }
+            (Widget::NumberInput { .. }, _) => {
+                if let Some(new) = value.as_f64() {
+                    let before = self.number(id);
+                    if let Ok(now) = self.set_number(id, new)
+                        && before != Some(now)
+                    {
+                        frame.events.push(UiEvent::Changed {
+                            id,
+                            value: UiValue::Number(now),
+                        });
+                    }
+                }
+                return;
+            }
+            (Widget::Section { .. }, UiValue::Bool(open)) => {
+                self.change_section(id, *open, frame);
+                return;
+            }
             (
                 Widget::Checkbox {
                     checked, action, ..
@@ -2381,6 +2573,13 @@ impl Ui {
             }
             (
                 Widget::TextInput {
+                    text,
+                    cursor,
+                    anchor,
+                    max_len,
+                    ..
+                }
+                | Widget::TextArea {
                     text,
                     cursor,
                     anchor,
@@ -2507,6 +2706,7 @@ impl Ui {
                     frame.events.push(UiEvent::Pressed(action));
                 }
             }
+            Some(Widget::Section { open, .. }) => self.change_section(id, !open, frame),
             Some(Widget::Binding { action, .. }) => {
                 let _ = self.begin_rebind(id);
                 frame.events.push(UiEvent::RebindRequested { id, action });
@@ -2523,6 +2723,11 @@ impl Ui {
     }
 
     fn adjust_selection(&mut self, id: NodeId, direction: i32, frame: &mut UiFrame) {
+        match self.nodes.get(&id).map(|node| &node.widget) {
+            Some(Widget::NumberInput { .. }) => return self.step_number(id, direction, frame),
+            Some(Widget::Section { .. }) => return self.change_section(id, direction > 0, frame),
+            _ => {}
+        }
         let Some(node) = self.nodes.get_mut(&id) else {
             return;
         };
@@ -2807,25 +3012,21 @@ impl LayoutPass<'_> {
             return;
         }
         let own_clip = clip.intersection(rect);
-        let (entry_rect, entry_clip) = match self.grid {
-            Some(grid) => (
-                crate::interact::snap_rect(rect, self.origin, grid),
-                crate::interact::snap_rect(own_clip, self.origin, grid),
-            ),
-            None => (rect, own_clip),
-        };
-        let paint_clip = if node.paint_overflow {
-            match self.grid {
-                Some(grid) => crate::interact::snap_rect(clip, self.origin, grid),
-                None => clip,
+        // On a pixel grid everything below works with the rectangle as drawn,
+        // children included: a panel's content keeps its place in the panel
+        // wherever the panel's own position is rounded to.
+        let (rect, clip, own_clip) = match self.grid {
+            Some(grid) => {
+                let snap = |rect| crate::interact::snap_rect(rect, self.origin, grid);
+                (snap(rect), snap(clip), snap(own_clip))
             }
-        } else {
-            entry_clip
+            None => (rect, clip, own_clip),
         };
+        let paint_clip = if node.paint_overflow { clip } else { own_clip };
         self.entries.push(LayoutEntry {
             id,
-            rect: entry_rect,
-            clip: entry_clip,
+            rect,
+            clip: own_clip,
             paint_clip,
             layer: node.layer,
         });
@@ -2888,6 +3089,18 @@ impl LayoutPass<'_> {
                     content_clip,
                     *columns,
                     *gap * self.scale,
+                    offset,
+                    &mut content,
+                );
+            }
+            PanelLayout::AutoGrid { min_width, gap } => {
+                let gap = *gap * self.scale;
+                self.layout_grid(
+                    &node.children,
+                    inner,
+                    content_clip,
+                    fitting_columns(inner.width, *min_width * self.scale, gap),
+                    gap,
                     offset,
                     &mut content,
                 );
@@ -3255,8 +3468,15 @@ impl LayoutPass<'_> {
                                 gap * self.scale * node.children.len().saturating_sub(1) as f32;
                         }
                     }
-                    PanelLayout::Grid { columns, gap } => {
-                        let columns = (*columns).max(1) as usize;
+                    PanelLayout::Grid { gap, .. } | PanelLayout::AutoGrid { gap, .. } => {
+                        let columns = match layout {
+                            PanelLayout::Grid { columns, .. } => *columns,
+                            PanelLayout::AutoGrid { min_width, .. } => {
+                                fitting_columns(inner.x, min_width * self.scale, gap * self.scale)
+                            }
+                            _ => 1,
+                        }
+                        .max(1) as usize;
                         let mut row_heights: Vec<f32> = Vec::new();
                         for (index, child) in node.children.iter().enumerate() {
                             if let Some(child_node) = self.ui.nodes.get(child)
@@ -3302,7 +3522,8 @@ impl LayoutPass<'_> {
             } => {
                 let size = self.ui.text_size(node, *style) * self.scale;
                 let text = self.ui.resolve_text(text);
-                match wrap {
+                let icon = self.ui.icon_room(node, text);
+                let text_size = match wrap {
                     LabelWrap::None => self.measure.measure_style(text, *style, size),
                     LabelWrap::Word => {
                         let limit = label_wrap_limit(
@@ -3310,17 +3531,32 @@ impl LayoutPass<'_> {
                             *max_width,
                             available_width,
                             self.scale,
-                        );
+                        ) - icon.x;
                         self.measure.measure_wrapped(text, *style, size, limit)
                     }
-                }
+                    LabelWrap::Shorten { lines } => {
+                        let limit = label_wrap_limit(
+                            node.item.width,
+                            *max_width,
+                            available_width,
+                            self.scale,
+                        ) - icon.x;
+                        let shown =
+                            crate::shorten_lines(self.measure, text, *style, size, limit, *lines);
+                        shown.iter().fold(Vec2::ZERO, |sum, line| {
+                            let line = self.measure.measure_style(line, *style, size);
+                            Vec2::new(sum.x.max(line.x), sum.y + line.y)
+                        })
+                    }
+                };
+                Vec2::new(text_size.x + icon.x, text_size.y.max(icon.y))
             }
             Widget::RichText {
                 wrap, max_width, ..
             } => {
                 let limit = match wrap {
                     LabelWrap::None => f32::INFINITY,
-                    LabelWrap::Word => {
+                    LabelWrap::Word | LabelWrap::Shorten { .. } => {
                         label_wrap_limit(node.item.width, *max_width, available_width, self.scale)
                     }
                 };
@@ -3329,14 +3565,20 @@ impl LayoutPass<'_> {
                     .size
             }
             Widget::Button { text, .. } => {
-                let text_size = self.measure.measure_style(
-                    self.ui.resolve_text(text),
-                    crate::TextStyle::Body,
-                    font,
-                );
+                let text = self.ui.resolve_text(text);
+                let text_size = self
+                    .measure
+                    .measure_style(text, crate::TextStyle::Body, font);
+                let icon = self.ui.icon_room(node, text);
+                // A button with only an icon is square.
+                let sides = if text.is_empty() && node.icon.is_some() {
+                    font
+                } else {
+                    font * 2.0
+                };
                 Vec2::new(
-                    text_size.x + font * 2.0,
-                    (text_size.y + font).max(self.ui.theme.row_height * self.scale),
+                    text_size.x + icon.x + sides,
+                    (text_size.y.max(icon.y) + font).max(self.ui.theme.row_height * self.scale),
                 )
             }
             Widget::Slider { label, .. } => {
@@ -3413,6 +3655,36 @@ impl LayoutPass<'_> {
                     self.ui.theme.row_height * self.scale,
                 )
             }
+            Widget::TextArea { rows, .. } => Vec2::new(
+                200.0 * self.scale,
+                self.ui.area_height(node, *rows, self.measure),
+            ),
+            Widget::NumberInput { label, .. } => {
+                let label = self.ui.resolve_text(label);
+                let row = self.ui.theme.row_height * self.scale;
+                let mut width = 96.0 * self.scale + row * 2.0;
+                if !label.is_empty() {
+                    let text = self
+                        .measure
+                        .measure_style(label, crate::TextStyle::Body, font);
+                    // The box takes at most 60% of a labelled row.
+                    width = (text.x + self.ui.theme.padding * 3.0 * self.scale + width)
+                        .max(width / 0.6);
+                }
+                Vec2::new(width, row)
+            }
+            Widget::Section { title, .. } => {
+                let text = self.measure.measure_style(
+                    self.ui.resolve_text(title),
+                    crate::TextStyle::Body,
+                    font,
+                );
+                Vec2::new(
+                    text.x + font * 2.0,
+                    (text.y + self.ui.theme.padding * self.scale)
+                        .max(self.ui.theme.row_height * self.scale),
+                )
+            }
             Widget::Progress { label, .. } => Vec2::new(
                 self.measure
                     .measure_style(self.ui.resolve_text(label), crate::TextStyle::Small, font)
@@ -3479,6 +3751,53 @@ pub(crate) fn label_wrap_limit(
         limit = limit.min(max * scale);
     }
     limit
+}
+
+/// The text a [`Widget::TextInput`] or [`Widget::TextArea`] holds, with its
+/// cursor and anchor.
+fn typed_text(widget: &Widget) -> Option<(&String, usize, usize)> {
+    match widget {
+        Widget::TextInput {
+            text,
+            cursor,
+            anchor,
+            ..
+        }
+        | Widget::TextArea {
+            text,
+            cursor,
+            anchor,
+            ..
+        } => Some((text, *cursor, *anchor)),
+        _ => None,
+    }
+}
+
+fn typed_text_mut(widget: &mut Widget) -> Option<(&mut String, &mut usize, &mut usize)> {
+    match widget {
+        Widget::TextInput {
+            text,
+            cursor,
+            anchor,
+            ..
+        }
+        | Widget::TextArea {
+            text,
+            cursor,
+            anchor,
+            ..
+        } => Some((text, cursor, anchor)),
+        _ => None,
+    }
+}
+
+/// How many columns of at least `min_width` fit in `width`.
+fn fitting_columns(width: f32, min_width: f32, gap: f32) -> u32 {
+    if !width.is_finite() || min_width + gap <= 0.0 {
+        return 1;
+    }
+    // A little slack, so rounding never drops a column that fits exactly.
+    (((width + gap + 0.01) / (min_width + gap)).floor() as u32).max(1)
 }
 
 /// The size a fixed or percent length resolves to before content is known;

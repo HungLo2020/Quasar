@@ -34,7 +34,9 @@ pub mod access;
 pub mod clipboard;
 pub mod cursor;
 mod fullscreen;
+mod icon;
 pub mod input;
+mod placement;
 #[cfg(all(target_os = "linux", feature = "x11"))]
 mod x11_keymap;
 #[cfg(feature = "accesskit")]
@@ -45,6 +47,8 @@ pub use cursor::CursorShape;
 pub use fullscreen::{
     FullscreenMode, FullscreenOutcome, VideoModeInfo, WindowPlatform, select_video_mode,
 };
+pub use icon::WindowIcon;
+pub use placement::WindowPlacement;
 #[cfg(feature = "diagnostics")]
 use quasar_diagnostics::{Diagnostics, Field, Level};
 pub use quasar_input::InputState;
@@ -300,8 +304,11 @@ pub struct WindowConfig {
     /// Initial size and minimum size are logical desktop units, not framebuffer pixels.
     pub size: (u32, u32),
     pub minimum_size: (u32, u32),
+    /// Start maximized; `size` is then the size to go back to.
+    pub maximized: bool,
     pub fullscreen: bool,
     pub resizable: bool,
+    pub icon: Option<WindowIcon>,
 }
 
 impl Default for WindowConfig {
@@ -311,8 +318,10 @@ impl Default for WindowConfig {
             application_id: "quasar".into(),
             size: (960, 600),
             minimum_size: (320, 200),
+            maximized: false,
             fullscreen: false,
             resizable: true,
+            icon: None,
         }
     }
 }
@@ -518,6 +527,8 @@ pub struct GameWindow {
     /// Querying it is a synchronous server round trip on X11, so hot paths
     /// read this instead.
     size: std::cell::Cell<PhysicalSize<u32>>,
+    /// The size while neither maximized nor fullscreen.
+    normal_size: placement::NormalSize,
     desktop_error: Option<String>,
     platform: WindowPlatform,
     capture: std::cell::Cell<CursorCapture>,
@@ -595,6 +606,8 @@ impl GameWindow {
                 config.minimum_size.1,
             ))
             .with_resizable(config.resizable)
+            .with_maximized(config.maximized)
+            .with_window_icon(config.icon.as_ref().and_then(WindowIcon::native))
             .with_transparent(desktop.transparency == WindowTransparency::Transparent)
             .with_fullscreen(config.fullscreen.then_some(Fullscreen::Borderless(None)));
         // The screen reader bridge must attach before the window is shown.
@@ -666,6 +679,11 @@ impl GameWindow {
         } else {
             FullscreenMode::Windowed
         };
+        let normal_size = placement::NormalSize::new(if config.maximized || config.fullscreen {
+            LogicalSize::new(config.size.0, config.size.1).to_physical(window.scale_factor())
+        } else {
+            size
+        });
         let mut game_window = Self {
             window,
             input: InputState::default(),
@@ -674,6 +692,7 @@ impl GameWindow {
             desktop: desktop_manager,
             desktop_size,
             size: std::cell::Cell::new(size),
+            normal_size,
             desktop_error: None,
             platform,
             capture: std::cell::Cell::new(CursorCapture::None),
@@ -778,6 +797,31 @@ impl GameWindow {
         &self.screen_reader
     }
 
+    /// Whether the system draws windows dark. Known on Windows and macOS, and
+    /// winit's `WindowEvent::ThemeChanged` reports a change. Linux desktops
+    /// say it through their portal instead (`quasar_desktop::Appearance`), so
+    /// this is `None` there.
+    pub fn dark(&self) -> Option<bool> {
+        self.window
+            .theme()
+            .map(|theme| theme == winit::window::Theme::Dark)
+    }
+    /// This window's name for the desktop portal, so that a file picker opens
+    /// over it (`quasar_desktop::PickRequest::parent`). `None` on Wayland and
+    /// where there is no portal.
+    pub fn portal_parent(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            match self.window.window_handle().ok()?.as_raw() {
+                RawWindowHandle::Xlib(handle) => Some(format!("x11:{:x}", handle.window)),
+                RawWindowHandle::Xcb(handle) => Some(format!("x11:{:x}", handle.window)),
+                _ => None,
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
     pub fn native(&self) -> &Window {
         &self.window
     }
@@ -825,6 +869,37 @@ impl GameWindow {
     }
     pub fn toggle_fullscreen(&self) {
         self.set_fullscreen(!self.fullscreen());
+    }
+
+    pub fn maximized(&self) -> bool {
+        self.window.is_maximized()
+    }
+
+    pub fn set_maximized(&self, maximized: bool) {
+        self.window.set_maximized(maximized);
+    }
+
+    /// Replaces the window's icon (`None`: the platform's own). See
+    /// [`WindowIcon`] for the platforms that show it.
+    pub fn set_icon(&self, icon: Option<&WindowIcon>) {
+        self.window
+            .set_window_icon(icon.and_then(WindowIcon::native));
+    }
+
+    /// How the window is now, for reopening it the same way
+    /// ([`WindowConfig::with_placement`]). While maximized or fullscreen,
+    /// the size is the one it had before.
+    pub fn placement(&self) -> WindowPlacement {
+        let (maximized, fullscreen) = (self.maximized(), self.fullscreen());
+        let size: LogicalSize<u32> = self
+            .normal_size
+            .get(maximized || fullscreen, self.inner_size())
+            .to_logical(self.window.scale_factor());
+        WindowPlacement {
+            size: (size.width, size.height),
+            maximized,
+            fullscreen,
+        }
     }
 
     /// Video modes of the monitor the window is on, largest and fastest
@@ -1044,6 +1119,9 @@ impl GameWindow {
             WindowEvent::RedrawRequested => update.redraw_requested = true,
             WindowEvent::Resized(size) => {
                 self.size.set(*size);
+                if !self.fullscreen() && !self.maximized() {
+                    self.normal_size.resized(*size);
+                }
                 update.resized = Some(*size);
             }
             WindowEvent::ScaleFactorChanged { .. } => update.resized = Some(self.refresh_size()),
@@ -1293,6 +1371,7 @@ mod tests {
             minimum_size: (320, 200),
             fullscreen: false,
             resizable: true,
+            ..Default::default()
         };
         assert_eq!(config.application_id, "pong");
         assert_eq!(

@@ -39,6 +39,7 @@ cargo test -p quasar-ui --features input,config
 | `serde` | no | `serde` | `Theme` serialization. |
 | `text` | no | `quasar-text` | `ShapedTextMeasure`, `UiTextStyles`, shaped caret/hit and grapheme editing. |
 | `text-render2d` | no | `text` + `quasar-render-2d/text` | `TextRenderer` for widget text, selection, carets and IME preedit. |
+| `icons` | no | `quasar-icons`, `render2d` | Named icons on buttons, labels and menu items (`Ui::set_icon`, `UiRenderer::prepare_icons`). |
 
 The core crate has no graphics, window or ECS dependency. Every optional
 adapter is additive and can be omitted.
@@ -117,6 +118,9 @@ game semantics.
 | `Image` | Texture id + source rect + size | no |
 | `List` | Selectable rows that fill the list's height, scroll with the wheel and keep the keyboard selection in view (`Ui::list_scroll`, `scroll_list_to`, `list_at_end`) | yes |
 | `VirtualList` | Thousands of fixed-height rows; paints only the rows in view, as slots the game fills | yes |
+| `NumberInput` | A number to type or step with keys and buttons, kept within limits | yes |
+| `TextArea` | Text of several lines: wraps, scrolls, selects, copies and pastes | yes |
+| `Section` | A heading that opens and closes the panel under it (`Ui::add_section`) | yes |
 | `RichText` | Words, key caps and inline images in wrapped rows | no |
 | `Custom` | A cell the game paints itself, with layout, clipping, hit tests and pointer events | when `focusable` |
 | `Binding` | Rebindable action label/value row | yes |
@@ -250,7 +254,9 @@ same input from a person, respecting modals and disabled widgets. Feature
 backgrounds as nine-slice atlas sprites (`SpriteSlice`, stretched or tiled)
 with per-state variants (normal, hovered, pressed, disabled, focused).
 `Ui::set_pixel_grid(Some(n))` resolves layout and text in whole logical pixels
-multiplied by `n`, so every integer scale gives identical relative positions.
+multiplied by `n`, so every integer scale gives identical relative positions. A
+panel's content is laid out from the panel as drawn and keeps its place in it at
+every window size.
 
 ## Rendering
 

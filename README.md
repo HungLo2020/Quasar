@@ -30,7 +30,9 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-core` | Fixed-step timing, shared viewport/scaling math and a seeded, splittable deterministic `Rng` | None |
 | `quasar-math` | Shared glam re-export (Vec/Quat/Mat4) with documented right-handed, Y-up, `[0,1]`-depth conventions plus look-at, projection, project/unproject/picking-ray, angle and model-forward (`yaw_rotation_for`, glTF +Z) helpers | None |
 | `quasar-config` | Typed TOML/JSON settings, env/CLI precedence, validation, migrations, common arguments and validated content tables with cross-table references and reload-safe registries | Optional quasar-storage |
-| `quasar-storage` | Basalt v1 paths and atomic JSON persistence | None |
+| `quasar-storage` | Basalt v1 paths, standard per-user program folders and atomic JSON persistence | None |
+| `quasar-desktop` | Dark/light, accent colour and fonts from the desktop, and its own file pickers | None |
+| `quasar-icons` | Named SVG icons, built in or a program's own, drawn at any pixel size | None |
 | `quasar-assets` | Validated virtual paths, mounts, typed loaders (several named configurations per type), dependency graphs, schema checks, bounded cache, async worker, hot reload and glTF models with vertex colours and an opt-in node hierarchy, skins and animation channels | Optional quasar-storage (Basalt mounts), diagnostics and notify |
 | `quasar-diagnostics` | Explicit structured logs, spans, counters, bounded failure diagnostics and optional CPU frame timing | None |
 | `quasar-app` | Optional Cargo-native winit/headless lifecycle runner with explicit frame/fixed-tick/input/render phases and suspend/resume hooks | quasar-core, quasar-input, optional quasar-window |
@@ -41,7 +43,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-physics` | Optional Rapier 0.36 integration: collision-only worlds, bounded fixed-step dynamics, filters, events and optional spatial indexes | Optional quasar-spatial |
 | `quasar-animation` | Renderer-neutral clips/tracks/interpolation, playback, blending, events and layered state machines; optional sprite/serde adapters and a `model` adapter for glTF clips, skeletons and joint palettes | Optional quasar-render-2d |
 | `quasar-nav` | Generic A*/Dijkstra, 2D/3D grids, dynamic costs/blocking, smoothing, many-to-goal distance/flow fields with incremental repair, optional tilemap/spatial/jobs adapters and built-in triangle navmesh paths | quasar-core; optional quasar-tilemap, spatial, jobs |
-| `quasar-text` | Caller-owned TTF/OTF fonts, Harfrust shaping via cosmic-text, bidi/wrapping/alignment, caret/selection, glyph rasterization and cache-friendly CPU atlases | None |
+| `quasar-text` | Caller-owned TTF/OTF fonts (and installed ones, if asked), Harfrust shaping via cosmic-text, bidi/wrapping/alignment, caret/selection, glyph rasterization and cache-friendly CPU atlases | None |
 | `quasar-ui` | Retained in-game menus/HUD: widget tree, stack/grid/absolute layout, DPI/safe areas, focus/modal scopes, text editing, word-wrapped labels, per-node styles, anchors, themes, localisation (string tables, fallback chains, formatting, pseudo-locale QA), a ready controls screen (rebind capture, conflicts, reset, persistence) and consumed-input reporting; optional input/render2d/config/text adapters | Optional quasar-input, quasar-render-2d, quasar-config, quasar-text |
 | `quasar-sim` | Optional fixed-step coordination, deterministic journals, snapshots, replay verification and divergence reports | quasar-core, optional quasar-jobs |
 | `quasar-net` | Peer-to-peer lockstep and rollback input synchronisation for `quasar-sim` games over UDP or an in-memory network, with redundant inputs, desync detection and confirmed-input journals | quasar-sim |
@@ -59,6 +61,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `examples/island-chase` | Small 2D game whose world is a scene file: tile map, a warden that hunts you around walls, campfire and moods as components, with only the rules in code | quasar (umbrella) |
 | `examples/framebuffer` | CPU-rendered RGBA8 framebuffer presented through `quasar-render-2d`, with headless screenshots, window exercises and benchmarks | quasar-render-2d |
 | `examples/audio` | Music, overlapping/spatial effects, buses, voice groups, procedural audio, offline WAV output and audio benchmarks | quasar-audio |
+| `examples/desktop-notes` | A desktop program: menus, icons, file pickers, the desktop's look and fonts, and a window that sleeps | quasar-app, desktop, frame, icons, render-2d, storage, text, ui, window |
 | `examples/pong` | Game rules, 2D draw lists, desktop application, headless CLI and replay | Selected crates |
 | `examples/starfall` | Playable 3D reference game: shared 3D+2D frame, jobs/assets/audio, deterministic replay, config, localised in-game menus (English/Spanish) with a controls screen, sounds from validated content tables and profiling | quasar-app, input, sim, jobs, assets, diagnostics, audio, render-2d/3d, config, ui, profile |
 | `examples/falling-sand` | Interactive cellular sand with Rapier 2D obstacles, dynamic ball, spatial queries and retro menus | quasar-app, input, physics, spatial, render-2d, ui, profile |
@@ -78,7 +81,8 @@ typed loaders, dependency graphs and bounded caches live in
 runner, editor or build tool. Optional observability uses the explicit,
 feature-gated [`quasar-diagnostics`](docs/diagnostics.md) layer; async loading and
 hot reload are documented in [async assets](docs/async-assets.md), timing policy
-in [timing](docs/timing.md), the optional runner in [app runner](docs/app-runner.md),
+in [timing](docs/timing.md), the optional runner in [app runner](docs/app-runner.md), launchers and other tools in
+[desktop programs](docs/desktop-programs.md),
 its [migration guide from v0.2.11](docs/history/app-migration-v0.2.11.md) and
 [adoption analysis](docs/app-adoption.md), background work in [jobs](docs/jobs.md), deterministic replay in
 [simulation](docs/simulation.md), configuration in [configuration](docs/configuration.md),
@@ -161,7 +165,7 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-scene` | Versioned scene documents: stable authoring IDs, hierarchy, components, asset references, prefabs with overrides, migrations, validation and deterministic JSON; `ecs` feature spawns and captures them ([docs/scenes.md](docs/scenes.md)) |
 | `quasar-components` | Shared engine components: transforms with hierarchy propagation, what entities look like, tile maps, particles, fog and colours, agents, physics, sound and on-screen UI as data ([guide](docs/components.md)), spatial sections with ordered range queries, replication data (tracking rules, synched data, viewers) and save/load of registered components |
 | `quasar-render-graph` | Frame composer: features draw from an immutable snapshot, on the caller's thread or a submit thread; data-defined post pipelines (shader packs) ([docs/render-graph.md](docs/render-graph.md)) |
-| `quasar-replicate` | Client/server networking: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, ECS replication with interest and budgets, prediction, lag compensation, listen mode, byte-stream connections for a game's own protocol and in-process packet links ([docs/networking.md](docs/networking.md)) |
+| `quasar-replicate` | Client/server networking: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, ECS replication with interest and budgets, prediction, lag compensation, listen mode, byte-stream connections for a game's own protocol (polled, or on a thread of their own) and in-process packet links ([docs/networking.md](docs/networking.md)) |
 | `quasar-systems` | Makes the physics, pathfinding, tile map, particle, sound and on-screen UI components work in a game, on top of `quasar-physics`, `quasar-nav`, `quasar-tilemap`, `quasar-audio` and `quasar-ui`, which stay usable without entities ([docs/components.md](docs/components.md)) |
 | `quasar-script` | Hosted script VMs: a trait for content-script interpreters run as a budgeted tick step, with GSC-style threads (wait, waittill, notify, endon), natives, reflected fields, console and debugger hooks ([docs/scripting.md](docs/scripting.md)) |
 | `quasar-editor` | Optional editor a game builds as its own binary (`cargo editor`): every change is a named, undoable action shared by the docked workbench window (scene tree, viewport with gizmos, inspector, assets, console, profiler; panels tear off into windows of their own), the command line, remote control and an MCP server for AI agents; play mode in process or as a separate process; plugins and domain tools ([docs/editor.md](docs/editor.md)) |
@@ -184,7 +188,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.51`, with workspace package versions set to `0.2.51`.
+release is `v0.2.53`, with workspace package versions set to `0.2.53`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain

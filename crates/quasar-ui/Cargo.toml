@@ -17,6 +17,8 @@ controls-file = ["input", "config", "quasar-config/toml", "quasar-config/json", 
 text = ["dep:quasar-text"]
 math = ["dep:quasar-math"]
 text-render2d = ["text", "render2d", "quasar-render-2d/text", "quasar-render-2d/gpu"]
+# Draws the icons of buttons, labels and menus with `quasar-icons`.
+icons = ["render2d", "quasar-render-2d/gpu", "dep:quasar-icons"]
 # GPU viewports: offscreen targets drawn as images inside the UI.
 viewport-gpu = ["render2d", "quasar-render-2d/gpu", "dep:quasar-frame", "dep:vulkanic-gal"]
 # Converts the accessibility tree (`access`) to and from AccessKit, for
@@ -26,6 +28,7 @@ accesskit = ["dep:accesskit"]
 [dependencies]
 accesskit = { workspace = true, optional = true }
 quasar-config = { workspace = true, optional = true }
+quasar-icons = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-render-2d = { workspace = true, optional = true }
@@ -37,6 +40,7 @@ serde = { workspace = true, optional = true }
 [dev-dependencies]
 accesskit.workspace = true
 tempfile.workspace = true
+quasar-icons.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan", "diagnostics"] }
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }
 vulkanic-gal = { workspace = true, features = ["vulkan"] }

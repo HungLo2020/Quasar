@@ -1,4 +1,8 @@
-//! Basalt v1 portable data locations and atomic JSON persistence.
+//! Where games ([`GamePaths`], the Basalt v1 layout) and installed programs
+//! ([`ProgramPaths`]) keep their files, and atomic JSON persistence.
+mod program;
+pub use program::ProgramPaths;
+
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     ffi::OsString,

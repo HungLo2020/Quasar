@@ -12,7 +12,7 @@
 use quasar_diagnostics::{Diagnostics, DiagnosticsConfig, Level, MemorySink};
 use quasar_window::{
     CursorCapture, DesktopConfig, FullscreenMode, GameWindow, VideoModeInfo, WindowConfig,
-    WindowPlatform, X11Identity,
+    WindowIcon, WindowPlatform, X11Identity,
     winit::{
         application::ApplicationHandler,
         dpi::PhysicalSize,
@@ -251,6 +251,24 @@ impl Harness {
         );
     }
 
+    /// Waits until the opaque region covers the window's current size. With a
+    /// window manager the size changes before the resize event arrives.
+    fn wait_opaque_region_fits(&mut self) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let size = self.surface_size();
+            let region = self.property_u32("_NET_WM_OPAQUE_REGION");
+            if region == Some(vec![0, 0, size.width, size.height]) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "opaque region {region:?} does not cover {size:?}"
+            );
+            self.pump();
+        }
+    }
+
     fn assert_opaque_region(&self, width: u32, height: u32) {
         let property = self.property("_NET_WM_OPAQUE_REGION");
         assert_eq!(property.type_, u32::from(AtomEnum::CARDINAL));
@@ -278,11 +296,47 @@ fn reference_config(title: &str, application_id: &str) -> WindowConfig {
         minimum_size: (320, 200),
         fullscreen: false,
         resizable: true,
+        ..Default::default()
     }
+}
+
+/// The size to go back to survives maximizing, and a window can start
+/// maximized. Needs a window manager; without one the platform cannot
+/// maximize and only the plain size and the icon are checked.
+fn placement(harness: &mut Harness) {
+    let config = WindowConfig {
+        icon: Some(WindowIcon::from_rgba(16, 16, vec![200; 16 * 16 * 4]).unwrap()),
+        ..reference_config("Placement", "quasar-placement")
+    };
+    let open = |harness: &mut Harness, config: &WindowConfig| {
+        let desktop = DesktopConfig::for_application("quasar-placement");
+        harness.open(config.clone(), desktop).expect("open");
+    };
+    open(harness, &config);
+    let icon = harness.property_u32("_NET_WM_ICON").expect("an icon");
+    assert_eq!(icon[..2], [16, 16]);
+    let window = |app: &App| app.window.as_ref().unwrap().placement();
+    assert!(!window(&harness.app).maximized);
+    let normal = window(&harness.app).size;
+    harness.app.window.as_ref().unwrap().set_maximized(true);
+    if !harness.pump_until(|app| window(app).maximized && app.last_resized.is_some()) {
+        println!("no window manager: maximizing was not checked");
+        harness.close();
+        return;
+    }
+    let left = window(&harness.app);
+    assert_eq!(left.size, normal, "the size before maximizing is kept");
+    harness.close();
+    open(harness, &config.with_placement(&left));
+    assert!(harness.pump_until(|app| window(app).maximized));
+    assert_eq!(window(&harness.app), left);
+    harness.close();
+    println!("placement: maximized and restored {left:?}");
 }
 
 fn native_x11_metadata() {
     let mut harness = Harness::new();
+    placement(&mut harness);
 
     // MissileCommand's actual identity and resize-aware opaque region.
     let desktop = DesktopConfig {
@@ -410,8 +464,7 @@ fn native_x11_metadata() {
         .expect("window")
         .set_fullscreen(true);
     assert!(harness.pump_until(|app| app.window.as_ref().is_some_and(GameWindow::fullscreen)));
-    let fullscreen = harness.surface_size();
-    harness.assert_opaque_region(fullscreen.width, fullscreen.height);
+    harness.wait_opaque_region_fits();
     harness
         .app
         .window
@@ -423,8 +476,7 @@ fn native_x11_metadata() {
             .as_ref()
             .is_some_and(|window| !window.fullscreen())
     }));
-    let windowed = harness.surface_size();
-    harness.assert_opaque_region(windowed.width, windowed.height);
+    harness.wait_opaque_region_fits();
     harness.close();
 
     exclusive_fullscreen(&mut harness);

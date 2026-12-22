@@ -37,14 +37,18 @@ impl FontData {
 
 /// A deterministic, caller-owned collection of font files.
 ///
-/// `FontStack` never scans system fonts. This keeps shaping, fallback and tests
-/// independent of the host. Call [`FontStack::add_path`] to load fonts from
-/// disk, or register already-owned bytes with [`FontStack::add_font`].
+/// `FontStack` never scans system fonts by itself. This keeps shaping, fallback
+/// and tests independent of the host. Feature `system-fonts` adds
+/// `with_system_fonts` for programs that want them. Call
+/// [`FontStack::add_path`] to load fonts from disk, or register already-owned
+/// bytes with [`FontStack::add_font`].
 #[derive(Clone, Debug, Default)]
 pub struct FontStack {
-    fonts: Vec<FontData>,
-    default_family: Option<String>,
-    default_monospace: Option<String>,
+    pub(crate) fonts: Vec<FontData>,
+    pub(crate) default_family: Option<String>,
+    pub(crate) default_monospace: Option<String>,
+    #[cfg(feature = "system-fonts")]
+    pub(crate) system: Option<crate::SystemFonts>,
 }
 
 impl FontStack {
@@ -112,8 +116,8 @@ pub struct FontFace {
 
 /// Font loading, shaping and cached text layout.
 ///
-/// The engine owns a private `fontdb` database. No system font discovery occurs,
-/// so the registered [`FontStack`] is the complete fallback universe.
+/// The engine owns a private `fontdb` database. The registered [`FontStack`] is
+/// the complete fallback universe.
 pub struct TextEngine {
     font_system: FontSystem,
     faces: Vec<FontFace>,
@@ -139,9 +143,6 @@ impl std::fmt::Debug for TextEngine {
 
 impl TextEngine {
     pub fn from_stack(stack: &FontStack, locale: String) -> TextResult<Self> {
-        if stack.fonts.is_empty() {
-            return Err(TextError::NoFonts);
-        }
         let mut db = Database::new();
         for font in &stack.fonts {
             let source: Source = Source::Binary(Arc::new(FontBytes(font.bytes.clone())));
@@ -149,6 +150,20 @@ impl TextEngine {
             if ids.is_empty() {
                 return Err(TextError::InvalidFont(font.name.clone()));
             }
+        }
+        // Fallback walks the caller's own fonts first, whatever else is there.
+        let own: Vec<String> = db
+            .faces()
+            .filter_map(|face| Some(face.families.first()?.0.clone()))
+            .collect();
+        #[cfg(feature = "system-fonts")]
+        if let Some(system) = &stack.system {
+            for face in system.db.faces() {
+                db.push_face_info(face.clone());
+            }
+        }
+        if db.is_empty() {
+            return Err(TextError::NoFonts);
         }
         let faces: Vec<FontFace> = db
             .faces()
@@ -179,12 +194,14 @@ impl TextEngine {
         }) {
             db.set_monospace_family(monospace);
         }
-        let families: Vec<&'static str> = faces
-            .iter()
-            .map(|face| Box::leak(face.family.clone().into_boxed_str()) as &'static str)
+        let families: Vec<&'static str> = own
+            .into_iter()
+            .map(|family| Box::leak(family.into_boxed_str()) as &'static str)
             .collect();
         let fallback = RegisteredFallback {
             families: Box::leak(families.into_boxed_slice()),
+            #[cfg(feature = "system-fonts")]
+            system: stack.system.is_some(),
         };
         let font_system =
             FontSystem::new_with_locale_and_db_and_fallback(locale.clone(), db, fallback);
@@ -296,10 +313,17 @@ struct LayoutKey {
 /// face order on every host.
 struct RegisteredFallback {
     families: &'static [&'static str],
+    /// Continue with the platform's usual fonts for each script.
+    #[cfg(feature = "system-fonts")]
+    system: bool,
 }
 
 impl Fallback for RegisteredFallback {
     fn common_fallback(&self) -> &[&'static str] {
+        #[cfg(feature = "system-fonts")]
+        if self.system && self.families.is_empty() {
+            return cosmic_text::PlatformFallback.common_fallback();
+        }
         self.families
     }
 
@@ -307,7 +331,12 @@ impl Fallback for RegisteredFallback {
         &[]
     }
 
-    fn script_fallback(&self, _script: Script, _locale: &str) -> &[&'static str] {
+    fn script_fallback(&self, script: Script, locale: &str) -> &[&'static str] {
+        #[cfg(feature = "system-fonts")]
+        if self.system {
+            return cosmic_text::PlatformFallback.script_fallback(script, locale);
+        }
+        let _ = (script, locale);
         self.families
     }
 }

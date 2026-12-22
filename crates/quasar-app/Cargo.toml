@@ -30,3 +30,8 @@ required-features = ["desktop"]
 name = "windows_x11"
 harness = false
 required-features = ["desktop"]
+
+[[test]]
+name = "idle_x11"
+harness = false
+required-features = ["desktop"]

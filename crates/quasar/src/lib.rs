@@ -44,12 +44,16 @@ pub use quasar_components as components;
 pub use quasar_config as config;
 #[cfg(feature = "core")]
 pub use quasar_core as core;
+#[cfg(feature = "desktop-services")]
+pub use quasar_desktop as desktop_services;
 #[cfg(feature = "diagnostics")]
 pub use quasar_diagnostics as diagnostics;
 #[cfg(feature = "editor")]
 pub use quasar_editor as editor;
 #[cfg(feature = "frame")]
 pub use quasar_frame as frame;
+#[cfg(feature = "icons")]
+pub use quasar_icons as icons;
 #[cfg(feature = "input")]
 pub use quasar_input as input;
 #[cfg(feature = "jobs")]

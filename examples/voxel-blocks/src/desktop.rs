@@ -20,8 +20,7 @@ pub fn run(settings: Settings, diagnostics: Diagnostics) -> Result<()> {
         application_id: "voxel-blocks".into(),
         size: (settings.width, settings.height),
         minimum_size: (640, 360),
-        fullscreen: false,
-        resizable: true,
+        ..WindowConfig::default()
     });
     let mut app = VoxelBlocks::new(settings.clone())?.app()?;
     app.add_systems(Startup, |mut window: ResMut<WindowRequests>| {

@@ -12,6 +12,8 @@ default = ["x11"]
 # target-specific dependencies are not compiled on Windows or macOS.
 x11 = ["dep:x11rb"]
 diagnostics = ["dep:quasar-diagnostics"]
+# Save and load a `WindowPlacement` (window size, maximized, fullscreen).
+serde = ["dep:serde"]
 # System text clipboard (X11, Wayland, Windows, macOS) with an in-process
 # fallback when no display exists.
 clipboard = ["dep:arboard"]
@@ -22,6 +24,7 @@ accesskit = ["dep:accesskit", "dep:accesskit_winit"]
 [dependencies]
 quasar-input.workspace = true
 winit.workspace = true
+serde = { workspace = true, optional = true }
 accesskit = { workspace = true, optional = true }
 accesskit_winit = { workspace = true, optional = true }
 quasar-diagnostics = { workspace = true, optional = true }

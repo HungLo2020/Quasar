@@ -104,6 +104,7 @@ pub fn run(settings: GameSettings, diagnostics: Diagnostics) -> Result<(), GameE
             minimum_size: (640, 360),
             fullscreen: settings.fullscreen,
             resizable: true,
+            ..Default::default()
         },
         desktop: DesktopConfig::for_application("starfall"),
         timing: TimingConfig::Fixed(FixedStepConfig::for_rate(60.0, 8)),

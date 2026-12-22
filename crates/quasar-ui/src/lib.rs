@@ -46,15 +46,20 @@ pub mod access;
 pub mod console;
 pub mod dock;
 mod events;
+mod icon;
 mod interact;
 mod line;
 mod locale;
 mod math;
 pub mod menu;
+mod number;
 mod paint;
 mod pointer;
 pub mod property;
+mod section;
+mod shorten;
 mod sprite;
+mod text_area;
 mod theme;
 pub mod tree;
 mod ui;
@@ -65,6 +70,7 @@ mod widget;
 
 pub use access::{AccessNode, AccessRange, AccessRequest, AccessRole, AccessTree, AccessUpdate};
 pub use events::{UiInputEvent, UiKey};
+pub use icon::{Icon, IconImage};
 pub use interact::DRAG_THRESHOLD;
 pub use line::{
     CharFilter, DOUBLE_CLICK_SECONDS, LineEdit, LineEditor, LineRules, PastePolicy, WordModifier,
@@ -78,6 +84,7 @@ pub use pointer::{
     ActiveTooltip, ButtonState, Clipboard, CursorHint, DoubleClick, DragPayload, DragState,
     DropTarget, FnClipboard, MemoryClipboard, Modifiers, PointerButton, Tooltip, TooltipPlacement,
 };
+pub use shorten::{shorten_lines, shorten_text};
 pub use sprite::{SliceMode, SlicePiece, SpriteSlice, SpriteStyle, ThemeSprites, nine_slice};
 pub use theme::{Color, TextStyle, Theme};
 pub use ui::{

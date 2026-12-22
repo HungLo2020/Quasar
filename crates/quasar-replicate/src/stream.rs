@@ -31,7 +31,9 @@
 //! in-memory [`memory_stream_pair`] (tests, and a listen server joined to
 //! its local client). Listeners implement [`StreamListener`]:
 //! [`TcpListener`] or [`MemoryListener`]. Nothing here creates threads;
-//! call `update(now_ms)` each tick (or from `BetweenTicks` work).
+//! call `update(now_ms)` each tick (or from `BetweenTicks` work). For a
+//! connection on a thread of its own there is
+//! [`StreamDriver`](crate::StreamDriver).
 //!
 //! The TCP transport of the Quasar endpoints ([`TcpServerTransport`](crate::TcpServerTransport))
 //! is itself a [`StreamConnection`] with [`LengthPrefixed::u32_le`] framing.
@@ -62,6 +64,9 @@
 //!   raw for good (a console).
 //! * Wire sizes: [`last_frame_received`](StreamConnection::last_frame_received)
 //!   and [`last_frame_sent`](StreamConnection::last_frame_sent).
+//! * Sleeping: [`wait`](StreamConnection::wait) ends when the stream can go
+//!   on, and a [`waker`](StreamConnection::waker) ends it from another
+//!   thread.
 //! * External readiness: [`fill`](StreamConnection::fill) and
 //!   [`flush`](StreamConnection::flush) read and write until the stream
 //!   says `WouldBlock`, so they are safe under edge-triggered polling
@@ -75,12 +80,13 @@
 //! optional simulated latency and jitter.
 
 use crate::endpoint::ConnectionId;
+use crate::wait::{Teller, WaitStream, Waiter, Waker, Woken};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Debug;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A non-blocking byte stream: reads and writes return
 /// [`io::ErrorKind::WouldBlock`] instead of waiting.
@@ -391,6 +397,8 @@ impl ByteQueue {
 ///
 /// Usable alone (a client) or through [`StreamServer`].
 pub struct StreamConnection<S: ByteStream, St> {
+    /// Made by the first [`wait`](Self::wait) or [`waker`](Self::waker).
+    waiter: Option<Waiter>,
     stream: S,
     /// `None`: unframed ([`set_unframed`](Self::set_unframed)).
     framing: Option<Box<dyn Framing>>,
@@ -435,6 +443,7 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
 
     fn with_boxed(stream: S, framing: Box<dyn Framing>, stage: St, now: Option<u64>) -> Self {
         Self {
+            waiter: None,
             stream,
             framing: Some(framing),
             sent_seq: 0,
@@ -830,6 +839,25 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
         Ok(Some((self.stage, packet)))
     }
 
+    /// The next [`update`](Self::update) counts from another clock.
+    pub(crate) fn restart_clock(&mut self) {
+        self.last_received = None;
+        self.window = (0, 0, 0);
+    }
+
+    /// The other end counts as heard from at `now`.
+    pub(crate) fn heard(&mut self, now: u64) {
+        self.last_received = Some(now);
+    }
+
+    /// When [`update`](Self::update) starts to close it as idle, unless
+    /// something arrives.
+    pub(crate) fn idle_from(&self, config: &StreamConfig) -> Option<u64> {
+        let last = self.last_received.unwrap_or(0);
+        let idle = config.idle_timeout_ms?;
+        Some(last.saturating_add(idle).saturating_add(1))
+    }
+
     /// Flushes, reads, and closes on idle timeout or a full write buffer.
     pub fn update(&mut self, now: u64, config: &StreamConfig) {
         let last_received = *self.last_received.get_or_insert(now);
@@ -845,6 +873,37 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
                 self.close("timed out");
             }
         }
+    }
+}
+
+impl<S: WaitStream, St: Copy> StreamConnection<S, St> {
+    fn waiter(&mut self) -> io::Result<&mut Waiter> {
+        if self.waiter.is_none() {
+            self.waiter = Some(self.stream.waiter()?);
+        }
+        Ok(self.waiter.as_mut().expect("just made"))
+    }
+
+    /// Ends this connection's [`wait`](Self::wait) from any thread.
+    pub fn waker(&mut self) -> io::Result<Waker> {
+        Ok(self.waiter()?.waker())
+    }
+
+    /// Sleeps until the stream has something to read, takes the rest of a
+    /// blocked write, a [`waker`](Self::waker) is used or `timeout` passes
+    /// (`None`: never). It does no work itself: call
+    /// [`update`](Self::update) and take every packet, then wait again.
+    ///
+    /// While `max_read_buffer` bytes wait to be decoded nothing more is
+    /// read, so then only the other reasons end it. A closed connection
+    /// doesn't sleep.
+    pub fn wait(&mut self, config: &StreamConfig, timeout: Option<Duration>) -> io::Result<Woken> {
+        let read = self.plain.len() < config.max_read_buffer;
+        if self.closed.is_some() || (read && self.stream.has_input()) {
+            return Ok(Woken::Ready);
+        }
+        let write = self.marked_total > self.written_total;
+        self.waiter()?.wait(read, write, timeout)
     }
 }
 
@@ -1133,6 +1192,16 @@ impl<L: StreamListener, St: Copy> StreamServer<L, St> {
 struct Pipe {
     bytes: VecDeque<u8>,
     closed: bool,
+    /// Ends the reading end's wait.
+    reader: Option<Teller>,
+}
+
+impl Pipe {
+    fn tell(&self) {
+        if let Some(reader) = &self.reader {
+            reader.tell();
+        }
+    }
 }
 
 /// One end of an in-memory byte stream ([`memory_stream_pair`]): reads
@@ -1146,8 +1215,11 @@ pub struct MemoryStream {
 impl MemoryStream {
     /// Ends the stream: the peer reads what is left, then end of stream.
     pub fn shutdown(&self) {
-        self.write.lock().expect("pipe").closed = true;
-        self.read.lock().expect("pipe").closed = true;
+        for pipe in [&self.write, &self.read] {
+            let mut pipe = pipe.lock().expect("pipe");
+            pipe.closed = true;
+            pipe.tell();
+        }
     }
 }
 
@@ -1182,10 +1254,24 @@ impl Write for MemoryStream {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         pipe.bytes.extend(buf);
+        pipe.tell();
         Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+impl WaitStream for MemoryStream {
+    fn waiter(&self) -> io::Result<Waiter> {
+        let (waiter, teller) = Waiter::told();
+        self.read.lock().expect("pipe").reader = Some(teller);
+        Ok(waiter)
+    }
+
+    fn has_input(&self) -> bool {
+        let pipe = self.read.lock().expect("pipe");
+        pipe.closed || !pipe.bytes.is_empty()
     }
 }
 
@@ -1292,6 +1378,17 @@ struct LinkDirection {
 struct LinkShared {
     directions: [LinkDirection; 2],
     closed: Option<String>,
+    /// End the wait of each end, by side.
+    tellers: Vec<Teller>,
+}
+
+impl LinkShared {
+    fn close(&mut self, reason: String) {
+        if self.closed.is_none() {
+            self.closed = Some(reason);
+            self.tellers.iter().for_each(Teller::tell);
+        }
+    }
 }
 
 /// One end of an in-process packet link ([`packet_link_pair`]): the same
@@ -1312,6 +1409,7 @@ pub struct PacketLink<St> {
     /// Packets behind the flush barrier ([`PacketLink::send_buffered`]):
     /// sequence number, the game's extra delay (else drawn jitter), packet.
     held: Vec<(u64, Option<u64>, Vec<u8>)>,
+    waiter: Waiter,
 }
 
 /// Two joined [`PacketLink`] ends, both starting in `stage` (a listen
@@ -1320,8 +1418,12 @@ pub fn packet_link_pair<St: Copy>(
     stage: St,
     config: PacketLinkConfig,
 ) -> (PacketLink<St>, PacketLink<St>) {
-    let shared = Arc::new(Mutex::new(LinkShared::default()));
-    let end = |side: usize| PacketLink {
+    let [(first, tell_first), (second, tell_second)] = [Waiter::told(), Waiter::told()];
+    let shared = Arc::new(Mutex::new(LinkShared {
+        tellers: vec![tell_first, tell_second],
+        ..LinkShared::default()
+    }));
+    let end = |side: usize, waiter: Waiter| PacketLink {
         shared: shared.clone(),
         side,
         stage,
@@ -1332,8 +1434,9 @@ pub fn packet_link_pair<St: Copy>(
         last_due: 0,
         stats: StreamStats::default(),
         held: Vec::new(),
+        waiter,
     };
-    (end(0), end(1))
+    (end(0, first), end(1, second))
 }
 
 impl<St: Copy> PacketLink<St> {
@@ -1451,6 +1554,47 @@ impl<St: Copy> PacketLink<St> {
                 .packets
                 .push_back((due, seq, packet));
         }
+        shared.tellers[1 - self.side].tell();
+    }
+
+    /// Ends this end's [`wait`](Self::wait) from any thread.
+    pub fn waker(&self) -> Waker {
+        self.waiter.waker()
+    }
+
+    /// Sleeps until a packet arrives (its latency included), either end
+    /// closes, a [`waker`](Self::waker) is used or `timeout` passes
+    /// (`None`: never). It doesn't move this end's clock: call
+    /// [`update`](Self::update) and take every packet, then wait again. A
+    /// closed link doesn't sleep.
+    pub fn wait(&mut self, timeout: Option<Duration>) -> io::Result<Woken> {
+        let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
+        let started = Instant::now();
+        loop {
+            let arrives = {
+                let shared = self.lock();
+                let first = shared.directions[1 - self.side].packets.front();
+                let left = first.map(|(due, ..)| due.saturating_sub(self.now));
+                if shared.closed.is_some() {
+                    return Ok(Woken::Ready);
+                }
+                left.map(Duration::from_millis)
+            };
+            let slept = started.elapsed();
+            if arrives.is_some_and(|arrives| arrives <= slept) {
+                return Ok(Woken::Ready);
+            }
+            let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return Ok(Woken::Timeout);
+            }
+            let arrives = arrives.map(|arrives| arrives - slept);
+            let sleep = [left, arrives].into_iter().flatten().min();
+            // Told: look again, as what was flushed may arrive later.
+            if self.waiter.wait(true, false, sleep)? == Woken::Waker {
+                return Ok(Woken::Waker);
+            }
+        }
     }
 
     /// Packets held behind the flush barrier.
@@ -1503,10 +1647,7 @@ impl<St: Copy> PacketLink<St> {
 
     /// Closes both ends with a reason.
     pub fn close(&mut self, reason: impl Into<String>) {
-        let mut shared = self.lock();
-        if shared.closed.is_none() {
-            shared.closed = Some(reason.into());
-        }
+        self.lock().close(reason.into());
     }
 
     /// Why the link closed, once either end closed it.
@@ -1522,10 +1663,8 @@ impl<St: Copy> PacketLink<St> {
 
 impl<St> Drop for PacketLink<St> {
     fn drop(&mut self) {
-        if let Ok(mut shared) = self.shared.lock()
-            && shared.closed.is_none()
-        {
-            shared.closed = Some("connection closed".into());
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.close("connection closed".into());
         }
     }
 }

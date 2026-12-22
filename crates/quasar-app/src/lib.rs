@@ -50,6 +50,7 @@ mod app;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod headless;
+mod wake;
 #[cfg(feature = "desktop")]
 pub mod windows;
 
@@ -59,5 +60,6 @@ pub use app::{AppContext, AppPhase, Application, Flow, RenderPolicy, TimingConfi
 #[cfg(feature = "desktop")]
 pub use desktop::{AppConfig, DesktopErrorPolicy, FramePacing, run};
 pub use headless::{HeadlessConfig, run as run_headless};
+pub use wake::WakeHandle;
 #[cfg(feature = "desktop")]
 pub use windows::{WindowKey, Windows};

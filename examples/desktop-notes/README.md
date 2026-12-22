@@ -1,0 +1,50 @@
+# Desktop Notes
+
+A small notes program: what a desktop tool, rather than a game, looks like on
+Quasar.
+
+![The program: a menu, buttons with icons, a list of notes, settings and the open note](../../docs/assets/desktop-notes.png)
+
+```sh
+cargo run --release -p desktop-notes
+cargo run -p desktop-notes -- --headless --folder /tmp/notes --do "new" --do "write Milk\nBread" --do save
+cargo run -p desktop-notes -- --folder /tmp/notes --screenshot /tmp/notes.png --size 1800x1200 --scale 2
+```
+
+`--help` lists the options. Every menu item and button is a command, and `--do`
+gives the same commands from the command line. `--folder` keeps everything in
+one folder; without it notes and settings go in the usual per-user folders.
+
+## What it demonstrates
+
+- A window that sleeps: no frames while nothing changes, and one for each blink
+  of the caret (`AppConfig::for_program`, `Ui::next_change`). It draws only when
+  the picture differs from the one on screen.
+- The desktop's dark or light look, accent colour and fonts, followed while it
+  runs, or a look chosen by the person.
+- The desktop's file pickers, answered in advance in the tests.
+- Icons on buttons, menu items and labels, and a window icon from an SVG.
+- Menus, a list with shortened titles, a multi-line text box, a number box, a
+  section that opens and closes, and a start page whose cards reflow.
+- Standard folders and a remembered window size.
+
+`src/notes.rs` keeps the files, `src/app.rs` is the whole program without a
+window, and `src/window.rs` is everything that needs one. The guide is
+[docs/desktop-programs.md](../../docs/desktop-programs.md).
+
+## Controls
+
+| Input | Action |
+|---|---|
+| `Ctrl+N`, `Ctrl+O`, `Ctrl+S`, `Ctrl+Q` | New, open a file, save all, save and quit |
+| `Tab`, arrows, `Enter` | Move between buttons and press them |
+
+## Tests and measurements
+
+```sh
+cargo test -p desktop-notes --no-default-features   # without a window
+python3 tools/check_budgets.py --only desktop-notes # start-up, idle cost, size
+```
+
+`budgets.json` holds the limits. `--measure SECONDS` prints the numbers for your
+computer.
