@@ -96,8 +96,10 @@ fn extract_copies_the_components_in_a_stable_order() {
 fn what_has_no_size_is_left_out() {
     let mut app = app();
     for scale in [[0.0; 3], [1.0, 0.0, 1.0], [f32::NAN; 3]] {
-        let mut place = Transform::default();
-        place.scale = scale.into();
+        let place = Transform {
+            scale: scale.into(),
+            ..Transform::default()
+        };
         app.world_mut().spawn((place, Mesh::default()));
     }
     let snapshot = extract(&mut app);
