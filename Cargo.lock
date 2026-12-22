@@ -4647,12 +4647,9 @@ dependencies = [
 name = "quasar-voxel-world"
 version = "0.2.75"
 dependencies = [
- "postcard",
  "quasar-ecs",
  "quasar-jobs",
  "quasar-math",
- "quasar-net",
- "quasar-replicate",
  "quasar-voxel",
  "quasar-voxel-mesh",
  "quasar-voxel-view",

@@ -242,8 +242,6 @@ impl Plugin for SavesPlugin {
             .add_systems(PostTick, count_time)
             .add_systems(Shutdown, finish);
         app.world_mut().add_observer(name_persistent);
-        #[cfg(feature = "voxel")]
-        app.world_mut().add_observer(grids::keep_pieces);
         let mut types = app.world_mut().resource_mut::<TypeRegistry>();
         for register in &self.register {
             register(&mut types);

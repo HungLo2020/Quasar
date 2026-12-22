@@ -925,6 +925,7 @@ fn ships_of_a_small_game() {
     let mut all = world.query_filtered::<&Voxels, (Without<Captain>, With<Persistent>)>();
     let bow = all.single(world).unwrap();
     assert_eq!(bow.name(IVec3::new(39, 2, 3)), "stone");
+}
 
 /// A ship is no ground: beside it things sleep as they do without it.
 #[test]

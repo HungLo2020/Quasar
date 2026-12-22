@@ -119,7 +119,6 @@ the host, as `sell` does.
 | A body that only others see, because you look out of its eyes | `SeenByOthers` on the mesh |
 | To keep something secret, or at home | `"Shared": {"except": ["Loot"]}` |
 | Only what is near to be sent | `MultiplayerSettings::reach`, or `"reach": 40` on one thing |
-| A ship made of blocks | `Shared` on it. A `reach` counts from its hull |
 | Something for all, however far away | `"Shared": {"everywhere": true}`. Block worlds need it if you set a reach |
 | To know whose something is | `Owner`. Set it to hand over a car |
 | Your own camera or player in a system | `With<Mine>`, or `Without<Elsewhere>` for a camera below the player |

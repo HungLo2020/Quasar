@@ -720,10 +720,6 @@ fn everyone_sees_the_same_ship() {
         app
     };
     let mut party = Party::new(BAD, open(make(), "space"));
-    let shared = Shared {
-        reach: 40.0,
-        ..Shared::default()
-    };
     let ship = (
         VoxelWorld::grid("blocks.toml"),
         Transform::from_xyz(-90.0, 5.0, 0.0),
@@ -732,7 +728,7 @@ fn everyone_sees_the_same_ship() {
             linear: Vec3::new(4.0, 0.0, 0.0),
             angular: Vec3::ZERO,
         },
-        shared,
+        Shared::default(),
     );
     let world = party.world(0);
     let ship = world.spawn(ship).id();
@@ -744,7 +740,6 @@ fn everyone_sees_the_same_ship() {
     let ann = party.join("ann", make());
     party.arrive();
     party.run(60);
-    // Its bow is near, long before its stern is.
     let grids = |party: &mut Party, i: usize| -> Vec<(Entity, Vec3)> {
         let world = party.world(i);
         let mut all = world.query::<(Entity, &Voxels, &Transform)>();

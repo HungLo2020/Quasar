@@ -1,6 +1,6 @@
 //! Things made of blocks: ships, vehicles and what breaks off them.
 use quasar_components::{
-    AssetRoot, GlobalTransform, InLevel, Level, MovingOrigin, Transform, WorldPosition,
+    AssetRoot, GlobalTransform, InLevel, MovingOrigin, Transform, WorldPosition,
 };
 use quasar_ecs::prelude::*;
 use quasar_math::{DVec3, IVec3, Quat, Vec3};
@@ -422,54 +422,4 @@ fn ships_collide_with_each_other() {
     assert!(b - a > 3.95 && b > 15.0, "{a} {b}");
     let speeds = [one, other].map(|e| game.get::<Velocity>(e).linear.x);
     assert!((speeds[0] + speeds[1] - 8.0).abs() < 0.1, "{speeds:?}");
-}
-
-#[test]
-fn a_ship_goes_to_another_level_with_all_aboard() {
-    let mut game = no_gravity();
-    let deep = Level::new("deep").with_gravity([0.0; 3]);
-    let deep = InLevel::new(game.app.world_mut().spawn(deep).id());
-    let start = Transform::from_xyz(3.0, 0.0, 0.0);
-    let ship = game.ship(IVec3::new(12, 1, 4), start);
-    let world = game.app.world_mut();
-    world.entity_mut(ship).insert(Velocity {
-        linear: Vec3::X * 2.0,
-        angular: Vec3::ZERO,
-    });
-    let stands = |x: f32| (Transform::from_xyz(x, 1.9, 2.0), Character::default());
-    let rider = world.spawn(stands(9.0)).id();
-    let hat = world.spawn((Transform::IDENTITY, ChildOf(rider))).id();
-    let ashore = world.spawn(stands(17.5)).id();
-    let seat = (Transform::from_xyz(1.0, 1.5, 1.0), Body::default());
-    let seat = world.spawn((seat, ChildOf(ship))).id();
-    game.app.run_ticks(4);
-    let on = game.at(rider) - game.at(ship);
-
-    let world = game.app.world_mut();
-    let riders = aboard(world, ship);
-    assert_eq!(riders, [rider]);
-    // Through a gate that turns them to the left.
-    let left = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
-    let gate = Transform {
-        rotation: left,
-        ..Transform::from_xyz(100.0, 50.0, 0.0)
-    };
-    carry_to_level(world, ship, deep, gate, &riders);
-    for e in [ship, rider, hat, seat] {
-        assert_eq!(game.get::<InLevel>(e), deep);
-    }
-    assert_eq!(game.get::<InLevel>(ashore), InLevel::MAIN);
-    near(game.at(ship), Vec3::new(100.0, 50.0, 0.0), 1e-4);
-    near(game.at(rider) - game.at(ship), left * on, 1e-3);
-    near(game.get::<Velocity>(ship).linear, Vec3::NEG_Z * 2.0, 0.1);
-    game.app.run_ticks(20);
-    // It flies on in the new direction, with one second gone.
-    near(game.at(ship), Vec3::new(100.0, 50.0, -2.0), 0.3);
-    assert_eq!(game.blocks(ship).name(IVec3::new(11, 0, 3)), "stone");
-
-    // Nothing happens when the level is gone.
-    let world = game.app.world_mut();
-    let gone = world.spawn_empty().id();
-    carry_to_level(world, ship, InLevel::new(gone), gate, &[]);
-    assert_eq!(game.get::<InLevel>(ship), deep);
 }

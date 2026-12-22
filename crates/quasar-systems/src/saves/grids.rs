@@ -2,8 +2,8 @@
 //! saved, and in the files of the last save after that.
 use super::format::Format;
 use super::{Content, NewFile};
-use crate::voxel::{VoxelChanges, VoxelWorld};
-use quasar_components::{Persistent, Resting};
+use crate::voxel::{VoxelChanges, VoxelGrids, VoxelWorld, Voxels};
+use quasar_components::{Level, Persistent, Resting};
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_jobs::JobHandle;
@@ -225,9 +225,18 @@ impl SleepingGrids {
 
 /// The whole grids that are `entity` or below it, with their names in saves.
 pub(super) fn grids_in(world: &World, entity: Entity) -> Vec<(Entity, String)> {
-    let all = crate::voxel::grids_in(world, entity).into_iter();
-    all.filter_map(|e| Some((e, super::name_in_save(world, e)?)))
-        .collect()
+    let mut found = Vec::new();
+    let mut left = vec![entity];
+    while let Some(entity) = left.pop() {
+        if world.get::<VoxelWorld>(entity).is_some_and(|w| w.whole)
+            && let Some(name) = super::name_in_save(world, entity)
+        {
+            found.push((entity, name));
+        }
+        let children = world.get::<Children>(entity).into_iter().flatten();
+        left.extend(children.filter(|c| world.get::<Level>(**c).is_none()));
+    }
+    found
 }
 
 /// Whole grids that are saved as a part of something have a name of their
@@ -251,7 +260,11 @@ pub(super) fn name_grids(world: &mut World) {
 
 /// The corners of the box with a grid's blocks, among its cells.
 pub(super) fn corners(world: &World, grid: Entity) -> Option<[DVec3; 8]> {
-    let (lo, hi) = crate::voxel::cells(world, grid)?;
+    let known = world.get_resource::<VoxelGrids>();
+    let (lo, hi) = known.and_then(|k| k.cells(grid)).or_else(|| {
+        let (lo, hi) = world.get::<Voxels>(grid)?.bounds()?;
+        Some((lo.as_dvec3(), (hi + 1).as_dvec3()))
+    })?;
     Some(std::array::from_fn(|i| {
         let pick = |bit: usize, lo: f64, hi: f64| if i >> bit & 1 == 0 { lo } else { hi };
         DVec3::new(
@@ -260,17 +273,4 @@ pub(super) fn corners(world: &World, grid: Entity) -> Option<[DVec3; 8]> {
             pick(2, lo.z, hi.z),
         )
     }))
-}
-
-/// A piece of something that is saved is saved too.
-pub(super) fn keep_pieces(
-    split: On<crate::voxel::VoxelSplit>,
-    saved: Query<(), (With<Persistent>, Allow<Resting>)>,
-    above: Query<&ChildOf, Allow<Resting>>,
-    mut commands: Commands,
-) {
-    let whole = std::iter::once(split.from).chain(above.iter_ancestors(split.from));
-    if whole.into_iter().any(|e| saved.contains(e)) {
-        commands.entity(split.piece).try_insert(Persistent);
-    }
 }

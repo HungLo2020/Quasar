@@ -92,11 +92,36 @@ pub(super) struct Sleeper {
     /// It fell asleep after that many saves were started.
     since: u64,
     line: Box<str>,
-    /// The cells it reaches over, if it is as large as a ship.
-    area: Option<Area>,
-    /// The names of the block grids that are part of it.
-    #[cfg_attr(not(feature = "voxel"), expect(dead_code))]
+    /// The block grids that are part of it. Most things have none.
+    ship: Option<Box<Ship>>,
+}
+
+/// The block grids of something that sleeps.
+struct Ship {
+    /// Their names in saves.
     grids: Vec<String>,
+    /// The cells they reach over.
+    area: Option<Area>,
+}
+
+impl Sleeper {
+    /// How many others it counts for in [`Sleepers::wake_at_once`].
+    fn weight(&self) -> usize {
+        1 + self.ship.as_ref().map_or(0, |s| s.grids.len() * 15)
+    }
+
+    fn area(&self) -> Option<Area> {
+        self.ship.as_ref()?.area
+    }
+
+    #[cfg(feature = "voxel")]
+    fn grids(&self) -> &[String] {
+        self.ship.as_ref().map_or(&[], |s| &s.grids)
+    }
+}
+
+fn ship(grids: Vec<String>, area: Option<Area>) -> Option<Box<Ship>> {
+    (!grids.is_empty()).then(|| Box::new(Ship { grids, area }))
 }
 
 #[derive(Default)]
@@ -137,7 +162,8 @@ pub struct Sleepers {
     /// from every [`VoxelViewer`], [`TileViewer`] and active [`Camera`] sleeps. Nothing does by
     /// default.
     pub beyond: Option<f32>,
-    /// At most this many things wake up in one tick.
+    /// At most this many things wake up in one tick. A block grid counts for
+    /// 16, because its blocks have to be put in place.
     pub wake_at_once: usize,
     regions: BTreeMap<Region, Kept>,
     /// Regions that differ from their file.
@@ -230,7 +256,7 @@ impl Sleepers {
             if let (false, Some(base)) = (matches!(kept.file, File::Read), &self.base) {
                 kept.take_in(self.format.text(base, &region.file()), &mut self.problems);
             }
-            for grid in kept.cells.values().flatten().flat_map(|s| &s.grids) {
+            for grid in kept.cells.values().flatten().flat_map(Sleeper::grids) {
                 self.grids.remove(grid);
             }
         }
@@ -327,7 +353,7 @@ impl Sleepers {
     }
 
     fn add(&mut self, level: &LevelName, cell: Cell, sleeper: Sleeper) {
-        if let Some(area) = sleeper.area {
+        if let Some(area) = sleeper.area() {
             self.widest = self.widest.max(reach_of(cell, area));
         }
         let region = Region::of(level, cell);
@@ -397,8 +423,7 @@ impl Kept {
                 id: head.id,
                 since: 0,
                 line: line.into(),
-                area: head.area,
-                grids: head.grids,
+                ship: ship(head.grids, head.area),
             });
             count += 1;
         }
@@ -805,13 +830,20 @@ pub(super) fn sleep_and_wake(world: &mut World) {
             if ground.is_close(level, *cell) {
                 close += sleeping.len();
             }
-            let mut is_awake = |cell: Cell| {
-                *known
-                    .entry((level, cell))
-                    .or_insert_with(|| ground.is_awake(world, level, cell, true))
+            let here = ground.is_awake(world, level, *cell, true);
+            // Only ships reach into other cells.
+            if !here && sleeping.iter().all(|s| s.ship.is_none()) {
+                continue;
+            }
+            let mut is_due = |s: &Sleeper| {
+                let Some(area) = s.area() else { return here };
+                cells_of(area).any(|cell| {
+                    let known = known.entry((level, cell));
+                    *known.or_insert_with(|| ground.is_awake(world, level, cell, true))
+                })
             };
             let all = sleeping.iter().enumerate();
-            let due = all.filter(|(_, s)| cells_of(*cell, s.area).any(&mut is_awake));
+            let due = all.filter(|(_, s)| is_due(s));
             let due: Vec<usize> = due.map(|(i, _)| i).collect();
             if !due.is_empty() {
                 waiting += due.len();
@@ -834,7 +866,7 @@ pub(super) fn sleep_and_wake(world: &mut World) {
             due.retain(|i| {
                 let from = sleepers.base.as_ref().map(|b| (b, &sleepers.format));
                 let jobs = background.then_some(&jobs);
-                let all = sleeping[*i].grids.iter();
+                let all = sleeping[*i].grids().iter();
                 let all = all.map(|g| sleepers.grids.ready(g, from, jobs, &mut problems));
                 let ready = all.max().unwrap_or(Ready::Yes);
                 lost += usize::from(ready == Ready::Never);
@@ -843,11 +875,17 @@ pub(super) fn sleep_and_wake(world: &mut World) {
             waiting -= lost;
             close = close.saturating_sub(lost);
         }
-        due.truncate(left);
+        // At least one goes, however large it is.
+        due.retain(|i| {
+            let fits = left > 0;
+            if fits {
+                left = left.saturating_sub(sleeping[*i].weight());
+            }
+            fits
+        });
         if due.is_empty() {
             continue;
         }
-        left -= due.len();
         waiting -= due.len();
         sleepers.count -= due.len();
         let mut due = due.into_iter().peekable();
@@ -902,7 +940,7 @@ pub(super) fn sleep_and_wake(world: &mut World) {
                     placer.problems.push(e);
                     world.despawn(entity);
                     let mut sleepers = world.resource_mut::<Sleepers>();
-                    for grid in &sleeper.grids {
+                    for grid in sleeper.grids() {
                         sleepers.grids.is_damaged(grid);
                     }
                     let kept = sleepers.regions.entry(region).or_default();
@@ -911,7 +949,7 @@ pub(super) fn sleep_and_wake(world: &mut World) {
                     continue;
                 }
                 #[cfg(feature = "voxel")]
-                for grid in &sleeper.grids {
+                for grid in sleeper.grids() {
                     world.resource_mut::<Sleepers>().grids.remove(grid);
                 }
                 if let Some(on) = on {
@@ -932,9 +970,8 @@ pub(super) fn sleep_and_wake(world: &mut World) {
     propagate_transforms(world);
 }
 
-/// The cells something is in.
-fn cells_of(own: Cell, area: Option<Area>) -> impl Iterator<Item = Cell> {
-    let [low, high] = area.unwrap_or([own, own]);
+/// The cells of an area.
+fn cells_of([low, high]: Area) -> impl Iterator<Item = Cell> {
     (low[0]..=high[0]).flat_map(move |x| (low[1]..=high[1]).map(move |z| [x, z]))
 }
 
@@ -982,8 +1019,9 @@ fn fall_asleep(world: &mut World, ground: &Ground) {
         let (names, area) = ground.grids(world, entity, level);
         // The other end of a ship may still have ground below it.
         #[cfg(feature = "voxel")]
-        if cells_of(cell, area)
-            .filter(|c| *c != cell)
+        if area
+            .into_iter()
+            .flat_map(cells_of)
             .any(|c| ground.is_awake(world, level, c, false))
             || !keep_blocks(world, entity)
         {
@@ -1002,8 +1040,7 @@ fn fall_asleep(world: &mut World, ground: &Ground) {
             id: record.id,
             since,
             line: to_line(&record),
-            area: record.area,
-            grids: record.grids,
+            ship: ship(record.grids, record.area),
         };
         sleepers.add(ground.name(level), cell, sleeper);
         #[cfg(feature = "machines")]

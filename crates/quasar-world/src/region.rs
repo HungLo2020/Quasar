@@ -584,31 +584,6 @@ impl CellStore for RegionStore {
         }
         Ok(())
     }
-
-    fn clear(&mut self, level: &str) -> Result<(), StoreError> {
-        let dir = self.level_dir(level)?;
-        self.open.retain(|(l, _), _| l != level);
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e.into()),
-        };
-        for entry in entries {
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_str().unwrap_or_default();
-            // Only what this store wrote.
-            let ours = parse_region_name(name).is_some()
-                || (name.starts_with("c.")
-                    && (name.ends_with(".qcell") || name.ends_with(".qcell.tmp")));
-            if ours {
-                fs::remove_file(entry.path())?;
-            }
-        }
-        // Stays if something else is in it.
-        let _ = fs::remove_dir(&dir);
-        Ok(())
-    }
 }
 
 fn parse_region_name(name: &str) -> Option<[i32; 3]> {

@@ -262,23 +262,14 @@ commands.spawn((VoxelWorld::grid("blocks.toml"), Body::default(), Persistent));
   `Sleepers::problems` says why. All others are there.
 
 **Friends** see a ship that is `Shared`: its blocks when they come near, then
-only what changes, and its place while it moves, smoothly. With a
-[`reach`](multiplayer.md#things-to-know) it counts how far they are from the
-hull. What breaks off is shared as well.
+only what changes, and its place while it moves, smoothly. What breaks off is
+shared as well. A `reach` counts from the ship's own zero, so give a long ship
+a long one.
 
-**To another level**, with all who are on it:
-
-```rust
-let riders = aboard(world, ship);   // characters and bodies with a block below them
-carry_to_level(world, ship, moon, Transform::from_xyz(0.0, 300.0, 0.0), &riders);
-```
-
-Whoever stands on the deck still stands there, and it flies on as fast as
-before, turned as it is turned. Parts, joints and crew below the ship come along by
-themselves. It happens at once, so no save has it twice or not at all.
-
-A game that keeps its world without entities can do all this with
-[`quasar_voxel_world::grids`](moving-grids.md).
+**To another level** it goes with
+[`move_to_level`](whole-games.md#several-places-at-once), with everything below
+it, as fast as before. Whoever only stands on it is not below it: the game
+decides who comes along, and moves them too.
 
 **Not yet.** A lamp in a ship lights the ship, not the ground beside it, and
 the sky lights all of a ship the same: inside a hull it is as bright as outside.
