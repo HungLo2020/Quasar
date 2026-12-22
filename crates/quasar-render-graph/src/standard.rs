@@ -39,9 +39,11 @@ use vulkanic_gal::CommandBuffer;
 
 mod models;
 mod shadows;
+mod tilemap;
 mod ui;
 
 pub use models::{Models, SceneModel};
+pub use tilemap::{TileMapFrame, TileMapItem, extract_tile_maps};
 pub use ui::{UI_ORDER, UiFeature, extract_ui};
 
 pub use quasar_components::AssetRoot;
@@ -265,7 +267,17 @@ impl Plugin for StandardRenderPlugin {
         let extra = self.extra.clone();
         app.add_plugins((RenderGraphPlugin, quasar_systems::ui::UiPlugin))
             .init_resource::<AssetRoot>()
-            .add_systems(Extract, (extract_standard.after(MotionSystems), extract_ui));
+            .add_systems(
+                Extract,
+                (
+                    extract_standard.after(MotionSystems),
+                    extract_tile_maps
+                        .after(MotionSystems)
+                        .after(quasar_systems::tilemap::TileMapSystems),
+                    extract_ui,
+                ),
+            );
+        quasar_systems::tilemap::TileMapPlugin::ensure(app);
         let root = app.world().resource::<AssetRoot>().0.clone();
         let models = Models::new(root.clone());
         app.insert_resource(models.clone())
@@ -471,6 +483,8 @@ pub struct StandardFeature {
     shadows: shadows::Shadows,
     /// Unlit meshes, sprites and text (a second pass).
     unlit: SurfaceRenderState3D,
+    tiles: tilemap::TileMaps,
+    sharp: vulkanic_gal::Sampler,
     shapes: HashMap<String, GpuMesh>,
     /// Sprites and text: a double-sided quad.
     card: GpuMesh,
@@ -616,6 +630,11 @@ impl StandardFeature {
             )?,
             shadows: shadows::Shadows::default(),
             unlit: SurfaceRenderState3D::new(gpu, 1, 0)?,
+            tiles: tilemap::TileMaps::default(),
+            sharp: gpu.device.create_sampler(&vulkanic_gal::SamplerDescriptor {
+                label: Some("sharp pixels"),
+                ..Default::default()
+            }),
             shapes: HashMap::new(),
             card,
             white: Image {
@@ -804,6 +823,16 @@ impl RenderFeature for StandardFeature {
         }
         for t in &frame.texts {
             self.ensure_text(gpu, &t.text.text);
+        }
+        if let Some(maps) = ctx.snapshot.get::<TileMapFrame>() {
+            let to = view.view_projection;
+            self.tiles.prepare(gpu, maps, &self.root, to, view.eye)?;
+            for (picture, smooth) in self.tiles.pictures() {
+                if !smooth {
+                    self.unlit
+                        .set_texture_sampler(gpu, picture, &self.sharp, false)?;
+                }
+            }
         }
         // Poses: each entity gets a slot among those with the same model.
         let mut commands = Vec::new();
@@ -1005,6 +1034,15 @@ impl RenderFeature for StandardFeature {
                 depth: depth(&s.world),
             });
         }
+        for t in self.tiles.draws(&self.white.view) {
+            unlit.push(Unlit {
+                mesh: t.mesh,
+                depth: depth(&t.model.0),
+                model: t.model,
+                material: t.material,
+                layer: t.layer,
+            });
+        }
         for t in &frame.texts {
             let Some(Some(image)) = self.texts.get(&t.text.text) else {
                 continue;
@@ -1091,6 +1129,7 @@ impl RenderFeature for StandardFeature {
                 m.uploaded.release(gpu)?;
             }
         }
+        self.tiles.release(gpu)?;
         self.images.clear();
         self.texts.clear();
         self.lit.release(gpu)?;

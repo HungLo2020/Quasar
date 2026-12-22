@@ -137,6 +137,15 @@ impl Plugin for PhysicsPlugin {
                 PostTick,
                 run.in_set(PhysicsSystems).before(propagate_transforms),
             );
+        #[cfg(feature = "tilemap")]
+        {
+            crate::tilemap::TileMapPlugin::ensure(app);
+            app.world_mut().add_observer(
+                |t: On<Remove<crate::tilemap::TileGrid>>, mut gone: ResMut<Gone>| {
+                    gone.0.push(t.entity);
+                },
+            );
+        }
         let world = app.world_mut();
         world.add_observer(|t: On<Remove<Body>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
         world

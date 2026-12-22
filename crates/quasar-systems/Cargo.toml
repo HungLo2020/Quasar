@@ -24,6 +24,8 @@ sound = ["dep:quasar-audio", "dep:quasar-math"]
 sound-device = ["sound", "quasar-audio/native"]
 # `UiPanel`, `UiButton`...
 ui = ["dep:quasar-ui", "dep:quasar-text", "dep:quasar-input"]
+# `TileMap`: loads maps, and makes their tiles solid with physics.
+tilemap = ["dep:quasar-tilemap", "dep:quasar-math", "dep:serde_json"]
 
 [dependencies]
 quasar-components.workspace = true
@@ -35,9 +37,11 @@ quasar-audio = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-physics = { workspace = true, optional = true, features = ["dynamics", "events"] }
+quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
 quasar-text = { workspace = true, optional = true }
 quasar-ui = { workspace = true, optional = true, features = ["input", "text"] }
 serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 hound = "3.5"

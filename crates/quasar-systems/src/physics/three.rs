@@ -84,4 +84,10 @@ fn model(hull: &Hull, scale: Vec3, exact: bool) -> Result<SharedShape, String> {
     }
 }
 
+/// A tile of a map: Y goes down there and up here.
+#[cfg(feature = "tilemap")]
+fn tile(x: i32, y: i32) -> rapier::parry::math::IVector {
+    rapier::parry::math::IVector::new(x, -1 - y, 0)
+}
+
 include!("simulation.rs");

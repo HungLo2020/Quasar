@@ -20,6 +20,8 @@
 //!   plugin in `quasar-audio`.
 //! * [`ui`]: what is on the screen in front of the game (`UiPanel`, `UiLabel`,
 //!   `UiButton` and others), run by the UI plugin in `quasar-ui`.
+//! * [`tilemap`]: maps made of tiles (`TileMap`), loaded and made solid by
+//!   `quasar-systems`.
 //! * [`assets`]: where the game's asset files are.
 //!
 //! [`ComponentsPlugin`] registers the types and adds transform propagation
@@ -33,6 +35,7 @@ pub mod replication;
 pub mod save;
 pub mod sections;
 pub mod sound;
+pub mod tilemap;
 pub mod transform;
 pub mod ui;
 
@@ -44,6 +47,7 @@ pub use render::{
 pub use replication::{DataValue, Replicated, SynchedData, TrackedBy};
 pub use save::{Persistent, SavedEntity, load_entities, save_entities};
 pub use sections::{SectionKey, SectionMember, Sectioned, Sections};
+pub use tilemap::TileMap;
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
 
 use quasar_ecs::prelude::*;
@@ -91,6 +95,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Animation>()
             .register_component::<Sprite>()
             .with_default::<Sprite>()
+            .register_component::<TileMap>()
+            .with_default::<TileMap>()
             .register_component::<Light>()
             .with_default::<Light>()
             .register_component::<Text>()
