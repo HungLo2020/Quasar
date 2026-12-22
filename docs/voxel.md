@@ -280,10 +280,14 @@ and diff them. `Recording::compare` reports the first differing byte.
   traversal touched. `cargo run --release -p quasar-voxel-view --example
   traversal_benchmark` runs a camera-relative policy over 65 x 65 x 24 and
   33 x 33 x 24 section worlds and checks the visits against a hand-written,
-  slot-linked traversal (run in alternating order): identical visits, 1.0x to
-  1.15x its time, with a frustum policy and with one that costs next to
+  slot-linked traversal (run in alternating order): identical visits, 0.9x to
+  1.1x its time, with a frustum policy and with one that costs next to
   nothing, with and without link-time optimization; `--check` (in the full
-  checks) fails above 1.3x. Mark policy hooks and their helpers `#[inline]`
+  checks) fails above 1.3x. Starting a traversal costs well under a
+  microsecond. What is left is mostly the policy reading game data for every
+  chunk it is asked about: use the coordinates the hooks are given instead of
+  looking them up through the payload, and pack small per-chunk facts (which
+  faces have geometry, for example) into the payload's spare bits. Mark policy hooks and their helpers `#[inline]`
   if they live in another module than the call to the traversal.
 - `StreamingPlanner` turns viewers and budgets into ordered generate, mesh
   and evict work.

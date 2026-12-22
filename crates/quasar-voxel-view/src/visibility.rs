@@ -224,7 +224,9 @@ pub fn chunk_connectivity<L: ChunkLayout, T: Value>(
 /// `u32` stored with [`VisibilityGraph::set_with`], 0 by default), so a
 /// game can index its own per-chunk data instead of looking the chunk up
 /// in every hook. The `_with` forms default to the plain ones; override
-/// whichever fits. Mark hooks (and what they call) `#[inline]` when they live
+/// whichever fits. Hooks run for every chunk reached, so reading game data
+/// through the payload can cost as much as the walk itself: take coordinates
+/// from `chunk`, and pack a few flags into the payload where they fit. Mark hooks (and what they call) `#[inline]` when they live
 /// in another module than the traversal's caller: they run once per chunk or
 /// neighbour, so in a build without link-time optimization the calls show.
 pub trait TraversalPolicy {
@@ -411,7 +413,8 @@ impl VisibilityGraph {
         seeds: &[(IVec3, u8)],
         policy: &impl TraversalPolicy,
     ) -> Vec<IVec3> {
-        let mut out = Vec::new();
+        // Views change little from one traversal to the next.
+        let mut out = Vec::with_capacity(self.queue.len());
         self.traverse_each(seeds, policy, |visit| out.push(visit.chunk));
         out
     }
@@ -726,32 +729,25 @@ impl Nodes {
     }
 }
 
-/// An inward frustum plane and, per axis, whether its normal is
-/// non-negative (the chunk corner furthest along it is on the max side).
-#[derive(Clone, Copy, Debug)]
-struct FrustumPlane {
-    normal: [f64; 3],
-    offset: f64,
-    positive: [bool; 3],
-}
-
-impl FrustumPlane {
-    /// Passes every box (fills the slots of planes a frustum leaves out).
-    const OPEN: Self = Self {
-        normal: [0.0; 3],
-        offset: 0.0,
-        positive: [true; 3],
-    };
+/// Inward frustum planes, one lane per plane, so that one pass over the lanes
+/// tests a box against all of them. A lane left at zero passes every box.
+#[derive(Clone, Copy, Debug, Default)]
+struct FrustumPlanes {
+    /// Unit normals, per axis.
+    normal: [[f64; 6]; 3],
+    /// Per axis, 1 where the normal is non-negative (the chunk corner
+    /// furthest along it is on the max side) and 0 elsewhere.
+    far: [[f64; 6]; 3],
+    offset: [f64; 6],
 }
 
 /// View frustum and range test for chunks of a layout, in grid voxel space
 /// relative to `camera_origin` (camera-relative matrices keep precision).
 #[derive(Clone, Debug)]
 pub struct ChunkFrustum {
-    /// Inward frustum planes (unit normal, offset). A plane the matrix
-    /// doesn't bound (an infinite far plane), or all six when it gives no
-    /// frustum, is [`FrustumPlane::OPEN`].
-    planes: [FrustumPlane; 6],
+    /// A plane the matrix doesn't bound (an infinite far plane), or all six
+    /// when it gives no frustum, stays zero.
+    planes: FrustumPlanes,
     pub edge: f64,
     pub camera: Vec3,
     pub max_distance: f32,
@@ -766,17 +762,17 @@ impl ChunkFrustum {
         max_distance: f32,
     ) -> Self {
         let m = view_projection.as_dmat4().to_cols_array_2d();
-        let mut planes = [FrustumPlane::OPEN; 6];
+        let mut planes = FrustumPlanes::default();
         if let Ok(frustum) =
             quasar_spatial::Frustum::from_view_projection(m, quasar_spatial::ClipDepth::ZeroToOne)
         {
             debug_assert!(frustum.planes().len() <= 6);
-            for (slot, plane) in planes.iter_mut().zip(frustum.planes()) {
-                *slot = FrustumPlane {
-                    normal: plane.normal(),
-                    offset: plane.offset(),
-                    positive: plane.normal().map(|n| n >= 0.0),
-                };
+            for (lane, plane) in frustum.planes().iter().enumerate() {
+                for (axis, normal) in plane.normal().into_iter().enumerate() {
+                    planes.normal[axis][lane] = normal;
+                    planes.far[axis][lane] = f64::from(u8::from(normal >= 0.0));
+                }
+                planes.offset[lane] = plane.offset();
             }
         }
         Self {
@@ -798,17 +794,20 @@ impl ChunkFrustum {
         // The same sums as `quasar_spatial::Plane::intersects_aabb`, in the
         // same order (so the same answers), without building an `Aabb`:
         // each plane's support corner is `min + edge` (`max`, exactly) on
-        // axes where its normal is non-negative and `min` elsewhere. All six
-        // planes are tested without early exits, which runs them side by side.
-        let min = min.to_array();
+        // axes where its normal is non-negative and `min` elsewhere. Plain
+        // loops over all six planes: they compile to vector code, also in
+        // builds that leave iterator adapters as calls.
+        let FrustumPlanes {
+            normal,
+            far,
+            offset,
+        } = &self.planes;
         let mut inside = true;
-        for plane in &self.planes {
-            let mut support = 0.0;
-            for ((&normal, &positive), &low) in plane.normal.iter().zip(&plane.positive).zip(&min) {
-                let corner = if positive { low + self.edge } else { low };
-                support += normal * corner;
-            }
-            inside &= support + plane.offset >= 0.0;
+        for lane in 0..6 {
+            let along =
+                |axis: usize, low: f64| normal[axis][lane] * (low + far[axis][lane] * self.edge);
+            let support = along(0, min.x) + along(1, min.y) + along(2, min.z);
+            inside &= support + offset[lane] >= 0.0;
         }
         inside
     }
