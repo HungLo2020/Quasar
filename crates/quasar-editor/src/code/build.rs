@@ -251,11 +251,19 @@ fn build_game_with(
     cargo: &Cargo,
 ) -> Result<BuiltGame, BuildError> {
     let root = project.root.as_path();
-    let scenes = project.main_scene.parent().unwrap_or(Path::new(""));
-    let folders: Vec<&Path> = [project.assets.as_path(), scenes]
-        .into_iter()
-        .filter(|p| !p.as_os_str().is_empty())
-        .collect();
+    // The whole folder of scenes, also when the first one is deeper in it,
+    // but never a folder of code.
+    let above = project.main_scene.ancestors().skip(1);
+    let scenes = above
+        .take_while(|p| !p.as_os_str().is_empty() && !root.join(p).join("Cargo.toml").exists())
+        .last()
+        .unwrap_or(Path::new(""));
+    let assets = project.assets.as_path();
+    let mut folders = vec![assets, scenes];
+    folders.retain(|p| !p.as_os_str().is_empty());
+    if scenes == assets {
+        folders.pop();
+    }
     let target = super::workspace::normalize(&std::path::absolute(out).unwrap_or(out.into()));
     for dir in folders.iter().map(|f| root.join(f)).chain([root.into()]) {
         let dir = super::workspace::normalize(&std::path::absolute(&dir).unwrap_or(dir));

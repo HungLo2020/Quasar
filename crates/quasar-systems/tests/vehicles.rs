@@ -366,3 +366,40 @@ fn the_camera_stays_behind_and_out_of_walls() {
     let away = from(&app).dot(back);
     assert!((2.0..3.8).contains(&away), "{away}");
 }
+
+#[test]
+fn on_tracks_it_turns_on_the_spot_and_bends_at_speed() {
+    let mut app = app();
+    road(&mut app);
+    let tank = rover(&mut app, Transform::from_xyz(0.0, 0.8, 0.0));
+    let mut vehicle = app.world_mut().get_mut::<Vehicle>(tank).unwrap();
+    vehicle.tracks = true;
+    run(&mut app, 20);
+    let heading = |app: &App| {
+        let ahead = place(app, tank).rotation * Vec3::NEG_Z;
+        ahead.x.atan2(-ahead.z).to_degrees()
+    };
+    set(&mut app, tank, 0.0, 0.7, 0.0);
+    run(&mut app, 15);
+    let turned = heading(&app);
+    assert!((20.0..179.0).contains(&turned), "to the right: {turned}");
+    let at = place(&app, tank).translation;
+    assert!(at.distance(Vec3::new(0.0, 0.8, 0.0)) < 0.5, "{at}");
+    let world = app.world_mut();
+    let mut wheels = world.query::<&WheelState>();
+    let wheels: Vec<_> = wheels.iter(world).map(|w| (w.turning, w.steered)).collect();
+    assert!(wheels.iter().all(|w| w.1 == 0.0), "{wheels:?}");
+    assert_eq!(wheels.iter().filter(|w| w.0 > 0.0).count(), 2);
+
+    // Fast, it takes a bend without spinning around or falling over.
+    set(&mut app, tank, 1.0, 0.0, 0.0);
+    run(&mut app, 100);
+    assert!(speed(&app, tank) > 15.0, "{}", speed(&app, tank));
+    let before = heading(&app);
+    set(&mut app, tank, 1.0, 1.0, 0.0);
+    run(&mut app, 20);
+    let turned = (heading(&app) - before).rem_euclid(360.0);
+    assert!((5.0..120.0).contains(&turned), "{turned}");
+    assert!(speed(&app, tank) > 8.0, "{}", speed(&app, tank));
+    assert!(is_upright(&app, tank));
+}

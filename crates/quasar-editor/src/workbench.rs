@@ -321,6 +321,7 @@ fn done_text(action: &str, done: &Value) -> String {
         "prefab.open" => "Opened the prefab".into(),
         "prefab.close" => "Back in the scene".into(),
         "prefab.unpack" => "Unpacked: these are ordinary nodes now".into(),
+        "project.main_scene" => "The game starts with this scene now".into(),
         "undo" => "Undone".into(),
         "redo" => "Redone".into(),
         _ => format!("{action}: done"),
@@ -561,6 +562,9 @@ struct Parts {
     named: Vec<(String, NodeId)>,
     viewport: Option<NodeId>,
     tree: Option<NodeId>,
+    /// The row of the tree to scroll to: what was selected since the last
+    /// time.
+    show_row: Option<usize>,
     filter: Option<NodeId>,
     rename_node: Option<NodeId>,
     add_input: Option<NodeId>,
@@ -644,6 +648,9 @@ pub struct Workbench {
     form_focus: usize,
     /// Components folded away in the inspector.
     folded: std::collections::BTreeSet<String>,
+    /// Whether changing one number of a scale changes all of them; `None`
+    /// is for models and prefabs only.
+    link_scale: Option<bool>,
     /// The open colour picker.
     picking: Option<inspector::Picking>,
     asset_index: usize,
@@ -801,6 +808,7 @@ impl Workbench {
             after_save: None,
             form_focus: 0,
             folded: Default::default(),
+            link_scale: None,
             picking: None,
             asset_index: 0,
             asset_items: Vec::new(),
@@ -1706,6 +1714,7 @@ impl Workbench {
             Some(("swatch", path)) => button(PropertyAsk::Color, path),
             Some(("file", path)) => button(PropertyAsk::File, path),
             Some(("reset", path)) => button(PropertyAsk::Reset, path),
+            Some(("link", path)) => button(PropertyAsk::Link, path),
             Some(("handle", path)) => {
                 let (path, index) = path.rsplit_once('@').unwrap_or((path, "0"));
                 let index = index.parse().ok()?;
@@ -2183,6 +2192,19 @@ impl Workbench {
     /// After a request that opens or makes a document: shows the panel that
     /// edits it.
     fn show_result(&mut self, editor: &mut Editor, request: &ActionRequest, done: &Value) {
+        if let (Some(id), Some(size)) = (done["id"].as_str(), done["size"].as_array()) {
+            let size: Vec<f64> = size.iter().filter_map(Value::as_f64).collect();
+            let most = size.iter().copied().fold(0.0, f64::max);
+            let odd = match most {
+                m if m > 40.0 => "very big",
+                m if m < 0.05 => "very small",
+                _ => return,
+            };
+            let by = size.iter().map(f64::to_string).collect::<Vec<_>>();
+            let by = by.join(" x ");
+            self.status = format!("{id} is {odd} ({by}): change its Scale in the inspector");
+            return;
+        }
         let path = match done {
             Value::String(path) => Some(path.as_str()),
             done => done["path"].as_str(),
@@ -3865,7 +3887,12 @@ impl Workbench {
         let in_popup = old_parts.add_input.or(old_parts.rename_node).is_some();
         let old = self.build(editor, measure, rename);
         self.built = Some(key);
+        let scrolled = self.ui.carry_scroll(&old);
         self.ui.layout(self.rect, self.scale, Edges::ZERO, measure);
+        if scrolled {
+            // What is in a panel may be less than before.
+            self.ui.layout(self.rect, self.scale, Edges::ZERO, measure);
+        }
         // The person's click, drag or half-typed text goes on in the new
         // panels: they are rebuilt often, on every tick while playing.
         for (name, node) in &self.parts.named {
@@ -3886,6 +3913,9 @@ impl Workbench {
         }
         for (id, scroll) in list_scrolls {
             let _ = self.ui.set_list_scroll(id, scroll);
+        }
+        if let (Some(tree), Some(row)) = (self.parts.tree, self.parts.show_row) {
+            let _ = self.ui.show_list_row(tree, row);
         }
         if console_follow && let Some(id) = self.parts.console_list {
             let _ = self.ui.set_list_scroll(id, usize::MAX);
@@ -4330,6 +4360,7 @@ impl Workbench {
                     tree_scroll: self.tree_scroll,
                     revealed: &mut self.revealed,
                     folded: &self.folded,
+                    link_scale: self.link_scale,
                     asset_index: &mut self.asset_index,
                     asset_items: &mut self.asset_items,
                     browser: &mut self.browser,
@@ -4893,8 +4924,8 @@ fn menus(
                 MenuItem::new("Save", a(EditorAction::SceneSave { path: None })).shortcut("Ctrl+S"),
                 MenuItem::new("Save as...", "ui:form:scene.save"),
                 MenuItem::new("Save everything", "editor.save"),
-                MenuItem::new("Build finished game", format!("ui:show:{CODE}:build.game"))
-                    .separated(),
+                MenuItem::new("Start the game with this scene", "project.main_scene").separated(),
+                MenuItem::new("Build finished game", format!("ui:show:{CODE}:build.game")),
                 MenuItem::new("Projects...", "ui:projects").separated(),
                 MenuItem::new("Quit", "ui:quit").separated(),
             ],
@@ -5084,6 +5115,7 @@ struct PanelState<'a> {
     tree_scroll: usize,
     revealed: &'a mut Vec<String>,
     folded: &'a std::collections::BTreeSet<String>,
+    link_scale: Option<bool>,
     asset_index: &'a mut usize,
     asset_items: &'a mut Vec<AssetItem>,
     browser: &'a mut Option<AssetBrowser>,
@@ -5091,6 +5123,23 @@ struct PanelState<'a> {
     thumbs: &'a mut BTreeMap<String, u64>,
     width: f32,
     row: f32,
+}
+
+/// A column that fills `parent` and scrolls. It keeps its place while the UI
+/// is rebuilt with the same `key`.
+fn scroll_panel(ui: &mut Ui, parent: NodeId, key: &str) -> NodeId {
+    let panel = Widget::Panel {
+        layout: PanelLayout::Stack {
+            direction: StackDirection::Vertical,
+            gap: 3.0,
+        },
+        padding: Edges::ZERO,
+        clip: true,
+        scrollable: true,
+    };
+    let panel = add(ui, parent, panel, LayoutItem::fill());
+    let _ = ui.set_key(panel, Some(key.to_owned()));
+    panel
 }
 
 fn build_panel(
@@ -5148,14 +5197,16 @@ fn build_panel(
             if *s.revealed != state.selection {
                 s.tree
                     .reveal_all(&items, state.selection.iter().map(String::as_str));
-                s.revealed.clone_from(&state.selection);
             }
+            let news = *s.revealed != state.selection;
+            s.revealed.clone_from(&state.selection);
             *s.tree_rows = s.tree.rows(&items);
             let (text, looks) = tree::looks(editor, s.tree_rows, ui.theme());
             let selected = state
                 .primary()
                 .and_then(|p| s.tree_rows.iter().position(|r| r.id == p))
                 .unwrap_or(s.tree_rows.len());
+            parts.show_row = (news && selected < s.tree_rows.len()).then_some(selected);
             parts.tree = Some(add(
                 ui,
                 content,
@@ -5180,10 +5231,14 @@ fn build_panel(
         INSPECTOR => {
             let look = inspector::Look {
                 folded: s.folded,
+                link_scale: s.link_scale,
                 row,
                 width: s.width - 12.0,
             };
-            inspector::build_inspector(ui, content, editor, parts, cmd, &look);
+            // Another node is shown from its top.
+            let key = format!("scroll:{INSPECTOR}:{}", state.primary().unwrap_or(""));
+            let list = scroll_panel(ui, content, &key);
+            inspector::build_inspector(ui, list, editor, parts, cmd, &look);
         }
         ASSETS => {
             let root_changed = s
@@ -5237,6 +5292,7 @@ fn build_panel(
                 },
                 LayoutItem::fill(),
             );
+            let _ = ui.set_key(grid, Some(format!("scroll:{ASSETS}:{folder}")));
             parts.assets = Some(grid);
             if s.asset_items.is_empty() {
                 let hint = if folder.is_empty() {
@@ -5537,20 +5593,7 @@ fn build_panel(
                 let items = (p.build)(editor);
                 // Plugin panels (a tile palette...) can be taller than
                 // their dock: they scroll.
-                let scroll = add(
-                    ui,
-                    content,
-                    Widget::Panel {
-                        layout: PanelLayout::Stack {
-                            direction: StackDirection::Vertical,
-                            gap: 3.0,
-                        },
-                        padding: Edges::ZERO,
-                        clip: true,
-                        scrollable: true,
-                    },
-                    LayoutItem::fill(),
-                );
+                let scroll = scroll_panel(ui, content, &format!("scroll:{panel}"));
                 plugin_items(ui, scroll, &items, parts, cmd, row);
             }
             None => {
@@ -6080,6 +6123,7 @@ mod tests {
         crate::code::install(&mut editor).unwrap();
         crate::reload::install(&mut editor).unwrap();
         crate::unsaved::install(&mut editor).unwrap();
+        crate::project::install(&mut editor).unwrap();
         crate::prefs::install(&mut editor).unwrap();
         let known: Vec<String> = editor.actions().into_iter().map(|a| a.name).collect();
         let panels = [("Scene".to_owned(), true)];

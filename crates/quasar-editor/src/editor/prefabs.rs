@@ -211,7 +211,8 @@ impl Editor {
     }
 
     /// Makes a prefab of `id` and all under it, and `id` an instance of it.
-    /// `id` keeps its place; the prefab is where it would be at 0.
+    /// `id` keeps its place and is turned as before; the prefab stands at 0 and
+    /// has its size.
     fn save_prefab(
         &mut self,
         id: &str,
@@ -256,15 +257,24 @@ impl Editor {
             }
         };
         let own: Vec<&String> = node.components.keys().filter(|c| *c != TRANSFORM).collect();
+        // The prefab has the node's size; where it is and how it is turned
+        // stay with the node.
+        let place = node.components.get(TRANSFORM);
+        let size = place.map(|p| crate::xform::read_n(p.get("scale"), [1.0; 3]));
+        let sized = size.is_some_and(|size| size != [1.0; 3]);
         // A plain group only holds others: these are the prefab's top.
-        let group = own.is_empty();
+        let group = own.is_empty() && !sized;
         let mut scene = Scene::new(id);
         if !group {
             let mut top = node.clone();
             top.parent = None;
             if let Some(place) = top.components.get_mut(TRANSFORM) {
                 let start = self.schema.default_value(TRANSFORM);
+                let scale = place.get("scale").cloned();
                 *place = start.map_or_else(|| json!({}), crate::choices::tidy);
+                if let (Some(scale), true) = (scale, sized) {
+                    place["scale"] = scale;
+                }
             }
             scene.nodes.push(top);
         }
@@ -292,6 +302,12 @@ impl Editor {
             id: id.to_owned(),
             scene: Some(path.clone()),
         });
+        if sized {
+            commands.push(EditCommand::SetField {
+                address: format!("{id}:{TRANSFORM}.scale"),
+                value: json!([1.0, 1.0, 1.0]),
+            });
+        }
         let nodes = scene.nodes.len();
         self.write_prefab(&path, &scene, commands)?;
         Ok(json!({"path": path, "id": id, "nodes": nodes}))

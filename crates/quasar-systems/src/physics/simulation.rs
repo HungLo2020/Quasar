@@ -286,7 +286,7 @@ impl Simulation {
             for walk in &mut walks {
                 self.step_walk(walk, gravity, h, &mut touched);
             }
-            self.vehicles.step(self.world.raw_mut(), gravity, h);
+            self.vehicles.step(self.world.raw_mut(), h);
             self.world.step_fixed();
         }
         self.world.drain_events();

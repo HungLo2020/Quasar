@@ -1412,7 +1412,15 @@ impl Editor {
                 };
                 let content = match kind {
                     Placeable::Scene => None,
-                    Placeable::Model => Some(("Mesh", json!({"shape": {"model": path}}))),
+                    Placeable::Model => {
+                        // It moves at once, with its first clip.
+                        let clips = crate::assets::clips(&self.assets_root.join(&path));
+                        plays = clips.is_ok_and(|c| !c.is_empty());
+                        plays &= self.schema.known("Animation");
+                        // White, to show its own colours as they are.
+                        let white = [1.0, 1.0, 1.0, 1.0];
+                        Some(("Mesh", json!({"shape": {"model": path}, "color": white})))
+                    }
                     Placeable::TileMap => {
                         let mut fields = json!({"map": path});
                         let tile = crate::assets::tile_width(&self.assets_root.join(&path));
@@ -1534,7 +1542,19 @@ impl Editor {
                 }
                 self.edit(commands)?;
                 self.state.selection = vec![id.clone()];
-                Ok(json!({"id": id, "revision": self.session.revision()}))
+                let mut done = json!({"id": id, "revision": self.session.revision()});
+                // Models come in all units: say how big it is in this world.
+                if kind == Placeable::Model {
+                    let world = xform::world_transforms(self.scene());
+                    let node = self.scene().node(&id).expect("just added");
+                    let parts = self.shapes().of(self.assets_root(), node, &world[&id]);
+                    if let Some((low, high)) = crate::shapes::bounds(&parts) {
+                        let size = [0, 1, 2].map(|i| high[i] - low[i]);
+                        let size = size.map(|v| (f64::from(v) * 100.0).round() / 100.0);
+                        done["size"] = json!(size);
+                    }
+                }
+                Ok(done)
             }
             A::NodeDelete { ids } => {
                 let ids = self.ids(ids)?;

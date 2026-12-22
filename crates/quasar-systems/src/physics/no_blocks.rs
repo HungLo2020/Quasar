@@ -69,7 +69,7 @@ impl Vehicles {
         0.0
     }
 
-    pub fn step<R>(&mut self, _: R, _: Vec3, _: f32) {}
+    pub fn step<R>(&mut self, _: R, _: f32) {}
 
     pub fn write(&mut self, _: &mut World) {}
 }

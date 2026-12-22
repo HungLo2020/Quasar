@@ -1079,6 +1079,9 @@ fn an_animation_picks_from_the_clips_of_its_model() {
         act(&mut e, "asset.clips path=fox.glb")["clips"],
         listed["clips"]
     );
+    // Added to a scene, it moves at once.
+    act(&mut e, "asset.instance path=fox.glb id=pet");
+    assert!(e.scene().get("pet:Animation").is_some());
     act(
         &mut e,
         r#"node.create id=n components={"Mesh":{"shape":{"model":"fox.glb"}},"Animation":{}}"#,
@@ -1632,4 +1635,53 @@ fn a_prefab_is_changed_in_the_inspector_and_opened() {
     assert!(p.editor.scene_before().is_none());
     p.click("button:prefab Unpack");
     assert!(p.editor.scene().node("one").unwrap().instance.is_none());
+}
+
+#[test]
+fn a_scale_keeps_its_proportions_when_it_is_linked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = boxes(dir.path());
+    let scale = |p: &Person| p.editor.scene().get("one:Transform.scale").cloned();
+    // A box is stretched to any size at first.
+    let field = "field:one:Transform.scale";
+    p.type_into(field, "2");
+    assert_eq!(scale(&p), Some(json!([2.0, 1.0, 1.0])));
+    p.click("link:one:Transform.scale");
+    p.type_into(field, "6");
+    assert_eq!(scale(&p), Some(json!([6.0, 3.0, 3.0])));
+    p.click("link:one:Transform.scale");
+    p.type_into(field, "1");
+    assert_eq!(scale(&p), Some(json!([1.0, 3.0, 3.0])));
+}
+
+#[test]
+fn a_long_inspector_scrolls_and_stays_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = boxes(dir.path());
+    for component in ["Light", "Camera", "Sprite", "Text"] {
+        let add = json!({"op": "set_component", "id": "one", "component": component, "value": {}});
+        p.editor.perform(ActionRequest::new("edit", add)).unwrap();
+    }
+    p.frame(UiInput::default());
+    let head = p.at("head:Transform");
+    let button = p.at("button:Add component").y;
+    let wheel = |p: &mut Person, y: f32| {
+        p.frame(UiInput {
+            pointer: Some(head),
+            scroll: Vec2::new(0.0, y),
+            ..UiInput::default()
+        });
+    };
+    for _ in 0..100 {
+        wheel(&mut p, -1.0);
+    }
+    let end = p.at("button:Add component").y;
+    assert!(end < button && end < p.screen.height, "{button} to {end}");
+    // An edit keeps the place; another node starts from its top.
+    let edit = json!({"op": "set_field", "address": "one:Text.size", "value": 2.0});
+    p.editor.perform(ActionRequest::new("edit", edit)).unwrap();
+    p.frame(UiInput::default());
+    assert_eq!(p.at("button:Add component").y, end);
+    p.select_row("two");
+    assert_eq!(p.at("head:Transform").y, head.y);
 }

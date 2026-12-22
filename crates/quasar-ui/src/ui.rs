@@ -653,6 +653,34 @@ impl Ui {
         }
     }
 
+    /// Scrolls panels to where those with the same key
+    /// ([`set_key`](Self::set_key)) are in `old`, for a UI that is rebuilt
+    /// from scratch. Call it before the new tree's first
+    /// [`layout`](Self::layout). Returns whether any is scrolled.
+    pub fn carry_scroll(&mut self, old: &Self) -> bool {
+        let mut any = false;
+        for (id, key) in &old.keys {
+            let from = old.nodes.get(id).map_or(Vec2::ZERO, |node| node.scroll);
+            if from == Vec2::ZERO {
+                continue;
+            }
+            let to = self.node_with_key(key);
+            if let Some(node) = to.and_then(|id| self.nodes.get_mut(&id))
+                && matches!(
+                    node.widget,
+                    Widget::Panel {
+                        scrollable: true,
+                        ..
+                    }
+                )
+            {
+                node.scroll = from;
+                any = true;
+            }
+        }
+        any
+    }
+
     /// Continues what the person was doing in `old`, for a UI that is
     /// rebuilt from scratch while in use: keyboard focus, the caret and the
     /// text typed but not submitted, buttons held down, drags, hover,
@@ -1295,6 +1323,13 @@ impl Ui {
     }
 
     /// Whole rows a [`Widget::List`] shows at its last layout.
+    /// Scrolls a list as little as it takes to have `row` in view.
+    pub fn show_list_row(&mut self, id: NodeId, row: usize) -> UiResult<()> {
+        let rows = self.list_visible(id).unwrap_or(1).max(1);
+        let at = self.list_scroll(id).ok_or(UiError::UnknownNode)?;
+        self.set_list_scroll(id, at.clamp((row + 1).saturating_sub(rows), row))
+    }
+
     fn list_visible(&self, id: NodeId) -> Option<usize> {
         let entry = self.layout.iter().find(|entry| entry.id == id)?;
         Some(list_visible_rows(

@@ -1,0 +1,964 @@
+//! Vehicles on wheels or tracks, for games that keep their own bodies.
+//!
+//! [`Vehicle::drive`] works out one step: it finds the ground under each
+//! wheel, and pushes a rigid body with the springs, the engine, the brakes and
+//! the grip of the wheels. Call it for each vehicle just before each step of
+//! the world. The body is the game's own. `quasar-systems` moves its `Vehicle`
+//! component with the same code.
+//!
+//! ```
+//! use quasar_physics::dim3::{PhysicsWorld, WorldConfig};
+//! use quasar_physics::rapier3d::prelude::*;
+//! use quasar_physics::vehicle3::{Controls, Setup, Vehicle, Wheel};
+//!
+//! let mut world = PhysicsWorld::new(WorldConfig::default())?;
+//! world.insert(RigidBodyBuilder::fixed(), ColliderBuilder::cuboid(100.0, 0.5, 100.0));
+//! let (truck, _) = world.insert(
+//!     RigidBodyBuilder::dynamic().translation(Vector::new(0.0, 1.5, 0.0)),
+//!     ColliderBuilder::cuboid(0.9, 0.35, 1.9).mass(1400.0),
+//! );
+//! let wheels: Vec<Wheel> = [(-1.0, -1.4), (1.0, -1.4), (-1.0, 1.4), (1.0, 1.4)]
+//!     .map(|(x, z)| Wheel {
+//!         at: Vector::new(x, -0.4, z),
+//!         steers: if z < 0.0 { 30.0 } else { 0.0 },
+//!         ..Wheel::default()
+//!     })
+//!     .into();
+//! let mut vehicle = Vehicle::new(Setup::default(), wheels);
+//! let ahead = Controls::wheels(1.0, 0.0, 0.0);
+//! let h = world.config().step.fixed_dt;
+//! for _ in 0..120 {
+//!     vehicle.drive(&mut world, truck, ahead, QueryFilter::default(), h);
+//!     world.step_fixed();
+//! }
+//! assert!(vehicle.state.speed > 5.0);
+//! assert!(vehicle.wheels[0].state.ground.is_some());
+//! # Ok::<(), quasar_physics::PhysicsError>(())
+//! ```
+use crate::rapier3d::dynamics::{RigidBody, RigidBodyHandle};
+use crate::rapier3d::geometry::{ColliderHandle, Ray};
+use crate::rapier3d::math::{Rotation, Vector};
+use crate::rapier3d::pipeline::{PhysicsWorld, QueryFilter, QueryFilterFlags};
+use std::f32::consts::TAU;
+
+/// The springs are set for this pull, which is that of the earth.
+const PULL: f32 = 9.81;
+/// How fast steering turns the wheels, in degrees a second.
+const STEERING: f32 = 160.0;
+/// It may lean so far before it is righted, in radians.
+const LEANS: f32 = 0.6;
+/// Rounds in which the wheels agree on who holds what.
+const ROUNDS: usize = 6;
+/// The part of its hold on the ground that a track can pull with.
+const TRACK_PULL: f32 = 0.95;
+
+/// What a vehicle can do. Values that make no sense are taken as the nearest
+/// that do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Setup {
+    /// How much faster the engine makes it each second, at full throttle
+    /// from standing.
+    pub acceleration: f32,
+    /// The engine gets it no faster than this, in units a second.
+    pub top_speed: f32,
+    /// The same going back.
+    pub reverse_speed: f32,
+    /// How much slower the brakes make it each second.
+    pub braking: f32,
+    /// How much slower it gets each second by just rolling.
+    pub rolling: f32,
+    /// How easily it tips over: 1 as in life. With less it leans less in a
+    /// bend, and rights itself when it lies on its side or flies; 0 the most.
+    pub tipping: f32,
+    /// How well tracks hold the ground sideways, of how well they hold it
+    /// ahead. Tracks slide sideways to turn: with less they turn more easily.
+    pub track_side_grip: f32,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            acceleration: 8.0,
+            top_speed: 20.0,
+            reverse_speed: 6.0,
+            braking: 12.0,
+            rolling: 0.6,
+            tipping: 0.4,
+            track_side_grip: 0.4,
+        }
+    }
+}
+
+impl Setup {
+    fn sound(self) -> Self {
+        Self {
+            acceleration: at_least(self.acceleration, 0.0),
+            top_speed: at_least(self.top_speed, 0.0),
+            reverse_speed: at_least(self.reverse_speed, 0.0),
+            braking: at_least(self.braking, 0.0),
+            rolling: at_least(self.rolling, 0.0),
+            tipping: within(self.tipping, 0.0, 1.0),
+            track_side_grip: within(self.track_side_grip, 0.05, 1.0),
+        }
+    }
+
+    /// The most it goes the way of this throttle.
+    fn top(self, throttle: f32) -> f32 {
+        if throttle < 0.0 {
+            self.reverse_speed
+        } else {
+            self.top_speed
+        }
+    }
+}
+
+/// What the engine does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drive {
+    /// It turns the wheels that [drive](Wheel::drives), and the wheels that
+    /// [steer](Wheel::steers) are turned.
+    Wheels {
+        /// From -1 (back) to 1 (ahead). Against the way it rolls it brakes
+        /// first.
+        throttle: f32,
+        /// From -1 (left) to 1 (right). At speed it steers less far, no
+        /// further than the wheels can hold.
+        steer: f32,
+    },
+    /// The wheels of each side are in one track, and turn together. The track
+    /// is turned at this part of [`Setup::top_speed`], from -1 (back) to 1
+    /// (ahead). Opposite ways it turns on the spot. While one side is driven,
+    /// the other is held to its own speed, also to 0; with both at 0 it rolls
+    /// on. `drives`, `steers` and `brakes` of the wheels do nothing.
+    Tracks { left: f32, right: f32 },
+}
+
+/// What the driver does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Controls {
+    pub drive: Drive,
+    /// From 0 to 1.
+    pub brake: f32,
+}
+
+impl Controls {
+    pub fn wheels(throttle: f32, steer: f32, brake: f32) -> Self {
+        Self {
+            drive: Drive::Wheels { throttle, steer },
+            brake,
+        }
+    }
+    pub fn tracks(left: f32, right: f32, brake: f32) -> Self {
+        Self {
+            drive: Drive::Tracks { left, right },
+            brake,
+        }
+    }
+
+    fn sound(self) -> Self {
+        let part = |v| within(v, -1.0, 1.0);
+        Self {
+            drive: match self.drive {
+                Drive::Wheels { throttle, steer } => Drive::Wheels {
+                    throttle: part(throttle),
+                    steer: part(steer),
+                },
+                Drive::Tracks { left, right } => Drive::Tracks {
+                    left: part(left),
+                    right: part(right),
+                },
+            },
+            brake: within(self.brake, 0.0, 1.0),
+        }
+    }
+
+    fn drives(self) -> bool {
+        match self.drive {
+            Drive::Wheels { throttle, .. } => throttle != 0.0,
+            Drive::Tracks { left, right } => left != 0.0 || right != 0.0,
+        }
+    }
+}
+
+/// A wheel, seen from its body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wheel {
+    /// Where its middle is when the vehicle just stands there, from the
+    /// origin of the body: the springs are set so that it does.
+    pub at: Vector,
+    /// How it is mounted: its spring goes along +Y, it turns around X, and
+    /// rolls ahead to -Z.
+    pub turn: Rotation,
+    pub radius: f32,
+    pub width: f32,
+    /// How far it can go up, and down, from [`at`](Self::at).
+    pub travel: f32,
+    /// How stiff its spring is: how often it would swing in a second.
+    pub spring: f32,
+    /// How soon it stops swinging: 1 at once, 0 never.
+    pub damping: f32,
+    /// How well it holds the ground. 0.3 is ice, 1 a road, 2 a race car.
+    /// The friction of the ground counts too; this is for 0.5, the usual one.
+    pub grip: f32,
+    /// Whether the engine turns it.
+    pub drives: bool,
+    /// How far steering turns it, in degrees. Negative turns it the other
+    /// way, for wheels at the back.
+    pub steers: f32,
+    /// Whether the brakes hold it.
+    pub brakes: bool,
+    /// How its last step went. Leave it alone from step to step.
+    pub state: WheelState,
+}
+
+impl Default for Wheel {
+    fn default() -> Self {
+        Self {
+            at: Vector::ZERO,
+            turn: Rotation::IDENTITY,
+            radius: 0.4,
+            width: 0.25,
+            travel: 0.25,
+            spring: 1.6,
+            damping: 0.5,
+            grip: 1.2,
+            drives: true,
+            steers: 0.0,
+            brakes: true,
+            state: WheelState::default(),
+        }
+    }
+}
+
+impl Wheel {
+    /// Where to draw it, from its body: its middle, and how it is turned.
+    pub fn pose(&self) -> (Vector, Rotation) {
+        let steered = Rotation::from_rotation_y(-self.state.steered.to_radians());
+        let rolled = Rotation::from_rotation_x(-self.state.rolled.to_radians());
+        (
+            self.at + self.turn * Vector::Y * self.state.up,
+            self.turn * steered * rolled,
+        )
+    }
+
+    fn sound(self) -> Self {
+        Self {
+            turn: if self.turn.is_finite() && self.turn.length_squared() > 1e-6 {
+                self.turn.normalize()
+            } else {
+                Rotation::IDENTITY
+            },
+            radius: at_least(self.radius, 0.01),
+            width: at_least(self.width, 0.01),
+            travel: at_least(self.travel, 0.001),
+            spring: at_least(self.spring, 0.1).min(20.0),
+            damping: at_least(self.damping, 0.0).min(4.0),
+            grip: at_least(self.grip, 0.0),
+            steers: within(self.steers, -89.0, 89.0),
+            ..self
+        }
+    }
+}
+
+/// How the last step of a [`Wheel`] went.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WheelState {
+    /// What it stands on, and where it touches that, in the world.
+    pub ground: Option<ColliderHandle>,
+    pub point: Vector,
+    /// How far its spring is pressed in from where it was mounted, or let out
+    /// when negative.
+    pub up: f32,
+    /// How fast it turns, in degrees a second.
+    pub turning: f32,
+    /// How much it slides: 0 it holds the ground, 1 and more it doesn't.
+    pub slip: f32,
+    /// How far it is turned by steering, and how far it rolled, in degrees.
+    pub steered: f32,
+    pub rolled: f32,
+}
+
+impl WheelState {
+    /// Lets it turn freely towards rolling at speed `to`.
+    fn spin(&mut self, radius: f32, to: f32, by: f32) {
+        let (to, by) = ((to / radius).to_degrees(), (by / radius).to_degrees());
+        self.turning += (to - self.turning).clamp(-by, by);
+    }
+}
+
+/// How the last step of a [`Vehicle`] went.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VehicleState {
+    /// How fast it goes ahead, or back when negative.
+    pub speed: f32,
+    /// How many of its wheels stand on something.
+    pub on_ground: u32,
+    /// The brake of that step: letting it go wakes a vehicle that sleeps.
+    pub brake: Option<f32>,
+}
+
+/// A vehicle: what it can do, its wheels, and how it goes. The rigid body is
+/// the game's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Vehicle {
+    pub setup: Setup,
+    pub wheels: Vec<Wheel>,
+    pub state: VehicleState,
+}
+
+/// A wheel that stands on something, in one step.
+struct Contact {
+    wheel: usize,
+    on: Option<RigidBodyHandle>,
+    point: Vector,
+    /// Where it pushes the car, from the centre of mass.
+    arm: Vector,
+    normal: Vector,
+    ahead: Vector,
+    side: Vector,
+    /// How fast the ground moves.
+    ground: Vector,
+    /// How much it can hold.
+    hold: f32,
+    lift: f32,
+    /// What the engine, the brakes and the ground's grip did so far.
+    engine: f32,
+    brake: f32,
+    most_brake: f32,
+    /// How fast its track is to go over the ground, and how much of its hold
+    /// it has sideways, if it is in one.
+    run: f32,
+    aside: Option<f32>,
+    across: f32,
+    slip: f32,
+}
+
+/// How a car moves, while a step is worked out.
+struct Moving {
+    linear: Vector,
+    angular: Vector,
+    lightness: f32,
+    /// What a push that turns does to the turning.
+    ease: [Vector; 3],
+}
+
+impl Moving {
+    fn of(body: &RigidBody) -> Self {
+        let ease = body.mass_properties().effective_world_inv_inertia;
+        Self {
+            linear: body.linvel(),
+            angular: body.angvel(),
+            lightness: 1.0 / body.mass(),
+            ease: [Vector::X, Vector::Y, Vector::Z].map(|axis| ease * axis),
+        }
+    }
+
+    fn turned(&self, by: Vector) -> Vector {
+        self.ease[0] * by.x + self.ease[1] * by.y + self.ease[2] * by.z
+    }
+
+    fn at(&self, arm: Vector) -> Vector {
+        self.linear + self.angular.cross(arm)
+    }
+
+    /// How much faster a push of 1 makes it there.
+    fn gives(&self, arm: Vector, way: Vector) -> f32 {
+        let turn = self.turned(arm.cross(way)).cross(arm);
+        self.lightness + way.dot(turn)
+    }
+
+    fn push(&mut self, arm: Vector, push: Vector) {
+        self.linear += push * self.lightness;
+        self.angular += self.turned(arm.cross(push));
+    }
+}
+
+/// How much of the weight each wheel carries when it stands level: together
+/// all of it, without tipping.
+fn shares(wheels: &[Vector], center: Vector) -> Vec<f32> {
+    let even = 1.0 / wheels.len().max(1) as f32;
+    // The most even one of a + b x + c z.
+    let mut sums = [[0.0_f64; 4]; 3];
+    for at in wheels {
+        let row = [1.0, f64::from(at.x - center.x), f64::from(at.z - center.z)];
+        for i in 0..3 {
+            for j in 0..3 {
+                sums[i][j] += row[i] * row[j];
+            }
+        }
+    }
+    let size = sums[1][1].max(sums[2][2]).max(1e-6);
+    // One after another they can't carry across; that has to come from
+    // elsewhere.
+    sums[1][1] += size * 1e-6;
+    sums[2][2] += size * 1e-6;
+    sums[0][3] = 1.0;
+    for i in 0..3 {
+        for j in 0..3 {
+            if i != j {
+                let part = sums[j][i] / sums[i][i];
+                let own = sums[i];
+                for (to, own) in sums[j].iter_mut().zip(own) {
+                    *to -= part * own;
+                }
+            }
+        }
+    }
+    let [a, b, c] = [0, 1, 2].map(|i| sums[i][3] / sums[i][i]);
+    let all: Vec<f32> = wheels
+        .iter()
+        .map(|at| (a + b * f64::from(at.x - center.x) + c * f64::from(at.z - center.z)) as f32)
+        .collect();
+    if all.iter().all(|s| s.is_finite() && *s > even * 0.02) {
+        all
+    } else {
+        // The weight is not between the wheels.
+        vec![even; wheels.len()]
+    }
+}
+
+fn at_least(value: f32, least: f32) -> f32 {
+    if value.is_finite() {
+        value.max(least)
+    } else {
+        least
+    }
+}
+
+fn within(value: f32, least: f32, most: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(least, most)
+    } else {
+        0.0_f32.clamp(least, most)
+    }
+}
+
+/// The most that steering makes sense for: as sharp a bend as the wheels
+/// can hold at this speed.
+fn sharpest(speed: f32, length: f32, grip: f32) -> f32 {
+    let bend = length * grip * PULL * 1.3 / (speed * speed).max(1e-3);
+    bend.atan().to_degrees()
+}
+
+/// The tracks of a vehicle, left and right, in one step.
+#[derive(Clone, Copy, Default)]
+struct Track {
+    /// How fast it is to go, and how much faster it gets in the step.
+    target: f32,
+    by: f32,
+}
+
+impl Vehicle {
+    pub fn new(setup: Setup, wheels: Vec<Wheel>) -> Self {
+        Self {
+            setup,
+            wheels,
+            state: VehicleState::default(),
+        }
+    }
+
+    /// Pushes `body` by what its wheels do in a step of `h` seconds, and
+    /// pushes back on what they stand on. Call it before the world makes that
+    /// step.
+    ///
+    /// `filter` says what the wheels can stand on. They never stand on `body`
+    /// itself or on sensors; for others of its own that it should pass over,
+    /// give a predicate. Without `groups` they stand on what the first
+    /// collider of the body collides with. The wheels find colliders where the
+    /// last step of the world, or `CollisionWorld::update`, left them.
+    ///
+    /// Does nothing when `body` is gone, disabled or not dynamic.
+    pub fn drive(
+        &mut self,
+        world: &mut PhysicsWorld,
+        body: RigidBodyHandle,
+        controls: Controls,
+        filter: QueryFilter<'_>,
+        h: f32,
+    ) {
+        let handle = body;
+        let gravity = world.gravity;
+        let Some(body) = world.bodies.get(handle) else {
+            return;
+        };
+        if !body.is_dynamic() || !body.is_enabled() || self.wheels.is_empty() || body.mass() <= 0.0
+        {
+            return;
+        }
+        let controls = controls.sound();
+        let setup = self.setup.sound();
+        // Its brakes were let go or pulled since the last step.
+        let is_new = self.state.brake != Some(controls.brake);
+        let filter = QueryFilter {
+            flags: filter.flags | QueryFilterFlags::EXCLUDE_SENSORS,
+            exclude_rigid_body: Some(handle),
+            groups: filter.groups.or_else(|| {
+                let first = body.colliders().first()?;
+                Some(world.colliders.get(*first)?.collision_groups())
+            }),
+            ..filter
+        };
+        // What the wheels are is only read; how they go is written.
+        let wheels: Vec<Wheel> = self.wheels.iter().map(|w| w.sound()).collect();
+
+        let place = *body.position();
+        let (turn, middle) = (place.rotation, body.center_of_mass());
+        let (up, mass) = (turn * Vector::Y, body.mass());
+        let pull = gravity * body.gravity_scale();
+        let forward = turn * Vector::NEG_Z;
+        let speed = body.linvel().dot(forward);
+
+        // Steering.
+        let (mut front, mut back) = (f32::MAX, f32::MIN);
+        let (mut left, mut right) = (f32::MAX, f32::MIN);
+        for w in &wheels {
+            (front, back) = (front.min(w.at.z), back.max(w.at.z));
+            (left, right) = (left.min(w.at.x), right.max(w.at.x));
+        }
+        let grip = wheels.iter().map(|w| w.grip).fold(0.0, f32::max);
+        let most = sharpest(speed, (back - front).max(0.1), grip);
+        for (w, own) in wheels.iter().zip(&mut self.wheels) {
+            let to = match controls.drive {
+                Drive::Wheels { steer, .. } => steer * w.steers,
+                Drive::Tracks { .. } => 0.0,
+            };
+            let to = to.clamp(-most, most);
+            let by = STEERING * h;
+            own.state.steered += (to - own.state.steered).clamp(-by, by);
+        }
+
+        // Parked, one look at each wheel's place is enough.
+        let rests = body.is_sleeping() && !controls.drives() && !is_new;
+        if rests
+            && self
+                .wheels
+                .iter()
+                .all(|w| is_there(world, filter, w, turn * w.turn * Vector::Y))
+        {
+            self.rest();
+            return;
+        }
+        // Standing on the ground.
+        let found: Vec<_> = wheels
+            .iter()
+            .zip(&self.wheels)
+            .map(|(w, own)| {
+                find_ground(world, filter, w, own.state.steered, place.translation, turn)
+            })
+            .collect();
+        if body.is_sleeping() {
+            let same = |(w, found): (&Wheel, &Option<Ground>)| match found {
+                Some(g) => w.state.ground.is_some() && (g.up - w.state.up).abs() < 0.01,
+                None => w.state.ground.is_none(),
+            };
+            let still = self.wheels.iter().zip(&found).all(same);
+            if still && rests {
+                for (w, found) in self.wheels.iter_mut().zip(&found) {
+                    if let Some(g) = found {
+                        w.state.point = g.point;
+                    }
+                }
+                self.rest();
+                return;
+            }
+        }
+
+        let mut now = Moving::of(body);
+        now.linear += pull * h;
+        let places: Vec<Vector> = wheels.iter().map(|w| w.at).collect();
+        let shares = shares(&places, turn.inverse() * (middle - place.translation));
+        let mut contacts = Vec::new();
+        for (i, (w, found)) in wheels.iter().zip(found).enumerate() {
+            let state = &mut self.wheels[i].state;
+            let Some(g) = found else {
+                state.ground = None;
+                state.slip = 0.0;
+                // It hangs down, though not at once.
+                let down = (state.up + w.travel) * (1.0 - (-12.0 * h).exp());
+                state.up -= down;
+                continue;
+            };
+            state.ground = Some(g.collider);
+            state.point = g.point;
+            state.up = g.up;
+            let on = world.colliders.get(g.collider);
+            let parent = on.and_then(|c| c.parent());
+            let under = parent.and_then(|b| world.bodies.get(b));
+            let ground = under.map_or(Vector::ZERO, |b| b.velocity_at_point(g.point));
+            // A slippery ground holds less.
+            let friction = on.map_or(1.0, |c| (c.friction() / 0.5).clamp(0.0, 2.0));
+            let arm = g.point - middle;
+
+            // The spring: worked out for the end of the step, so that it
+            // never swings up, however stiff.
+            let own = mass * shares[i];
+            let swing = TAU * w.spring;
+            let (mut k, c) = (own * swing * swing, 2.0 * w.damping * own * swing);
+            let mut push = own * PULL;
+            let deep = g.up - w.travel * 0.7;
+            if deep > 0.0 {
+                // The end of the spring is much harder.
+                push += k * 8.0 * deep;
+                push += k * g.up;
+                k *= 9.0;
+            } else {
+                push += k * g.up;
+            }
+            let closing = -(now.at(arm) - ground).dot(g.normal);
+            let force = (push + (k * h + c) * closing) / (1.0 + (h * c + h * h * k) / own);
+            let lift = force.max(0.0) * h;
+
+            let steered = Rotation::from_rotation_y(-state.steered.to_radians());
+            let axis = turn * w.turn * steered * Vector::X;
+            let ahead = g.normal.cross(axis).normalize_or(forward);
+            // `cross` of up and right points ahead.
+            let side = ahead.cross(g.normal);
+            contacts.push(Contact {
+                wheel: i,
+                on: under.filter(|b| b.is_dynamic()).and(parent),
+                point: g.point,
+                arm,
+                normal: g.normal,
+                ahead,
+                side,
+                ground,
+                hold: w.grip * friction * lift,
+                lift,
+                engine: 0.0,
+                brake: 0.0,
+                most_brake: 0.0,
+                run: 0.0,
+                aside: None,
+                across: 0.0,
+                slip: 0.0,
+            });
+        }
+        for c in &mut contacts {
+            now.push(c.arm, c.normal * c.lift);
+            // Grip works on it higher up than where the wheels touch, or it
+            // tips over like a toy.
+            let high = -c.arm.dot(up) * (1.0 - setup.tipping);
+            c.arm += up * high;
+        }
+
+        // The engine and the brakes.
+        let mut tracks = [Track::default(); 2];
+        let side_of = |wheel: usize| usize::from(wheels[wheel].at.x > (left + right) * 0.5);
+        match controls.drive {
+            Drive::Wheels { throttle, .. } => {
+                self.engine(
+                    &wheels,
+                    throttle,
+                    controls.brake,
+                    speed,
+                    mass * h,
+                    &mut contacts,
+                );
+            }
+            Drive::Tracks { left, right } => {
+                for (side, part) in [left, right].into_iter().enumerate() {
+                    let on: Vec<usize> = (0..contacts.len())
+                        .filter(|i| side_of(contacts[*i].wheel) == side)
+                        .collect();
+                    let goes = |i: &usize| {
+                        let c: &Contact = &contacts[*i];
+                        (now.at(c.arm) - c.ground).dot(c.ahead)
+                    };
+                    let goes = on.iter().map(goes).sum::<f32>() / on.len().max(1) as f32;
+                    let track = track(&setup, controls, part, goes);
+                    tracks[side] = Track {
+                        by: track.by * h,
+                        ..track
+                    };
+                    for i in &on {
+                        let c = &mut contacts[*i];
+                        c.run = track.target;
+                        c.most_brake = track.by * h * mass * 0.5 / on.len() as f32;
+                        c.aside = Some(setup.track_side_grip);
+                    }
+                }
+            }
+        }
+        for c in &contacts {
+            now.push(c.arm, c.ahead * c.engine);
+        }
+
+        // What the ground holds.
+        for _ in 0..ROUNDS {
+            for c in &mut contacts {
+                let off = now.at(c.arm) - c.ground;
+                let (old_brake, old_across) = (c.brake, c.across);
+                let brake = c.brake - (off.dot(c.ahead) - c.run) / now.gives(c.arm, c.ahead);
+                c.brake = brake.clamp(-c.most_brake, c.most_brake);
+                c.across -= off.dot(c.side) / now.gives(c.arm, c.side);
+                if let Some(aside) = c.aside {
+                    // The engine drags a track around by force: only what it
+                    // leaves holds it sideways.
+                    c.brake = c.brake.clamp(-c.hold * TRACK_PULL, c.hold * TRACK_PULL);
+                    let most = aside * (c.hold * c.hold - c.brake * c.brake).max(0.0).sqrt();
+                    c.across = c.across.clamp(-most, most);
+                    let used = c.brake.abs().max(c.across.abs() / aside);
+                    c.slip = if c.hold > 0.0 { used / c.hold } else { 0.0 };
+                } else {
+                    let along = c.engine + c.brake;
+                    let wanted = along.hypot(c.across);
+                    c.slip = if c.hold > 0.0 { wanted / c.hold } else { 0.0 };
+                    if wanted > c.hold {
+                        let part = c.hold / wanted;
+                        c.brake = along * part - c.engine;
+                        c.across *= part;
+                    }
+                }
+                let push = c.ahead * (c.brake - old_brake) + c.side * (c.across - old_across);
+                now.push(c.arm, push);
+            }
+        }
+        // Far over, something rights it, more the less it may tip.
+        let level = -pull.normalize_or_zero();
+        let over = up.dot(level).clamp(-1.0, 1.0).acos() - LEANS;
+        if level != Vector::ZERO && over > 0.0 {
+            // On its back, over its side.
+            let axis = up.cross(level).normalize_or(forward);
+            let rights = (over * 25.0).min(12.0) - now.angular.dot(axis) * 3.0;
+            now.angular += axis * (rights * (1.0 - setup.tipping) * h);
+        }
+        now.linear -= pull * h;
+        if now.linear.is_finite() && now.angular.is_finite() {
+            let wake = controls.drives() || is_new;
+            if let Some(body) = world.bodies.get_mut(handle) {
+                body.set_linvel(now.linear, wake);
+                body.set_angvel(now.angular, wake);
+                if wake || body.is_sleeping() {
+                    body.wake_up(true);
+                }
+            }
+        }
+        for c in &contacts {
+            // What it stands on is pushed back.
+            if let Some(under) = c.on.and_then(|b| world.bodies.get_mut(b)) {
+                let push = c.normal * c.lift + c.ahead * (c.engine + c.brake) + c.side * c.across;
+                under.apply_impulse_at_point(-push, c.point, true);
+            }
+        }
+
+        // Turning.
+        let goes = |c: &Contact| (now.at(c.point - middle) - c.ground).dot(c.ahead);
+        for c in &contacts {
+            self.wheels[c.wheel].state.slip = c.slip;
+        }
+        match controls.drive {
+            Drive::Wheels { throttle, .. } => {
+                for c in &contacts {
+                    let radius = wheels[c.wheel].radius;
+                    self.wheels[c.wheel].state.turning = (goes(c) / radius).to_degrees();
+                }
+                for (w, own) in wheels.iter().zip(&mut self.wheels) {
+                    if own.state.ground.is_some() {
+                        continue;
+                    }
+                    let (to, by) = if controls.brake > 0.0 && w.brakes {
+                        (0.0, controls.brake * setup.braking)
+                    } else if w.drives && throttle != 0.0 {
+                        (
+                            throttle * setup.top(throttle),
+                            throttle.abs() * setup.acceleration,
+                        )
+                    } else {
+                        (0.0, setup.rolling)
+                    };
+                    own.state.spin(w.radius, to, by * h * 2.0);
+                }
+            }
+            Drive::Tracks { .. } => {
+                for (side, track) in tracks.iter().enumerate() {
+                    let on = contacts.iter().filter(|c| side_of(c.wheel) == side);
+                    let (mut all, mut count, mut slips) = (0.0, 0.0, false);
+                    for c in on {
+                        all += goes(c);
+                        count += 1.0;
+                        // Sideways alone it always slides in a turn.
+                        slips |= c.brake.abs() >= c.hold * TRACK_PULL * 0.99;
+                    }
+                    for i in (0..wheels.len()).filter(|i| side_of(*i) == side) {
+                        let (radius, state) = (wheels[i].radius, &mut self.wheels[i].state);
+                        if count > 0.0 && !slips {
+                            state.turning = (all / count / radius).to_degrees();
+                        } else {
+                            state.spin(radius, track.target, track.by * 2.0);
+                        }
+                    }
+                }
+            }
+        }
+        for w in &mut self.wheels {
+            w.state.rolled = (w.state.rolled + w.state.turning * h) % 360.0;
+        }
+        self.state = VehicleState {
+            speed: now.linear.dot(forward),
+            on_ground: contacts.len() as u32,
+            brake: Some(controls.brake),
+        };
+    }
+
+    /// Shares the engine and the brakes out to the wheels on the ground. A
+    /// push of `heavy` makes it 1 unit a second faster, each second.
+    fn engine(
+        &self,
+        wheels: &[Wheel],
+        throttle: f32,
+        brake: f32,
+        speed: f32,
+        heavy: f32,
+        contacts: &mut [Contact],
+    ) {
+        let setup = self.setup.sound();
+        let against = throttle * speed < 0.0 && speed.abs() > 0.5;
+        let left = (1.0 - (speed.abs() / setup.top(throttle).max(1e-3)).powi(3)).max(0.0);
+        let engine = if against {
+            0.0
+        } else {
+            throttle * setup.acceleration * left * heavy
+        };
+        let drives = |c: &&mut Contact| wheels[c.wheel].drives;
+        // One wheel alone doesn't get it all.
+        let all = wheels.iter().filter(|w| w.drives).count();
+        let driving = contacts.iter_mut().filter(drives).count();
+        let driving = driving.max(all.div_ceil(2)).max(1) as f32;
+        for c in contacts.iter_mut().filter(drives) {
+            c.engine = engine / driving;
+        }
+        let held = if against { throttle.abs() } else { 0.0 };
+        let held = held.max(brake) * setup.braking * heavy;
+        let brakes = |c: &&mut Contact| wheels[c.wheel].brakes;
+        let braking = contacts.iter_mut().filter(brakes).count().max(1) as f32;
+        for c in contacts.iter_mut().filter(brakes) {
+            c.most_brake = held / braking;
+        }
+        let standing = contacts.len().max(1) as f32;
+        for c in contacts {
+            c.most_brake += setup.rolling * heavy / standing;
+        }
+    }
+
+    /// It sleeps where it stands.
+    fn rest(&mut self) {
+        for w in &mut self.wheels {
+            w.state.turning = 0.0;
+            w.state.slip = 0.0;
+        }
+        let on_ground = self.wheels.iter().filter(|w| w.state.ground.is_some());
+        self.state.speed = 0.0;
+        self.state.on_ground = on_ground.count() as u32;
+    }
+}
+
+/// What one track is to do: the speed it is turned at, and how quickly it
+/// gets there. It goes over the ground at `goes`.
+fn track(setup: &Setup, controls: Controls, part: f32, goes: f32) -> Track {
+    let target = part * setup.top(part);
+    let by = if controls.brake > 0.0 {
+        return Track {
+            target: 0.0,
+            by: (controls.brake * setup.braking).max(setup.rolling),
+        };
+    } else if !controls.drives() {
+        setup.rolling
+    } else if (target - goes) * goes < 0.0 {
+        setup.braking.max(setup.acceleration)
+    } else {
+        setup.acceleration
+    };
+    Track { target, by }
+}
+
+/// What is under a wheel.
+struct Ground {
+    collider: ColliderHandle,
+    point: Vector,
+    normal: Vector,
+    /// How far the wheel is pushed up by it.
+    up: f32,
+}
+
+/// Whether the ground is still where the wheel stood on it.
+fn is_there(world: &PhysicsWorld, filter: QueryFilter<'_>, w: &Wheel, up: Vector) -> bool {
+    const ROOM: f32 = 0.02;
+    let ray = Ray::new(w.state.point + up * ROOM, -up);
+    let queries = world.query_pipeline_with_filter(filter);
+    w.state.ground.is_some()
+        && queries
+            .cast_ray(&ray, ROOM * 2.0, true)
+            .is_some_and(|h| h.1 > 0.0)
+}
+
+fn find_ground(
+    world: &PhysicsWorld,
+    filter: QueryFilter<'_>,
+    w: &Wheel,
+    steered: f32,
+    middle: Vector,
+    turn: Rotation,
+) -> Option<Ground> {
+    let mount = turn * w.turn;
+    let up = mount * Vector::Y;
+    let steer = Rotation::from_rotation_y(-steered.to_radians());
+    let travel = w.travel;
+    let top = middle + turn * w.at + up * travel;
+    let queries = world.query_pipeline_with_filter(filter);
+    // Rays down from its middle along its round side say how high it has to
+    // be to stand on what is there: casting its whole shape is far less exact.
+    let (right, ahead) = (mount * steer * Vector::X, mount * steer * Vector::NEG_Z);
+    let radius = w.radius;
+    let mut best: Option<Ground> = None;
+    for (along, across) in FEELERS {
+        let along = along * radius;
+        let under = (radius * radius - along * along).sqrt();
+        let from = top + ahead * along + right * (across * w.width);
+        let ray = Ray::new(from, -up);
+        let Some((collider, hit)) =
+            queries.cast_ray_and_get_normal(&ray, travel * 2.0 + under, true)
+        else {
+            continue;
+        };
+        let high = travel - (hit.time_of_impact - under);
+        // It is stuck in what is right there, and what is steep is no ground.
+        if hit.time_of_impact <= 0.0
+            || hit.normal.dot(up) < 0.35
+            || best.as_ref().is_some_and(|b| b.up >= high)
+        {
+            continue;
+        }
+        // On an edge it is pushed by how it is round, elsewhere by how the
+        // ground lies.
+        let round = (up * under - ahead * along) / radius;
+        let normal = if round.dot(hit.normal) > 0.9 {
+            hit.normal
+        } else {
+            (round + up).normalize_or(up)
+        };
+        best = Some(Ground {
+            collider,
+            point: from - up * hit.time_of_impact - right * (across * w.width),
+            normal,
+            up: high,
+        });
+    }
+    best.map(|b| Ground {
+        up: b.up.min(travel),
+        ..b
+    })
+}
+
+/// Where the rays of a wheel are: ahead of its middle in radii, and to the
+/// side in widths.
+const FEELERS: [(f32, f32); 9] = [
+    (0.0, 0.0),
+    (0.26, 0.4),
+    (-0.26, -0.4),
+    (0.5, 0.0),
+    (-0.5, 0.0),
+    (0.71, -0.4),
+    (-0.71, 0.4),
+    (0.87, 0.0),
+    (-0.87, 0.0),
+];

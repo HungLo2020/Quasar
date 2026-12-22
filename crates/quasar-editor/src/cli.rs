@@ -343,6 +343,7 @@ impl Context {
         crate::code::install(&mut editor)?;
         crate::reload::install(&mut editor)?;
         crate::unsaved::install(&mut editor)?;
+        crate::project::install(&mut editor)?;
         crate::prefs::install(&mut editor)?;
         #[cfg(feature = "terminal")]
         crate::terminal::install(&mut editor)?;

@@ -50,6 +50,12 @@ sweeps/sliding, feet coordinates, clearance queries and ray hits without dynamic
 consumes decoded model data; it never implicitly generates mesh colliders.
 See [3D collision architecture](../../docs/collision-3d.md) and Nightwatch for reuse.
 
+### Vehicles
+
+With `dim3`, `vehicle3::Vehicle` drives a rigid body of yours on wheels or tracks:
+springs, engine, brakes, steering and grip, one call before each step of the
+world. See [Vehicles](../../docs/vehicles.md#in-a-physics-world-of-your-own).
+
 ### Fixed-step dynamics
 
 `dim2::PhysicsWorld` and `dim3::PhysicsWorld` wrap Rapier's own `PhysicsWorld`

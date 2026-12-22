@@ -64,8 +64,9 @@ pub fn root() -> std::path::PathBuf {
     quasar::runtime::game_dir(MAIN_SCENE, concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
 }
 
-/// The scene the game starts with, inside [`root`].
-pub const MAIN_SCENE: &str = "scenes/main.scene.json";
+/// The scene the game starts with, inside [`root`]: `main_scene` in
+/// `quasar.toml`.
+pub const MAIN_SCENE: &str = quasar::runtime::main_scene(include_str!("../../quasar.toml"));
 
 /// The asset folder.
 pub fn assets_dir() -> std::path::PathBuf {

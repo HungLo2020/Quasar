@@ -99,7 +99,7 @@ quasar-profile.workspace = true
 quasar-memory = { workspace = true, optional = true, features = ["counting-alloc"] }
 serde.workspace = true
 serde_json.workspace = true
-# Changes the preferences file and keeps its comments.
+# Changes the preferences and project files and keeps their comments.
 toml_edit = "0.25"
 quasar-tools = { workspace = true, optional = true }
 quasar-runtime = { workspace = true, optional = true }
