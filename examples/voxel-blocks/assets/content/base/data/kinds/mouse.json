@@ -1,0 +1,10 @@
+{
+  "like": "sheep",
+  "components": {
+    "Transform": {"scale": [0.2, 0.2, 0.3]},
+    "Mesh": {"color": [0.45, 0.45, 0.48, 1]},
+    "Wanders": {"pace": 3, "turns": 40},
+    "Breeds": {"every": 400, "most": 48},
+    "Fades": {"every": 250}
+  }
+}

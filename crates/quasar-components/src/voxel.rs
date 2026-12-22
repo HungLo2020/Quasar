@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct VoxelWorld {
     /// The block file: a `.toml` in the asset folder that lists the blocks
-    /// and how they look.
+    /// and how they look. Empty for the table `blocks` of the game's content.
     pub blocks: String,
     /// What the ground is like: `flat`, `hills`, one that the game added,
     /// or empty for nothing at all.

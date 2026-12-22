@@ -1,4 +1,5 @@
 //! Things that sleep with their part of the world.
+use super::format::Format;
 use super::record::{self, Placer, Record};
 use crate::scenes::Scenes;
 use quasar_components::position::{Origins, catch_up};
@@ -28,6 +29,8 @@ const SLACK: f32 = 24.0;
 /// The name of a level; none for the main one.
 pub(super) type LevelName = Option<String>;
 type Cell = [i32; 2];
+/// What is in a file, or why it can't be read.
+type Text = Result<String, String>;
 
 /// A level and the place of a region in it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -129,6 +132,7 @@ pub struct Sleepers {
     pub(super) changed: BTreeSet<Region>,
     /// The folder with the files.
     pub(super) base: Option<PathBuf>,
+    format: Format,
     /// Regions that things were awake in when the last save was made. Their
     /// files have those too.
     pub(super) awake: BTreeSet<Region>,
@@ -145,6 +149,7 @@ impl Default for Sleepers {
             regions: BTreeMap::new(),
             changed: BTreeSet::new(),
             base: None,
+            format: Format::default(),
             awake: BTreeSet::new(),
             saves: 0,
             count: 0,
@@ -153,6 +158,13 @@ impl Default for Sleepers {
 }
 
 impl Sleepers {
+    pub(super) fn in_format(format: Format) -> Self {
+        Self {
+            format,
+            ..Self::default()
+        }
+    }
+
     /// How many things sleep that are in memory. Those far away may only be
     /// in the save.
     pub fn count(&self) -> usize {
@@ -168,10 +180,11 @@ impl Sleepers {
 
     /// Forgets everything that sleeps.
     pub(crate) fn clear(&mut self) {
-        let (beyond, wake_at_once) = (self.beyond, self.wake_at_once);
+        let format = std::mem::take(&mut self.format);
         *self = Self {
-            beyond,
-            wake_at_once,
+            beyond: self.beyond,
+            wake_at_once: self.wake_at_once,
+            format,
             ..Self::default()
         };
     }
@@ -199,9 +212,9 @@ impl Sleepers {
         }
     }
 
-    /// The sleeping things of a region as lines, and the file that has more
-    /// of them.
-    pub(super) fn lines(&self, region: &Region) -> (String, Option<PathBuf>) {
+    /// The sleeping things of a region as lines, and what reads more of them
+    /// from its file.
+    pub(super) fn lines(&self, region: &Region) -> (String, Option<impl FnOnce() -> Text + use<>>) {
         let mut text = String::new();
         let Some(kept) = self.regions.get(region) else {
             return (text, None);
@@ -212,7 +225,10 @@ impl Sleepers {
         }
         let more = match kept.file {
             File::Read => None,
-            _ => self.base.as_ref().map(|b| b.join(region.file())),
+            _ => self.base.clone().map(|base| {
+                let (format, file) = (self.format.clone(), region.file());
+                move || format.text(&base, &file)
+            }),
         };
         (text, more)
     }
@@ -284,11 +300,8 @@ impl Sleepers {
         for (region, kept) in &mut self.regions {
             if matches!(kept.file, File::There) && near(region) {
                 let Some(base) = &self.base else { continue };
-                let path = base.join(region.file());
-                let read = move || {
-                    let text = std::fs::read_to_string(&path);
-                    text.map_err(|e| format!("{}: {e}", path.display()))
-                };
+                let (base, format, file) = (base.clone(), self.format.clone(), region.file());
+                let read = move || format.text(&base, &file);
                 match jobs {
                     Some(jobs) => {
                         let job = jobs.spawn(move |_| Ok::<_, std::io::Error>(read()));
@@ -784,7 +797,7 @@ fn fall_asleep(world: &mut World, ground: &Ground) {
     tired.sort_by_key(|(e, ..)| world.get::<GameUuid>(*e).copied());
     let version = world.resource::<super::Setup>().upgrades.version;
     for (entity, level, cell) in tired {
-        let mut record = record::write(world, entity);
+        let mut record = record::write_short(world, entity);
         record.cell = Some(cell);
         record.version = version;
         let mut sleepers = world.resource_mut::<Sleepers>();

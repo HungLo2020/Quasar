@@ -80,6 +80,7 @@ use quasar_components::{
     AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Sections, Transform,
     ViewedLevel,
 };
+use quasar_ecs::__bevy as bevy_ecs;
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, DMat3, DVec3, IVec3, Vec3};
 use quasar_reflect::TypeRegistry;
@@ -157,6 +158,8 @@ struct LoadNow;
 /// viewers, waiting for it: behind a loading screen, or before the first
 /// tick of a server or a test.
 pub fn load_now(world: &mut World) {
+    #[cfg(feature = "content")]
+    crate::content::ready(world);
     // Not what nobody is near.
     quasar_components::level::rest_now(world);
     quasar_components::propagate_transforms(world);
@@ -183,11 +186,17 @@ type Build = Arc<dyn Fn(&VoxelWorld, VoxelSetup) -> Result<VoxelSetup, String> +
 /// The kinds of ground by the name [`VoxelWorld::terrain`] has for them (a
 /// resource).
 #[derive(Resource, Clone)]
-pub struct VoxelTerrains(BTreeMap<String, Build>);
+pub struct VoxelTerrains {
+    kinds: BTreeMap<String, Build>,
+    always: Vec<Build>,
+}
 
 impl Default for VoxelTerrains {
     fn default() -> Self {
-        let mut terrains = Self(BTreeMap::new());
+        let mut terrains = Self {
+            kinds: BTreeMap::new(),
+            always: Vec::new(),
+        };
         terrains
             .add("", |_, setup| Ok(setup))
             .add("flat", |_, setup| ground(setup, None))
@@ -206,13 +215,26 @@ impl VoxelTerrains {
         name: impl Into<String>,
         build: impl Fn(&VoxelWorld, VoxelSetup) -> Result<VoxelSetup, String> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.0.insert(name.into(), Arc::new(build));
+        self.kinds.insert(name.into(), Arc::new(build));
+        self
+    }
+
+    /// Changes the setup of every world, whatever its terrain, after what
+    /// [`add`](Self::add) got has made it: for a game with
+    /// [light rules](VoxelSetup::with_light), a [`VoxelSource`] or a
+    /// [mesher](VoxelSetup::with_mesher) of its own. The other parts stay
+    /// Quasar's.
+    pub fn always(
+        &mut self,
+        change: impl Fn(&VoxelWorld, VoxelSetup) -> Result<VoxelSetup, String> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.always.push(Arc::new(change));
         self
     }
 
     /// The names, in order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
+        self.kinds.keys().map(String::as_str)
     }
 }
 
@@ -221,12 +243,11 @@ impl VoxelTerrains {
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct VoxelProblem(pub String);
 
-/// What was built in a [`VoxelWorld`] when the game was saved, as the texts
-/// of [`VoxelChanges`]. The world starts with it, instead of with the changes
+/// What was built in a [`VoxelWorld`] when the game was saved. The world starts with it, instead of with the changes
 /// it was designed with.
 #[cfg_attr(not(feature = "saves"), allow(dead_code))]
 #[derive(Component)]
-pub(crate) struct RestoredBlocks(pub Vec<String>);
+pub(crate) struct RestoredBlocks(pub Vec<VoxelChanges>);
 
 /// What a [`Voxels`] was started from.
 #[derive(Component)]
@@ -234,6 +255,8 @@ struct Started {
     from: VoxelWorld,
     /// The block file as it was.
     blocks: Option<SystemTime>,
+    /// The blocks of the game's content as they were.
+    listed: Option<Arc<BlockSet>>,
     looked: Instant,
 }
 
@@ -271,7 +294,8 @@ pub fn create(world: &World, of: &VoxelWorld) -> Result<Voxels, String> {
     ) else {
         return Err("the game has no VoxelPlugin".into());
     };
-    start(of, &root.0, terrains, world.get_resource(), false)
+    let jobs = world.get_resource();
+    start(of, &root.0, terrains, jobs, listed_in(world), false)
 }
 
 /// Gives an entity with a [`VoxelWorld`] blocks that were made elsewhere
@@ -282,10 +306,12 @@ pub fn lend(world: &mut World, entity: Entity, voxels: Result<Voxels, String>) {
     let Some(from) = world.get::<VoxelWorld>(entity).cloned() else {
         return;
     };
+    let listed = listed_in(world).cloned();
     let mut entity = world.entity_mut(entity);
     entity.insert(Started {
         from,
         blocks: None,
+        listed,
         looked: Instant::now(),
     });
     match voxels {
@@ -397,6 +423,7 @@ fn start(
     root: &Path,
     terrains: &VoxelTerrains,
     pool: Option<&EngineJobs>,
+    listed: Option<&Arc<BlockSet>>,
     wait: bool,
 ) -> Result<Voxels, String> {
     let read = |file: &str| {
@@ -404,12 +431,15 @@ fn start(
         std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
     };
     let of = |file: &str, e: String| format!("{file}: {e}");
-    let blocks = if world.blocks.is_empty() {
-        BlockSet::new()
-    } else {
-        BlockSet::from_toml(&read(&world.blocks)?).map_err(|e| of(&world.blocks, e))?
+    let blocks = match (world.blocks.is_empty(), listed) {
+        (true, Some(listed)) => listed.clone(),
+        (true, None) => Arc::new(BlockSet::new()),
+        _ => {
+            let blocks = BlockSet::from_toml(&read(&world.blocks)?);
+            Arc::new(blocks.map_err(|e| of(&world.blocks, e))?)
+        }
     };
-    let build = terrains.0.get(&world.terrain).ok_or_else(|| {
+    let build = terrains.kinds.get(&world.terrain).ok_or_else(|| {
         let known: Vec<_> = terrains.names().filter(|n| !n.is_empty()).collect();
         format!(
             "there is no terrain called \"{}\"; there is {}",
@@ -418,6 +448,9 @@ fn start(
         )
     })?;
     let mut setup = build(world, VoxelSetup::new(blocks))?;
+    for change in &terrains.always {
+        setup = change(world, setup)?;
+    }
     if setup.blocks.is_empty() {
         return Err("the voxel world has no block file, or no blocks in it".into());
     }
@@ -524,6 +557,32 @@ type Found<'a> = (
     Option<&'a RestoredBlocks>,
 );
 
+#[cfg_attr(not(feature = "content"), expect(unused_variables))]
+fn listed_in(world: &World) -> Option<&Arc<BlockSet>> {
+    #[cfg(feature = "content")]
+    return world.get_resource::<crate::content::Content>()?.blocks();
+    #[cfg(not(feature = "content"))]
+    None
+}
+
+/// The blocks of the game's content, for worlds that name no file.
+#[derive(quasar_ecs::system::SystemParam)]
+struct ListedBlocks<'w> {
+    #[cfg(feature = "content")]
+    content: Option<Res<'w, crate::content::Content>>,
+    #[cfg(not(feature = "content"))]
+    _none: std::marker::PhantomData<&'w ()>,
+}
+
+impl ListedBlocks<'_> {
+    fn get(&self) -> Option<&Arc<BlockSet>> {
+        #[cfg(feature = "content")]
+        return self.content.as_ref()?.blocks();
+        #[cfg(not(feature = "content"))]
+        None
+    }
+}
+
 /// What tells a game in real time from one that is stepped.
 type Pace<'w> = (
     Option<Res<'w, TimeSource>>,
@@ -542,7 +601,9 @@ fn load(
     pool: Option<Res<EngineJobs>>,
     loading: Res<VoxelLoading>,
     (time, window, server): Pace,
+    listed: ListedBlocks,
 ) {
+    let listed = listed.get();
     for entity in &gone {
         commands
             .entity(entity)
@@ -567,6 +628,12 @@ fn load(
         let mut old = None;
         if let Some(mut started) = started.filter(|_| restored.is_none()) {
             let mut fresh = !started.is_other(world);
+            if world.blocks.is_empty() {
+                fresh &= match (&started.listed, listed) {
+                    (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+                    (old, new) => old.is_none() == new.is_none(),
+                };
+            }
             if fresh && !wait && started.looked.elapsed() > RETRY {
                 started.looked = Instant::now();
                 // It has a mistake in it, or was edited.
@@ -588,16 +655,15 @@ fn load(
                 ..world.clone()
             },
         };
-        let made = start(&designed, &root.0, &terrains, pool.as_deref(), wait);
+        let made = start(&designed, &root.0, &terrains, pool.as_deref(), listed, wait);
         let made = made.and_then(|mut new| {
             // What was built stays when the blocks or the ground change.
             if let Some((changes, true)) = old {
                 new.apply_changes(&changes)?;
             }
             if let Some(restored) = restored {
-                for text in &restored.0 {
-                    let changes = VoxelChanges::from_json(text);
-                    if let Err(e) = changes.and_then(|c| new.apply_changes(&c)) {
+                for changes in &restored.0 {
+                    if let Err(e) = new.apply_changes(changes) {
                         eprintln!("voxel world: what was saved: {e}");
                     }
                 }
@@ -611,13 +677,16 @@ fn load(
             .insert(Started {
                 from: world.clone(),
                 blocks,
+                listed: listed.cloned(),
                 looked: Instant::now(),
             })
             .remove::<RestoredBlocks>();
         match made {
             Ok(mut new) => {
                 step(&mut new, world, at, viewers, wait);
-                entity.insert(new).remove::<VoxelProblem>();
+                // Taken away first, so that it counts as `Added`: what a game
+                // knows about it is about another world now.
+                entity.remove::<(Voxels, VoxelProblem)>().insert(new);
             }
             Err(e) => {
                 if problem.is_none_or(|p| p.0 != e) {

@@ -1,7 +1,9 @@
 # Content registries, data packs and resource packs
 
 Large games define blocks, items and entity types as data and let packs
-change them. Quasar builds this from `quasar-config` content tables
+change them. For blocks and creatures of a game made of components, begin with
+[Blocks and creatures in files](content.md). This page is about what is below that:
+`quasar-config` and `quasar-assets` alone. It is built from `quasar-config` content tables
 (validated records with cross-table references, reload-safe registries).
 
 ## Data packs (`quasar_config::packs`)
@@ -95,10 +97,9 @@ With `AsyncAssetServer`, do the same on the worker:
 
 ## Voxel fixture
 
-`examples/voxel-blocks/content/base` is the game's base pack (block
-definitions plus the `hotbar` and `sculpted` tags), embedded in the binary.
+`examples/voxel-blocks/assets/content/base` is the game's base pack: blocks, their
+pictures, creatures, and tags such as `hotbar`.
 `Content::with_packs` and `voxel-blocks --pack DIR` layer data packs on top.
-The registry-built content is identical to the former hand-written block
-list, so every earlier gate is unchanged. `cargo test -p voxel-blocks --test
-packs` loads `tests/packs/brighter`, which makes glass glow and adds a
-marble block to the hotbar, and checks that bad packs are rejected.
+`cargo test -p voxel-blocks --test packs` loads two packs: `brighter` makes glass glow
+and adds a marble block to the hotbar, and `foxes` adds a creature with files alone. It also
+checks that bad packs are rejected.

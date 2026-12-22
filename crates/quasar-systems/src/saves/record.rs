@@ -2,7 +2,7 @@
 use super::Upgrades;
 use crate::scenes::{Made, OfScene};
 use quasar_components::{
-    EachPlayer, GlobalTransform, InLevel, Level, Origins, Persistent, Resting, Transform,
+    EachPlayer, GlobalTransform, InLevel, Kind, Level, Origins, Persistent, Resting, Transform,
 };
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
@@ -85,8 +85,19 @@ fn node_of(world: &World, entity: Entity) -> Option<Node> {
 
 /// The record of an entity that is on its own: its parent, if any, is not
 /// saved with it.
+#[cfg(feature = "multiplayer")]
 pub fn write(world: &World, entity: Entity) -> Record {
-    let mut record = write_with_children(world, entity);
+    write_alone(world, entity, false)
+}
+
+/// The same without what the entity's [`Kind`] says anyway. Only
+/// [`Placer::place`] puts that back.
+pub fn write_short(world: &World, entity: Entity) -> Record {
+    write_alone(world, entity, true)
+}
+
+fn write_alone(world: &World, entity: Entity, is_short: bool) -> Record {
+    let mut record = write_with_children(world, entity, is_short);
     record.components.remove("Persistent");
     let level = world.get::<InLevel>(entity).copied().unwrap_or_default();
     let origins = world.get_resource::<Origins>();
@@ -149,28 +160,36 @@ pub fn is_loose(world: &World, entity: Entity) -> bool {
 /// The record of an entity that is part of another one.
 #[cfg(feature = "multiplayer")]
 pub fn write_part(world: &World, entity: Entity) -> Record {
-    write_with_children(world, entity)
+    write_with_children(world, entity, false)
 }
 
-fn write_with_children(world: &World, entity: Entity) -> Record {
+#[cfg_attr(not(feature = "content"), allow(clippy::only_used_in_recursion))]
+fn write_with_children(world: &World, entity: Entity, is_short: bool) -> Record {
     let mut components = reflect_entity(world, entity);
     for name in SKIPPED {
         components.remove(name);
     }
     let made = world.get::<Made>(entity);
-    let without = made.map_or(Vec::new(), |made| {
+    #[cfg_attr(not(feature = "content"), expect(unused_mut))]
+    let mut without = made.map_or(Vec::new(), |made| {
         let gone = made
             .0
             .iter()
             .filter(|name| !components.contains_key(*name) && !SKIPPED.contains(&name.as_str()));
         gone.cloned().collect()
     });
+    let from = node_of(world, entity);
+    // A scene says more about its nodes than their kind.
+    #[cfg(feature = "content")]
+    if is_short && from.is_none() {
+        crate::content::shorten(world, entity, &mut components, &mut without);
+    }
     let children = world.get::<Children>(entity).into_iter().flatten();
     Record {
         id: world.get::<GameUuid>(entity).copied(),
         version: 0,
         cell: None,
-        from: node_of(world, entity),
+        from,
         name: world
             .get::<Name>(entity)
             .map(|n| n.as_str().to_owned())
@@ -181,7 +200,7 @@ fn write_with_children(world: &World, entity: Entity) -> Record {
         components,
         children: children
             .filter(|c| world.get::<Level>(**c).is_none())
-            .map(|c| write_with_children(world, *c))
+            .map(|c| write_with_children(world, *c, is_short))
             .collect(),
     }
 }
@@ -215,6 +234,8 @@ pub struct Placer<'a> {
     nodes: HashMap<Node, Entity>,
     /// Those that a record was put on.
     used: HashSet<Entity>,
+    /// The records leave out what their kinds say.
+    is_short: bool,
     pub problems: &'a mut Vec<String>,
 }
 
@@ -231,6 +252,7 @@ impl<'a> Placer<'a> {
         Self {
             nodes: nodes.collect(),
             used: HashSet::new(),
+            is_short: false,
             types: world.resource::<TypeRegistry>().clone(),
             problems,
         }
@@ -242,6 +264,7 @@ impl<'a> Placer<'a> {
         Self {
             nodes: HashMap::new(),
             used: HashSet::new(),
+            is_short: false,
             types: world.resource::<TypeRegistry>().clone(),
             problems,
         }
@@ -250,7 +273,11 @@ impl<'a> Placer<'a> {
     /// Makes the entity of a record, or changes the node that it is.
     pub fn place(&mut self, world: &mut World, record: Record) -> Entity {
         let above = record.on.clone();
+        #[cfg(feature = "content")]
+        crate::content::ready(world);
+        self.is_short = true;
         let entity = self.place_below(world, record, None, &mut Vec::new());
+        self.is_short = false;
         world.entity_mut(entity).insert(Persistent);
         if above.is_none() && world.get::<ChildOf>(entity).is_some() {
             world.entity_mut(entity).remove::<ChildOf>();
@@ -288,6 +315,14 @@ impl<'a> Placer<'a> {
         on: Option<Entity>,
         all: &mut Vec<Entity>,
     ) -> Entity {
+        #[cfg(feature = "content")]
+        let record = {
+            let mut record = record;
+            if self.is_short && record.from.is_none() {
+                crate::content::lengthen(world, &mut record.components, &record.without);
+            }
+            record
+        };
         let there = record.from.as_ref().and_then(|n| self.nodes.get(n));
         let mut entity = match there.copied() {
             Some(entity) => world.entity_mut(entity),
@@ -311,6 +346,13 @@ impl<'a> Placer<'a> {
             entity.insert(ChildOf(on));
         }
         for (name, value) in record.components {
+            if name == "Kind"
+                && let Some(kind) = value.as_str()
+            {
+                // The record has all of it.
+                entity.insert(Kind::whole(kind));
+                continue;
+            }
             match self.types.prepare(&name, value) {
                 Ok(component) => component.insert(&mut entity),
                 Err(e) => self.problem(format!("{name}: {e}")),

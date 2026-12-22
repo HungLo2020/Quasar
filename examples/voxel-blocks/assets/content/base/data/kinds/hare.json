@@ -1,0 +1,13 @@
+{
+  "like": "sheep",
+  "components": {
+    "Transform": {"scale": [0.3, 0.35, 0.45]},
+    "Mesh": {"color": [0.5, 0.38, 0.26, 1]},
+    "Wanders": {"pace": 1.4, "turns": 90},
+    "Shy": {"sees": 7, "pace": 5},
+    "Hops": {"high": 0.6, "every": 25}
+  },
+  "children": {
+    "head": {"components": {"Mesh": {"color": [0.55, 0.42, 0.3, 1]}}}
+  }
+}

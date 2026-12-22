@@ -2,6 +2,8 @@
 
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, DMat3, DVec3, Quat, Vec3};
+use quasar_runtime::determinism::StableHash;
+use quasar_sim::StateHasher;
 use serde::{Deserialize, Serialize};
 
 /// Local translation, rotation and scale relative to the parent (or the
@@ -17,6 +19,14 @@ pub struct Transform {
     pub rotation: Quat,
     /// Scale per axis.
     pub scale: Vec3,
+}
+
+impl StableHash for Transform {
+    fn stable_hash(&self, h: &mut StateHasher) {
+        self.translation.to_array().stable_hash(h);
+        self.rotation.to_array().stable_hash(h);
+        self.scale.to_array().stable_hash(h);
+    }
 }
 
 impl Default for Transform {

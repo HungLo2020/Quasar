@@ -76,7 +76,7 @@ mod ground;
 mod host;
 mod joined;
 mod players;
-pub(crate) mod wire;
+pub mod wire;
 
 pub use players::Remembered;
 pub(crate) use players::{Guest, for_save, remember};
@@ -103,16 +103,30 @@ use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Lets a game be played by several, see [the module](self). Add it before
 /// the game's own systems, or after: it doesn't matter.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct MultiplayerPlugin {
     /// Only games with the same number can play together. Change it when an
     /// old version of the game would misunderstand a new one.
     pub version: u16,
     pub settings: MultiplayerSettings,
+    /// How messages are written: [`wire::UsualMessages`], or a format of the
+    /// game's own.
+    pub format: Arc<dyn wire::NetFormat>,
+}
+
+impl Default for MultiplayerPlugin {
+    fn default() -> Self {
+        Self {
+            version: 0,
+            settings: MultiplayerSettings::default(),
+            format: Arc::new(wire::UsualMessages),
+        }
+    }
 }
 
 /// How a game is shared.
@@ -168,6 +182,7 @@ impl Plugin for MultiplayerPlugin {
                 name: "Player".into(),
                 settings: self.settings.clone(),
                 version: self.version,
+                format: self.format.clone(),
                 side: Side::Alone,
                 players: BTreeMap::new(),
                 me: PlayerId::HOST,
@@ -238,6 +253,7 @@ pub struct Multiplayer {
     pub name: String,
     pub settings: MultiplayerSettings,
     version: u16,
+    format: Arc<dyn wire::NetFormat>,
     side: Side,
     players: BTreeMap<PlayerId, String>,
     me: PlayerId,
@@ -264,7 +280,7 @@ impl Multiplayer {
     pub fn host_on(&mut self, line: AnyTransport) {
         self.leave();
         self.problem = None;
-        let host = Host::new(line, self.config());
+        let host = Host::new(line, self.config(), self.format.clone());
         self.side = Side::Host(Box::new(host));
         self.players = BTreeMap::from([(PlayerId::HOST, self.name.clone())]);
         self.role = Role::Listen;
@@ -305,7 +321,7 @@ impl Multiplayer {
     pub fn join_on(&mut self, line: AnyTransport, host: AnyAddr) {
         self.leave();
         self.problem = None;
-        let joined = Joined::new(line, host, &self.name, self.config());
+        let joined = Joined::new(line, host, &self.name, self.config(), self.format.clone());
         self.side = Side::Joined(Box::new(joined));
         self.role = Role::Client;
     }

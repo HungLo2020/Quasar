@@ -425,3 +425,141 @@ fn explicit_atomic_typed_saves_round_trip_and_preserve_on_error() {
         assert_eq!(std::fs::read(&path).unwrap(), old);
     }
 }
+
+#[cfg(all(feature = "content", feature = "toml"))]
+mod like {
+    use crate::content::{ContentRecord, ContentRegistry, Validator};
+    use crate::packs::{Pack, PackLoad, PackStack};
+    use serde_json::json;
+
+    #[derive(serde::Deserialize)]
+    struct Anything {
+        id: String,
+        light: Option<i64>,
+    }
+    impl ContentRecord for Anything {
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn validate(&self, v: &mut Validator) {
+            v.check(self.light.is_none_or(|l| l < 16), "light", "too bright");
+        }
+    }
+
+    fn load(packs: &[&[(&str, &str)]]) -> Result<PackLoad, String> {
+        let mut registry = ContentRegistry::new();
+        registry.register::<Anything>("blocks");
+        let mut stack = PackStack::new();
+        for (files, name) in packs.iter().zip(["base", "more", "last"]) {
+            let pack = files
+                .iter()
+                .fold(Pack::new(name), |p, (f, t)| p.with_file(f, t));
+            stack.push(pack);
+        }
+        stack.load(&registry).map_err(|e| e.to_string())
+    }
+
+    const BASE: &[(&str, &str)] = &[
+        (
+            "data/blocks.toml",
+            "[[blocks]]\nid = \"stone\"\nlook = { color = \"grey\", rough = 1 }\n\
+             [[blocks]]\nid = \"red_lamp\"\nlike = \"lamp\"\nlook.color = \"red\"\n",
+        ),
+        (
+            "data/blocks/lamp.json",
+            r#"{"light": 14, "look": {"color": "white", "rough": 0}, "drops": ["lamp"]}"#,
+        ),
+        (
+            "data/blocks/dim_lamp.toml",
+            "like = \"red_lamp\"\nlight = 3\nwithout = [\"look.rough\", \"drops\"]\n",
+        ),
+    ];
+
+    #[test]
+    fn a_record_takes_what_it_does_not_say() {
+        let load = load(&[BASE]).unwrap();
+        assert_eq!(
+            load.ids["blocks"].ids(),
+            ["stone", "red_lamp", "dim_lamp", "lamp"]
+        );
+        assert_eq!(
+            load.record("blocks", "red_lamp").unwrap(),
+            &json!({"id": "red_lamp", "light": 14, "look": {"color": "red", "rough": 0}, "drops": ["lamp"]})
+        );
+        assert_eq!(
+            load.record("blocks", "dim_lamp").unwrap(),
+            &json!({"id": "dim_lamp", "light": 3, "look": {"color": "red"}})
+        );
+    }
+
+    #[test]
+    fn a_pack_changes_a_record_and_all_that_are_like_it() {
+        let more: &[(&str, &str)] = &[
+            (
+                "data/blocks/lamp.toml",
+                "like = \"lamp\"\nlight = 7\ndrops = [\"glass\"]\nwithout = [\"look.rough\"]\n",
+            ),
+            (
+                "data/blocks/red_lamp.toml",
+                "like = \"red_lamp\"\nwithout = [\"drops\"]\n",
+            ),
+        ];
+        let last: &[(&str, &str)] = &[("data/blocks/stone.toml", "light = 1\n")];
+        let error = load(&[BASE, more]).unwrap_err();
+        // The dim lamp counted on it.
+        assert!(
+            error.contains("blocks[dim_lamp]") && error.contains("look.rough"),
+            "{error}"
+        );
+        let base = &BASE[..2];
+        let load = load(&[base, more, last]).unwrap();
+        assert_eq!(load.ids["blocks"].ids(), ["stone", "red_lamp", "lamp"]);
+        assert_eq!(
+            load.record("blocks", "red_lamp").unwrap(),
+            &json!({"id": "red_lamp", "light": 7, "look": {"color": "red"}})
+        );
+        assert_eq!(load.origin["blocks"]["lamp"], "more");
+        // Without `like` it is a new one.
+        assert_eq!(
+            load.record("blocks", "stone").unwrap(),
+            &json!({"id": "stone", "light": 1})
+        );
+    }
+
+    #[test]
+    fn mistakes_say_which_pack_and_record() {
+        let says = |file: &str, text: &str, all: &[&str]| {
+            let error = load(&[BASE, &[(file, text)]]).unwrap_err();
+            for part in all {
+                assert!(error.contains(part), "{error}");
+            }
+        };
+        let file = "data/blocks/new.toml";
+        says(
+            file,
+            "like = \"moon\"",
+            &["blocks[new]", "`moon`", "pack more"],
+        );
+        says(
+            file,
+            "like = \"new\"",
+            &["more/data/blocks/new.toml", "no pack below"],
+        );
+        says(
+            file,
+            "light = 99",
+            &["blocks[new].light", "too bright", "pack more"],
+        );
+        says(
+            file,
+            "id = \"old\"",
+            &["more/data/blocks/new.toml", "name of the file"],
+        );
+        says(file, "without = [\"x\"]", &["blocks[new]", "like no other"]);
+        says(
+            "data/blocks/lamp.toml",
+            "like = \"dim_lamp\"",
+            &["like each other: "],
+        );
+    }
+}

@@ -1,5 +1,5 @@
 //! Deterministic procedural terrain: rolling hills, beaches, caves and trees.
-use crate::content::Blocks;
+use crate::content::{Blocks, Faces};
 use crate::showcase::{self, biome};
 use quasar_core::noise::{Fractal, Noise};
 use quasar_math::IVec3;
@@ -87,6 +87,7 @@ pub struct Terrain {
     pub seed: u64,
     pub block: ChannelId<u16>,
     pub blocks: Blocks,
+    pub faces: Faces,
     pub shape: Shape,
     /// Showcase terrain (`--showcase`): seas, plants and a biome map.
     pub showcase: Option<ShowcaseTerrain>,
@@ -401,26 +402,26 @@ impl VoxelSource<Cube16> for Terrain {
 /// sand on top, as the near terrain generates it (caves and trees left out).
 impl quasar_voxel_mesh::ColumnSampler for Terrain {
     fn sample(&self, x: i32, z: i32, step: i32) -> quasar_voxel_mesh::Column {
-        use crate::content::tex;
+        let faces = self.faces;
         let h = self.height(x + step / 2, z + step / 2);
         let beach = h <= self.shape.sea + 1;
         if self.showcase.is_some() && h < self.shape.sea {
             // Far seas: a flat water top at sea level.
             return quasar_voxel_mesh::Column {
                 height: self.shape.sea,
-                top: tex::WATER,
-                side: tex::SAND,
+                top: faces.water,
+                side: faces.sand,
             };
         }
         quasar_voxel_mesh::Column {
             height: h,
-            top: if beach { tex::SAND } else { tex::GRASS_TOP },
+            top: if beach { faces.sand } else { faces.grass_top },
             side: if beach {
-                tex::SAND
+                faces.sand
             } else if step == 1 {
-                tex::GRASS_SIDE
+                faces.grass_side
             } else {
-                tex::DIRT
+                faces.dirt
             },
         }
     }
@@ -431,7 +432,7 @@ impl quasar_voxel_mesh::ColumnSampler for Terrain {
 /// as its own span under the crown's centre.
 impl quasar_voxel_mesh::LayerSampler for Terrain {
     fn sample(&self, x: i32, z: i32, step: i32, out: &mut Vec<quasar_voxel_mesh::Segment>) {
-        use crate::content::tex;
+        let faces = self.faces;
         use quasar_voxel_mesh::{ColumnSampler, Segment};
         let ground = ColumnSampler::sample(self, x, z, step);
         out.push(Segment {
@@ -439,7 +440,7 @@ impl quasar_voxel_mesh::LayerSampler for Terrain {
             top: ground.height,
             top_material: ground.top,
             side_material: ground.side,
-            bottom_material: tex::STONE,
+            bottom_material: faces.stone,
         });
         if step > 2 {
             return;
@@ -456,9 +457,9 @@ impl quasar_voxel_mesh::LayerSampler for Terrain {
                     out.push(Segment {
                         bottom: base + 1,
                         top: top - 2,
-                        top_material: tex::LOG_TOP,
-                        side_material: tex::LOG_SIDE,
-                        bottom_material: tex::LOG_TOP,
+                        top_material: faces.log_top,
+                        side_material: faces.log_side,
+                        bottom_material: faces.log_top,
                     });
                 }
                 if dx.abs() <= 2 && dz.abs() <= 2 {
@@ -467,7 +468,7 @@ impl quasar_voxel_mesh::LayerSampler for Terrain {
                     } else {
                         top
                     };
-                    out.push(Segment::solid(top - 1, crown, tex::LEAVES));
+                    out.push(Segment::solid(top - 1, crown, faces.leaves));
                 }
                 return;
             }

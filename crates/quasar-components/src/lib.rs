@@ -3,8 +3,11 @@
 //!
 //! * [`transform`]: `Transform` and `GlobalTransform` with deterministic
 //!   hierarchy propagation over `ChildOf`/`Children`.
+//! * [`kind`]: entities that are made from a file by name (`Kind`).
 //! * [`level`]: several places at once (`Level`), such as dimensions and
 //!   houses, whose things never meet.
+//! * [`behaviour`]: creatures made of small behaviours that act one entity
+//!   after the other, in an exact order.
 //! * [`motion`]: what ticks move is drawn smoothly between them.
 //! * [`multiplayer`]: what everyone in a game sees (`Shared`), and whose it
 //!   is (`EachPlayer`, `Owner`), acted on by `quasar-systems`.
@@ -51,8 +54,10 @@
 //! and section updates.
 
 pub mod assets;
+pub mod behaviour;
 pub mod building;
 pub mod items;
+pub mod kind;
 pub mod level;
 pub mod light2d;
 pub mod liquid;
@@ -80,8 +85,12 @@ pub mod voxel;
 pub mod water;
 
 pub use assets::{AssetRoot, Preloads};
+pub use behaviour::{
+    BehaviourAppExt, BehaviourCost, BehaviourInfo, BehaviourSystems, Behaviours, Dice, Turn, Turns,
+};
 pub use building::{Piece, PieceKind, PieceKinds, Socket, Surface};
 pub use items::{DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems};
+pub use kind::Kind;
 pub use level::{InLevel, KeepsAwake, Level, LevelCommands, Levels, Resting, ViewedLevel};
 pub use light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
 pub use liquid::{Floats, InLiquid, LiquidTouched};
@@ -139,6 +148,7 @@ impl Plugin for ComponentsPlugin {
             .add_systems(PreFrame, motion::frame_transforms)
             .add_systems(Extract, motion::extract_transforms.in_set(MotionSystems));
         level::add(app);
+        behaviour::add_to(app);
         app.init_resource::<Origins>()
             .add_systems(AfterTick, position::follow.in_set(position::OriginSystems))
             .follow_origin(Agent::shift)

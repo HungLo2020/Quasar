@@ -320,11 +320,10 @@ fn run_server(settings: &Settings) -> Result<()> {
         settings.ticks,
     );
     let world = app.world_mut();
-    let mobs = world.resource::<EntityOrder<server::Mobs>>().len();
-    let issued = world.resource::<NetworkIds>().peek().0 - 1;
+    let mice = server::mice(world);
     let tick = world.resource::<Clock>().tick();
     let hash = quasar_runtime::determinism::state_hash(world);
-    println!("voxel-blocks server ticks={tick} mobs={mobs} spawned={issued} hash={hash}");
+    println!("voxel-blocks server ticks={tick} mice={mice} hash={hash}");
     Ok(())
 }
 

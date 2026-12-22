@@ -1,43 +1,25 @@
-//! Block definitions, procedural textures and per-block tables.
+//! The blocks, and what this game wants to know about each.
+//!
+//! `assets/content/base/data/blocks.toml` says how they look, shine and
+//! collide; the engine reads that. Its `own` tables are for this game, and
+//! are read here.
+use quasar_config::content::{ContentError, ContentErrors, ContentRecord, ContentRegistry};
+use quasar_config::packs::{Pack, PackStack};
 use quasar_math::{Vec2, Vec3};
-use quasar_voxel::{BlockCatalog, BlockDef, FaceShape, Layer};
+use quasar_voxel::{BlockCatalog, FaceShape};
 use quasar_voxel_mesh::{ModelLibrary, ModelQuad, opaque_table};
 use quasar_voxel_world::live::{BlockSet, Tile, TileImage};
+use serde::Deserialize;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
 
-/// Texture tile edge in texels.
-pub const TILE: u32 = 16;
-
-pub mod tex {
-    pub const STONE: u32 = 0;
-    pub const DIRT: u32 = 1;
-    pub const GRASS_TOP: u32 = 2;
-    pub const GRASS_SIDE: u32 = 3;
-    pub const GLASS: u32 = 4;
-    pub const LEAVES: u32 = 5;
-    pub const LAMP: u32 = 6;
-    pub const PLANKS: u32 = 7;
-    pub const SAND: u32 = 8;
-    pub const LOG_SIDE: u32 = 9;
-    pub const LOG_TOP: u32 = 10;
-    /// Stone with crystal flecks, and the mask of the flecks that glow.
-    pub const ORE: u32 = 11;
-    pub const ORE_GLOW: u32 = 12;
-    /// Showcase tiles (`--showcase`).
-    pub const WATER: u32 = 13;
-    pub const WATER_FLOW: u32 = 14;
-    pub const LAMP_RED: u32 = 15;
-    pub const LAMP_GREEN: u32 = 16;
-    pub const LAMP_BLUE: u32 = 17;
-    pub const ROSE_GLASS: u32 = 18;
-    pub const TUFT: u32 = 19;
-    pub const TUFT_TALL: u32 = 20;
-    pub const FLOWER_RED: u32 = 21;
-    pub const FLOWER_YELLOW: u32 = 22;
-    pub const FLOWER_BLUE: u32 = 23;
-    /// Grey grass for the showcase's biome tints.
-    pub const GRASS_GREY: u32 = 24;
-    pub const COUNT: u32 = 25;
+/// The asset folder.
+pub fn assets() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")
 }
+
+/// The game's own pack, in the asset folder.
+pub const BASE: &str = "content/base";
 
 /// Block IDs (indices into [`Content::catalog`]).
 #[derive(Clone, Copy, Debug)]
@@ -68,15 +50,33 @@ pub struct Blocks {
     pub flower: u16,
 }
 
-/// Plant models in [`Content::library`], picked per position by
-/// [`quasar_voxel_mesh::VariantModels`].
+/// Pictures (materials) that the far ground and the showcase put on faces
+/// themselves.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct PlantModels {
-    pub tuft_short: u32,
-    pub tuft_tall: u32,
-    pub flower_red: u32,
-    pub flower_yellow: u32,
-    pub flower_blue: u32,
+pub struct Faces {
+    pub stone: u32,
+    pub dirt: u32,
+    pub grass_top: u32,
+    pub grass_side: u32,
+    /// Grey, for the showcase's biome colours.
+    pub grass_grey: u32,
+    pub sand: u32,
+    pub log_top: u32,
+    pub log_side: u32,
+    pub leaves: u32,
+    pub water: u32,
+    pub water_flow: u32,
+}
+
+/// The looks of a plant, picked by place
+/// ([`quasar_voxel_mesh::VariantModels`]).
+#[derive(Clone, Debug)]
+pub struct Plant {
+    pub block: u16,
+    /// How often, and which model in [`Content::library`].
+    pub looks: Vec<(u32, u32)>,
+    /// How far from the middle of the cell it may stand.
+    pub moves: f32,
 }
 
 /// Everything meshing, lighting and collision need about blocks. Shared
@@ -84,7 +84,9 @@ pub struct PlantModels {
 pub struct Content {
     pub catalog: BlockCatalog,
     pub library: ModelLibrary,
+    pub tiles: Vec<Tile>,
     pub blocks: Blocks,
+    pub faces: Faces,
     /// Per block ID: fully blocks light and ambient occlusion.
     pub opaque: Vec<bool>,
     /// Per block ID: light emitted (white; the brightest channel of a
@@ -101,7 +103,7 @@ pub struct Content {
     pub fluid: Vec<bool>,
     /// Per block ID: a plant of crossed quads (no collision).
     pub plant: Vec<bool>,
-    pub plants: PlantModels,
+    pub plants: Vec<Plant>,
     /// The hotbar of the showcase.
     pub showcase_hotbar: Vec<u16>,
     /// Show off the optional voxel features: coloured light, water, plant
@@ -118,201 +120,45 @@ pub struct Content {
     pub sculpted: bool,
 }
 
-/// One block record of the `blocks` content table.
-#[derive(Clone, Debug, serde::Deserialize)]
+/// What a block's `own` table says.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Own {
+    form: Form,
+    smooth: bool,
+    /// The picture of a fluid that flows.
+    flowing: Option<String>,
+    grey_top: Option<String>,
+    looks: Vec<Look>,
+    moves: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Form {
+    #[default]
+    Cube,
+    Fluid,
+    Plant,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BlockRecord {
-    pub id: String,
-    /// Display name (defaults to the id).
-    #[serde(default)]
-    pub name: Option<String>,
-    /// One tile for every face.
-    #[serde(default)]
-    pub texture: Option<String>,
-    #[serde(default)]
-    pub side: Option<String>,
-    #[serde(default)]
-    pub top: Option<String>,
-    #[serde(default)]
-    pub bottom: Option<String>,
-    /// `solid` (default), `cutout` or `translucent`.
-    #[serde(default)]
-    pub layer: Option<String>,
-    #[serde(default)]
-    pub emission: u8,
-    /// Partial height (a slab is 0.5).
-    #[serde(default)]
-    pub height: Option<f32>,
-    /// Box `[[min], [max]]` in block space.
-    #[serde(default)]
-    pub bounds: Option<[[f32; 3]; 2]>,
-    /// Coloured light: red, green and blue levels (instead of `emission`).
-    #[serde(default)]
-    pub light: Option<[u8; 3]>,
-    /// Extra light lost per red, green and blue channel passing through.
-    #[serde(default)]
-    pub filter: Option<[u8; 3]>,
-    /// `cube` (default), `fluid` or `plant`.
-    #[serde(default)]
-    pub form: Option<String>,
+struct Look {
+    picture: String,
+    height: f32,
+    often: u32,
 }
 
-/// Texture tiles by name.
-pub fn texture_index(name: &str) -> Option<u32> {
-    Some(match name {
-        "stone" => tex::STONE,
-        "dirt" => tex::DIRT,
-        "grass_top" => tex::GRASS_TOP,
-        "grass_side" => tex::GRASS_SIDE,
-        "glass" => tex::GLASS,
-        "leaves" => tex::LEAVES,
-        "lamp" => tex::LAMP,
-        "planks" => tex::PLANKS,
-        "sand" => tex::SAND,
-        "log_side" => tex::LOG_SIDE,
-        "log_top" => tex::LOG_TOP,
-        "ore" => tex::ORE,
-        "ore_glow" => tex::ORE_GLOW,
-        "water" => tex::WATER,
-        "lamp_red" => tex::LAMP_RED,
-        "lamp_green" => tex::LAMP_GREEN,
-        "lamp_blue" => tex::LAMP_BLUE,
-        "rose_glass" => tex::ROSE_GLASS,
-        "tuft" => tex::TUFT,
-        "flower_red" => tex::FLOWER_RED,
-        _ => return None,
-    })
+/// Any record of a table, for reading packs without the engine around.
+#[derive(Deserialize)]
+struct AnyRecord {
+    id: String,
 }
-
-impl quasar_config::content::ContentRecord for BlockRecord {
+impl ContentRecord for AnyRecord {
     fn id(&self) -> &str {
         &self.id
     }
-    fn validate(&self, v: &mut quasar_config::content::Validator) {
-        v.non_empty("id", &self.id);
-        v.range("emission", self.emission, 0, 15);
-        for (field, values) in [("light", &self.light), ("filter", &self.filter)] {
-            if let Some(values) = values {
-                v.check(
-                    values.iter().all(|&l| l <= 15),
-                    field,
-                    "levels must be in 0..=15",
-                );
-            }
-        }
-        v.check(
-            !(self.light.is_some() && self.emission > 0),
-            "light",
-            "give `emission` or `light`, not both",
-        );
-        if let Some(form) = &self.form {
-            v.check(
-                matches!(form.as_str(), "cube" | "fluid" | "plant"),
-                "form",
-                format!("unknown form `{form}`"),
-            );
-        }
-        let faces = [&self.side, &self.top, &self.bottom];
-        v.check(
-            self.texture.is_some() != faces.iter().any(|f| f.is_some()),
-            "texture",
-            "give either `texture` or `side`/`top`/`bottom`",
-        );
-        for (field, tile) in [
-            ("texture", &self.texture),
-            ("side", &self.side),
-            ("top", &self.top),
-            ("bottom", &self.bottom),
-        ] {
-            if let Some(t) = tile {
-                v.check(
-                    texture_index(t).is_some(),
-                    field,
-                    format!("unknown texture `{t}`"),
-                );
-            }
-        }
-        if let Some(layer) = &self.layer {
-            v.check(
-                matches!(layer.as_str(), "solid" | "cutout" | "translucent"),
-                "layer",
-                format!("unknown layer `{layer}`"),
-            );
-        }
-        if let Some(h) = self.height {
-            v.check(h > 0.0 && h <= 1.0, "height", "must be in (0, 1]");
-        }
-        v.check(
-            !(self.height.is_some() && self.bounds.is_some()),
-            "bounds",
-            "give `height` or `bounds`, not both",
-        );
-    }
-}
-
-impl BlockRecord {
-    fn def(&self) -> BlockDef {
-        let tile = |t: &Option<String>| t.as_deref().and_then(texture_index);
-        let name = self.name.as_deref().unwrap_or(&self.id);
-        let mut def = match tile(&self.texture) {
-            Some(t) => BlockDef::cube(name, t),
-            None => {
-                let (s, top, bottom) = (
-                    tile(&self.side).unwrap_or(0),
-                    tile(&self.top).unwrap_or(0),
-                    tile(&self.bottom).unwrap_or(0),
-                );
-                BlockDef::cube(name, s).with_materials([s, s, bottom, top, s, s])
-            }
-        };
-        match self.layer.as_deref() {
-            Some("cutout") => def = def.with_layer(Layer::Cutout),
-            Some("translucent") => def = def.with_layer(Layer::Translucent),
-            _ => {}
-        }
-        if let Some(h) = self.height {
-            def = def.with_height(h);
-        }
-        if let Some([min, max]) = self.bounds {
-            def = def.with_bounds(min, max);
-        }
-        let emission = self
-            .light
-            .map_or(self.emission, |l| l.into_iter().max().unwrap_or(0));
-        if emission > 0 {
-            def = def.with_emission(emission);
-        }
-        if matches!(self.form.as_deref(), Some("fluid" | "plant")) {
-            // Drawn by the fluid mesher or as crossed quads, and walked through.
-            def.faces = [FaceShape::None; 6];
-            def.opaque = false;
-            def.full_cube = false;
-            def.collision = false;
-        }
-        def
-    }
-}
-
-/// The base content pack, embedded so the game runs without files.
-pub fn base_pack() -> quasar_config::packs::Pack {
-    quasar_config::packs::Pack::new("base")
-        .with_file("pack.toml", include_str!("../content/base/pack.toml"))
-        .with_file(
-            "data/blocks.toml",
-            include_str!("../content/base/data/blocks.toml"),
-        )
-        .with_file(
-            "tags/blocks/hotbar.toml",
-            include_str!("../content/base/tags/blocks/hotbar.toml"),
-        )
-        .with_file(
-            "tags/blocks/sculpted.toml",
-            include_str!("../content/base/tags/blocks/sculpted.toml"),
-        )
-        .with_file(
-            "tags/blocks/showcase_hotbar.toml",
-            include_str!("../content/base/tags/blocks/showcase_hotbar.toml"),
-        )
 }
 
 /// Two crossed, double-sided quads `height` tall (a plant), textured with
@@ -357,62 +203,111 @@ fn cross_model(material: u32, height: f32) -> Vec<ModelQuad> {
     quads
 }
 
+fn wrong(id: &str, message: impl Into<String>) -> ContentErrors {
+    ContentErrors(vec![ContentError {
+        table: "blocks".into(),
+        record: Some(id.into()),
+        field: None,
+        message: message.into(),
+    }])
+}
+
 impl Content {
     /// The base content.
     pub fn new() -> Self {
-        Self::with_packs(Vec::new()).expect("the embedded base content is valid")
+        Self::with_packs(&[]).expect("the game's own content is valid")
     }
 
     /// The base content with data packs layered on top (lowest priority
     /// first). Blocks keep their numeric IDs unless a pack removes one.
-    pub fn with_packs(
-        packs: Vec<quasar_config::packs::Pack>,
-    ) -> Result<Self, quasar_config::content::ContentErrors> {
-        use quasar_config::content::{ContentError, ContentErrors, ContentRegistry};
+    pub fn with_packs(packs: &[PathBuf]) -> Result<Self, ContentErrors> {
         let mut registry = ContentRegistry::new();
-        registry.register::<BlockRecord>("blocks");
-        let mut stack = quasar_config::packs::PackStack::new();
-        stack.push(base_pack());
+        registry
+            .register::<AnyRecord>("blocks")
+            .register::<AnyRecord>("kinds");
+        let mut stack = PackStack::new();
+        stack.push(Pack::dir(assets().join(BASE)).with_place(BASE));
         for pack in packs {
-            stack.push(pack);
+            stack.push(Pack::dir(pack).with_place(pack.to_string_lossy()));
         }
         let load = stack.load(&registry)?;
-        let snapshot = registry.snapshot();
-        let table = snapshot
-            .table::<BlockRecord>("blocks")
-            .expect("blocks table loaded");
-        let ids = &load.ids["blocks"];
-        let mut library = ModelLibrary::new();
-        let plants = PlantModels {
-            tuft_short: library.add(cross_model(tex::TUFT, 0.5)),
-            tuft_tall: library.add(cross_model(tex::TUFT_TALL, 0.9)),
-            flower_red: library.add(cross_model(tex::FLOWER_RED, 0.7)),
-            flower_yellow: library.add(cross_model(tex::FLOWER_YELLOW, 0.6)),
-            flower_blue: library.add(cross_model(tex::FLOWER_BLUE, 0.75)),
-        };
+        Self::of(&load.records["blocks"], |tag| load.tag("blocks", tag))
+    }
+
+    /// The content that the engine has loaded.
+    pub fn from_engine(content: &quasar_systems::content::Content) -> Result<Self, ContentErrors> {
+        let ids = content.ids("blocks").iter();
+        let records: Vec<Value> = ids
+            .filter_map(|id| content.record("blocks", id).cloned())
+            .collect();
+        Self::of(&records, |tag| content.tag("blocks", tag))
+    }
+
+    /// The table of blocks, and its tags.
+    fn of<'a>(
+        records: &[Value],
+        tag: impl Fn(&str) -> &'a [String],
+    ) -> Result<Self, ContentErrors> {
+        let mut read = BlockSet::new();
         let mut catalog = BlockCatalog::new();
-        for id in ids.ids() {
-            let record = table.get(id).expect("merged record");
-            let mut def = record.def();
-            if record.form.as_deref() == Some("plant") {
-                // A plant's own model is its first variant; the showcase
-                // picks among the others by position.
-                def.model = match id.as_str() {
-                    "flower" => plants.flower_red,
-                    _ => plants.tuft_short,
-                };
+        let mut library = ModelLibrary::new();
+        let mut plants = Vec::new();
+        let mut faces = Faces::default();
+        // Block 0 is air.
+        let (mut fluid, mut plant, mut bevel) = (vec![false], vec![false], vec![None]);
+        for record in records {
+            let id = record["id"].as_str().unwrap_or_default();
+            let block = read.add_record(record).map_err(|e| wrong(id, e))?;
+            let own = record
+                .get("own")
+                .map_or(Ok(Own::default()), Own::deserialize);
+            let own = own.map_err(|e| wrong(id, format!("own: {e}")))?;
+            let mut def = read.catalog.get(block).expect("just added").clone();
+            if own.form != Form::Cube {
+                // Drawn by the fluid mesher or as crossed quads, and walked
+                // through.
+                def.faces = [FaceShape::None; 6];
+                def.opaque = false;
+                def.full_cube = false;
+                def.collision = false;
             }
+            let mut picture = |file: &str, cutout: bool| {
+                read.tile(Tile {
+                    cutout,
+                    ..Tile::new(TileImage::File(file.into()))
+                })
+            };
+            if own.form == Form::Plant {
+                let looks: Vec<(u32, u32)> = own
+                    .looks
+                    .iter()
+                    .map(|look| {
+                        let material = picture(&look.picture, true);
+                        (look.often, library.add(cross_model(material, look.height)))
+                    })
+                    .collect();
+                let first = looks.first();
+                def.model = first.ok_or_else(|| wrong(id, "a plant needs `looks`"))?.1;
+                plants.push(Plant {
+                    block,
+                    looks,
+                    moves: own.moves,
+                });
+            }
+            if let Some(file) = &own.flowing {
+                faces.water_flow = picture(file, false);
+            }
+            if let Some(file) = &own.grey_top {
+                faces.grass_grey = picture(file, false);
+            }
+            fluid.push(own.form == Form::Fluid);
+            plant.push(own.form == Form::Plant);
+            bevel.push(own.smooth.then_some(1.0));
             catalog.add(def);
         }
-        let need = |id: &str| -> Result<u16, ContentErrors> {
-            ids.number(id).map(|n| n as u16 + 1).ok_or_else(|| {
-                ContentErrors(vec![ContentError {
-                    table: "blocks".into(),
-                    record: Some(id.into()),
-                    field: None,
-                    message: "the game needs this block".into(),
-                }])
-            })
+        let need = |id: &str| {
+            let block = catalog.find(id);
+            block.ok_or_else(|| wrong(id, "the game needs this block"))
         };
         let blocks = Blocks {
             stone: need("stone")?,
@@ -436,81 +331,60 @@ impl Content {
             tuft: need("tuft")?,
             flower: need("flower")?,
         };
-
-        let opaque = opaque_table(&catalog);
-        let emission = catalog.defs().iter().map(|d| d.emission).collect();
-        let collision = catalog
-            .defs()
-            .iter()
-            .map(|d| if d.collision { d.bounds[1][1] } else { 0.0 })
-            .collect();
-        // Records by block ID (block 0 is air).
-        let records: Vec<Option<&BlockRecord>> = std::iter::once(None)
-            .chain(ids.ids().iter().map(|id| table.get(id)))
-            .collect();
-        let light_colour = catalog
-            .defs()
-            .iter()
-            .zip(&records)
-            .map(|(d, r)| r.and_then(|r| r.light).unwrap_or([d.emission; 3]))
-            .collect();
-        let light_filter = catalog
-            .defs()
-            .iter()
-            .zip(&records)
-            .map(|(d, r)| {
-                let base = u8::from(d.layer == Layer::Cutout);
-                r.and_then(|r| r.filter)
-                    .map_or([base; 3], |f| f.map(|c| c + base))
-            })
-            .collect::<Vec<[u8; 3]>>();
-        // White light passes as well as the clearest channel lets it.
-        let filter = light_filter
-            .iter()
-            .map(|f| f.iter().copied().min().unwrap_or(0))
-            .collect();
-        let form = |name: &str| -> Vec<bool> {
-            records
-                .iter()
-                .map(|r| r.and_then(|r| r.form.as_deref()) == Some(name))
-                .collect()
+        let materials = |block: u16| catalog.get(block).expect("found").materials;
+        let ([_, _, _, top, side, _], log) = (materials(blocks.grass), materials(blocks.log));
+        let faces = Faces {
+            stone: materials(blocks.stone)[0],
+            dirt: materials(blocks.dirt)[0],
+            grass_top: top,
+            grass_side: side,
+            sand: materials(blocks.sand)[0],
+            log_top: log[3],
+            log_side: log[0],
+            leaves: materials(blocks.leaves)[0],
+            water: materials(blocks.water)[0],
+            ..faces
         };
-        let (fluid, plant) = (form("fluid"), form("plant"));
-        // Block 0 is air; registry record `n` is block `n + 1`.
-        let bevel = std::iter::once(None)
-            .chain(
-                ids.ids()
-                    .iter()
-                    .map(|id| load.has_tag("blocks", "sculpted", id).then_some(1.0)),
-            )
-            .collect();
-        let tagged = |tag: &str| -> Vec<u16> {
-            load.tag("blocks", tag)
-                .iter()
-                .filter_map(|id| ids.number(id).map(|n| n as u16 + 1))
-                .collect()
-        };
-        let hotbar = tagged("hotbar");
-        let showcase_hotbar = tagged("showcase_hotbar");
+        let all = || 0..read.len() as u16;
+        let light_filter: Vec<_> = all().map(|b| read.dims_of(b)).collect();
+        let tagged = |name: &str| tag(name).iter().filter_map(|id| catalog.find(id)).collect();
         Ok(Self {
+            opaque: opaque_table(&catalog),
+            emission: catalog.defs().iter().map(|d| d.emission).collect(),
+            collision: catalog
+                .defs()
+                .iter()
+                .map(|d| if d.collision { d.bounds[1][1] } else { 0.0 })
+                .collect(),
+            light_colour: all().map(|b| read.light_of(b)).collect(),
+            // White light passes as well as the clearest channel lets it.
+            filter: light_filter
+                .iter()
+                .map(|f| f.iter().copied().min().unwrap_or(0))
+                .collect(),
+            light_filter,
+            hotbar: tagged("hotbar"),
+            showcase_hotbar: tagged("showcase_hotbar"),
+            tiles: read.tiles,
             library,
             blocks,
-            opaque,
-            emission,
-            filter,
-            collision,
-            hotbar,
+            faces,
             bevel,
             catalog,
             sculpted: false,
-            light_colour,
-            light_filter,
             fluid,
             plant,
             plants,
-            showcase_hotbar,
             showcase: false,
         })
+    }
+
+    /// In the look of `other`: the showcase and the sculpted style.
+    pub fn like(self, other: &Self) -> Self {
+        Self {
+            sculpted: other.sculpted,
+            ..self.with_showcase(other.showcase)
+        }
     }
 
     /// This content with the showcase on or off: coloured light, water,
@@ -522,13 +396,10 @@ impl Content {
         }
         self
     }
+
     /// The base content with the data pack directories `packs` (lowest
     /// first), in the classic or sculpted style.
-    pub fn from_settings(
-        packs: &[std::path::PathBuf],
-        sculpted: bool,
-    ) -> Result<Self, quasar_config::content::ContentErrors> {
-        let packs = packs.iter().map(quasar_config::packs::Pack::dir).collect();
+    pub fn from_settings(packs: &[PathBuf], sculpted: bool) -> Result<Self, ContentErrors> {
         Ok(Self {
             sculpted,
             ..Self::with_packs(packs)?
@@ -542,37 +413,11 @@ impl Content {
             ..Self::new()
         }
     }
+
     /// The blocks as the engine's block worlds take them.
     pub fn block_set(&self) -> BlockSet {
-        let tiles = texture_layers()
-            .iter()
-            .zip(0..)
-            .map(|(pixels, layer)| Tile {
-                cutout: matches!(
-                    layer,
-                    tex::LEAVES
-                        | tex::TUFT
-                        | tex::TUFT_TALL
-                        | tex::FLOWER_RED
-                        | tex::FLOWER_YELLOW
-                        | tex::FLOWER_BLUE
-                ),
-                glow: match layer {
-                    tex::LAMP => [0.55, 0.42, 0.2],
-                    tex::LAMP_RED => [0.7, 0.12, 0.08],
-                    tex::LAMP_GREEN => [0.12, 0.6, 0.16],
-                    tex::LAMP_BLUE => [0.1, 0.25, 0.75],
-                    tex::ORE => [0.25, 0.9, 0.75],
-                    _ => [0.0; 3],
-                },
-                // Only the crystal flecks glow.
-                glow_mask: (layer == tex::ORE).then(|| {
-                    TileImage::Pixels(texture_layers().swap_remove(tex::ORE_GLOW as usize))
-                }),
-                ..Tile::new(TileImage::Pixels(pixels.clone()))
-            })
-            .collect();
-        let mut set = BlockSet::from_parts(self.catalog.clone(), self.library.clone(), tiles);
+        let (catalog, library) = (self.catalog.clone(), self.library.clone());
+        let mut set = BlockSet::from_parts(catalog, library, self.tiles.clone());
         for block in 0..set.len() {
             let (light, dims) = if self.showcase {
                 (self.light_colour[block], self.light_filter[block])
@@ -583,6 +428,7 @@ impl Content {
         }
         set
     }
+
     pub fn name(&self, id: u16) -> &str {
         self.catalog.get(id).map_or("?", |d| d.name.as_str())
     }
@@ -592,180 +438,6 @@ impl Default for Content {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn hash(x: u32, y: u32, salt: u32) -> u32 {
-    let mut h =
-        x.wrapping_mul(0x9e37_79b1) ^ y.wrapping_mul(0x85eb_ca77) ^ salt.wrapping_mul(0xc2b2_ae3d);
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x2c1b_3c6d);
-    h ^= h >> 12;
-    h
-}
-
-/// Crystal flecks of the ore texture (and its glow mask).
-fn crystal_fleck(x: u32, y: u32) -> bool {
-    let (cx, cy) = (x / 4, y / 4);
-    let seed = hash(cx, cy, 41);
-    let (fx, fy) = (cx * 4 + seed % 3, cy * 4 + (seed >> 8) % 3);
-    !seed.is_multiple_of(3) && (x == fx || x == fx + 1) && (y == fy || y == fy + 1)
-}
-
-/// Procedural sRGB RGBA8 texture layers, one per [`tex`] constant.
-pub fn texture_layers() -> Vec<Vec<u8>> {
-    (0..tex::COUNT)
-        .map(|layer| {
-            let mut pixels = Vec::with_capacity((TILE * TILE * 4) as usize);
-            for y in 0..TILE {
-                for x in 0..TILE {
-                    let n = (hash(x, y, layer) & 0xff) as f32 / 255.0;
-                    let jitter = |c: [f32; 3], amount: f32| {
-                        c.map(|v| (v * (1.0 - amount + 2.0 * amount * n)).clamp(0.0, 1.0))
-                    };
-                    let (rgb, alpha) = match layer {
-                        tex::STONE => (jitter([0.50, 0.50, 0.52], 0.18), 1.0),
-                        tex::DIRT => (jitter([0.45, 0.31, 0.20], 0.2), 1.0),
-                        tex::GRASS_TOP => (jitter([0.33, 0.62, 0.22], 0.18), 1.0),
-                        tex::GRASS_SIDE => {
-                            let edge = 3 + (hash(x, 0, 99) % 3);
-                            if y < edge {
-                                (jitter([0.33, 0.62, 0.22], 0.18), 1.0)
-                            } else {
-                                (jitter([0.45, 0.31, 0.20], 0.2), 1.0)
-                            }
-                        }
-                        tex::GLASS => {
-                            let frame = x == 0 || y == 0 || x == TILE - 1 || y == TILE - 1;
-                            if frame {
-                                ([0.85, 0.92, 0.95], 0.9)
-                            } else {
-                                ([0.70, 0.85, 0.95], 0.22)
-                            }
-                        }
-                        tex::LEAVES => {
-                            if hash(x, y, 7).is_multiple_of(5) {
-                                ([0.0; 3], 0.0)
-                            } else {
-                                (jitter([0.22, 0.48, 0.16], 0.3), 1.0)
-                            }
-                        }
-                        tex::LAMP => {
-                            let border = x < 2 || y < 2 || x >= TILE - 2 || y >= TILE - 2;
-                            if border {
-                                ([0.55, 0.42, 0.25], 1.0)
-                            } else {
-                                (jitter([1.0, 0.86, 0.52], 0.08), 1.0)
-                            }
-                        }
-                        tex::PLANKS => {
-                            let seam = y % 4 == 3 || (x + (y / 4) * 5) % 16 == 0;
-                            if seam {
-                                ([0.42, 0.30, 0.17], 1.0)
-                            } else {
-                                (jitter([0.70, 0.53, 0.32], 0.1), 1.0)
-                            }
-                        }
-                        tex::SAND => (jitter([0.86, 0.80, 0.58], 0.08), 1.0),
-                        tex::ORE | tex::ORE_GLOW => {
-                            let fleck = crystal_fleck(x, y);
-                            match (layer, fleck) {
-                                (tex::ORE, true) => ([0.55, 0.95, 0.88], 1.0),
-                                (tex::ORE, false) => (jitter([0.46, 0.46, 0.50], 0.18), 1.0),
-                                (_, true) => ([1.0, 1.0, 1.0], 1.0),
-                                (_, false) => ([0.0, 0.0, 0.0], 1.0),
-                            }
-                        }
-                        tex::LOG_SIDE => {
-                            let stripe = (x + hash(0, y, 5) % 2).is_multiple_of(4);
-                            if stripe {
-                                ([0.30, 0.21, 0.12], 1.0)
-                            } else {
-                                (jitter([0.42, 0.30, 0.18], 0.1), 1.0)
-                            }
-                        }
-                        tex::WATER => (jitter([0.16, 0.36, 0.66], 0.06), 0.72),
-                        tex::WATER_FLOW => {
-                            // Streaks along v: the mesher turns them downhill.
-                            let streak = (x + hash(0, y / 3, 17) % 4).is_multiple_of(5);
-                            let c = if streak {
-                                [0.42, 0.62, 0.86]
-                            } else {
-                                [0.18, 0.40, 0.70]
-                            };
-                            (jitter(c, 0.05), 0.75)
-                        }
-                        tex::LAMP_RED | tex::LAMP_GREEN | tex::LAMP_BLUE => {
-                            let glow = match layer {
-                                tex::LAMP_RED => [1.0, 0.36, 0.30],
-                                tex::LAMP_GREEN => [0.45, 1.0, 0.50],
-                                _ => [0.40, 0.62, 1.0],
-                            };
-                            let border = x < 2 || y < 2 || x >= TILE - 2 || y >= TILE - 2;
-                            if border {
-                                ([0.30, 0.30, 0.33], 1.0)
-                            } else {
-                                (jitter(glow, 0.08), 1.0)
-                            }
-                        }
-                        tex::ROSE_GLASS => {
-                            let frame = x == 0 || y == 0 || x == TILE - 1 || y == TILE - 1;
-                            if frame {
-                                ([0.85, 0.55, 0.65], 0.95)
-                            } else {
-                                ([0.95, 0.45, 0.62], 0.35)
-                            }
-                        }
-                        tex::GRASS_GREY => (jitter([0.86, 0.86, 0.86], 0.14), 1.0),
-                        tex::TUFT | tex::TUFT_TALL => {
-                            // Blades: light grey so the biome tint colours
-                            // them.
-                            let blade = hash(x, 0, layer).is_multiple_of(5)
-                                || hash(x, 1, layer).is_multiple_of(7);
-                            let top = 2 + hash(x, 2, layer) % 8;
-                            if blade && y >= top {
-                                (jitter([0.80, 0.84, 0.78], 0.15), 1.0)
-                            } else {
-                                ([0.0; 3], 0.0)
-                            }
-                        }
-                        tex::FLOWER_RED | tex::FLOWER_YELLOW | tex::FLOWER_BLUE => {
-                            let petals = match layer {
-                                tex::FLOWER_RED => [0.88, 0.16, 0.18],
-                                tex::FLOWER_YELLOW => [0.98, 0.82, 0.20],
-                                _ => [0.35, 0.48, 0.95],
-                            };
-                            let (dx, dy) = (x as f32 - 7.5, y as f32 - 4.5);
-                            if dx * dx + dy * dy < 9.0 {
-                                if dx * dx + dy * dy < 1.5 {
-                                    ([0.95, 0.85, 0.35], 1.0)
-                                } else {
-                                    (jitter(petals, 0.1), 1.0)
-                                }
-                            } else if (x == 7 || x == 8) && y > 6 {
-                                ([0.25, 0.52, 0.18], 1.0)
-                            } else if y > 10 && (x as i32 - 7).abs() + (13 - y as i32).abs() < 3 {
-                                ([0.30, 0.58, 0.20], 1.0)
-                            } else {
-                                ([0.0; 3], 0.0)
-                            }
-                        }
-                        _ => {
-                            let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 7.5).powi(2)).sqrt();
-                            if (d as u32).is_multiple_of(3) {
-                                ([0.50, 0.37, 0.22], 1.0)
-                            } else {
-                                ([0.66, 0.52, 0.32], 1.0)
-                            }
-                        }
-                    };
-                    // Colours above are sRGB already.
-                    let byte = |v: f32| (v * 255.0).round() as u8;
-                    pixels.extend([byte(rgb[0]), byte(rgb[1]), byte(rgb[2]), byte(alpha)]);
-                }
-            }
-            pixels
-        })
-        .collect()
 }
 
 /// Light properties of this content for `quasar-voxel-world`'s light engine

@@ -47,6 +47,8 @@ pub struct LiveWorld {
     of: VoxelWorld,
     files: [Option<SystemTime>; 2],
     looked: Instant,
+    /// Which content of the game it has its blocks from.
+    content: u64,
     /// Whether an open document changes them.
     has_doc: bool,
     voxels: Result<Voxels, String>,
@@ -180,6 +182,7 @@ fn make(editor: &Editor, of: &VoxelWorld) -> Result<Voxels, String> {
         }
     };
     app.insert_resource(AssetRoot(editor.assets_root().to_owned()));
+    quasar_systems::content::ready(app.world_mut());
     let bare = VoxelWorld {
         changes: String::new(),
         ..of.clone()
@@ -208,6 +211,7 @@ pub fn live(editor: &Editor, node: &str) -> Result<SharedWorld, String> {
     let doc = file_of(&of).and_then(|f| editor.documents().get_as::<WorldDoc>(&f));
     let files = || [&of.blocks, &of.changes].map(|f| modified(root, f));
     let known = lock(&worlds.live).get(node).cloned();
+    let content = crate::tools::content::revision(editor);
 
     if let Some(shared) = &known {
         let linked = doc.is_some_and(|d| d.is_of(shared));
@@ -221,7 +225,7 @@ pub fn live(editor: &Editor, node: &str) -> Result<SharedWorld, String> {
             let now = files();
             now[0] != live.files[0] || (doc.is_none() && now[1] != live.files[1])
         };
-        let same = has_same_blocks(&live.of, &of) && !edited;
+        let same = has_same_blocks(&live.of, &of) && !edited && live.content == content;
         if same && linked {
             live.of = of;
             drop(live);
@@ -262,6 +266,7 @@ pub fn live(editor: &Editor, node: &str) -> Result<SharedWorld, String> {
     let made = LiveWorld {
         files: files(),
         looked: Instant::now(),
+        content,
         has_doc: doc.is_some(),
         kept,
         voxels,

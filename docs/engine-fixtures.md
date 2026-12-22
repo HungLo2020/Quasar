@@ -11,9 +11,9 @@ It is a normal Quasar game: a plugin and a scene with a
 [`VoxelWorld`](block-worlds.md), run by the engine's loop, loading and renderer.
 What it models from MattMC:
 
-* A 20 Hz server tick that runs in an `Ordered` schedule, with mobs as ECS
-  entities ticked entity-major in insertion order (`run_in_order`), each
-  with its own seeded RNG stream.
+* A 20 Hz server tick that runs in an `Ordered` schedule, with mobs made of
+  [behaviours](behaviours.md): entity by entity in insertion order, each with its
+  own seeded `Dice`.
 * 16x16x16 paletted sections with block and sky light (already there),
   then tickets and distance graphs, a generation status pyramid and a
   fixture chunk codec on `quasar-world` (Phase 2).

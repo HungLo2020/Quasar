@@ -97,8 +97,8 @@ about a hundredth of a millisecond in a tick.
 
 ## Good to know
 
-- In [games with friends](multiplayer.md) the host moves vehicles, so send it
-  what a friend who drives does, as an action.
+- In [games with friends](multiplayer.md) the host moves vehicles. Send it
+  how a friend steers with `add_player_input`, and set the `Vehicle` from that.
 - Saves keep where a vehicle with `Persistent` is. Who sat in it stands there
   after loading.
 - There are no gears, tank tracks or aircraft. Boats are bodies that

@@ -213,6 +213,8 @@ A save of a newer version of the game is refused, not damaged.
 `GameUuid` instead, which every `Persistent` entity has, and ask `Uuids` for the
 entity.
 
+If your game already has a format for its files, [keep it](exact-games.md#a-save-format).
+
 ## Things that sleep
 
 In a level with a `VoxelWorld` or `TileWorld`, what is `Persistent` goes to

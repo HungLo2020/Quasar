@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 /// What a [`VoxelMesher`] sees: a copy of one chunk's cells and those one
 /// cell around it.
+#[derive(Clone)]
 pub struct MeshInput {
     pub chunk: IVec3,
     pub blocks: Snapshot<u16>,

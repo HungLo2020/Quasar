@@ -1,0 +1,9 @@
+{
+  "like": "cat",
+  "without": ["components.Curious"],
+  "components": {
+    "Mesh": {"color": [0.8, 0.3, 0.1, 1]},
+    "Wanders": {"pace": 3},
+    "Shy": {"sees": 12}
+  }
+}

@@ -192,14 +192,17 @@ struct Files {
     made: BTreeMap<String, Arc<Scene>>,
 }
 
-/// How a scene was opened, to do it again.
+/// How a scene was opened: what [`Scenes::open`] got.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub(crate) struct Opened {
+pub struct Opened {
     pub scene: String,
+    /// What it is called while it is open.
     pub name: String,
+    /// The level it is in, if it has one of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<Level>,
+    /// Where it was put.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<Transform>,
     /// Those opened first come first.

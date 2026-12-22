@@ -1,10 +1,9 @@
 # Test pack: glass glows faintly, and a new marble block joins the hotbar.
 [[blocks]]
 id = "glass"
-texture = "glass"
-layer = "translucent"
-emission = 6
+like = "glass"
+light = 6
 
 [[blocks]]
 id = "marble"
-texture = "sand"
+like = "sand"

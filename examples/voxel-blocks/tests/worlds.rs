@@ -1,7 +1,7 @@
 //! From the menu into a world and back, saved worlds, creatures and the
 //! gates to the second dimension.
 use quasar_components::ui::{UiAction, UiActionKind, UiButton, UiTextBox};
-use quasar_components::{InLevel, Levels, Resting, Transform};
+use quasar_components::{Dice, InLevel, Kind, Levels, Resting, Transform};
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_ecs::system::RunSystemOnce;
@@ -269,12 +269,13 @@ fn a_creature_wanders_through_a_gate_by_itself() {
         ..Settings::default()
     });
     let at = gate(&mut game.app, "deep");
-    let creature = Creature {
-        heading: 0.0,
-        chance: 5,
+    let start = Transform {
+        translation: at + Vec3::Z * 2.0,
+        scale: Vec3::splat(0.6),
+        ..Transform::default()
     };
-    let start = Transform::from_translation(at + Vec3::Z * 2.0);
-    let creature = game.app.world_mut().spawn((creature, start)).id();
+    let sheep = (Kind::new("sheep"), Dice::new(5), start);
+    let creature = game.app.world_mut().spawn(sheep).id();
     for _ in 0..120 {
         game.advance();
     }

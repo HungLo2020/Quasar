@@ -1,4 +1,5 @@
-//! What host and players say to each other.
+//! What host and players say to each other, and how that is written
+//! ([`NetFormat`]).
 use crate::saves::record::{Above, Record};
 use crate::scenes::Opened;
 use quasar_components::Transform;
@@ -13,9 +14,138 @@ use std::collections::BTreeMap;
 pub const VERSION: u32 = 1;
 
 /// What the first byte of a message says it is.
-pub const SAID: u8 = 0;
-pub const MOVES: u8 = 1;
-pub const INPUTS: u8 = 2;
+pub(super) const SAID: u8 = 0;
+pub(super) const MOVES: u8 = 1;
+pub(super) const INPUTS: u8 = 2;
+
+/// Bytes that fit into one packet, after the first.
+pub const PACKET: usize = FRAGMENT - 1;
+
+/// How messages are written, for a game that has a format already or wants a
+/// smaller one: [`MultiplayerPlugin::format`]. What a method isn't there for
+/// stays as in [`UsualMessages`], so a format can be about the moves alone.
+/// All who play together need the same one: change
+/// [`MultiplayerPlugin::version`] with it.
+///
+/// Quasar sends them ([`quasar_replicate`]): some in order and without loss,
+/// the moves and inputs quickly. `None` is a message that can't be read;
+/// whoever sent it is sent away, or leaves.
+///
+/// [`MultiplayerPlugin::format`]: super::MultiplayerPlugin::format
+/// [`MultiplayerPlugin::version`]: super::MultiplayerPlugin::version
+pub trait NetFormat: std::fmt::Debug + Send + Sync + 'static {
+    fn write_from_host(&self, message: &FromHost) -> Vec<u8> {
+        serde_json::to_vec(message).expect("plain data")
+    }
+    fn read_from_host(&self, bytes: &[u8]) -> Option<FromHost> {
+        serde_json::from_slice(bytes).ok()
+    }
+    fn write_from_player(&self, message: &FromPlayer) -> Vec<u8> {
+        serde_json::to_vec(message).expect("plain data")
+    }
+    fn read_from_player(&self, bytes: &[u8]) -> Option<FromPlayer> {
+        serde_json::from_slice(bytes).ok()
+    }
+    /// Packets of up to [`PACKET`] bytes that can each be read alone.
+    fn write_moves(&self, moves: &Moves) -> Vec<Vec<u8>> {
+        moves.write()
+    }
+    /// What is in one of these packets.
+    fn read_moves(&self, bytes: &[u8]) -> Option<Moves> {
+        Moves::read(bytes)
+    }
+    /// Up to [`PACKET`] bytes. The oldest ticks are left out if there is no
+    /// room for all.
+    fn write_inputs(&self, inputs: &Inputs) -> Vec<u8> {
+        inputs.write()
+    }
+    fn read_inputs(&self, bytes: &[u8]) -> Option<Inputs> {
+        Inputs::read(bytes)
+    }
+}
+
+/// Quasar's own format: JSON for what happens now and then, few bytes for
+/// what is sent all the time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UsualMessages;
+
+impl NetFormat for UsualMessages {}
+
+/// Reads again all that `F` writes, and stops the program with a message if
+/// it says something else. For tests, and while a format is new. Where
+/// something moved to may be a little off, since that is how formats save
+/// bytes, but nothing may be missing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Checked<F>(pub F);
+
+impl<F> Checked<F> {
+    fn same<T: Serialize>(what: &str, was: &T, now: Option<T>) {
+        let now = now.unwrap_or_else(|| panic!("the network format can't read its own {what}"));
+        let text = |v: &T| serde_json::to_value(v).expect("plain data");
+        let (was, now) = (text(was), text(&now));
+        assert_eq!(was, now, "the network format changes {what}");
+    }
+}
+
+impl<F: NetFormat> NetFormat for Checked<F> {
+    fn write_from_host(&self, message: &FromHost) -> Vec<u8> {
+        let bytes = self.0.write_from_host(message);
+        Self::same("host's message", message, self.0.read_from_host(&bytes));
+        bytes
+    }
+    fn read_from_host(&self, bytes: &[u8]) -> Option<FromHost> {
+        self.0.read_from_host(bytes)
+    }
+    fn write_from_player(&self, message: &FromPlayer) -> Vec<u8> {
+        let bytes = self.0.write_from_player(message);
+        Self::same("player's message", message, self.0.read_from_player(&bytes));
+        bytes
+    }
+    fn read_from_player(&self, bytes: &[u8]) -> Option<FromPlayer> {
+        self.0.read_from_player(bytes)
+    }
+    fn write_moves(&self, moves: &Moves) -> Vec<Vec<u8>> {
+        let packets = self.0.write_moves(moves);
+        let read = |packet: &Vec<u8>| {
+            assert!(packet.len() <= PACKET, "{} bytes in a packet", packet.len());
+            let now = self.0.read_moves(packet);
+            let now = now.expect("the network format can't read its own moves");
+            let head = |m: &Moves| (m.round, m.tick, m.used);
+            assert_eq!(head(&now), head(moves), "the network format changes moves");
+            now
+        };
+        let ids = |moves: &[Moves]| {
+            let from = moves.iter().flat_map(|m| &m.from);
+            let all = from.flat_map(|f| f.moved.iter().map(|m| (m.id, f.level, m.jumps)));
+            let mut all: Vec<_> = all.collect();
+            all.sort_unstable();
+            all
+        };
+        let now: Vec<Moves> = packets.iter().map(read).collect();
+        let was = ids(std::slice::from_ref(moves));
+        assert_eq!(ids(&now), was, "the network format changes what moved");
+        packets
+    }
+    fn read_moves(&self, bytes: &[u8]) -> Option<Moves> {
+        self.0.read_moves(bytes)
+    }
+    fn write_inputs(&self, inputs: &Inputs) -> Vec<u8> {
+        let bytes = self.0.write_inputs(inputs);
+        let now = self.0.read_inputs(&bytes);
+        let mut was = inputs.clone();
+        if let Some(now) = &now {
+            // The oldest may be left out.
+            let without = now.first.saturating_sub(was.first) as usize;
+            was.first = now.first;
+            was.ticks.drain(..without.min(was.ticks.len()));
+        }
+        Self::same("inputs", &was, now);
+        bytes
+    }
+    fn read_inputs(&self, bytes: &[u8]) -> Option<Inputs> {
+        self.0.read_inputs(bytes)
+    }
+}
 
 /// A host tells a player. In this order, and nothing gets lost.
 #[derive(Serialize, Deserialize, Debug)]
@@ -40,6 +170,7 @@ pub enum FromHost {
     AllThere {
         round: u32,
     },
+    /// A shared resource is this now (as JSON).
     Resource {
         name: String,
         value: String,
@@ -71,22 +202,21 @@ pub enum Thing {
         on: Option<NetworkId>,
     },
     Gone(NetworkId),
-    /// A component is this now.
+    /// A component, by name, is this now (as JSON).
     Set(NetworkId, String, String),
     Without(NetworkId, String),
     Hangs(NetworkId, Option<Above>),
-    /// What was changed in the blocks or tiles of this entity.
+    /// What was changed in the blocks or tiles of this entity (as JSON).
     Ground(NetworkId, String),
 }
 
-pub fn say(message: &impl Serialize) -> Vec<u8> {
-    let mut out = vec![SAID];
-    serde_json::to_writer(&mut out, message).expect("plain data");
-    out
+/// A message with its first byte.
+pub(super) fn packet(kind: u8, message: &[u8]) -> Vec<u8> {
+    [&[kind], message].concat()
 }
 
 /// Where something moved to.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Moved {
     pub id: NetworkId,
     pub at: Transform,
@@ -95,7 +225,7 @@ pub struct Moved {
 }
 
 /// Those that count from the same place.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MovedFrom {
     /// Which level, see [`level_number`].
     pub level: u32,
@@ -104,7 +234,7 @@ pub struct MovedFrom {
 }
 
 /// A piece of news about what moved. It may get lost.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Moves {
     pub round: u32,
     /// The host's tick.
@@ -158,11 +288,10 @@ fn read_long(r: &mut Reader<'_>) -> Option<f64> {
 }
 
 impl Moves {
-    /// Packets that each fit into one datagram and can be read alone.
-    pub fn write(&self) -> Vec<Vec<u8>> {
+    /// In [`UsualMessages`].
+    fn write(&self) -> Vec<Vec<u8>> {
         let head = |out: &mut Vec<u8>| {
             let mut w = Writer(out);
-            w.u8(MOVES);
             w.u32(self.round);
             w.u32(self.tick);
             w.u32(self.used);
@@ -177,7 +306,7 @@ impl Moves {
             for moved in &part.moved {
                 let mut one = Vec::new();
                 moved.write(&mut one);
-                if out.len() + one.len() + FROM > FRAGMENT && out.len() > empty {
+                if out.len() + one.len() + FROM > PACKET && out.len() > empty {
                     packets.push(std::mem::take(&mut out));
                     head(&mut out);
                     count = None;
@@ -203,8 +332,7 @@ impl Moves {
         packets
     }
 
-    /// Reads one, after its first byte.
-    pub fn read(bytes: &[u8]) -> Option<Self> {
+    fn read(bytes: &[u8]) -> Option<Self> {
         let mut r = Reader(bytes);
         let mut moves = Self {
             round: r.u32()?,
@@ -290,24 +418,26 @@ pub struct Inputs {
     pub ticks: Vec<Input>,
 }
 
-/// One tick's input components: whose, which kind, and what is in them.
+/// One tick's input components: whose, which kind (in the order the game
+/// added them), and what is in them.
 pub type Input = Vec<(NetworkId, u8, Vec<u8>)>;
 
 impl Inputs {
-    /// Leaves out the oldest until the rest fits.
-    pub fn write(mut self) -> Vec<u8> {
+    /// In [`UsualMessages`].
+    fn write(&self) -> Vec<u8> {
+        let mut without = 0;
         loop {
-            let mut out = vec![INPUTS];
-            out.extend(postcard::to_allocvec(&self).expect("plain data"));
-            if out.len() <= FRAGMENT || self.ticks.len() <= 1 {
+            let ticks = &self.ticks[without..];
+            let some = (self.round, self.first + without as u32, ticks);
+            let out = postcard::to_allocvec(&some).expect("plain data");
+            if out.len() <= PACKET || ticks.len() <= 1 {
                 return out;
             }
-            self.ticks.remove(0);
-            self.first += 1;
+            without += 1;
         }
     }
 
-    pub fn read(bytes: &[u8]) -> Option<Self> {
+    fn read(bytes: &[u8]) -> Option<Self> {
         postcard::from_bytes(bytes).ok()
     }
 }
@@ -356,10 +486,10 @@ mod tests {
         let packets = all.write();
         assert!(packets.len() > 5);
         for packet in packets {
-            assert!(packet.len() <= FRAGMENT && packet[0] == MOVES);
+            assert!(packet.len() <= PACKET);
             // Cut short, it is nothing.
-            assert!(Moves::read(&packet[1..packet.len() - 1]).is_none());
-            let read = Moves::read(&packet[1..]).unwrap();
+            assert!(Moves::read(&packet[..packet.len() - 1]).is_none());
+            let read = Moves::read(&packet).unwrap();
             assert_eq!((read.round, read.tick, read.used), (3, 70_000, 12));
             for part in read.from {
                 assert_eq!(part.level == 0, part.origin == DVec3::ZERO);
@@ -378,7 +508,7 @@ mod tests {
             assert_eq!(m.at.scale, was.at.scale);
         }
         let nothing = Moves::default().write();
-        assert_eq!(Moves::read(&nothing[0][1..]), Some(Moves::default()));
+        assert_eq!(Moves::read(&nothing[0]), Some(Moves::default()));
     }
 
     #[test]
@@ -390,8 +520,8 @@ mod tests {
             ticks: (0..8).map(tick).collect(),
         };
         let packet = inputs.write();
-        assert!(packet.len() <= FRAGMENT);
-        let read = Inputs::read(&packet[1..]).unwrap();
+        assert!(packet.len() <= PACKET);
+        let read = Inputs::read(&packet).unwrap();
         assert_eq!((read.first, read.ticks.len()), (15, 3));
         assert_eq!(read.ticks[2], tick(7));
     }

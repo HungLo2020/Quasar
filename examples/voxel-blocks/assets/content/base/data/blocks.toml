@@ -1,0 +1,142 @@
+# The blocks of the game. The order gives their numbers while it runs; worlds
+# are saved with the names. A pack changes a block with `like = "<its id>"`,
+# adds others, or removes some: docs/content.md.
+#
+# What the engine reads is in docs/block-worlds.md. `own` is this game's:
+#   form = "fluid"     drawn as a surface with a level, no collision
+#   form = "plant"     a few crossed pictures to pick from by place
+#   smooth = true      bevelled edges in the sculpted style
+
+[[blocks]]
+id = "stone"
+texture = "./blocks/stone.png"
+own = { smooth = true }
+
+[[blocks]]
+id = "dirt"
+texture = "./blocks/dirt.png"
+
+[[blocks]]
+id = "grass"
+side = "./blocks/grass_side.png"
+top = "./blocks/grass_top.png"
+bottom = "./blocks/dirt.png"
+# The showcase colours a grey picture by biome.
+own = { grey_top = "./blocks/grass_grey.png" }
+
+[[blocks]]
+id = "sand"
+texture = "./blocks/sand.png"
+
+[[blocks]]
+id = "log"
+side = "./blocks/log_side.png"
+top = "./blocks/log_top.png"
+bottom = "./blocks/log_top.png"
+
+[[blocks]]
+id = "leaves"
+texture = "./blocks/leaves.png"
+draw = "cutout"
+dims = 1
+
+[[blocks]]
+id = "glass"
+texture = "./blocks/glass.png"
+draw = "blend"
+
+[[blocks]]
+id = "lamp"
+texture = "./blocks/lamp.png"
+light = 14
+glow = [0.55, 0.42, 0.2]
+
+[[blocks]]
+id = "planks"
+texture = "./blocks/planks.png"
+
+[[blocks]]
+id = "slab"
+texture = "./blocks/planks.png"
+height = 0.5
+
+# Only the crystals in it glow.
+[[blocks]]
+id = "ore"
+texture = "./blocks/ore.png"
+glow = [0.25, 0.9, 0.75]
+glow_mask = "./blocks/ore_glow.png"
+own = { smooth = true }
+
+[[blocks]]
+id = "torch"
+like = "lamp"
+box = [[0.4375, 0.0, 0.4375], [0.5625, 0.625, 0.5625]]
+
+[[blocks]]
+id = "glowstone"
+like = "lamp"
+light = 15
+
+# The showcase (`--showcase`): coloured light, water and plants.
+
+[[blocks]]
+id = "water"
+texture = "./blocks/water.png"
+draw = "blend"
+dims = [2, 1, 1]
+own = { form = "fluid", flowing = "./blocks/water_flow.png" }
+
+[[blocks]]
+id = "red_lamp"
+texture = "./blocks/lamp_red.png"
+light = [15, 3, 2]
+glow = [0.7, 0.12, 0.08]
+
+[[blocks]]
+id = "green_lamp"
+texture = "./blocks/lamp_green.png"
+light = [2, 14, 4]
+glow = [0.12, 0.6, 0.16]
+
+[[blocks]]
+id = "blue_lamp"
+texture = "./blocks/lamp_blue.png"
+light = [3, 6, 15]
+glow = [0.1, 0.25, 0.75]
+
+[[blocks]]
+id = "rose_glass"
+like = "glass"
+texture = "./blocks/rose_glass.png"
+dims = [0, 5, 3]
+
+# `often`: how many of so many look like this.
+[[blocks]]
+id = "tuft"
+texture = "./blocks/tuft.png"
+draw = "cutout"
+dims = 1
+
+[blocks.own]
+form = "plant"
+moves = 0.3
+looks = [
+    { picture = "./blocks/tuft.png", height = 0.5, often = 3 },
+    { picture = "./blocks/tuft_tall.png", height = 0.9, often = 1 },
+]
+
+[[blocks]]
+id = "flower"
+texture = "./blocks/flower_red.png"
+draw = "cutout"
+dims = 1
+
+[blocks.own]
+form = "plant"
+moves = 0.25
+looks = [
+    { picture = "./blocks/flower_red.png", height = 0.7, often = 2 },
+    { picture = "./blocks/flower_yellow.png", height = 0.6, often = 2 },
+    { picture = "./blocks/flower_blue.png", height = 0.75, often = 1 },
+]

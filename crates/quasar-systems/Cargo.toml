@@ -59,8 +59,20 @@ building = ["physics", "dep:quasar-scene", "dep:serde_json"]
 # `Sprite`s from a sheet, and their `Animation`.
 sprites = ["dep:serde_json"]
 
+# `Content`: blocks, creatures and other lists from readable files.
+content = ["dep:quasar-config", "dep:serde", "dep:serde_json"]
+# Asking a running game about its content, for the editor and remote control.
+content-tools = ["content", "dep:quasar-tools"]
 # `Scenes`: opens scene files, in the background.
-scenes = ["dep:quasar-scene", "dep:quasar-math", "dep:quasar-jobs", "dep:serde", "dep:serde_json"]
+# Numbers come back from files exactly as they went in.
+scenes = [
+    "dep:quasar-scene",
+    "dep:quasar-math",
+    "dep:quasar-jobs",
+    "dep:serde",
+    "dep:serde_json",
+    "serde_json/float_roundtrip",
+]
 # Changing scenes from the console and remote control.
 scene-tools = ["scenes", "dep:quasar-tools"]
 # `Saves`: save slots, and things that sleep with their part of a big world.
@@ -71,6 +83,9 @@ save-tools = ["saves", "scene-tools"]
 multiplayer = ["saves", "dep:quasar-core", "dep:quasar-net", "dep:quasar-replicate", "dep:postcard"]
 # Hosting and joining from the console and remote control.
 multiplayer-tools = ["multiplayer", "scene-tools"]
+# `SideBySide` and `CheckPlugin`: compares a game with another version of it, or
+# with a recording, after every tick.
+check = ["scenes"]
 
 [dependencies]
 quasar-components.workspace = true
@@ -80,6 +95,7 @@ quasar-runtime.workspace = true
 quasar-assets = { workspace = true, optional = true, features = ["gltf"] }
 quasar-audio = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
+quasar-config = { workspace = true, optional = true, features = ["content", "toml"] }
 quasar-core = { workspace = true, optional = true }
 quasar-jobs = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
@@ -109,6 +125,10 @@ quasar-reflect = { workspace = true, features = ["tools"] }
 hound = "3.5"
 serde_json.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "content"
+required-features = ["content-tools", "save-tools", "voxel"]
 
 [[test]]
 name = "building"
@@ -173,3 +193,7 @@ required-features = ["multiplayer", "physics-3d", "tilemap", "voxel"]
 [[test]]
 name = "vehicles"
 required-features = ["physics-3d"]
+
+[[test]]
+name = "parts"
+required-features = ["check", "multiplayer", "voxel"]

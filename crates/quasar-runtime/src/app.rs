@@ -425,6 +425,31 @@ impl App {
         self
     }
 
+    /// Runs `observer` right when an event happens, wherever that is:
+    /// `app.add_observer(|gone: On<Remove, Enemy>| …)`.
+    pub fn add_observer<M>(
+        &mut self,
+        observer: impl quasar_ecs::observer::IntoObserver<M>,
+    ) -> &mut Self {
+        self.world.add_observer(observer);
+        self
+    }
+
+    /// Says when the systems of a set run: `app.configure_sets(FixedTick,
+    /// BehaviourSystems.run_if(in_state(Playing)))`.
+    pub fn configure_sets<M>(
+        &mut self,
+        label: impl ScheduleLabel,
+        sets: impl IntoScheduleConfigs<quasar_ecs::schedule::InternedSystemSet, M>,
+    ) -> &mut Self {
+        let label = label.intern();
+        self.init_schedule(label);
+        let mut schedules = self.world.resource_mut::<Schedules>();
+        let schedule = schedules.get_mut(label).expect("schedule initialized");
+        schedule.configure_sets(sets);
+        self
+    }
+
     /// Adds a plugin, or a tuple of plugins. A plugin whose
     /// [`Plugin::name`] was already added is skipped.
     pub fn add_plugins<M>(&mut self, plugins: impl Plugins<M>) -> &mut Self {

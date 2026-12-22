@@ -162,3 +162,31 @@ fn directory_packs_reload_from_disk() {
     stack.load(&registry).unwrap();
     assert_eq!(value(&registry), 1);
 }
+
+#[test]
+fn a_folder_can_have_files_of_its_own() {
+    let folder = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = folder.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("pack.toml", "name = \"tools\"");
+    write("data/items/axe.toml", "value = 4\n");
+    std::fs::write(folder.path().join("axe.png"), [0xff, 0xfe]).unwrap();
+    let pack = Pack::dir(folder.path()).with_place("packs/tools/");
+    let before = pack.stamp();
+    let mut stack = PackStack::new();
+    stack.push(base()).push(pack.clone());
+    let load = stack.load(&registry()).unwrap();
+    assert_eq!(load.origin["items"]["axe"], "tools");
+    assert_eq!(pack.stamp(), before);
+    write(
+        "data/items/pick.toml",
+        "like = \"axe\"\nmaterial = \"./pick\"\n",
+    );
+    assert_ne!(pack.stamp(), before);
+    let error = stack.load(&registry()).unwrap_err().to_string();
+    // The place is in front of it.
+    assert!(error.contains("packs/tools/pick"), "{error}");
+}

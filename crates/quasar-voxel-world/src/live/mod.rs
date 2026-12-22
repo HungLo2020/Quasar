@@ -41,6 +41,7 @@
 //! ```
 mod blocks;
 mod changes;
+mod check;
 mod light;
 mod mesh;
 mod versions;
@@ -48,6 +49,7 @@ mod voxels;
 
 pub use blocks::{BlockSet, Tile, TileImage};
 pub use changes::{VoxelChanges, VoxelSnapshot};
+pub use check::{Mismatch, Mismatches};
 pub use light::{Fall, VoxelLight};
 pub use mesh::{BlockMesher, MeshFeed, MeshInput, MeshReader, MeshUpdate, VoxelMesher};
 pub use quasar_voxel_view::Viewer;

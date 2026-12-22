@@ -312,7 +312,12 @@ impl TypeRegistry {
         self
     }
 
-    fn insert(&mut self, registration: Registration) -> &mut Self {
+    fn insert(&mut self, mut registration: Registration) -> &mut Self {
+        // Several plugins may register the same type; its default stays.
+        let known = self.types.get(&registration.name);
+        if let Some(known) = known.filter(|known| known.type_id == registration.type_id) {
+            registration.default = known.default;
+        }
         self.types.insert(registration.name.clone(), registration);
         self
     }

@@ -6,8 +6,8 @@ drawing, and only what is special about this game in code. The guide walks
 through it: [Block worlds](../../docs/block-worlds.md#putting-a-large-game-together).
 
 It has MattMC-style defaults: 16³ chunks in 80-block columns, per-block models
-with AO, block and sky light, and cutout and translucent layers. Block textures
-are procedural and the game is original. It starts with a menu, and each world
+with AO, block and sky light, and cutout and translucent layers. Blocks,
+their pictures and the creatures are files in `assets/content/base`; the game is original. It starts with a menu, and each world
 is saved: what was built, the creatures, and the player in either of the two
 dimensions. What is built in the editor is saved in `assets/worlds`.
 
@@ -29,7 +29,9 @@ cargo run --release -p voxel-blocks -- --headless --showcase --night --ticks 400
 - **`Escape` pauses.** Nothing moves until you go on. "Save and leave" goes back
   to the menu. A world is also saved every five minutes and when the window
   closes; the last few saves are kept.
-- **Creatures** wander about. Each is saved with the ground it stands on and
+- **Creatures** wander about: sheep, curious cats, shy hares, and crawlers in the Deep. Each
+  kind is a file in `assets/content/base/data/kinds`, and a change to it shows at once in the
+  running game. Each is saved with the ground it stands on and
   sleeps while that is unloaded, so a large world costs no more than what is
   near.
 - **The purple gate** behind the starting point leads to the Deep, a cavern under
@@ -45,7 +47,8 @@ The screens are scene files (`scenes/menu.scene.json`, `loading`, `paused`,
 `leaving` and `hud`), and `src/menu.rs` says what their buttons do. A game is
 always in one of the states `Menu`, `Loading`, `Playing`, `Paused` or `Leaving`;
 the systems that play it run in `Playing` and check nothing else.
-`src/creatures.rs` has the creatures and the gates. The Deep is a `Level` in
+`src/creatures.rs` has the gates, and what creatures can do in eight small
+[behaviours](../../docs/behaviours.md). The Deep is a `Level` in
 `scenes/main.scene.json`.
 
 Whoever names a world, a scene or something to watch (`--world`, `--scene`,
@@ -100,7 +103,7 @@ together (it is off by default, and the stress budgets never use it):
 - **Coloured light.** Block light is three nibble channels (red, green,
   blue), each flooded by its own `PropagationRules`. Blocks give a colour
   with `light = [r, g, b]` and hold channels back with
-  `filter = [r, g, b]` in `blocks.toml`: a white lamp behind rose glass
+  `dims = [r, g, b]` in `blocks.toml`: a white lamp behind rose glass
   shines pink, and water dims red most.
 - **A custom vertex format.** Meshing uses `VertexShade { fine: true }` and
   `CulledInput::colour_light`, and `showcase::vertex_format()` (24 words per
@@ -189,8 +192,8 @@ hash of the visit orders (equal hashes mean identical culling).
 
 `--host PORT` lets others join, and `--join ADDR` joins, with `--name` as what
 others see. With `--headless` a host is a server where nobody plays, and one who joins
-is moved by `--autoplay`. `--server` is something else: a 20 Hz tick with mobs in a fixed order, to check that
-every run gives the same results.
+is moved by `--autoplay`. `--server` is something else: a 20 Hz tick with mice that move and breed
+(`data/kinds/mouse.json`) in a fixed order, to check that every run gives the same results.
 
 ```sh
 cargo run --release -p voxel-blocks -- --host 7600                                  # play, and let others join
@@ -201,8 +204,9 @@ cargo run --release -p voxel-blocks -- --server --autoplay --ticks 200
 ```
 
 [Playing together](../../docs/multiplayer.md) explains how it is made.
-`--pack DIR` layers a data pack over the base blocks (repeatable; see
-`tests/packs/`), `--far N` adds far-terrain LOD levels beyond the view
+`--pack DIR` puts a pack on top of the game's own blocks and creatures (repeatable;
+`tests/packs/foxes` adds a fox and its den without any code, see
+[Blocks and creatures in files](../../docs/content.md)), `--far N` adds far-terrain LOD levels beyond the view
 radius (`--far-layered` builds them from layered columns, so tree crowns
 overhang the ground), `--pipeline FILE` draws through a shader-pack pipeline (for example
 `assets/pipelines/dusk/pipeline.json`, see the

@@ -4862,13 +4862,12 @@ pub fn property_rows(
     fn walk(
         options: Options<'_>,
         names: &dyn Fn(&str) -> bool,
-        prefix: &str,
+        path: String,
         key: &str,
         value: &Value,
         depth: usize,
         out: &mut Vec<PropertyRow>,
     ) {
-        let path = format!("{prefix}.{key}");
         let field = path.split_once(':').map_or("", |(_, p)| p);
         let field = field.split_once('.').map_or("", |(_, p)| p);
         if value.is_string() || matches!(value, Value::Object(o) if o.len() == 1) {
@@ -4886,7 +4885,15 @@ pub fn property_rows(
                 r.depth = depth;
                 out.push(r);
                 if let Some(data) = data {
-                    walk(options, names, &path, &name, data, depth + 1, out);
+                    walk(
+                        options,
+                        names,
+                        format!("{path}.{name}"),
+                        &name,
+                        data,
+                        depth + 1,
+                        out,
+                    );
                 }
                 return;
             }
@@ -4944,7 +4951,7 @@ pub fn property_rows(
             Value::Object(o) if !o.is_empty() && depth < 6 => {
                 push(PropertyValue::ReadOnly(String::new()));
                 for (k, v) in o {
-                    walk(options, names, &path, k, v, depth + 1, out);
+                    walk(options, names, format!("{path}.{k}"), k, v, depth + 1, out);
                 }
             }
             other => push(PropertyValue::ReadOnly(other.to_string())),
@@ -4952,6 +4959,10 @@ pub fn property_rows(
     }
     let mut out = Vec::new();
     let prefix = format!("{node}:{component}");
+    let options = |path: &str| schema.choices(component, value, path);
+    let names = |path: &str| {
+        choices::with(value, path, json!([""])).is_some_and(|v| schema.check(component, &v).is_ok())
+    };
     match value {
         Value::Object(o) => {
             for (k, v) in o {
@@ -4974,29 +4985,11 @@ pub fn property_rows(
                     out.push(r);
                     continue;
                 }
-                walk(
-                    &|path| schema.choices(component, value, path),
-                    &|path| {
-                        choices::with(value, path, json!([""]))
-                            .is_some_and(|v| schema.check(component, &v).is_ok())
-                    },
-                    &prefix,
-                    k,
-                    v,
-                    0,
-                    &mut out,
-                );
+                walk(&options, &names, format!("{prefix}.{k}"), k, v, 0, &mut out);
             }
         }
-        other => {
-            let mut r = PropertyRow::new(
-                prefix.clone(),
-                "value",
-                PropertyValue::ReadOnly(other.to_string()),
-            );
-            r.depth = 0;
-            out.push(r);
-        }
+        // A component that is only a name, a number or a switch.
+        other => walk(&options, &names, prefix, "value", other, 0, &mut out),
     }
     out
 }
@@ -5045,10 +5038,11 @@ fn choice_edit(
     data: Option<&str>,
 ) -> Option<(String, Value)> {
     let (id, path) = address.split_once(':')?;
-    let (component, field) = path.split_once('.')?;
+    let (component, field) = path.split_once('.').unwrap_or((path, ""));
     let value = editor.scene().node(id)?.components.get(component)?;
     let (field, value) = choices::choose(editor.schema(), component, value, field, option, data)?;
-    Some((format!("{id}:{component}.{field}"), value))
+    let dot = if field.is_empty() { "" } else { "." };
+    Some((format!("{id}:{component}{dot}{field}"), value))
 }
 
 /// The edit that puts the asset `file` in the field at `address`, whose

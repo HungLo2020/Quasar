@@ -13,7 +13,10 @@ default = []
 tools = ["dep:quasar-tools", "dep:quasar-runtime", "dep:quasar-ecs", "dep:quasar-components", "quasar-scene/ecs"]
 # Domain tools (editor plugins for Quasar content kinds); see src/tools.
 tilemap = ["dep:quasar-tilemap"]
+# A game's own blocks, kinds and other tables: lists and placing.
+content = ["tools", "dep:quasar-systems", "quasar-systems/content-tools"]
 voxel = [
+    "content",
     "tools",
     "dep:quasar-voxel-world",
     "quasar-voxel-world/live",
@@ -33,7 +36,7 @@ terrain = [
 ]
 brush = ["dep:quasar-brush"]
 animation = ["dep:quasar-animation", "quasar-animation/serde"]
-domain-tools = ["tilemap", "voxel", "terrain", "brush", "animation"]
+domain-tools = ["tilemap", "content", "voxel", "terrain", "brush", "animation"]
 # Heap use in the Memory panel and the `stats` action: the
 # `quasar-editor` binary counts its allocations
 # (`quasar_memory::CountingAllocator`); see `stats::counting_probe`.
@@ -148,6 +151,10 @@ required-features = ["terrain"]
 [[test]]
 name = "voxel_world"
 required-features = ["voxel"]
+
+[[test]]
+name = "content"
+required-features = ["content"]
 
 [[test]]
 name = "code_panels"

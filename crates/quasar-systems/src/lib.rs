@@ -5,6 +5,8 @@
 //! (`quasar-physics`, `quasar-audio`, `quasar-ui`) know nothing of entities.
 //! This crate joins the two on `quasar-runtime`. Each part has a feature:
 //!
+//! - `check`: `check::SideBySide` and `check::CheckPlugin`
+//! - `content`: `content::ContentPlugin`
 //! - `multiplayer`: `multiplayer::MultiplayerPlugin`
 //! - `physics-2d`, `physics-3d`: `physics::PhysicsPlugin`
 //! - `saves`: `saves::SavesPlugin`
@@ -33,6 +35,10 @@
     any(feature = "physics-2d", feature = "physics-3d")
 ))]
 pub mod building;
+#[cfg(feature = "check")]
+pub mod check;
+#[cfg(feature = "content")]
+pub mod content;
 #[cfg(any(feature = "terrain", feature = "values"))]
 mod eye;
 #[cfg(any(
