@@ -3,7 +3,7 @@
 //! What a creature is stands in a file, `assets/content/base/data/kinds/`:
 //! its size and colour, and which of the behaviours here it has. Every
 //! behaviour is one small thing that it does on its turn. They act in the
-//! order of [`add`]: first those that make up its mind, then gravity, then
+//! order of `add`: first those that make up its mind, then gravity, then
 //! its legs.
 //!
 //! The engine does the rest: a creature is saved with the ground it stands

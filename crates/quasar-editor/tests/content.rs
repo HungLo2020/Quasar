@@ -2,11 +2,13 @@
 use quasar_components::{AssetRoot, ComponentsPlugin, Kind, Mesh};
 use quasar_editor::tools::GameApp;
 use quasar_editor::tools::content::with_kinds;
+use quasar_editor::workbench::{property_request, property_rows};
 use quasar_editor::{ActionRequest, Editor, choices};
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::App;
 use quasar_scene::Scene;
 use quasar_systems::content::ContentPlugin;
+use quasar_ui::property::PropertyValue;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
@@ -96,6 +98,23 @@ fn kinds_are_listed_and_placed() {
     let world = app.world_mut();
     let (kind, mesh) = world.query::<(&Kind, &Mesh)>().single(world).unwrap();
     assert!(kind.name == "ram" && mesh.color == [0.0, 0.0, 0.0, 1.0]);
+
+    // The inspector has a dropdown for it.
+    let rows = property_rows(editor.schema(), "ram", "Kind", &json!("ram"));
+    let PropertyValue::Choice { options, selected } = &rows[0].value else {
+        panic!("{rows:?}");
+    };
+    assert_eq!((rows.len(), *selected), (1, 0));
+    let options = options.clone();
+    let sheep = PropertyValue::Choice {
+        options,
+        selected: 1,
+    };
+    let edit = property_request(&editor, &rows[0].path, &sheep).unwrap();
+    editor.perform(edit).unwrap();
+    let node = editor.scene().node("ram").unwrap();
+    assert_eq!(node.components["Kind"], json!("sheep"));
+    act(&mut editor, "undo", json!({})).unwrap();
 
     act(&mut editor, "undo", json!({})).unwrap();
     assert!(editor.scene().nodes.is_empty());
