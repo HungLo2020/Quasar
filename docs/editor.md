@@ -137,7 +137,11 @@ program.
   `format_on_save = true` in `quasar.toml` formats every save).
 - **Terminal panel**: the user's shell in a real pseudo-terminal, with
   colours, scrollback, selection, bracketed paste and several terminals
-  (Code > New terminal).
+  (Code > New terminal). Programs that use the mouse get it; hold Shift to
+  select text there.
+
+These parts are crates of their own, so another program can have them without
+the editor: see [Text editors and terminals](text-editors.md).
 
 The **Code menu** writes the game's code for you. Each item opens a form
 (name, fields like `hp: f32 = 100`, query, schedule, target component):
@@ -541,6 +545,9 @@ in Assets) and choose the **Tiles** tool. The **Tiles** panel has:
   a rectangle), Erase, Rect, Fill (bucket fill of the connected area), Pick
   (eyedropper) and Select; Flip X, Flip Y and Rotate set the brush's flip
   flags;
+- **terrain**: in a map with [tiles that pick their own edges](tile-worlds.md#edges-that-fit),
+  painting, filling and erasing make them fit; `tilemap.paint`, `.fill` and `.flood` take a
+  `terrain` instead of a tile;
 - **selection**: Copy makes the selected tiles a multi-tile stamp that
   Paint places whole; Delete clears them;
 - **layers**, top first: show or hide each, choose the one the brush

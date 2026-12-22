@@ -8,11 +8,12 @@
 //! goes straight to the open file's buffer, as typing in a text field does.
 use crate::ActionRequest;
 use crate::Editor;
-use crate::code::buffer::{Pos, char_slice};
-use crate::code::syntax::Token;
-use crate::code::view::{CodeCommand, Motion, Severity};
+use crate::code::view::ViewCommand;
 use crate::code::workspace::{CodeWorkspace, SidePane, workspace};
 use crate::keys::KeyPress;
+use quasar_document::{Motion, Pos, TextCommand, grapheme_width};
+use quasar_lsp::Severity;
+use quasar_syntax::Token;
 use quasar_ui::{
     ActionId, Edges, LayoutItem, Length, NodeId, PanelLayout, StackDirection, TextStyle, Ui,
     UiEvent, UiText, UiValue, Vec2, Widget, WidgetColors,
@@ -314,6 +315,9 @@ impl CodeColors {
                 Token::Property => [170, 40, 60, 255],
                 Token::Heading => [40, 80, 200, 255],
                 Token::Emphasis => [160, 30, 140, 255],
+                Token::Tag => [170, 40, 60, 255],
+                Token::Inserted => [40, 120, 50, 255],
+                Token::Deleted => [180, 40, 40, 255],
                 Token::Operator | Token::Punctuation => [80, 86, 96, 255],
                 Token::Plain => self.text,
             };
@@ -333,6 +337,9 @@ impl CodeColors {
             Token::Property => [224, 108, 117, 255],
             Token::Heading => [97, 175, 239, 255],
             Token::Emphasis => [198, 120, 221, 255],
+            Token::Tag => [224, 108, 117, 255],
+            Token::Inserted => [152, 195, 121, 255],
+            Token::Deleted => [224, 108, 117, 255],
             Token::Operator => [171, 178, 191, 255],
             Token::Punctuation => [150, 156, 170, 255],
             Token::Plain => self.text,
@@ -374,8 +381,8 @@ impl CodePanels {
         if let Some(ws) = editor.extension::<CodeWorkspace>() {
             for f in &ws.files {
                 f.path.hash(&mut h);
-                f.buffer.is_dirty().hash(&mut h);
-                f.find.replacing.hash(&mut h);
+                f.is_dirty().hash(&mut h);
+                f.replacing.hash(&mut h);
             }
             ws.active.hash(&mut h);
             (ws.side as u8).hash(&mut h);
@@ -393,8 +400,8 @@ impl CodePanels {
             t.revision.hash(&mut h);
             t.active.hash(&mut h);
             for term in &t.list {
-                term.title.hash(&mut h);
-                term.exited.hash(&mut h);
+                term.title().hash(&mut h);
+                term.exit_code().hash(&mut h);
             }
         }
         self.filter.hash(&mut h);
@@ -410,20 +417,20 @@ impl CodePanels {
         if let Some(ws) = editor.extension::<CodeWorkspace>() {
             ws.revision.hash(&mut h);
             if let Some(f) = ws.active_file() {
-                f.buffer.version().hash(&mut h);
-                for s in &f.selections {
+                f.document().version().hash(&mut h);
+                for s in f.selections() {
                     (s.anchor, s.head).hash(&mut h);
                 }
                 f.scroll_line.to_bits().hash(&mut h);
                 f.scroll_col.to_bits().hash(&mut h);
             }
-            ws.lsp.as_ref().map(|l| l.progress.clone()).hash(&mut h);
+            ws.lsp.as_ref().map(|l| l.client.status()).hash(&mut h);
             ws.build_status.hash(&mut h);
         }
         #[cfg(feature = "terminal")]
         if let Some(t) = editor.extension::<crate::terminal::Terminals>() {
             for term in &t.list {
-                term.revision.hash(&mut h);
+                term.revision().hash(&mut h);
             }
         }
         h.finish()
@@ -517,7 +524,7 @@ impl CodePanels {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let label = if f.buffer.is_dirty() {
+            let label = if f.is_dirty() {
                 format!("{name} ●")
             } else {
                 name
@@ -763,9 +770,9 @@ impl CodePanels {
         if let Some(f) = ws.active_file() {
             if ws.find_open {
                 let bar = add(ui, main, hstack(3.0), line);
-                let q = f.find.query.clone();
+                let q = f.find.search.query.clone();
                 self.field(ui, bar, &q, "find", Length::Fixed(220.0), Field::Find, row);
-                let n = f.find_matches().len();
+                let n = f.find_matches().map_or(0, |m| m.len());
                 let count = format!("{n} found");
                 add(
                     ui,
@@ -784,14 +791,14 @@ impl CodePanels {
                         "▲",
                         req(
                             "code.find",
-                            json!({"path": path, "query": q, "backward": true, "case_sensitive": f.find.case_sensitive, "whole_word": f.find.whole_word}),
+                            json!({"path": path, "query": q, "backward": true, "case_sensitive": f.find.search.case_sensitive, "whole_word": f.find.search.whole_word}),
                         ),
                     ),
                     (
                         "▼",
                         req(
                             "code.find",
-                            json!({"path": path, "query": q, "case_sensitive": f.find.case_sensitive, "whole_word": f.find.whole_word}),
+                            json!({"path": path, "query": q, "case_sensitive": f.find.search.case_sensitive, "whole_word": f.find.search.whole_word}),
                         ),
                     ),
                 ] {
@@ -803,7 +810,7 @@ impl CodePanels {
                         LayoutItem::size(Length::Fixed(24.0), Length::Fixed(row)),
                     );
                 }
-                if f.find.replacing {
+                if f.replacing {
                     let r = f.find.replace.clone();
                     self.field(
                         ui,
@@ -817,7 +824,7 @@ impl CodePanels {
                     for (text, all) in [("Replace", false), ("All", true)] {
                         let a = cmd(req(
                             "code.find",
-                            json!({"path": path, "query": q, "replace": r, "all": all, "case_sensitive": f.find.case_sensitive, "whole_word": f.find.whole_word}),
+                            json!({"path": path, "query": q, "replace": r, "all": all, "case_sensitive": f.find.search.case_sensitive, "whole_word": f.find.search.whole_word}),
                         ));
                         add(
                             ui,
@@ -855,8 +862,8 @@ impl CodePanels {
             }
             if self.rename_open {
                 let bar = add(ui, main, hstack(3.0), line);
-                let word = f.word_at(f.primary().head);
-                let current = f.buffer.slice(word);
+                let word = quasar_document::word_at(f.document(), f.primary().head);
+                let current = f.document().slice(word);
                 self.field(
                     ui,
                     bar,
@@ -914,14 +921,13 @@ impl CodePanels {
             let bar = add(ui, content, hstack(2.0), line);
             if let Some(terms) = editor.extension::<crate::terminal::Terminals>() {
                 for (i, t) in terms.list.iter().enumerate() {
-                    let title: String = if t.title.chars().count() > 28 {
-                        let tail: Vec<char> = t.title.chars().rev().take(27).collect();
-                        format!("…{}", tail.into_iter().rev().collect::<String>())
-                    } else {
-                        t.title.clone()
-                    };
+                    let mut title = t.title();
+                    if title.chars().count() > 28 {
+                        let tail: Vec<char> = title.chars().rev().take(27).collect();
+                        title = format!("…{}", tail.into_iter().rev().collect::<String>());
+                    }
                     let mut label = format!("{}: {title}", i + 1);
-                    if t.exited.is_some() {
+                    if t.exit_code().is_some() {
                         label.push_str(" (exited)");
                     }
                     let a = cmd(req("terminal.select", json!({"id": i})));
@@ -1034,8 +1040,8 @@ impl CodePanels {
                 Some(Field::Find) => {
                     let ws = workspace(editor);
                     if let Some(f) = ws.active_file_mut() {
-                        f.find.query = text.clone();
-                        f.find_next(false);
+                        f.find.search.query = text.clone();
+                        f.find_here();
                     }
                     ws.touch();
                     true
@@ -1064,7 +1070,7 @@ impl CodePanels {
                     };
                     if let Some(path) = path {
                         let f = workspace(editor).active_file().expect("active");
-                        let args = json!({"path": path, "query": text, "case_sensitive": f.find.case_sensitive, "whole_word": f.find.whole_word});
+                        let args = json!({"path": path, "query": text, "case_sensitive": f.find.search.case_sensitive, "whole_word": f.find.search.whole_word});
                         perform(editor, req("code.find", args));
                     }
                     self.want_field = Some(Field::Find);
@@ -1073,7 +1079,7 @@ impl CodePanels {
                 Some(Field::Replace) => {
                     let ws = workspace(editor);
                     if let Some(f) = ws.active_file() {
-                        let args = json!({"path": ws.relative(&f.path), "query": f.find.query, "replace": text});
+                        let args = json!({"path": ws.relative(&f.path), "query": f.find.search.query, "replace": text});
                         perform(editor, req("code.find", args));
                     }
                     self.want_field = Some(Field::Replace);
@@ -1083,7 +1089,7 @@ impl CodePanels {
                     if let Ok(n) = text.trim().parse::<usize>() {
                         let ws = workspace(editor);
                         if let Some(i) = ws.active {
-                            ws.edit(i, CodeCommand::GoToLine { line: n });
+                            ws.edit(i, TextCommand::GoToLine { line: n });
                         }
                         ws.goto_open = false;
                         ws.touch();
@@ -1155,9 +1161,9 @@ impl CodePanels {
         let (cw, ch) = self.cell;
         let ws = workspace(editor);
         let f = ws.active_file()?;
-        let gutter = gutter_cols(f.buffer.line_count()) as f32 * cw;
+        let gutter = gutter_cols(f.document().line_count()) as f32 * cw;
         let line = (f.scroll_line.floor() + ((p.y - rect.y) / ch).floor()).max(0.0) as usize;
-        let line = line.min(f.buffer.line_count() - 1);
+        let line = line.min(f.document().line_count() - 1);
         let x = ((p.x - rect.x - gutter) / cw + f.scroll_col)
             .round()
             .max(0.0) as usize;
@@ -1165,17 +1171,19 @@ impl CodePanels {
     }
 
     #[cfg(feature = "terminal")]
-    fn term_cell(&self, p: Vec2) -> Option<(usize, usize)> {
+    fn term_cell(&self, p: Vec2) -> Option<(usize, f32)> {
         let rect = self.term_rect?;
         let (cw, ch) = self.cell;
         Some((
             ((p.y - rect.y - 4.0) / ch).floor().max(0.0) as usize,
-            ((p.x - rect.x - 6.0) / cw).floor().max(0.0) as usize,
+            ((p.x - rect.x - 6.0) / cw).max(0.0),
         ))
     }
 
     /// Pointer input in the text areas (from the frame's events).
     pub fn pointer(&mut self, editor: &mut Editor, ui: &Ui, events: &[UiEvent]) {
+        #[cfg(feature = "terminal")]
+        use quasar_terminal::{Pointer, PointerKind};
         use quasar_ui::viewport::{ViewportEvent, viewport_events};
         if let Some(node) = self.parts.code {
             let origin = node_rect(ui, node)
@@ -1200,7 +1208,7 @@ impl CodePanels {
                         if let Some(i) = ws.active {
                             ws.edit(
                                 i,
-                                CodeCommand::Click {
+                                TextCommand::Click {
                                     line,
                                     col,
                                     clicks,
@@ -1210,9 +1218,8 @@ impl CodePanels {
                             );
                             if (modifiers.control || modifiers.super_key) && clicks == 1 {
                                 crate::code::lsp::ensure(ws);
-                                let file = ws.files[i].clone();
                                 if let Some(lsp) = ws.lsp.as_mut() {
-                                    lsp.definition(&file);
+                                    lsp.definition(&ws.files[i]);
                                 }
                             }
                         }
@@ -1229,7 +1236,7 @@ impl CodePanels {
                         };
                         let ws = workspace(editor);
                         if let Some(i) = ws.active {
-                            ws.edit(i, CodeCommand::Drag { line, col });
+                            ws.edit(i, TextCommand::Drag { line, col });
                         }
                     }
                     ViewportEvent::Scrolled {
@@ -1242,7 +1249,7 @@ impl CodePanels {
                             } else {
                                 (-delta.y * 3.0, -delta.x * 6.0)
                             };
-                            ws.files[i].run(CodeCommand::Scroll { lines, cols });
+                            ws.files[i].run(ViewCommand::Scroll { lines, cols });
                             ws.hover = None;
                             ws.touch();
                         }
@@ -1256,58 +1263,103 @@ impl CodePanels {
             let origin = node_rect(ui, node)
                 .map(|r| Vec2::new(r.x, r.y))
                 .unwrap_or(Vec2::ZERO);
-            let cells: Vec<(ViewportEvent, Option<(usize, usize)>)> = viewport_events(events, node)
-                .into_iter()
-                .map(|e| {
-                    let pos = match e {
-                        ViewportEvent::Pressed { position, .. }
-                        | ViewportEvent::Dragged { position, .. }
-                        | ViewportEvent::Released { position, .. }
-                        | ViewportEvent::Scrolled { position, .. } => position,
-                    };
-                    (e, self.term_cell(origin + pos))
-                })
-                .collect();
-            let terms = crate::terminal::terminals(editor);
-            for (e, cell) in cells {
-                let Some(t) = terms.active_mut() else { break };
-                match (e, cell) {
-                    (
-                        ViewportEvent::Pressed {
-                            button: quasar_ui::PointerButton::Primary,
-                            clicks,
-                            ..
+            for e in viewport_events(events, node) {
+                let (position, modifiers, button, kind) = match e {
+                    ViewportEvent::Pressed {
+                        button,
+                        position,
+                        modifiers,
+                        ..
+                    } => (position, modifiers, button, PointerKind::Press),
+                    ViewportEvent::Dragged {
+                        button,
+                        position,
+                        modifiers,
+                        ..
+                    } => (position, modifiers, button, PointerKind::Drag),
+                    ViewportEvent::Released {
+                        button,
+                        position,
+                        modifiers,
+                    } => (position, modifiers, button, PointerKind::Release),
+                    ViewportEvent::Scrolled {
+                        delta,
+                        position,
+                        modifiers,
+                    } => (
+                        position,
+                        modifiers,
+                        quasar_ui::PointerButton::Primary,
+                        if delta.y > 0.0 {
+                            PointerKind::WheelUp
+                        } else {
+                            PointerKind::WheelDown
                         },
-                        Some((l, c)),
-                    ) => {
-                        self.focus = KeyFocus::Terminal;
-                        t.select_start(l, c, clicks);
-                    }
-                    (
-                        ViewportEvent::Pressed {
-                            button: quasar_ui::PointerButton::Middle,
-                            ..
-                        },
-                        _,
-                    ) => {
+                    ),
+                };
+                let Some((line, col)) = self.term_cell(origin + position) else {
+                    continue;
+                };
+                let Some(t) = crate::terminal::terminals(editor).active_mut() else {
+                    break;
+                };
+                if kind == PointerKind::Press {
+                    self.focus = KeyFocus::Terminal;
+                }
+                // A program that asked for the mouse gets it, unless Shift
+                // is held or a selection is being made.
+                let event = Pointer {
+                    kind,
+                    button: match button {
+                        quasar_ui::PointerButton::Secondary => 2,
+                        quasar_ui::PointerButton::Middle => 1,
+                        _ => 0,
+                    },
+                    line,
+                    col: col as usize,
+                    ctrl: modifiers.control,
+                    shift: modifiers.shift,
+                    alt: modifiers.alt,
+                };
+                if !t.is_selecting() && t.pointer(event).unwrap_or(false) {
+                    continue;
+                }
+                match e {
+                    ViewportEvent::Pressed {
+                        button: quasar_ui::PointerButton::Primary,
+                        clicks,
+                        ..
+                    } => t.select_start(line, col, clicks),
+                    ViewportEvent::Pressed {
+                        button: quasar_ui::PointerButton::Middle,
+                        ..
+                    } => {
                         if let Some(text) = self.clipboard_get() {
-                            t.paste(&text);
+                            self.report(t.paste(&text));
                         }
                     }
-                    (ViewportEvent::Dragged { .. }, Some((l, c))) => t.select_to(l, c),
-                    (ViewportEvent::Released { .. }, _) => {
+                    ViewportEvent::Dragged { .. } => t.select_to(line, col),
+                    ViewportEvent::Released { .. } if t.is_selecting() => {
                         t.select_end();
-                        if let Some(text) = t.selected_text().filter(|s| !s.is_empty()) {
+                        if let Some(text) = t.selected_text() {
                             // Copy on select, as terminals do.
                             self.clipboard_set(text);
                         }
                     }
-                    (ViewportEvent::Scrolled { delta, .. }, _) => {
-                        t.scroll((delta.y * 3.0).round() as i32)
+                    ViewportEvent::Scrolled { delta, .. } => {
+                        t.scroll((delta.y * 3.0).round() as i32);
                     }
                     _ => {}
                 }
             }
+        }
+    }
+
+    /// Shows why something could not be sent to a terminal.
+    #[cfg(feature = "terminal")]
+    fn report<T>(&mut self, sent: std::io::Result<T>) {
+        if let Err(e) = sent {
+            self.status = Some(e.to_string());
         }
     }
 
@@ -1337,11 +1389,10 @@ impl CodePanels {
         if let Some(rect) = self.code_rect
             && let Some(f) = ws.active_file_mut()
         {
-            let gutter = gutter_cols(f.buffer.line_count()) as f32 * cw;
-            f.view_lines = ((rect.height / ch).floor() as usize)
-                .saturating_sub(1)
-                .max(1);
-            f.view_cols = (((rect.width - gutter) / cw).floor() as usize).max(4);
+            let gutter = gutter_cols(f.document().line_count()) as f32 * cw;
+            let lines = ((rect.height / ch).floor() as usize).saturating_sub(1);
+            let cols = ((rect.width - gutter) / cw).floor() as usize;
+            f.set_view(lines.max(1), cols.max(4));
         }
         // Hover after the pointer rests on code for 0.6 s (in the window
         // that shows the code: another window leaves it alone).
@@ -1360,7 +1411,7 @@ impl CodePanels {
                                 // (what the person wants to read there).
                                 let problem = ws.active.and_then(|i| {
                                     let f = &ws.files[i];
-                                    (col < f.buffer.line_len(line).max(1))
+                                    (col < f.document().line_len(line).max(1))
                                         .then(|| diagnostics_at(&f.diagnostics, at))
                                         .flatten()
                                 });
@@ -1372,7 +1423,7 @@ impl CodePanels {
                                 } else if let (Some(i), Some(lsp)) = (ws.active, ws.lsp.as_mut()) {
                                     let file = &ws.files[i];
                                     // Only over words, not past the line's end.
-                                    if col < file.buffer.line_len(line) {
+                                    if col < file.document().line_len(line) {
                                         lsp.hover(file, at);
                                         self.pointer_hover = true;
                                     }
@@ -1420,7 +1471,7 @@ impl CodePanels {
                     .or_else(|| std::env::current_dir().ok())
                     .unwrap_or_default();
                 let terms = crate::terminal::terminals(editor);
-                if let Err(e) = terms.open(&root, None) {
+                if let Err(e) = terms.open(&root, Vec::new()) {
                     self.status = Some(e);
                 }
             }
@@ -1478,8 +1529,8 @@ impl CodePanels {
                 }
             }
             "ctrl+shift+v" | "shift+insert" => {
-                if let (Some(text), Some(t)) = (self.clipboard_get(), terms.active()) {
-                    t.paste(&text);
+                if let (Some(text), Some(t)) = (self.clipboard_get(), terms.active_mut()) {
+                    self.report(t.paste(&text));
                 }
             }
             "ctrl+shift+t" => perform(editor, req("terminal.new", json!({}))),
@@ -1497,12 +1548,7 @@ impl CodePanels {
             }
             _ => {
                 if let Some(t) = terms.active_mut() {
-                    t.clear_selection();
-                    let mut k = k.clone();
-                    if k.key == "space" && k.text.is_none() {
-                        k.text = Some(" ".into());
-                    }
-                    t.key(&k);
+                    self.report(t.key(&crate::terminal::key(k)));
                 }
             }
         }
@@ -1532,7 +1578,7 @@ impl CodePanels {
         if let Some(c) = &ws.completion {
             let typed = {
                 let f = &ws.files[i];
-                f.buffer.slice(c.start..f.primary().head)
+                f.document().slice(c.start..f.primary().head)
             };
             let n = c.filtered(&typed).len();
             match chord.as_str() {
@@ -1556,30 +1602,7 @@ impl CodePanels {
                     let start = c.start;
                     ws.completion = None;
                     if let Some(item) = item {
-                        let text = if item.insert.is_empty() {
-                            item.label.clone()
-                        } else {
-                            item.insert.clone()
-                        };
-                        let f = &mut ws.files[i];
-                        let head = f.primary().head;
-                        let (a, b) = (f.buffer.pos(start), f.buffer.pos(head));
-                        ws.edit(
-                            i,
-                            CodeCommand::Replace {
-                                edits: vec![crate::code::view::ReplaceEdit {
-                                    start: a,
-                                    end: b,
-                                    text: text.clone(),
-                                }],
-                            },
-                        );
-                        // Put the cursor inside a trailing `()`.
-                        let f = &mut ws.files[i];
-                        let end = f.buffer.offset(a) + text.chars().count();
-                        let inside = if text.ends_with("()") { end - 1 } else { end };
-                        f.selections = vec![crate::code::view::Selection::caret(inside)];
-                        ws.touch();
+                        crate::code::lsp::accept(ws, i, &item, start);
                     }
                     return;
                 }
@@ -1601,13 +1624,13 @@ impl CodePanels {
             })
             .flatten();
         if let Some(text) = typed_text {
-            ws.edit(i, CodeCommand::Type { text: text.clone() });
+            ws.edit(i, TextCommand::Type { text: text.clone() });
             // Completion: refilter while open; ask after `.`, `::` or the
             // second letter of a word.
             let f = &ws.files[i];
             let head = f.primary().head;
-            let word = f.word_at(head);
-            let prev2 = f.buffer.slice(head.saturating_sub(2)..head);
+            let (_, word) = f.typed_word();
+            let after_path = f.document().slice(head.saturating_sub(2)..head) == "::";
             if let Some(c) = &ws.completion {
                 if head < c.start || !text.chars().all(|c| c.is_alphanumeric() || c == '_') {
                     ws.completion = None;
@@ -1617,35 +1640,32 @@ impl CodePanels {
                 }
             }
             if ws.completion.is_none()
-                && f.selections.len() == 1
+                && f.selections().len() == 1
                 && (text == "."
-                    || prev2 == "::"
-                    || (word.len() == 2
-                        && word.end == head
+                    || after_path
+                    || (word.chars().count() == 2
                         && text.chars().all(|c| c.is_alphanumeric() || c == '_')))
+                && let Some(lsp) = ws.lsp.as_mut()
             {
-                let file = f.clone();
-                if let Some(lsp) = ws.lsp.as_mut() {
-                    lsp.complete(&file);
-                }
+                lsp.complete(&ws.files[i]);
             }
             return;
         }
-        let cmd = |c: CodeCommand| Some(c);
+        let cmd = |c: TextCommand| Some(c);
         let mv = |motion: Motion| {
-            Some(CodeCommand::Move {
+            Some(TextCommand::Move {
                 motion,
                 select: k.shift,
             })
         };
         let command = match chord.as_str() {
-            "enter" | "shift+enter" => cmd(CodeCommand::Newline),
-            "backspace" | "shift+backspace" => cmd(CodeCommand::Backspace),
-            "ctrl+backspace" => cmd(CodeCommand::DeleteWordLeft),
-            "delete" => cmd(CodeCommand::Delete),
-            "ctrl+delete" => cmd(CodeCommand::DeleteWordRight),
-            "tab" => cmd(CodeCommand::Indent),
-            "shift+tab" => cmd(CodeCommand::Outdent),
+            "enter" | "shift+enter" => cmd(TextCommand::Newline),
+            "backspace" | "shift+backspace" => cmd(TextCommand::Backspace),
+            "ctrl+backspace" => cmd(TextCommand::DeleteWordLeft),
+            "delete" => cmd(TextCommand::Delete),
+            "ctrl+delete" => cmd(TextCommand::DeleteWordRight),
+            "tab" => cmd(TextCommand::Indent),
+            "shift+tab" => cmd(TextCommand::Outdent),
             "left" | "shift+left" => mv(Motion::Left),
             "right" | "shift+right" => mv(Motion::Right),
             "up" | "shift+up" => mv(Motion::Up),
@@ -1659,24 +1679,24 @@ impl CodePanels {
             "pageup" | "shift+pageup" => mv(Motion::PageUp),
             "pagedown" | "shift+pagedown" => mv(Motion::PageDown),
             "ctrl+shift+\\" | "ctrl+m" => mv(Motion::MatchingBracket),
-            "alt+up" => cmd(CodeCommand::MoveLines { down: false }),
-            "alt+down" => cmd(CodeCommand::MoveLines { down: true }),
-            "ctrl+alt+up" => cmd(CodeCommand::AddCursor { down: false }),
-            "ctrl+alt+down" => cmd(CodeCommand::AddCursor { down: true }),
-            "ctrl+a" => cmd(CodeCommand::SelectAll),
-            "ctrl+l" => cmd(CodeCommand::SelectLine),
-            "ctrl+d" => cmd(CodeCommand::AddNextOccurrence),
-            "ctrl+/" | "ctrl+shift+/" => cmd(CodeCommand::ToggleComment),
-            "ctrl+shift+d" | "alt+shift+down" => cmd(CodeCommand::DuplicateLines),
-            "ctrl+shift+k" => cmd(CodeCommand::DeleteLines),
-            "ctrl+z" => cmd(CodeCommand::Undo),
-            "ctrl+shift+z" | "ctrl+y" => cmd(CodeCommand::Redo),
+            "alt+up" => cmd(TextCommand::MoveLines { down: false }),
+            "alt+down" => cmd(TextCommand::MoveLines { down: true }),
+            "ctrl+alt+up" => cmd(TextCommand::AddCursor { down: false }),
+            "ctrl+alt+down" => cmd(TextCommand::AddCursor { down: true }),
+            "ctrl+a" => cmd(TextCommand::SelectAll),
+            "ctrl+l" => cmd(TextCommand::SelectLine),
+            "ctrl+d" => cmd(TextCommand::AddNextOccurrence),
+            "ctrl+/" | "ctrl+shift+/" => cmd(TextCommand::ToggleComment),
+            "ctrl+shift+d" | "alt+shift+down" => cmd(TextCommand::DuplicateLines),
+            "ctrl+shift+k" => cmd(TextCommand::DeleteLines),
+            "ctrl+z" => cmd(TextCommand::Undo),
+            "ctrl+shift+z" | "ctrl+y" => cmd(TextCommand::Redo),
             "escape" => {
                 ws.hover = None;
                 ws.find_open = false;
                 ws.goto_open = false;
                 self.rename_open = false;
-                cmd(CodeCommand::Collapse)
+                cmd(TextCommand::Collapse)
             }
             _ => None,
         };
@@ -1731,7 +1751,7 @@ impl CodePanels {
             "ctrl+f" | "ctrl+h" => {
                 let sel = ws.files[i].selected_text();
                 if !sel.is_empty() && !sel.contains('\n') {
-                    ws.files[i].find.query = sel;
+                    ws.files[i].find.search.query = sel;
                 }
                 perform(
                     editor,
@@ -1744,8 +1764,8 @@ impl CodePanels {
             }
             "f3" | "shift+f3" => {
                 let f = &ws.files[i];
-                let args = json!({"path": path, "query": f.find.query, "backward": k.shift, "case_sensitive": f.find.case_sensitive, "whole_word": f.find.whole_word});
-                if !f.find.query.is_empty() {
+                let args = json!({"path": path, "query": f.find.search.query, "backward": k.shift, "case_sensitive": f.find.search.case_sensitive, "whole_word": f.find.search.whole_word});
+                if !f.find.search.query.is_empty() {
                     perform(editor, req("code.find", args));
                 }
             }
@@ -1768,17 +1788,14 @@ impl CodePanels {
             }
             "ctrl+space" => {
                 crate::code::lsp::ensure(ws);
-                let file = ws.files[i].clone();
                 match ws.lsp.as_mut() {
-                    Some(lsp) => {
-                        lsp.complete(&file);
-                    }
+                    Some(lsp) => lsp.complete(&ws.files[i]),
                     None => self.status = Some(ws.lsp_status.clone()),
                 }
             }
             "ctrl+k" => {
                 self.pointer_hover = false;
-                let file = ws.files[i].clone();
+                let file = &ws.files[i];
                 if let Some(text) = diagnostics_at(&file.diagnostics, file.cursor()) {
                     ws.hover = Some(crate::code::workspace::HoverInfo {
                         at: file.cursor(),
@@ -1788,14 +1805,13 @@ impl CodePanels {
                     return;
                 }
                 if let Some(lsp) = ws.lsp.as_mut() {
-                    lsp.hover(&file, file.cursor());
+                    lsp.hover(file, file.cursor());
                 }
             }
             "f12" => perform(editor, req("code.definition", json!({"wait": false}))),
             "shift+f12" => {
-                let file = ws.files[i].clone();
                 if let Some(lsp) = ws.lsp.as_mut() {
-                    lsp.references(&file);
+                    lsp.references(&ws.files[i]);
                 }
             }
             "f2" => {
@@ -1854,7 +1870,7 @@ impl CodePanels {
             self.paint_status(&mut out, ws, rect, &c);
             return out;
         };
-        let lines = f.buffer.line_count();
+        let lines = f.document().line_count();
         let gcols = gutter_cols(lines);
         let gutter = gcols as f32 * cw;
         out.push(CellPaint::Rect {
@@ -1866,9 +1882,6 @@ impl CodePanels {
         let last = (first + rows).min(lines);
         let x0 = rect.x + gutter - f.scroll_col * cw;
         let focused = self.focus == KeyFocus::Code;
-        // Lexes only up to the last visible line.
-        let mut highlight = f.highlight.clone();
-        highlight.ensure(f.buffer.lines(), last);
         let primary = f.cursor();
         let y_of = |l: usize| rect.y + (l - first) as f32 * ch;
         let col_x = |l: usize, col: usize| x0 + f.display_col(Pos::new(l, col)) as f32 * cw;
@@ -1880,9 +1893,10 @@ impl CodePanels {
             });
         }
         // Find matches on screen.
-        if ws.find_open && !f.find.query.is_empty() {
-            for m in f.find_matches() {
-                let (a, b) = (f.buffer.pos(m.start), f.buffer.pos(m.end));
+        if ws.find_open {
+            let shown = f.document().line_start(first)..f.document().line_start(last);
+            for m in f.find_matches_in(shown) {
+                let (a, b) = (f.document().pos(m.start), f.document().pos(m.end));
                 if a.line >= first && a.line < last && a.line == b.line {
                     out.push(CellPaint::Rect {
                         rect: [
@@ -1897,12 +1911,12 @@ impl CodePanels {
             }
         }
         // Selections.
-        for s in &f.selections {
+        for s in f.selections() {
             if s.is_empty() {
                 continue;
             }
             let r = s.range();
-            let (a, b) = (f.buffer.pos(r.start), f.buffer.pos(r.end));
+            let (a, b) = (f.document().pos(r.start), f.document().pos(r.end));
             for l in a.line.max(first)..=b.line.min(last.saturating_sub(1)) {
                 if l < first || l >= last {
                     continue;
@@ -1911,7 +1925,7 @@ impl CodePanels {
                 let to = if l == b.line {
                     col_x(l, b.col)
                 } else {
-                    col_x(l, f.buffer.line_len(l)) + cw * 0.5
+                    col_x(l, f.document().line_len(l)) + cw * 0.5
                 };
                 out.push(CellPaint::Rect {
                     rect: [
@@ -1925,9 +1939,9 @@ impl CodePanels {
             }
         }
         // Matching brackets.
-        if let Some((a, b)) = f.matching_bracket(f.primary().head) {
+        if let Some((a, b)) = f.matching_bracket() {
             for o in [a, b] {
-                let p = f.buffer.pos(o);
+                let p = f.document().pos(o);
                 if p.line >= first && p.line < last {
                     out.push(CellPaint::Rect {
                         rect: [col_x(p.line, p.col), y_of(p.line), cw, ch],
@@ -1941,27 +1955,26 @@ impl CodePanels {
         let skip = f.scroll_col.floor() as usize;
         for l in first..last {
             let y = y_of(l);
-            let line = f.buffer.line(l);
-            // Expand tabs, keeping columns.
-            let mut cols: Vec<(char, usize)> = Vec::with_capacity(line.len());
-            let mut dc = 0;
-            for (i, ch_) in line.chars().enumerate() {
-                if ch_ == '\t' {
-                    let n = crate::code::view::INDENT - dc % crate::code::view::INDENT;
-                    for _ in 0..n {
-                        cols.push((' ', i));
-                    }
-                    dc += n;
-                } else {
-                    cols.push((ch_, i));
-                    dc += 1;
+            let line = f.document().line(l);
+            // One entry per screen column, with the byte its character
+            // starts at; a tab or a wide character leaves blanks after it.
+            let mut cols: Vec<(char, usize)> = Vec::new();
+            for (at, chr) in line.char_indices() {
+                if cols.len() >= skip + max_cols {
+                    break;
+                }
+                let width = grapheme_width(chr.encode_utf8(&mut [0; 4]), cols.len(), f.tab_width());
+                if width > 0 {
+                    cols.push((if chr == '\t' { ' ' } else { chr }, at));
+                    cols.extend(std::iter::repeat_n((' ', at), width - 1));
                 }
             }
-            let spans = highlight.spans(l);
-            let token_at = |col: usize| {
+            let spans = f.highlights().line(l).unwrap_or_default();
+            let token_at = |byte: usize| {
+                let i = spans.partition_point(|s| s.end as usize <= byte);
                 spans
-                    .iter()
-                    .find(|s| s.cols.contains(&col))
+                    .get(i)
+                    .filter(|s| s.start as usize <= byte)
                     .map_or(Token::Plain, |s| s.token)
             };
             let mut run = String::new();
@@ -2000,7 +2013,7 @@ impl CodePanels {
                 let mut to = if l == d.end.line {
                     col_x(l, d.end.col)
                 } else {
-                    col_x(l, f.buffer.line_len(l))
+                    col_x(l, f.document().line_len(l))
                 };
                 if to <= from {
                     to = from + cw;
@@ -2033,8 +2046,8 @@ impl CodePanels {
             text(&mut out, rect.x + cw, y_of(l), n, color);
         }
         // Cursors.
-        for s in &f.selections {
-            let p = f.buffer.pos(s.head);
+        for s in f.selections() {
+            let p = f.document().pos(s.head);
             if p.line >= first && p.line < last {
                 let x = col_x(p.line, p.col);
                 if x >= rect.x + gutter - 1.0 {
@@ -2080,7 +2093,7 @@ impl CodePanels {
         }
         if let Some(comp) = &ws.completion {
             let head = f.primary().head;
-            let typed = f.buffer.slice(comp.start.min(head)..head);
+            let typed = f.document().slice(comp.start.min(head)..head);
             let items = comp.filtered(&typed);
             if !items.is_empty() {
                 let shown = items.len().min(10);
@@ -2095,7 +2108,7 @@ impl CodePanels {
                     .unwrap_or(4)
                     .min(40);
                 let width = (label_w + 34) as f32 * cw;
-                let at = f.buffer.pos(comp.start.min(head));
+                let at = f.document().pos(comp.start.min(head));
                 let x = col_x(at.line, at.col)
                     .min(rect.x + rect.width - width)
                     .max(rect.x);
@@ -2162,15 +2175,18 @@ impl CodePanels {
         if let Some(f) = ws.active_file() {
             let p = f.cursor();
             parts.push(format!("Ln {}, Col {}", p.line + 1, p.col + 1));
-            if f.selections.len() > 1 {
-                parts.push(format!("{} cursors", f.selections.len()));
+            if f.selections().len() > 1 {
+                parts.push(format!("{} cursors", f.selections().len()));
             }
-            let sel: usize = f.selections.iter().map(|s| s.range().len()).sum();
+            let rope = f.document().rope();
+            let chars =
+                |r: std::ops::Range<usize>| rope.byte_to_char(r.end) - rope.byte_to_char(r.start);
+            let sel: usize = f.selections().iter().map(|s| chars(s.range())).sum();
             if sel > 0 {
                 parts.push(format!("{sel} selected"));
             }
             parts.push(f.language().name().to_owned());
-            if f.buffer.is_dirty() {
+            if f.is_dirty() {
                 parts.push("unsaved".into());
             }
         }
@@ -2178,14 +2194,9 @@ impl CodePanels {
         let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
         parts.push(format!("{}, {}", plural(e, "error"), plural(w, "warning")));
         match &ws.lsp {
-            Some(l) if !l.is_ready() || !l.progress.is_empty() => parts.push(format!(
-                "rust-analyzer: {}",
-                if l.progress.is_empty() {
-                    "starting"
-                } else {
-                    &l.progress
-                }
-            )),
+            Some(l) if !l.client.status().is_empty() => {
+                parts.push(format!("rust-analyzer: {}", l.client.status()));
+            }
             Some(_) => parts.push("rust-analyzer".into()),
             None if !ws.lsp_status.is_empty() => parts.push(ws.lsp_status.clone()),
             None => {}
@@ -2209,11 +2220,14 @@ impl CodePanels {
     /// What the terminal area draws.
     #[cfg(feature = "terminal")]
     pub fn paint_term(&self, editor: &Editor, rect: quasar_ui::Rect) -> Vec<CellPaint> {
-        use crate::terminal::{BACKGROUND, Terminals};
+        use crate::terminal::Terminals;
+        use quasar_terminal::{CursorShape, TermCell};
         let (cw, ch) = self.cell;
+        let opaque = |[r, g, b]: [u8; 3]| [r, g, b, 255];
+        let background = opaque(quasar_terminal::Palette::default().background);
         let mut out = vec![CellPaint::Rect {
             rect: [rect.x, rect.y, rect.width, rect.height],
-            color: BACKGROUND,
+            color: background,
         }];
         let Some(t) = editor.extension::<Terminals>().and_then(Terminals::active) else {
             return out;
@@ -2229,12 +2243,13 @@ impl CodePanels {
             // Backgrounds in runs.
             let mut k = 0;
             while k < cells.len() {
-                let bg = if cells[k].selected { sel } else { cells[k].bg };
+                let shade = |c: &TermCell| if c.selected { sel } else { opaque(c.bg) };
+                let bg = shade(&cells[k]);
                 let mut e = k + 1;
-                while e < cells.len() && (if cells[e].selected { sel } else { cells[e].bg }) == bg {
+                while e < cells.len() && shade(&cells[e]) == bg {
                     e += 1;
                 }
-                if bg != BACKGROUND {
+                if bg != background {
                     out.push(CellPaint::Rect {
                         rect: [x0 + k as f32 * cw, y, (e - k) as f32 * cw, ch],
                         color: bg,
@@ -2257,7 +2272,7 @@ impl CodePanels {
                     out.push(CellPaint::Text {
                         at: [x0 + k as f32 * cw, y],
                         text: trimmed.to_owned(),
-                        color: fg,
+                        color: opaque(fg),
                         bold,
                     });
                 }
@@ -2265,7 +2280,7 @@ impl CodePanels {
                     if cell.underline {
                         out.push(CellPaint::Rect {
                             rect: [x0 + (k + j) as f32 * cw, y + ch - 2.0, cw, 1.0],
-                            color: fg,
+                            color: opaque(fg),
                         });
                     }
                 }
@@ -2274,7 +2289,22 @@ impl CodePanels {
         }
         if let Some((l, c)) = view.cursor {
             let (x, y) = (x0 + c as f32 * cw, y0 + l as f32 * ch);
-            if self.focus == KeyFocus::Terminal {
+            let focused = self.focus == KeyFocus::Terminal;
+            if focused
+                && matches!(
+                    view.cursor_shape,
+                    CursorShape::Beam | CursorShape::Underline
+                )
+            {
+                out.push(CellPaint::Rect {
+                    rect: if view.cursor_shape == CursorShape::Beam {
+                        [x, y, 2.0, ch]
+                    } else {
+                        [x, y + ch - 2.0, cw, 2.0]
+                    },
+                    color: [214, 219, 228, 200],
+                });
+            } else if focused && view.cursor_shape == CursorShape::Block {
                 out.push(CellPaint::Rect {
                     rect: [x, y, cw, ch],
                     color: [214, 219, 228, 200],
@@ -2285,7 +2315,7 @@ impl CodePanels {
                     out.push(CellPaint::Text {
                         at: [x, y],
                         text: cell.c.to_string(),
-                        color: BACKGROUND,
+                        color: background,
                         bold: cell.bold,
                     });
                 }
@@ -2339,7 +2369,11 @@ fn wrap(line: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = line;
     while rest.chars().count() > width {
-        let cut = char_slice(rest, 0, width);
+        let end = rest
+            .char_indices()
+            .nth(width)
+            .map_or(rest.len(), |(i, _)| i);
+        let cut = &rest[..end];
         // Cut at the last space that fits, or right before one.
         let at = if rest[cut.len()..].starts_with(' ') {
             cut.len()

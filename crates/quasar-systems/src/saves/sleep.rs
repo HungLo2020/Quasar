@@ -5,7 +5,8 @@ use quasar_components::position::{Origins, catch_up};
 use quasar_components::render::Camera;
 use quasar_components::voxel::{VoxelViewer, VoxelWorld};
 use quasar_components::{
-    GlobalTransform, InLevel, KeepsAwake, Level, Persistent, Resting, TileMap, propagate_transforms,
+    GlobalTransform, InLevel, KeepsAwake, Level, Persistent, Resting, TileMap, TileViewer,
+    TileWorld, propagate_transforms,
 };
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
@@ -15,7 +16,8 @@ use quasar_runtime::EngineJobs;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
-/// A cell is a square of the world's plan with sides this long.
+/// A cell is a square of the world's plan with sides this long. The plan of
+/// a level is seen from above, or from the front if there is a tile map in it.
 pub(super) const CELL: f64 = 16.0;
 /// Cells along the sides of a region, which has a file of its own.
 const REGION: i32 = 16;
@@ -66,14 +68,14 @@ impl Region {
         })
     }
 
-    /// How far a point is from it.
-    fn distance(&self, p: DVec3) -> f32 {
+    /// How far a point of the plan is from it.
+    fn distance(&self, p: [f64; 2]) -> f32 {
         let side = CELL * f64::from(REGION);
         let out = |p: f64, at: i32| {
             let low = f64::from(at) * side;
             (low - p).max(p - low - side).max(0.0) as f32
         };
-        out(p.x, self.at[0]).hypot(out(p.z, self.at[1]))
+        out(p[0], self.at[0]).hypot(out(p[1], self.at[1]))
     }
 }
 
@@ -107,17 +109,17 @@ enum File {
 /// What is [`Persistent`] goes to sleep when the ground below it unloads,
 /// and wakes up when that comes back, in this run or after the game was saved
 /// and loaded: it is one record less or more in the save, never two. That is
-/// so in every level with a `VoxelWorld`. For other levels, [`beyond`] says
-/// how far from all viewers things sleep.
+/// so in every level with a `VoxelWorld` or a [`TileWorld`]. For other levels,
+/// [`beyond`] says how far from all viewers things sleep.
 ///
-/// What has a [`KeepsAwake`], a [`VoxelViewer`] or a [`Camera`] on or below
-/// it never sleeps: players, a machine that must go on.
+/// What has a [`KeepsAwake`], a [`VoxelViewer`], a [`TileViewer`] or a
+/// [`Camera`] on or below it never sleeps: players, a machine that must go on.
 ///
 /// [`beyond`]: Self::beyond
 #[derive(Resource)]
 pub struct Sleepers {
-    /// In levels without a block world, what is farther than this from
-    /// every [`VoxelViewer`] and active [`Camera`] sleeps. Nothing does by
+    /// In levels without a block or tile world, what is farther than this
+    /// from every [`VoxelViewer`], [`TileViewer`] and active [`Camera`] sleeps. Nothing does by
     /// default.
     pub beyond: Option<f32>,
     /// At most this many things wake up in one tick.
@@ -360,6 +362,12 @@ pub(super) struct Ground {
     /// By level: whether it has a block world, and one that runs.
     #[cfg(feature = "voxel")]
     voxels: HashMap<InLevel, Vec<(Entity, bool)>>,
+    /// By level: whether it has tile maps, and those that are big worlds,
+    /// each with whether it runs.
+    #[cfg(feature = "tilemap")]
+    tiles: HashMap<InLevel, Vec<(Entity, bool)>>,
+    /// Levels whose plan is seen from the front.
+    flat: HashSet<InLevel>,
     /// Who looks at the level, and how far (0 when a block world knows).
     viewers: HashMap<InLevel, Vec<(DVec3, f32)>>,
     origins: Origins,
@@ -376,10 +384,11 @@ impl Ground {
             &GlobalTransform,
             &InLevel,
             Option<&VoxelViewer>,
+            Option<&TileViewer>,
             Option<&Camera>,
         )>();
-        for (at, level, viewer, camera) in all.iter(world) {
-            if viewer.is_some() || camera.is_some_and(|c| c.active) {
+        for (at, level, viewer, tiles, camera) in all.iter(world) {
+            if viewer.is_some() || tiles.is_some() || camera.is_some_and(|c| c.active) {
                 let sees = viewer.map_or(0.0, |v| v.distance as f32 * CELL as f32);
                 let list = viewers.entry(*level).or_default();
                 list.push((origins.to_world(*level, at.translation()), sees));
@@ -398,12 +407,49 @@ impl Ground {
             }
             voxels
         };
+        let mut flat = world.query_filtered::<&InLevel, With<TileMap>>();
+        let flat = flat.iter(world).copied().collect();
+        #[cfg(feature = "tilemap")]
+        let tiles = {
+            use crate::tilemap::TileWorldState;
+            let mut tiles: HashMap<InLevel, Vec<(Entity, bool)>> = HashMap::new();
+            // Regions are read this long before their ground is there.
+            let mut reach: HashMap<InLevel, f32> = HashMap::new();
+            let mut all = world.query_filtered::<(
+                Entity,
+                &InLevel,
+                &TileMap,
+                &GlobalTransform,
+                Has<TileWorldState>,
+            ), With<TileWorld>>();
+            for (entity, level, map, at, runs) in all.iter(world) {
+                tiles.entry(*level).or_default().push((entity, runs));
+                let tile = map.tile_size * at.0.matrix3.x_axis.length();
+                let widest = reach.entry(*level).or_default();
+                *widest = widest.max(tile);
+            }
+            let mut all = world.query::<(&InLevel, &TileViewer)>();
+            for (level, viewer) in all.iter(world) {
+                let tile = reach.get(level).copied().unwrap_or_default();
+                for other in viewers.get_mut(level).into_iter().flatten() {
+                    // What is loaded goes on to the end of a chunk.
+                    let far = viewer
+                        .range
+                        .saturating_add(quasar_tilemap::CHUNK_SIZE as u32);
+                    other.1 = other.1.max(far as f32 * tile);
+                }
+            }
+            tiles
+        };
         let mut levels = world.query::<(Entity, &Level)>();
         let levels = levels.iter(world);
         let names = levels.map(|(e, l)| (InLevel::new(e), Some(l.name.clone())));
         Self {
             #[cfg(feature = "voxel")]
             voxels,
+            #[cfg(feature = "tilemap")]
+            tiles,
+            flat,
             viewers,
             origins,
             beyond,
@@ -414,7 +460,19 @@ impl Ground {
     /// The cell something is in.
     pub fn cell_of(&self, level: InLevel, at: &GlobalTransform) -> Cell {
         let at = self.origins.to_world(level, at.translation());
-        [at.x, at.z].map(|v| (v / CELL).floor() as i32)
+        self.plan(level, at).map(|v| (v / CELL).floor() as i32)
+    }
+
+    /// Where a point is on the plan of a level.
+    fn plan(&self, level: InLevel, at: DVec3) -> [f64; 2] {
+        [
+            at.x,
+            if self.flat.contains(&level) {
+                at.y
+            } else {
+                at.z
+            },
+        ]
     }
 
     pub fn name(&self, level: InLevel) -> &LevelName {
@@ -425,6 +483,10 @@ impl Ground {
     pub fn is_big(&self, level: InLevel) -> bool {
         #[cfg(feature = "voxel")]
         if self.voxels.contains_key(&level) {
+            return true;
+        }
+        #[cfg(feature = "tilemap")]
+        if self.tiles.contains_key(&level) {
             return true;
         }
         let _ = level;
@@ -444,11 +506,20 @@ impl Ground {
                 let voxels = world.get::<crate::voxel::Voxels>(*entity);
                 let place = world.get::<GlobalTransform>(*entity);
                 voxels.zip(place).is_some_and(|(voxels, place)| {
-                    let at = self.origins.to_local(level, at);
+                    let at = self.origins.to_local(level, DVec3::new(at[0], 0.0, at[1]));
                     let cell = crate::voxel::cell_at(place, at);
                     voxels.loaded_around(cell, 0).0 == 1
                 })
             });
+        }
+        #[cfg(feature = "tilemap")]
+        if let Some(tiles) = self.tiles.get(&level) {
+            if tiles.iter().any(|(_, runs)| !runs) {
+                return !asleep;
+            }
+            return tiles
+                .iter()
+                .any(|(entity, _)| self.has_tiles(world, level, *entity, cell));
         }
         let _ = world;
         let Some(beyond) = self.beyond else {
@@ -458,7 +529,35 @@ impl Ground {
         let viewers = self.viewers.get(&level).into_iter().flatten();
         viewers
             .into_iter()
-            .any(|(eye, _)| flat_distance(*eye, at) <= reach)
+            .any(|(eye, _)| distance(self.plan(level, *eye), at) <= reach)
+    }
+
+    /// Whether all tiles of a cell are loaded. Beside the world, those at its
+    /// edge count.
+    #[cfg(feature = "tilemap")]
+    fn has_tiles(&self, world: &World, level: InLevel, map: Entity, cell: Cell) -> bool {
+        use crate::tilemap::TileGrid;
+        let Ok((map, grid, place)) = world
+            .entity(map)
+            .get_components::<(&TileMap, &TileGrid, &GlobalTransform)>()
+        else {
+            return false;
+        };
+        let corner = |right: f64, up: f64| {
+            let [x, y] =
+                [(cell[0], right), (cell[1], up)].map(|(c, on)| (f64::from(c) + on) * CELL);
+            let at = self.origins.to_local(level, DVec3::new(x, y, 0.0));
+            let (x, y) = grid.tile_at(map, place, at);
+            match grid.size() {
+                Some([w, h]) => (x.clamp(0, w - 1), y.clamp(0, h - 1)),
+                None => (x, y),
+            }
+        };
+        // Not quite the corners, which are of the next cells too.
+        let (a, b) = (corner(0.01, 0.01), corner(0.99, 0.99));
+        let chunk = |v: i32| v.div_euclid(quasar_tilemap::CHUNK_SIZE);
+        let between = |a: i32, b: i32| chunk(a.min(b))..=chunk(a.max(b));
+        between(a.1, b.1).all(|y| between(a.0, b.0).all(|x| grid.has_chunk((x, y))))
     }
 
     /// Whether a cell is among the first that a viewer sees.
@@ -468,26 +567,25 @@ impl Ground {
         let viewers = self.viewers.get(&level).into_iter().flatten();
         viewers
             .into_iter()
-            .any(|(eye, _)| flat_distance(*eye, at) <= reach)
+            .any(|(eye, _)| distance(self.plan(level, *eye), at) <= reach)
     }
 
     /// Whether things in a region may wake up soon.
     fn is_near(&self, level: InLevel, region: &Region) -> bool {
         let more = self.beyond.unwrap_or(0.0);
         let viewers = self.viewers.get(&level).into_iter().flatten();
-        viewers
-            .into_iter()
-            .any(|(eye, sees)| region.distance(*eye) <= sees.max(more) + 4.0 * CELL as f32)
+        viewers.into_iter().any(|(eye, sees)| {
+            region.distance(self.plan(level, *eye)) <= sees.max(more) + 4.0 * CELL as f32
+        })
     }
 }
 
-fn middle_of(cell: Cell) -> DVec3 {
-    let [x, z] = cell.map(|c| (f64::from(c) + 0.5) * CELL);
-    DVec3::new(x, 0.0, z)
+fn middle_of(cell: Cell) -> [f64; 2] {
+    cell.map(|c| (f64::from(c) + 0.5) * CELL)
 }
 
-fn flat_distance(a: DVec3, b: DVec3) -> f32 {
-    (a.x - b.x).hypot(a.z - b.z) as f32
+fn distance(a: [f64; 2], b: [f64; 2]) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1]) as f32
 }
 
 /// Everything that is saved on its own: what is [`Persistent`] and not below
@@ -515,6 +613,7 @@ pub(super) fn sleepless(world: &mut World) -> HashSet<Entity> {
         Or<(
             With<KeepsAwake>,
             With<VoxelViewer>,
+            With<TileViewer>,
             With<Camera>,
             // The ground itself.
             With<VoxelWorld>,

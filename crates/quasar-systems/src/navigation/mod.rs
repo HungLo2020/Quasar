@@ -37,11 +37,15 @@
 //! ```
 
 mod map;
+#[cfg(feature = "physics-2d")]
+mod side;
 mod steer;
 #[cfg(feature = "physics-3d")]
 mod three;
 #[cfg(feature = "physics-2d")]
 mod two;
+#[cfg(feature = "physics-2d")]
+mod walker;
 
 pub use quasar_components::navigation::*;
 
@@ -157,7 +161,16 @@ pub struct Navigation {
     version: u64,
     tick: u64,
     walkers: BTreeMap<Entity, Walker>,
+    /// For agents in worlds seen from the side, by [`side::Able::key`].
+    #[cfg(feature = "physics-2d")]
+    sides: HashMap<[u32; 12], Arc<side::Side>>,
+    #[cfg(feature = "physics-2d")]
+    side_walkers: BTreeMap<Entity, walker::SideWalker>,
     flat: bool,
+    /// How strongly 2D agents are pulled down.
+    pull: f32,
+    /// How many seconds physics moves things at a time.
+    step: f32,
     problems: Vec<String>,
 }
 
@@ -184,8 +197,8 @@ struct Walker {
     driven: bool,
 }
 
-struct Search {
-    job: JobHandle<Option<Route>>,
+struct Search<R = Route> {
+    job: JobHandle<Option<R>>,
     since: u64,
     version: u64,
     goal: Vec3,
@@ -217,6 +230,9 @@ impl Navigation {
     ///
     /// This searches right now. An [`Agent`] with a target searches in the
     /// background.
+    ///
+    /// In a 2D world with gravity this is the way of an agent on foot, and
+    /// the places are those of its feet.
     pub fn find_path(
         &self,
         agent: &Agent,
@@ -225,6 +241,23 @@ impl Navigation {
     ) -> Option<(Vec<Vec3>, bool)> {
         let settings = NavigationSettings::default();
         let fit = fit(agent, [u32::MAX; 2]);
+        #[cfg(feature = "physics-2d")]
+        if self.pull > 0.0 {
+            let able = able(agent, fit, self.pull, self.step);
+            let side = match self.sides.get(&able.key()) {
+                Some(side) => side.clone(),
+                None => {
+                    let ground = self.ground.clone()?;
+                    let strips = side::strips(&*ground, &fit, settings.cell_size);
+                    Arc::new(side::Side::new(ground, able, strips))
+                }
+            };
+            let (from, to) = (from.into().truncate(), to.into().truncate());
+            let route = side.route(from, to, false, settings.search_limit as usize)?;
+            let corners = route.legs.iter().map(|l| l.to);
+            let points = [route.start].into_iter().chain(corners);
+            return Some((points.map(|p| p.extend(0.0)).collect(), route.reached));
+        }
         let map = match self.maps.get(&fit.key()) {
             Some(map) => map.clone(),
             None => Arc::new(Map::new(
@@ -250,6 +283,11 @@ impl Navigation {
             if let Some(route) = &mut walker.route {
                 route.points.iter_mut().for_each(|p| *p -= by);
             }
+        }
+        #[cfg(feature = "physics-2d")]
+        {
+            self.sides.clear();
+            self.side_walkers.values_mut().for_each(|w| w.shift(by));
         }
     }
 
@@ -286,6 +324,10 @@ impl Navigation {
         if let Some((ground, areas)) = changed {
             for map in self.maps.values_mut() {
                 *map = Arc::new(map.renewed(ground.clone(), &areas));
+            }
+            #[cfg(feature = "physics-2d")]
+            for side in self.sides.values_mut() {
+                *side = Arc::new(side.renewed(ground.clone(), &areas));
             }
             self.ground = Some(ground);
             self.version += 1;
@@ -325,6 +367,20 @@ fn cell_size(settings: &NavigationSettings, fit: &Fit) -> f32 {
     }
 }
 
+#[cfg(feature = "physics-2d")]
+fn able(agent: &Agent, fit: Fit, gravity: f32, step: f32) -> side::Able {
+    let or = |v: f32, other: f32| if v.is_finite() { v.max(0.0) } else { other };
+    side::Able {
+        fit,
+        speed: or(agent.speed, 0.0),
+        jump: or(agent.jump, 0.0),
+        gravity,
+        drop: or(agent.max_drop, f32::MAX),
+        climb: or(agent.climb, 0.0),
+        step,
+    }
+}
+
 fn fit(agent: &Agent, layers: [u32; 2]) -> Fit {
     let or = |v: f32, other: f32| if v.is_finite() { v } else { other };
     let radius = or(agent.radius, 0.4).max(0.01);
@@ -347,6 +403,7 @@ fn run(world: &mut World) {
     }
     let dt = world.resource::<Clock>().step_duration().as_secs_f32();
     let settings = *world.resource::<NavigationSettings>();
+    let gravity = world.resource::<PhysicsSettings>().gravity;
     let jobs = world.resource::<EngineJobs>().clone();
     let mut found: BTreeMap<InLevel, Vec<(Entity, Agent)>> = BTreeMap::new();
     let mut agents = world.query::<(Entity, &InLevel, &Agent)>();
@@ -355,6 +412,12 @@ fn run(world: &mut World) {
     }
     let running = running_levels(world);
     world.resource_scope(|world, mut navigation: Mut<Navigation>| {
+        #[cfg(feature = "physics-2d")]
+        let two = world.resource::<Physics>().dimensions() == Dimensions::Two;
+        #[cfg(not(feature = "physics-2d"))]
+        let two = false;
+        let step = crate::physics::step_length(world.resource::<PhysicsSettings>(), dt);
+        let pull = if two { (-gravity.y).max(0.0) } else { 0.0 };
         let navigation = &mut *navigation;
         navigation.others.retain(|level, _| {
             let entity = level.entity();
@@ -367,6 +430,7 @@ fn run(world: &mut World) {
                 _ if found.is_empty() && !navigation.others.contains_key(&level) => continue,
                 _ => navigation.others.entry(level).or_default(),
             };
+            (one.step, one.pull) = (step, pull);
             one.tick(world, level, found, &settings, &jobs, dt);
         }
     });
@@ -402,7 +466,18 @@ impl Navigation {
                 .collect();
             self.maps.retain(|key, _| used.contains(key));
         }
-        let movers = self.movers(world, level, found);
+        #[cfg_attr(not(feature = "physics-2d"), expect(unused_mut))]
+        let mut movers = self.movers(world, level, found);
+        #[cfg(feature = "physics-2d")]
+        {
+            let falls = |m: &Mover| {
+                let character = world.get::<Character>(m.entity);
+                self.pull > 0.0 && character.is_some_and(|c| c.gravity > 0.0)
+            };
+            let (side, rest) = movers.into_iter().partition(falls);
+            self.walk_sides(world, side, settings, jobs, dt);
+            movers = rest;
+        }
         let mut plans: Vec<steer::Plan> = Vec::with_capacity(movers.len());
         let mut maps = Vec::with_capacity(movers.len());
         for mover in &movers {
@@ -692,13 +767,16 @@ fn drive(
     let entity = mover.entity;
     let side_view = map.flat && world.resource::<PhysicsSettings>().gravity.y != 0.0;
     let warn = |falls: bool| {
-        (falls && side_view).then(|| {
-            "2D agents move as seen from above: set the gravity to 0, or the agents' own".to_owned()
-        })
+        (falls && side_view)
+            .then(|| "a 2D agent that falls needs a Character instead of a Body".to_owned())
     };
     if let Some(mut character) = world.get_mut::<Character>(entity) {
         if character.walk != velocity {
             character.walk = velocity;
+        }
+        // What flies goes through platforms.
+        if map.flat && !character.drop {
+            character.drop = true;
         }
         return warn(character.gravity != 0.0);
     }

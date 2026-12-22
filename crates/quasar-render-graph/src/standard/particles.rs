@@ -66,14 +66,14 @@ pub fn extract_particles(
 }
 
 /// Which way is right and up on the screen, in the world.
-struct Facing {
+pub(super) struct Facing {
     right: Vec3,
     up: Vec3,
     forward: Vec3,
 }
 
 impl Facing {
-    fn new(view_projection: Mat4, forward: Vec3) -> Self {
+    pub fn new(view_projection: Mat4, forward: Vec3) -> Self {
         let back = view_projection.inverse();
         let at = |x: f32, y: f32| {
             let p = back * Vec4::new(x, y, 0.5, 1.0);
@@ -88,9 +88,9 @@ impl Facing {
     }
 }
 
-type Shape = (Vec<Vertex>, Vec<[f32; 4]>, Vec<u32>);
+pub(super) type Shape = (Vec<Vertex>, Vec<[f32; 4]>, Vec<u32>);
 
-fn squares(item: &ParticleItem, facing: &Facing, eye: Vec3) -> Shape {
+pub(super) fn squares(item: &ParticleItem, facing: &Facing, eye: Vec3) -> Shape {
     let effect = &item.effect;
     let mut order: Vec<u32> = (0..item.particles.len() as u32).collect();
     if !effect.glow && !effect.flat {

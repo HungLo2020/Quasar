@@ -11,6 +11,7 @@ screenshots; each README lists its options.
 | [Pong](https://github.com/HungLo2020/Quasar/tree/main/examples/pong) | `pong` | The first consumer: 2D draw lists, desktop app, headless CLI, replays, rebindable controls and packaging |
 | [Starfall](https://github.com/HungLo2020/Quasar/tree/main/examples/starfall) | `starfall` | Playable 3D reference game: shared 3D and 2D frame, jobs, assets, audio, replays, config, localised menus with a controls screen, profiling |
 | [Tilequest](https://github.com/HungLo2020/Quasar/tree/main/examples/tilequest) | `tilequest` | Scrolling top-down quest on layered tile maps, collision, replays, indexed retro rendering |
+| [Delve](https://github.com/HungLo2020/Quasar/tree/main/examples/delve) | `delve` | A 2D digging game in a generated world of 8,400 by 2,400 tiles: caves, torches and darkness, water and lava, ladders, and crawlers that find their way to you ([guide](tile-worlds.md)) |
 | [Outpost](https://github.com/HungLo2020/Quasar/tree/main/examples/outpost) | `outpost` | A small 3D building game: gather, craft with an inventory, chest and hotbar, and snap floors, walls and doors together |
 | [Island Chase](https://github.com/HungLo2020/Quasar/tree/main/examples/island-chase) | `island-chase` | Tilequest's island as a scene file: tile map, pathfinding, particles and looks are [components](components.md), and the code has only the rules |
 | [Falling Sand](https://github.com/HungLo2020/Quasar/tree/main/examples/falling-sand) | `falling-sand` | Cellular sand with Rapier 2D obstacles, spatial queries and retro menus |

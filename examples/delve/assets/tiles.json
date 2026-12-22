@@ -1,0 +1,142 @@
+{
+  "terrains": {
+    "grass": {
+      "tileset": "blocks",
+      "tiles": {
+        "layout": "blob",
+        "first": 0
+      },
+      "joins": [
+        "dirt",
+        "stone",
+        "copper",
+        "crystal",
+        "deep",
+        "obsidian"
+      ]
+    },
+    "dirt": {
+      "tileset": "blocks",
+      "tiles": {
+        "layout": "blob",
+        "first": 47
+      },
+      "joins": [
+        "grass",
+        "stone",
+        "copper",
+        "crystal",
+        "deep",
+        "obsidian"
+      ]
+    },
+    "stone": {
+      "tileset": "blocks",
+      "tiles": {
+        "layout": "blob",
+        "first": 94
+      },
+      "joins": [
+        "grass",
+        "dirt",
+        "copper",
+        "crystal",
+        "deep",
+        "obsidian"
+      ]
+    },
+    "copper": {
+      "tileset": "blocks",
+      "tiles": {
+        "layout": "blob",
+        "first": 141
+      },
+      "joins": [
+        "grass",
+        "dirt",
+        "stone",
+        "crystal",
+        "deep",
+        "obsidian"
+      ]
+    },
+    "crystal": {
+      "tileset": "blocks",
+      "tiles": {
+        "layout": "blob",
+        "first": 188
+      },
+      "joins": [
+        "grass",
+        "dirt",
+        "stone",
+        "copper",
+        "deep",
+        "obsidian"
+      ]
+    },
+    "deep": {
+      "tileset": "blocks",
+      "tiles": {
+        "layout": "blob",
+        "first": 235
+      },
+      "joins": [
+        "grass",
+        "dirt",
+        "stone",
+        "copper",
+        "crystal",
+        "obsidian"
+      ]
+    },
+    "obsidian": {
+      "tileset": "blocks",
+      "tiles": {
+        "layout": "blob",
+        "first": 282
+      },
+      "joins": [
+        "grass",
+        "dirt",
+        "stone",
+        "copper",
+        "crystal",
+        "deep"
+      ]
+    },
+    "dirt wall": {
+      "tileset": "walls",
+      "tiles": {
+        "layout": "blob",
+        "first": 0
+      },
+      "joins": [
+        "stone wall",
+        "deep wall"
+      ]
+    },
+    "stone wall": {
+      "tileset": "walls",
+      "tiles": {
+        "layout": "blob",
+        "first": 47
+      },
+      "joins": [
+        "dirt wall",
+        "deep wall"
+      ]
+    },
+    "deep wall": {
+      "tileset": "walls",
+      "tiles": {
+        "layout": "blob",
+        "first": 94
+      },
+      "joins": [
+        "dirt wall",
+        "stone wall"
+      ]
+    }
+  }
+}

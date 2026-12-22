@@ -175,6 +175,15 @@ Batches, change lists and chunks have deterministic binary encodings in
   `FarTerrain::facing` take it, so planets and wall-walking worlds use the
   same stack as flat ones.
 
+### Liquids
+
+Feature `liquid` has water and lava that keep their amount: `LiquidVoxels` lets
+[`quasar-liquid`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-liquid/README.md)
+flow through a channel of a `Volume`, and tells which chunks to draw again.
+`liquid_levels` turns amounts into the heights that `FluidExtractor` draws. The
+rules and the file of kinds are those of
+[2D worlds](tile-worlds.md#water-lava-and-honey).
+
 ## Meshing
 
 | Extractor | Use | Policies |
@@ -570,6 +579,7 @@ lit identically. `OverlayBox` draws selection outlines and ghost previews.
   and camera follow the local up over the edges between faces.
 - `cargo run --release -p quasar-voxel --example voxel_benchmark -- --check`
 - `cargo run --release -p quasar-voxel --example propagation_benchmark -- --check`
+- `cargo run --release -p quasar-voxel --features liquid --example liquid_benchmark -- --check`
 - `cargo run --release -p quasar-voxel-mesh --example mesh_benchmark -- --check`
 - `cargo run --release -p quasar-render-voxel --example render_benchmark -- --check`
   (needs a GPU)

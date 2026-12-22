@@ -1,0 +1,16 @@
+[package]
+name = "delve"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A small 2D digging game: a big generated world, light and darkness, water and lava, ladders, and creatures that find their way to you"
+
+[dependencies]
+quasar = { path = "../../crates/quasar", default-features = false, features = ["desktop", "multi_threaded", "core", "components", "math", "scene", "input", "tilemap", "physics-2d", "navigation", "game-ui", "render", "png", "vulkan"] }
+serde.workspace = true
+
+[dev-dependencies]
+quasar = { path = "../../crates/quasar", default-features = false, features = ["test"] }
+tempfile.workspace = true

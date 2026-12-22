@@ -130,15 +130,26 @@ impl CellStore for MemoryStore {
 }
 
 /// A directory store: `<root>/<level>/<x>.<y>.<z>.cell`, written atomically
-/// (temporary file, then rename).
+/// (temporary file, then rename). [`with_extension`](Self::with_extension)
+/// names the files after what is in them, such as `json`.
 #[derive(Debug, Clone)]
 pub struct DirStore {
     root: PathBuf,
+    extension: String,
 }
 
 impl DirStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            extension: "cell".into(),
+        }
+    }
+
+    /// Ends the cells' file names with `.extension` instead of `.cell`.
+    pub fn with_extension(mut self, extension: &str) -> Self {
+        self.extension = extension.into();
+        self
     }
 
     pub fn root(&self) -> &Path {
@@ -159,14 +170,15 @@ impl DirStore {
     }
 
     fn path(&self, level: &str, cell: Cell) -> Result<PathBuf, StoreError> {
-        Ok(self
-            .level_dir(level)?
-            .join(format!("{}.{}.{}.cell", cell.x, cell.y, cell.z)))
+        Ok(self.level_dir(level)?.join(format!(
+            "{}.{}.{}.{}",
+            cell.x, cell.y, cell.z, self.extension
+        )))
     }
 }
 
-fn parse_cell_name(name: &str) -> Option<Cell> {
-    let stem = name.strip_suffix(".cell")?;
+fn parse_cell_name(name: &str, extension: &str) -> Option<Cell> {
+    let stem = name.strip_suffix(extension)?.strip_suffix('.')?;
     let mut parts = stem.split('.').map(|p| p.parse::<i32>().ok());
     let cell = Cell::new(parts.next()??, parts.next()??, parts.next()??);
     parts.next().is_none().then_some(cell)
@@ -185,7 +197,7 @@ impl CellStore for DirStore {
         let path = self.path(level, cell)?;
         let dir = path.parent().expect("level dir");
         fs::create_dir_all(dir)?;
-        let tmp = path.with_extension("cell.tmp");
+        let tmp = path.with_extension("tmp");
         {
             let mut file = fs::File::create(&tmp)?;
             file.write_all(bytes)?;
@@ -213,7 +225,11 @@ impl CellStore for DirStore {
         let mut cells = Vec::new();
         for entry in entries {
             let entry = entry?;
-            if let Some(cell) = entry.file_name().to_str().and_then(parse_cell_name) {
+            if let Some(cell) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| parse_cell_name(n, &self.extension))
+            {
                 cells.push(cell);
             }
         }

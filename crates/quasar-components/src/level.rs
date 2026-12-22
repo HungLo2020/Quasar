@@ -41,6 +41,7 @@
 use crate::motion::Motion;
 use crate::position::{Origins, Synced, WorldPosition};
 use crate::render::Camera;
+use crate::tilemap::TileViewer;
 use crate::transform::{GlobalTransform, Transform};
 use crate::voxel::VoxelViewer;
 // The derive of `SystemParam` names it.
@@ -65,7 +66,7 @@ pub struct Level {
     /// Its own gravity, instead of the game's.
     pub gravity: Option<Vec3>,
     /// Whether it stands still while nobody is in it: no active [`Camera`],
-    /// no [`VoxelViewer`] and no [`KeepsAwake`]. Its entities are
+    /// no [`VoxelViewer`], no [`TileViewer`] and no [`KeepsAwake`]. Its entities are
     /// [`Resting`] then.
     pub rests: bool,
 }
@@ -358,16 +359,20 @@ fn on_no_level(t: On<Remove<Level>>, mut sorting: Sorting, origins: Option<ResMu
     sorting.sort(t.entity, level.unwrap_or_default());
 }
 
-type Awake = Or<(With<Camera>, With<VoxelViewer>, With<KeepsAwake>)>;
+type Awake = Or<(
+    With<Camera>,
+    With<VoxelViewer>,
+    With<TileViewer>,
+    With<KeepsAwake>,
+)>;
+
+type AnyViewer = (Has<VoxelViewer>, Has<TileViewer>);
 
 /// Puts levels nobody is in to rest, and wakes those someone came to.
 #[allow(clippy::type_complexity)]
 fn rest(
     levels: Query<(Entity, &Level, Has<Rests>)>,
-    awake: Query<
-        (&InLevel, Option<&Camera>, Has<VoxelViewer>, Has<KeepsAwake>),
-        (Awake, Allow<Resting>),
-    >,
+    awake: Query<(&InLevel, Option<&Camera>, Has<KeepsAwake>, AnyViewer), (Awake, Allow<Resting>)>,
     children: Query<&Children, Allow<Resting>>,
     mut places: Query<Option<&mut GlobalTransform>, Allow<Resting>>,
     mut commands: Commands,
@@ -375,8 +380,8 @@ fn rest(
     for (entity, level, rests) in &levels {
         let place = InLevel::new(entity);
         let visited = || {
-            awake.iter().any(|(at, camera, viewer, keeps)| {
-                *at == place && (viewer || keeps || camera.is_some_and(|c| c.active))
+            awake.iter().any(|(at, camera, keeps, (blocks, tiles))| {
+                *at == place && (blocks || tiles || keeps || camera.is_some_and(|c| c.active))
             })
         };
         let should = level.rests && !visited();

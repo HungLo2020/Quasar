@@ -1,0 +1,26 @@
+{
+  "image": "crawler.png",
+  "frame": [
+    16,
+    12
+  ],
+  "clips": {
+    "stand": {
+      "frames": [
+        0
+      ]
+    },
+    "walk": {
+      "frames": [
+        0,
+        1
+      ],
+      "fps": 8
+    },
+    "jump": {
+      "frames": [
+        2
+      ]
+    }
+  }
+}

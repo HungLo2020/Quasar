@@ -67,9 +67,13 @@ pub use record::Components;
 pub use sleep::Sleepers;
 
 use crate::scenes::{self, Opened, Scenes};
+#[cfg(any(feature = "voxel", feature = "tilemap"))]
+use quasar_components::Resting;
 use quasar_components::position::{OriginSystems, catch_up, set_origin};
 use quasar_components::{GlobalTransform, InLevel, propagate_transforms};
 use quasar_ecs::prelude::*;
+#[cfg(any(feature = "voxel", feature = "tilemap"))]
+use quasar_ecs::query::Allow;
 use quasar_jobs::JobHandle;
 use quasar_reflect::{TypeRegistry, reflect_resource, reflect_set_resource, short_name};
 use quasar_runtime::{
@@ -376,8 +380,11 @@ struct Found {
     is_older: bool,
     data: WorldFile,
     blocks: BTreeMap<String, Vec<String>>,
-    tiles: BTreeMap<String, String>,
+    tiles: BTreeMap<String, SavedTiles>,
 }
+
+/// The changes of a map, and the texts of the parts of a big tile world.
+type SavedTiles = (Option<String>, Vec<String>);
 
 /// `world.json`.
 #[derive(Default, Serialize, Deserialize)]
@@ -720,7 +727,8 @@ fn failed(world: &mut World, slot: String, problem: String) {
 }
 
 /// A file of a save: its name, and what makes its content.
-type NewFile = (String, Box<dyn FnOnce() -> Result<String, String> + Send>);
+type NewFile = (String, Content);
+type Content = Box<dyn FnOnce() -> Result<String, String> + Send>;
 
 /// Takes note of everything, and has it written.
 fn start_saving(world: &mut World, auto: bool) {
@@ -954,8 +962,17 @@ fn save_blocks(
     use quasar_math::IVec3;
     let region_of = |chunk: IVec3| [chunk.x, chunk.z].map(|c| c.div_euclid(16));
     let mut worlds = BTreeMap::new();
-    let mut all = world.query_filtered::<Entity, With<Voxels>>();
-    let all: Vec<Entity> = all.iter(world).collect();
+    let mut waiting =
+        world.query_filtered::<Entity, (With<crate::voxel::RestoredBlocks>, Allow<Resting>)>();
+    let waiting: Vec<Entity> = waiting.iter(world).collect();
+    for entity in &waiting {
+        if let Some(name) = name_in_save(world, *entity) {
+            keep_files(world, &format!("blocks/{name}/"), same);
+            worlds.insert(name, BTreeSet::new());
+        }
+    }
+    let mut all = world.query_filtered::<Entity, (With<Voxels>, Allow<Resting>)>();
+    let all: Vec<Entity> = all.iter(world).filter(|e| !waiting.contains(e)).collect();
     for entity in all {
         let Some(name) = name_in_save(world, entity) else {
             continue;
@@ -1005,35 +1022,87 @@ fn save_blocks(
     BTreeMap::new()
 }
 
+/// Keeps the files of a block world or a map whose changes were loaded, but
+/// that has yet to start: nobody was near, or its level rests.
+#[cfg(any(feature = "voxel", feature = "tilemap"))]
+fn keep_files(world: &World, start: &str, same: &mut BTreeSet<String>) {
+    let base = world.resource::<Saves>().base.as_ref();
+    let files = base.into_iter().flat_map(|(_, files)| files);
+    same.extend(files.filter(|f| f.starts_with(start)).cloned());
+}
+
 /// Notes the tiles that were changed.
 #[cfg(feature = "tilemap")]
 fn save_tiles(world: &mut World, files: &mut Vec<NewFile>, same: &mut BTreeSet<String>) {
-    use crate::tilemap::TileGrid;
-    let mut all = world.query::<(Entity, &TileGrid)>();
-    let mut tiles = BTreeMap::new();
-    for (entity, grid) in all.iter(world) {
-        if !grid.edited() {
-            continue;
+    use crate::tilemap::world::{RestoredChunks, write_chunks};
+    use crate::tilemap::{RestoredTiles, TileChunk, TileGrid, TileWorldState};
+    /// Chunks along the sides of a part of a big world that has a file.
+    const PART: i32 = 8;
+    let mut waiting = world.query_filtered::<Entity, (
+        Or<(With<RestoredTiles>, With<RestoredChunks>)>,
+        Allow<Resting>,
+    )>();
+    let waiting: Vec<Entity> = waiting.iter(world).collect();
+    for entity in &waiting {
+        if let Some(name) = name_in_save(world, *entity) {
+            keep_files(world, &format!("tiles/{name}.json"), same);
+            keep_files(world, &format!("tiles/{name}/"), same);
         }
+    }
+    let mut all = world.query_filtered::<Entity, (With<TileGrid>, Allow<Resting>)>();
+    let all: Vec<Entity> = all.iter(world).filter(|e| !waiting.contains(e)).collect();
+    let old = std::mem::take(&mut world.resource_mut::<Saves>().tiles);
+    let mut tiles = BTreeMap::new();
+    for entity in all {
         let Some(name) = name_in_save(world, entity) else {
             continue;
         };
-        let file = format!("tiles/{name}.json");
-        let now = (grid.id(), grid.version());
-        if world.resource::<Saves>().tiles.get(&name) == Some(&now) {
-            same.insert(file);
-        } else {
-            let grid = grid.clone();
-            let content = move || {
-                let changes = grid.changes();
-                if changes.is_empty() {
-                    return Ok(String::new());
-                }
-                serde_json::to_string(&changes).map_err(|e| e.to_string())
-            };
-            files.push((file, Box::new(content)));
+        let mut note = |name: String, now: (u64, u64), content: Content| {
+            let file = format!("tiles/{name}.json");
+            if old.get(&name) == Some(&now) {
+                same.insert(file);
+            } else {
+                files.push((file, content));
+            }
+            tiles.insert(name, now);
+        };
+        let mut both =
+            world.query_filtered::<(&mut TileGrid, &mut TileWorldState), Allow<Resting>>();
+        if let Ok((mut grid, mut state)) = both.get_mut(world, entity) {
+            // Changed are only the notes on what changed.
+            let grid = grid.bypass_change_detection();
+            let mut parts: BTreeMap<(i32, i32), (u64, Vec<((i32, i32), TileChunk)>)> =
+                BTreeMap::new();
+            for (at, (chunk, number)) in state.changed(grid).into_iter().flatten() {
+                let part = parts.entry((at.0.div_euclid(PART), at.1.div_euclid(PART)));
+                let (newest, chunks) = part.or_default();
+                *newest = number.max(*newest);
+                chunks.push((at, chunk));
+            }
+            for ((x, y), (newest, chunks)) in parts {
+                let content = move || write_chunks(&chunks);
+                note(
+                    format!("{name}/{x}.{y}"),
+                    (grid.id(), newest),
+                    Box::new(content),
+                );
+            }
+            continue;
         }
-        tiles.insert(name, now);
+        let grid = world.get::<TileGrid>(entity).expect("just found");
+        if !grid.differs() {
+            continue;
+        }
+        let now = (grid.id(), grid.version() + grid.liquid_version());
+        let grid = grid.clone();
+        let content = move || {
+            let changes = grid.changes();
+            if changes.is_empty() {
+                return Ok(String::new());
+            }
+            serde_json::to_string(&changes).map_err(|e| e.to_string())
+        };
+        note(name, now, Box::new(content));
     }
     world.resource_mut::<Saves>().tiles = tiles;
 }
@@ -1104,7 +1173,7 @@ fn read_copy(saved: Saved, is_older: bool, upgrades: &Upgrades) -> Result<Found,
     for world in &data.block_worlds {
         blocks.insert(world.clone(), Vec::new());
     }
-    let mut tiles = BTreeMap::new();
+    let mut tiles: BTreeMap<String, SavedTiles> = BTreeMap::new();
     for file in saved.info.files.keys() {
         let mut parts = file.split('/');
         match (parts.next(), parts.next()) {
@@ -1115,8 +1184,15 @@ fn read_copy(saved: Saved, is_older: bool, upgrades: &Upgrades) -> Result<Found,
                     .push(read(file)?);
             }
             (Some("tiles"), Some(map)) => {
+                let whole = parts.next().is_none();
                 let map = map.trim_end_matches(".json").to_owned();
-                tiles.insert(map, read(file)?);
+                let (all, chunks) = tiles.entry(map).or_default();
+                let text = read(file)?;
+                if whole {
+                    *all = Some(text);
+                } else {
+                    chunks.push(text);
+                }
             }
             _ => {}
         }
@@ -1278,7 +1354,7 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
 /// The entities that have a name in saves, by it.
 #[cfg(any(feature = "voxel", feature = "tilemap"))]
 fn by_name<C: Component>(world: &mut World) -> std::collections::HashMap<String, Entity> {
-    let mut all = world.query_filtered::<Entity, With<C>>();
+    let mut all = world.query_filtered::<Entity, (With<C>, Allow<Resting>)>();
     let all: Vec<Entity> = all.iter(world).collect();
     let named = |e| Some((name_in_save(world, e)?, e));
     all.into_iter().filter_map(named).collect()
@@ -1299,23 +1375,32 @@ fn restore_blocks(world: &mut World, blocks: BTreeMap<String, Vec<String>>) {
 fn restore_blocks(_: &mut World, _: BTreeMap<String, Vec<String>>) {}
 
 #[cfg(feature = "tilemap")]
-fn restore_tiles(world: &mut World, tiles: BTreeMap<String, String>, problems: &mut Vec<String>) {
-    let entities = by_name::<crate::tilemap::TileMap>(world);
-    for (name, changes) in tiles {
-        match serde_json::from_str(&changes) {
-            Ok(changes) => {
-                if let Some(entity) = entities.get(&name) {
-                    let restored = crate::tilemap::RestoredTiles(changes);
-                    world.entity_mut(*entity).insert(restored);
-                }
+fn restore_tiles(
+    world: &mut World,
+    tiles: BTreeMap<String, SavedTiles>,
+    problems: &mut Vec<String>,
+) {
+    use crate::tilemap::{RestoredTiles, TileMap, world::RestoredChunks};
+    let entities = by_name::<TileMap>(world);
+    for (name, (all, chunks)) in tiles {
+        let Some(entity) = entities.get(&name) else {
+            continue;
+        };
+        if !chunks.is_empty() {
+            world.entity_mut(*entity).insert(RestoredChunks(chunks));
+        }
+        match all.map(|text| serde_json::from_str(&text)) {
+            Some(Ok(changes)) => {
+                world.entity_mut(*entity).insert(RestoredTiles(changes));
             }
-            Err(e) => problems.push(format!("tiles/{name}.json: {e}")),
+            Some(Err(e)) => problems.push(format!("tiles/{name}.json: {e}")),
+            None => {}
         }
     }
 }
 
 #[cfg(not(feature = "tilemap"))]
-fn restore_tiles(_: &mut World, _: BTreeMap<String, String>, _: &mut Vec<String>) {}
+fn restore_tiles(_: &mut World, _: BTreeMap<String, SavedTiles>, _: &mut Vec<String>) {}
 
 /// [`Saves::save`] at once, waiting until it is on the disk: before the game
 /// ends, for tests and tools.

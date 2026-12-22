@@ -13,10 +13,12 @@ so tools, scenes, streaming and replication can work with any game.
   entities, keyed by stable game IDs.
 * `render`: what entities look like (`Camera`, `Mesh`, `Sprite`,
   `Light`, `Text`, `Animation`), drawn by the standard render plugin in
-  `quasar-render-graph`, as are `sprites` (`SpriteSheet`), `tilemap` (`TileMap`), `particles`
+  `quasar-render-graph`, as are `sprites` (`SpriteSheet`), `tilemap` (`TileMap`,
+  `TileWorld`), `light2d` (`Lighting2d`, `Light2d`), `particles`
   (`Particles`) and `look` (`Look`: fog, bloom and colors; `ShaderPack`).
 * `voxel`: `VoxelWorld`, a world of blocks, with `VoxelViewer` and
   `VoxelOutline`; run by `quasar-systems` and drawn by the standard renderer.
+* `liquid`: `Floats` and `InLiquid`, for what swims in the liquids of tile maps.
 * `physics`: `Body`, `Collider`, `Character`, `Joint`..., moved by
   `quasar-systems`.
 * `items`: `Inventory`, stacks of items in slots, and `ItemKinds`.

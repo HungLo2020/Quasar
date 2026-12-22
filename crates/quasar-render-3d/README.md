@@ -133,7 +133,9 @@ trails, grass, debug lines. The engine knows only their size in bytes.
   returns a command buffer. `RecordDraw`s run in the order given, each with a
   range of records and the game's own bind groups (group 1 and up).
 - Pipelines are made at a program's first use with a set of target formats, or
-  ahead of time by `warm_up`.
+  ahead of time by `warm_up`. `add_programs` and `warm_up_all` do many at once on
+  all processors, for a loading screen. `set_pipeline_cache` keeps them for the
+  next run (`gpu.load_pipeline_cache` and `save_pipeline_cache` in `quasar-frame`).
 
 ```rust
 let rain = renderer.add_program(gpu, RecordProgram::wgsl(RAIN_WGSL, RecordVertices::Run(6)))?;
@@ -141,6 +143,74 @@ let mut drops = renderer.batch(gpu, 16)?; // bytes per record
 drops.write(gpu, bytemuck::cast_slice(&visible))?;
 renderer.encode(gpu, &mut encoder, &pass, &[RecordDraw::new(rain, &drops)])?;
 ```
+
+## Models with your own shader and vertex format
+
+A `RecordProgram` can draw indexed models too: a stylised character, plants that
+bend, a hologram. The program says what a vertex holds, and each record places
+one model.
+
+- `RecordVertices::Model` makes a program that draws models. The draw says which
+  ones, so one program and one pipeline serve models of any size.
+- `vertex_buffers` lists what the program reads, in your layout.
+  `VertexLayout::packed` is for values that simply follow each other. Leave it
+  empty to read vertices from a storage buffer by `vertex_index` instead.
+- `ModelBuffer` keeps many models in one vertex and one index buffer. `add`
+  uploads one, `remove` frees its room, and it grows by itself. You can also fill
+  `ModelDraws` with buffers of your own (16 or 32 bit indices).
+- A draw takes a list of `ModelRange`s: `model.instances(records)` for a whole
+  model, `model.part(indices, records)` for one of its materials.
+- Model draws and record draws go in one list and are drawn in its order, so
+  see-through models and sprites can be sorted together.
+
+Here is a plant whose vertices carry one extra number, how far the wind bends
+them:
+
+```rust
+const PLANT: &str = "
+struct Plant { position: vec3<f32>, size: f32 }
+struct Frame { camera: mat4x4<f32>, wind: vec4<f32> }
+@group(0) @binding(0) var<storage, read> plants: array<Plant>;
+@group(0) @binding(1) var<uniform> frame: Frame;
+
+struct Out { @builtin(position) position: vec4<f32>, @location(0) shade: f32 }
+
+@vertex fn vs_main(@location(0) at: vec3<f32>, @location(1) bend: f32,
+                   @builtin(instance_index) n: u32) -> Out {
+    let plant = plants[n];
+    let world = plant.position + (at + frame.wind.xyz * bend) * plant.size;
+    return Out(frame.camera * vec4(world, 1.0), at.y);
+}
+@fragment fn fs_main(in: Out) -> @location(0) vec4<f32> {
+    return vec4(0.1, 0.3 + 0.5 * in.shade, 0.1, 1.0);
+}";
+
+let program = renderer.add_program(gpu, RecordProgram {
+    // The position, then the bend.
+    vertex_buffers: vec![VertexLayout::packed(&[
+        VertexFormat::Float32x3,
+        VertexFormat::Float32,
+    ])],
+    ..RecordProgram::wgsl(PLANT, RecordVertices::Model)
+})?;
+
+let mut models = ModelBuffer::new(gpu, 16)?; // bytes per vertex
+let fern = models.add(gpu, &fern_vertices, &fern_indices)?;
+let bush = models.add(gpu, &bush_vertices, &bush_indices)?;
+
+// Every frame: records 0 to 299 are ferns, the next 40 are bushes.
+plants.write(gpu, &plant_records)?;
+plants.set_uniform(gpu, &camera_and_wind)?;
+let ranges = [fern.instances(0..300), bush.instances(300..340)];
+renderer.encode(gpu, &mut encoder, &pass, &[
+    RecordDraw::models(program, &plants, models.draws(&ranges)),
+    RecordDraw::new(rain, &drops),
+])?;
+```
+
+Put instances of the same model next to each other where the order allows it:
+each range is one draw. A draw costs well under a microsecond of CPU time; the
+`model_benchmark` example measures 1,000 instances of 100 models.
 
 ## Optional uploaded models and textures
 

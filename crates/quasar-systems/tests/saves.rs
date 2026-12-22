@@ -1,10 +1,11 @@
 //! Saving, quitting and loading, and things that sleep with their ground.
 use quasar_components::voxel::{VoxelViewer, VoxelWorld};
 use quasar_components::{
-    AssetRoot, ComponentsPlugin, GlobalTransform, InLevel, KeepsAwake, Level, Persistent, TileMap,
-    Transform,
+    AssetRoot, ComponentsPlugin, GlobalTransform, InLevel, KeepsAwake, Level, Persistent, Resting,
+    TileMap, Transform,
 };
 use quasar_ecs::prelude::*;
+use quasar_ecs::query::Allow;
 use quasar_math::{IVec3, Vec3};
 use quasar_reflect::ReflectExt;
 use quasar_runtime::{App, FixedTick, TimeSource, WindowState};
@@ -114,7 +115,7 @@ fn everything(app: &mut App) -> BTreeMap<String, Value> {
 
 fn node(app: &mut App, id: &str) -> Option<Entity> {
     let world = app.world_mut();
-    let mut all = world.query::<(Entity, &SceneId)>();
+    let mut all = world.query_filtered::<(Entity, &SceneId), Allow<Resting>>();
     all.iter(world).find(|(_, n)| n.0 == id).map(|(e, _)| e)
 }
 
@@ -484,6 +485,83 @@ fn blocks_and_tiles_come_back() {
     save_now(app.world_mut()).unwrap();
     let saved = saves(&mut app).slots().newest("b").unwrap().unwrap();
     assert_eq!(saved.info.files.keys().collect::<Vec<_>>(), ["world.json"]);
+}
+
+/// A level that rests has blocks too, whether it ran or not.
+#[test]
+fn blocks_of_a_level_that_rests_are_saved() {
+    let folder = tempfile::tempdir().unwrap();
+    let start = || {
+        let mut app = big_game(folder.path());
+        let deep = Level {
+            rests: true,
+            ..Level::new("deep")
+        };
+        let ground = VoxelWorld {
+            blocks: "blocks.toml".into(),
+            terrain: "flat".into(),
+            distance: 2,
+            bottom: -16,
+            height: 32,
+            ..VoxelWorld::default()
+        };
+        let scene = Scene::builder("deep")
+            .node("deep", |n| {
+                n.component("Transform", place(0.0)).with("Level", &deep)
+            })
+            .node("rock", |n| {
+                n.parent("deep")
+                    .component("Transform", place(0.0))
+                    .with("VoxelWorld", &ground)
+            })
+            .build();
+        let mut scenes = app.world_mut().resource_mut::<Scenes>();
+        scenes.define("deep", scene);
+        app
+    };
+    let visit = |app: &mut App| {
+        let deep = node(app, "deep").unwrap();
+        let eye = (VoxelViewer::default(), Transform::IDENTITY, ChildOf(deep));
+        let eye = app.world_mut().spawn(eye).id();
+        app.run_ticks(3);
+        eye
+    };
+    let rock = |app: &mut App| node(app, "rock").unwrap();
+    let cell = IVec3::new(3, 4, 3);
+    let has_rock = |app: &App| {
+        let saves = app.world().resource::<Saves>();
+        let saved = saves.slots().newest("a").unwrap().unwrap();
+        saved.info.files.contains_key("blocks/deep~rock/0.0.json")
+    };
+
+    let mut app = start();
+    open_now(app.world_mut(), "deep").unwrap();
+    let eye = visit(&mut app);
+    let entity = rock(&mut app);
+    let mut voxels = app.world_mut().get_mut::<Voxels>(entity).unwrap();
+    voxels.set(cell, "stone").unwrap();
+    app.world_mut().despawn(eye);
+    app.run_ticks(3);
+    assert!(app.world().get::<Resting>(entity).is_some());
+    saves(&mut app).start("a", "A");
+    save_now(app.world_mut()).unwrap();
+    assert!(has_rock(&app));
+    drop(app);
+
+    // Nobody goes there, but the game is saved.
+    let mut app = start();
+    load_now(app.world_mut(), "a").unwrap();
+    app.run_ticks(3);
+    save_now(app.world_mut()).unwrap();
+    assert!(has_rock(&app));
+    drop(app);
+
+    let mut app = start();
+    load_now(app.world_mut(), "a").unwrap();
+    visit(&mut app);
+    let entity = rock(&mut app);
+    let voxels = app.world().get::<Voxels>(entity).unwrap();
+    assert_eq!(voxels.name(cell), "stone");
 }
 
 /// Walks to and fro, at random but always the same.

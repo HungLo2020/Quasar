@@ -43,6 +43,7 @@ made on.
 
 **Running a game:** [app runner](app-runner.md),
 [desktop programs](desktop-programs.md),
+[text editors and terminals](text-editors.md),
 [adopting the app runner](app-adoption.md), [fixed-step timing](timing.md),
 [background jobs](jobs.md), [memory tools](memory.md),
 [configuration](configuration.md), [diagnostics](diagnostics.md),
@@ -62,7 +63,7 @@ made on.
 [3D effects](effects-3d.md), [models](model-assets-3d.md),
 [text](text.md), [UI](ui.md), [graphics profiling](profiling.md)
 
-**Gameplay systems:** [physics](physics.md), [3D collision](collision-3d.md),
+**Gameplay systems:** [big 2D worlds](tile-worlds.md), [physics](physics.md), [3D collision](collision-3d.md),
 [spatial indexing](spatial.md), [navigation](nav.md),
 [animation](animation.md)
 

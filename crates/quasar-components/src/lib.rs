@@ -22,6 +22,8 @@
 //!   plugin in `quasar-audio`.
 //! * [`ui`]: what is on the screen in front of the game (`UiPanel`, `UiLabel`,
 //!   `UiButton` and others), run by the UI plugin in `quasar-ui`.
+//! * [`light2d`]: light and darkness in 2D scenes.
+//! * [`liquid`]: what floats and swims (`Floats`).
 //! * [`voxel`]: worlds of blocks (`VoxelWorld`), run by the voxel plugin in
 //!   `quasar-systems`.
 //! * [`tilemap`]: maps made of tiles (`TileMap`), loaded and made solid by
@@ -41,6 +43,8 @@ pub mod assets;
 pub mod building;
 pub mod items;
 pub mod level;
+pub mod light2d;
+pub mod liquid;
 pub mod look;
 pub mod motion;
 pub mod navigation;
@@ -62,6 +66,8 @@ pub use assets::{AssetRoot, Preloads};
 pub use building::{Piece, PieceKind, PieceKinds, Socket, Surface};
 pub use items::{DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems};
 pub use level::{InLevel, KeepsAwake, Level, LevelCommands, Levels, Resting, ViewedLevel};
+pub use light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
+pub use liquid::{Floats, InLiquid};
 pub use look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
@@ -75,7 +81,7 @@ pub use replication::{DataValue, Replicated, SynchedData, TrackedBy};
 pub use save::{Persistent, SavedEntity, load_entities, save_entities};
 pub use sections::{SectionKey, SectionMember, Sectioned, Sections};
 pub use sprites::{AnimationEvent, SpriteClip, SpriteSheet};
-pub use tilemap::TileMap;
+pub use tilemap::{TileMap, TileViewer, TileWorld};
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
 pub use voxel::{VoxelViewer, VoxelWorld};
 
@@ -140,6 +146,10 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Sprite>()
             .register_component::<TileMap>()
             .with_default::<TileMap>()
+            .register_component::<TileWorld>()
+            .with_default::<TileWorld>()
+            .register_component::<TileViewer>()
+            .with_default::<TileViewer>()
             .register_component::<Particles>()
             .with_default::<Particles>()
             .register_component::<Piece>()
@@ -154,6 +164,14 @@ impl Plugin for ComponentsPlugin {
             .with_default::<LookQuality>()
             .register_component::<Light>()
             .with_default::<Light>()
+            .register_component::<Lighting2d>()
+            .with_default::<Lighting2d>()
+            .register_component::<Light2d>()
+            .with_default::<Light2d>()
+            .register_component::<Floats>()
+            .with_default::<Floats>()
+            .register_component::<BlocksLight>()
+            .with_default::<BlocksLight>()
             .register_component::<Text>()
             .with_default::<Text>();
         quasar_reflect::register_engine_types(&mut registry);

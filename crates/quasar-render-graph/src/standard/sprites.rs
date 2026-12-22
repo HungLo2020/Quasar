@@ -42,7 +42,7 @@ fn corners(item: &SpriteItem, size: (u32, u32)) -> [f32; 4] {
     [left / wide, top / high, right / wide, bottom / high]
 }
 
-fn squares<'a>(
+pub(super) fn squares<'a>(
     items: impl Iterator<Item = &'a SpriteItem>,
     size: (u32, u32),
 ) -> (Vec<Vertex>, Vec<u32>) {

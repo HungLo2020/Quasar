@@ -3,7 +3,7 @@
 // then includes this file, so both work alike from one source.
 
 use super::models::{Hull, Hulls};
-use super::{Pair, PhysicsSettings, Place, RayHit, close, global};
+use super::{Pair, PhysicsSettings, Place, RayHit, close, data, global, is_ladder, step_length};
 use quasar_physics::{StepConfig, WorldConfig};
 use quasar_components::physics::{
     Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint, JointKind,
@@ -24,13 +24,14 @@ use rapier::geometry::{
     ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
     InteractionTestMode, SharedShape,
 };
-use rapier::pipeline::{QueryFilter, QueryFilterFlags, QueryPipeline};
+use rapier::pipeline::{ActiveHooks, QueryFilter, QueryFilterFlags, QueryPipeline};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 /// The entity a body or collider belongs to.
 fn entity(user_data: u128) -> Option<Entity> {
-    Entity::try_from_bits(u64::try_from(user_data).ok()?)
+    // What is above it tells what kind of collider it is.
+    Entity::try_from_bits(user_data as u64)
 }
 
 struct BodyEntry {
@@ -43,6 +44,15 @@ struct BodyEntry {
     character: bool,
     asleep: bool,
     forced: bool,
+    /// How much a liquid lifted it in the last tick.
+    lift: f32,
+}
+
+/// How much of its weight a liquid takes, and how much that slows it.
+fn in_liquid(world: &World, e: Entity) -> (f32, f32) {
+    let floats = world.get::<quasar_components::Floats>(e);
+    let liquid = world.get::<quasar_components::InLiquid>(e);
+    liquid.zip(floats).map_or((0.0, 0.0), |(l, f)| l.forces(f))
 }
 
 /// Everything a collider's shape follows from.
@@ -78,6 +88,9 @@ struct ColliderEntry {
     place: Place,
     #[cfg(feature = "tilemap")]
     tiles: SeenTiles,
+    /// The platforms and ladders in each chunk of a tile map.
+    #[cfg(feature = "tilemap")]
+    extras: BTreeMap<(i32, i32), Vec<ColliderHandle>>,
 }
 
 struct JointEntry {
@@ -193,14 +206,8 @@ impl Simulation {
     ) -> Vec<Pair> {
         self.follow(world, root, gone);
         problems.extend(self.failed.values().cloned());
-        let rate = if settings.steps_per_second.is_finite() {
-            settings.steps_per_second.clamp(1.0, 10_000.0)
-        } else {
-            60.0
-        };
-        let steps = (dt * rate - 1e-3).ceil().max((dt / quasar_physics::MAX_FIXED_DT).ceil()) as u32;
-        let steps = steps.max(1);
-        let h = dt / steps as f32;
+        let h = step_length(settings, dt);
+        let steps = (dt / h).round() as u32;
         let gravity = if settings.gravity.is_finite() {
             settings.gravity
         } else {
@@ -220,7 +227,7 @@ impl Simulation {
             let _ = self.world.set_step_config(config.step);
         }
         self.follow_blocks(world, gravity, dt);
-        let lifts = self.drive(world, dt);
+        let lifts = self.drive(world, gravity, dt);
         let walkers: Vec<Entity> = self
             .bodies
             .iter()
@@ -254,6 +261,7 @@ impl Simulation {
             if let Some(mut state) = world.get_mut::<CharacterState>(walk.entity) {
                 state.set_if_neq(CharacterState {
                     on_ground: walk.on_ground,
+                    climbing: walk.climbing,
                     velocity: vec3(walk.moved) / dt,
                     rise: walk.rise,
                 });
@@ -302,7 +310,7 @@ impl Simulation {
             if !alive.is_some_and(|e| e.contains::<Collider>()) {
                 self.failed.remove(e);
                 if let Some(entry) = self.colliders.remove(e) {
-                    self.world.remove_collider(entry.handle);
+                    self.remove(&entry);
                     if let Some(body) = entry.source.body {
                         self.weigh(world, body);
                     }
@@ -520,6 +528,7 @@ impl Simulation {
                 character,
                 asleep: false,
                 forced: false,
+                lift: 0.0,
             }
         });
         let Some(target) = self.world.raw_mut().bodies.get_mut(entry.handle) else {
@@ -586,7 +595,7 @@ impl Simulation {
                     .or_else(|| world.get::<Sprite>(e).map(|s| Drawn::Sprite(s.size))),
                 _ => None,
             },
-            exact: !collider.trigger
+            exact: !(collider.trigger || collider.climb)
                 && body.is_none_or(|b| self.bodies[&b].kind == BodyKind::Static),
             collider: collider.clone(),
             body,
@@ -595,7 +604,8 @@ impl Simulation {
             entry.source == source && close(entry.scale, scale) && !self.failed.contains_key(&e)
         });
         if let Some(entry) = same {
-            if !entry.place.near(&now) {
+            let moved = !entry.place.near(&now);
+            if moved {
                 entry.place = now;
                 let offset = offset_of(collider, &source, scale);
                 if let Some(c) = self.world.raw_mut().colliders.get_mut(entry.handle) {
@@ -613,13 +623,18 @@ impl Simulation {
                 && let Some(c) = self.world.raw_mut().colliders.get_mut(entry.handle)
             {
                 let dug = dig(grid, &mut entry.tiles, c);
-                return body.filter(|_| dug).into_iter().collect();
+                if moved {
+                    self.tile_extras(grid, e, None);
+                } else if !dug.is_empty() {
+                    self.tile_extras(grid, e, Some(&dug));
+                }
+                return body.filter(|_| !dug.is_empty()).into_iter().collect();
             }
             return Vec::new();
         }
         let mut weigh: Vec<Entity> = body.into_iter().collect();
         if let Some(old) = self.colliders.remove(&e) {
-            self.world.remove_collider(old.handle);
+            self.remove(&old);
             weigh.extend(old.source.body.filter(|b| self.bodies.contains_key(b)));
         }
         #[cfg(feature = "tilemap")]
@@ -647,7 +662,7 @@ impl Simulation {
         let groups = self.groups(collider);
         let built = ColliderBuilder::new(shape)
             .position(pose(now) * offset_of(collider, &source, scale))
-            .sensor(collider.trigger)
+            .sensor(collider.trigger || collider.climb)
             .friction(collider.friction.max(0.0))
             .friction_combine_rule(CoefficientCombineRule::Min)
             .restitution(collider.bounce.max(0.0))
@@ -656,7 +671,12 @@ impl Simulation {
             .active_collision_types(
                 ActiveCollisionTypes::all() - ActiveCollisionTypes::FIXED_FIXED,
             )
-            .user_data(u128::from(e.to_bits()));
+            .active_hooks(if collider.one_way {
+                ONE_WAY
+            } else {
+                ActiveHooks::empty()
+            })
+            .user_data(data(e, collider.climb));
         let parent = body.map(|b| self.bodies[&b].handle);
         let handle = self.world.raw_mut().insert_collider(built, parent);
         self.colliders.insert(
@@ -668,9 +688,104 @@ impl Simulation {
                 place: now,
                 #[cfg(feature = "tilemap")]
                 tiles,
+                #[cfg(feature = "tilemap")]
+                extras: BTreeMap::new(),
             },
         );
+        #[cfg(feature = "tilemap")]
+        if let Some(grid) = world.get::<crate::tilemap::TileGrid>(e) {
+            self.tile_extras(grid, e, None);
+        }
         weigh
+    }
+
+    fn remove(&mut self, entry: &ColliderEntry) {
+        self.world.remove_collider(entry.handle);
+        #[cfg(feature = "tilemap")]
+        for handle in entry.extras.values().flatten() {
+            self.world.remove_collider(*handle);
+        }
+    }
+
+    /// Makes the platforms and ladders of a tile map anew: all of them, or
+    /// those in chunks that `changed`.
+    #[cfg(feature = "tilemap")]
+    fn tile_extras(
+        &mut self,
+        grid: &quasar_tilemap::Grid,
+        e: Entity,
+        changed: Option<&BTreeSet<(i32, i32)>>,
+    ) {
+        let Some(entry) = self.colliders.get_mut(&e) else {
+            return;
+        };
+        let Some(Drawn::Tiles(size, _)) = entry.source.drawn else {
+            return;
+        };
+        let raw = self.world.raw_mut();
+        let Some(tiles) = raw.colliders.get(entry.handle) else {
+            return;
+        };
+        let (groups, material) = (tiles.collision_groups(), *tiles.material());
+        let collider = &entry.source.collider;
+        let base = pose(entry.place) * offset_of(collider, &entry.source, entry.scale);
+        let size = Vec3::new(size[0], size[1], size[0])
+            * Vec3::new(entry.scale.x, entry.scale.y, entry.scale.x);
+        let parent = entry.source.body.and_then(|b| self.bodies.get(&b)).map(|b| b.handle);
+        let chunks: BTreeSet<(i32, i32)> = match changed {
+            // What is on top of a ladder may be in the chunk above.
+            Some(changed) => changed.iter().flat_map(|&(x, y)| [(x, y), (x, y + 1)]).collect(),
+            None => {
+                let all = entry.tiles.keys().map(|(_, at)| *at);
+                all.chain(entry.extras.keys().copied()).collect()
+            }
+        };
+        for at in chunks {
+            for old in entry.extras.remove(&at).into_iter().flatten() {
+                raw.remove_collider(old);
+            }
+            if collider.trigger || collider.climb {
+                continue;
+            }
+            let part = |x: i32, y: i32, wide: i32, high: i32| {
+                let tiles = Vec3::new(wide as f32, high as f32, 1.0);
+                let middle = Vec3::new(
+                    x as f32 + tiles.x / 2.0,
+                    -(y as f32 + tiles.y / 2.0),
+                    0.5,
+                );
+                ColliderBuilder::new(cuboid(tiles * size))
+                    .position(base * Pose::from_translation(vector(middle * size)))
+            };
+            let platforms = grid.platforms_in_chunk(at).into_iter().map(|(x, y, count)| {
+                part(x, y, count, 1)
+                    .friction(material.friction)
+                    .friction_combine_rule(material.friction_combine_rule)
+                    .restitution(material.restitution)
+                    .restitution_combine_rule(material.restitution_combine_rule)
+                    .density(0.0)
+                    .collision_groups(groups)
+                    .active_collision_types(
+                        ActiveCollisionTypes::all() - ActiveCollisionTypes::FIXED_FIXED,
+                    )
+                    .active_hooks(ONE_WAY)
+                    .user_data(data(e, false))
+            });
+            // Climbing asks for them; they don't have to notice anything.
+            let ladders = grid.ladders_in_chunk(at).into_iter().map(|(x, y, count)| {
+                part(x, y, 1, count)
+                    .sensor(true)
+                    .collision_groups(InteractionGroups::none())
+                    .user_data(data(e, true))
+            });
+            let made: Vec<ColliderHandle> = platforms
+                .chain(ladders)
+                .map(|built| raw.insert_collider(built, parent))
+                .collect();
+            if !made.is_empty() {
+                entry.extras.insert(at, made);
+            }
+        }
     }
 
     /// Shares a body's mass out over its colliders by size.
@@ -853,7 +968,12 @@ impl Simulation {
 
     /// Hands the bodies their velocities and forces, and returns the
     /// kinematic ones that move this tick, with where from and where to.
-    fn drive(&mut self, world: &mut World, dt: f32) -> Vec<(RigidBodyHandle, Place, Place)> {
+    fn drive(
+        &mut self,
+        world: &mut World,
+        gravity: Vec3,
+        dt: f32,
+    ) -> Vec<(RigidBodyHandle, Place, Place)> {
         let mut lifts = Vec::new();
         let raw = self.world.raw_mut();
         for (e, entry) in &mut self.bodies {
@@ -884,6 +1004,7 @@ impl Simulation {
                 let pushed = force != Force::default()
                     && force.push.is_finite()
                     && force.turn.is_finite();
+                let (lift, drag) = in_liquid(world, *e);
                 if entry.forced {
                     body.reset_forces(false);
                     body.reset_torques(false);
@@ -892,7 +1013,20 @@ impl Simulation {
                     body.add_force(vector(force.push), true);
                     body.add_torque(torque(force.turn), true);
                 }
-                entry.forced = pushed;
+                if lift > 0.0 || drag > 0.0 {
+                    let mass = body.mass();
+                    // Slowed down, but never the other way.
+                    let drag = drag.min(0.5 / dt.max(1e-6));
+                    let pull = gravity * body.gravity_scale() * mass;
+                    let slow = vec3(body.linvel()) * (mass * drag);
+                    // What floats still may fall asleep.
+                    let wake = (lift - entry.lift).abs() > 1e-3;
+                    body.add_force(vector(-pull * lift - slow), wake);
+                    let spin = body.angvel() * -drag * dt;
+                    body.set_angvel(body.angvel() + spin, wake);
+                }
+                entry.lift = lift;
+                entry.forced = pushed || lift > 0.0 || drag > 0.0;
                 continue;
             }
             let (_, turn, at) = world
@@ -926,11 +1060,13 @@ impl Simulation {
             body: self.bodies.get(&e)?.handle,
             collider: entry.handle,
             on_ground: state.on_ground,
+            climbing: state.climbing,
             rise: state.rise,
             moved: Vector::ZERO,
             jumped: character.jump > 0.0,
             jump: character.jump,
             character,
+            in_liquid: in_liquid(world, e),
         })
     }
 
@@ -953,16 +1089,20 @@ impl Simulation {
         };
         if falls {
             wish -= up * wish.dot(up);
-            walk.rise -= pull.length() * h;
+            let (lift, drag) = walk.in_liquid;
+            walk.rise -= pull.length() * (1.0 - lift) * h;
+            walk.rise /= 1.0 + drag * h;
         } else {
             walk.rise = 0.0;
         }
-        if walk.jump > 0.0 {
+        // Wading is slower than walking.
+        wish /= 1.0 + walk.in_liquid.1 * 0.25;
+        let jumping = walk.jump > 0.0;
+        if jumping {
             walk.rise = walk.jump;
             walk.jump = 0.0;
             walk.on_ground = false;
         }
-        let rising = walk.rise > 0.0;
         let start = *body.position();
         let shape = collider.shared_shape().clone();
         let offset = collider
@@ -970,10 +1110,43 @@ impl Simulation {
             .copied()
             .unwrap_or(Pose::IDENTITY);
         let size = shape.compute_local_aabb().extents().min_element();
+        let climb = if character.climb.is_finite() {
+            character.climb
+        } else {
+            0.0
+        };
+        // Standing still on the ground is not hanging on.
+        let hangs = walk.climbing && !walk.on_ground && !character.drop;
+        let holds = climb != 0.0 || hangs;
+        walk.climbing =
+            falls && !jumping && holds && at_ladder(raw, &(start * offset), shape.as_ref(), up);
+        if walk.climbing {
+            walk.rise = climb;
+            walk.on_ground = false;
+        }
+        let rising = walk.rise > 0.0;
+        let drops = character.drop || climb < 0.0;
+        if drops && walk.on_ground {
+            // Off the platform, if it is on one.
+            walk.on_ground = false;
+        }
+        let solid = |_: ColliderHandle, other: &rapier::geometry::Collider| {
+            if !other.active_hooks().contains(ONE_WAY) {
+                return true;
+            }
+            let own = other.position();
+            if drops && (own.rotation * Vector::Y).dot(up) > 0.5 {
+                return false;
+            }
+            // Only what it is above now.
+            let feet = shape.compute_aabb(&(own.inverse() * start * offset)).mins.y;
+            feet >= other.shape().compute_local_aabb().maxs.y - size * 0.01 - 1e-3
+        };
         let filter = QueryFilter {
             flags: QueryFilterFlags::EXCLUDE_SENSORS,
             groups: Some(collider.collision_groups()),
             exclude_rigid_body: Some(walk.body),
+            predicate: Some(&solid),
             ..Default::default()
         };
         // Rapier would carry the character along with what moves under it, a
@@ -987,7 +1160,7 @@ impl Simulation {
         let controller = KinematicCharacterController {
             up,
             offset: CharacterLength::Absolute((size * 0.02).clamp(1e-4, 0.02)),
-            // See `climb`.
+            // See `step_up`.
             autostep: None,
             max_slope_climb_angle: slope,
             min_slope_slide_angle: slope,
@@ -1031,36 +1204,44 @@ impl Simulation {
             |hit| hits.push(hit),
         );
         let free = Pose::from_translation(freed.translation) * start;
-        // On the ground it is kept down by snapping, not by falling into it.
-        let wanted = if walk.on_ground {
-            wish * h
-        } else {
-            wish * h + up * (walk.rise * h)
+        let mut go = |from: Vector, by: Vector| {
+            let from = Pose::from_translation(carried + from) * free * offset;
+            controller.move_shape(h, &queries, shape.as_ref(), &from, by, |hit| hits.push(hit))
         };
-        let moved = controller.move_shape(
-            h,
-            &queries,
-            shape.as_ref(),
-            &(Pose::from_translation(carried) * free * offset),
-            wanted,
-            |hit| hits.push(hit),
-        );
-        let ahead = moved.translation.dot(wish.normalize_or_zero());
-        let stuck = walk.on_ground && !rising && ahead < wish.length() * h * 0.9;
-        let climbed = if stuck && step > 0.0 {
-            let from = Pose::from_translation(carried) * free * offset;
-            climb(&queries, shape.as_ref(), &from, up, wish * h, step, slope, size)
-        } else {
-            None
-        };
-        let own = climbed.unwrap_or(moved.translation) + freed.translation;
+        // In the air it goes up or down first and then to the side, or it
+        // would hang on to a wall that it presses against. On the ground it
+        // is kept down by snapping, not by falling into it.
+        let mut own = freed.translation;
+        let mut lands = false;
+        if !walk.on_ground {
+            let moved = go(Vector::ZERO, up * (walk.rise * h));
+            own += moved.translation;
+            let far = moved.translation.dot(up);
+            // Something it only scrapes past does not hold it.
+            lands = moved.grounded && far > (walk.rise * h * 0.5).min(-1e-4);
+            if rising && far < walk.rise * h * 0.5 {
+                // Bumped its head.
+                walk.rise = 0.0;
+            }
+        }
+        if walk.on_ground || wish != Vector::ZERO {
+            let moved = go(own - freed.translation, wish * h);
+            let ahead = moved.translation.dot(wish.normalize_or_zero());
+            let stuck = walk.on_ground && !rising && ahead < wish.length() * h * 0.9;
+            let climbed = if stuck && step > 0.0 {
+                let from = Pose::from_translation(carried + own - freed.translation) * free * offset;
+                step_up(&queries, shape.as_ref(), &from, up, wish * h, step, slope, size)
+            } else {
+                None
+            };
+            own += climbed.unwrap_or(moved.translation);
+            lands |= walk.on_ground && (moved.grounded || climbed.is_some());
+        }
         walk.moved += own;
-        walk.on_ground = falls && !rising && (moved.grounded || climbed.is_some());
+        walk.on_ground = falls && lands && !rising;
         if walk.on_ground {
             walk.rise = 0.0;
-        } else if rising && moved.translation.dot(up) < walk.rise * h * 0.5 {
-            // Bumped its head.
-            walk.rise = 0.0;
+            walk.climbing = false;
         }
         for hit in &hits {
             if let Some(pair) = pair(raw, walk.collider, hit.handle) {
@@ -1241,7 +1422,7 @@ impl Simulation {
 /// `ahead`. Rapier has this too, but leaves round shapes hanging on the
 /// edge, where they slide off again.
 #[allow(clippy::too_many_arguments)]
-fn climb(
+fn step_up(
     queries: &QueryPipeline,
     shape: &dyn rapier::geometry::Shape,
     from: &Pose,
@@ -1292,11 +1473,34 @@ struct Walk {
     body: RigidBodyHandle,
     collider: ColliderHandle,
     character: Character,
+    /// How much of its weight a liquid takes, and how much that slows it.
+    in_liquid: (f32, f32),
     on_ground: bool,
+    climbing: bool,
     rise: f32,
     moved: Vector,
     jump: f32,
     jumped: bool,
+}
+
+/// Whether a character's feet or its middle are at something to climb.
+fn at_ladder(
+    raw: &rapier::pipeline::PhysicsWorld,
+    at: &Pose,
+    shape: &dyn rapier::geometry::Shape,
+    up: Vector,
+) -> bool {
+    let ladder =
+        |_: ColliderHandle, c: &rapier::geometry::Collider| c.is_sensor() && is_ladder(c.user_data);
+    let queries = raw.query_pipeline_with_filter(QueryFilter {
+        predicate: Some(&ladder),
+        ..Default::default()
+    });
+    let tall = shape.compute_aabb(at).half_extents().dot(up.abs());
+    let middle = at.translation;
+    [middle - up * tall, middle]
+        .into_iter()
+        .any(|p| queries.intersect_point(p).next().is_some())
 }
 
 fn vec3_turn(radians: AngVector) -> Vec3 {
@@ -1523,16 +1727,16 @@ fn solid(
 }
 
 /// Brings a map's collider up to date with the tiles that changed. Returns
-/// whether any did.
+/// the chunks they are in.
 #[cfg(feature = "tilemap")]
 fn dig(
     grid: &quasar_tilemap::Grid,
     old: &mut SeenTiles,
     collider: &mut rapier::geometry::Collider,
-) -> bool {
+) -> BTreeSet<(i32, i32)> {
     let now = seen(grid);
     if now == *old {
-        return false;
+        return BTreeSet::new();
     }
     let changed: BTreeSet<_> = now
         .iter()
@@ -1542,14 +1746,14 @@ fn dig(
         .collect();
     *old = now;
     if let Some(voxels) = collider.shape_mut().as_voxels_mut() {
-        for (at, solid) in changed.into_iter().flat_map(|at| solid_tiles(grid, at)) {
+        for (at, solid) in changed.iter().flat_map(|at| solid_tiles(grid, *at)) {
             let was = voxels.voxel_state(at).is_some_and(|s| !s.is_empty());
             if was != solid {
                 voxels.set_voxel(at, solid);
             }
         }
     }
-    true
+    changed
 }
 
 /// Whether two joints are tied alike, so that one can become the other

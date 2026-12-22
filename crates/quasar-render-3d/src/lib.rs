@@ -5,6 +5,7 @@ mod look;
 mod math;
 #[cfg(feature = "model-assets")]
 mod model_assets;
+mod models;
 mod outline;
 mod particles;
 mod post;
@@ -30,6 +31,7 @@ pub use look::SceneLook;
 pub use math::Mat4;
 #[cfg(feature = "model-assets")]
 pub use model_assets::{MaterialConversion, ModelUploadOptions, UploadedModel, UploadedTexture};
+pub use models::{ModelBuffer, ModelDraws, ModelId, ModelRange, VertexLayout};
 pub use outline::{MAX_OUTLINE_STYLES, OutlineDraw, OutlineRenderer, OutlineStyle};
 pub use particles::{Particle, ParticleBurst, ParticleCamera, ParticleSettings, ParticleSystem};
 pub use post::{
@@ -47,8 +49,8 @@ use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries, error, textu
 /// Shared math types and conventions (re-exported for convenience).
 pub use quasar_math;
 pub use records::{
-    PassDepth, PassFormats, RecordBatch, RecordDraw, RecordPass, RecordProgram, RecordProgramId,
-    RecordRenderer, RecordStats, RecordVertices,
+    PassDepth, PassFormats, PipelineRequest, RecordBatch, RecordDraw, RecordPass, RecordProgram,
+    RecordProgramId, RecordRenderer, RecordStats, RecordVertices,
 };
 pub use screen::{EdgeSettings, GodRaySource, GodRays, ScreenEffects};
 pub use shadows::{

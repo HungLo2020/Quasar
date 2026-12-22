@@ -1,17 +1,20 @@
-//! The code editor: buffers with multi-cursor editing and undo
-//! ([`buffer`], [`view`]), syntax colouring ([`syntax`]) and the project's
-//! open files ([`CodeWorkspace`]). Every change is a [`view::CodeCommand`],
-//! so the window, the console and agents edit code the same way.
-pub mod buffer;
-pub mod syntax;
-pub mod view;
-
-pub use buffer::{Buffer, Pos};
-pub use syntax::{Language, Token};
-pub use view::{CodeCommand, CodeEditor, Diagnostic, Motion, Severity};
+//! The code editor: the project's open files ([`CodeWorkspace`]), each with
+//! its text, cursors and view ([`view`]), its language server ([`lsp`]),
+//! `cargo check` ([`build`]) and templates ([`generate`]). Every change is a
+//! [`CodeCommand`], so the window, the console and agents edit code the same
+//! way.
+//!
+//! The text itself, its colours and the language server's protocol come from
+//! `quasar-document`, `quasar-syntax` and `quasar-lsp`, which any
+//! application can use without the editor.
 pub mod build;
 pub mod generate;
 pub mod lsp;
+pub mod view;
 pub mod workspace;
 
+pub use quasar_document::{Motion, Pos, ReplaceEdit, TextCommand};
+pub use quasar_lsp::Severity;
+pub use quasar_syntax::{Language, Token};
+pub use view::{CodeCommand, CodeEditor, Diagnostic, ViewCommand};
 pub use workspace::{CodeWorkspace, install, workspace};

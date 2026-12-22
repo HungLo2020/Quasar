@@ -403,6 +403,10 @@ pub struct Sprite {
     /// Mirror the picture.
     pub flip_x: bool,
     pub flip_y: bool,
+    /// In a scene with [`Lighting2d`](crate::Lighting2d): how brightly it
+    /// can be seen in the dark, from 0 to 1. It doesn't light what is around
+    /// it; add a [`Light2d`](crate::Light2d) for that.
+    pub glow: f32,
 }
 
 impl Default for Sprite {
@@ -417,6 +421,7 @@ impl Default for Sprite {
             layer: 0,
             flip_x: false,
             flip_y: false,
+            glow: 0.0,
         }
     }
 }

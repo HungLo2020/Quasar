@@ -62,3 +62,44 @@ impl TileMap {
         (along + place.translation().as_dvec3()).as_vec3()
     }
 }
+
+/// Makes the [`TileMap`] on the same entity a world too big to keep in
+/// memory. Its tiles come and go in square chunks around every
+/// [`TileViewer`], are made by the game's own generator, and are saved once
+/// they were changed.
+///
+/// The map's file still says which layers and tilesets there are. Tiles that
+/// are in the file are laid over what the generator made, for places that
+/// should always be there.
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TileWorld {
+    /// How many tiles wide and high the world is, to the right of and below
+    /// the entity. 0 for a world without an end.
+    pub size: [u32; 2],
+    /// The name the game gave its generator, or nothing for a world with only
+    /// the tiles in the map's file.
+    pub generator: String,
+    /// Given to the generator, which makes another world for each.
+    pub seed: u64,
+    /// The folder that changed chunks are saved in, one readable file for
+    /// each. Without it, changes last until the game ends, and are part of
+    /// the game's saves if it has any: leave it empty then.
+    pub saves: String,
+}
+
+/// Keeps the tiles of every [`TileWorld`] around this entity loaded: put it
+/// on players, and on whatever else has to have ground under it.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TileViewer {
+    /// How far, in tiles. More than the screen shows, so that new tiles are
+    /// there before they are seen.
+    pub range: u32,
+}
+
+impl Default for TileViewer {
+    fn default() -> Self {
+        Self { range: 96 }
+    }
+}

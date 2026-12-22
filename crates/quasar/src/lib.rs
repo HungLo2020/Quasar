@@ -48,6 +48,8 @@ pub use quasar_core as core;
 pub use quasar_desktop as desktop_services;
 #[cfg(feature = "diagnostics")]
 pub use quasar_diagnostics as diagnostics;
+#[cfg(feature = "document")]
+pub use quasar_document as document;
 #[cfg(feature = "editor")]
 pub use quasar_editor as editor;
 #[cfg(feature = "frame")]
@@ -58,6 +60,10 @@ pub use quasar_icons as icons;
 pub use quasar_input as input;
 #[cfg(feature = "jobs")]
 pub use quasar_jobs as jobs;
+#[cfg(feature = "liquid")]
+pub use quasar_liquid as liquid;
+#[cfg(feature = "lsp")]
+pub use quasar_lsp as lsp;
 #[cfg(feature = "math")]
 pub use quasar_math as math;
 #[cfg(feature = "memory")]
@@ -70,6 +76,8 @@ pub use quasar_net as net;
 pub use quasar_physics as physics;
 #[cfg(feature = "pictures")]
 pub use quasar_pictures as pictures;
+#[cfg(feature = "process")]
+pub use quasar_process as process;
 #[cfg(feature = "profile")]
 pub use quasar_profile as profile;
 #[cfg(feature = "reflect")]
@@ -94,8 +102,12 @@ pub use quasar_sim as sim;
 pub use quasar_spatial as spatial;
 #[cfg(feature = "storage")]
 pub use quasar_storage as storage;
+#[cfg(feature = "syntax")]
+pub use quasar_syntax as syntax;
 #[cfg(feature = "systems")]
 pub use quasar_systems as systems;
+#[cfg(feature = "terminal")]
+pub use quasar_terminal as terminal;
 #[cfg(feature = "test")]
 pub use quasar_test as test;
 #[cfg(feature = "text")]
@@ -129,6 +141,8 @@ pub mod prelude {
         DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems,
     };
     #[cfg(feature = "render")]
+    pub use quasar_components::light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
+    #[cfg(feature = "render")]
     pub use quasar_components::look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
     #[cfg(feature = "render")]
     pub use quasar_components::particles::{ParticleEffect, Particles};
@@ -145,9 +159,9 @@ pub mod prelude {
     };
     #[cfg(feature = "components")]
     pub use quasar_components::{
-        AssetRoot, ComponentsPlugin, DrawnTransforms, GlobalTransform, InLevel, KeepsAwake, Level,
-        LevelCommands, Levels, Motion, MovingOrigin, OriginAppExt, OriginMoved, Origins, Preloads,
-        Sectioned, SmoothMotion, Transform, ViewedLevel, WorldPosition,
+        AssetRoot, ComponentsPlugin, DrawnTransforms, Floats, GlobalTransform, InLevel, InLiquid,
+        KeepsAwake, Level, LevelCommands, Levels, Motion, MovingOrigin, OriginAppExt, OriginMoved,
+        Origins, Preloads, Sectioned, SmoothMotion, Transform, ViewedLevel, WorldPosition,
     };
     #[cfg(feature = "input")]
     pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};
@@ -193,7 +207,11 @@ pub mod prelude {
     #[cfg(any(feature = "render", feature = "sprites"))]
     pub use quasar_systems::sprites::SpritePlugin;
     #[cfg(all(feature = "systems", feature = "tilemap"))]
-    pub use quasar_systems::tilemap::{TileGrid, TileMap, TileMapFiles, TileMapPlugin};
+    pub use quasar_systems::tilemap::{
+        Liquid, LiquidReached, LiquidTouched, LiquidsMet, TileChunk, TileChunkLoaded,
+        TileChunkUnloaded, TileGenerator, TileGenerators, TileGrid, TileLiquids, TileMap,
+        TileMapFiles, TileMapPlugin, TileViewer, TileWorld, TileWorldState,
+    };
     #[cfg(feature = "game-ui")]
     pub use quasar_systems::ui::{UiPlugin, UiScreen, UiSystems};
     #[cfg(feature = "voxel-world")]

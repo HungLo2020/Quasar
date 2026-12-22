@@ -1,0 +1,94 @@
+{
+  "format": 1,
+  "name": "delve",
+  "nodes": [
+    {
+      "id": "world",
+      "components": {
+        "Transform": {},
+        "TileMap": {"map": "world.tilemap.json"},
+        "TileWorld": {"size": [8400, 2400], "generator": "delve", "seed": 5},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "light",
+      "components": {
+        "Lighting2d": {"ambient": [0.03, 0.034, 0.05], "daylight": [1.0, 0.97, 0.9], "reach": 14}
+      }
+    },
+    {
+      "id": "player",
+      "name": "player",
+      "components": {
+        "Transform": {"translation": [4200.5, -200, 0]},
+        "Player": {},
+        "TileViewer": {"range": 80},
+        "Sprite": {"image": "miner.sprites.json", "size": [1.125, 1.875], "smooth": false, "layer": 2, "glow": 0.25},
+        "Animation": {"clip": "stand"},
+        "Collider": {"shape": {"kind": "capsule", "radius": 0.35, "height": 1.8}, "layer": "player"},
+        "Character": {"step_height": 1.05},
+        "Floats": {"density": 0.95},
+        "Light2d": {"color": [1.0, 0.86, 0.62], "intensity": 1.0, "range": 12},
+        "Inventory": {
+          "size": 8,
+          "stacks": [
+            {"item": "pick", "count": 1},
+            {"item": "dirt", "count": 20},
+            null, null, null,
+            {"item": "platform", "count": 30},
+            {"item": "ladder", "count": 40},
+            {"item": "torch", "count": 30}
+          ]
+        }
+      }
+    },
+    {
+      "id": "camera",
+      "parent": "player",
+      "components": {
+        "Transform": {"translation": [0, 2, 100]},
+        "Camera": {"projection": {"kind": "orthographic", "height": 27}, "clear_color": [0.36, 0.62, 0.88, 1]}
+      }
+    },
+    {
+      "id": "aim",
+      "name": "aim",
+      "components": {
+        "Transform": {},
+        "Sprite": {"size": [1, 1], "tint": [1, 1, 1, 0], "layer": 5, "glow": 1}
+      }
+    },
+    {
+      "id": "mood",
+      "components": {
+        "Transform": {},
+        "Look": {"bloom": 0.25, "vignette": 0.2}
+      }
+    },
+    {
+      "id": "hud",
+      "components": {
+        "UiPlace": {"anchor": "top", "offset": [0, 12]},
+        "UiPanel": {"color": [0.03, 0.04, 0.08, 0.75], "radius": 8, "padding": 10}
+      }
+    },
+    {
+      "id": "state",
+      "name": "state",
+      "parent": "hud",
+      "components": {
+        "UiPlace": {},
+        "UiLabel": {"text": "", "size": 18}
+      }
+    },
+    {
+      "id": "hotbar",
+      "name": "hotbar",
+      "components": {
+        "UiPlace": {"anchor": "bottom", "offset": [0, -14]},
+        "UiSlots": {"inventory": "player", "count": 8, "columns": 8, "selected": 0}
+      }
+    }
+  ]
+}
