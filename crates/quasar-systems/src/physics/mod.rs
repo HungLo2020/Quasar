@@ -40,8 +40,15 @@
 
 #[cfg(all(feature = "physics-3d", feature = "voxel"))]
 mod blocks;
+#[cfg(all(feature = "physics-3d", feature = "terrain"))]
+mod lands;
 mod models;
-#[cfg(any(feature = "physics-2d", not(feature = "voxel")))]
+#[cfg(feature = "physics-3d")]
+mod near;
+#[cfg(any(
+    feature = "physics-2d",
+    not(all(feature = "voxel", feature = "terrain"))
+))]
 mod no_blocks;
 #[cfg(feature = "physics-3d")]
 mod three;
@@ -189,6 +196,10 @@ impl Plugin for PhysicsPlugin {
                 },
             );
         }
+        #[cfg(feature = "water")]
+        crate::water::WaterPlugin::ensure(app);
+        #[cfg(feature = "terrain")]
+        crate::terrain::TerrainPlugin::ensure(app);
         let world = app.world_mut();
         world.add_observer(
             |moved: On<OriginMoved>,

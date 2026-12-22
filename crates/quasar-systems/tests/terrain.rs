@@ -1,0 +1,168 @@
+//! Landscapes in a running game.
+use quasar_components::physics::{Body, Character, CharacterState, Collider};
+use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
+use quasar_math::Vec3;
+use quasar_runtime::prelude::*;
+use quasar_systems::physics::{Physics, PhysicsPlugin};
+use quasar_systems::terrain::*;
+use std::time::Duration;
+
+fn app(terrain: Terrain) -> (App, Entity) {
+    let mut app = App::new();
+    app.add_plugins((ComponentsPlugin::default(), PhysicsPlugin::three_d()));
+    let entity = app
+        .world_mut()
+        .spawn((terrain, Transform::from_xyz(100.0, 10.0, 0.0)))
+        .id();
+    app.startup();
+    (app, entity)
+}
+
+fn run(app: &mut App, ticks: u32) {
+    for _ in 0..ticks {
+        app.frame(Duration::from_millis(50));
+    }
+}
+
+fn brush(x: f32, z: f32, radius: f32) -> Brush {
+    Brush {
+        at: [x, z],
+        radius,
+        soft: 0.0,
+    }
+}
+
+#[test]
+fn things_stand_walk_and_fall_on_it() {
+    let (mut app, entity) = app(Terrain::endless("hills", 5));
+    let land = |app: &App, x: f32, z: f32| {
+        let land = app.world().get::<TerrainLand>(entity).unwrap();
+        land.height(x - 100.0, z).unwrap() + 10.0
+    };
+    run(&mut app, 1);
+    let start = land(&app, 0.0, 0.0);
+    let ball = app
+        .world_mut()
+        .spawn((
+            Body::default(),
+            Collider::sphere(0.5),
+            Transform::from_xyz(3.0, start + 6.0, 3.0),
+        ))
+        .id();
+    let walker = app
+        .world_mut()
+        .spawn((
+            Character {
+                walk: Vec3::new(6.0, 0.0, 2.0),
+                max_slope: 60.0,
+                ..Character::default()
+            },
+            Collider::capsule(0.4, 1.8),
+            Transform::from_xyz(0.0, start + 1.0, 0.0),
+        ))
+        .id();
+    let mut on_ground = 0;
+    for _ in 0..200 {
+        run(&mut app, 1);
+        let at = app.world().get::<Transform>(walker).unwrap().translation;
+        let foot = at.y - 0.9 - land(&app, at.x, at.z);
+        assert!((-0.1..1.5).contains(&foot), "{foot} above ground at {at}");
+        let state = app.world().get::<CharacterState>(walker).unwrap();
+        on_ground += u32::from(state.on_ground);
+    }
+    let at = app.world().get::<Transform>(walker).unwrap().translation;
+    assert!(at.x > 50.0 && on_ground > 180, "{at} {on_ground}");
+    let at = app.world().get::<Transform>(ball).unwrap().translation;
+    assert!((at.y - 0.5 - land(&app, at.x, at.z)).abs() < 0.3, "{at}");
+
+    // Rays find it far away from everything that moves.
+    let physics = app.world().resource::<Physics>();
+    let hit = physics
+        .cast_ray(Vec3::new(4000.0, 900.0, -700.0), Vec3::NEG_Y, 2000.0)
+        .unwrap();
+    assert_eq!(hit.entity, entity);
+    assert!((hit.point.y - land(&app, 4000.0, -700.0)).abs() < 0.01);
+}
+
+#[test]
+fn digging_takes_the_ground_away_from_below() {
+    let folder = tempfile::tempdir().unwrap();
+    let terrain = Terrain {
+        saves: folder.path().join("land").to_str().unwrap().into(),
+        ..Terrain::default()
+    };
+    let (mut app, entity) = app(terrain.clone());
+    let crate_ = app
+        .world_mut()
+        .spawn((
+            Body::default(),
+            Collider::cuboid(1.0, 1.0, 1.0),
+            Transform::from_xyz(100.0, 11.0, 0.0),
+        ))
+        .id();
+    let height = |app: &App| app.world().get::<Transform>(crate_).unwrap().translation.y;
+    run(&mut app, 40);
+    assert!((height(&app) - 10.5).abs() < 0.05, "{}", height(&app));
+    let change = |app: &mut App, stroke: Stroke| {
+        let mut land = app.world_mut().get_mut::<TerrainLand>(entity).unwrap();
+        land.apply(&brush(0.0, 0.0, 6.0), &stroke).unwrap();
+    };
+    change(&mut app, Stroke::Raise(-3.0));
+    run(&mut app, 60);
+    assert!((height(&app) - 7.5).abs() < 0.05, "{}", height(&app));
+    change(&mut app, Stroke::Cut);
+    run(&mut app, 60);
+    assert!(height(&app) < -5.0);
+    app.world_mut().run_schedule(Shutdown);
+
+    // Another start finds it as it was left.
+    let (mut again, entity) = self::app(terrain);
+    run(&mut again, 1);
+    let land = again.world().get::<TerrainLand>(entity).unwrap();
+    assert_eq!(land.height(0.0, 0.0), None);
+    assert_eq!(land.surface(0.0, 0.0).0, -3.0);
+    assert_eq!(land.height(8.0, 0.0), Some(0.0));
+}
+
+#[test]
+fn files_make_it_and_mistakes_are_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let values = (0..33 * 33).map(|i| (i % 33 * 1985) as u16).collect();
+    let picture = HeightPicture::new(33, 33, values).unwrap();
+    std::fs::write(folder.path().join("h.png"), picture.to_png().unwrap()).unwrap();
+    std::fs::write(
+        folder.path().join("g.json"),
+        r#"{"format": 1, "grounds": [{"name": "sand"}, {"name": "snow", "height": [30, 99]}]}"#,
+    )
+    .unwrap();
+    let mut app = App::new();
+    app.insert_resource(AssetRoot(folder.path().into()))
+        .add_plugins((ComponentsPlugin::default(), TerrainPlugin));
+    let mut terrain = Terrain::picture("h.png", [320.0, 320.0], 50.0);
+    terrain.grounds = "g.json".into();
+    terrain.amounts.insert("snow".into(), 0.0);
+    let entity = app.world_mut().spawn(terrain).id();
+    let bad = app
+        .world_mut()
+        .spawn(Terrain::picture("no.png", [9.0; 2], 1.0));
+    let bad = bad.id();
+    app.startup();
+    run(&mut app, 1);
+    let land = app.world().get::<TerrainLand>(entity).unwrap();
+    assert!(land.problems().is_empty(), "{:?}", land.problems());
+    assert!(land.height(0.0, 0.0).unwrap() > 20.0);
+    assert_eq!(land.height(161.0, 0.0), None);
+    assert_eq!(land.ground(-100.0, 0.0), Some("sand"));
+    // There would be snow, but there is none of it yet.
+    assert_eq!(land.ground(140.0, 0.0), Some("sand"));
+    let problems = app.world().get::<TerrainLand>(bad).unwrap().problems();
+    assert!(problems[0].contains("no.png"), "{problems:?}");
+    app.world_mut()
+        .get_mut::<Terrain>(entity)
+        .unwrap()
+        .amounts
+        .clear();
+    run(&mut app, 1);
+    let land = app.world().get::<TerrainLand>(entity).unwrap();
+    assert_eq!(land.ground(140.0, 0.0), Some("snow"));
+}

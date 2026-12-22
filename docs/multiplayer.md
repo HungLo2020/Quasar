@@ -187,6 +187,9 @@ each. With a `reach` it is only what is near them. (`a_crowd` in
 * What is sent is not encrypted, and anyone who knows the address can join.
 * A shared `TileWorld` can't have a `folder` of its own; its changes belong in
   the game's saves.
+* What is dug in a `Terrain`, and which plants of a `Foliage` were felled or
+  planted, isn't sent. `Tell` everyone where it happened and do the same there;
+  see [Outdoor worlds](outdoor-worlds.md#levels-saved-games-and-far-places).
 * All need the same version of the game. Change `MultiplayerPlugin::version`
   when an older one would not understand; it is turned away then.
 

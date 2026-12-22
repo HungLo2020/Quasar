@@ -67,8 +67,8 @@ pub fn extract_particles(
 
 /// Which way is right and up on the screen, in the world.
 pub(super) struct Facing {
-    right: Vec3,
-    up: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
     forward: Vec3,
 }
 

@@ -1,14 +1,15 @@
 //! What happens to things in water.
 use crate::Transform;
 use quasar_ecs::prelude::*;
+use quasar_math::Vec3;
 use serde::{Deserialize, Serialize};
 
 /// Notices the liquid it is in, and floats on it or sinks.
 ///
 /// With a [`Body`](crate::physics::Body) or
 /// [`Character`](crate::physics::Character) it is lifted and slowed down by
-/// what it is in. A character swims by jumping again and again, which it can
-/// do without ground under it.
+/// what it is in, and carried along where that flows. A character swims up
+/// and down with [`swim`](crate::physics::Character::swim).
 ///
 /// ```
 /// use quasar_components::{Floats, InLiquid, physics::Character};
@@ -16,9 +17,7 @@ use serde::{Deserialize, Serialize};
 /// /// Swims up while it is under water.
 /// fn swim(mut heroes: Query<(&mut Character, &InLiquid), With<Floats>>) {
 ///     for (mut hero, water) in &mut heroes {
-///         if water.depth > 0.6 {
-///             hero.jump = 4.0;
-///         }
+///         hero.swim = if water.depth > 0.6 { 2.0 } else { 0.0 };
 ///     }
 /// }
 /// # let _ = swim;
@@ -56,7 +55,8 @@ impl Floats {
 
 /// The liquid that something which [`Floats`] is in, updated every tick.
 ///
-/// The liquids of tile maps are found by the game systems. A game that keeps
+/// The liquids of tile maps and [`Water`](crate::Water) are found by the game
+/// systems. A game that keeps
 /// its liquids elsewhere, such as in blocks, fills this in by itself.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 pub struct InLiquid {
@@ -68,6 +68,20 @@ pub struct InLiquid {
     pub density: f32,
     /// How much it slows things down, a second.
     pub drag: f32,
+    /// How fast it flows, in the world.
+    pub flow: Vec3,
+    /// Where the liquid pushes up, from the middle of what is in it: away
+    /// from the middle, this turns it.
+    pub lever: Vec3,
+}
+
+/// Something that [`Floats`] came into a liquid or left it.
+#[derive(Message, Clone, Debug, PartialEq, Eq)]
+pub struct LiquidTouched {
+    pub entity: Entity,
+    pub liquid: String,
+    /// It came in; otherwise it left.
+    pub entered: bool,
 }
 
 impl InLiquid {

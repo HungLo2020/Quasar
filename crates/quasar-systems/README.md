@@ -15,6 +15,10 @@ to a game's entities.
 | `voxel-tools` | the remote query `voxel.inspect`, and what the editor needs to edit block worlds |
 | `sprites` | `sprites::SpritePlugin`: plays the clips of sprite sheets and sends their `AnimationEvent`s. The standard renderer adds it and draws them. |
 | `particles` | `particles::ParticlePlugin`: `Particles`. The standard renderer adds and draws it. |
+| `terrain` | `terrain::TerrainPlugin`: `Terrain`, whose ground is in a `TerrainLand`, and `Foliage`, whose plants are in a `TerrainPlants`. Physics makes both solid. |
+| `sky` | `sky::SkyPlugin`: `Sky`, `DayTime` and `Weather`, and the `Wind` |
+| `water` | `water::WaterPlugin`: `Water`, and what `Floats` in it; `Waters` answers how deep it is |
+| `values` | `values::ValuesPlugin`: `WorldValues`, and the fields of other components that follow them |
 | `sound`, `sound-device` | `sound::SoundPlugin`: `Sound`, heard on the computer's speakers with `sound-device` |
 | `scenes` | `scenes::ScenesPlugin`: `Scenes`, which goes from one scene file to the next, loading in the background, and `LoadingState` |
 | `saves` | `saves::SavesPlugin`: `Saves`, save slots with everything that is `Persistent`, and `Sleepers`, what sleeps while its part of the world is unloaded |
@@ -34,7 +38,7 @@ quasar-systems = { git = "https://github.com/HungLo2020/Quasar", features = ["ph
 ```
 
 Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate the
-features are `physics-2d`, `physics-3d`, `navigation`, `tilemap`, `voxel-world`, `sound`, `scene`, `saves`, `multiplayer`, `content`, `check` and `game-ui`
+features are `physics-2d`, `physics-3d`, `navigation`, `tilemap`, `voxel-world`, `terrain`, `sky`, `water`, `values`, `sound`, `scene`, `saves`, `multiplayer`, `content`, `check` and `game-ui`
 (`quasar::systems`), and the names are in `quasar::prelude`.
 
-Guides: [Game components](../../docs/components.md), [Menus, scenes, levels and saves](../../docs/whole-games.md), [Playing together](../../docs/multiplayer.md), [Blocks and creatures in files](../../docs/content.md), [Swap a part, keep the game exact](../../docs/exact-games.md), [Big 2D worlds](../../docs/tile-worlds.md). All crates: [docs/crates.md](../../docs/crates.md).
+Guides: [Game components](../../docs/components.md), [Menus, scenes, levels and saves](../../docs/whole-games.md), [Playing together](../../docs/multiplayer.md), [Blocks and creatures in files](../../docs/content.md), [Swap a part, keep the game exact](../../docs/exact-games.md), [Big 2D worlds](../../docs/tile-worlds.md), [Outdoor worlds](../../docs/outdoor-worlds.md). All crates: [docs/crates.md](../../docs/crates.md).

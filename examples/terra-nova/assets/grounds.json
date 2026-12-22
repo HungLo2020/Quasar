@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "grounds": [
+    {"name": "sand", "picture": "sand.png", "size": 5, "color": [0.62, 0.36, 0.21], "bumps": 0.6},
+    {"name": "moss", "picture": "grass.png", "size": 4, "color": [0.32, 0.36, 0.14], "bumps": 0.5, "height": [2, 220], "slope": [0, 34], "blend": 8, "ragged": 3},
+    {"name": "grass", "picture": "grass.png", "size": 3, "color": [0.26, 0.42, 0.10], "bumps": 0.6, "height": [3, 140], "slope": [0, 28], "blend": 7, "ragged": 4},
+    {"name": "rock", "picture": "rock.png", "size": 9, "color": [0.42, 0.33, 0.28], "bumps": 1.0, "slope": [36, 90], "blend": 8},
+    {"name": "snow", "picture": "sand.png", "size": 6, "color": [0.95, 0.97, 1.0], "shine": 0.3, "bumps": 0.3, "height": [260, 100000], "slope": [0, 42], "blend": 12, "ragged": 25}
+  ]
+}

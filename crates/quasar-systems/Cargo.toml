@@ -35,6 +35,15 @@ tilemap = [
     "dep:quasar-world",
     "dep:serde_json",
 ]
+# `Terrain`: loads landscapes and makes what is seen of them; solid with 3D
+# physics.
+terrain = ["dep:quasar-terrain", "dep:quasar-math", "dep:quasar-jobs"]
+# `Sky`, `DayTime` and `Weather`.
+sky = ["dep:quasar-math", "dep:serde_json"]
+# `WorldValues`: worlds that change bit by bit.
+values = ["dep:quasar-math", "dep:serde", "dep:serde_json"]
+# `Water`: waves, and what floats on them with 3D physics.
+water = ["dep:quasar-math"]
 # `VoxelWorld`: blocks that load, light and mesh around the camera.
 voxel = ["dep:quasar-voxel", "dep:quasar-voxel-mesh", "dep:quasar-voxel-world", "dep:quasar-math"]
 # Asking a running game about its blocks (`voxel.inspect`), for the editor and
@@ -93,6 +102,7 @@ quasar-math = { workspace = true, optional = true }
 quasar-physics = { workspace = true, optional = true, features = ["dynamics", "events"] }
 quasar-net = { workspace = true, optional = true }
 quasar-nav = { workspace = true, optional = true }
+quasar-terrain = { workspace = true, optional = true }
 quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
 quasar-pictures = { workspace = true, optional = true }
 quasar-world = { workspace = true, optional = true }
@@ -139,6 +149,26 @@ required-features = ["voxel"]
 [[test]]
 name = "blocks"
 required-features = ["physics-3d", "voxel"]
+
+[[test]]
+name = "outdoors"
+required-features = ["physics-3d", "save-tools", "sky", "terrain", "values", "water"]
+
+[[test]]
+name = "values"
+required-features = ["values", "sky", "water", "terrain"]
+
+[[test]]
+name = "foliage"
+required-features = ["physics-3d", "terrain"]
+
+[[test]]
+name = "terrain"
+required-features = ["physics-3d", "terrain"]
+
+[[test]]
+name = "water"
+required-features = ["physics-3d", "water"]
 
 [[test]]
 name = "levels"

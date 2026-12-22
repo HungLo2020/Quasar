@@ -8,6 +8,7 @@ use std::sync::Arc;
 /// A part of a save with a file of its own. Only those that changed are
 /// written again.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum SavePart {
     /// The scenes, the resources and everything that is nowhere in a big
     /// world.
@@ -23,6 +24,10 @@ pub enum SavePart {
     Blocks { world: String, at: [i32; 2] },
     /// The changes of a tile map, or of a part of a big tile world.
     Tiles { map: String, at: Option<[i32; 2]> },
+    /// The ground that was changed in a part of a landscape.
+    Land { terrain: String, at: [i32; 2] },
+    /// The plants that were changed there.
+    Plants { terrain: String, at: [i32; 2] },
 }
 
 impl SavePart {
@@ -42,6 +47,8 @@ impl SavePart {
             Self::Tiles { map, at: Some(at) } => {
                 format!("tiles/{}/{}.{}.json", map, at[0], at[1])
             }
+            Self::Land { terrain, at } => format!("land/{terrain}/{}.{}.json", at[0], at[1]),
+            Self::Plants { terrain, at } => format!("plants/{terrain}/{}.{}.json", at[0], at[1]),
         }
     }
 
@@ -65,6 +72,8 @@ impl SavePart {
         match (kind, at) {
             ("blocks", Some(at)) => Some(Self::Blocks { world: name, at }),
             ("tiles", at) => Some(Self::Tiles { map: name, at }),
+            ("land", Some(at)) => Some(Self::Land { terrain: name, at }),
+            ("plants", Some(at)) => Some(Self::Plants { terrain: name, at }),
             _ => None,
         }
     }
@@ -239,6 +248,14 @@ mod tests {
             SavePart::Tiles {
                 map: "x~y".into(),
                 at: Some([4, 5]),
+            },
+            SavePart::Land {
+                terrain: "hill".into(),
+                at: [0, -1],
+            },
+            SavePart::Plants {
+                terrain: "hill".into(),
+                at: [-2, 1],
             },
         ] {
             assert_eq!(SavePart::of(&part.file()), Some(part));

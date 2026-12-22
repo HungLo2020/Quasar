@@ -246,6 +246,7 @@ impl Shadows {
         };
         let map = |(i, m): (usize, &Map)| {
             Some(ShadowMap {
+                front: false,
                 light: m.light,
                 view_projection: m.view_projection,
                 depth: target.layer_view(i)?.clone(),

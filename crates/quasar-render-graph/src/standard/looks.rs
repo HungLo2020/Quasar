@@ -159,28 +159,47 @@ fn weight(look: &Look, place: &Affine3A, eye: Vec3) -> f32 {
 
 /// What the scene looks like from `eye`, or `None` when nothing changes.
 pub(super) fn look_at(snapshot: &RenderSnapshot<'_>, eye: Vec3) -> Option<SceneLook> {
-    let frame = snapshot.get::<LookFrame>()?;
-    let mut mixed = None;
-    for (look, place) in &frame.looks {
+    // A sky's haze is below all looks. One for the whole scene without a fog
+    // of its own leaves it.
+    let haze = super::sky::sky_of(snapshot).and_then(super::sky::haze);
+    let mut mixed = haze.map(|fog| SceneLook {
+        fog: Some(fog),
+        ..nothing()
+    });
+    let looks = snapshot.get::<LookFrame>();
+    let quality = looks.map_or_else(LookQuality::default, |f| f.quality);
+    for (look, place) in looks.map_or(&[][..], |f| &f.looks) {
         let part = weight(look, place, eye);
         if part > 0.0 {
-            let look = scene_look(look, frame.quality);
+            let everywhere = look.area == [0.0; 3];
+            let mut look = scene_look(look, quality);
+            if everywhere && look.fog.is_none() {
+                look.fog = haze;
+            }
             mixed = Some(mixed.unwrap_or_else(nothing).lerp(&look, part));
         }
+    }
+    // Under water one sees nothing else.
+    let light = super::sky::sky_of(snapshot).map_or([0.8; 3], |sky| {
+        let sun = sky.light.map_or(0.0, |l| l.intensity * 0.6);
+        sky.ambient.map(|c| c + sun)
+    });
+    if let Some(fog) = super::water::fog_at(snapshot, eye, light) {
+        mixed.get_or_insert_with(nothing).fog = Some(fog);
     }
     mixed
 }
 
 /// Applies what a look does to the camera: the ambient light, and the
-/// background when it is in fog.
-pub(super) fn applied(look: Option<SceneLook>, mut view: SceneView) -> SceneView {
+/// background when it is in fog. A sky takes care of its own.
+pub(super) fn applied(look: Option<SceneLook>, mut view: SceneView, sky: bool) -> SceneView {
     let Some(look) = look else {
         return view;
     };
     for (ambient, factor) in view.ambient.iter_mut().zip(look.ambient) {
         *ambient *= factor;
     }
-    if let Some(fog) = look.fog.filter(|f| f.end.is_finite()) {
+    if let Some(fog) = look.fog.filter(|f| f.end.is_finite() && !sky) {
         // Nothing is further away than the background. It clears up slowly
         // while the camera leaves an area of fog.
         let hidden = (1000.0 / fog.end).clamp(0.0, 1.0);

@@ -33,6 +33,13 @@
 //!   `quasar-systems`.
 //! * [`tilemap`]: maps made of tiles (`TileMap`), loaded and made solid by
 //!   `quasar-systems`.
+//! * [`terrain`]: large smooth landscapes (`Terrain`, `Foliage`), run by
+//!   `quasar-systems`.
+//! * [`values`]: worlds that change bit by bit (`WorldValues`), run by
+//!   `quasar-systems`.
+//! * [`sky`]: the sky, the time of day and the weather (`Sky`, `DayTime`,
+//!   `Weather`), run by `quasar-systems`.
+//! * [`water`]: seas, lakes and rivers (`Water`), run by `quasar-systems`.
 //! * [`look`]: fog, bloom and colors (`Look`), drawn by the standard render
 //!   plugin.
 //! * [`navigation`]: what finds its own way (`Agent`), moved by
@@ -63,12 +70,16 @@ pub mod render;
 pub mod replication;
 pub mod save;
 pub mod sections;
+pub mod sky;
 pub mod sound;
 pub mod sprites;
+pub mod terrain;
 pub mod tilemap;
 pub mod transform;
 pub mod ui;
+pub mod values;
 pub mod voxel;
+pub mod water;
 
 pub use assets::{AssetRoot, Preloads};
 pub use behaviour::{
@@ -79,7 +90,7 @@ pub use items::{DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems}
 pub use kind::Kind;
 pub use level::{InLevel, KeepsAwake, Level, LevelCommands, Levels, Resting, ViewedLevel};
 pub use light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
-pub use liquid::{Floats, InLiquid};
+pub use liquid::{Floats, InLiquid, LiquidTouched};
 pub use look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use multiplayer::{EachPlayer, Elsewhere, Mine, Owner, PlayerId, SeenByOthers, Shared};
@@ -93,10 +104,14 @@ pub use render::{
 pub use replication::{DataValue, Replicated, SynchedData, TrackedBy};
 pub use save::{Persistent, SavedEntity, load_entities, save_entities};
 pub use sections::{SectionKey, SectionMember, Sectioned, Sections};
+pub use sky::{DayTime, Sky, SkyBody, SkyColors, Weather, WeatherKind, WeatherNow, Wind};
 pub use sprites::{AnimationEvent, SpriteClip, SpriteSheet};
+pub use terrain::{Foliage, FoliageQuality, LoosePlant, Terrain};
 pub use tilemap::{TileMap, TileViewer, TileWorld};
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
+pub use values::{StageReached, ValueMove, WorldValues};
 pub use voxel::{VoxelViewer, VoxelWorld};
+pub use water::{Water, WaterQuality};
 
 use quasar_ecs::prelude::*;
 use quasar_reflect::TypeRegistry;
@@ -167,6 +182,26 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Sprite>()
             .register_component::<TileMap>()
             .with_default::<TileMap>()
+            .register_component::<Terrain>()
+            .with_default::<Terrain>()
+            .register_component::<Foliage>()
+            .with_default::<Foliage>()
+            .register_component::<LoosePlant>()
+            .with_default::<LoosePlant>()
+            .register_resource::<FoliageQuality>()
+            .with_default::<FoliageQuality>()
+            .register_component::<WorldValues>()
+            .with_default::<WorldValues>()
+            .register_component::<Sky>()
+            .with_default::<Sky>()
+            .register_component::<DayTime>()
+            .with_default::<DayTime>()
+            .register_component::<Weather>()
+            .with_default::<Weather>()
+            .register_component::<Water>()
+            .with_default::<Water>()
+            .register_resource::<WaterQuality>()
+            .with_default::<WaterQuality>()
             .register_component::<TileWorld>()
             .with_default::<TileWorld>()
             .register_component::<TileViewer>()

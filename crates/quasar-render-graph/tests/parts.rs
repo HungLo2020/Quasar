@@ -180,16 +180,21 @@ fn a_games_own_drawing_shares_the_depth_and_runs_every_step() {
     });
     let mut names = parts.names();
     if cfg!(feature = "voxel") {
-        assert_eq!(names.remove(0), "voxels");
+        assert_eq!(names.remove(3), "voxels");
     }
     assert_eq!(
         names,
         [
+            "sky",
+            "terrain",
+            "foliage",
             "tile maps",
             "objects",
             "sprites",
             "particles",
             "cubes",
+            "weather",
+            "water",
             "lights 2d",
             "shader pack",
             "looks"

@@ -647,6 +647,9 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo clippy --locked -p cellar-key --all-targets -- -D warnings
                     cargo test --locked -p delve -- --include-ignored --test-threads=1
                     cargo clippy --locked -p delve --all-targets -- -D warnings
+                    cargo test --locked -p terra-nova -- --include-ignored --test-threads=1
+                    cargo clippy --locked -p terra-nova --all-targets -- -D warnings
+                    cargo test --locked -p quasar-terrain
                     cargo test --locked -p outpost -- --include-ignored --test-threads=1
                     cargo clippy --locked -p outpost --all-targets -- -D warnings
                     xvfb-run -a cargo test --locked -p quasar-render-graph --all-features -- --include-ignored --test-threads=1

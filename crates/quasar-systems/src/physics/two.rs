@@ -3,7 +3,7 @@ use quasar_physics::dim2::{ONE_WAY, PhysicsWorld, Pose};
 use quasar_physics::rapier2d as rapier;
 use rapier::math::{AngVector, Rotation, Vector};
 
-use super::no_blocks::{Blocks, Mover, Style};
+use super::no_blocks::{Blocks, Blocks as Lands, Mover, Style};
 
 const DIM: usize = 2;
 

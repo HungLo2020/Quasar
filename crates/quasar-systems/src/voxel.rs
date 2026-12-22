@@ -133,7 +133,9 @@ impl Plugin for VoxelPlugin {
                     .chain(),
             );
         #[cfg(feature = "scenes")]
-        app.add_systems(TickEnd, hold_scene.after(VoxelSystems::Load))
+        app.add_systems(quasar_runtime::PostTick, hold_scene)
+            .add_systems(TickEnd, hold_scene.after(VoxelSystems::Load))
+            .add_systems(quasar_runtime::FrozenTick, hold_scene)
             .add_systems(Extract, hold_scene.after(VoxelSystems::Load));
         app.world_mut()
             .resource_mut::<TypeRegistry>()

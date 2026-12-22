@@ -18,8 +18,8 @@
 mod liquid;
 pub(crate) mod world;
 
-pub use liquid::{LiquidReached, LiquidTouched, LiquidsMet, TileLiquids};
-pub use quasar_components::{Floats, InLiquid, TileMap, TileViewer, TileWorld};
+pub use liquid::{LiquidReached, LiquidsMet, TileLiquids};
+pub use quasar_components::{Floats, InLiquid, LiquidTouched, TileMap, TileViewer, TileWorld};
 pub use quasar_tilemap::{
     Autotile, Grid, GridChanges, GridLayer, Liquid, LiquidKind, LiquidRules, TileChunk,
 };

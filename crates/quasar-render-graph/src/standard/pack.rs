@@ -224,6 +224,7 @@ impl StandardPart for Pack {
                 inputs.camera_position = view.eye.to_array();
                 inputs.sun_direction = to_sun;
                 self.shadow = pipeline.shadow_map(ctx.gpu)?.map(|map| ShadowMap {
+                    front: false,
                     light,
                     view_projection: map.view_projection.as_mat4(),
                     depth: map.view,

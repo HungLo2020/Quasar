@@ -18,7 +18,11 @@ so tools, scenes, streaming and replication can work with any game.
   (`Particles`) and `look` (`Look`: fog, bloom and colors; `ShaderPack`).
 * `voxel`: `VoxelWorld`, a world of blocks, with `VoxelViewer` and
   `VoxelOutline`; run by `quasar-systems` and drawn by the standard renderer.
-* `liquid`: `Floats` and `InLiquid`, for what swims in the liquids of tile maps.
+* `liquid`: `Floats` and `InLiquid`, for what swims in water and in the
+  liquids of tile maps.
+* `terrain`: `Terrain`, a landscape, with `Foliage` and `LoosePlant`; `sky`: `Sky`,
+  `DayTime`, `Weather` and `Wind`; `water`: `Water`; `values`: `WorldValues`, numbers that
+  change slowly and take other fields along.
 * `level`: `Level`, a place of its own such as another dimension; `InLevel`,
   `ViewedLevel` and what lets levels rest.
 * `position`: `MovingOrigin` and `WorldPosition`, for accurate places very far

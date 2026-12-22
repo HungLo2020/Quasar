@@ -1,0 +1,16 @@
+[package]
+name = "terra-nova"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A bare planet that turns green: endless land, an alien sky with days and weather, a sea that rises, and plants that grow"
+
+[dependencies]
+quasar = { path = "../../crates/quasar", default-features = false, features = ["desktop", "multi_threaded", "core", "components", "math", "scene", "input", "physics", "saves", "terrain", "sky", "water", "values", "render", "png", "vulkan"] }
+serde.workspace = true
+
+[dev-dependencies]
+quasar = { path = "../../crates/quasar", default-features = false, features = ["test"] }
+tempfile.workspace = true

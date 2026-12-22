@@ -90,6 +90,10 @@ pub struct ShadowMap {
     /// The depth attachment. It already holds other parts' shadows: load
     /// it, don't clear it.
     pub depth: TextureView,
+    /// Whether the surfaces that face it are wanted, as for the height of
+    /// the ground. Shadow maps may hold the other side of things, which
+    /// makes better shadows.
+    pub front: bool,
 }
 
 /// What a part sees while it draws, the same for every part.

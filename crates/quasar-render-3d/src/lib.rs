@@ -1,6 +1,11 @@
 //! Caller-owned mesh rendering using upstream wgpu types through VulkanicGAL.
 mod decals;
+#[cfg(feature = "terrain")]
+mod foliage;
+#[cfg(feature = "terrain")]
+mod foliage_shapes;
 mod lighting;
+mod lit_group;
 mod look;
 mod math;
 #[cfg(feature = "model-assets")]
@@ -8,6 +13,7 @@ mod model_assets;
 mod models;
 mod outline;
 mod particles;
+mod picture_array;
 mod pipelines;
 mod post;
 mod primitives;
@@ -17,10 +23,20 @@ mod records;
 mod screen;
 mod shadows;
 mod skinning;
+mod sky;
 mod submission;
 mod surface;
+#[cfg(feature = "terrain")]
+mod terrain;
 mod volumetric;
+mod water;
 pub use decals::{Decal, DecalRenderer};
+#[cfg(feature = "terrain")]
+pub use foliage::{
+    FoliageRenderer, FoliageScene, FoliageStats, PlantAmount, PlantGroup, PlantLook,
+};
+#[cfg(feature = "terrain")]
+pub use foliage_shapes::{PlantMesh, PlantPart};
 pub use lighting::{
     Attenuation, ColorSpace, CookiePattern, DEFAULT_LIT_FRAGMENT_SHADER, Fog, HeightFog,
     LIGHTING_WGSL, LIGHTS_BINDING, Light, LightClusters, LightCookie, LightGrid, Lighting,
@@ -28,6 +44,7 @@ pub use lighting::{
     SHADOW_RECORDS_BINDING, SHADOW_SAMPLER_BINDING, SHADOW_TEXTURE_BINDING, ShadingModel,
     ToonSettings, cluster_lights, empty_lighting_bytes, encode_lighting, encode_lighting_with,
 };
+pub use lit_group::LitGroup;
 pub use look::SceneLook;
 pub use math::Mat4;
 #[cfg(feature = "model-assets")]
@@ -35,6 +52,7 @@ pub use model_assets::{MaterialConversion, ModelUploadOptions, UploadedModel, Up
 pub use models::{ModelBuffer, ModelDraws, ModelId, ModelRange, VertexLayout};
 pub use outline::{MAX_OUTLINE_STYLES, OutlineDraw, OutlineRenderer, OutlineStyle};
 pub use particles::{Particle, ParticleBurst, ParticleCamera, ParticleSettings, ParticleSystem};
+pub use picture_array::{Pixels, picture_array};
 pub use pipelines::{BuildFailure, BuiltPipelines, Installed, PipelineBuild, PipelineRequest};
 pub use post::{
     BlendMode, BloomSettings, ColorGrade, OutputEncoding, PostChain, PostSettings, SCENE_FORMAT,
@@ -62,6 +80,10 @@ pub use shadows::{
 pub use skinning::{
     MAX_JOINTS, SkinInfluence, SkinnedCrowd, SkinnedMesh, SkinningPass, skin_vertices,
 };
+pub use sky::{
+    Falling, FallingKind, FallingRenderer, MAX_SKY_BODIES, RoofMap, SKY_WGSL, SkyRenderer,
+    SkyScene, SkySphere,
+};
 use std::collections::{BTreeMap, HashMap};
 use submission::Visibility;
 pub use submission::{MAX_INSTANCES, RenderWork, SubmissionConfig};
@@ -69,9 +91,12 @@ pub use surface::{
     DEFAULT_SURFACE_FRAGMENT_SHADER, EmissiveMap, NormalMap, SurfaceDraw3D, SurfaceMaterial,
     SurfaceRenderState3D,
 };
+#[cfg(feature = "terrain")]
+pub use terrain::{TerrainRenderer, TerrainScene, TerrainStats};
 pub use volumetric::{VolumetricFog, VolumetricFogSettings};
 use vulkanic_gal::util::DeviceExt;
 use vulkanic_gal::*;
+pub use water::{WaterArea, WaterPoint, WaterRenderer, WaterScene};
 #[derive(Clone, Copy, Debug)]
 pub struct Vertex {
     pub position: [f32; 3],
