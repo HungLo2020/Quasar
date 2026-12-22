@@ -22,6 +22,8 @@
 //!   `UiButton` and others), run by the UI plugin in `quasar-ui`.
 //! * [`tilemap`]: maps made of tiles (`TileMap`), loaded and made solid by
 //!   `quasar-systems`.
+//! * [`navigation`]: what finds its own way (`Agent`), moved by
+//!   `quasar-systems`.
 //! * [`assets`]: where the game's asset files are.
 //!
 //! [`ComponentsPlugin`] registers the types and adds transform propagation
@@ -29,6 +31,7 @@
 
 pub mod assets;
 pub mod motion;
+pub mod navigation;
 pub mod physics;
 pub mod render;
 pub mod replication;
@@ -41,6 +44,7 @@ pub mod ui;
 
 pub use assets::AssetRoot;
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
+pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
 pub use render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
 };

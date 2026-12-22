@@ -26,6 +26,8 @@ sound-device = ["sound", "quasar-audio/native"]
 ui = ["dep:quasar-ui", "dep:quasar-text", "dep:quasar-input"]
 # `TileMap`: loads maps, and makes their tiles solid with physics.
 tilemap = ["dep:quasar-tilemap", "dep:quasar-math", "dep:serde_json"]
+# `Agent`: finds its way between the colliders. Needs one of the physics parts.
+navigation = ["dep:quasar-nav", "dep:quasar-jobs", "physics", "dep:quasar-core"]
 
 [dependencies]
 quasar-components.workspace = true
@@ -35,8 +37,11 @@ quasar-runtime.workspace = true
 quasar-assets = { workspace = true, optional = true, features = ["gltf"] }
 quasar-audio = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
+quasar-core = { workspace = true, optional = true }
+quasar-jobs = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-physics = { workspace = true, optional = true, features = ["dynamics", "events"] }
+quasar-nav = { workspace = true, optional = true }
 quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
 quasar-text = { workspace = true, optional = true }
 quasar-ui = { workspace = true, optional = true, features = ["input", "text"] }

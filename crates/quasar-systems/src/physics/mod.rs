@@ -287,6 +287,16 @@ impl Physics {
         }
     }
 
+    /// Whether it is flat.
+    pub fn dimensions(&self) -> Dimensions {
+        match &self.simulation {
+            #[cfg(feature = "physics-2d")]
+            Simulation::Two(_) => Dimensions::Two,
+            #[cfg(feature = "physics-3d")]
+            Simulation::Three(_) => Dimensions::Three,
+        }
+    }
+
     /// The first thing a ray from `from` hits within `distance`.
     pub fn cast_ray(&self, from: Vec3, direction: Vec3, distance: f32) -> Option<RayHit> {
         self.cast_ray_where(from, direction, distance, |_| true)
@@ -376,7 +386,7 @@ impl Place {
 }
 
 /// The world transform right now, from the entity's parents' own.
-fn global(world: &World, entity: Entity) -> quasar_math::Affine3A {
+pub(crate) fn global(world: &World, entity: Entity) -> quasar_math::Affine3A {
     let own = world
         .get::<quasar_components::Transform>(entity)
         .copied()
