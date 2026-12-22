@@ -107,7 +107,6 @@ nav:
       - Big 2D worlds: tile-worlds.md
       - Outdoor worlds: outdoor-worlds.md
       - Overview: voxel.md
-      - Save and share moving grids: moving-grids.md
       - Specification: voxel-spec.md
       - World-model backend: voxel-world.md
   - Records:

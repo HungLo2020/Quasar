@@ -286,6 +286,7 @@ impl Simulation {
                     continue;
                 };
                 walk.moved += walked.moved;
+                walk.turned += walked.turned;
                 let raw = self.world.raw();
                 let pairs = walked.touched.into_iter();
                 touched.extend(pairs.filter_map(|other| pair(raw, walk.collider, other)));
@@ -303,6 +304,8 @@ impl Simulation {
                     on_ground: walk.state.on_ground,
                     climbing: walk.state.climbing,
                     velocity: vec3(walk.moved) / dt,
+                    carried: vec3(walk.state.carried),
+                    turned: walk.turned.to_degrees(),
                     rise: walk.state.rise,
                 });
             }
@@ -1192,8 +1195,10 @@ impl Simulation {
                 climbing: state.climbing,
                 rise: state.rise,
                 jump: character.jump,
+                carried: vector(state.carried),
             },
             moved: Vector::ZERO,
+            turned: 0.0,
             jumped: character.jump > 0.0,
         })
     }
@@ -1373,6 +1378,7 @@ struct Walk {
     walker: Walker,
     state: WalkState,
     moved: Vector,
+    turned: f32,
     jumped: bool,
 }
 
@@ -1416,6 +1422,7 @@ fn apply(target: &mut RigidBody, body: &Body) {
         target.set_locked_axes(axes, true);
     }
     target.enable_ccd(body.fast);
+    target.set_additional_solver_iterations(usize::from(body.joint_steps));
 }
 
 /// Moves an entity to a place in the world, keeping its scale.

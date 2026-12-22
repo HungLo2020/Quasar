@@ -91,8 +91,7 @@ the same plans (tested by comparing full plan sequences).
 `<root>/<level>/<x>.<y>.<z>.cell` atomically). `Persistence` combines them
 with `save`, `load`, `load_or(generate)` and `save_all` (cell order). Games
 with their own region formats or compressed voxel data supply their own codec
-or store. `CellStore::sync` flushes a store's open files to disk. `CellStore::clear` removes a
-whole level.
+or store. `CellStore::sync` flushes a store's open files to disk.
 
 `RegionStore` packs many cells into one region file
 (`<root>/<level>/r.<rx>.<ry>.<rz>.qreg`, 32 x 1 x 32 cells by default for

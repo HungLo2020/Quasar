@@ -91,19 +91,12 @@ pub trait CellStore {
     fn sync(&mut self) -> Result<(), StoreError> {
         Ok(())
     }
-    /// Removes every cell of a level. The default deletes them one by one.
-    fn clear(&mut self, level: &str) -> Result<(), StoreError> {
-        for cell in self.cells(level)? {
-            self.delete(level, cell)?;
-        }
-        Ok(())
-    }
 }
 
 /// Makes the names in a directory durable: files that were created, renamed
 /// or removed in it. File data has its own `sync_all`. Does nothing where
 /// directories can't be synced (Windows).
-pub fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     fs::File::open(dir)?.sync_all()?;
     let _ = dir;
@@ -112,7 +105,7 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 
 /// Writes a whole file so that a crash leaves the old one or the new one: a
 /// temporary file beside it, synced, then renamed over it.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);

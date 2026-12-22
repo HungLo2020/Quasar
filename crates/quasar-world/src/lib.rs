@@ -21,10 +21,7 @@ pub mod worker;
 pub use cell::{Cell, LevelId, Neighborhood};
 pub use graph::{DistanceGraph, LevelChange, Ticket, TicketId, TicketKind, UpdateMode};
 pub use region::{RegionShape, RegionStore};
-pub use store::{
-    CellCodec, CellStore, DirStore, JsonCodec, MemoryStore, Persistence, StoreError, sync_dir,
-    write_atomic,
-};
+pub use store::{CellCodec, CellStore, DirStore, JsonCodec, MemoryStore, Persistence, StoreError};
 pub use stream::{
     Budget, Residency, StatusLadder, StreamConfig, StreamPlan, StreamStats, Streamer,
 };

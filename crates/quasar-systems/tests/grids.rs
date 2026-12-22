@@ -423,3 +423,122 @@ fn ships_collide_with_each_other() {
     let speeds = [one, other].map(|e| game.get::<Velocity>(e).linear.x);
     assert!((speeds[0] + speeds[1] - 8.0).abs() < 0.1, "{speeds:?}");
 }
+
+/// An arm of grids, each tied to the one before it and the first to the
+/// spot it is at. Returns how far its end sank within 10 seconds.
+fn sag(joint_steps: u8) -> f32 {
+    let mut game = space();
+    let mut above = None;
+    for i in 0..8 {
+        let at = if i == 0 {
+            Vec3::Y * 100.0
+        } else {
+            Vec3::X * 6.0
+        };
+        let part = game.ship(IVec3::new(6, 1, 1), Transform::from_translation(at));
+        let joint = Joint {
+            anchor: [0.0, 0.5, 0.5],
+            ..Joint::default()
+        };
+        let mut entity = game.app.world_mut().entity_mut(part);
+        entity.insert((
+            joint,
+            Body {
+                joint_steps,
+                ..Body::default()
+            },
+        ));
+        if let Some(above) = above {
+            entity.insert(ChildOf(above));
+        }
+        above = Some(part);
+    }
+    game.app.run_ticks(200);
+    let end = game.get::<GlobalTransform>(above.unwrap()).translation();
+    (end - Vec3::new(42.0, 100.0, 0.0)).length()
+}
+
+#[test]
+fn joints_tie_grids_and_more_steps_keep_a_long_arm_up() {
+    let (few, many) = (sag(0), sag(16));
+    assert!(few < 4.0, "{few}");
+    assert!(many < 0.3, "{many}");
+}
+
+#[test]
+fn a_door_of_blocks_turns_on_the_ship_it_is_tied_to() {
+    let mut game = no_gravity();
+    let ship = game.ship(IVec3::new(8, 4, 8), Transform::IDENTITY);
+    let door = game.ship(IVec3::new(1, 3, 3), Transform::from_xyz(8.0, 0.0, 0.0));
+    game.app.world_mut().entity_mut(door).insert((
+        ChildOf(ship),
+        Joint {
+            joint: JointKind::Hinge {
+                axis: [0.0, 1.0, 0.0],
+                limits: [0.0, 90.0],
+            },
+            motor_speed: 90.0,
+            motor_force: 1000.0,
+            ..Joint::default()
+        },
+    ));
+    game.app.run_ticks(60);
+    let turned = game.get::<Transform>(door);
+    let angle = turned.rotation.to_axis_angle();
+    assert!((angle.1.to_degrees() - 90.0).abs() < 3.0, "{angle:?}");
+    near(turned.translation, Vec3::new(8.0, 0.0, 0.0), 0.05);
+}
+
+#[test]
+fn a_character_rides_a_ship_and_keeps_its_speed_when_it_jumps() {
+    let mut game = no_gravity();
+    // The ship hangs in the air, the character falls onto it.
+    let mut settings = game.app.world_mut().resource_mut::<PhysicsSettings>();
+    settings.gravity = Vec3::NEG_Y * 9.81;
+    let ship = game.ship(IVec3::new(20, 1, 20), Transform::from_xyz(0.0, 50.0, 0.0));
+    let mut body = game.app.world_mut().get_mut::<Body>(ship).unwrap();
+    (body.gravity, body.turn_drag) = (0.0, 0.0);
+    let hero = (
+        Character::default(),
+        Collider::capsule(0.3, 1.8),
+        Transform::from_xyz(16.0, 52.0, 10.0),
+    );
+    let hero = game.app.world_mut().spawn(hero).id();
+    game.app.run_ticks(20);
+    let on_ship = |game: &Game| {
+        let ship = game.get::<GlobalTransform>(ship).0;
+        ship.inverse().transform_point3(game.at(hero))
+    };
+    let before = on_ship(&game);
+    let mut velocity = game.app.world_mut().get_mut::<Velocity>(ship).unwrap();
+    velocity.linear = Vec3::X * 50.0;
+    velocity.angular = Vec3::Y * 45.0;
+    let mut turned = 0.0;
+    for _ in 0..40 {
+        game.app.run_ticks(1);
+        let state = game.get::<CharacterState>(hero);
+        assert!(state.on_ground);
+        turned += state.turned;
+    }
+    near(on_ship(&game), before, 0.1);
+    assert!((turned - 90.0).abs() < 3.0, "{turned}");
+    let level = game
+        .get::<GlobalTransform>(ship)
+        .0
+        .transform_vector3(Vec3::Y);
+    assert!(level.y > 0.999, "it tips over: {level}");
+
+    // Up it goes, and on along with the ship.
+    let mut velocity = game.app.world_mut().get_mut::<Velocity>(ship).unwrap();
+    velocity.angular = Vec3::ZERO;
+    game.app.run_ticks(2);
+    let before = on_ship(&game);
+    let mut character = game.app.world_mut().get_mut::<Character>(hero).unwrap();
+    character.jump = 5.0;
+    game.app.run_ticks(8);
+    let after = on_ship(&game);
+    assert!(after.y > before.y + 0.8, "{after}");
+    assert!((after - before).with_y(0.0).length() < 0.2, "{after}");
+    game.app.run_ticks(30);
+    near(on_ship(&game), before, 0.3);
+}

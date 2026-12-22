@@ -176,3 +176,86 @@ fn it_needs_a_body_that_it_may_move() {
         .walk(course.player, &course.walker, state, |_| false);
     assert!(walked.is_none());
 }
+
+/// A dynamic deck of 20 by 20 without gravity, whose top is at 10, with the
+/// character on it at `at`.
+fn on_deck(at: Vector) -> (Course, RigidBodyHandle) {
+    let mut course = course();
+    let deck = RigidBodyBuilder::dynamic()
+        .translation(Vector::Y * 9.5)
+        .gravity_scale(0.0);
+    let deck = course.world.insert_body(deck);
+    let boards = ColliderBuilder::cuboid(10.0, 0.5, 10.0);
+    course.world.insert_collider(boards, Some(deck));
+    let start = Pose::from_translation(at + Vector::Y * 10.95);
+    let body = course.world.bodies.get_mut(course.body).unwrap();
+    body.set_position(start, true);
+    course.steps(20);
+    assert!(course.state.on_ground);
+    (course, deck)
+}
+
+#[test]
+fn it_keeps_its_place_on_a_ship_that_flies_and_turns() {
+    let at = Vector::new(6.0, 0.0, 0.0);
+    let (mut course, deck) = on_deck(at);
+    let ship = course.world.bodies.get_mut(deck).unwrap();
+    ship.set_linvel(Vector::new(50.0, 2.0, 0.0), true);
+    ship.set_angvel(Vector::Y * 0.5, true);
+    let mut turned = 0.0;
+    for _ in 0..120 {
+        let walked = course
+            .world
+            .walk(course.player, &course.walker, &mut course.state, |_| false);
+        turned += walked.unwrap().turned;
+        course.world.step_fixed();
+        assert!(course.state.on_ground);
+    }
+    let ship = *course.world.bodies[deck].position();
+    assert!(ship.translation.x > 95.0, "it is held up: {ship:?}");
+    let on_it = ship.inverse() * course.feet();
+    assert!((on_it - at - Vector::Y * 0.5).length() < 0.1, "{on_it}");
+    assert!((turned - 1.0).abs() < 0.02, "{turned}");
+}
+
+#[test]
+fn it_flies_on_when_it_jumps_or_walks_off() {
+    let (mut course, deck) = on_deck(Vector::ZERO);
+    let ship = course.world.bodies.get_mut(deck).unwrap();
+    ship.set_linvel(Vector::X * 8.0, true);
+    course.steps(30);
+    course.state.jump = 5.0;
+    course.steps(20);
+    assert!(!course.state.on_ground);
+    let ship = course.world.bodies[deck].translation();
+    let apart = course.feet() - ship;
+    assert!(apart.x.abs() < 0.1 && apart.y > 1.0, "{apart}");
+    // Without the ship it lands ahead, and there it stands still.
+    course.world.remove_body(deck);
+    course.steps(200);
+    assert!(course.state.on_ground);
+    assert_eq!(course.state.carried, Vector::ZERO);
+    let landed = course.feet().x;
+    assert!(landed > ship.x + 5.0, "{landed}");
+    course.steps(20);
+    assert_eq!(course.feet().x, landed);
+}
+
+#[test]
+fn a_ladder_on_a_ship_takes_it_along() {
+    let (mut course, deck) = on_deck(Vector::ZERO);
+    let ladder = ColliderBuilder::cuboid(0.5, 5.0, 0.5)
+        .translation(Vector::Y * 5.0)
+        .sensor(true)
+        .user_data(1);
+    course.world.insert_collider(ladder, Some(deck));
+    course.walker.climb = 1.0;
+    course.steps(30);
+    course.walker.climb = 0.0;
+    let ship = course.world.bodies.get_mut(deck).unwrap();
+    ship.set_linvel(Vector::X * 8.0, true);
+    course.steps(60);
+    assert!(course.state.climbing);
+    let apart = course.feet() - course.world.bodies[deck].translation();
+    assert!(apart.x.abs() < 0.1, "{apart}");
+}

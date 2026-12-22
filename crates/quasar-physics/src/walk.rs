@@ -1,7 +1,7 @@
 // Walking characters, shared by `dim2` and `dim3` like `world.rs`.
 
 use super::large::Nearby;
-use super::{ONE_WAY, PhysicsWorld, rapier};
+use super::{ONE_WAY, PhysicsWorld, rapier, turned};
 use rapier::control::{CharacterCollision, CharacterLength, KinematicCharacterController};
 use rapier::geometry::{Collider, ColliderHandle};
 use rapier::math::{Pose, Vector};
@@ -73,6 +73,9 @@ pub struct WalkState {
     pub rise: f32,
     /// Take off at this speed in the next step, which sets it back to 0.
     pub jump: f32,
+    /// How fast what it stands on or climbs takes it along, in world units a
+    /// second. In the air it goes on like that.
+    pub carried: Vector,
 }
 
 /// What a step of [`PhysicsWorld::walk`] did.
@@ -80,6 +83,9 @@ pub struct WalkState {
 pub struct Walked {
     /// How far it went by itself, without what carried it.
     pub moved: Vector,
+    /// How far what carries it turned around the way up, in radians. The
+    /// character itself is not turned: turn what it looks at, if you want.
+    pub turned: f32,
     /// The ground it stood on and what it ran into, maybe more than once.
     pub touched: Vec<ColliderHandle>,
 }
@@ -92,7 +98,7 @@ impl PhysicsWorld {
     /// `collider` is the character: a collider, usually a capsule, on a body
     /// of the kind `KinematicPositionBased`. It slides along walls, walks up
     /// slopes and steps, stays on the ground when going down, rides on
-    /// kinematic bodies, lands on [`ONE_WAY`] colliders from above, climbs,
+    /// moving bodies and keeps their speed when it leaves them, lands on [`ONE_WAY`] colliders from above, climbs,
     /// swims and pushes dynamic bodies. Its collision groups apply.
     ///
     /// `is_ladder` picks the sensors that it can climb. Does nothing and
@@ -164,7 +170,7 @@ impl PhysicsWorld {
         }
         let jumping = state.jump > 0.0;
         if jumping {
-            state.rise = state.jump;
+            state.rise = state.jump + state.carried.dot(up).max(0.0);
             state.jump = 0.0;
             state.on_ground = false;
         }
@@ -183,10 +189,10 @@ impl PhysicsWorld {
         // Standing still on the ground is not hanging on.
         let hangs = state.climbing && !state.on_ground && !walker.drop;
         let holds = climb != 0.0 || hangs;
-        state.climbing = falls
-            && !jumping
-            && holds
-            && at_ladder(raw, &(start * offset), shape.as_ref(), up, &is_ladder);
+        let ladder = (falls && !jumping && holds)
+            .then(|| at_ladder(raw, &(start * offset), shape.as_ref(), up, &is_ladder))
+            .flatten();
+        state.climbing = ladder.is_some();
         if state.climbing {
             state.rise = climb;
             state.on_ground = false;
@@ -236,8 +242,10 @@ impl PhysicsWorld {
                 .then_some(CharacterLength::Absolute(step.max(size * 0.1))),
             ..Default::default()
         };
-        // The ground it stands on may move along.
-        let mut carried = Vector::ZERO;
+        // What it stands on or climbs may move along. It walks on it where
+        // both are now and is taken along at the end: what it stands on has
+        // not moved yet.
+        let mut carrier = ladder;
         if state.on_ground {
             let below = queries.cast_shape(
                 &(start * offset),
@@ -251,15 +259,27 @@ impl PhysicsWorld {
             );
             if let Some((ground, _)) = below {
                 walked.touched.push(ground);
-                let ground = raw
-                    .colliders
-                    .get(ground)
-                    .and_then(|c| raw.bodies.get(c.parent()?));
-                if let Some(ground) = ground.filter(|g| g.is_kinematic()) {
-                    let moved = *ground.next_position() * ground.position().inverse();
-                    carried = moved * start.translation - start.translation;
-                }
+                carrier = Some(ground);
             }
+        }
+        let mut carried = Vector::ZERO;
+        if state.on_ground || state.climbing {
+            let body = carrier.and_then(|c| raw.bodies.get(raw.colliders.get(c)?.parent()?));
+            if let Some(body) = body.filter(|b| !b.is_fixed()) {
+                let next = if body.is_kinematic() {
+                    *body.next_position()
+                } else {
+                    body.predict_position_using_velocity(h)
+                };
+                let moved = next * body.position().inverse();
+                carried = moved * start.translation - start.translation;
+                walked.turned = turned(moved.rotation, up);
+            }
+            state.carried = carried / h;
+        } else {
+            // It flies on, unless a liquid slows it.
+            state.carried /= 1.0 + walker.liquid.drag * h;
+            wish += state.carried - up * state.carried.dot(up);
         }
         let mut hits: Vec<CharacterCollision> = Vec::new();
         // Without a wish, Rapier only moves it out of what it is stuck in.
@@ -273,7 +293,7 @@ impl PhysicsWorld {
         );
         let free = Pose::from_translation(freed.translation) * start;
         let mut go = |from: Vector, by: Vector| {
-            let from = Pose::from_translation(carried + from) * free * offset;
+            let from = Pose::from_translation(from) * free * offset;
             controller.move_shape(h, &queries, shape.as_ref(), &from, by, |hit| hits.push(hit))
         };
         // In the air it goes up or down first and then to the side, or it
@@ -298,7 +318,7 @@ impl PhysicsWorld {
             let stuck = state.on_ground && !rising && ahead < wish.length() * h * 0.9;
             let climbed = if stuck && step > 0.0 {
                 let from =
-                    Pose::from_translation(carried + own - freed.translation) * free * offset;
+                    Pose::from_translation(own - freed.translation) * free * offset;
                 step_up(
                     &queries,
                     shape.as_ref(),
@@ -393,14 +413,14 @@ fn step_up(
     (level && rise > gap).then_some(up * rise + way * onto)
 }
 
-/// Whether a character's feet or its middle are at something to climb.
+/// What a character's feet or its middle are at that it can climb.
 fn at_ladder(
     raw: &RapierWorld,
     at: &Pose,
     shape: &dyn rapier::geometry::Shape,
     up: Vector,
     is_ladder: impl Fn(&Collider) -> bool,
-) -> bool {
+) -> Option<ColliderHandle> {
     let ladder = |_: ColliderHandle, c: &Collider| c.is_sensor() && is_ladder(c);
     let queries = raw.query_pipeline_with_filter(QueryFilter {
         predicate: Some(&ladder),
@@ -410,5 +430,5 @@ fn at_ladder(
     let middle = at.translation;
     [middle - up * tall, middle]
         .into_iter()
-        .any(|p| queries.intersect_point(p).next().is_some())
+        .find_map(|p| queries.intersect_point(p).next().map(|(handle, _)| handle))
 }

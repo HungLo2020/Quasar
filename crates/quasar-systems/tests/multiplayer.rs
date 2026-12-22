@@ -11,7 +11,7 @@ use quasar_runtime::{App, Clock, FixedTick, Role};
 use quasar_scene::Scene;
 use quasar_scene::ecs::SceneId;
 use quasar_systems::multiplayer::*;
-use quasar_systems::physics::PhysicsPlugin;
+use quasar_systems::physics::{Body, PhysicsPlugin, PhysicsSettings};
 use quasar_systems::saves::{Saves, SavesPlugin};
 use quasar_systems::scenes::{Scenes, ScenesPlugin};
 use quasar_systems::tilemap::{TileGrid, TileMapPlugin};
@@ -691,6 +691,102 @@ fn everyone_digs_in_the_same_ground() {
         assert_eq!(name(&mut party, i, IVec3::new(40, 30, 0)), "wood");
     }
     let _ = (InLevel::MAIN, std::any::type_name::<(TileMap, TileGrid)>());
+}
+
+/// A ship flies past with all its blocks, is built on and breaks in two.
+#[test]
+fn everyone_sees_the_same_ship() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(
+        folder.path().join("blocks.toml"),
+        "[[block]]\nname = \"stone\"\ncolor = \"#888888\"\n[[block]]\nname = \"wood\"\ncolor = \"#886644\"",
+    )
+    .unwrap();
+    let make = || {
+        let mut app = game();
+        app.insert_resource(quasar_components::AssetRoot(folder.path().to_owned()))
+            .add_plugins((VoxelPlugin, PhysicsPlugin::three_d()));
+        let mut physics = app.world_mut().resource_mut::<PhysicsSettings>();
+        physics.gravity = Vec3::ZERO;
+        let scene = Scene::builder("space")
+            .node("player", |n| {
+                n.component("Transform", at(0.0, 0.0, 0.0))
+                    .component("EachPlayer", json!({}))
+            })
+            .build();
+        app.world_mut()
+            .resource_mut::<Scenes>()
+            .define("space", scene);
+        app
+    };
+    let mut party = Party::new(BAD, open(make(), "space"));
+    let ship = (
+        VoxelWorld::grid("blocks.toml"),
+        Transform::from_xyz(-90.0, 5.0, 0.0),
+        Body::default(),
+        Velocity {
+            linear: Vec3::new(4.0, 0.0, 0.0),
+            angular: Vec3::ZERO,
+        },
+        Shared::default(),
+    );
+    let world = party.world(0);
+    let ship = world.spawn(ship).id();
+    quasar_systems::voxel::load_now(world);
+    let mut blocks = world.get_mut::<Voxels>(ship).unwrap();
+    blocks
+        .fill(IVec3::ZERO, IVec3::new(59, 1, 3), "stone")
+        .unwrap();
+    let ann = party.join("ann", make());
+    party.arrive();
+    party.run(60);
+    let grids = |party: &mut Party, i: usize| -> Vec<(Entity, Vec3)> {
+        let world = party.world(i);
+        let mut all = world.query::<(Entity, &Voxels, &Transform)>();
+        all.iter(world)
+            .map(|(e, _, at)| (e, at.translation))
+            .collect()
+    };
+    let theirs = grids(&mut party, ann);
+    assert_eq!(theirs.len(), 1);
+    let copy = theirs[0].0;
+    // Smoothly, wherever it is.
+    let mut before = theirs[0].1;
+    let mut far = 0.0f32;
+    for tick in 0..100 {
+        party.run(1);
+        if tick == 50 {
+            let world = party.world(0);
+            let mut blocks = world.get_mut::<Voxels>(ship).unwrap();
+            blocks.set(IVec3::new(10, 2, 0), "wood").unwrap();
+        }
+        let now = party.world(ann).get::<Transform>(copy).unwrap().translation;
+        assert!((now - before).length() < 0.4, "{before} to {now}");
+        far = far.max(now.x - before.x);
+        before = now;
+    }
+    assert!(far > 0.0);
+    let name = |party: &mut Party, i: usize, e: Entity, cell: [i32; 3]| {
+        let voxels = party.world(i).get::<Voxels>(e).unwrap();
+        voxels.name(cell.into()).to_owned()
+    };
+    assert_eq!(name(&mut party, ann, copy, [10, 2, 0]), "wood");
+    assert_eq!(name(&mut party, ann, copy, [59, 1, 3]), "stone");
+
+    // Cut in two.
+    let mut blocks = party.world(0).get_mut::<Voxels>(ship).unwrap();
+    blocks
+        .fill(IVec3::new(40, 0, 0), IVec3::new(40, 1, 3), "air")
+        .unwrap();
+    party.run(60);
+    assert_eq!(grids(&mut party, 0).len(), 2);
+    let theirs = grids(&mut party, ann);
+    assert_eq!(theirs.len(), 2);
+    let piece = theirs.iter().find(|(e, _)| *e != copy).unwrap().0;
+    assert_eq!(name(&mut party, ann, copy, [59, 1, 3]), "air");
+    assert_eq!(name(&mut party, ann, copy, [39, 1, 3]), "stone");
+    assert_eq!(name(&mut party, ann, piece, [59, 1, 3]), "stone");
+    assert_eq!(name(&mut party, ann, piece, [39, 1, 3]), "air");
 }
 
 /// Holes, hills and felled trees, those of before and those of now; and the

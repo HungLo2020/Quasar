@@ -9,7 +9,6 @@
 //! * [`generate`]: a staged generation pipeline (status pyramid) that runs
 //!   waves of tasks on the job pool with thread-count-independent results.
 //! * [`codec`]: a chunk-column codec for `quasar-world` stores.
-//! * [`grids`]: saving moving grids and sharing them with other players.
 //! * `live` (feature `live`): a running block world that loads, lights,
 //!   meshes and edits the chunks around its viewers.
 //! * [`sculpt`]: a round or square brush that adds, removes, paints and
@@ -19,7 +18,6 @@
 
 pub mod codec;
 pub mod generate;
-pub mod grids;
 pub mod light;
 #[cfg(feature = "live")]
 pub mod live;

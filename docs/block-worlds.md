@@ -237,8 +237,50 @@ does. An edit builds the colliders and pictures of the chunks it changed again,
 and of no others. All worlds and grids with the same block file are drawn
 together, and moving one sends the graphics card one matrix.
 
+**Doors, cranes and rotors.** A grid under another one in the scene, with a
+`Body` and a [`Joint`](components.md#physics) of its own, is tied to it, and a
+grid without one above it is tied to the spot where it is. Heavy things at the
+end of light ones are what joints are worst at: make the arm heavy enough
+(`density`), use few long parts, and set `joint_steps` on one of the bodies.
+Eight equal parts of six blocks sag by 1.6 blocks at the end, and by 0.2 with 8
+steps.
+
+**Walking on it.** A `Character` rides a ship as it does any other body, however
+fast that flies or turns. It stays upright: a tilted deck is a slope to it. The
+ship turns under it, so a camera that should turn along adds
+`CharacterState::turned` to where it looks.
+
 **Far away.** Give it a `WorldPosition` and the game a `MovingOrigin`
 ([guide](whole-games.md#very-far-away)), and it is as steady there as at home.
+
+**Saving.** A ship that is `Persistent` is [saved](whole-games.md#saved-games) with
+its blocks, place, speed and everything below it: joined parts, chests, a cat.
+Give the game's own numbers for single blocks a channel of the block world's
+[schema](voxel.md), and they are saved with the blocks. It keeps its `GameUuid`
+for good, and so does each piece that breaks off.
+
+```rust
+commands.spawn((VoxelWorld::grid("blocks.toml"), Body::default(), Persistent));
+```
+
+* Its blocks have files of their own in the save, and only parts that changed
+  are written.
+* In a level with ground that loads around the player, it goes to
+  [sleep](whole-games.md#things-that-sleep) when there is no ground left below
+  any part of it, and wakes when some of that comes back. Its body never is
+  without its blocks.
+* If its blocks can't be read, it sleeps on and stays in the save, and
+  `Sleepers::problems` says why. All others are there.
+
+**Friends** see a ship that is `Shared`: its blocks when they come near, then
+only what changes, and its place while it moves, smoothly. What breaks off is
+shared as well. A `reach` counts from the ship's own zero, so give a long ship
+a long one.
+
+**To another level** it goes with
+[`move_to_level`](whole-games.md#several-places-at-once), with everything below
+it, as fast as before. Whoever only stands on it is not below it: the game
+decides who comes along, and moves them too.
 
 **Not yet.** A lamp in a ship lights the ship, not the ground beside it, and
 the sky lights all of a ship the same: inside a hull it is as bright as outside.

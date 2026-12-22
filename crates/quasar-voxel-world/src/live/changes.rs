@@ -263,6 +263,23 @@ pub struct VoxelSnapshot {
 }
 
 impl VoxelSnapshot {
+    /// Only the chunks that `wanted` says yes to.
+    pub fn part(&self, wanted: impl Fn(IVec3) -> bool) -> Self {
+        let chunks = self.chunks.iter().filter(|(at, _)| wanted(*at));
+        Self {
+            schema: self.schema.clone(),
+            source: self.source.clone(),
+            blocks: self.blocks.clone(),
+            block: self.block,
+            chunks: chunks.cloned().collect(),
+        }
+    }
+
+    /// Which chunks it has.
+    pub fn chunks(&self) -> impl Iterator<Item = IVec3> + '_ {
+        self.chunks.iter().map(|(at, _)| *at)
+    }
+
     /// How the chunks differ from what the terrain source makes.
     pub fn changes(&self) -> VoxelChanges {
         let schema = &*self.schema;

@@ -62,6 +62,8 @@
 //! [`SavesPlugin::upgrade_entities`] how to bring an old entity up to date.
 
 mod format;
+#[cfg(feature = "voxel")]
+mod grids;
 pub(crate) mod record;
 mod sleep;
 
@@ -444,14 +446,22 @@ struct WorldFile {
     /// The highest ID that was given to an entity.
     last_id: u64,
     scenes: Vec<Opened>,
-    /// The names of the block worlds that `blocks` is about.
+    /// The names of the block worlds that `blocks` is about. The other
+    /// names there are of grids that are part of what is in `things`.
     block_worlds: Vec<String>,
+    /// How far a grid in `things` reaches from its cell, at most.
+    #[serde(skip_serializing_if = "is_nothing")]
+    widest: f32,
     resources: Components,
     /// What players had who joined.
     #[cfg(feature = "multiplayer")]
     #[serde(default, skip_serializing_if = "Remembered::is_empty")]
     players: Remembered,
     entities: Vec<Record>,
+}
+
+fn is_nothing(widest: &f32) -> bool {
+    *widest == 0.0
 }
 
 impl Saves {
@@ -808,6 +818,9 @@ enum Content {
     Text(Box<dyn FnOnce() -> Result<String, String> + Send>),
     #[cfg(feature = "voxel")]
     Blocks(quasar_voxel_world::live::VoxelSnapshot),
+    /// From the files of another save.
+    #[cfg(feature = "voxel")]
+    Copied(Box<dyn FnOnce() -> Result<Built, String> + Send>),
 }
 
 impl Content {
@@ -829,6 +842,8 @@ impl Content {
                 let has = !changes.is_empty();
                 has.then(|| format.write_blocks(part, &changes)).transpose()
             }
+            #[cfg(feature = "voxel")]
+            Self::Copied(read) => format.write_blocks(part, &read()?).map(Some),
         }
     }
 }
@@ -847,6 +862,8 @@ fn start_saving(world: &mut World, auto: bool) {
     // Entities, those of a big world by where they are.
     let roots = sleep::roots(world);
     give_ids(world, roots.iter().copied());
+    #[cfg(feature = "voxel")]
+    grids::name_grids(world);
     let ground = sleep::Ground::of(world);
     let sleepless = sleep::sleepless(world);
     let mut roots: Vec<(Option<GameUuid>, Entity)> = roots
@@ -856,6 +873,9 @@ fn start_saving(world: &mut World, auto: bool) {
     roots.sort_unstable_by_key(|(id, _)| *id);
     let mut entities = Vec::new();
     let mut awake: BTreeMap<Region, Vec<Record>> = BTreeMap::new();
+    // Grids that wake up with the ground below them.
+    let mut waking: BTreeSet<String> = BTreeSet::new();
+    let mut widest = world.resource::<Sleepers>().widest;
     for (entity, mut record) in write_all(world, &roots) {
         record.version = version;
         let level = world.get::<InLevel>(entity).copied().unwrap_or_default();
@@ -864,6 +884,14 @@ fn start_saving(world: &mut World, auto: bool) {
             Some(at) => {
                 let cell = ground.cell_of(level, at);
                 record.cell = Some(cell);
+                #[cfg(feature = "voxel")]
+                {
+                    (record.grids, record.area) = ground.grids(world, entity, level);
+                }
+                waking.extend(record.grids.iter().cloned());
+                if let Some(area) = record.area {
+                    widest = widest.max(sleep::reach_of(cell, area));
+                }
                 let region = Region::of(ground.name(level), cell);
                 awake.entry(region).or_default().push(record);
             }
@@ -891,6 +919,14 @@ fn start_saving(world: &mut World, auto: bool) {
     same.extend(rest.map(Region::file));
 
     let block_worlds = save_blocks(world, &mut files, &mut same);
+    #[cfg(not(feature = "voxel"))]
+    let built = block_worlds.clone();
+    #[cfg(feature = "voxel")]
+    let built = {
+        let mut built = block_worlds.clone();
+        built.extend(save_sleeping(world, &mut files, &mut same));
+        built
+    };
     save_tiles(world, &mut files, &mut same);
     save_lands(world, &mut files, &mut same);
 
@@ -911,7 +947,11 @@ fn start_saving(world: &mut World, auto: bool) {
         version,
         last_id: world.resource::<Uuids>().last(),
         scenes: scenes.map_or(Vec::new(), Scenes::opened),
-        block_worlds: block_worlds.keys().cloned().collect(),
+        block_worlds: {
+            let all = block_worlds.keys().filter(|name| !waking.contains(*name));
+            all.cloned().collect()
+        },
+        widest,
         resources,
         #[cfg(feature = "multiplayer")]
         players,
@@ -961,7 +1001,6 @@ fn start_saving(world: &mut World, auto: bool) {
         let path = copy.finish(info, copies).map_err(wrong)?;
         Ok(Done { path, files: all })
     };
-    let built = block_worlds;
     let job = world
         .resource::<EngineJobs>()
         .spawn(move |_| Ok::<_, io::Error>(write()));
@@ -1036,7 +1075,9 @@ fn written(world: &mut World, writing: Writing, done: Result<Done, String>) {
     match done {
         Ok(done) => {
             if still {
-                world.resource_mut::<Sleepers>().saved(done.path.clone());
+                world
+                    .resource_mut::<Sleepers>()
+                    .saved(done.path.clone(), &done.files);
                 world.resource_mut::<Saves>().base = Some((done.path, done.files));
             }
             world.write_message(GameSaved { slot, auto });
@@ -1072,8 +1113,7 @@ fn save_blocks(
     same: &mut BTreeSet<String>,
 ) -> BTreeMap<String, BTreeSet<[i32; 2]>> {
     use crate::voxel::Voxels;
-    use quasar_math::IVec3;
-    let region_of = |chunk: IVec3| [chunk.x, chunk.z].map(|c| c.div_euclid(16));
+    use grids::region_of;
     let mut worlds = BTreeMap::new();
     let mut waiting =
         world.query_filtered::<Entity, (With<crate::voxel::RestoredBlocks>, Allow<Resting>)>();
@@ -1107,15 +1147,33 @@ fn save_blocks(
         if is_new {
             regions.extend(voxels.volume().edited_chunks().into_iter().map(region_of));
         }
-        for region in &regions {
-            let snapshot = voxels.snapshot(|chunk| region_of(chunk) == *region);
-            let file = format!("{folder}{}.{}.json", region[0], region[1]);
-            same.remove(&file);
-            files.push((file, Content::Blocks(snapshot)));
-        }
+        let part = |region| voxels.snapshot(|chunk| region_of(chunk) == region);
+        grids::write(&name, &regions, part, files, same);
         worlds.insert(name, regions);
     }
     worlds
+}
+
+/// Notes the blocks of what sleeps. Returns which parts are written.
+#[cfg(feature = "voxel")]
+fn save_sleeping(
+    world: &mut World,
+    files: &mut Vec<NewFile>,
+    same: &mut BTreeSet<String>,
+) -> BTreeMap<String, BTreeSet<[i32; 2]>> {
+    let mut built = std::mem::take(&mut world.resource_mut::<Saves>().built);
+    let sleepers = world.resource::<Sleepers>();
+    let last = world.resource::<Saves>().base.as_ref();
+    let from = sleepers.base.as_ref().map(|b| (b, sleepers.format()));
+    let written = sleepers.grids.save(
+        |name| built.remove(name).unwrap_or_default(),
+        last.map(|(_, files)| files),
+        from,
+        files,
+        same,
+    );
+    world.resource_mut::<Saves>().built = built;
+    written
 }
 
 #[cfg(not(feature = "voxel"))]
@@ -1378,7 +1436,10 @@ fn read_copy(saved: Saved, is_older: bool, setup: &Setup) -> Result<Found, Wrong
         let mut parts = file.split('/');
         match (parts.next(), parts.next()) {
             (Some("blocks"), Some(world)) => {
-                let built = blocks.entry(world.to_owned()).or_default();
+                // The others are read when they wake up.
+                let Some(built) = blocks.get_mut(world) else {
+                    continue;
+                };
                 built.push(read_built(format, &saved.path, file)?);
             }
             (Some("tiles"), Some(map)) => {
@@ -1489,6 +1550,9 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
         base.clone(),
         files.iter().filter_map(|f| Region::from_file(f)),
     );
+    sleepers.widest = data.widest;
+    #[cfg(feature = "voxel")]
+    sleepers.grids.start(&files, &data.block_worlds);
     let mut saves = world.resource_mut::<Saves>();
     saves.forget();
     saves.game += 1;
@@ -1548,7 +1612,7 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
     {
         scenes.wait_for("things", 0, 1);
     }
-    restore_blocks(world, blocks);
+    restore_blocks(world, blocks, &mut problems);
     restore_tiles(world, tiles, &mut problems);
     restore_lands(world, lands, &mut problems);
     GameLoaded {
@@ -1568,18 +1632,30 @@ fn by_name<C: Component>(world: &mut World) -> std::collections::HashMap<String,
 }
 
 #[cfg(feature = "voxel")]
-fn restore_blocks(world: &mut World, blocks: BTreeMap<String, Vec<Built>>) {
-    let entities = by_name::<crate::voxel::VoxelWorld>(world);
+fn restore_blocks(
+    world: &mut World,
+    blocks: BTreeMap<String, Vec<Built>>,
+    problems: &mut Vec<String>,
+) {
+    use crate::voxel::{RestoredBlocks, VoxelWorld, begin_with};
+    let entities = by_name::<VoxelWorld>(world);
     for (name, changes) in blocks {
-        if let Some(entity) = entities.get(&name) {
-            let restored = crate::voxel::RestoredBlocks(changes);
-            world.entity_mut(*entity).insert(restored);
+        let Some(entity) = entities.get(&name).copied() else {
+            continue;
+        };
+        // A body never is without its blocks.
+        if world.get::<VoxelWorld>(entity).is_some_and(|w| w.whole) {
+            match begin_with(world, entity, &changes) {
+                Ok(()) => continue,
+                Err(e) => problems.push(e),
+            }
         }
+        world.entity_mut(entity).insert(RestoredBlocks(changes));
     }
 }
 
 #[cfg(not(feature = "voxel"))]
-fn restore_blocks(_: &mut World, _: BTreeMap<String, Vec<Built>>) {}
+fn restore_blocks(_: &mut World, _: BTreeMap<String, Vec<Built>>, _: &mut Vec<String>) {}
 
 #[cfg(feature = "tilemap")]
 fn restore_tiles(

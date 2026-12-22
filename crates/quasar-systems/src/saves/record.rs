@@ -50,6 +50,13 @@ pub struct Record {
     /// world.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell: Option<[i32; 2]>,
+    /// The first and last cell that its block grids reach over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<[[i32; 2]; 2]>,
+    /// The names of the block grids in it, whose blocks have files of their
+    /// own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub grids: Vec<String>,
     /// What it is in its scene, if it came with one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<Node>,
@@ -189,6 +196,8 @@ fn write_with_children(world: &World, entity: Entity, is_short: bool) -> Record 
         id: world.get::<GameUuid>(entity).copied(),
         version: 0,
         cell: None,
+        area: None,
+        grids: Vec::new(),
         from,
         name: world
             .get::<Name>(entity)

@@ -209,7 +209,8 @@ world.step_fixed();
 
 `Walker` says where it wants to go and what it can do: the steepest slope, the
 highest step, and how heavy it is when it pushes things. It rides on moving
-kinematic bodies, lands on `ONE_WAY` colliders from above, climbs, and swims in
+bodies, dynamic ones too, keeps their speed when it jumps or walks off
+(`WalkState::carried`), lands on `ONE_WAY` colliders from above, climbs, and swims in
 the `WalkLiquid` that you give it. The last argument says which sensors are
 ladders. `WalkState` is what it keeps from one step to the next. `walk` returns
 how far it went by itself and what it touched.
