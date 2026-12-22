@@ -384,7 +384,7 @@ fn rasterize_text(
 
 fn shape_data(shape: &Shape) -> Option<MeshData> {
     Some(match shape {
-        Shape::Cube => MeshData::cube(),
+        Shape::Cube => MeshData::cuboid([0.5; 3]),
         Shape::Sphere => MeshData::sphere(0.5, 16, 24),
         Shape::Cylinder => MeshData::cylinder(0.5, 0.5, 24),
         Shape::Plane => MeshData::plane(0.5, 0.5, 1),
@@ -835,5 +835,29 @@ impl RenderFeature for StandardFeature {
         self.texts.clear();
         self.lit.release(gpu)?;
         self.unlit.release(gpu)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shapes_are_one_unit_large() {
+        for shape in [
+            Shape::Cube,
+            Shape::Sphere,
+            Shape::Cylinder,
+            Shape::Plane,
+            Shape::Quad,
+        ] {
+            let (min, max) = shape_data(&shape).unwrap().bounds().unwrap();
+            for i in 0..3 {
+                let flat = matches!((&shape, i), (Shape::Plane, 1) | (Shape::Quad, 2));
+                let half = if flat { 0.0 } else { 0.5 };
+                assert!((min[i] + half).abs() < 1e-4, "{shape:?}: {min:?}");
+                assert!((max[i] - half).abs() < 1e-4, "{shape:?}: {max:?}");
+            }
+        }
     }
 }
