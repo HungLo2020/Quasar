@@ -4220,8 +4220,10 @@ dependencies = [
  "quasar-diagnostics",
  "quasar-frame",
  "quasar-math",
+ "quasar-profile",
  "quasar-render-2d",
  "quasar-spatial",
+ "tempfile",
  "vulkanic-gal",
 ]
 
