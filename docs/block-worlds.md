@@ -272,6 +272,9 @@ commands.spawn((VoxelWorld::grid("blocks.toml"), Body::default(), Persistent));
 * If its blocks can't be read, it sleeps on and stays in the save, and
   `Sleepers::problems` says why. All others are there.
 
+To save ships apart from the whole game, whenever you want, use
+[`ThingSaves`](whole-games.md#saving-some-things-on-their-own).
+
 **Friends** see a ship that is `Shared`: its blocks when they come near, then
 only what changes, and its place while it moves, smoothly. What breaks off is
 shared as well. A `reach` counts from the ship's own zero, so give a long ship
