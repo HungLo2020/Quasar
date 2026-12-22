@@ -2807,25 +2807,21 @@ impl LayoutPass<'_> {
             return;
         }
         let own_clip = clip.intersection(rect);
-        let (entry_rect, entry_clip) = match self.grid {
-            Some(grid) => (
-                crate::interact::snap_rect(rect, self.origin, grid),
-                crate::interact::snap_rect(own_clip, self.origin, grid),
-            ),
-            None => (rect, own_clip),
-        };
-        let paint_clip = if node.paint_overflow {
-            match self.grid {
-                Some(grid) => crate::interact::snap_rect(clip, self.origin, grid),
-                None => clip,
+        // On a pixel grid everything below works with the rectangle as drawn,
+        // children included: a panel's content keeps its place in the panel
+        // wherever the panel's own position is rounded to.
+        let (rect, clip, own_clip) = match self.grid {
+            Some(grid) => {
+                let snap = |rect| crate::interact::snap_rect(rect, self.origin, grid);
+                (snap(rect), snap(clip), snap(own_clip))
             }
-        } else {
-            entry_clip
+            None => (rect, clip, own_clip),
         };
+        let paint_clip = if node.paint_overflow { clip } else { own_clip };
         self.entries.push(LayoutEntry {
             id,
-            rect: entry_rect,
-            clip: entry_clip,
+            rect,
+            clip: own_clip,
             paint_clip,
             layer: node.layer,
         });
