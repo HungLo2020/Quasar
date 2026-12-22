@@ -497,3 +497,112 @@ fn wrapped_labels_draw_every_line_on_the_first_frame() {
     target.release(&gal).unwrap();
     state_2d.release(&gal).unwrap();
 }
+
+#[cfg(feature = "text-render2d")]
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn long_text_slides_or_is_cut_inside_its_widget() {
+    use quasar_text::{FontData, FontStack};
+    use quasar_ui::{SliderOptions, TextOverflow, TextRenderer, TextRendererOptions, UiTextStyles};
+
+    let mut fonts = FontStack::new();
+    fonts.add_font(FontData::new(
+        "DejaVuSans.ttf",
+        include_bytes!("../../quasar-text/tests/fonts/DejaVuSans.ttf").as_slice(),
+    ));
+    fonts.with_default_family("DejaVu Sans");
+    let engine = std::rc::Rc::new(std::cell::RefCell::new(fonts.build("en-US").unwrap()));
+    let styles = UiTextStyles::new("DejaVu Sans");
+    let renderer = TextRenderer::new(engine, styles, TextRendererOptions::default()).unwrap();
+    let measure = renderer.measure();
+    let mut ui = Ui::new(Theme::modern());
+    let panel = Widget::Panel {
+        layout: PanelLayout::Stack {
+            direction: quasar_ui::StackDirection::Vertical,
+            gap: 10.0,
+        },
+        padding: Edges {
+            left: 80.0,
+            top: 10.0,
+            right: 0.0,
+            bottom: 0.0,
+        },
+        clip: false,
+        scrollable: false,
+    };
+    let root = ui.add_root(panel, LayoutItem::fill(), Layer::Normal, false);
+    let long = || UiText::literal("A label that is much too long for it");
+    let button = || Widget::Button {
+        text: long(),
+        action: None,
+    };
+    let slider = Widget::Slider {
+        label: long(),
+        value: 0.3,
+        min: 0.0,
+        max: 1.0,
+        step: 0.1,
+        action: None,
+    };
+    let slide = TextOverflow::slide(6.0);
+    let cut = TextOverflow::Shorten { margin: 6.0 };
+    let mut rects = Vec::new();
+    for (i, (widget, overflow)) in [(button(), slide), (button(), cut), (slider, slide)]
+        .into_iter()
+        .enumerate()
+    {
+        let rect = Rect::new(80.0, 10.0 + 40.0 * i as f32, 160.0, 30.0);
+        let item = LayoutItem::size(Length::fixed(rect.width), Length::fixed(rect.height));
+        let id = ui.add_child(root, widget, item);
+        let id = id.unwrap();
+        ui.set_text_overflow(id, overflow).unwrap();
+        rects.push((id, rect));
+    }
+    let centered = SliderOptions {
+        centered: true,
+        ..SliderOptions::default()
+    };
+    ui.set_slider(rects[2].0, centered).unwrap();
+    let mut ui_renderer = UiRenderer::new();
+    ui_renderer.enable_text(renderer);
+    let gal = Gpu::headless().unwrap();
+    let mut state_2d = RenderState2D::new(&gal).unwrap();
+    let target = OffscreenTarget::new(&gal, 320, 130).unwrap();
+    let mut textures = Textures::default();
+    let mut frames = Vec::new();
+    for dt in [0.0, 4.0] {
+        let input = quasar_ui::UiInput::default();
+        let view = Rect::new(0.0, 0.0, 320.0, 130.0);
+        ui.update(&input, view, 1.0, Edges::ZERO, &measure, dt);
+        let report = target
+            .render(&gal, |gal, target| {
+                ui_renderer.prepare_text(&mut state_2d, gal, &mut textures, &ui)?;
+                let mut canvas = quasar_render_2d::Canvas::new(320, 130).unwrap();
+                ui_renderer.draw(&mut canvas, &ui);
+                let options = DisplayOptions::default();
+                let drawn =
+                    state_2d.prepare(gal, &canvas, &textures, target, options, LoadOp::Clear)?;
+                Ok(vec![drawn.commands])
+            })
+            .unwrap();
+        let pixel = |x: usize, y: usize| &report.rgba[(y * 320 + x) * 4..][..4];
+        for (_, rect) in &rects {
+            for y in rect.y as usize..rect.bottom() as usize {
+                for x in (0..80).chain(240..320) {
+                    assert_eq!(
+                        pixel(x, y),
+                        pixel(0, 0),
+                        "text beside its widget at {x}, {y}"
+                    );
+                }
+            }
+        }
+        frames.push(report.rgba);
+    }
+    let rows = |frame: &[u8], from: usize| frame[from * 320 * 4..][..30 * 320 * 4].to_vec();
+    assert_ne!(rows(&frames[0], 10), rows(&frames[1], 10), "it slides");
+    assert_eq!(rows(&frames[0], 50), rows(&frames[1], 50), "cut text stays");
+    assert_ne!(rows(&frames[0], 90), rows(&frames[1], 90));
+    target.release(&gal).unwrap();
+    state_2d.release(&gal).unwrap();
+}

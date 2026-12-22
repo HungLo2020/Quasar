@@ -421,6 +421,12 @@ pub struct UiSlider {
     pub max: f32,
     /// The value moves in steps of this; 0 is smooth.
     pub step: f32,
+    /// How far a key press moves it; 0 is one step, or a twentieth of the way.
+    pub key_step: f32,
+    /// Left and Right change it only after Enter or Space, until one of them
+    /// is pressed again. Before that they move the focus, as they do from a
+    /// button.
+    pub edit_first: bool,
     /// The name the game knows it by: see [`UiAction::changed`].
     pub action: String,
     pub color: [f32; 4],
@@ -435,6 +441,8 @@ impl Default for UiSlider {
             min: 0.0,
             max: 1.0,
             step: 0.0,
+            key_step: 0.0,
+            edit_first: false,
             action: String::new(),
             color: BLUE,
             back_color: DARK,

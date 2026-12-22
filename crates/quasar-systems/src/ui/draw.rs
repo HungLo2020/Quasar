@@ -348,7 +348,11 @@ impl<'a> Painter<'a> {
                 let until = Rect::new(rect.x, line.y, x + knob / 2.0 - rect.x, track);
                 self.fill(until, with_alpha(v.color, alpha), 3.0);
                 let knob = Rect::new(x, rect.y + (rect.height - knob) / 2.0, knob, knob);
-                self.fill(knob, lit([0.92, 0.94, 0.97, 1.0]), knob.width / 2.0 / s);
+                let color = match self.ui.slider_editing() == Some(node.id) {
+                    true => v.color,
+                    false => [0.92, 0.94, 0.97, 1.0],
+                };
+                self.fill(knob, lit(color), knob.width / 2.0 / s);
                 self.focus(node, rect, 6.0);
             }
             Kind::Toggle(t) => {

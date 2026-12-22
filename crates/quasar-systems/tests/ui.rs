@@ -429,6 +429,23 @@ fn a_menu_works_with_the_keyboard_and_a_gamepad() {
 }
 
 #[test]
+fn arrows_pass_a_slider_that_is_edited_first() {
+    let mut app = app();
+    let m = menu(&mut app, UiPanel::menu());
+    let mut slider = app.world_mut().get_mut::<UiSlider>(m.slider).unwrap();
+    (slider.edit_first, slider.key_step) = (true, 25.0);
+    frame(&mut app);
+    play(&mut app, "tap ArrowDown; tap ArrowDown; tap ArrowRight");
+    assert_eq!(get::<UiSlider>(&app, m.slider).value, 20.0);
+    // The menu is built again after each change, and editing goes on.
+    app.world_mut().resource_mut::<UiScreen>().focus(m.slider);
+    play(&mut app, "tap Enter; tap ArrowRight; tap ArrowRight");
+    assert_eq!(get::<UiSlider>(&app, m.slider).value, 70.0);
+    play(&mut app, "tap Enter; tap ArrowRight");
+    assert_eq!(get::<UiSlider>(&app, m.slider).value, 70.0);
+}
+
+#[test]
 fn a_menu_gets_the_cursor_and_gives_it_back() {
     let mut app = app();
     init_window(&mut app);
