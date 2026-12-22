@@ -18,6 +18,9 @@ quasar-audio = { path = "../Quasar/crates/quasar-audio" }
 # Headless/offline only:
 # quasar-audio = { path = "../Quasar/crates/quasar-audio", default-features = false }
 
+# More formats:
+# quasar-audio = { path = "../Quasar/crates/quasar-audio", features = ["mp3", "flac", "aac"] }
+
 # Optional schema-versioned Basalt-path settings adapter:
 # quasar-audio = { path = "...", features = ["settings"] }
 ```
@@ -123,9 +126,13 @@ if engine.device_lost() || AudioEngine::default_device() != last_default {
 ## Sources
 
 - `Clip::load` / `Clip::from_bytes` decode WAV (PCM 8/16/24/32 and IEEE float
-  32) and Ogg Vorbis. Decoded assets are immutable `Arc` buffers shared by
+  32) and Ogg Vorbis. The features `mp3`, `flac` and `aac` (also `.m4a`) add
+  those formats, with the pure Rust decoders of Symphonia (MPL 2.0); without
+  them, none of that is compiled. MP3 and FLAC keep their exact length. AAC
+  keeps the silence its encoder adds at both ends. Opus is not supported yet.
+  Decoded assets are immutable `Arc` buffers shared by
   voices; a voice start does not copy PCM.
-- `StreamSource` decodes Ogg on a bounded background thread. Container
+- `StreamSource` decodes any of the compressed formats on a bounded background thread. Container
   detection uses bytes, not the filename extension. Streaming WAV is explicitly
   unsupported; load WAV as a `Clip` because it is uncompressed. A stream does
   not expose a total frame count without decoding; use a `Clip` when the game
@@ -184,7 +191,7 @@ requires an ECS, window, renderer or application loop.
 `LoopMode::Region { start, end }` is end-exclusive and sample-frame exact for
 clips at unity rate: the intro plays once, then the region repeats until stop.
 When pitch/speed or rate conversion makes the read position fractional,
-interpolation can blend an output frame across the seam. For streaming Ogg, the
+interpolation can blend an output frame across the seam. For streams, the
 decoder restarts and discards to the region start; this is bounded and explicit,
 but not a gapless seek implementation, with the same one-frame seam caveat.
 

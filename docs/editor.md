@@ -258,7 +258,7 @@ toolbar (Move / Rotate / Scale, World / Local, Snap, 2D / 3D, Play / Pause
 | Scene | node tree with folding and a filter; `+ Node` adds a child of the selection; right-click for Duplicate, Delete, Hide, Lock, Focus |
 | Viewport | grid, node markers, parent links and labels (on a dark backing; nearest and selected labels win, crowded ones move down a line or hide); click to select (Shift/Ctrl toggles), drag gizmo handles, right-drag orbits, middle-drag (or Shift+right) pans, wheel zooms |
 | Inspector | the primary selection's name and components as a property grid (vectors, colours, numbers, text, assets, enums as dropdowns; rotations as Euler degrees). Leaving a field applies what was typed, Esc drops it;, every field of each component with defaults filled in for fields the scene file leaves out; **Add component** opens a menu of the components the node doesn't have yet; remove component |
-| Assets | the asset folder as tiles with PNG thumbnails: double-click a folder to enter it, or a model, picture or scene to add it to the scene; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and Find uses (see Assets below) |
+| Assets | the asset folder as tiles with thumbnails of pictures: double-click a folder to enter it, or a model, picture or scene to add it to the scene; drag a tile into the viewport, onto a tree row or onto an inspector field; Rename and Find uses (see Assets below) |
 | Console | the action log (follows new lines; long arguments shortened; panel moves and tab switches left out), and a line that runs typed actions (`camera.zoom factor=0.5` or JSON) |
 | History | the undo stack with Undo / Redo |
 | Profiler | window frame times, how many frames drew, and the latest actions with their times |

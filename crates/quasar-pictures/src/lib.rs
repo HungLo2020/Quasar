@@ -21,8 +21,10 @@
 //! # Ok::<(), quasar_jobs::JobError>(())
 //! ```
 #![forbid(unsafe_code)]
+mod decode;
 mod loader;
 mod shrink;
 
+pub use decode::{Pixels, can_read, decode, size};
 pub use loader::{Picture, PictureConfig, PictureError, PictureLoader, PictureState, PictureStats};
-pub use shrink::{Fit, Pixels, decode, shrink};
+pub use shrink::{Fit, shrink};

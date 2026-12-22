@@ -1252,7 +1252,7 @@ impl Editor {
                     }
                     Placeable::Picture => {
                         // One unit tall, as wide as the picture's shape asks.
-                        let (w, h) = crate::assets::png_size(&self.assets_root.join(&path))
+                        let (w, h) = crate::assets::picture_size(&self.assets_root.join(&path))
                             .unwrap_or((1, 1));
                         let width = (f64::from(w) / f64::from(h) * 1000.0).round() / 1000.0;
                         Some(("Sprite", json!({"image": path, "size": [width, 1.0]})))

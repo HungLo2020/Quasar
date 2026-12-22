@@ -1,7 +1,5 @@
-//! Decoding and shrinking one picture.
-use crate::PictureError;
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
-use std::io::Cursor;
+//! Shrinking one picture.
+use crate::Pixels;
 
 /// How a picture goes into a box of another shape.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -11,42 +9,6 @@ pub enum Fit {
     Contain,
     /// The box filled, with two sides of the picture cut off.
     Cover,
-}
-
-/// Straight-alpha RGBA, 4 bytes a pixel, top row first.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Pixels {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
-
-/// Reads a PNG or JPEG file, turned the way its camera says. `limit` is the
-/// most memory it may take, in bytes.
-pub fn decode(bytes: &[u8], limit: u64) -> Result<Pixels, PictureError> {
-    let bad = |error: image::ImageError| PictureError::new(error.to_string());
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|error| PictureError::new(error.to_string()))?;
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(limit);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(bad)?;
-    let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) * 4 > limit {
-        return Err(PictureError::new(format!(
-            "{width} by {height} pixels is more than the limit"
-        )));
-    }
-    let orientation = decoder.orientation().map_err(bad)?;
-    let mut picture = DynamicImage::from_decoder(decoder).map_err(bad)?;
-    picture.apply_orientation(orientation);
-    let picture = picture.into_rgba8();
-    Ok(Pixels {
-        width: picture.width(),
-        height: picture.height(),
-        rgba: picture.into_raw(),
-    })
 }
 
 /// Shrinks a picture to fit a box in pixels, averaging every pixel that falls

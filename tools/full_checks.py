@@ -112,6 +112,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         "audio-native",
         [
             step("cargo check --locked -p quasar-audio --all-features"),
+            step("cargo test --locked -p quasar-audio --features mp3,flac,aac --test formats"),
             step("cargo test --locked -p quasar-audio --test pulse -- --ignored"),
             step("cargo run --locked --release -p quasar-audio --example mix_benchmark -- --check"),
         ],
@@ -166,7 +167,8 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo clippy --locked -p quasar-desktop --all-targets -- -D warnings
                     cargo test --locked -p quasar-icons
                     cargo test --locked -p quasar-pictures
-                    cargo clippy --locked -p quasar-pictures --all-targets -- -D warnings
+                    cargo test --locked -p quasar-pictures --all-features --test formats
+                    cargo clippy --locked -p quasar-pictures --all-targets --all-features -- -D warnings
                     cargo test --locked -p quasar-document -p quasar-syntax -p quasar-process -p quasar-lsp -p quasar-terminal
                     cargo test --locked -p quasar-syntax --all-features
                     cargo test --locked -p quasar-lsp --test rust_analyzer -- --ignored
@@ -373,6 +375,8 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo tree --locked -p quasar-ui --features render2d -e normal | grep -q 'quasar-render-2d'
                     cargo tree --locked -p quasar-text -e normal | (! grep -Eq 'quasar-render-2d|vulkanic-gal|quasar-window|quasar-input|quasar-ui')
                     cargo tree --locked -p quasar-render-2d -e normal | (! grep -q 'quasar-text')
+                    cargo tree --locked -p quasar-audio -e normal | (! grep -q 'symphonia')
+                    cargo tree --locked -p quasar-pictures -e normal | (! grep -Eq 'image-webp|gif')
                 """,
             ),
             step("RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked"),
@@ -646,7 +650,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ),
             named(
                 "Check the umbrella crate's features one at a time",
-                "for f in core math input window app jobs sim config storage desktop-services icons pictures document syntax syntax-grammars lsp terminal process assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text system-fonts ui game-ui audio sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
+                "for f in core math input window app jobs sim config storage desktop-services icons pictures jpeg webp gif bmp document syntax syntax-grammars lsp terminal process assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text system-fonts ui game-ui audio mp3 flac aac sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
             ),
             named(
                 "Run the engine fixture gates",

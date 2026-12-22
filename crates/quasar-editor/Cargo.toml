@@ -23,6 +23,8 @@ domain-tools = ["tilemap", "voxel", "brush", "animation"]
 memory-stats = ["dep:quasar-memory"]
 # The Terminal panel: a shell in a pseudo-terminal (quasar-terminal).
 terminal = ["dep:quasar-terminal"]
+# Pictures can be more than PNG: what `quasar-pictures` reads.
+pictures = ["dep:quasar-pictures", "quasar-render-2d?/pictures", "quasar-render-graph?/pictures"]
 # The windowed editor and offscreen screenshots (`quasar-editor gui`,
 # `quasar-editor screenshot`).
 gui = [
@@ -58,6 +60,7 @@ gui = [
 ]
 
 [dependencies]
+quasar-pictures = { workspace = true, optional = true }
 quasar-process.workspace = true
 quasar-storage.workspace = true
 quasar-scene.workspace = true

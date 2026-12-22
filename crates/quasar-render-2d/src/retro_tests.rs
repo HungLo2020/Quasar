@@ -262,9 +262,9 @@ fn mounted_png_assets_share_cache_and_pixel_storage_with_textures() {
         .unwrap();
     let mut server = AssetServer::new();
     server.mount("", Arc::new(source)).unwrap();
-    server.register(PngLoader);
-    let a = server.load::<PngLoader>("atlas.png").unwrap();
-    let b = server.load::<PngLoader>("atlas.png").unwrap();
+    server.register(ImageLoader);
+    let a = server.load::<ImageLoader>("atlas.png").unwrap();
+    let b = server.load::<ImageLoader>("atlas.png").unwrap();
     assert_eq!(a.rgba().as_ptr(), b.rgba().as_ptr());
     let mut textures = Textures::default();
     let id = textures.insert((*a).clone());

@@ -521,6 +521,22 @@ fn png_decode_expands_color_types_and_rejects_corruption() {
     assert!(Image::decode_png(std::io::Cursor::new(b"invalid")).is_err());
 }
 
+#[cfg(feature = "png")]
+#[test]
+fn other_pictures_need_the_pictures_feature() {
+    let files = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../quasar-pictures/tests/files"
+    );
+    let read = Image::load(format!("{files}/quarters.jpg"));
+    if cfg!(feature = "pictures") {
+        let image = read.unwrap();
+        assert_eq!((image.width(), image.height()), (12, 8));
+    } else {
+        assert!(read.unwrap_err().to_string().contains("quarters.jpg"));
+    }
+}
+
 #[cfg(feature = "gpu")]
 #[test]
 #[ignore = "native GPU palette and stencil generations"]

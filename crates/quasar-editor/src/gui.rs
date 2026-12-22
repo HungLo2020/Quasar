@@ -555,7 +555,7 @@ impl ImageFiles {
         if let Some(t) = self.loaded.get(file) {
             return *t;
         }
-        let t = quasar_render_2d::Image::load_png(file)
+        let t = quasar_render_2d::Image::load(file)
             .ok()
             .map(|image| textures.insert(image));
         self.loaded.insert(file.to_path_buf(), t);
@@ -610,9 +610,9 @@ pub struct WorkbenchView {
 /// Longest side of a thumbnail texture.
 const THUMB_SIZE: u32 = 128;
 
-/// A PNG scaled down (nearest) so its longest side is at most `max`.
+/// A picture scaled down (nearest) so its longest side is at most `max`.
 fn thumbnail(path: &std::path::Path, max: u32) -> Option<quasar_render_2d::Image> {
-    let image = quasar_render_2d::Image::load_png(path).ok()?;
+    let image = quasar_render_2d::Image::load(path).ok()?;
     let (w, h) = (image.width(), image.height());
     if w <= max && h <= max {
         return Some(image);

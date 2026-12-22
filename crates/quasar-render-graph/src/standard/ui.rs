@@ -1,7 +1,7 @@
 //! Draws the UI components (`UiPanel`, `UiLabel` and the others) in front of
 //! everything else.
 use super::models::RETRY;
-use crate::pipeline::read_png;
+use crate::pipeline::read_picture;
 use crate::runtime::Extracted;
 use crate::{FeatureContext, FeatureOutput, FeatureStats, RenderFeature};
 use quasar_components::AssetRoot;
@@ -134,7 +134,7 @@ impl UiFeature {
         }
         let own = format!("{path}: ");
         let file = self.root.join(path);
-        let image = read_png(&file).and_then(|(w, h, rgba)| {
+        let image = read_picture(&file).and_then(|(w, h, rgba)| {
             let image = Image::new(w, h, rgba).map_err(|e| e.to_string())?;
             Ok((image, w as f32, h as f32))
         });

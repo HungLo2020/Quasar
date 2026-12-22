@@ -59,7 +59,7 @@ wiki page that explains how to use it.
 |---|---|---|
 | [`quasar-input`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-input) | Keyboard, mouse and gamepad state, actions, bindings, hotplug and prompts | [Controller input](controller-input.md) |
 | [`quasar-window`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-window) | Native windows, desktop identity, fullscreen, DPI, cursor capture and pointer shapes | [Window identity](window-identity.md) |
-| [`quasar-audio`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-audio) | WAV/Ogg decoding, deterministic mixing, buses, spatial audio, HRTF, surround, streaming | [Audio audit](history/audio-audit.md) |
+| [`quasar-audio`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-audio) | WAV/Ogg decoding (MP3, FLAC and AAC as features), deterministic mixing, buses, spatial audio, HRTF, surround, streaming | [Audio audit](history/audio-audit.md) |
 
 ## Rendering and UI
 

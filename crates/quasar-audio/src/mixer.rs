@@ -451,7 +451,7 @@ pub trait ProceduralSource: Send {
 pub enum SoundSource {
     /// Immutable decoded PCM, shared by Arc.
     Clip(Clip),
-    /// A streaming Ogg source decoded on a background thread.
+    /// A compressed sound decoded on a background thread.
     Stream(StreamSource),
     /// A real-time generator.
     Procedural(Box<dyn ProceduralSource>),

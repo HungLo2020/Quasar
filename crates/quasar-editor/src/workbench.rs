@@ -3977,7 +3977,7 @@ fn build_panel(
                 );
                 let name = item.path.rsplit('/').next().unwrap_or(&item.path);
                 let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-                let image = matches!(ext.as_deref(), Some("png"));
+                let image = crate::assets::is_picture(name);
                 if image {
                     let next = THUMB_BASE + s.thumbs.len() as u64;
                     let id = *s.thumbs.entry(item.path.clone()).or_insert(next);

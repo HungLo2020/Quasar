@@ -1,10 +1,9 @@
-//! Decoded PCM assets. WAV and Ogg Vorbis decode into a bounded, immutable
+//! Decoded PCM assets. Every format decodes into a bounded, immutable
 //! interleaved `f32` buffer shared by voices without copying.
 
 use crate::error::{AudioError, AudioResult};
+use crate::packets;
 use hound::{SampleFormat, WavReader};
-use lewton::inside_ogg::OggStreamReader;
-use lewton::samples::InterleavedSamples;
 use std::{fs, io::Cursor, path::Path, sync::Arc};
 
 /// Default aggregate decoded-PCM budget for one asset.
@@ -23,16 +22,46 @@ pub enum AudioFormat {
     Wav,
     /// Ogg Vorbis.
     Ogg,
+    /// MP3, with the feature `mp3`.
+    Mp3,
+    /// FLAC, with the feature `flac`.
+    Flac,
+    /// AAC, by itself or in an MP4 file (`.m4a`), with the feature `aac`.
+    Aac,
 }
 impl AudioFormat {
-    /// Detect a container from its leading bytes.
+    /// Detect a container from its leading bytes; 64 are enough.
     pub fn detect(bytes: &[u8]) -> Option<Self> {
         if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
             Some(Self::Wav)
         } else if bytes.starts_with(b"OggS") {
             Some(Self::Ogg)
+        } else if bytes.starts_with(b"fLaC") {
+            Some(Self::Flac)
+        } else if bytes.get(4..8) == Some(b"ftyp") {
+            Some(Self::Aac)
+        } else if bytes.starts_with(b"ID3") {
+            Some(Self::Mp3)
+        } else if let [0xff, second, ..] = bytes {
+            // A frame starts with eleven set bits; the "layer" says whose.
+            match (second & 0xe0, second & 0x06) {
+                (0xe0, 0x02) => Some(Self::Mp3),
+                (0xe0, 0x00) if second & 0xf0 == 0xf0 => Some(Self::Aac),
+                _ => None,
+            }
         } else {
             None
+        }
+    }
+
+    /// Whether this build can play the format. WAV and Ogg Vorbis always
+    /// work; the others are features.
+    pub fn is_enabled(self) -> bool {
+        match self {
+            Self::Wav | Self::Ogg => true,
+            Self::Mp3 => cfg!(feature = "mp3"),
+            Self::Flac => cfg!(feature = "flac"),
+            Self::Aac => cfg!(feature = "aac"),
         }
     }
 }
@@ -116,13 +145,13 @@ impl Clip {
         )
     }
 
-    /// Decodes a WAV or Ogg Vorbis file, auto-detecting the container.
+    /// Decodes a file of any enabled [`AudioFormat`], going by its contents.
     pub fn load(path: impl AsRef<Path>) -> AudioResult<Self> {
         let bytes = read_file_bounded(path.as_ref())?;
         Self::from_bytes(&bytes, None, path.as_ref().to_string_lossy())
     }
 
-    /// Decodes an in-memory WAV or Ogg Vorbis asset.
+    /// Decodes an in-memory asset of any enabled [`AudioFormat`].
     pub fn from_bytes(
         bytes: &[u8],
         hint: Option<AudioFormat>,
@@ -133,7 +162,14 @@ impl Clip {
             .ok_or_else(|| AudioError::Decode("unrecognized audio container".into()))?;
         match format {
             AudioFormat::Wav => decode_wav(bytes, label),
-            AudioFormat::Ogg => decode_ogg(bytes, label),
+            // Ogg says where the sound ends, and whether the file is whole.
+            AudioFormat::Ogg => {
+                let frames = final_ogg_granule_position(bytes)?;
+                decode_packets(format, bytes, frames, label)
+            }
+            AudioFormat::Mp3 | AudioFormat::Flac | AudioFormat::Aac => {
+                decode_packets(format, bytes, None, label)
+            }
         }
     }
 
@@ -167,7 +203,7 @@ impl Clip {
     }
 }
 
-fn validate_format(channels: u16, sample_rate: u32) -> AudioResult<()> {
+pub(crate) fn validate_format(channels: u16, sample_rate: u32) -> AudioResult<()> {
     if !(1..=MAX_CHANNELS).contains(&channels) {
         return Err(AudioError::Unsupported(format!(
             "{channels} channels; only mono/stereo are supported"
@@ -225,34 +261,32 @@ fn decode_wav(bytes: &[u8], label: impl Into<Arc<str>>) -> AudioResult<Clip> {
     Clip::from_samples(samples, spec.channels, spec.sample_rate, label)
 }
 
-fn decode_ogg(bytes: &[u8], label: impl Into<Arc<str>>) -> AudioResult<Clip> {
-    let final_frames = final_ogg_granule_position(bytes)?;
-    let mut reader = OggStreamReader::new(Cursor::new(bytes))?;
-    let channels = reader.ident_hdr.audio_channels as u16;
-    let sample_rate = reader.ident_hdr.audio_sample_rate;
+/// Decodes to the end, or to `frames` when the container says how many.
+fn decode_packets(
+    format: AudioFormat,
+    bytes: &[u8],
+    frames: Option<u64>,
+    label: impl Into<Arc<str>>,
+) -> AudioResult<Clip> {
+    // The decoders keep their input, so it cannot be borrowed.
+    let input = Cursor::new(Arc::<[u8]>::from(bytes));
+    let mut packets = packets::open(format, Box::new(input))?;
+    let (channels, sample_rate) = (packets.channels(), packets.sample_rate());
     validate_format(channels, sample_rate)?;
     let mut samples = Vec::new();
-    while let Some(packet) = reader.read_dec_packet_generic::<InterleavedSamples<f32>>()? {
-        let next = samples
-            .len()
-            .checked_add(packet.samples.len())
-            .ok_or_else(|| AudioError::Decode("Ogg sample count overflow".into()))?;
-        if next
-            .checked_mul(4)
-            .is_none_or(|bytes| bytes > MAX_DECODED_BYTES)
-        {
-            return Err(AudioError::Decode("Ogg exceeds the decoded budget".into()));
+    while packets.next(&mut samples)? {
+        if samples.len() > MAX_DECODED_BYTES / std::mem::size_of::<f32>() {
+            return Err(AudioError::Decode(format!(
+                "{format:?} exceeds the decoded budget"
+            )));
         }
-        samples.extend(packet.samples);
     }
-    if let Some(frames) = final_frames {
+    if let Some(frames) = frames {
         let target = usize::try_from(frames)
             .ok()
             .and_then(|frames| frames.checked_mul(channels as usize))
             .ok_or_else(|| AudioError::Decode("Ogg granule overflow".into()))?;
-        if samples.len() > target {
-            samples.truncate(target);
-        }
+        samples.truncate(target);
     }
     Clip::from_samples(samples, channels, sample_rate, label)
 }

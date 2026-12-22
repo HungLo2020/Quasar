@@ -299,8 +299,8 @@ impl Sounds {
             entry.checked = Instant::now();
             return entry.loaded.clone();
         }
-        let ogg = path.to_ascii_lowercase().ends_with(".ogg");
-        let loaded = if ogg && meta.is_ok_and(|m| m.len() > STREAMED) {
+        let compressed = !path.to_ascii_lowercase().ends_with(".wav");
+        let loaded = if compressed && meta.is_ok_and(|m| m.len() > STREAMED) {
             StreamSource::from_path(&full).map(|s| {
                 let rate = s.sample_rate() as f32;
                 (SoundKind::Stream(s), rate)

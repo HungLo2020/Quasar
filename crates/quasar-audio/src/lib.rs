@@ -33,6 +33,7 @@ mod hrtf;
 mod layout;
 mod mixer;
 mod offline;
+mod packets;
 #[cfg(feature = "settings")]
 mod settings;
 mod spatial;

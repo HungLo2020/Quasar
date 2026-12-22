@@ -29,7 +29,8 @@ use std::collections::BTreeMap;
 #[require(SoundState)]
 #[serde(default)]
 pub struct Sound {
-    /// A `.wav` or `.ogg` file in the asset folder.
+    /// A sound file in the asset folder: `.wav`, `.ogg`, and what the
+    /// features of `quasar-audio` add (`mp3`, `flac`, `aac`).
     pub file: String,
     /// 1 is as loud as the file; up to 4.
     pub volume: f32,

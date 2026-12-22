@@ -22,6 +22,25 @@ app.add_plugins((
 ));
 ```
 
+### Picture and sound formats
+
+PNG pictures and WAV and Ogg Vorbis sound always work. Each other format is a
+feature of the umbrella crate, so a game only holds the decoders it uses:
+
+| Feature | Files |
+|---|---|
+| `jpeg` | JPEG pictures |
+| `webp`, `gif`, `bmp` | these pictures, and JPEG; of an animation, the first picture |
+| `mp3`, `flac` | this sound, with exactly the length it had before |
+| `aac` | AAC sound, alone or in an MP4 file (`.m4a`). It starts and ends with a moment of silence, so do not use it for loops |
+
+They work everywhere a picture or sound is loaded: components, the screen, the
+editor, `quasar-pictures` and `Clip::load`. A file whose format is off says which
+feature reads it. The sound decoders for these formats come from
+[Symphonia](https://github.com/pdeljanov/Symphonia), which is under the MPL 2.0.
+
+### The components
+
 | What for | Components |
 |---|---|
 | Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look` ([the standard renderer](render-graph.md#standard-renderer)) |
@@ -336,7 +355,8 @@ use [`quasar-nav`](nav.md) itself.
 "Sound": { "file": "music.ogg", "looping": true, "group": "music" }
 ```
 
-plays a `.wav` or `.ogg` file from the asset folder. With a `reach` it comes
+plays a `.wav` or `.ogg` file from the asset folder ([other
+formats](#picture-and-sound-formats) are optional). With a `reach` it comes
 from where the entity is and gets quieter with distance, heard from the camera
 or from the entity with a `SoundListener`. From code:
 

@@ -16,11 +16,15 @@ dx12 = ["vulkanic-gal/dx12"]
 native = ["vulkanic-gal/vulkan", "vulkanic-gal/metal", "vulkanic-gal/dx12", "vulkanic-gal/gles"]
 png = ["dep:png"]
 assets = ["dep:quasar-assets", "png"]
+# `Image::load` and `ImageLoader` also read what `quasar-pictures` reads: JPEG,
+# and WebP, GIF and BMP with its features.
+pictures = ["png", "dep:quasar-pictures"]
 text = ["dep:quasar-text", "gpu"]
 
 [dependencies]
 quasar-assets = { workspace = true, optional = true }
 quasar-core.workspace = true
+quasar-pictures = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
 quasar-frame = { workspace = true, optional = true }
 vulkanic-gal = { workspace = true, optional = true }

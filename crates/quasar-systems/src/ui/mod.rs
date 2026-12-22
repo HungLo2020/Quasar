@@ -254,6 +254,18 @@ impl Default for UiScreen {
     }
 }
 
+/// A picture's width and height, from the start of its file.
+fn picture_size(path: &Path) -> Result<Vec2, String> {
+    #[cfg(feature = "pictures")]
+    if path.extension().is_none_or(|e| e != "png") {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let size = quasar_pictures::size(std::io::BufReader::new(file));
+        let (width, height) = size.map_err(|e| e.to_string())?;
+        return Ok(Vec2::new(width as f32, height as f32));
+    }
+    png_size(path)
+}
+
 /// A PNG file's width and height.
 fn png_size(path: &Path) -> Result<Vec2, String> {
     use std::io::Read;
@@ -452,7 +464,7 @@ impl UiScreen {
                     continue;
                 }
             }
-            let size = png_size(&path);
+            let size = picture_size(&path);
             self.note(image, size.as_ref().err().cloned());
             any = true;
             self.images.insert(

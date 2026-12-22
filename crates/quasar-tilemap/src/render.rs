@@ -47,8 +47,8 @@ impl LoadedTilesets {
                 let (id, width, height) = if let Some(info) = images.get(&path) {
                     *info
                 } else {
-                    let image = Image::load_png(root.resolve(&path)?)
-                        .map_err(|e| error("png", e.to_string()))?;
+                    let image = Image::load(root.resolve(&path)?)
+                        .map_err(|e| error("image", e.to_string()))?;
                     total = total
                         .checked_add(image.rgba().len())
                         .ok_or_else(|| error("bounds", "image budget overflow"))?;

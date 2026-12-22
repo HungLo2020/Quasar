@@ -152,7 +152,8 @@ renderer.prepare_pictures(&mut state, gpu, &mut textures, &mut pictures)?;
 - When the window is resized, the old size shows until the new one is ready.
 - `pictures.failures()` says which files failed and why. They are not tried again
   until `pictures.forget(path)`; use that for a file that changed, too.
-- PNG and JPEG files work, and photos are turned the way the camera was held. Very
+- PNG and JPEG files work, and with the features `webp`, `gif` and `bmp` those
+  too. Photos are turned the way the camera was held. Very
   large files are refused; the limits are in `PictureConfig`.
 - `with_reader` reads from somewhere else, such as an asset bundle.
 
