@@ -16,6 +16,8 @@ use std::f32::consts::TAU;
 const PULL: f32 = 9.81;
 /// How fast steering turns the wheels, in degrees a second.
 const STEERING: f32 = 160.0;
+/// It may lean so far before it is righted, in radians.
+const LEANS: f32 = 0.6;
 /// Rounds in which the wheels agree on who holds what.
 const ROUNDS: usize = 6;
 
@@ -452,7 +454,10 @@ impl Car {
             v.throttle * v.acceleration * left * mass * h
         };
         let drives = |c: &&mut Contact| self.wheels[c.wheel].wheel.drives;
-        let driving = contacts.iter_mut().filter(drives).count().max(1) as f32;
+        // One wheel alone doesn't get it all.
+        let all = self.wheels.iter().filter(|w| w.wheel.drives).count();
+        let driving = contacts.iter_mut().filter(drives).count();
+        let driving = driving.max(all.div_ceil(2)).max(1) as f32;
         for c in contacts.iter_mut().filter(drives) {
             c.engine = engine / driving;
         }
@@ -488,6 +493,15 @@ impl Car {
                 let push = c.ahead * (c.brake - old_brake) + c.side * (c.across - old_across);
                 now.push(c.arm, push);
             }
+        }
+        // Far over, something rights it, more the less it may tip.
+        let level = -pull.normalize_or_zero();
+        let over = up.dot(level).clamp(-1.0, 1.0).acos() - LEANS;
+        if level != Vec3::ZERO && over > 0.0 {
+            // On its back, over its side.
+            let axis = up.cross(level).normalize_or(forward);
+            let rights = (over * 25.0).min(12.0) - now.angular.dot(axis) * 3.0;
+            now.angular += axis * (rights * (1.0 - v.tipping) * h);
         }
         now.linear -= pull * h;
         if now.linear.is_finite() && now.angular.is_finite() {

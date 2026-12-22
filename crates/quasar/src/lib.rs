@@ -161,6 +161,10 @@ pub mod prelude {
         UiAction, UiAlign, UiAnchor, UiBar, UiButton, UiChoice, UiLabel, UiLayout, UiPanel,
         UiPicture, UiPlace, UiSettings, UiSlider, UiSlot, UiSlots, UiTextBox, UiTip, UiToggle,
     };
+    #[cfg(feature = "physics-3d")]
+    pub use quasar_components::vehicle::{
+        ChaseCamera, Seat, Sitting, Vehicle, VehicleState, Wheel, WheelState,
+    };
     #[cfg(feature = "components")]
     pub use quasar_components::{
         AssetRoot, ComponentsPlugin, DrawnTransforms, Floats, GlobalTransform, InLevel, InLiquid,

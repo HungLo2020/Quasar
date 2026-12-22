@@ -49,7 +49,8 @@ pub struct Vehicle {
     pub braking: f32,
     /// How much slower it gets each second by just rolling.
     pub rolling: f32,
-    /// How easily it tips over in a bend: 1 as in life, 0 never.
+    /// How easily it tips over: 1 as in life. With less it leans less in a
+    /// bend, and rights itself when it lies on its side or flies; 0 the most.
     pub tipping: f32,
 }
 
