@@ -1,13 +1,14 @@
 use super::light::{FULL, LightTable};
 use super::mesh::{MeshFeed, MeshInput, MeshUpdate, VoxelMesher};
 use super::versions::Versions;
-use super::{BlockMesher, BlockSet, VoxelLight};
+use super::{BlockMesher, BlockSet, VoxelChanges, VoxelLight};
 use crate::light::LightKind;
+use crate::sculpt::{Brush, Mode};
 use crate::structure::Structure;
 use quasar_jobs::{JobPool, JobPoolConfig};
 use quasar_math::{IVec3, Vec3};
 use quasar_voxel::{
-    AIR, BlockChannels, ChannelId, Chunk, ChunkLayout, Cube16, Cursor, EditBatch, EditOp,
+    AIR, BlockChannels, Change, ChannelId, Chunk, ChunkLayout, Cube16, Cursor, EditBatch, EditOp,
     EditOptions, EditResult, Face, FxHashMap, FxHasher, GenerationQueue, Orientation, PlaceError,
     PropagationRules, Propagator, QueueDiscipline, RayHit, Schema, Snapshot, Storage, StorageKind,
     TieBreak, Volume, VoxelSource,
@@ -25,6 +26,9 @@ pub const EDGE: i32 = 16;
 
 /// Most chunks sent off to be meshed at once.
 const MESH_BATCH: usize = 96;
+/// Most chunks being meshed. Each has a copy of its cells, so more of them
+/// than the threads keep up with only take memory.
+const MESH_PENDING: usize = 2 * MESH_BATCH;
 /// Finished geometry nobody took yet, in chunks, before meshing pauses.
 const MESH_BACKLOG: usize = 512;
 
@@ -294,6 +298,8 @@ pub struct Voxels {
     light_changes: u64,
     timings: VoxelTimings,
     versions: Versions,
+    /// What [`record`](Self::record) saw change.
+    record: Option<Vec<Change>>,
 }
 
 /// Whether any cell may hold a block `wanted` says yes to.
@@ -305,6 +311,19 @@ fn may_hold(blocks: &Storage<u16>, wanted: impl Fn(u16) -> bool) -> bool {
         Storage::Paletted(p) if !p.is_direct() => p.palette().iter().any(|b| wanted(*b)),
         _ => true,
     }
+}
+
+/// How many cells a box has.
+fn box_size(min: IVec3, max: IVec3) -> u64 {
+    let size = (max - min).to_array().map(|n| n.max(-1) as u64 + 1);
+    size.into_iter().fold(1, u64::saturating_mul)
+}
+
+/// The cells of a box, layer by layer.
+fn box_cells(min: IVec3, max: IVec3) -> impl Iterator<Item = IVec3> {
+    (min.y..=max.y).flat_map(move |y| {
+        (min.z..=max.z).flat_map(move |z| (min.x..=max.x).map(move |x| IVec3::new(x, y, z)))
+    })
 }
 
 impl Voxels {
@@ -379,6 +398,7 @@ impl Voxels {
             light_changes: 0,
             timings: VoxelTimings::default(),
             versions: Versions::default(),
+            record: None,
         }
     }
 
@@ -589,6 +609,7 @@ impl Voxels {
     /// block. `"air"` clears it. Returns whether anything changed.
     pub fn set(&mut self, cell: IVec3, name: &str) -> Result<bool, String> {
         let block = self.number(name)?;
+        self.load_box(cell, cell);
         if !self.height().contains(&cell.y) {
             return Err(format!("{cell} is outside the world"));
         }
@@ -655,53 +676,148 @@ impl Voxels {
     pub fn fill(&mut self, a: IVec3, b: IVec3, name: &str) -> Result<usize, String> {
         let block = self.number(name)?;
         let (min, max) = (a.min(b), a.max(b));
+        self.load_box(min, max);
         let mut batch = EditBatch::new();
+        self.clear_larger(&mut batch, box_cells(min, max));
         batch.fill(self.channels.block, min, max, block);
         batch.fill(self.channels.orientation, min, max, 0u8);
         batch.fill(self.channels.part, min, max, 0u32);
         let changes = self.edit(&batch).changes;
         let block = self.channels.block.index();
-        let of_block = |c: &&quasar_voxel::Change| usize::from(c.channel) == block;
+        let of_block = |c: &&Change| usize::from(c.channel) == block;
         Ok(changes.iter().filter(of_block).count())
     }
 
-    /// Puts a structure into the world with its origin at `origin`.
-    /// Returns how many cells it has.
+    /// Puts a structure into the world with its origin at `origin`, over
+    /// what is there. Returns how many cells it has.
     pub fn stamp(&mut self, structure: &Structure, origin: IVec3) -> Result<usize, String> {
-        let mut batch = EditBatch::new();
+        let mut blocks = Vec::with_capacity(structure.len());
+        let mut cells = Vec::with_capacity(structure.len());
         for (cell, name) in structure.cells() {
             let block = self
                 .number(name)
                 .map_err(|e| format!("structure \"{}\": {e}", structure.name))?;
-            let at = origin + IVec3::from(cell);
-            batch.set(self.channels.block, at, block);
-            batch.set(self.channels.orientation, at, 0u8);
-            batch.set(self.channels.part, at, 0u32);
+            let (at, turn) = (origin + IVec3::from(cell), structure.orientation(cell));
+            cells.extend(self.blocks.catalog.footprint(block, turn, at));
+            blocks.push((at, block, turn));
+        }
+        if let Some((min, max)) = structure.bounds() {
+            self.load_box(origin + IVec3::from(min), origin + IVec3::from(max));
+        }
+        let mut batch = EditBatch::new();
+        self.clear_larger(&mut batch, cells);
+        let channels = self.channels.blocks();
+        for (at, block, turn) in blocks {
+            self.blocks
+                .catalog
+                .put(&mut batch, channels, block, turn, at);
         }
         self.edit(&batch);
         Ok(structure.len())
     }
 
     /// The blocks in the box from `a` to `b`, both included, as a structure
-    /// with its origin at the lowest corner.
+    /// with its origin at the lowest corner. See
+    /// [`load_box`](Self::load_box) for a box that may not be loaded.
     pub fn copy(&self, name: &str, a: IVec3, b: IVec3) -> Result<Structure, String> {
         let (min, max) = (a.min(b), a.max(b));
-        let size = (max - min).to_array().map(|n| n.unsigned_abs() as u64 + 1);
-        if size.into_iter().fold(1, u64::saturating_mul) > crate::structure::MAX_FILL {
+        if box_size(min, max) > crate::structure::MAX_FILL {
             return Err(format!("{min} to {max} is too large for one structure"));
         }
         let mut structure = Structure::new(name);
-        for x in min.x..=max.x {
-            for y in min.y..=max.y {
-                for z in min.z..=max.z {
-                    let cell = IVec3::new(x, y, z);
-                    if self.block(cell) != AIR {
-                        structure.set((cell - min).to_array(), Some(self.name(cell)))?;
-                    }
-                }
+        for cell in box_cells(min, max) {
+            // A larger block is in it once, at its anchor.
+            if self.block(cell) != AIR && self.volume.get(self.channels.part, cell) == 0 {
+                let at = (cell - min).to_array();
+                structure.set(at, Some(self.name(cell)))?;
+                structure.turn(at, self.orientation(cell));
             }
         }
         Ok(structure)
+    }
+
+    /// Works on blocks with a brush, once around each of `centers`. `block`
+    /// is what it adds or paints with. Returns how many cells changed. The
+    /// terrain there is loaded first.
+    pub fn sculpt(
+        &mut self,
+        brush: &Brush,
+        centers: &[Vec3],
+        block: Option<&str>,
+    ) -> Result<usize, String> {
+        let block = block.map(|b| self.number(b)).transpose()?;
+        if block.is_none() && matches!(brush.mode, Mode::Add | Mode::Paint) {
+            return Err("this brush needs a block".into());
+        }
+        for center in centers {
+            let (lo, hi) = brush.reach(*center);
+            // Smoothing looks at what is next to them.
+            self.load_box(lo - 1, hi + 1);
+        }
+        let height = self.height();
+        let get = |cell| Some(self.block(cell)).filter(|b| *b != AIR);
+        let mut cells = crate::sculpt::sculpt(brush, centers, block.filter(|b| *b != AIR), get);
+        cells.retain(|c| height.contains(&c.0.y));
+        let mut batch = EditBatch::new();
+        self.clear_larger(&mut batch, cells.iter().map(|c| c.0));
+        for (cell, block) in &cells {
+            batch.set(self.channels.block, *cell, block.unwrap_or(AIR));
+            batch.set(self.channels.orientation, *cell, 0u8);
+            batch.set(self.channels.part, *cell, 0u32);
+        }
+        self.edit(&batch);
+        Ok(cells.len())
+    }
+
+    /// Takes out the blocks of more than one cell that reach into `cells`,
+    /// so that no half of one stays behind.
+    fn clear_larger(&self, batch: &mut EditBatch, cells: impl IntoIterator<Item = IVec3>) {
+        let catalog = &self.blocks.catalog;
+        if catalog.defs().iter().all(|d| d.footprint.len() == 1) {
+            return;
+        }
+        let channels = self.channels.blocks();
+        let larger = |cell: &IVec3| {
+            let def = catalog.get(self.volume.get(channels.block, *cell));
+            def.is_some_and(|d| d.footprint.len() > 1)
+        };
+        let mut anchors: Vec<_> = cells
+            .into_iter()
+            .filter(larger)
+            .filter_map(|c| catalog.anchor_of(&self.volume, channels, c))
+            .map(key)
+            .collect();
+        anchors.sort_unstable();
+        anchors.dedup();
+        for anchor in anchors {
+            catalog.remove(batch, &self.volume, channels, anchor.into());
+        }
+    }
+
+    /// Does something to the world and returns how to undo it: what
+    /// [`apply_changes`](Self::apply_changes) takes to put everything `work`
+    /// changed back.
+    ///
+    /// ```
+    /// # use quasar_math::IVec3;
+    /// # use quasar_voxel_world::live::{BlockSet, VoxelSetup, Voxels, VoxelsConfig};
+    /// # let blocks = BlockSet::from_toml("[[block]]\nname = \"stone\"\ncolor = \"#888888\"").unwrap();
+    /// # let mut voxels = Voxels::new(VoxelSetup::new(blocks), VoxelsConfig::default());
+    /// let (filled, undo) = voxels.record(|v| v.fill(IVec3::ZERO, IVec3::ONE, "stone"));
+    /// assert_eq!(filled, Ok(8));
+    /// voxels.apply_changes(&undo).unwrap();
+    /// assert_eq!(voxels.name(IVec3::ZERO), "air");
+    /// ```
+    pub fn record<R>(&mut self, work: impl FnOnce(&mut Self) -> R) -> (R, VoxelChanges) {
+        let outer = self.record.replace(Vec::new());
+        let result = work(self);
+        let seen = self.record.take().unwrap_or_default();
+        let undo = self.undo_of(&seen);
+        self.record = outer.map(|mut outer| {
+            outer.extend(seen);
+            outer
+        });
+        (result, undo)
     }
 
     /// Makes any change to the world's cells in one go, then updates light
@@ -709,6 +825,9 @@ impl Voxels {
     pub fn edit(&mut self, batch: &EditBatch) -> EditResult {
         let batch = self.within(batch);
         let result = self.volume.apply(&batch, EditOptions::default());
+        if let Some(record) = &mut self.record {
+            record.extend(&result.changes);
+        }
         let block = self.channels.block.index();
         let mut cells: Vec<IVec3> = result
             .changes
@@ -836,6 +955,39 @@ impl Voxels {
         while !self.is_settled() {
             self.load_step(true);
         }
+    }
+
+    /// Makes the terrain in a box known, so that it can be read, wherever
+    /// the viewers are. Its light and geometry are left for when a viewer
+    /// comes near. See [`forget_strays`](Self::forget_strays).
+    pub fn load_box(&mut self, a: IVec3, b: IVec3) {
+        let chunk = IVec3::splat(EDGE);
+        let (min, max) = (a.min(b).div_euclid(chunk), a.max(b).div_euclid(chunk));
+        let (low, high) = (self.layers.start, self.layers.end - 1);
+        let missing: Vec<IVec3> =
+            box_cells(min.with_y(min.y.max(low)), max.with_y(max.y.min(high)))
+                .filter(|c| !self.volume.contains(*c))
+                .collect();
+        match &missing[..] {
+            [] => {}
+            [one] => {
+                self.volume.ensure_chunk(*one);
+            }
+            _ => {
+                self.volume
+                    .ensure_chunks_parallel(&self.pool, &missing)
+                    .expect("chunk generation");
+            }
+        }
+    }
+
+    /// Lets go of what [`load_box`](Self::load_box) loaded far from all
+    /// viewers, except for what was changed.
+    pub fn forget_strays(&mut self) {
+        let mut kept = self.columns.clone();
+        kept.extend(self.loading.iter().map(|l| l.column));
+        self.volume
+            .evict_generated(|chunk| kept.contains(&(chunk.x, chunk.z)));
     }
 
     fn load_step(&mut self, wait: bool) {
@@ -1254,7 +1406,8 @@ impl Voxels {
         let mut left = ready.len();
         if !limit || self.feed.backlog() < MESH_BACKLOG {
             ready.sort_unstable();
-            for (distance, c) in ready.into_iter().take(MESH_BATCH) {
+            let room = MESH_PENDING.saturating_sub(self.remesh.pending());
+            for (distance, c) in ready.into_iter().take(MESH_BATCH.min(room)) {
                 if !self.start_mesh(c, -(distance.min(i64::from(i32::MAX)) as i32)) {
                     break;
                 }

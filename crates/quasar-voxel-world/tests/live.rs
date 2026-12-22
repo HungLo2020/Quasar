@@ -3,8 +3,9 @@
 use quasar_math::{IVec3, Vec3};
 use quasar_voxel::{AIR, ChannelId, Chunk, Cube16, Orientation, Schema, VoxelSource};
 use quasar_voxel_world::live::{
-    BlockSet, ChunkState, EDGE, MeshUpdate, Viewer, VoxelSetup, Voxels, VoxelsConfig,
+    BlockSet, ChunkState, EDGE, MeshUpdate, Viewer, VoxelChanges, VoxelSetup, Voxels, VoxelsConfig,
 };
+use quasar_voxel_world::sculpt::{Brush, Mode};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -71,7 +72,11 @@ impl VoxelSource<Cube16> for Hills {
 }
 
 fn hills(colored: bool, config: VoxelsConfig) -> Voxels {
-    let setup = VoxelSetup::new(blocks(colored));
+    hills_of(blocks(colored), config)
+}
+
+fn hills_of(blocks: BlockSet, config: VoxelsConfig) -> Voxels {
+    let setup = VoxelSetup::new(blocks);
     let id = |name| setup.blocks.find(name).unwrap();
     let source = Hills {
         block: setup.channels.block,
@@ -398,4 +403,94 @@ fn changes_go_into_a_file_and_back() {
     let wrong = text.replace("glass", "cheese");
     let wrong = quasar_voxel_world::live::VoxelChanges::from_json(&wrong).unwrap();
     assert!(again.apply_changes(&wrong).unwrap_err().contains("cheese"));
+}
+
+/// Every kind of edit, near the viewer and far from it, can be taken back,
+/// and made again with the same result.
+#[test]
+fn edits_are_undone_and_redone() {
+    let mut set = blocks(false);
+    let door = quasar_voxel::BlockDef::cube("door", 0).with_footprint(vec![
+        IVec3::ZERO,
+        IVec3::Y,
+        IVec3::Y * 2,
+    ]);
+    set.catalog.add(door);
+    let mut world = hills_of(set, config(true));
+    world.set_viewers(&[Viewer::new(Vec3::new(8.0, 8.0, 8.0), 2)]);
+    world.load_all();
+    let door = world.blocks().find("door").unwrap();
+    let turn = Orientation(7);
+    world
+        .place(IVec3::new(5, 17, 5), door, Orientation(0))
+        .unwrap();
+
+    let brush = |mode, radius| Brush {
+        mode,
+        radius,
+        ..Brush::default()
+    };
+    let hut = world
+        .copy("part", IVec3::new(0, 0, 0), IVec3::new(9, 20, 9))
+        .unwrap();
+    assert_eq!(
+        hut.cells().filter(|c| c.1 == "door").count(),
+        1,
+        "once, not thrice"
+    );
+    type Edit<'a> = Box<dyn Fn(&mut Voxels) -> Result<usize, String> + 'a>;
+    let edits: Vec<Edit> = vec![
+        Box::new(|v| v.fill(IVec3::new(-3, 2, 4), IVec3::new(6, 18, 20), "glass")),
+        Box::new(|v| v.fill(IVec3::new(300, -9, 0), IVec3::new(331, 9, 3), "lamp")),
+        Box::new(|v| v.set(IVec3::new(500, 0, 500), "air").map(usize::from)),
+        Box::new(|v| v.sculpt(&brush(Mode::Remove, 5.0), &[Vec3::new(9.0, 6.0, 2.0)], None)),
+        Box::new(|v| {
+            let path = [Vec3::new(0.0, 14.0, 0.0), Vec3::new(4.0, 15.0, 2.0)];
+            v.sculpt(&brush(Mode::Add, 3.0), &path, Some("leaves"))
+        }),
+        Box::new(|v| {
+            v.sculpt(
+                &brush(Mode::Paint, 7.0),
+                &[Vec3::new(-200.5, 4.0, 9.0)],
+                Some("slab"),
+            )
+        }),
+        Box::new(|v| v.sculpt(&brush(Mode::Smooth, 6.0), &[Vec3::new(2.0, 9.0, 2.0)], None)),
+        Box::new(|v| v.stamp(&hut.turned(1), IVec3::new(-12, 12, -3))),
+        Box::new(move |v| {
+            v.place(IVec3::new(-40, 25, 7), door, turn)
+                .map_err(|e| format!("{e:?}"))?;
+            Ok(1)
+        }),
+    ];
+    let mut states = vec![world.changes()];
+    let mut undos = Vec::new();
+    for (i, edit) in edits.iter().enumerate() {
+        let (changed, undo) = world.record(edit);
+        assert!(changed.unwrap() > 0, "edit {i}");
+        // It survives being written down.
+        undos.push(VoxelChanges::from_json(&undo.to_json()).unwrap());
+        states.push(world.changes());
+        assert_ne!(states[i], states[i + 1], "edit {i}");
+        check_light(&world, "after an edit");
+    }
+    world.forget_strays();
+    // The doors that were cut into are gone as a whole.
+    let part = world.channels().part;
+    assert!((14..22).all(|y| world.volume().get(part, IVec3::new(5, y, 5)) == 0));
+    for i in (0..edits.len()).rev() {
+        let ((), again) = world.record(|v| v.apply_changes(&undos[i]).unwrap());
+        assert_eq!(world.changes(), states[i], "undoing edit {i}");
+        // Undoing can itself be undone.
+        world.apply_changes(&again).unwrap();
+        assert_eq!(world.changes(), states[i + 1], "redoing edit {i}");
+        world.apply_changes(&undos[i]).unwrap();
+    }
+    check_light(&world, "after undoing everything");
+    // The turned door came along with the copy.
+    let mut other = hills_of(world.blocks().as_ref().clone(), config(true));
+    other.stamp(&hut.turned(1), IVec3::new(0, 24, 0)).unwrap();
+    let doors = (0..12 * 24 * 12)
+        .filter(|i| other.block(IVec3::new(i % 12, 24 + i / 144, i / 12 % 12)) == door);
+    assert_eq!(doors.count(), 3);
 }

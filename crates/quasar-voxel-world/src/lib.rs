@@ -13,6 +13,8 @@
 //!   section policy and light rules against independent references.
 //! * `live` (feature `live`): a running block world that loads, lights,
 //!   meshes and edits the chunks around its viewers.
+//! * [`sculpt`]: a round or square brush that adds, removes, paints and
+//!   smooths blocks.
 //! * [`structure`]: named-block structures (prefabs) saved as JSON, which
 //!   games stamp into their worlds and the editor's voxel tools edit.
 
@@ -23,6 +25,7 @@ pub mod light;
 #[cfg(feature = "live")]
 pub mod live;
 pub mod policy;
+pub mod sculpt;
 pub mod structure;
 
 pub use codec::{Column, ColumnCodec};
