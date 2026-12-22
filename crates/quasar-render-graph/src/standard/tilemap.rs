@@ -23,6 +23,8 @@ pub struct TileMapItem {
     pub entity: Entity,
     pub map: TileMap,
     pub grid: Grid,
+    /// Which [`TileGrid`] it is; another one after its file was read again.
+    pub id: u64,
     /// Where its tilesets' pictures are found from, in the asset folder.
     pub folder: PathBuf,
     /// Time since the game started, for animated tiles.
@@ -51,6 +53,7 @@ pub fn extract_tile_maps(
             entity,
             map: map.clone(),
             grid: Grid::clone(grid),
+            id: grid.id(),
             folder: grid.folder().to_owned(),
             elapsed_ms,
             world: super::cols(&drawn.as_ref().map_or(*place, |d| d.get(entity, place))),
@@ -67,15 +70,20 @@ struct Part {
 }
 
 struct Drawn {
-    version: u64,
+    made_of: MadeOf,
     /// What its animated tiles show.
     frames: Vec<u32>,
     parts: Vec<Part>,
     seen: u64,
 }
 
+/// Which grid a chunk is of, its version, and how large tiles are: when to
+/// make its mesh again.
+type MadeOf = (u64, u64, u32);
+
 /// The liquid in a chunk.
 struct Pool {
+    grid: u64,
     versions: [u64; 4],
     /// Each with its color.
     parts: Vec<(GpuMesh, [u8; 4])>,
@@ -308,7 +316,11 @@ impl TileMaps {
             }
             let versions = liquid::versions(&item.grid, at);
             let key = (item.entity, at);
-            if self.pools.get(&key).is_none_or(|p| p.versions != versions) {
+            if self
+                .pools
+                .get(&key)
+                .is_none_or(|p| (p.grid, p.versions) != (item.id, versions))
+            {
                 let mut parts = Vec::new();
                 for (kind, [body, surface]) in liquid::shapes(&item.grid, at, size) {
                     let Some((_, look)) = rules.kind(kind) else {
@@ -326,6 +338,7 @@ impl TileMaps {
                     }
                 }
                 let new = Pool {
+                    grid: item.id,
                     versions,
                     parts,
                     seen: self.frame,
@@ -383,6 +396,7 @@ impl TileMaps {
         cells: &[u32],
     ) -> GraphicsResult<()> {
         let grid = &item.grid;
+        let made_of = (item.id, version, item.map.tile_size.to_bits());
         // Which picture each animated tile shows now, in order.
         let mut frames = Vec::new();
         let old = self.chunks.get_mut(&key);
@@ -396,7 +410,7 @@ impl TileMaps {
         };
         if let Some(old) = old {
             old.seen = self.frame;
-            if old.version == version {
+            if old.made_of == made_of {
                 if old.frames.is_empty() {
                     return Ok(());
                 }
@@ -447,7 +461,7 @@ impl TileMaps {
             });
         }
         let new = Drawn {
-            version,
+            made_of,
             frames,
             parts,
             seen: self.frame,
@@ -510,7 +524,16 @@ impl StandardPart for TileMaps {
 
 fn path(item: &TileMapItem, set: &Tileset) -> String {
     let path = item.folder.join(&set.image);
-    path.to_string_lossy().replace('\\', "/")
+    let path = path.to_string_lossy().replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        if part == ".." && parts.last().is_some_and(|p| *p != "..") {
+            parts.pop();
+        } else if part != "." {
+            parts.push(part);
+        }
+    }
+    parts.join("/")
 }
 
 #[cfg(test)]

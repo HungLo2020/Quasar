@@ -28,6 +28,8 @@ pub enum Placeable {
     Sheet,
     /// A tile map (`.tmj`, `.tilemap.json`): a node with a `TileMap`.
     TileMap,
+    /// Sound files: a node with `Sound`.
+    Sound,
     /// Particle effects (`.particles.json`): a node with `Particles`.
     Particles,
     /// A material (`.material.json`): a ball with a `Material`.
@@ -50,6 +52,8 @@ impl Placeable {
             Some(Self::TileMap)
         } else if path.ends_with(".particles.json") {
             Some(Self::Particles)
+        } else if is_sound(&path) {
+            Some(Self::Sound)
         } else if path.ends_with(".material.json") {
             Some(Self::Material)
         } else {
@@ -72,6 +76,13 @@ pub fn is_picture(path: &str) -> bool {
     readable
 }
 
+/// Whether the file at `path` is a sound, going by its extension.
+pub fn is_sound(path: &str) -> bool {
+    let known = ["wav", "ogg", "mp3", "flac", "aac", "m4a"];
+    let ending = path.rsplit_once('.').map_or("", |(_, ending)| ending);
+    known.iter().any(|k| ending.eq_ignore_ascii_case(k))
+}
+
 /// A picture's width and height, from the start of its file.
 pub fn picture_size(path: &Path) -> Option<(u32, u32)> {
     use std::io::Read;
@@ -88,6 +99,52 @@ pub fn picture_size(path: &Path) -> Option<(u32, u32)> {
     let number = |i: usize| Some(u32::from_be_bytes(head[i..i + 4].try_into().ok()?));
     let size = (number(16)?, number(20)?);
     (head.starts_with(b"\x89PNG\r\n\x1a\n") && size.0 > 0 && size.1 > 0).then_some(size)
+}
+
+/// How many pixels the picture `path` shows at once: all of it, or a frame
+/// of a sprite sheet.
+pub fn shown_size(path: &Path) -> Option<(u32, u32)> {
+    if !path.to_string_lossy().ends_with(SHEET) {
+        return picture_size(path);
+    }
+    let sheet: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let side = |i: usize| u32::try_from(sheet["frame"][i].as_u64()?).ok();
+    Some((side(0)?, side(1)?))
+}
+
+/// The likely size of the frames in the picture at `path`: squares as high as
+/// a strip, or else the largest usual size that divides it.
+/// `unit` is how many pixels the project has to a unit.
+pub fn guess_frame(path: &Path, unit: Option<u32>) -> [u32; 2] {
+    let Some((w, h)) = picture_size(path) else {
+        return [16, 16];
+    };
+    let (long, short) = (w.max(h), w.min(h));
+    if long > short && long % short == 0 {
+        return [short, short];
+    }
+    // A row of figures that are one unit wide and not as high as two.
+    let unit = unit.filter(|u| w > h && w.is_multiple_of(*u) && !h.is_multiple_of(*u));
+    if let Some(unit) = unit {
+        return [unit, h];
+    }
+    let usual = [64, 48, 32, 24, 16, 8];
+    let fits = |s: &&u32| short > **s && w % **s == 0 && h % **s == 0;
+    match usual.iter().find(fits) {
+        Some(side) => [*side, *side],
+        None => [w, h],
+    }
+}
+
+/// How large the tiles in a picture may be: 16 pixels where that fits.
+pub fn guess_tile(path: &Path) -> [u32; 2] {
+    let fits = |side: &u32| {
+        picture_size(path).is_some_and(|(w, h)| {
+            w.min(h) > 0 && w.is_multiple_of(*side) && h.is_multiple_of(*side)
+        })
+    };
+    let side = [16, 32, 24, 18, 8].into_iter().find(fits);
+    side.map_or_else(|| guess_frame(path, None), |side| [side; 2])
 }
 
 /// How many pixels wide the tiles of the tile map at `path` are.
@@ -294,6 +351,68 @@ pub fn sheet(path: &Path) -> Result<quasar_components::SpriteSheet, String> {
     serde_json::from_str(&text).map_err(|e| format!("not a sprite sheet: {e}"))
 }
 
+/// A sheet as its file has it: only what differs from the defaults, a clip
+/// to a line.
+#[cfg(feature = "tools")]
+pub fn sheet_text(sheet: &quasar_components::SpriteSheet) -> String {
+    use serde_json::json;
+    let default = quasar_components::SpriteClip::default();
+    let list = |parts: Vec<String>| format!("[{}]", parts.join(", "));
+    // As written by hand: 0.1, and not 0.10000000149011612.
+    let number = |n: &f32| {
+        if n.fract() == 0.0 && n.abs() < 1e9 {
+            format!("{n:.0}")
+        } else {
+            n.to_string()
+        }
+    };
+    let mut fields = vec![format!("\"image\": {}", json!(sheet.image))];
+    if sheet.areas.is_empty() || sheet.frame != [0, 0] {
+        let [w, h] = sheet.frame;
+        fields.push(format!("\"frame\": [{w}, {h}]"));
+    }
+    for (name, value) in [
+        ("margin", sheet.margin),
+        ("spacing", sheet.spacing),
+        ("columns", sheet.columns),
+        ("count", sheet.count),
+    ] {
+        if value > 0 {
+            fields.push(format!("\"{name}\": {value}"));
+        }
+    }
+    if !sheet.areas.is_empty() {
+        let areas: Vec<String> = (sheet.areas.iter())
+            .map(|[x, y, w, h]| format!("    [{x}, {y}, {w}, {h}]"))
+            .collect();
+        fields.push(format!("\"areas\": [\n{}\n  ]", areas.join(",\n")));
+    }
+    let clips: Vec<String> = (sheet.clips.iter())
+        .map(|(name, clip)| {
+            let frames = clip.frames.iter().map(u32::to_string).collect();
+            let mut parts = vec![format!("\"frames\": {}", list(frames))];
+            if clip.fps != default.fps {
+                parts.push(format!("\"fps\": {}", number(&clip.fps)));
+            }
+            if !clip.times.is_empty() {
+                let times = clip.times.iter().map(number).collect();
+                parts.push(format!("\"times\": {}", list(times)));
+            }
+            if !clip.events.is_empty() {
+                let events: Vec<String> = (clip.events.iter())
+                    .map(|(at, event)| format!("\"{at}\": {}", json!(event)))
+                    .collect();
+                parts.push(format!("\"events\": {{ {} }}", events.join(", ")));
+            }
+            format!("    {}: {{ {} }}", json!(name), parts.join(", "))
+        })
+        .collect();
+    if !clips.is_empty() {
+        fields.push(format!("\"clips\": {{\n{}\n  }}", clips.join(",\n")));
+    }
+    format!("{{\n  {}\n}}\n", fields.join(",\n  "))
+}
+
 /// Writes a sheet of all frames of the picture `path` in `root` beside it.
 /// Returns the sheet's path and how many frames it has.
 #[cfg(feature = "tools")]
@@ -321,23 +440,19 @@ pub fn make_sheet(
     };
     sheet.fit([width, height])?;
     let count = sheet.count;
-    let mut json = format!(
-        "{{\n  \"image\": {},\n  \"frame\": [{}, {}],\n",
-        serde_json::json!(path),
-        frame[0],
-        frame[1]
-    );
-    for (name, value) in [("margin", margin), ("spacing", spacing)] {
-        if value > 0 {
-            json += &format!("  \"{name}\": {value},\n");
-        }
-    }
-    let all: Vec<String> = (0..count).map(|i| i.to_string()).collect();
-    json += &format!(
-        "  \"clips\": {{\n    \"all\": {{ \"frames\": [{}], \"fps\": {} }}\n  }}\n}}\n",
-        all.join(", "),
-        SpriteClip::default().fps
-    );
+    sheet.clips = vec![(
+        "all".to_owned(),
+        SpriteClip {
+            frames: (0..count).collect(),
+            ..Default::default()
+        },
+    )];
+    let written = SpriteSheet {
+        columns: 0,
+        count: 0,
+        ..sheet
+    };
+    let json = sheet_text(&written);
     std::fs::write(root.join(&file), json).map_err(|e| format!("{file}: {e}"))?;
     Ok((file, count))
 }

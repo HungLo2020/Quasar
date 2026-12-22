@@ -44,6 +44,7 @@ use crate::action::ActionRequest;
 use crate::editor::Editor;
 use crate::state::ViewMode;
 use crate::view::{ViewCamera, ViewPaint};
+use quasar_ui::property::PropertyValue;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -70,8 +71,8 @@ pub enum PanelItem {
     Row(Vec<PanelItem>),
     /// The `source` rectangle (x, y, width, height in pixels) of a PNG
     /// file, drawn `size` units wide and tall, such as a tile in a
-    /// palette. With a request, a button labelled `label` under the
-    /// picture performs it (`on` shows it pressed).
+    /// palette, with `label` under it. With a request, a click on it
+    /// performs that (`on` shows it pressed).
     Image {
         file: std::path::PathBuf,
         source: [f32; 4],
@@ -80,6 +81,51 @@ pub enum PanelItem {
         request: Option<ActionRequest>,
         on: bool,
     },
+    /// An input. A change performs `request` with the new value as its
+    /// argument `key` (a choice is given by name).
+    Field {
+        label: String,
+        value: PropertyValue,
+        request: ActionRequest,
+        key: String,
+    },
+    /// Items in as many columns of at least `min_width` units as fit.
+    Grid {
+        min_width: f32,
+        items: Vec<PanelItem>,
+    },
+    /// Items below each other. In a [`Grid`](Self::Grid), what stands side
+    /// by side in a wide panel and below each other in a narrow one.
+    Column(Vec<PanelItem>),
+    /// A picture that moves: parts of a PNG file, one after another, each
+    /// for so many seconds, over and over.
+    Film {
+        file: std::path::PathBuf,
+        frames: Vec<([f32; 4], f32)>,
+        size: [f32; 2],
+    },
+    /// A button that opens a form for the arguments of `request`, filled in
+    /// with those it has.
+    Ask {
+        label: String,
+        request: ActionRequest,
+    },
+}
+
+/// The frame of a [`PanelItem::Film`] that shows after `time` seconds.
+pub fn film_frame(frames: &[([f32; 4], f32)], time: f64) -> usize {
+    let length: f64 = frames.iter().map(|(_, s)| f64::from(*s)).sum();
+    if length <= 0.0 {
+        return 0;
+    }
+    let mut left = time % length;
+    for (i, (_, seconds)) in frames.iter().enumerate() {
+        left -= f64::from(*seconds);
+        if left < 0.0 {
+            return i;
+        }
+    }
+    frames.len() - 1
 }
 
 impl PanelItem {
@@ -99,8 +145,31 @@ impl PanelItem {
         }
     }
 
+    /// See [`PanelItem::Field`].
+    pub fn field(
+        label: impl Into<String>,
+        value: PropertyValue,
+        request: ActionRequest,
+        key: impl Into<String>,
+    ) -> Self {
+        Self::Field {
+            label: label.into(),
+            value,
+            request,
+            key: key.into(),
+        }
+    }
+
+    /// See [`PanelItem::Ask`].
+    pub fn ask(label: impl Into<String>, request: ActionRequest) -> Self {
+        Self::Ask {
+            label: label.into(),
+            request,
+        }
+    }
+
     /// A picture (see [`PanelItem::Image`]) that performs `request` when
-    /// its button is pressed.
+    /// it is clicked.
     pub fn image_button(
         file: impl Into<std::path::PathBuf>,
         source: [f32; 4],

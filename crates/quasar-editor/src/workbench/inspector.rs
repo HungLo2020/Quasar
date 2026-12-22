@@ -77,11 +77,22 @@ fn for_selection(editor: &Editor, command: EditCommand) -> EditCommand {
             value,
         });
     }
-    if commands.is_empty() {
-        return command;
+    commands.insert(0, command.clone());
+    // A picture on a plain sprite brings its size.
+    if let (true, Some(image)) = (
+        path == "Sprite.image",
+        value.as_str().filter(|i| !i.is_empty()),
+    ) {
+        let ids = commands.iter().filter_map(|c| match c {
+            EditCommand::SetField { address, .. } => address.split(':').next(),
+            _ => None,
+        });
+        commands = ids.flat_map(|id| editor.show_picture(id, image)).collect();
     }
-    commands.insert(0, command);
-    EditCommand::Batch { commands }
+    match commands.len() {
+        1 => command,
+        _ => EditCommand::Batch { commands },
+    }
 }
 
 /// The edit that puts `value` in the inspector field at `path`, for every
@@ -110,6 +121,14 @@ impl Workbench {
         value: &PropertyValue,
         last: bool,
     ) {
+        // A field of a plugin's panel asks for its action.
+        if let Some((request, key)) = self.parts.fields.get(path) {
+            let request = field_request(request, key, value).filter(|_| last);
+            if let Some(request) = request {
+                self.perform(editor, request);
+            }
+            return;
+        }
         let Some(command) = property_edit(editor, path, value) else {
             return;
         };

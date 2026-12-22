@@ -8,9 +8,11 @@ use std::{
 };
 const MAX_JSON: usize = 64 * 1024 * 1024;
 /// All declared files resolve inside this canonical root, including symlinks.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetRoot {
     root: PathBuf,
+    /// Where paths start: the root, or a folder in it.
+    folder: PathBuf,
 }
 impl AssetRoot {
     pub fn new(path: impl AsRef<Path>) -> Result<Self> {
@@ -18,11 +20,36 @@ impl AssetRoot {
         if !root.is_dir() {
             return Err(error("path", "asset root is not a directory"));
         }
-        Ok(Self { root })
+        Ok(Self {
+            folder: root.clone(),
+            root,
+        })
+    }
+    /// For a map in `folder` that may use files of all of `root`, such as
+    /// `../sprites/tiles.png`.
+    pub fn within(root: impl AsRef<Path>, folder: impl AsRef<Path>) -> Result<Self> {
+        let (root, folder) = (Self::new(root)?.root, Self::new(folder)?.root);
+        if !folder.starts_with(&root) {
+            return Err(error("path", "the map's folder is outside the asset root"));
+        }
+        Ok(Self { root, folder })
+    }
+    /// Refuses a path that leads out of the root.
+    fn check(&self, path: &str) -> Result<()> {
+        let up = path.split('/').take_while(|p| *p == "..").count();
+        let inside = self
+            .folder
+            .strip_prefix(&self.root)
+            .map_or(0, |f| f.components().count());
+        if up > inside {
+            return Err(error("path", "asset path escapes root"));
+        }
+        Ok(())
     }
     pub fn resolve(&self, path: &str) -> Result<PathBuf> {
         let rel = relative("", path)?;
-        let resolved = std::fs::canonicalize(self.root.join(rel))
+        self.check(&rel)?;
+        let resolved = std::fs::canonicalize(self.folder.join(rel))
             .map_err(|e| error("asset", format!("{path}: {e}")))?;
         if !resolved.starts_with(&self.root) || !resolved.is_file() {
             return Err(error(
@@ -32,10 +59,13 @@ impl AssetRoot {
         }
         Ok(resolved)
     }
+    /// The folder that paths start in.
     pub fn path(&self) -> &Path {
-        &self.root
+        &self.folder
     }
 }
+/// `path` from the folder `base`, without detours. One that leads out of the
+/// folder the map is in starts with `..`; [`AssetRoot`] says how far it may.
 pub(crate) fn relative(base: &str, path: &str) -> Result<String> {
     if path.is_empty()
         || path.starts_with('/')
@@ -53,15 +83,17 @@ pub(crate) fn relative(base: &str, path: &str) -> Result<String> {
         match part {
             "" | "." => {}
             ".." => {
-                if parts.pop().is_none() {
-                    return Err(error("path", "asset path escapes root"));
+                if parts.last().is_none_or(|p| *p == "..") {
+                    parts.push("..");
+                } else {
+                    parts.pop();
                 }
             }
             p => parts.push(p),
         }
     }
-    if parts.is_empty() {
-        return Err(error("path", "asset path names the root"));
+    if parts.last().is_none_or(|p| *p == "..") {
+        return Err(error("path", "asset path names a folder"));
     }
     Ok(parts.join("/"))
 }
@@ -87,10 +119,16 @@ pub fn load(path: impl AsRef<Path>) -> Result<(Map, AssetRoot)> {
         .parent()
         .ok_or_else(|| error("path", "map path has no parent directory"))?;
     let root = AssetRoot::new(parent)?;
+    Ok((read(&path, &root)?, root))
+}
+/// Loads a map that may use what `root` lets it, see [`AssetRoot::within`].
+pub fn load_from(root: &AssetRoot, path: impl AsRef<Path>) -> Result<Map> {
+    read(path.as_ref(), root)
+}
+fn read(path: &Path, root: &AssetRoot) -> Result<Map> {
     let mut budget = MAX_JSON;
-    let value = read_json(&path, &mut budget)?;
-    let map = decode(value, &root, &mut budget)?;
-    Ok((map, root))
+    let value = read_json(path, &mut budget)?;
+    decode(value, root, &mut budget)
 }
 pub fn parse(bytes: &[u8], root: &AssetRoot) -> Result<Map> {
     if bytes.len() > MAX_JSON {
@@ -118,6 +156,9 @@ fn decode(value: Value, root: &AssetRoot, budget: &mut usize) -> Result<Map> {
         set.image = relative("", &set.image)?;
     }
     map.validate()?;
+    for path in map.asset_paths() {
+        root.check(&path)?;
+    }
     Ok(map)
 }
 fn default_order() -> String {
@@ -728,6 +769,7 @@ pub fn write_bundle(
     let assets = map.asset_paths();
     for asset in assets {
         let rel = relative("", &asset)?;
+        dest.check(&rel)?;
         let source = root.resolve(&asset)?;
         let target = dest.path().join(&rel);
         if target

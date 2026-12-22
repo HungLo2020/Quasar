@@ -400,6 +400,9 @@ enum Command {
     PaletteWith(String),
     /// Opens a form for an action's arguments (`ui:form:ACTION`).
     Form(String),
+    /// The same, filled in with the arguments the request has
+    /// (`ui:ask:REQUEST`).
+    Ask(ActionRequest),
     FormSubmit,
     FormCancel,
     /// Shows a panel, then performs the request (`ui:show:PANEL:REQUEST`).
@@ -454,6 +457,9 @@ impl Command {
             t if t.starts_with("ui:panel:") => {
                 Some(Self::TogglePanel(t["ui:panel:".len()..].to_owned()))
             }
+            "ui:instance" => Some(Self::Instance),
+            "ui:uses" => Some(Self::AssetReferences),
+            "ui:refresh_assets" => Some(Self::RefreshAssets),
             "ui:palette" => Some(Self::Palette),
             t if t.starts_with("ui:palette:") => {
                 Some(Self::PaletteWith(t["ui:palette:".len()..].to_owned()))
@@ -464,6 +470,10 @@ impl Command {
                 Some(Self::ShowAct(panel.to_owned(), request))
             }
             t if t.starts_with("ui:tab:") => Some(Self::Tab(t["ui:tab:".len()..].to_owned())),
+            t if t.starts_with("ui:ask:") => {
+                let request = ActionRequest::parse_command(&t["ui:ask:".len()..]).ok()?;
+                Some(Self::Ask(request))
+            }
             t if t.starts_with("ui:form:") => Some(Self::Form(t["ui:form:".len()..].to_owned())),
             t if t.starts_with("ui:remove_component:") => Some(Self::RemoveComponent(
                 t["ui:remove_component:".len()..].to_owned(),
@@ -567,6 +577,19 @@ struct Parts {
     palette_list: Option<NodeId>,
     /// Plugin panel pictures: image ID and file.
     images: Vec<(u64, std::path::PathBuf)>,
+    /// Inputs of plugin panels, by their path in `grids`: the request a
+    /// change performs, and the argument that takes the new value.
+    fields: BTreeMap<String, (ActionRequest, String)>,
+    /// Moving pictures of plugin panels.
+    films: Vec<Film>,
+}
+
+/// A [`PanelItem::Film`] on screen.
+struct Film {
+    node: NodeId,
+    frames: Vec<([f32; 4], f32)>,
+    /// The frame it shows.
+    shown: usize,
 }
 
 /// One entry of the asset panel: a folder or a file.
@@ -1769,6 +1792,9 @@ impl Workbench {
             Ok(_) => self.status = done_text(&request.action),
             Err(e) => self.status = format!("{}: {e}", request.action),
         }
+        if let Ok(done) = &result {
+            self.show_result(editor, &request, done);
+        }
         if result.is_err() {
             self.generation += 1;
         }
@@ -1993,6 +2019,25 @@ impl Workbench {
                 form = form.with_choices("path", scenes);
             }
         }
+        // Arguments that are pictures of the asset folder.
+        let properties = info.args["properties"].as_object();
+        for (key, about) in properties.into_iter().flatten() {
+            if about["format"] == "picture" {
+                let assets = AssetBrowser::new(editor.assets_root());
+                let pictures = assets.entries().iter().map(|e| e.path.clone());
+                let mut pictures: Vec<String> =
+                    pictures.filter(|p| crate::assets::is_picture(p)).collect();
+                let needed = info.args["required"].as_array();
+                if !pictures.is_empty() && !needed.is_some_and(|r| r.contains(&json!(key))) {
+                    pictures.insert(0, String::new());
+                }
+                form = form.with_choices(key, pictures);
+            }
+        }
+        if action == "particles.new" {
+            let flat = editor.state().camera.mode == ViewMode::TwoD;
+            form.set("flat", &flat.to_string());
+        }
         if action == "code.field.add" {
             let mut components = editor.schema().components();
             components.retain(|c| crate::about::about(c).is_none());
@@ -2128,6 +2173,47 @@ impl Workbench {
         }
     }
 
+    /// After a request that opens or makes a document: shows the panel that
+    /// edits it.
+    fn show_result(&mut self, editor: &mut Editor, request: &ActionRequest, done: &Value) {
+        let path = match done {
+            Value::String(path) => Some(path.as_str()),
+            done => done["path"].as_str(),
+        };
+        let Some(path) = path.map(str::to_owned) else {
+            return;
+        };
+        match request.action.as_str() {
+            "doc.open" | "tilemap.edit" => {
+                let panel = editor
+                    .documents()
+                    .kind_of(&path)
+                    .and_then(|k| k.panel.clone());
+                if let Some(panel) = panel {
+                    self.show_panel(editor, &panel);
+                }
+            }
+            "asset.delete" => {
+                let uses = done["uses"].as_u64().unwrap_or(0);
+                let to = done["moved_to"].as_str().unwrap_or_default();
+                self.status = match uses {
+                    0 => format!("Deleted {path}; a copy is in {to}"),
+                    n => format!("Deleted {path}, which {n} places still use; a copy is in {to}"),
+                };
+            }
+            "asset.sheet" | "tilemap.new" | "particles.new" => {
+                self.assets_dirty = true;
+                // A new map is there to be painted.
+                let open = match request.action.as_str() {
+                    "tilemap.new" => "tilemap.edit",
+                    _ => "doc.open",
+                };
+                self.perform(editor, ActionRequest::new(open, json!({"path": path})));
+            }
+            _ => {}
+        }
+    }
+
     /// Performs the open form's action; on an error the form stays open and
     /// shows it.
     pub fn submit_form(&mut self, editor: &mut Editor) {
@@ -2167,6 +2253,9 @@ impl Workbench {
             }
         }
         let opened_code = result.is_ok() && opens_code(&request);
+        if let Ok(done) = &result {
+            self.show_result(editor, &request, done);
+        }
         self.out.performed.push((request, result));
         if opened_code {
             self.show_panel(editor, CODE);
@@ -2457,6 +2546,13 @@ impl Workbench {
         }
         self.hot.is_some().hash(&mut h);
         self.code.paint_key(editor).hash(&mut h);
+        let floats = self.floats.iter().map(|f| &f.parts);
+        for film in std::iter::once(&self.parts)
+            .chain(floats)
+            .flat_map(|p| &p.films)
+        {
+            film.shown.hash(&mut h);
+        }
         // Animated tool drawing (such as animated tiles) changes with time.
         let now = crate::plugin::preview_ms();
         // So do particles and sprites, which play in the scene that is being edited.
@@ -3066,6 +3162,17 @@ impl Workbench {
                     Some(i) if i.folder => {
                         self.perform_action(editor, EditorAction::AssetsFolder { path: i.path });
                     }
+                    Some(i)
+                        if crate::assets::is_sound(&i.path)
+                            && editor.actions().iter().any(|a| a.name == "sound.play") =>
+                    {
+                        let play = json!({ "path": i.path });
+                        self.perform(editor, ActionRequest::new("sound.play", play));
+                    }
+                    Some(i) if editor.documents().kind_of(&i.path).is_some() => {
+                        let open = ActionRequest::new("doc.open", json!({ "path": i.path }));
+                        self.perform(editor, open);
+                    }
                     Some(_) => self.run(editor, Command::Instance),
                     _ => {}
                 }
@@ -3158,7 +3265,12 @@ impl Workbench {
                 ..
             } => {
                 if let Some(&(_, index)) = p.asset_tiles.iter().find(|(n, _)| n == id) {
-                    if *button == PointerButton::Primary {
+                    if *button == PointerButton::Secondary {
+                        let r = self.node_rect(*id).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+                        self.asset_index = index;
+                        let at = Vec2::new(r.x + position.x, r.y + position.y);
+                        self.open_asset_menu(editor, Some(index), at);
+                    } else if *button == PointerButton::Primary {
                         if self.asset_index != index {
                             self.asset_index = index;
                             self.generation += 1;
@@ -3170,6 +3282,10 @@ impl Workbench {
                             active: false,
                         });
                     }
+                } else if Some(*id) == p.assets && *button == PointerButton::Secondary {
+                    let r = self.node_rect(*id).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+                    let at = Vec2::new(r.x + position.x, r.y + position.y);
+                    self.open_asset_menu(editor, None, at);
                 } else if Some(*id) == p.viewport {
                     self.viewport_press(editor, *button, *position, *modifiers);
                 }
@@ -3271,7 +3387,12 @@ impl Workbench {
 
     fn run(&mut self, editor: &mut Editor, command: Command) {
         match command {
-            Command::Act(request) => {
+            Command::Act(mut request) => {
+                // A panel's "Add to scene": where the person looks.
+                let instance = request.action == "asset.instance";
+                if instance && request.args.get("at").is_none() {
+                    request.args["at"] = json!(Self::looked_at(editor));
+                }
                 self.leave(editor, crate::unsaved::Leaving::Perform(request));
             }
             Command::Tab(panel) => self.show_panel(editor, &panel),
@@ -3337,6 +3458,12 @@ impl Workbench {
             Command::Palette => self.open_palette(),
             Command::Form(action) => {
                 self.open_form(editor, &action);
+            }
+            Command::Ask(request) => {
+                self.open_form(editor, &request.action);
+                if let (Some(form), Some(args)) = (&mut self.form, request.args.as_object()) {
+                    form.fill(args);
+                }
             }
             Command::FormSubmit => self.submit_form(editor),
             Command::FormCancel => {
@@ -3462,13 +3589,15 @@ impl Workbench {
                     return;
                 }
                 let parent = editor.state().primary().map(str::to_owned);
+                // Where the person looks, if it goes under no node.
+                let at = Self::looked_at(editor).filter(|_| parent.is_none());
                 self.perform_action(
                     editor,
                     EditorAction::AssetInstance {
                         path: item.path,
                         id: None,
                         parent,
-                        at: None,
+                        at,
                     },
                 );
             }
@@ -3537,7 +3666,8 @@ impl Workbench {
     /// below), kept inside the window.
     fn open_menu_near(&mut self, items: Vec<MenuItem>, anchor: Rect) {
         let row = self.theme.row_height;
-        let height = items.len() as f32 * row + 12.0;
+        let lines = items.iter().filter(|i| i.separator).count();
+        let height = items.len() as f32 * row + lines as f32 * 9.0 + 12.0;
         let width = 240.0;
         let below = anchor.y + anchor.height + 2.0;
         let y = if below + height <= self.rect.y + self.rect.height {
@@ -3572,6 +3702,102 @@ impl Workbench {
             y += self.theme.row_height;
         }
         None
+    }
+
+    /// Opens the menu of an asset, or that of the open folder.
+    fn open_asset_menu(&mut self, editor: &Editor, index: Option<usize>, at: Vec2) {
+        let ask = |request: ActionRequest| {
+            let request = serde_json::to_string(&request).expect("requests serialize");
+            format!("ui:ask:{request}")
+        };
+        let mut items = Vec::new();
+        if let Some(item) = index.and_then(|i| self.asset_items.get(i)) {
+            let path = &item.path;
+            if item.folder {
+                let path = path.clone();
+                let open = act_text(EditorAction::AssetsFolder { path });
+                items.push(MenuItem::new("Open", open));
+            } else if item.scene {
+                let file = editor.assets_root().join(path).display().to_string();
+                let open = act_text(EditorAction::SceneOpen { path: file });
+                items.push(MenuItem::new("Open scene", open));
+            }
+            if editor.documents().kind_of(path).is_some() {
+                let open = ActionRequest::new("doc.open", json!({ "path": path }));
+                let open = serde_json::to_string(&open).expect("requests serialize");
+                items.push(MenuItem::new("Edit", open));
+            }
+            if crate::assets::is_sound(path)
+                && editor.actions().iter().any(|a| a.name == "sound.play")
+            {
+                let play = ActionRequest::new("sound.play", json!({ "path": path }));
+                let play = serde_json::to_string(&play).expect("requests serialize");
+                items.push(MenuItem::new("Listen", play));
+            }
+            if Placeable::of(path).is_some() {
+                items.push(MenuItem::new("Add to scene", "ui:instance"));
+            }
+            #[cfg(feature = "tools")]
+            if crate::assets::is_picture(path) {
+                let file = editor.assets_root().join(path);
+                let unit = editor.pictures().pixels_per_unit.map(|u| u.get());
+                let [width, height] = crate::assets::guess_frame(&file, unit);
+                let args = json!({"path": path, "width": width, "height": height});
+                let cut = ask(ActionRequest::new("asset.sheet", args));
+                items.push(MenuItem::new("Cut into frames…", cut));
+            }
+            let rename = ActionRequest::new("asset.rename", json!({"from": path, "to": path}));
+            let rename = MenuItem::new("Rename or move…", ask(rename));
+            items.push(if items.is_empty() {
+                rename
+            } else {
+                rename.separated()
+            });
+            if !item.folder {
+                items.push(MenuItem::new("Find uses", "ui:uses"));
+                let path = path.clone();
+                let delete = act_text(EditorAction::AssetDelete { path });
+                items.push(MenuItem::new("Delete", delete));
+            }
+        }
+        let folder = editor.state().asset_folder.trim_matches('/');
+        let mut first = true;
+        for (action, label, file) in NEW_ASSETS {
+            if editor.actions().iter().any(|a| a.name == *action) {
+                let path = match folder {
+                    "" => (*file).to_owned(),
+                    folder => format!("{folder}/{file}"),
+                };
+                let args = json!({"path": path, "node": null});
+                let new = ask(ActionRequest::new(*action, args));
+                let item = MenuItem::new(*label, new);
+                items.push(if first { item.separated() } else { item });
+                first = false;
+            }
+        }
+        items.push(MenuItem::new("Refresh", "ui:refresh_assets"));
+        self.context = Some(ContextMenu::new(items, at));
+        self.generation += 1;
+    }
+
+    /// The middle of the 2D view.
+    fn looked_at(editor: &Editor) -> Option<[f32; 3]> {
+        let camera = &editor.state().camera;
+        let flat = camera.mode == ViewMode::TwoD;
+        flat.then(|| [camera.target[0], camera.target[1], 0.0])
+    }
+
+    /// Shows the frame of every moving picture that is due.
+    fn play_films(&mut self) {
+        let now = crate::plugin::preview_ms() as f64 / 1000.0;
+        for film in &mut self.parts.films {
+            let due = crate::plugin::film_frame(&film.frames, now);
+            if due != film.shown {
+                film.shown = due;
+                let [x, y, w, h] = film.frames[due].0;
+                let _ = (self.ui).set_image_source(film.node, Some(Rect::new(x, y, w, h)));
+            }
+        }
     }
 
     fn text_of(&self, id: Option<NodeId>) -> String {
@@ -3609,6 +3835,7 @@ impl Workbench {
             self.generation,
         );
         if self.built == Some(key) {
+            self.play_films();
             return;
         }
         // Keep the tree's scroll position across rebuilds.
@@ -5011,33 +5238,41 @@ fn build_panel(
                     }),
                 );
                 let name = item.path.rsplit('/').next().unwrap_or(&item.path);
-                let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
                 let image = crate::assets::is_picture(name);
                 if image {
                     let next = THUMB_BASE + s.thumbs.len() as u64;
                     let id = *s.thumbs.entry(item.path.clone()).or_insert(next);
-                    let node = add(
+                    // In its own proportions, in the middle.
+                    let room = (TILE.0 - 8.0, 64.0);
+                    let file = browser.root().join(&item.path);
+                    let (w, h) = crate::assets::picture_size(&file).unwrap_or((1, 1));
+                    let scale = (room.0 / w as f32).min(room.1 / h as f32);
+                    let size = Vec2::new(w as f32 * scale, h as f32 * scale);
+                    let mut place = fixed(size.x, size.y);
+                    place.margin = Edges {
+                        left: (room.0 - size.x) / 2.0,
+                        top: (room.1 - size.y) / 2.0,
+                        right: 0.0,
+                        bottom: (room.1 - size.y) / 2.0,
+                    };
+                    add(
                         ui,
                         tile,
                         Widget::Image {
                             image: id,
                             source: None,
-                            size: Vec2::new(TILE.0 - 8.0, 64.0),
+                            size,
                             tint: Color::WHITE,
                         },
-                        fixed(TILE.0 - 8.0, 64.0),
+                        place,
                     );
-                    let _ = node;
                 } else {
                     let (badge, color) = if item.folder {
                         ("folder".to_owned(), Color::rgb(170, 140, 70))
                     } else if item.scene {
                         ("scene".to_owned(), Color::rgb(70, 120, 180))
                     } else {
-                        (
-                            ext.unwrap_or_else(|| "file".into()),
-                            Color::rgb(80, 88, 104),
-                        )
+                        (badge_of(name), Color::rgb(80, 88, 104))
                     };
                     let node = add(
                         ui,
@@ -5368,63 +5603,202 @@ fn plugin_items(
                 request,
                 on,
             } => {
-                let id = image_id(file);
-                if !parts.images.iter().any(|(i, _)| *i == id) {
-                    parts.images.push((id, file.clone()));
-                }
+                let height = item_height(item, row);
+                let width = size[0].max(if text.is_empty() { 0.0 } else { size[1] });
                 let cell = add(
                     ui,
                     parent,
-                    vstack(1.0, Edges::ZERO),
-                    LayoutItem::size(Length::Fill, Length::Fixed(item_height(item, row))),
+                    Widget::Panel {
+                        layout: PanelLayout::Absolute,
+                        padding: Edges::ZERO,
+                        clip: true,
+                        scrollable: false,
+                    },
+                    fixed(width + 2.0 * TILE_EDGE, height),
                 );
-                let frame = add(ui, cell, hstack(0.0, Edges::ZERO), fixed(size[0], size[1]));
                 if *on {
                     let accent = ui.theme().accent;
-                    let _ = ui.set_style(
-                        frame,
-                        Some(NodeStyle {
-                            background: Some(accent),
-                            border: None,
-                            radius: 2.0,
-                            ..NodeStyle::default()
-                        }),
+                    let _ = ui.set_style(cell, Some(NodeStyle::filled(accent).with_radius(3.0)));
+                }
+                let inside = add(
+                    ui,
+                    cell,
+                    vstack(1.0, Edges::all(TILE_EDGE)),
+                    LayoutItem::fill(),
+                );
+                picture(ui, inside, parts, file, *source, *size);
+                if !text.is_empty() {
+                    add(
+                        ui,
+                        inside,
+                        label(text, TextStyle::Small),
+                        LayoutItem::size(Length::Fill, Length::Fixed(TILE_LABEL)),
                     );
                 }
-                add(
-                    ui,
-                    frame,
-                    Widget::Image {
-                        image: id,
-                        source: Some(Rect::new(source[0], source[1], source[2], source[3])),
-                        size: Vec2::new(size[0], size[1]),
-                        tint: Color::WHITE,
-                    },
-                    fixed(size[0], size[1]),
-                );
                 if let Some(request) = request {
                     let a = cmd(parts, Command::Act(request.clone()));
-                    let b = add(
-                        ui,
-                        cell,
-                        button(text, a),
-                        LayoutItem::size(Length::Fill, Length::Fixed(row)),
+                    let b = add(ui, cell, button("", a), LayoutItem::fill());
+                    let _ = ui.set_colors(
+                        b,
+                        Some(WidgetColors {
+                            background: Some(Color::TRANSPARENT),
+                            hover: Some(Color::rgba(255, 255, 255, 40)),
+                            active: Some(Color::rgba(255, 255, 255, 70)),
+                            ..WidgetColors::default()
+                        }),
                     );
-                    if *on {
-                        let active = ui.theme().button_active;
-                        let _ = ui.set_colors(
-                            b,
-                            Some(WidgetColors {
-                                background: Some(active),
-                                ..WidgetColors::default()
-                            }),
-                        );
-                    }
+                    let _ = ui.set_access_name(b, Some(text.clone()));
                     parts.named.push((format!("button:{text}"), b));
+                    let name = format!("tile:{}:{text}", request.action);
+                    parts.named.push((name, b));
+                }
+            }
+            PanelItem::Film { file, frames, size } => {
+                let now = crate::plugin::preview_ms() as f64 / 1000.0;
+                let shown = crate::plugin::film_frame(frames, now);
+                let Some((source, _)) = frames.get(shown) else {
+                    continue;
+                };
+                let node = picture(ui, parent, parts, file, *source, *size);
+                parts.films.push(Film {
+                    node,
+                    frames: frames.clone(),
+                    shown,
+                });
+            }
+            PanelItem::Column(items) => {
+                let column = add(
+                    ui,
+                    parent,
+                    vstack(3.0, Edges::ZERO),
+                    LayoutItem::size(Length::Fill, Length::Auto),
+                );
+                plugin_items(ui, column, items, parts, cmd, row);
+            }
+            PanelItem::Grid { min_width, items } => {
+                let grid = add(
+                    ui,
+                    parent,
+                    Widget::Panel {
+                        layout: PanelLayout::AutoGrid {
+                            min_width: *min_width,
+                            gap: 2.0,
+                        },
+                        padding: Edges::ZERO,
+                        clip: false,
+                        scrollable: false,
+                    },
+                    LayoutItem::size(Length::Fill, Length::Auto),
+                );
+                plugin_items(ui, grid, items, parts, cmd, row);
+            }
+            PanelItem::Ask {
+                label: text,
+                request,
+            } => {
+                let a = cmd(parts, Command::Ask(request.clone()));
+                let b = add(ui, parent, button(text, a), line);
+                parts.named.push((format!("button:{text}"), b));
+            }
+            PanelItem::Field {
+                label: text,
+                value,
+                request,
+                key,
+            } => {
+                let mut path = format!("{}:{key}", request.action);
+                // The second such field, for another color, has a 2 behind it.
+                let same = |path: &String| parts.fields.contains_key(path);
+                if same(&path) {
+                    let more = (2..).map(|n| format!("{path}:{n}"));
+                    path = more.into_iter().find(|p| !same(p)).unwrap_or_default();
+                }
+                let field = PropertyRow::new(&path, text, value.clone());
+                if let Ok(grid) = PropertyGrid::build(ui, parent, vec![field], 110.0, row) {
+                    parts.grids.push(grid);
+                    parts.fields.insert(path, (request.clone(), key.clone()));
                 }
             }
         }
     }
+}
+
+/// What the Assets panel's menu makes: the action (offered if the editor has
+/// it), what the menu calls it and the file's name to start from.
+const NEW_ASSETS: &[(&str, &str, &str)] = &[
+    ("tilemap.new", "New tile map…", "level.tilemap.json"),
+    (
+        "particles.new",
+        "New particle effect…",
+        "effect.particles.json",
+    ),
+];
+
+/// What the Assets panel shows for a file without a picture: `sprites` for
+/// `hero.sprites.json`, `wav` for `jump.wav`.
+fn badge_of(name: &str) -> String {
+    let mut parts = name.rsplit('.');
+    let last = parts.next().unwrap_or_default().to_ascii_lowercase();
+    match (last.as_str(), parts.next(), parts.next()) {
+        ("json", Some(kind), Some(_)) => kind.to_ascii_lowercase(),
+        (_, None, _) => "file".into(),
+        _ => last,
+    }
+}
+
+/// Around the picture of a [`PanelItem::Image`]; shows whether it is on.
+const TILE_EDGE: f32 = 2.0;
+/// The height of the text under one.
+const TILE_LABEL: f32 = 14.0;
+
+/// Part of a PNG file in a plugin panel.
+fn picture(
+    ui: &mut Ui,
+    parent: NodeId,
+    parts: &mut Parts,
+    file: &std::path::Path,
+    source: [f32; 4],
+    size: [f32; 2],
+) -> NodeId {
+    let id = image_id(file);
+    if !parts.images.iter().any(|(i, _)| *i == id) {
+        parts.images.push((id, file.to_owned()));
+    }
+    let [x, y, w, h] = source;
+    add(
+        ui,
+        parent,
+        Widget::Image {
+            image: id,
+            source: Some(Rect::new(x, y, w, h)),
+            size: Vec2::new(size[0], size[1]),
+            tint: Color::WHITE,
+        },
+        fixed(size[0], size[1]),
+    )
+}
+
+/// `request` with a plugin panel's input as its argument `key`.
+fn field_request(
+    request: &ActionRequest,
+    key: &str,
+    value: &PropertyValue,
+) -> Option<ActionRequest> {
+    let value = match value {
+        PropertyValue::Number { value, integer, .. } if *integer => json!(value.round() as i64),
+        PropertyValue::Number { value, .. } => json!(value),
+        PropertyValue::Bool(on) => json!(on),
+        PropertyValue::Text(text) | PropertyValue::Asset(text) => json!(text),
+        PropertyValue::Choice { options, selected } => json!(options.get(*selected)?),
+        PropertyValue::Numbers { values, .. } => json!(values),
+        PropertyValue::ReadOnly(_) => return None,
+    };
+    let mut request = request.clone();
+    if !request.args.is_object() {
+        request.args = json!({});
+    }
+    request.args[key] = value;
+    Some(request)
 }
 
 /// Image IDs of plugin panel pictures start here.
@@ -5441,9 +5815,15 @@ fn image_id(file: &std::path::Path) -> u64 {
 /// How tall a plugin item is in a panel with rows `row` units tall.
 fn item_height(item: &PanelItem, row: f32) -> f32 {
     match item {
-        PanelItem::Image { size, request, .. } => {
-            size[1] + if request.is_some() { row + 1.0 } else { 0.0 }
+        PanelItem::Image { size, label, .. } => {
+            let text = if label.is_empty() {
+                0.0
+            } else {
+                TILE_LABEL + 1.0
+            };
+            size[1] + 2.0 * TILE_EDGE + text
         }
+        PanelItem::Film { size, .. } => size[1],
         PanelItem::Row(children) => children
             .iter()
             .map(|c| item_height(c, row))
@@ -5675,6 +6055,7 @@ mod tests {
                 let action = match command {
                     Command::Act(r) | Command::ShowAct(_, r) => r.action,
                     Command::Form(action) => action,
+                    Command::Ask(request) => request.action,
                     Command::Add { .. } => "node.add".into(),
                     Command::Rename => "node.rename".into(),
                     Command::Copy | Command::Cut => "node.copy".into(),

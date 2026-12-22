@@ -386,9 +386,13 @@ impl Map {
         }
         assets.into_iter().collect()
     }
+    /// The map as a `.tilemap.json` has it, with a row of tiles to a line.
     pub fn canonical_json(&self) -> Result<Vec<u8>> {
         self.validate()?;
-        let mut bytes = serde_json::to_vec_pretty(self).map_err(crate::json_error)?;
+        let mut bytes = Vec::new();
+        let mut to =
+            serde_json::Serializer::with_formatter(&mut bytes, crate::rows::Rows::default());
+        self.serialize(&mut to).map_err(crate::json_error)?;
         bytes.push(b'\n');
         Ok(bytes)
     }
@@ -405,8 +409,9 @@ fn grid_count(image: u32, tile: u32, margin: u32, spacing: u32) -> Result<u32> {
     let stride = tile
         .checked_add(spacing)
         .ok_or_else(|| error("atlas", "spacing overflow"))?;
-    if usable == 0 || !usable.is_multiple_of(stride) {
-        return Err(error("atlas", "atlas contains partial cells"));
+    // What is left at the right and the bottom is not used, as in Tiled.
+    if usable < stride {
+        return Err(error("atlas", "the picture is smaller than a tile"));
     }
     Ok(usable / stride)
 }

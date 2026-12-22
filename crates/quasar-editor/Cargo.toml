@@ -13,6 +13,8 @@ default = []
 tools = ["dep:quasar-tools", "dep:quasar-runtime", "dep:quasar-ecs", "dep:quasar-components", "quasar-scene/ecs"]
 # Domain tools (editor plugins for Quasar content kinds); see src/tools.
 tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap"]
+# Plays sound files on the speakers while editing.
+sound = ["tools", "dep:quasar-audio", "quasar-audio/native"]
 # A game's own blocks, kinds and other tables: lists and placing.
 content = ["tools", "dep:quasar-systems", "quasar-systems/content-tools"]
 voxel = [
@@ -118,6 +120,7 @@ quasar-render-3d = { workspace = true, optional = true, features = ["native"] }
 quasar-components = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-tilemap = { workspace = true, optional = true }
+quasar-audio = { workspace = true, optional = true }
 quasar-terrain = { workspace = true, optional = true }
 quasar-voxel = { workspace = true, optional = true }
 quasar-voxel-world = { workspace = true, optional = true }

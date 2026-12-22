@@ -243,6 +243,8 @@ pub enum EditorAction {
     },
     #[serde(rename = "asset.rename")]
     AssetRename { from: String, to: String },
+    #[serde(rename = "asset.delete")]
+    AssetDelete { path: String },
     #[serde(rename = "asset.instance")]
     AssetInstance {
         path: String,
@@ -1035,6 +1037,12 @@ pub fn catalog() -> Vec<ActionInfo> {
                 &["from", "to"],
             ),
             true,
+        ),
+        info(
+            "asset.delete",
+            "Deletes an asset file: moves it to `.quasar/trash` in the project, and says how many places in scenes still use it.",
+            object(json!({"path": {"type": "string"}}), &["path"]),
+            false,
         ),
         info(
             "asset.instance",

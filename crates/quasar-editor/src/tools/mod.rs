@@ -3,6 +3,9 @@
 //! | Feature | Plugin | Edits |
 //! |---|---|---|
 //! | `tilemap` | `tilemap::TilemapPlugin` | `quasar-tilemap` maps (`.tmj`, `.tilemap.json`): paint, erase, rectangle fill |
+//! | `tools` | `sprites::SpritesPlugin` | sprite sheets (`.sprites.json`): the size of a frame, clips and their events |
+//! | `sound` | `sounds::SoundsPlugin` | listening to sound files while editing |
+//! | `tools` | `particles::ParticlesPlugin` | particle effects (`.particles.json`): what they look like and how they move |
 //! | `content` | `content::ContentPlugin` | the game's own tables (`quasar_systems::content`): lists them, places kinds |
 //! | `voxel` | `voxel::VoxelPlugin` | block worlds (`VoxelWorld`) and `quasar-voxel-world` structures (`.structure.json`): place, remove, fill, sculpt, copy, stamp |
 //! | `terrain` | `terrain::TerrainPlugin` | landscapes (`Terrain`) and what grows on them (`Foliage`): sculpt, paint, cut holes, sow, clear |
@@ -21,8 +24,14 @@ use serde_json::Value;
 pub mod brush;
 #[cfg(feature = "content")]
 pub mod content;
+#[cfg(feature = "tools")]
+pub mod particles;
 #[cfg(any(feature = "voxel", feature = "terrain"))]
 pub(crate) mod play;
+#[cfg(feature = "sound")]
+pub mod sounds;
+#[cfg(feature = "tools")]
+pub mod sprites;
 #[cfg(feature = "terrain")]
 pub mod terrain;
 #[cfg(feature = "tilemap")]
@@ -41,6 +50,12 @@ pub struct GameApp(pub crate::play::AppFactory);
 /// Adds every domain plugin this build has.
 pub fn install(editor: &mut Editor) -> Result<(), String> {
     let _ = &editor;
+    #[cfg(feature = "tools")]
+    editor.add_plugin(sprites::SpritesPlugin)?;
+    #[cfg(feature = "tools")]
+    editor.add_plugin(particles::ParticlesPlugin)?;
+    #[cfg(feature = "sound")]
+    editor.add_plugin(sounds::SoundsPlugin)?;
     #[cfg(feature = "tilemap")]
     editor.add_plugin(tilemap::TilemapPlugin)?;
     #[cfg(feature = "content")]

@@ -4110,6 +4110,7 @@ dependencies = [
  "quasar-animation",
  "quasar-app",
  "quasar-assets",
+ "quasar-audio",
  "quasar-brush",
  "quasar-components",
  "quasar-config",

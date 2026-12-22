@@ -31,8 +31,10 @@ struct Window {
 
 impl Window {
     fn open(scene: Scene, assets: &std::path::Path) -> Self {
-        let make: quasar_editor::play::AppFactory = Arc::new(|| {
+        let root = quasar_components::AssetRoot(assets.into());
+        let make: quasar_editor::play::AppFactory = Arc::new(move || {
             let mut app = App::new();
+            app.insert_resource(root.clone());
             app.add_plugins(StandardRenderPlugin::default());
             app
         });
@@ -272,4 +274,64 @@ fn sprites_are_edited_by_hand_in_the_2d_view() {
     taken.sort();
     assert_eq!(taken, ["crate", "sky", "spawn"]);
     w.view.release(&w.gpu).unwrap();
+}
+
+/// Every stroke shows at once in the scene, drawn by the game, before the
+/// map is saved.
+#[cfg(feature = "tilemap")]
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn tiles_show_in_the_scene_as_they_are_painted() {
+    use quasar_editor::tools::tilemap::TilemapPlugin;
+    let dir = tempfile::tempdir().unwrap();
+    // Two tiles, red and green.
+    let rgba = (0..16 * 8).flat_map(|i| match i % 16 < 8 {
+        true => [255, 0, 0, 255],
+        false => [0, 255, 0, 255],
+    });
+    Image::new(16, 8, rgba.collect())
+        .unwrap()
+        .write_png(dir.path().join("tiles.png"))
+        .unwrap();
+    let scene = json!({"format": 1, "name": "level", "nodes": [
+        {"id": "ground", "components": {"Transform": {}, "TileMap": {}}}]});
+    let scene = Scene::from_text(&scene.to_string()).unwrap();
+    // As a game may name its asset folder.
+    std::fs::create_dir(dir.path().join("game")).unwrap();
+    let mut w = Window::open(scene, &dir.path().join("game/.."));
+    w.editor.add_plugin(TilemapPlugin).unwrap();
+    let mut act = |action: &str, args| {
+        let done = w.editor.perform(ActionRequest::new(action, args));
+        done.unwrap_or_else(|e| panic!("{action}: {e}"))
+    };
+    act("view.mode", json!({"mode": "two_d"}));
+    act(
+        "camera.set",
+        json!({"camera": {"mode": "two_d", "height": 8.0}}),
+    );
+    let new = json!({"path": "level", "image": "tiles.png", "tile_width": 8, "tile_height": 8, "node": "ground"});
+    act("tilemap.new", new);
+    act("tilemap.edit", json!({"node": "ground"}));
+    act("tilemap.paint", json!({"cells": [[0, 0]], "gid": 1}));
+    act("tool.select", json!({"tool": null}));
+    let color = |w: &mut Window| {
+        let rgba = w.draw("editor-tiles.png");
+        let at = w.at(0.5, -0.4);
+        let i = (at[1] as usize * SCREEN.width as usize + at[0] as usize) * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2]].map(|c| c > 128)
+    };
+    // The picture is read in the background.
+    let start = std::time::Instant::now();
+    while color(&mut w) != [true, false, false] {
+        assert!(start.elapsed().as_secs() < 5, "the tile never shows");
+    }
+    for (gid, want) in [(2, [false, true, false]), (1, [true, false, false])] {
+        let paint = json!({"cells": [[0, 0]], "gid": gid});
+        let paint = ActionRequest::new("tilemap.paint", paint);
+        w.editor.perform(paint).unwrap();
+        assert_eq!(color(&mut w), want, "tile {gid}");
+    }
+    let undo = ActionRequest::new("undo", json!({}));
+    w.editor.perform(undo).unwrap();
+    assert_eq!(color(&mut w), [false, true, false]);
 }

@@ -1019,6 +1019,11 @@ fn tile_map_view_draws_tiles_overlays_and_animation() {
     };
     act(&mut e, "camera.set", json!({"camera": camera}));
     let view = ViewCamera::new(&e.state().camera, Rect::new(0.0, 0.0, 320.0, 320.0));
+    act(
+        &mut e,
+        "tool.set",
+        json!({"tool": "tilemap.paint", "settings": {"collision": true}}),
+    );
     let paint = e
         .plugins()
         .tool("tilemap.paint")
@@ -1110,14 +1115,16 @@ fn tile_map_view_draws_tiles_overlays_and_animation() {
     // The palette shows the tileset's tiles as pictures.
     let panel = e.plugins().panel("Tiles").unwrap().build.clone();
     let items = panel(&e);
-    let pictures = items
-        .iter()
-        .flat_map(|i| match i {
-            PanelItem::Row(r) => r.clone(),
-            other => vec![other.clone()],
-        })
-        .filter(|i| matches!(i, PanelItem::Image { .. }))
-        .count();
+    fn pictures_in(items: &[PanelItem]) -> usize {
+        let count = |i: &PanelItem| match i {
+            PanelItem::Image { .. } => 1,
+            PanelItem::Row(i) | PanelItem::Column(i) => pictures_in(i),
+            PanelItem::Grid { items, .. } => pictures_in(items),
+            _ => 0,
+        };
+        items.iter().map(count).sum()
+    }
+    let pictures = pictures_in(&items);
     assert_eq!(pictures, 32);
 }
 

@@ -168,6 +168,9 @@ fn samples() -> Vec<EditorAction> {
             from: "a.png".into(),
             to: "b.png".into(),
         },
+        A::AssetDelete {
+            path: "a.png".into(),
+        },
         A::AssetInstance {
             path: "p.scene.json".into(),
             id: None,

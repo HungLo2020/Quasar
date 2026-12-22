@@ -179,6 +179,8 @@ pub mod prelude {
     };
     #[cfg(feature = "input")]
     pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};
+    #[cfg(feature = "math")]
+    pub use quasar_math::{Quat, Vec2, Vec3};
     #[cfg(feature = "reflect")]
     pub use quasar_reflect::{ReflectExt, ReflectRemotePlugin, TypeRegistry};
     #[cfg(feature = "render")]

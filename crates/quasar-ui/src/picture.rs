@@ -82,6 +82,17 @@ impl Ui {
         Ok(())
     }
 
+    /// Shows another part of the texture on a [`Widget::Image`], such as the
+    /// next frame of an animation.
+    pub fn set_image_source(&mut self, id: NodeId, part: Option<Rect>) -> UiResult<()> {
+        let node = self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?;
+        let Widget::Image { source, .. } = &mut node.widget else {
+            return Err(UiError::InvalidValue);
+        };
+        *source = part;
+        Ok(())
+    }
+
     pub fn picture(&self, id: NodeId) -> Option<&Picture> {
         self.nodes.get(&id)?.picture.as_ref()
     }

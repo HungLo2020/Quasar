@@ -128,11 +128,15 @@ pub struct RestoredTiles(pub(crate) GridChanges);
 struct Source {
     path: PathBuf,
     changed: Option<SystemTime>,
+    /// The draft of it, see [`drafts`](crate::drafts).
+    draft: u64,
 }
 
 struct File {
     source: Source,
     looked: Instant,
+    /// How often drafts had changed when it was looked at.
+    drafts: u64,
     grid: Result<Grid, String>,
 }
 
@@ -146,8 +150,10 @@ impl TileMapFiles {
     fn get(&mut self, root: &Path, map: &str) -> &File {
         let path = root.join(map);
         let now = Instant::now();
+        let drafts = crate::drafts::changes();
         if let Some(file) = self.files.get_mut(map)
             && file.source.path == path
+            && file.drafts == drafts
             && now - file.looked < RECHECK
         {
             return &self.files[map];
@@ -155,12 +161,13 @@ impl TileMapFiles {
         // Tilesets in files of their own count too.
         let source = Source {
             changed: changed(&path),
+            draft: crate::drafts::version(&path),
             path,
         };
         match self.files.get_mut(map) {
-            Some(file) if file.source == source => file.looked = now,
+            Some(file) if file.source == source => (file.looked, file.drafts) = (now, drafts),
             old => {
-                let grid = quasar_tilemap::load(&source.path)
+                let grid = load(root, &source.path)
                     .and_then(|(map, root)| {
                         let mut grid = Grid::new(&map, SOLID)?;
                         if let Some(liquids) = quasar_tilemap::liquids_of(&map, &root)? {
@@ -180,6 +187,7 @@ impl TileMapFiles {
                 let file = File {
                     source,
                     looked: now,
+                    drafts,
                     grid,
                 };
                 self.files.insert(map.to_owned(), file);
@@ -194,6 +202,22 @@ impl TileMapFiles {
             .iter()
             .filter_map(|(map, f)| Some((map.as_str(), f.grid.as_ref().err()?.as_str())))
     }
+}
+
+/// Reads a map, which may use files of all of the asset folder `root`.
+fn load(
+    root: &Path,
+    path: &Path,
+) -> quasar_tilemap::Result<(quasar_tilemap::Map, quasar_tilemap::AssetRoot)> {
+    use quasar_tilemap::AssetRoot;
+    let folder = path.parent().unwrap_or(root);
+    // One from elsewhere has its own folder.
+    let folder = AssetRoot::within(root, folder).or_else(|_| AssetRoot::new(folder))?;
+    let map = match crate::drafts::get(path) {
+        Some(draft) => quasar_tilemap::parse(&draft, &folder)?,
+        None => quasar_tilemap::load_from(&folder, path)?,
+    };
+    Ok((map, folder))
 }
 
 /// When a map file, or a tileset, the rules or the liquids that it names, last changed.

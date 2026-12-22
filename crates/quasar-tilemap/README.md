@@ -61,6 +61,10 @@ Limits include 64 MiB aggregate input JSON, 4,194,304 stored cells, 1,024 layers
 and tilesets, 1,024px tile dimensions, and 16,384px atlas dimensions. PNG decode
 buffers cap at 64 MiB per image; loaded atlas pixels cap at 256 MiB total. APNG is
 rejected. Asset resolution rejects absolute paths, root escape and symlink escape.
+Paths start at the map's folder. `AssetRoot::new(folder)` keeps them in it;
+`AssetRoot::within(assets, folder)` lets `../` go as far as `assets`.
+An atlas may have pixels left over at its right and bottom, as in Tiled.
+`Map::canonical_json` writes a line for each row of tiles.
 Build outputs must not alias an asset. Images are shared by normalized path.
 
 ## Runtime and drawing

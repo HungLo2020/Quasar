@@ -18,6 +18,9 @@
 //! | `tilemap.layer.add {name, kind?, index?}` / `tilemap.layer.remove {layer}` / `tilemap.layer.move {layer, index}` | the layer list |
 //! | `tilemap.object.add {layer, name, x, y, ...}` / `tilemap.object.set {layer, id, ...}` / `tilemap.object.remove {layer, id}` | objects (triggers, spawns...) |
 //! | `tilemap.property {target, name, type?, value}` | custom properties of the map, a layer, a tile, a tileset or an object |
+//! | `tilemap.new {path, image?, tile_width?, tile_height?, width?, height?}` | writes a new map |
+//! | `tilemap.edit {node?}` | opens the map a node shows and takes up the brush |
+//! | `tilemap.tileset.add {image, ...}` / `tilemap.tileset.remove {tileset}` | the pictures the tiles are from |
 //! | `tilemap.info {at?, gid?}` | what is at a cell or what a tile is (read only) |
 //!
 //! `doc.edit` takes the document's two raw operations: `{"cells": [[layer,
@@ -33,33 +36,39 @@
 //! `collision_property` is true; default `solid`, `collides` or `collision`), `objects`, `animate`, `parallax` and `all_layers`.
 //!
 //! In paint mode a drag paints, Shift erases and Ctrl fills the rectangle
-//! between the first and last cell. One tile is one world unit; tile rows
-//! go down the screen in 2D (world -Y) and along +Z in 3D. The 2D view
-//! draws the tileset images, every visible layer with its opacity, tint
+//! between the first and last cell. In 2D the brush paints where the node
+//! with the map (its `TileMap`) has it, and the game's renderer shows it,
+//! saved or not. A map no node shows is at the origin with tiles one unit
+//! wide; tile rows go down the screen in 2D (world -Y) and along +Z in 3D,
+//! and the 2D view draws the tileset images, every visible layer with its opacity, tint
 //! and offset, animated tiles and, when `parallax` is on, each layer's
 //! parallax scrolling against the camera.
 use super::{cell_line, color_of, doc_path, setting, wire_rect};
+use crate::EditCommand;
 use crate::docs::{Document, DocumentKind};
 use crate::plugin::{EditorPlugin, Panel, PanelItem, ToolInput, ViewportTool, preview_ms};
 use crate::state::ViewMode;
 use crate::view::{HOT, ImageFlip, Rgba, ViewCamera, ViewPaint};
+use crate::xform::Xform;
 use crate::{ActionInfo, ActionRequest, Editor};
 use quasar_tilemap::{
-    Autotile, FLIP_X, FLIP_Y, GID_MASK, LayerContent, Map, Object, TRANSPOSE, TileEdit, Tileset,
+    AssetRoot, Autotile, FLIP_X, FLIP_Y, GID_MASK, LayerContent, Map, Object, TRANSPOSE, TileEdit,
+    Tileset,
 };
+use quasar_ui::property::PropertyValue;
 use serde_json::{Map as JsonMap, Value, json};
 use std::any::Any;
 use std::path::{Path, PathBuf};
 
 pub const KIND: &str = "tilemap";
 pub const TOOL: &str = "tilemap.paint";
+pub const PANEL: &str = "Tiles";
 /// Cells one fill may set.
 pub const MAX_FILL: i64 = 1 << 20;
 /// Tiles the viewport draws at most (the visible part of the map).
 const MAX_DRAWN: usize = 40_000;
 /// Palette tiles per page.
 pub const PALETTE_PAGE: u32 = 48;
-const PALETTE_COLUMNS: usize = 6;
 /// Tile modes of the brush.
 pub const MODES: [&str; 6] = ["paint", "erase", "rect", "flood", "pick", "select"];
 
@@ -76,8 +85,8 @@ pub struct TileMapDoc {
     pub tiled: bool,
     /// Each tileset's image file, when it could be found.
     pub images: Vec<Option<PathBuf>>,
-    /// The folder tileset image paths are relative to.
-    pub root: PathBuf,
+    /// Where tileset image paths start, and how far they may go.
+    pub root: AssetRoot,
 }
 
 /// The raw GID of a cell (0 when empty or outside every chunk).
@@ -125,12 +134,9 @@ fn stored_bounds(map: &Map, layer: u32) -> Option<[i32; 4]> {
 }
 
 /// The tileset image paths of `map`, resolved under `root`.
-fn tileset_images(map: &Map, root: &Path) -> Vec<Option<PathBuf>> {
-    let assets = quasar_tilemap::AssetRoot::new(root).ok();
-    map.tilesets
-        .iter()
-        .map(|s| assets.as_ref().and_then(|a| a.resolve(&s.image).ok()))
-        .collect()
+fn tileset_images(map: &Map, root: &AssetRoot) -> Vec<Option<PathBuf>> {
+    let sets = map.tilesets.iter();
+    sets.map(|s| root.resolve(&s.image).ok()).collect()
 }
 
 /// Splits a JSON Pointer into its unescaped parts.
@@ -237,8 +243,7 @@ fn apply_set(root: &mut Value, entry: &Value) -> Result<Value, String> {
 
 impl TileMapDoc {
     /// A document for `map`, whose tileset images are relative to `root`.
-    pub fn new(map: Map, tiled: bool, root: impl Into<PathBuf>) -> Self {
-        let root = root.into();
+    pub fn new(map: Map, tiled: bool, root: AssetRoot) -> Self {
         Self {
             images: tileset_images(&map, &root),
             map,
@@ -380,7 +385,13 @@ fn flag(editor: &Editor, key: &str) -> bool {
 
 /// A view toggle that is on unless turned off.
 fn toggle_on(editor: &Editor, key: &str) -> bool {
-    setting(editor, TOOL, key).and_then(Value::as_bool) != Some(false)
+    shown_or(editor, key, true)
+}
+
+/// A view toggle that is `default` until it is switched.
+fn shown_or(editor: &Editor, key: &str, default: bool) -> bool {
+    let set = setting(editor, TOOL, key).and_then(Value::as_bool);
+    set.unwrap_or(default)
 }
 
 /// The brush's GID, with its flip flags.
@@ -461,8 +472,7 @@ fn rules_of(doc: &TileMapDoc) -> Result<Option<Autotile>, String> {
     if quasar_tilemap::property(&doc.map.properties, quasar_tilemap::RULES).is_none() {
         return Ok(None);
     }
-    let root = quasar_tilemap::AssetRoot::new(&doc.root).map_err(|e| e.to_string())?;
-    Autotile::of(&doc.map, &root).map_err(|e| e.to_string())
+    Autotile::of(&doc.map, &doc.root).map_err(|e| e.to_string())
 }
 
 /// The tile to paint with: of the terrain in `args`, or as [`gid_of`].
@@ -645,7 +655,8 @@ fn tile_collides(map: &Map, raw: u32, property: &str) -> bool {
 /// The properties that mark a tile or layer as solid in the collision
 /// overlay: the brush's `collision_property`, or the usual names.
 fn collision_properties(editor: &Editor) -> Vec<String> {
-    match setting(editor, TOOL, "collision_property").and_then(Value::as_str) {
+    let set = setting(editor, TOOL, "collision_property").and_then(Value::as_str);
+    match set.or(marking(editor)) {
         Some(p) => vec![p.to_owned()],
         None => ["solid", "collides", "collision"]
             .map(String::from)
@@ -658,30 +669,99 @@ fn is_trigger(o: &Object) -> bool {
         || truthy(quasar_tilemap::property(&o.properties, "trigger"))
 }
 
+/// Where the map is in the 2D view: the place of the node that shows it, or
+/// the origin with tiles of one unit. The 3D view has it on the ground.
+#[derive(Clone, Debug)]
+pub struct Place {
+    /// The node that shows it.
+    pub node: Option<String>,
+    at: Xform,
+    /// How wide and high a tile is there.
+    tile: [f32; 2],
+}
+
+impl Place {
+    /// Of the open map; the selected node counts first.
+    pub fn of(editor: &Editor) -> Self {
+        let nowhere = Self {
+            node: None,
+            at: Xform::IDENTITY,
+            tile: [1.0, 1.0],
+        };
+        let Some((path, doc)) = editor.active_as::<TileMapDoc>() else {
+            return nowhere;
+        };
+        let shows = |id: &&str| {
+            let node = editor.scene().node(id);
+            node.is_some_and(|n| map_of(n).is_some_and(|m| m == path))
+        };
+        let selected = editor.state().selection.iter().map(String::as_str);
+        let all = editor.scene().nodes.iter().map(|n| n.id.as_str());
+        let Some(id) = selected.chain(all).find(shows) else {
+            return nowhere;
+        };
+        let size = editor.scene().node(id).and_then(|n| {
+            let size = n.components.get("TileMap")?.get("tile_size")?.as_f64()?;
+            Some(size as f32).filter(|s| *s > 0.0)
+        });
+        let size = size.unwrap_or(1.0);
+        let shape = doc.map.tile_height as f32 / doc.map.tile_width.max(1) as f32;
+        Self {
+            node: Some(id.to_owned()),
+            at: (crate::xform::world_transforms(editor.scene())
+                .get(id)
+                .copied())
+            .unwrap_or(Xform::IDENTITY),
+            tile: [size, size * shape],
+        }
+    }
+
+    /// From tiles, with rows going up, to the world.
+    fn out(&self, p: [f32; 2]) -> [f32; 2] {
+        let p = [p[0] * self.tile[0], p[1] * self.tile[1], 0.0];
+        let [x, y, _] = self.at.apply(p);
+        [x, y]
+    }
+
+    fn back(&self, p: [f32; 3]) -> [f32; 2] {
+        let [x, y, _] = self.at.inverse_point(p);
+        [x / self.tile[0], y / self.tile[1]]
+    }
+}
+
+/// The map a node shows.
+fn map_of(node: &quasar_scene::Node) -> Option<String> {
+    let map = node.components.get("TileMap")?.get("map")?.as_str()?;
+    crate::docs::clean_path(map).ok()
+}
+
 /// The tile under a ground point.
-pub fn tile_of(mode: ViewMode, g: [f32; 3]) -> [i32; 2] {
+pub fn tile_of(place: &Place, mode: ViewMode, g: [f32; 3]) -> [i32; 2] {
     match mode {
-        ViewMode::TwoD => [g[0].floor() as i32, (-g[1]).floor() as i32],
+        ViewMode::TwoD => {
+            let [x, y] = place.back(g);
+            [x.floor() as i32, (-y).floor() as i32]
+        }
         ViewMode::ThreeD => [g[0].floor() as i32, g[2].floor() as i32],
     }
 }
 
 /// A tile's corners in the view's plane coordinates.
-fn tile_rect(mode: ViewMode, t: [i32; 2], to: [i32; 2]) -> ([f32; 2], [f32; 2]) {
+fn tile_rect(place: &Place, mode: ViewMode, t: [i32; 2], to: [i32; 2]) -> ([f32; 2], [f32; 2]) {
     let (x0, x1) = (t[0].min(to[0]) as f32, (t[0].max(to[0]) + 1) as f32);
     let (y0, y1) = (t[1].min(to[1]) as f32, (t[1].max(to[1]) + 1) as f32);
     match mode {
-        ViewMode::TwoD => ([x0, -y0], [x1, -y1]),
+        ViewMode::TwoD => (place.out([x0, -y0]), place.out([x1, -y1])),
         ViewMode::ThreeD => ([x0, y0], [x1, y1]),
     }
 }
 
-fn stroke(input: &ToolInput) -> Vec<[i32; 2]> {
+fn stroke(place: &Place, input: &ToolInput) -> Vec<[i32; 2]> {
     let tiles: Vec<[i32; 2]> = input
         .ground
         .iter()
         .flatten()
-        .map(|g| tile_of(input.mode, *g))
+        .map(|g| tile_of(place, input.mode, *g))
         .collect();
     let mut out: Vec<[i32; 2]> = Vec::new();
     for (i, t) in tiles.iter().enumerate() {
@@ -699,14 +779,15 @@ fn stroke(input: &ToolInput) -> Vec<[i32; 2]> {
     out
 }
 
-fn ends(input: &ToolInput) -> Option<([i32; 2], [i32; 2])> {
-    let a = tile_of(input.mode, (*input.ground.first()?)?);
-    let b = tile_of(input.mode, (*input.ground.last()?)?);
+fn ends(place: &Place, input: &ToolInput) -> Option<([i32; 2], [i32; 2])> {
+    let a = tile_of(place, input.mode, (*input.ground.first()?)?);
+    let b = tile_of(place, input.mode, (*input.ground.last()?)?);
     Some((a, b))
 }
 
 fn gesture(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
     active(editor)?;
+    let place = Place::of(editor);
     let mode = match mode_of(editor) {
         "paint" if input.control && input.dragged => "rect",
         "paint" if input.shift => "erase",
@@ -714,7 +795,7 @@ fn gesture(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
     };
     match mode {
         "rect" => {
-            let (a, b) = ends(input)?;
+            let (a, b) = ends(&place, input)?;
             let mut args = json!({"from": a, "to": b});
             if input.shift {
                 args["gid"] = json!(0);
@@ -722,7 +803,7 @@ fn gesture(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
             Some(ActionRequest::new("tilemap.fill", args))
         }
         "flood" => {
-            let (a, _) = ends(input)?;
+            let (a, _) = ends(&place, input)?;
             let mut args = json!({"at": a});
             if input.shift {
                 args["gid"] = json!(0);
@@ -730,11 +811,11 @@ fn gesture(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
             Some(ActionRequest::new("tilemap.flood", args))
         }
         "pick" => {
-            let (_, b) = ends(input)?;
+            let (_, b) = ends(&place, input)?;
             Some(ActionRequest::new("tilemap.pick", json!({"at": b})))
         }
         "select" => {
-            let (a, b) = ends(input)?;
+            let (a, b) = ends(&place, input)?;
             if !input.dragged && selection_of(editor).is_some() {
                 return Some(ActionRequest::new("tilemap.select", json!({})));
             }
@@ -744,7 +825,7 @@ fn gesture(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
             ))
         }
         m => {
-            let cells = stroke(input);
+            let cells = stroke(&place, input);
             if cells.is_empty() {
                 return None;
             }
@@ -804,11 +885,14 @@ fn shortest_frame(map: &Map) -> Option<u32> {
 }
 
 /// The visible part of the 2D view in tile coordinates (inclusive), for
-/// a layer shifted by `shift` world units.
-fn visible_tiles(view: &ViewCamera, shift: [f32; 2]) -> Option<[i32; 4]> {
+/// a layer shifted by `shift` tiles.
+fn visible_tiles(place: &Place, view: &ViewCamera, shift: [f32; 2]) -> Option<[i32; 4]> {
     let r = view.rect;
-    let a = crate::view::ground_point(view, [r.x, r.y])?;
-    let b = crate::view::ground_point(view, [r.x + r.width, r.y + r.height])?;
+    let a = place.back(crate::view::ground_point(view, [r.x, r.y])?);
+    let b = place.back(crate::view::ground_point(
+        view,
+        [r.x + r.width, r.y + r.height],
+    )?);
     let (x0, x1) = (a[0].min(b[0]) - shift[0], a[0].max(b[0]) - shift[0]);
     let (y0, y1) = ((-a[1]).min(-b[1]) + shift[1], (-a[1]).max(-b[1]) + shift[1]);
     Some([
@@ -819,9 +903,10 @@ fn visible_tiles(view: &ViewCamera, shift: [f32; 2]) -> Option<[i32; 4]> {
     ])
 }
 
-/// Where a layer is drawn, in world units: its offset and, with the
+/// Where a layer is drawn, in tiles: its offset and, with the
 /// parallax preview, its scroll against the camera.
 fn layer_shift(
+    place: &Place,
     map: &Map,
     layer: &quasar_tilemap::Layer,
     view: &ViewCamera,
@@ -831,8 +916,8 @@ fn layer_shift(
     let th = map.tile_height.max(1) as f32;
     let mut s = [layer.offset[0] / tw, -layer.offset[1] / th];
     if parallax {
-        s[0] += view.target[0] * (1.0 - layer.parallax[0]);
-        s[1] += view.target[1] * (1.0 - layer.parallax[1]);
+        s[0] += view.target[0] * (1.0 - layer.parallax[0]) / place.tile[0];
+        s[1] += view.target[1] * (1.0 - layer.parallax[1]) / place.tile[1];
     }
     s
 }
@@ -842,14 +927,18 @@ fn tint_of(layer: &quasar_tilemap::Layer) -> Rgba {
     [layer.tint[0], layer.tint[1], layer.tint[2], a]
 }
 
-/// Draws the visible tile layers with their tileset images (2D).
+/// Draws the visible tile layers with their tileset images (2D), and what
+/// is solid. The game draws the tiles of a map that a node shows.
 fn paint_layers(editor: &Editor, doc: &TileMapDoc, view: &ViewCamera, out: &mut Vec<ViewPaint>) {
     let map = &doc.map;
+    let place = Place::of(editor);
+    let drawn_by_game = place.node.is_some();
     let active_layer = layer_of(editor, doc, &Value::Null).ok();
     let all = toggle_on(editor, "all_layers");
     let parallax = flag(editor, "parallax");
     let animate = toggle_on(editor, "animate");
-    let collision = toggle_on(editor, "collision").then(|| collision_properties(editor));
+    let collision = shown_or(editor, "collision", marking(editor).is_some())
+        .then(|| collision_properties(editor));
     let ms = preview_ms();
     let mut drawn = 0usize;
     let mut marks: Vec<ViewPaint> = Vec::new();
@@ -861,8 +950,8 @@ fn paint_layers(editor: &Editor, doc: &TileMapDoc, view: &ViewCamera, out: &mut 
         if !layer.visible || (!all && !is_active) {
             continue;
         }
-        let shift = layer_shift(map, layer, view, parallax);
-        let Some(vis) = visible_tiles(view, shift) else {
+        let shift = layer_shift(&place, map, layer, view, parallax);
+        let Some(vis) = visible_tiles(&place, view, shift) else {
             continue;
         };
         let layer_collides = collision.as_deref().is_some_and(|names| {
@@ -886,7 +975,10 @@ fn paint_layers(editor: &Editor, doc: &TileMapDoc, view: &ViewCamera, out: &mut 
                         return;
                     }
                     drawn += 1;
-                    let px = |p: [f32; 2]| view.project([p[0] + shift[0], p[1] + shift[1], 0.0]);
+                    let px = |p: [f32; 2]| {
+                        let [x, y] = place.out([p[0] + shift[0], p[1] + shift[1]]);
+                        view.project([x, y, 0.0])
+                    };
                     let Ok(Some((set, local))) = map.resolve(raw) else {
                         continue;
                     };
@@ -907,6 +999,7 @@ fn paint_layers(editor: &Editor, doc: &TileMapDoc, view: &ViewCamera, out: &mut 
                         local
                     };
                     match doc.images.get(set).and_then(Option::as_ref) {
+                        _ if drawn_by_game => {}
                         Some(file) => out.push(ViewPaint::Image {
                             file: file.clone(),
                             source: tile_source(ts, shown),
@@ -944,6 +1037,7 @@ fn paint_layers(editor: &Editor, doc: &TileMapDoc, view: &ViewCamera, out: &mut 
 /// Draws object layers: rectangles, points and names; triggers in orange.
 fn paint_objects(editor: &Editor, doc: &TileMapDoc, view: &ViewCamera, out: &mut Vec<ViewPaint>) {
     let map = &doc.map;
+    let place = Place::of(editor);
     let parallax = flag(editor, "parallax");
     let (tw, th) = (map.tile_width.max(1) as f64, map.tile_height.max(1) as f64);
     for layer in &map.layers {
@@ -954,7 +1048,7 @@ fn paint_objects(editor: &Editor, doc: &TileMapDoc, view: &ViewCamera, out: &mut
             continue;
         }
         let shift = match view.mode {
-            ViewMode::TwoD => layer_shift(map, layer, view, parallax),
+            ViewMode::TwoD => layer_shift(&place, map, layer, view, parallax),
             ViewMode::ThreeD => [0.0, 0.0],
         };
         for o in objects.iter().filter(|o| o.visible) {
@@ -965,7 +1059,10 @@ fn paint_objects(editor: &Editor, doc: &TileMapDoc, view: &ViewCamera, out: &mut
                 ((o.y + o.height) / th) as f32,
             );
             let plane = |x: f32, y: f32| match view.mode {
-                ViewMode::TwoD => [x + shift[0], -y + shift[1], 0.0],
+                ViewMode::TwoD => {
+                    let [x, y] = place.out([x + shift[0], -y + shift[1]]);
+                    [x, y, 0.0]
+                }
                 ViewMode::ThreeD => [x, 0.0, y],
             };
             let label = if o.name.is_empty() { &o.class } else { &o.name };
@@ -1023,6 +1120,7 @@ fn paint_objects(editor: &Editor, doc: &TileMapDoc, view: &ViewCamera, out: &mut
 
 /// Outlines of the active layer's tiles (3D, where images aren't drawn).
 fn paint_outlines(editor: &Editor, doc: &TileMapDoc, view: &ViewCamera, out: &mut Vec<ViewPaint>) {
+    let place = Place::of(editor);
     let Ok(layer) = layer_of(editor, doc, &Value::Null) else {
         return;
     };
@@ -1042,7 +1140,7 @@ fn paint_outlines(editor: &Editor, doc: &TileMapDoc, view: &ViewCamera, out: &mu
                 c.x + (i as u32 % c.width) as i32,
                 c.y + (i as u32 / c.width) as i32,
             ];
-            let (a, b) = tile_rect(view.mode, t, t);
+            let (a, b) = tile_rect(&place, view.mode, t, t);
             let inset = 0.08;
             let (a, b) = (
                 [
@@ -1060,12 +1158,46 @@ fn paint_outlines(editor: &Editor, doc: &TileMapDoc, view: &ViewCamera, out: &mu
     }
 }
 
+/// The tiles a stroke is about to set.
+fn paint_ghosts(
+    doc: &TileMapDoc,
+    place: &Place,
+    view: &ViewCamera,
+    tiles: &[(i32, i32, u32)],
+    out: &mut Vec<ViewPaint>,
+) {
+    for (x, y, raw) in tiles.iter().take(8000) {
+        let Ok(Some((set, local))) = doc.map.resolve(*raw) else {
+            continue;
+        };
+        let (a, b) = tile_rect(place, view.mode, [*x, *y], [*x, *y]);
+        let corner = |p: [f32; 2]| view.project([p[0], p[1], 0.0]);
+        if let (Some(min), Some(max), Some(Some(file))) =
+            (corner(a), corner(b), doc.images.get(set))
+        {
+            out.push(ViewPaint::Image {
+                file: file.clone(),
+                source: tile_source(&doc.map.tilesets[set], local),
+                min,
+                max,
+                tint: [255, 255, 255, 220],
+                flip: ImageFlip {
+                    x: raw & FLIP_X != 0,
+                    y: raw & FLIP_Y != 0,
+                    transpose: raw & TRANSPOSE != 0,
+                },
+            });
+        }
+    }
+}
+
 fn paint(editor: &Editor, view: &ViewCamera, input: Option<&ToolInput>) -> Vec<ViewPaint> {
     let mut out = Vec::new();
     let Some(doc) = active(editor) else {
         return out;
     };
     let map = &doc.map;
+    let place = Place::of(editor);
     match view.mode {
         ViewMode::TwoD => paint_layers(editor, doc, view, &mut out),
         ViewMode::ThreeD => paint_outlines(editor, doc, view, &mut out),
@@ -1075,6 +1207,7 @@ fn paint(editor: &Editor, view: &ViewCamera, input: Option<&ToolInput>) -> Vec<V
     }
     if !map.infinite && map.width > 0 && map.height > 0 {
         let (a, b) = tile_rect(
+            &place,
             view.mode,
             [0, 0],
             [map.width as i32 - 1, map.height as i32 - 1],
@@ -1082,7 +1215,7 @@ fn paint(editor: &Editor, view: &ViewCamera, input: Option<&ToolInput>) -> Vec<V
         wire_rect(view, a, b, [200, 205, 215, 255], &mut out);
     }
     if let Some(s) = selection_of(editor) {
-        let (a, b) = tile_rect(view.mode, [s[0], s[1]], [s[2], s[3]]);
+        let (a, b) = tile_rect(&place, view.mode, [s[0], s[1]], [s[2], s[3]]);
         if view.mode == ViewMode::TwoD
             && let (Some(p), Some(q)) = (
                 view.project([a[0], a[1], 0.0]),
@@ -1106,30 +1239,30 @@ fn paint(editor: &Editor, view: &ViewCamera, input: Option<&ToolInput>) -> Vec<V
     };
     match mode {
         "rect" | "select" => {
-            if let Some((a, b)) = ends(input) {
-                let (a, b) = tile_rect(view.mode, a, b);
+            if let Some((a, b)) = ends(&place, input) {
+                let (a, b) = tile_rect(&place, view.mode, a, b);
                 wire_rect(view, a, b, HOT, &mut out);
             }
         }
         "flood" | "pick" => {
-            if let Some((_, b)) = ends(input) {
-                let (a, b) = tile_rect(view.mode, b, b);
+            if let Some((_, b)) = ends(&place, input) {
+                let (a, b) = tile_rect(&place, view.mode, b, b);
                 wire_rect(view, a, b, HOT, &mut out);
             }
         }
         _ => {
-            let cells = stroke(input);
+            let cells = stroke(&place, input);
             let shown: Vec<[i32; 2]> = if mode == "paint" && !input.shift {
-                painted(editor, &Value::Null, &cells)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(x, y, _)| [x, y])
-                    .collect()
+                let tiles = painted(editor, &Value::Null, &cells).unwrap_or_default();
+                if view.mode == ViewMode::TwoD {
+                    paint_ghosts(doc, &place, view, &tiles, &mut out);
+                }
+                tiles.into_iter().map(|(x, y, _)| [x, y]).collect()
             } else {
                 cells
             };
             for t in shown.into_iter().take(8000) {
-                let (a, b) = tile_rect(view.mode, t, t);
+                let (a, b) = tile_rect(&place, view.mode, t, t);
                 wire_rect(view, a, b, HOT, &mut out);
             }
         }
@@ -1151,11 +1284,24 @@ pub struct TilemapPlugin;
 
 /// Reads a map from `bytes`; external tilesets and images are found next
 /// to `path`.
-fn load(path: &Path, bytes: &[u8], tiled: bool) -> Result<Box<dyn Document>, String> {
-    let dir = path.parent().ok_or("a map file is in a folder")?;
-    let root = quasar_tilemap::AssetRoot::new(dir).map_err(|e| e.to_string())?;
+fn load(
+    assets: &Path,
+    path: &Path,
+    bytes: &[u8],
+    tiled: bool,
+) -> Result<Box<dyn Document>, String> {
+    let root = folder_of(assets, path)?;
     let map = quasar_tilemap::parse(bytes, &root).map_err(|e| e.to_string())?;
-    Ok(Box::new(TileMapDoc::new(map, tiled, root.path())))
+    Ok(Box::new(TileMapDoc::new(map, tiled, root)))
+}
+
+/// Where the paths in the map at `path` start: in its folder, and they may
+/// go as far as the asset folder.
+fn folder_of(assets: &Path, path: &Path) -> Result<AssetRoot, String> {
+    let dir = path.parent().ok_or("a map file is in a folder")?;
+    AssetRoot::within(assets, dir)
+        .or_else(|_| AssetRoot::new(dir))
+        .map_err(|e| e.to_string())
 }
 
 fn layer_index(map: &Map, layer: u32) -> Result<usize, String> {
@@ -1325,6 +1471,236 @@ fn layer_action(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     Ok(json!({"layer": id}))
 }
 
+/// `file` as a map in the folder `from` names it, both in the asset folder.
+fn path_from(from: &str, file: &str) -> String {
+    let parts = |p: &str| -> Vec<String> {
+        let parts = p.split('/').filter(|p| !p.is_empty());
+        parts.map(str::to_owned).collect()
+    };
+    let (from, file) = (parts(from), parts(file));
+    let same = from.iter().zip(&file).take_while(|(a, b)| a == b).count();
+    let up = from[same..].iter().map(|_| "..".to_owned());
+    up.chain(file[same..].iter().cloned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn number(args: &Value, key: &str) -> Result<Option<u32>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => (v.as_u64())
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| format!("'{key}' must be a whole number")),
+    }
+}
+
+/// The picture an action names, if it names one.
+fn image_arg(args: &Value) -> Result<Option<String>, String> {
+    let image = args.get("image").and_then(Value::as_str);
+    let image = image.filter(|i| !i.trim().is_empty());
+    image.map(crate::docs::clean_path).transpose()
+}
+
+/// A tileset of all tiles in the picture `image`, for a map in `folder`.
+fn tileset_of(
+    assets: &Path,
+    folder: &str,
+    image: &str,
+    first_gid: u32,
+    [tile_width, tile_height]: [u32; 2],
+    args: &Value,
+) -> Result<Tileset, String> {
+    let (width, height) = crate::assets::picture_size(&assets.join(image))
+        .ok_or_else(|| format!("{image}: not a picture"))?;
+    let margin = number(args, "margin")?.unwrap_or(0);
+    let spacing = number(args, "spacing")?.unwrap_or(0);
+    let along = |size: u32, tile: u32| {
+        (size + spacing).saturating_sub(2 * margin) / (tile + spacing).max(1)
+    };
+    let (columns, rows) = (along(width, tile_width), along(height, tile_height));
+    if columns * rows == 0 {
+        return Err(format!(
+            "{image} has {width} by {height} pixels, too few for a tile of {tile_width} by {tile_height}"
+        ));
+    }
+    let name = image.rsplit('/').next().unwrap_or(image);
+    let name = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let set = json!({
+        "first_gid": first_gid, "name": name, "image": path_from(folder, image),
+        "image_width": width, "image_height": height,
+        "tile_width": tile_width, "tile_height": tile_height,
+        "columns": columns, "tile_count": columns * rows,
+        "margin": margin, "spacing": spacing,
+    });
+    serde_json::from_value(set).map_err(|e| e.to_string())
+}
+
+/// The folder of a file in the asset folder.
+fn folder(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+fn new_map(editor: &mut Editor, args: &Value) -> Result<Value, String> {
+    let path = doc_path(args).ok_or("give the 'path' of the new map")?;
+    let mut path = crate::docs::clean_path(path)?;
+    if !path.ends_with(".json") && !path.ends_with(".tmj") {
+        path += ".tilemap.json";
+    }
+    if editor.documents().kind_of(&path).is_none() {
+        return Err("a tile map's file ends with .tilemap.json or .tmj".into());
+    }
+    let node = args.get("node").and_then(Value::as_str);
+    if let Some(node) = node
+        && !(editor.scene().node(node)).is_some_and(|n| n.components.contains_key("TileMap"))
+    {
+        return Err(format!("{node} has no TileMap"));
+    }
+    let assets = editor.assets_root().to_owned();
+    let file = assets.join(&path);
+    if file.exists() {
+        return Err(format!("{path} is there already"));
+    }
+    let image = image_arg(args)?;
+    let guess = match &image {
+        Some(image) => crate::assets::guess_tile(&assets.join(image)),
+        None => [16, 16],
+    };
+    let tile = [
+        number(args, "tile_width")?.unwrap_or(guess[0]),
+        number(args, "tile_height")?.unwrap_or(guess[1]),
+    ];
+    let sets = match &image {
+        Some(image) => vec![tileset_of(&assets, folder(&path), image, 1, tile, args)?],
+        None => Vec::new(),
+    };
+    let size = [number(args, "width")?, number(args, "height")?];
+    let map = json!({
+        "quasar_version": quasar_tilemap::VERSION,
+        "tile_width": tile[0], "tile_height": tile[1],
+        "width": size[0].unwrap_or(0), "height": size[1].unwrap_or(0),
+        "infinite": size.contains(&None),
+        "tilesets": sets,
+        "layers": [{"id": 1, "name": "ground", "content": tile_layer(size)}],
+    });
+    let map: Map = serde_json::from_value(map).map_err(|e| e.to_string())?;
+    map.validate().map_err(|e| e.to_string())?;
+    let text = match path.ends_with(".tmj") {
+        true => quasar_tilemap::to_tiled_json(&map),
+        false => map.canonical_json(),
+    };
+    crate::docs::save(&file, &text.map_err(|e| e.to_string())?)?;
+    if let Some(node) = node {
+        let set = |field: &str, value: Value| EditCommand::SetField {
+            address: format!("{node}:TileMap.{field}"),
+            value,
+        };
+        let mut commands = vec![set("map", json!(path))];
+        if editor.pictures().pixels_per_unit.is_some() {
+            let size = editor.pictures().size(tile[0], tile[1])[0];
+            commands.push(set("tile_size", json!(size)));
+        }
+        editor.edit(commands)?;
+    }
+    Ok(json!({ "path": path }))
+}
+
+/// An empty tile layer; one without a size grows as tiles are set.
+fn tile_layer(size: [Option<u32>; 2]) -> Value {
+    match size {
+        [Some(w), Some(h)] if w > 0 && h > 0 => json!({"kind": "tiles", "chunks": [
+            {"x": 0, "y": 0, "width": w, "height": h, "cells": vec![0; (w * h) as usize]}
+        ]}),
+        _ => json!({"kind": "tiles", "chunks": []}),
+    }
+}
+
+fn tileset_add(editor: &mut Editor, args: &Value) -> Result<Value, String> {
+    let map = &doc_for(editor, args)?.map;
+    let image = image_arg(args)?.ok_or("give the 'image' the tiles are in")?;
+    let path = match doc_path(args) {
+        Some(p) => crate::docs::clean_path(p)?,
+        None => editor.state().document.clone().unwrap_or_default(),
+    };
+    let first = (map.tilesets.iter())
+        .map(|s| s.first_gid + s.tile_count)
+        .max()
+        .unwrap_or(1);
+    // The first one says how large the tiles are; all have the same size.
+    let own = [map.tile_width, map.tile_height];
+    let tile = [
+        number(args, "tile_width")?.unwrap_or(own[0]),
+        number(args, "tile_height")?.unwrap_or(own[1]),
+    ];
+    if tile != own && !map.tilesets.is_empty() {
+        let [w, h] = own;
+        return Err(format!("the tiles of this map have {w} by {h} pixels"));
+    }
+    let set = tileset_of(
+        editor.assets_root(),
+        folder(&path),
+        &image,
+        first,
+        tile,
+        args,
+    )?;
+    let index = map.tilesets.len();
+    let mut entries = vec![
+        json!({"pointer": "/tile_width", "value": tile[0]}),
+        json!({"pointer": "/tile_height", "value": tile[1]}),
+    ];
+    if tile == own {
+        entries.clear();
+    }
+    let count = set.tile_count;
+    entries.push(json!({"pointer": "/tilesets/-", "insert": set}));
+    set_op(editor, args, entries)?;
+    let brush = json!({"gid": first, "stamp": null, "palette_set": index, "palette_page": 0});
+    editor.set_tool_settings(TOOL, brush)?;
+    Ok(json!({"tileset": index, "first_gid": first, "tiles": count}))
+}
+
+fn tileset_remove(editor: &mut Editor, args: &Value) -> Result<Value, String> {
+    let map = &doc_for(editor, args)?.map;
+    let index = number(args, "tileset")?.ok_or("give the 'tileset' (0 is the first)")?;
+    let set = (map.tilesets.get(index as usize)).ok_or_else(|| format!("no tileset {index}"))?;
+    let gids = set.first_gid..set.first_gid + set.tile_count;
+    let used = (map.layers.iter())
+        .map(|l| match &l.content {
+            LayerContent::Tiles { chunks } => (chunks.iter())
+                .flat_map(|c| &c.cells)
+                .filter(|raw| gids.contains(&(**raw & GID_MASK)))
+                .count(),
+            LayerContent::Objects { .. } => 0,
+        })
+        .sum::<usize>();
+    if used > 0 {
+        return Err(format!("{used} tiles of the map are from '{}'", set.name));
+    }
+    let entry = json!({"pointer": format!("/tilesets/{index}"), "remove": true});
+    set_op(editor, args, vec![entry])
+}
+
+/// Opens the map of a node and takes up the brush.
+fn edit_map(editor: &mut Editor, args: &Value) -> Result<Value, String> {
+    let path = match doc_path(args) {
+        Some(path) => path.to_owned(),
+        None => {
+            let node = args.get("node").and_then(Value::as_str);
+            let id = (node.or(editor.state().primary())).ok_or("select a node with a TileMap")?;
+            let node = editor.scene().node(id);
+            node.and_then(map_of)
+                .ok_or_else(|| format!("{id} shows no tile map"))?
+        }
+    };
+    editor.perform(ActionRequest::new("doc.open", json!({ "path": path })))?;
+    if active(editor).is_none() {
+        return Err(format!("{path} is not a tile map"));
+    }
+    editor.perform(ActionRequest::new("tool.select", json!({ "tool": TOOL })))?;
+    Ok(json!({ "path": path }))
+}
+
 fn layer_add(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let doc = doc_for(editor, args)?;
     let name = args
@@ -1334,14 +1710,8 @@ fn layer_add(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let id = doc.map.layers.iter().map(|l| l.id).max().unwrap_or(0) + 1;
     let content = match args.get("kind").and_then(Value::as_str).unwrap_or("tiles") {
         "tiles" => {
-            let (w, h) = if doc.map.infinite {
-                (0, 0)
-            } else {
-                (doc.map.width, doc.map.height)
-            };
-            json!({"kind": "tiles", "chunks": if w * h > 0 {
-                json!([{"x": 0, "y": 0, "width": w, "height": h, "cells": vec![0; (w * h) as usize]}])
-            } else { json!([]) }})
+            let size = [doc.map.width, doc.map.height];
+            tile_layer(size.map(|s| (!doc.map.infinite).then_some(s)))
         }
         "objects" => json!({"kind": "objects", "objects": []}),
         k => return Err(format!("layer kinds are tiles or objects, not '{k}'")),
@@ -1709,6 +2079,61 @@ fn register(editor: &mut Editor) -> Result<(), String> {
         ),
         layer_move,
     )?;
+    let picture = json!({"type": "string", "format": "picture", "title": "Picture", "description": "a picture in the asset folder"});
+    editor.register_action(
+        ActionInfo::new(
+            "tilemap.new",
+            "Writes a new tile map with one empty layer, and the tiles of a picture if one is given. It grows as you paint, unless it gets a width and height in tiles.",
+            obj(
+                json!({"path": {"type": "string", "description": "its file, such as level.tilemap.json"},
+                    "image": picture,
+                    "node": {"type": "string", "description": "a node whose TileMap then shows it"},
+                    "tile_width": {"type": "integer", "description": "in pixels; a guess if left out"},
+                    "tile_height": {"type": "integer", "description": "in pixels; a guess if left out"},
+                    "width": {"type": "integer", "description": "in tiles; grows as you paint if left out"},
+                    "height": {"type": "integer", "description": "in tiles; grows as you paint if left out"},
+                    "margin": {"type": "integer", "description": "pixels around all tiles of the picture"},
+                    "spacing": {"type": "integer", "description": "pixels between tiles of the picture"}}),
+                &["path"],
+            ),
+            false,
+        ),
+        new_map,
+    )?;
+    editor.register_action(
+        ActionInfo::new(
+            "tilemap.edit",
+            "Opens the tile map a node shows (the selected one unless given) and takes up the tile brush.",
+            obj(json!({"node": {"type": "string"}, "path": path}), &[]),
+            false,
+        ),
+        edit_map,
+    )?;
+    editor.register_action(
+        ActionInfo::new(
+            "tilemap.tileset.add",
+            "Adds the tiles of a picture to the map; undoable. All tilesets of a map have tiles of the same size.",
+            obj(
+                json!({"path": path, "image": picture,
+                    "tile_width": {"type": "integer", "description": "in pixels; the map's if left out"},
+                    "tile_height": {"type": "integer", "description": "in pixels; the map's if left out"},
+                    "margin": {"type": "integer", "description": "pixels around all tiles"},
+                    "spacing": {"type": "integer", "description": "pixels between tiles"}}),
+                &["image"],
+            ),
+            false,
+        ),
+        tileset_add,
+    )?;
+    editor.register_action(
+        ActionInfo::new(
+            "tilemap.tileset.remove",
+            "Removes a tileset (0 is the first) that no tile of the map is from; undoable.",
+            obj(json!({"path": path, "tileset": int}), &["tileset"]),
+            false,
+        ),
+        tileset_remove,
+    )?;
     let object_props = json!({"path": path, "layer": int, "id": int, "name": {"type": "string"},
         "class": {"type": "string"}, "x": num, "y": num, "width": num, "height": num,
         "point": {"type": "boolean"}, "visible": {"type": "boolean"}, "properties": {"type": "array"}});
@@ -1769,10 +2194,28 @@ fn tool_set(settings: Value) -> ActionRequest {
 }
 
 /// The palette: one tileset's tiles as pictures, a page at a time.
+/// What a click on a tile of the palette does: chooses it for the brush, or
+/// switches a property of it.
+const MARKS: [(&str, &str); 4] = [
+    ("brush", "Paint with"),
+    (SOLID, "Solid"),
+    (quasar_tilemap::PLATFORM, "Platform"),
+    (quasar_tilemap::CLIMB, "Ladder"),
+];
+
+/// The property of tiles and layers that stops what moves.
+const SOLID: &str = "solid";
+
+/// The property that clicks on the palette switch, if they do.
+fn marking(editor: &Editor) -> Option<&str> {
+    let mark = setting(editor, TOOL, "palette_mark").and_then(Value::as_str);
+    mark.filter(|m| *m != "brush")
+}
+
 fn palette(editor: &Editor, doc: &TileMapDoc, items: &mut Vec<PanelItem>) {
     let map = &doc.map;
     if map.tilesets.is_empty() {
-        items.push(PanelItem::text("The map has no tileset."));
+        items.push(PanelItem::text("No tiles yet: add a picture of them."));
         return;
     }
     let gid = gid_of(editor, &Value::Null) & GID_MASK;
@@ -1796,6 +2239,23 @@ fn palette(editor: &Editor, doc: &TileMapDoc, items: &mut Vec<PanelItem>) {
                 })
                 .collect(),
         ));
+    }
+    let mark = marking(editor);
+    items.push(PanelItem::Row(
+        MARKS
+            .iter()
+            .map(|(key, label)| {
+                let on = *key == mark.unwrap_or("brush");
+                let set = json!({ "palette_mark": key, "collision": null });
+                PanelItem::toggle(*label, on, tool_set(set))
+            })
+            .collect(),
+    ));
+    if let Some((_, label)) = MARKS.iter().find(|(key, _)| Some(*key) == mark) {
+        let label = label.to_lowercase();
+        items.push(PanelItem::text(format!(
+            "Click the tiles that are {label}."
+        )));
     }
     let set = &map.tilesets[set_index];
     let pages = set.tile_count.div_ceil(PALETTE_PAGE).max(1);
@@ -1827,62 +2287,173 @@ fn palette(editor: &Editor, doc: &TileMapDoc, items: &mut Vec<PanelItem>) {
     }
     let first = page * PALETTE_PAGE;
     let last = (first + PALETTE_PAGE).min(set.tile_count);
-    let locals: Vec<u32> = (first..last).collect();
     let image = doc.images.get(set_index).and_then(Option::as_ref);
-    for chunk in locals.chunks(PALETTE_COLUMNS) {
-        items.push(PanelItem::Row(
-            chunk
-                .iter()
-                .map(|&local| {
-                    let g = set.first_gid + local;
-                    let request = tool_set(json!({"gid": g, "stamp": null}));
+    let shape = set.tile_height as f32 / set.tile_width.max(1) as f32;
+    let tiles = (first..last)
+        .map(|local| {
+            let g = set.first_gid + local;
+            let (on, request) = match mark {
+                Some(mark) => {
+                    let on = tile_collides(map, g, mark);
+                    let value = if on { Value::Null } else { json!(true) };
+                    let args = json!({"target": format!("tile:{g}"), "name": mark, "value": value});
+                    (on, ActionRequest::new("tilemap.property", args))
+                }
+                None => {
                     let on = g == gid && stamp_of(editor).is_none();
-                    match image {
-                        Some(file) => PanelItem::image_button(
-                            file.clone(),
-                            tile_source(set, local),
-                            [32.0, 32.0],
-                            g.to_string(),
-                            on,
-                            request,
-                        ),
-                        None => PanelItem::toggle(g.to_string(), on, request),
-                    }
-                })
-                .collect(),
-        ));
+                    (on, tool_set(json!({"gid": g, "stamp": null})))
+                }
+            };
+            match image {
+                Some(file) => PanelItem::image_button(
+                    file.clone(),
+                    tile_source(set, local),
+                    [32.0, 32.0 * shape],
+                    g.to_string(),
+                    on,
+                    request,
+                ),
+                None => PanelItem::toggle(g.to_string(), on, request),
+            }
+        })
+        .collect();
+    items.push(PanelItem::Grid {
+        min_width: 38.0,
+        items: tiles,
+    });
+}
+
+/// The layers, the topmost first, and the settings of the one that is
+/// painted on.
+fn layers(editor: &Editor, doc: &TileMapDoc, items: &mut Vec<PanelItem>) {
+    let map = &doc.map;
+    let act = |action: &str, args: Value| ActionRequest::new(action, args);
+    let on = layer_of(editor, doc, &Value::Null).ok();
+    items.push(PanelItem::heading("Layers"));
+    for l in map.layers.iter().rev() {
+        let name = match &l.content {
+            LayerContent::Tiles { .. } => l.name.clone(),
+            LayerContent::Objects { objects } => format!("{} ({} objects)", l.name, objects.len()),
+        };
+        items.push(PanelItem::Row(vec![
+            PanelItem::toggle(name, on == Some(l.id), tool_set(json!({"layer": l.id}))),
+            PanelItem::toggle(
+                if l.visible { "Shown" } else { "Hidden" },
+                l.visible,
+                act(
+                    "tilemap.layer",
+                    json!({"layer": l.id, "visible": !l.visible}),
+                ),
+            ),
+        ]));
     }
+    items.push(PanelItem::Row(vec![
+        PanelItem::button(
+            "+ Tile layer",
+            act(
+                "tilemap.layer.add",
+                json!({"name": free_name(map, "layer")}),
+            ),
+        ),
+        PanelItem::button(
+            "+ Object layer",
+            act(
+                "tilemap.layer.add",
+                json!({"name": free_name(map, "objects"), "kind": "objects"}),
+            ),
+        ),
+    ]));
+    let Some((i, l)) = map
+        .layers
+        .iter()
+        .enumerate()
+        .find(|(_, l)| on == Some(l.id))
+    else {
+        return;
+    };
+    let number = |value: f32| PropertyValue::Number {
+        value: (f64::from(value) * 1000.0).round() / 1000.0,
+        speed: 0.01,
+        integer: false,
+    };
+    let two = |value: [f32; 2]| PropertyValue::Numbers {
+        values: value.map(f64::from).to_vec(),
+        speed: 0.05,
+        color: false,
+    };
+    for (key, label, value) in [
+        ("name", "Layer name", PropertyValue::Text(l.name.clone())),
+        ("opacity", "Opacity", number(l.opacity)),
+        ("parallax", "Parallax", two(l.parallax)),
+        ("offset", "Offset (pixels)", two(l.offset)),
+    ] {
+        let request = act("tilemap.layer", json!({"layer": l.id}));
+        items.push(PanelItem::field(label, value, request, key));
+    }
+    let solid = truthy(quasar_tilemap::property(&l.properties, SOLID));
+    let value = if solid { Value::Null } else { json!(true) };
+    let mark = json!({"target": format!("layer:{}", l.id), "name": SOLID, "value": value});
+    let last = map.layers.len() - 1;
+    let to = |index: usize| act("tilemap.layer.move", json!({"layer": l.id, "index": index}));
+    items.push(PanelItem::toggle(
+        "All of it is solid",
+        solid,
+        act("tilemap.property", mark),
+    ));
+    items.push(PanelItem::Row(vec![
+        PanelItem::button("Up", to((i + 1).min(last))),
+        PanelItem::button("Down", to(i.saturating_sub(1))),
+        PanelItem::button(
+            "Remove",
+            act("tilemap.layer.remove", json!({"layer": l.id})),
+        ),
+    ]));
+}
+
+/// `layer`, or `layer2` when the map has one.
+fn free_name(map: &Map, base: &str) -> String {
+    let taken = |name: &String| map.layers.iter().any(|l| l.name == *name);
+    std::iter::once(base.to_owned())
+        .chain((2..).map(|i| format!("{base}{i}")))
+        .find(|name| !taken(name))
+        .unwrap_or_default()
 }
 
 fn panel(editor: &Editor) -> Vec<PanelItem> {
-    let mut items = vec![PanelItem::heading("Tile map")];
+    let act = |action: &str, args: Value| ActionRequest::new(action, args);
     let Some((path, doc)) = editor.active_as::<TileMapDoc>() else {
-        items.push(PanelItem::text("Open a .tmj or .tilemap.json (doc.open)."));
-        return items;
+        return vec![
+            PanelItem::heading("Tile maps"),
+            PanelItem::text("Double-click a tile map in Assets to paint it here,"),
+            PanelItem::text("or make one:"),
+            PanelItem::ask(
+                "New tile map…",
+                act(
+                    "tilemap.new",
+                    json!({"path": "level.tilemap.json", "node": null}),
+                ),
+            ),
+        ];
     };
     let map = &doc.map;
-    let dirty = if editor.documents().is_dirty(path) {
-        " (changed)"
-    } else {
-        ""
-    };
-    items.push(PanelItem::text(format!(
-        "{path}  ({} x {}){dirty}",
-        map.width, map.height
-    )));
     let docs = editor.documents();
+    let size = match map.infinite {
+        true => "grows as you paint".to_owned(),
+        false => format!("{} x {} tiles", map.width, map.height),
+    };
+    let mut items = vec![PanelItem::heading(format!(
+        "{path}{}  ({size})",
+        if docs.is_dirty(path) { " *" } else { "" }
+    ))];
     if docs.has_conflict(path) {
         items.push(PanelItem::text(
             "The file changed on disk under your edits.",
         ));
         items.push(PanelItem::Row(vec![
-            PanelItem::button(
-                "Take the file's",
-                ActionRequest::new("doc.reload", json!({"path": path})),
-            ),
+            PanelItem::button("Take the file's", act("doc.reload", json!({"path": path}))),
             PanelItem::button(
                 "Keep mine",
-                ActionRequest::new("doc.save", json!({"path": path, "force": true})),
+                act("doc.save", json!({"path": path, "force": true})),
             ),
         ]));
     }
@@ -1891,38 +2462,52 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
             "Unsaved edits from an earlier session exist.",
         ));
         items.push(PanelItem::Row(vec![
-            PanelItem::button(
-                "Recover them",
-                ActionRequest::new("doc.recover", json!({"path": path})),
-            ),
+            PanelItem::button("Recover them", act("doc.recover", json!({"path": path}))),
             PanelItem::button(
                 "Discard",
-                ActionRequest::new("doc.recover", json!({"path": path, "discard": true})),
+                act("doc.recover", json!({"path": path, "discard": true})),
             ),
         ]));
     }
-    items.push(PanelItem::toggle(
-        "Use the tile brush",
-        editor.state().tool.as_deref() == Some(TOOL),
-        ActionRequest::new("tool.select", json!({"tool": TOOL})),
-    ));
+    let shown = Place::of(editor).node;
+    let brush = editor.state().tool.as_deref() == Some(TOOL);
+    let mut row = vec![
+        PanelItem::toggle(
+            if brush { "Painting" } else { "Paint" },
+            brush,
+            act(
+                "tool.select",
+                json!({"tool": if brush { Value::Null } else { json!(TOOL) }}),
+            ),
+        ),
+        PanelItem::button("Save", act("doc.save", json!({ "path": path }))),
+    ];
+    if shown.is_none() {
+        row.push(PanelItem::button(
+            "Add to scene",
+            act("asset.instance", json!({ "path": path })),
+        ));
+    }
+    items.push(PanelItem::Row(row));
+
+    let mut left = Vec::new();
     let mode = mode_of(editor);
     let label = |m: &str| match m {
-        "paint" => "Paint",
+        "paint" => "Brush",
         "erase" => "Erase",
-        "rect" => "Rect",
+        "rect" => "Rectangle",
         "flood" => "Fill",
         "pick" => "Pick",
         _ => "Select",
     };
     for row in MODES.chunks(3) {
-        items.push(PanelItem::Row(
+        left.push(PanelItem::Row(
             row.iter()
                 .map(|m| PanelItem::toggle(label(m), *m == mode, tool_set(json!({"mode": m}))))
                 .collect(),
         ));
     }
-    items.push(PanelItem::Row(
+    left.push(PanelItem::Row(
         [
             ("flip_x", "Flip X"),
             ("flip_y", "Flip Y"),
@@ -1936,104 +2521,76 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
         .collect(),
     ));
     if let Some(s) = stamp_of(editor) {
-        items.push(PanelItem::Row(vec![
+        left.push(PanelItem::Row(vec![
             PanelItem::text(format!("Stamp {} x {}", s.width, s.height)),
             PanelItem::button("Clear stamp", tool_set(json!({"stamp": null}))),
         ]));
     }
     if let Some(s) = selection_of(editor) {
-        items.push(PanelItem::text(format!(
+        left.push(PanelItem::text(format!(
             "Selected {} x {} at ({}, {})",
             s[2] - s[0] + 1,
             s[3] - s[1] + 1,
             s[0],
             s[1]
         )));
-        items.push(PanelItem::Row(vec![
-            PanelItem::button("Copy", ActionRequest::new("tilemap.copy", json!({}))),
-            PanelItem::button("Delete", ActionRequest::new("tilemap.delete", json!({}))),
-            PanelItem::button("Deselect", ActionRequest::new("tilemap.select", json!({}))),
+        left.push(PanelItem::Row(vec![
+            PanelItem::button("Copy", act("tilemap.copy", json!({}))),
+            PanelItem::button("Delete", act("tilemap.delete", json!({}))),
+            PanelItem::button("Deselect", act("tilemap.select", json!({}))),
         ]));
     }
-    items.push(PanelItem::heading("Layers"));
-    let layer = layer_of(editor, doc, &Value::Null).ok();
-    for (i, l) in map.layers.iter().enumerate().rev() {
-        let tiles = matches!(l.content, LayerContent::Tiles { .. });
-        let name = format!("{} {}", if tiles { "#" } else { "@" }, l.name);
-        let mut row = vec![
-            PanelItem::toggle(
-                if l.visible { "Shown" } else { "Hidden" },
-                l.visible,
-                ActionRequest::new(
-                    "tilemap.layer",
-                    json!({"layer": l.id, "visible": !l.visible}),
-                ),
-            ),
-            if tiles {
-                PanelItem::toggle(name, layer == Some(l.id), tool_set(json!({"layer": l.id})))
-            } else {
-                PanelItem::text(format!(
-                    "{name} ({})",
-                    match &l.content {
-                        LayerContent::Objects { objects } => objects.len(),
-                        LayerContent::Tiles { .. } => 0,
-                    }
-                ))
-            },
-        ];
-        if i + 1 < map.layers.len() {
-            row.push(PanelItem::button(
-                "Up",
-                ActionRequest::new("tilemap.layer.move", json!({"layer": l.id, "index": i + 1})),
-            ));
-        }
-        items.push(PanelItem::Row(row));
-        if l.parallax != [1.0, 1.0] || l.offset != [0.0, 0.0] || l.opacity < 1.0 {
-            items.push(PanelItem::text(format!(
-                "   parallax {:?}  offset {:?}  opacity {:.2}",
-                l.parallax, l.offset, l.opacity
-            )));
-        }
-    }
-    items.push(PanelItem::heading("Palette"));
-    let gid = gid_of(editor, &Value::Null) & GID_MASK;
-    let info = tile_info(map, gid);
-    let props = info["properties"].as_array().map_or(0, Vec::len);
-    let frames = info["animation"].as_array().map_or(0, Vec::len);
-    items.push(PanelItem::text(format!(
-        "Tile {gid}{}{}",
-        if props > 0 {
-            format!(", {props} properties")
-        } else {
-            String::new()
-        },
-        if frames > 0 {
-            format!(", {frames} frames")
-        } else {
-            String::new()
-        },
-    )));
-    palette(editor, doc, &mut items);
-    items.push(PanelItem::heading("View"));
+    left.push(PanelItem::heading("Show while painting"));
     let view_toggle = |key: &str, label: &str, default_on: bool| {
-        let on = if default_on {
-            toggle_on(editor, key)
-        } else {
-            flag(editor, key)
-        };
+        let on = shown_or(editor, key, default_on);
         PanelItem::toggle(label, on, tool_set(json!({ key: !on })))
     };
-    items.push(PanelItem::Row(vec![
-        view_toggle("all_layers", "All layers", true),
-        view_toggle("collision", "Collision", true),
+    left.push(PanelItem::Row(vec![
+        view_toggle("collision", "What is solid", marking(editor).is_some()),
         view_toggle("objects", "Objects", true),
     ]));
-    items.push(PanelItem::Row(vec![
-        view_toggle("animate", "Animate", true),
-        view_toggle("parallax", "Parallax", false),
-    ]));
-    items.push(PanelItem::text("Paint: drag paints, Shift erases,"));
-    items.push(PanelItem::text("Ctrl+drag fills a rectangle."));
+    // The game draws the tiles of a map that is in the scene.
+    if shown.is_none() {
+        left.push(PanelItem::Row(vec![
+            view_toggle("all_layers", "All layers", true),
+            view_toggle("animate", "Animate", true),
+            view_toggle("parallax", "Parallax", false),
+        ]));
+    }
+
+    let mut right = vec![PanelItem::heading("Tiles")];
+    palette(editor, doc, &mut right);
+    let gid = gid_of(editor, &Value::Null) & GID_MASK;
+    let info = tile_info(map, gid);
+    let properties = info["properties"].as_array().into_iter().flatten();
+    let mut about: Vec<String> = properties
+        .map(|p| {
+            let name = p["name"].as_str().unwrap_or_default();
+            match &p["value"] {
+                Value::Bool(true) => name.to_owned(),
+                value => format!("{name} = {value}"),
+            }
+        })
+        .collect();
+    if let Some(frames) = info["animation"].as_array().filter(|a| !a.is_empty()) {
+        about.push(format!("{} frames", frames.len()));
+    }
+    if !about.is_empty() {
+        right.push(PanelItem::text(format!("Tile {gid}: {}", about.join(", "))));
+    }
+    right.push(PanelItem::ask(
+        "+ Tiles from a picture…",
+        act("tilemap.tileset.add", json!({ "path": null })),
+    ));
+    right.push(PanelItem::text(
+        "Drag paints, Shift erases, Ctrl+drag fills a rectangle.",
+    ));
+    let mut middle = Vec::new();
+    layers(editor, doc, &mut middle);
+    items.push(PanelItem::Grid {
+        min_width: 280.0,
+        items: [left, middle, right].map(PanelItem::Column).into(),
+    });
     items
 }
 
@@ -2043,21 +2600,38 @@ impl EditorPlugin for TilemapPlugin {
     }
 
     fn build(&self, editor: &mut Editor) -> Result<(), String> {
-        editor.register_document(DocumentKind::new(KIND, ".tmj", |path, bytes| {
-            load(path, bytes, true)
-        }))?;
-        editor.register_document(DocumentKind::new(
-            "tilemap-quasar",
-            ".tilemap.json",
-            |path, bytes| load(path, bytes, false),
-        ))?;
+        for (kind, suffix, tiled) in [
+            (KIND, ".tmj", true),
+            ("tilemap-quasar", ".tilemap.json", false),
+        ] {
+            let assets = editor.assets_root().to_owned();
+            let kind = DocumentKind::new(kind, suffix, move |path, bytes| {
+                load(&assets, path, bytes, tiled)
+            });
+            editor.register_document(kind.with_panel(PANEL).live())?;
+        }
         register(editor)?;
         editor.add_tool(
             ViewportTool::new(TOOL, "Tiles", gesture)
                 .with_paint(paint)
                 .with_animation(animation),
         );
-        editor.add_panel(Panel::new("Tiles", panel));
+        editor.add_panel(Panel::new(PANEL, panel));
+        editor.add_inspector("TileMap", |_, id, value| {
+            match value["map"].as_str().unwrap_or_default() {
+                "" => {
+                    let args = json!({"path": "level.tilemap.json", "node": id});
+                    vec![PanelItem::ask(
+                        "New tile map…",
+                        ActionRequest::new("tilemap.new", args),
+                    )]
+                }
+                _ => vec![PanelItem::button(
+                    "Edit tiles",
+                    ActionRequest::new("tilemap.edit", json!({ "node": id })),
+                )],
+            }
+        });
         Ok(())
     }
 }
