@@ -321,6 +321,7 @@ fn done_text(action: &str, done: &Value) -> String {
         "prefab.open" => "Opened the prefab".into(),
         "prefab.close" => "Back in the scene".into(),
         "prefab.unpack" => "Unpacked: these are ordinary nodes now".into(),
+        "project.main_scene" => "The game starts with this scene now".into(),
         "undo" => "Undone".into(),
         "redo" => "Redone".into(),
         _ => format!("{action}: done"),
@@ -4893,8 +4894,8 @@ fn menus(
                 MenuItem::new("Save", a(EditorAction::SceneSave { path: None })).shortcut("Ctrl+S"),
                 MenuItem::new("Save as...", "ui:form:scene.save"),
                 MenuItem::new("Save everything", "editor.save"),
-                MenuItem::new("Build finished game", format!("ui:show:{CODE}:build.game"))
-                    .separated(),
+                MenuItem::new("Start the game with this scene", "project.main_scene").separated(),
+                MenuItem::new("Build finished game", format!("ui:show:{CODE}:build.game")),
                 MenuItem::new("Projects...", "ui:projects").separated(),
                 MenuItem::new("Quit", "ui:quit").separated(),
             ],
@@ -6080,6 +6081,7 @@ mod tests {
         crate::code::install(&mut editor).unwrap();
         crate::reload::install(&mut editor).unwrap();
         crate::unsaved::install(&mut editor).unwrap();
+        crate::project::install(&mut editor).unwrap();
         crate::prefs::install(&mut editor).unwrap();
         let known: Vec<String> = editor.actions().into_iter().map(|a| a.name).collect();
         let panels = [("Scene".to_owned(), true)];
