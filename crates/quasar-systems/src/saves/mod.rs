@@ -128,7 +128,7 @@ impl Upgrades {
 /// Lets a game save and load: see [the module](self).
 #[derive(Clone, Default)]
 pub struct SavesPlugin {
-    folder: PathBuf,
+    slots: Slots,
     copies: usize,
     upgrades: Upgrades,
     format: Format,
@@ -137,11 +137,12 @@ pub struct SavesPlugin {
 }
 
 impl SavesPlugin {
-    /// Slots are folders in `folder`, such as `GamePaths::save`. The game can
-    /// choose another while it runs: [`Saves::set_folder`].
-    pub fn new(folder: impl Into<PathBuf>) -> Self {
+    /// Slots are folders in the folder given, such as `GamePaths::save`. For
+    /// saves in place, give `Slots::new(folder).in_place(".quasar")`. The
+    /// game can choose others while it runs: [`Saves::set_slots`].
+    pub fn new(slots: impl Into<Slots>) -> Self {
         Self {
-            folder: folder.into(),
+            slots: slots.into(),
             copies: 3,
             ..Self::default()
         }
@@ -228,7 +229,7 @@ impl Plugin for SavesPlugin {
         .init_resource::<TypeRegistry>()
         .init_resource::<Uuids>()
         .insert_resource(Sleepers::in_format(self.format.clone()))
-        .insert_resource(Saves::new(Slots::new(&self.folder)))
+        .insert_resource(Saves::new(self.slots.clone()))
         .add_message::<GameSaved>()
         .add_message::<GameLoaded>()
         .add_message::<SaveFailed>();
@@ -499,14 +500,14 @@ impl Saves {
         &self.slots
     }
 
-    /// Saves and loads in another folder from now on, for a game that keeps
-    /// its saves in a place of its own: beside its other files of the world
-    /// that the player picked. [Leaves](Self::leave) the game that is
-    /// played; [`start`](Self::start) or [`load`](Self::load) one after
-    /// this.
-    pub fn set_folder(&mut self, folder: impl Into<PathBuf>) {
+    /// Saves and loads in other slots from now on: a folder, or [`Slots`]
+    /// that say more. For a game that keeps its saves in a place of its own,
+    /// beside its other files of the world that the player picked.
+    /// [Leaves](Self::leave) the game that is played;
+    /// [`start`](Self::start) or [`load`](Self::load) one after this.
+    pub fn set_slots(&mut self, slots: impl Into<Slots>) {
         self.leave();
-        self.slots = Slots::new(folder);
+        self.slots = slots.into();
     }
 
     /// The newest save of every slot, the last saved first: for a menu.
@@ -1556,6 +1557,7 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
     } = found;
     let mut problems = Vec::new();
     let base = saved.path.clone();
+    let picture = saved.picture().and_then(|p| std::fs::read(p).ok());
     let mut sleepers = world.resource_mut::<Sleepers>();
     sleepers.start(
         base.clone(),
@@ -1571,7 +1573,7 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
     saves.slot = Some(saved.slot.clone());
     saves.name = saved.info.name;
     saves.details = saved.info.details;
-    saves.picture = std::fs::read(base.join(PICTURE)).ok();
+    saves.picture = picture;
     saves.played = Duration::try_from_secs_f64(saved.info.played).unwrap_or_default();
     saves.since_save = Duration::ZERO;
     saves.base = Some((base, files));

@@ -12,7 +12,7 @@ use quasar_runtime::{App, FixedTick, TimeSource, WindowState};
 use quasar_scene::Scene;
 use quasar_scene::ecs::SceneId;
 use quasar_systems::saves::{
-    GameLoaded, GameSaved, SaveFailed, Saves, SavesPlugin, Sleepers, load_now, save_now,
+    GameLoaded, GameSaved, SaveFailed, Saves, SavesPlugin, Sleepers, Slots, load_now, save_now,
 };
 use quasar_systems::scenes::{Keep, SceneReady, Scenes, ScenesPlugin, open_now};
 use quasar_systems::tilemap::{TileGrid, TileMapPlugin};
@@ -345,7 +345,7 @@ fn the_game_chooses_the_folder() {
         std::fs::create_dir(&world).unwrap();
         std::fs::write(world.join("map.dat"), "the game's own").unwrap();
         app.world_mut().get_mut::<Health>(it).unwrap().0 = now;
-        saves(&mut app).set_folder(&world);
+        saves(&mut app).set_slots(&world);
         assert_eq!(saves(&mut app).slot(), None);
         saves(&mut app).start("things", "Things");
         save_now(app.world_mut()).unwrap();
@@ -353,7 +353,7 @@ fn the_game_chooses_the_folder() {
     }
     for (world, was) in [("north", 1), ("south", 2)] {
         let world = folder.path().join(world);
-        saves(&mut app).set_folder(&world);
+        saves(&mut app).set_slots(&world);
         assert_eq!(saves(&mut app).list().len(), 1);
         load_now(app.world_mut(), "things").unwrap();
         assert_eq!(health(&mut app), was);
@@ -362,6 +362,46 @@ fn the_game_chooses_the_folder() {
         assert_eq!(std::fs::read_dir(&world).unwrap().count(), 1);
     }
     assert!(!folder.path().join("unused").exists());
+}
+
+/// A world that is saved where it is, beside files of the game's own.
+#[test]
+fn a_big_world_in_place() {
+    let folder = tempfile::tempdir().unwrap();
+    let slots = Slots::new(folder.path()).in_place(".quasar");
+    let mut app = sea(folder.path());
+    open_now(app.world_mut(), "land").unwrap();
+    saves(&mut app).set_slots(slots.clone());
+    look_from(&mut app, 0.0);
+    saves(&mut app).start("a", "A");
+    saves(&mut app).picture = Some(b"a picture".to_vec());
+    let own = folder.path().join("a/level.dat");
+    std::fs::create_dir(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, "mine").unwrap();
+    launch(&mut app, "ann", 0.0);
+    save_now(app.world_mut()).unwrap();
+    // It is saved asleep, and wakes from the files.
+    look_from(&mut app, 3000.0);
+    assert!(ships(&mut app).is_empty());
+    save_now(app.world_mut()).unwrap();
+    save_now(app.world_mut()).unwrap();
+    look_from(&mut app, 0.0);
+    let ann = ships(&mut app)["ann"];
+    let mut blocks = app.world_mut().get_mut::<Voxels>(ann).unwrap();
+    blocks.set(IVec3::new(39, 3, 3), "grass").unwrap();
+    save_now(app.world_mut()).unwrap();
+
+    let mut app = sea(folder.path());
+    saves(&mut app).set_slots(slots);
+    load_now(app.world_mut(), "a").unwrap();
+    look_from(&mut app, 0.0);
+    let ann = ships(&mut app)["ann"];
+    assert_eq!(hull(&app, ann).name(IVec3::new(39, 2, 3)), "stone");
+    assert_eq!(hull(&app, ann).name(IVec3::new(39, 3, 3)), "grass");
+    let saves = saves(&mut app);
+    assert_eq!(saves.picture.as_deref(), Some(&b"a picture"[..]));
+    assert!(saves.list()[0].picture().is_some());
+    assert_eq!(std::fs::read(own).unwrap(), b"mine");
 }
 
 /// Quitting right after asking for a save, which is still being written.
