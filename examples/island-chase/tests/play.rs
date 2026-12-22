@@ -124,7 +124,7 @@ fn it_is_drawn() {
     }
     let (w, h) = (320, 180);
     let rgba = quasar::render_graph::standard::screenshot(&mut app, (w, h)).unwrap();
-    let pixels = || rgba.chunks_exact(4);
+    let pixels = || rgba.as_chunks::<4>().0.iter();
     // Grass all around, and a fire.
     let green = pixels().filter(|p| p[1] > p[0] && p[1] > p[2]).count();
     assert!(green > (w * h / 2) as usize, "{green}");
