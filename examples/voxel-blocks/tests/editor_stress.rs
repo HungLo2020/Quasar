@@ -40,14 +40,14 @@ fn p99(mut v: Vec<f64>) -> f64 {
 /// The tall world's blocks in `[0, 48)` x `[0, top)` x `[0, 48)`.
 fn region() -> Structure {
     let mut world = BlockWorld::with_shape(Content::new(), Shape::tall(), 0xb10c, 2, 0);
-    world.sync_meshing = true;
+    world.set_wait(true);
     world.settle_with(|w| drop(w.take_mesh_updates()));
     let mut s = Structure::new("region");
     let catalog = &world.content.catalog;
     for y in 0..world.top() {
         for z in 0..48 {
             for x in 0..48 {
-                let id = world.volume.get(world.ch.block, IVec3::new(x, y, z));
+                let id = world.volume().get(world.ch.block, IVec3::new(x, y, z));
                 if id != AIR {
                     s.set([x, y, z], Some(&catalog.get(id).unwrap().name))
                         .unwrap();

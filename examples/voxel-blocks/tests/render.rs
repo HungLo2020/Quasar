@@ -31,7 +31,7 @@ fn golden(name: &str) -> GoldenImage {
 
 fn world(radius: i32, pitch: f32) -> BlockWorld {
     let mut world = BlockWorld::new(0x5eed, radius, 2);
-    world.sync_meshing = true;
+    world.set_wait(true);
     world.settle();
     world.player.flying = true;
     world.player.position = Vec3::new(8.5, 52.0, 8.5);
@@ -309,7 +309,7 @@ fn the_sunlit_shader_pack_casts_sun_shadows_through_a_normal_gbuffer() {
 fn the_showcase_garden_glows_in_coloured_light_at_night() {
     let content = voxel_blocks::content::Content::new().with_showcase(true);
     let mut world = BlockWorld::with_content(content, 0xb10c, 3, 2);
-    world.sync_meshing = true;
+    world.set_wait(true);
     world.settle();
     // Build the garden and let its spring run.
     for _ in 0..300 {

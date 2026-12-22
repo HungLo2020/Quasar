@@ -10,7 +10,7 @@ use voxel_blocks::world::{BlockWorld, Input};
 fn showcase_world(seed: u64, radius: i32) -> BlockWorld {
     let content = Content::new().with_showcase(true);
     let mut world = BlockWorld::with_content(content, seed, radius, 2);
-    world.sync_meshing = true;
+    world.set_wait(true);
     world.settle();
     world
 }
@@ -28,7 +28,7 @@ fn assert_light_matches_reference(world: &BlockWorld) {
                     let p = IVec3::new(cx * 16 + x, y, cz * 16 + z);
                     for &channel in &channels {
                         assert_eq!(
-                            world.volume.get(channel, p),
+                            world.volume().get(channel, p),
                             reference.get(channel, p),
                             "light at {p}"
                         );
@@ -53,17 +53,17 @@ fn the_showcase_terrain_has_seas_plants_and_biomes() {
                 let (wx, wz) = (cx * 16 + x, cz * 16 + z);
                 let ground = world.terrain.height(wx, wz);
                 let above = IVec3::new(wx, ground + 1, wz);
-                let block = world.volume.get(world.ch.block, above);
+                let block = world.volume().get(world.ch.block, above);
                 if block == b.water {
                     water += 1;
-                    assert_eq!(world.volume.get(s.level, above), SOURCE, "still sea");
+                    assert_eq!(world.volume().get(s.level, above), SOURCE, "still sea");
                     assert!(ground < world.terrain.shape.sea);
                 }
                 if block == b.tuft || block == b.flower {
                     plants += 1;
                 }
                 // The coarse channel holds the biome of each 4x4 column.
-                let biome = world.volume.get(s.biome, above);
+                let biome = world.volume().get(s.biome, above);
                 let centre = |v: i32| v.div_euclid(4) * 4 + 2;
                 assert_eq!(biome, world.terrain.biome(centre(wx), centre(wz)));
                 biomes.insert(biome);
@@ -106,7 +106,7 @@ fn coloured_lamps_light_each_channel_and_tinted_glass_filters_it() {
         .catalog
         .place(
             &mut place,
-            &world.volume,
+            &world.volume(),
             world.ch.blocks(),
             b.red_lamp,
             Orientation::IDENTITY,
@@ -115,7 +115,7 @@ fn coloured_lamps_light_each_channel_and_tinted_glass_filters_it() {
         .unwrap();
     world.apply(&place);
     let next = centre + IVec3::X;
-    let light = |world: &BlockWorld, p| [red, green, blue].map(|c| world.volume.get(c, p));
+    let light = |world: &BlockWorld, p| [red, green, blue].map(|c| world.volume().get(c, p));
     // The red lamp gives off [15, 3, 2].
     assert_eq!(light(&world, next), [14, 2, 1]);
     assert_eq!(light(&world, centre + IVec3::new(3, 0, 0)), [12, 0, 0]);
@@ -151,7 +151,7 @@ fn the_garden_spring_falls_spreads_and_settles() {
         .rev()
         .find(|&y| {
             let p = world.player.position.floor().as_ivec3();
-            world.volume.get(world.ch.block, p.with_y(y)) != AIR
+            world.volume().get(world.ch.block, p.with_y(y)) != AIR
         })
         .unwrap();
     assert!(world.player.flying, "the player overlooks the garden");
@@ -163,14 +163,14 @@ fn the_garden_spring_falls_spreads_and_settles() {
     // that thin out away from the falls.
     let (mut falling, mut flowing, mut sources) = (0, 0, 0);
     let mut levels = std::collections::BTreeSet::new();
-    for c in world.volume.edited_chunks() {
+    for c in world.volume().edited_chunks() {
         for i in 0..4096 {
             let p =
                 c * 16 + <quasar_voxel::Cube16 as quasar_voxel::ChunkLayout>::local(i).as_ivec3();
-            if world.volume.get(world.ch.block, p) != water {
+            if world.volume().get(world.ch.block, p) != water {
                 continue;
             }
-            match world.volume.get(level, p) {
+            match world.volume().get(level, p) {
                 SOURCE => sources += 1,
                 FALLING => falling += 1,
                 l => {
@@ -204,7 +204,7 @@ fn removing_the_spring_drains_the_water() {
     }
     let count = |world: &BlockWorld| {
         world
-            .volume
+            .volume()
             .edited_chunks()
             .into_iter()
             .flat_map(|c| {
@@ -214,13 +214,14 @@ fn removing_the_spring_drains_the_water() {
                 })
             })
             .filter(|&p| {
-                world.volume.get(world.ch.block, p) == water && world.volume.get(level, p) != SOURCE
+                world.volume().get(world.ch.block, p) == water
+                    && world.volume().get(level, p) != SOURCE
             })
             .count()
     };
     let before = count(&world);
     let spring: Vec<IVec3> = world
-        .volume
+        .volume()
         .edited_chunks()
         .into_iter()
         .flat_map(|c| {
@@ -229,9 +230,9 @@ fn removing_the_spring_drains_the_water() {
             })
         })
         .filter(|&p| {
-            world.volume.get(world.ch.block, p) == water
-                && world.volume.get(level, p) == SOURCE
-                && world.volume.get(world.ch.block, p - IVec3::Y) == world.content.blocks.stone
+            world.volume().get(world.ch.block, p) == water
+                && world.volume().get(level, p) == SOURCE
+                && world.volume().get(world.ch.block, p - IVec3::Y) == world.content.blocks.stone
         })
         .collect();
     assert_eq!(spring.len(), 1);

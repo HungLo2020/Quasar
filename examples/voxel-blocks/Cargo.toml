@@ -35,7 +35,7 @@ quasar-render-graph.workspace = true
 quasar-voxel = { workspace = true, features = ["jobs"] }
 quasar-voxel-mesh = { workspace = true, features = ["jobs"] }
 quasar-voxel-view.workspace = true
-quasar-voxel-world.workspace = true
+quasar-voxel-world = { workspace = true, features = ["live"] }
 quasar-window = { workspace = true, optional = true }
 quasar-replicate.workspace = true
 serde.workspace = true

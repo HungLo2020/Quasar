@@ -15,6 +15,7 @@ pub mod world;
 use quasar_app::{AppContext, Application, Flow, HeadlessConfig, run_headless as run_app_headless};
 use quasar_diagnostics::{Diagnostics, Level};
 use quasar_frame::OffscreenTarget;
+use quasar_voxel_world::live::VoxelTimings;
 use settings::Settings;
 use std::time::Instant;
 
@@ -83,8 +84,8 @@ struct HeadlessApp {
     shot: Option<(quasar_frame::Gpu, render::Graphics)>,
     samples: Vec<f64>,
     settle_ms: f64,
-    /// Stage times of the initial settle (the world's timings restart after it).
-    settle_stages: world::WorldTimings,
+    /// Stage times of the initial settle (the world's go on counting).
+    settle_stages: VoxelTimings,
 }
 
 /// Hands finished meshes to the screenshot renderer, or drops them when
@@ -103,6 +104,17 @@ fn drain_meshes(
             }
         }
         None => drop(world.take_mesh_updates()),
+    }
+}
+
+/// Time spent between two readings.
+fn since(now: VoxelTimings, before: VoxelTimings) -> VoxelTimings {
+    VoxelTimings {
+        generate_ms: now.generate_ms - before.generate_ms,
+        light_ms: now.light_ms - before.light_ms,
+        mesh_prepare_ms: now.mesh_prepare_ms - before.mesh_prepare_ms,
+        mesh_wait_ms: now.mesh_wait_ms - before.mesh_wait_ms,
+        unload_ms: now.unload_ms - before.unload_ms,
     }
 }
 
@@ -126,7 +138,7 @@ impl Application for HeadlessApp {
             self.settings.radius,
             self.settings.workers,
         );
-        world.sync_meshing = true;
+        world.set_wait(true);
         if self.settings.screenshot.is_some() {
             let gal = quasar_frame::Gpu::headless().map_err(err)?;
             let graphics = render::Graphics::for_settings(&gal, &self.settings).map_err(err)?;
@@ -140,9 +152,9 @@ impl Application for HeadlessApp {
             return Err(error);
         }
         self.settle_ms = started.elapsed().as_secs_f64() * 1e3;
-        self.settle_stages = std::mem::take(&mut world.timings);
+        self.settle_stages = world.timings();
         // Travel measures the real loop: meshing runs in the background.
-        world.sync_meshing = !self.settings.travel;
+        world.set_wait(!self.settings.travel);
         self.diagnostics.event_with(
             Level::Info,
             "voxel-blocks.app",
@@ -204,7 +216,10 @@ impl Application for HeadlessApp {
             "voxel-blocks settle_ms={:.1} meshes_built={} tick_mean_ms={mean:.3} tick_p99_ms={p99:.3}",
             self.settle_ms, s.meshes_built
         );
-        for (label, t) in [("settle", self.settle_stages), ("ticks", world.timings)] {
+        for (label, t) in [
+            ("settle", self.settle_stages),
+            ("ticks", since(world.timings(), self.settle_stages)),
+        ] {
             println!(
                 "voxel-blocks stages {label}_generate_ms={:.1} {label}_light_ms={:.1} {label}_mesh_prepare_ms={:.1} {label}_mesh_wait_ms={:.1} {label}_unload_ms={:.1}",
                 t.generate_ms, t.light_ms, t.mesh_prepare_ms, t.mesh_wait_ms, t.unload_ms,
@@ -212,7 +227,7 @@ impl Application for HeadlessApp {
         }
         println!(
             "voxel-blocks volume_mb={:.1} pending_meshes={}",
-            world.volume.memory_bytes() as f64 / 1048576.0,
+            world.volume().memory_bytes() as f64 / 1048576.0,
             s.pending_meshes
         );
         let cull = cull_benchmark(world);

@@ -35,7 +35,7 @@ fn a_data_pack_overrides_and_adds_blocks() {
     }
     // A world runs on the packed content.
     let mut world = BlockWorld::with_content(packed, 0x00c0_ffee, 2, 2);
-    world.sync_meshing = true;
+    world.set_wait(true);
     world.settle();
     for _ in 0..20 {
         world.update(voxel_blocks::world::autoplay_input(&world));

@@ -509,18 +509,18 @@ fn draw_hud(canvas: &mut Canvas, world: &BlockWorld, voxels: &VoxelStats, prepar
     let look = world
         .target
         .map(|hit| {
-            let b = world.volume.get(world.ch.block, hit.voxel);
+            let b = world.volume().get(world.ch.block, hit.voxel);
             let at = hit.adjacent();
             let light = world
                 .ch
                 .block_lights()
                 .iter()
-                .map(|&c| world.volume.get(c, at).to_string())
+                .map(|&c| world.volume().get(c, at).to_string())
                 .collect::<Vec<_>>()
                 .join("/");
-            let sky = world.volume.get(world.ch.sky_light, at);
+            let sky = world.volume().get(world.ch.sky_light, at);
             let biome = world.ch.showcase.map_or(String::new(), |s| {
-                let b = world.volume.get(s.biome, hit.voxel);
+                let b = world.volume().get(s.biome, hit.voxel);
                 format!("  BIOME {}", showcase::biome_name(b).to_uppercase())
             });
             format!(

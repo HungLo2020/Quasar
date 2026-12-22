@@ -89,10 +89,10 @@ impl StableHash for Mob {
 
 /// Builds the server app: world, spawner, ordered tick and per-tick hashing.
 pub fn server_app(settings: ServerSettings) -> App {
-    let mut world = BlockWorld::new(settings.seed, settings.radius, settings.workers);
-    world.sync_meshing = true;
     // The server never draws.
-    world.meshing = false;
+    let mut world =
+        BlockWorld::new(settings.seed, settings.radius, settings.workers).without_geometry();
+    world.set_wait(true);
     world.settle();
     let mut app = App::new();
     app.set_clock(Clock::new(SERVER_HZ, 10))

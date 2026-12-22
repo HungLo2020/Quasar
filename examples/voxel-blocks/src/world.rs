@@ -3,24 +3,23 @@
 use crate::content::Content;
 use crate::showcase::{self, FALLING, SOURCE};
 use crate::terrain::{Shape, ShowcaseTerrain, Terrain};
-use quasar_jobs::{JobPool, JobPoolConfig};
 use quasar_math::{IVec3, Mat4, Vec3};
 use quasar_voxel::{
-    AIR, BlockChannels, ChannelId, Cube16, Cursor, EditBatch, EditOptions, Face, FxHashMap,
-    GenerationQueue, Orientation, PropagationRules, Propagator, QueueDiscipline, RayHit, Schema,
-    Snapshot, StorageKind, TieBreak, Volume, codec,
+    AIR, BlockChannels, ChannelId, EditBatch, Orientation, RayHit, StorageKind, TieBreak, codec,
 };
 use quasar_voxel_mesh::{
     BevelExtractor, BevelInput, BevelOptions, CatalogFaces, CatalogLayers, CatalogModels,
-    CulledInput, CulledModelExtractor, MeshBuffers, RemeshQueue, VertexShade,
+    CulledInput, CulledModelExtractor, MeshBuffers, VertexShade,
 };
-use quasar_voxel_view::{
-    ChunkFrustum, FrustumPolicy, StreamBudget, StreamingPlanner, Viewer, VisibilityGraph,
-    chunk_connectivity,
+use quasar_voxel_view::{ChunkFrustum, FrustumPolicy, Viewer, VisibilityGraph};
+use quasar_voxel_world::light::LightKind;
+use quasar_voxel_world::live::{
+    BlockSet, Fall, MeshInput, MeshReader, MeshUpdate, VoxelLight, VoxelMesher, VoxelSetup, Voxels,
+    VoxelsConfig,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
-use std::time::Instant;
 
 pub const EDGE: i32 = 16;
 const GRAVITY: f32 = -28.0;
@@ -77,68 +76,31 @@ impl Channels {
     }
 }
 
-/// Block and sky light rules: opaque blocks stop light, leaves dim it, sky
-/// light falls straight down without loss.
-struct LightRules {
-    block: ChannelId<u16>,
-    content: Arc<Content>,
-    sky: bool,
-    /// The top of the world (exclusive).
-    top: i32,
-    /// Block light colour channel (0 red, 1 green, 2 blue), or `None` for
-    /// white light (and sky light).
-    colour: Option<usize>,
-}
+/// The light rules: opaque blocks stop light, leaves dim it, and sky light
+/// falls straight down without loss.
+struct Lighting(Arc<Content>);
 
-impl LightRules {
-    /// Light `block` gives off in this rule's channel.
-    fn emission_of(&self, block: u16) -> u8 {
+impl VoxelLight for Lighting {
+    fn cost(&self, block: u16, light: LightKind, fall: Fall) -> Option<u8> {
         let b = usize::from(block);
-        match self.colour {
-            Some(c) => self.content.light_colour.get(b).map_or(0, |l| l[c]),
-            None => self.content.emission.get(b).copied().unwrap_or(0),
+        if self.0.opaque.get(b).copied().unwrap_or(false) {
+            return None;
         }
+        let filter = match light {
+            LightKind::Block(c) if self.0.showcase => {
+                self.0.light_filter.get(b).map_or(0, |f| f[c])
+            }
+            _ => self.0.filter.get(b).copied().unwrap_or(0),
+        };
+        Some(u8::from(fall == Fall::No) + filter)
     }
-}
 
-impl PropagationRules<Cube16> for LightRules {
-    fn cost(
-        &self,
-        volume: &Volume<Cube16>,
-        cursor: &mut Cursor,
-        to: IVec3,
-        travel: Face,
-    ) -> Option<u8> {
-        if to.y < 0 || to.y >= self.top {
-            return None;
-        }
-        let b = volume.get_with(cursor, self.block, to) as usize;
-        if self.content.opaque.get(b).copied().unwrap_or(false) {
-            return None;
-        }
-        let base = if self.sky && travel == Face::NegY {
-            0
+    fn emission(&self, block: u16, channel: usize) -> u8 {
+        let b = usize::from(block);
+        if self.0.showcase {
+            self.0.light_colour.get(b).map_or(0, |l| l[channel])
         } else {
-            1
-        };
-        let filter = match self.colour {
-            Some(c) => self.content.light_filter.get(b).map_or(0, |f| f[c]),
-            None => self.content.filter.get(b).copied().unwrap_or(0),
-        };
-        Some(base + filter)
-    }
-    fn emission(&self, volume: &Volume<Cube16>, cursor: &mut Cursor, at: IVec3) -> u8 {
-        let b = volume.get_with(cursor, self.block, at);
-        if self.sky {
-            let open = !self
-                .content
-                .opaque
-                .get(b as usize)
-                .copied()
-                .unwrap_or(false);
-            if at.y == self.top - 1 && open { 15 } else { 0 }
-        } else {
-            self.emission_of(b)
+            self.0.emission.get(b).copied().unwrap_or(0)
         }
     }
 }
@@ -202,46 +164,24 @@ pub struct WorldStats {
     pub visible: usize,
 }
 
-/// Main-thread time spent in each world stage since the world was made
-/// (milliseconds). Stress runs print it to show where streaming time goes.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct WorldTimings {
-    /// Generating new columns (parallel on the job pool; wall time).
-    pub generate_ms: f64,
-    /// Seeding and flooding light into new columns and edits.
-    pub light_ms: f64,
-    /// Connectivity masks and padded snapshots for mesh jobs.
-    pub mesh_prepare_ms: f64,
-    /// Waiting for mesh jobs (synchronous meshing only).
-    pub mesh_wait_ms: f64,
-    /// Unloading columns that left the view.
-    pub unload_ms: f64,
-}
-
 /// Geometry changes for a renderer to apply.
 #[derive(Default)]
 pub struct MeshUpdates {
-    pub upload: Vec<(IVec3, MeshBuffers)>,
+    pub upload: Vec<(IVec3, Arc<MeshBuffers>)>,
     pub remove: Vec<IVec3>,
 }
 
-struct MeshJob {
-    blocks: Snapshot<u16>,
-    block_light: Snapshot<u8>,
-    sky_light: Snapshot<u8>,
-    showcase: Option<ShowcaseJob>,
+/// This game's look: bevelled stone, water, plants and biome colours on top
+/// of the usual models.
+struct Mesher {
+    content: Arc<Content>,
+    showcase: Option<ShowcaseChannels>,
 }
 
-/// The showcase's extra snapshots for a mesh job.
-struct ShowcaseJob {
-    green_light: Snapshot<u8>,
-    blue_light: Snapshot<u8>,
-    level: Snapshot<u8>,
-    biome: Snapshot<u8>,
-}
-
+/// The game around a block world: the engine's [`Voxels`] load, light and
+/// mesh the blocks; the player and the water are the game's own.
 pub struct BlockWorld {
-    pub volume: Volume<Cube16>,
+    voxels: Voxels,
     pub ch: Channels,
     pub content: Arc<Content>,
     pub terrain: Terrain,
@@ -250,64 +190,28 @@ pub struct BlockWorld {
     pub target: Option<RayHit>,
     pub view_radius: i32,
     pub stats: WorldStats,
-    pub timings: WorldTimings,
-    /// Wait for every generation and meshing job each tick (deterministic
-    /// headless runs).
-    pub sync_meshing: bool,
-    /// Build chunk meshes (false on a server, which never draws: it skips
-    /// the work and keeps no geometry).
-    pub meshing: bool,
-    sky_rules: LightRules,
-    /// Block light channels and their rules (white, or red, green, blue).
-    block_lights: Vec<(ChannelId<u8>, LightRules)>,
-    propagator: Propagator,
     /// Fluid cells to update at the next flow step (showcase).
     fluid_queue: BTreeSet<(i32, i32, i32)>,
     /// The showcase garden has been built.
     garden: bool,
-    planner: StreamingPlanner,
-    columns: BTreeSet<(i32, i32)>,
-    /// Columns generating in the background, in request order.
-    loading: Vec<LoadingColumn>,
-    generation: GenerationQueue<Cube16>,
-    dirty: BTreeSet<(i32, i32, i32)>,
     visibility: VisibilityGraph,
-    connectivity_scratch: Vec<u32>,
-    remesh: RemeshQueue<(i32, i32, i32), MeshBuffers>,
-    revision: u64,
-    meshed: BTreeMap<(i32, i32, i32), usize>,
-    pool: JobPool,
+    /// Takes the finished geometry. A server, which never draws, has none.
+    reader: Option<MeshReader>,
     updates: MeshUpdates,
     tick: u64,
 }
 
-/// Whether light at `level` entering `to` along `travel` would raise it.
-#[allow(clippy::too_many_arguments)]
-fn raises(
-    volume: &Volume<Cube16>,
-    rules: &LightRules,
-    cursor: &mut Cursor,
-    rules_cursor: &mut Cursor,
-    channel: ChannelId<u8>,
-    to: IVec3,
-    travel: Face,
-    level: u8,
-) -> bool {
-    rules
-        .cost_from(volume, rules_cursor, to, travel, level)
-        .is_some_and(|cost| level.saturating_sub(cost) > volume.get_with(cursor, channel, to))
+impl Deref for BlockWorld {
+    type Target = Voxels;
+    fn deref(&self) -> &Voxels {
+        &self.voxels
+    }
 }
 
-/// Main-thread time a tick may spend inserting and lighting streamed
-/// columns (one column always goes through).
-pub const LOAD_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
-
-/// A column whose chunks are generating in the background.
-struct LoadingColumn {
-    column: (i32, i32),
-    /// Chunks requested (edited chunks kept from an earlier visit are not).
-    needed: usize,
-    chunks: Vec<(IVec3, quasar_voxel::Chunk<Cube16>)>,
+impl DerefMut for BlockWorld {
+    fn deref_mut(&mut self) -> &mut Voxels {
+        &mut self.voxels
+    }
 }
 
 fn key(c: IVec3) -> (i32, i32, i32) {
@@ -335,103 +239,41 @@ impl BlockWorld {
         workers: usize,
     ) -> Self {
         let content = Arc::new(content);
-        let mut schema = Schema::new();
-        let block = schema.channel("block", StorageKind::Paletted, AIR);
-        let orientation = schema.channel("orientation", StorageKind::Paletted, 0u8);
-        let part = schema.channel("part", StorageKind::Sparse, 0u32);
-        let block_light = schema.derived_channel("block_light", StorageKind::Nibble, 0u8);
-        let sky_light = schema.derived_channel("sky_light", StorageKind::Nibble, 0u8);
-        let showcase_channels = content.showcase.then(|| ShowcaseChannels {
-            green_light: schema.derived_channel("green_light", StorageKind::Nibble, 0u8),
-            blue_light: schema.derived_channel("blue_light", StorageKind::Nibble, 0u8),
-            level: schema.channel("level", StorageKind::Nibble, 0u8),
-            biome: schema.coarse_channel("biome", StorageKind::Paletted, 0u8, 2),
-        });
-        let ch = Channels {
-            block,
-            orientation,
-            part,
-            block_light,
-            sky_light,
-            showcase: showcase_channels,
-        };
-        let terrain = Terrain {
-            seed,
-            block,
-            blocks: content.blocks,
-            shape,
-            showcase: showcase_channels.map(|s| ShowcaseTerrain {
-                level: s.level,
-                biome: s.biome,
-            }),
-        };
-        let volume = Volume::new(schema).with_source(Arc::new(terrain.clone()));
-        let spawn_height = terrain.height(8, 8) + 1;
-        let pool = if workers == 0 {
-            JobPool::new(JobPoolConfig::default())
-        } else {
-            JobPool::new(JobPoolConfig::new(workers, 4096))
-        }
-        .expect("job pool");
-        Self {
-            volume,
-            ch,
-            sky_rules: LightRules {
-                block,
-                content: content.clone(),
-                sky: true,
-                top: shape.top(),
-                colour: None,
+        let (setup, ch, terrain) = setup(&content, shape, seed);
+        let mut voxels = Voxels::new(
+            setup,
+            VoxelsConfig {
+                bottom: 0,
+                height: shape.top() as u32,
+                workers,
+                ..VoxelsConfig::default()
             },
-            block_lights: ch
-                .block_lights()
-                .into_iter()
-                .enumerate()
-                .map(|(i, channel)| {
-                    let rules = LightRules {
-                        block,
-                        content: content.clone(),
-                        sky: false,
-                        top: shape.top(),
-                        colour: ch.showcase.map(|_| i),
-                    };
-                    (channel, rules)
-                })
-                .collect(),
-            fluid_queue: BTreeSet::new(),
-            garden: false,
+        );
+        let reader = Some(voxels.feed().subscribe());
+        let spawn_height = terrain.height(8, 8) + 1;
+        let player = Player {
+            position: Vec3::new(8.5, spawn_height as f32, 8.5),
+            velocity: Vec3::ZERO,
+            yaw: 0.6,
+            pitch: -0.25,
+            on_ground: false,
+            flying: false,
+        };
+        voxels.set_viewers(&[viewer(&player, view_radius)]);
+        Self {
+            voxels,
+            ch,
             content,
             terrain,
-            player: Player {
-                position: Vec3::new(8.5, spawn_height as f32, 8.5),
-                velocity: Vec3::ZERO,
-                yaw: 0.6,
-                pitch: -0.25,
-                on_ground: false,
-                flying: false,
-            },
+            player,
             selected: 0,
             target: None,
             view_radius,
             stats: WorldStats::default(),
-            timings: WorldTimings::default(),
-            sync_meshing: false,
-            meshing: true,
-            propagator: Propagator::new(QueueDiscipline::BucketFifo),
-            planner: StreamingPlanner::new(StreamBudget {
-                max_loads: 4,
-                max_unloads: 32,
-            }),
-            columns: BTreeSet::new(),
-            loading: Vec::new(),
-            generation: GenerationQueue::new(),
-            dirty: BTreeSet::new(),
+            fluid_queue: BTreeSet::new(),
+            garden: false,
             visibility: VisibilityGraph::new(),
-            connectivity_scratch: Vec::new(),
-            remesh: RemeshQueue::new(),
-            revision: 0,
-            meshed: BTreeMap::new(),
-            pool,
+            reader,
             updates: MeshUpdates::default(),
             tick: 0,
         }
@@ -477,12 +319,33 @@ impl BlockWorld {
         } else if input.place {
             self.place_target();
         }
-        self.stream();
+        self.look_around();
+        self.voxels.load();
         if self.ch.showcase.is_some() {
             self.update_showcase();
         }
-        self.schedule_meshing();
-        self.collect_meshes();
+        let eye = self.player.eye();
+        self.voxels.mesh(eye);
+        self.count();
+    }
+
+    fn look_around(&mut self) {
+        let viewer = viewer(&self.player, self.view_radius);
+        self.voxels.set_viewers(&[viewer]);
+    }
+
+    fn count(&mut self) {
+        let now = self.voxels.stats();
+        self.stats = WorldStats {
+            columns: now.columns,
+            chunks: now.chunks,
+            meshed: now.meshed,
+            pending_meshes: now.pending_meshes,
+            meshes_built: now.meshes_built,
+            quads: now.quads,
+            light_changes: now.light_changes,
+            ..self.stats
+        };
     }
 
     /// Builds the showcase garden once its ground is loaded, and lets water
@@ -512,31 +375,31 @@ impl BlockWorld {
     /// ground (or on a source) spreads one level lower.
     fn fluid_target(&self, cell: IVec3, level: ChannelId<u8>) -> u8 {
         let water = self.content.blocks.water;
-        let block = self.volume.get(self.ch.block, cell);
-        if block == water && self.volume.get(level, cell) == SOURCE {
+        let block = self.voxels.volume().get(self.ch.block, cell);
+        if block == water && self.voxels.volume().get(level, cell) == SOURCE {
             return SOURCE;
         }
         if block != water && !self.floodable(block) {
             return 0;
         }
-        if self.volume.get(self.ch.block, cell + IVec3::Y) == water {
+        if self.voxels.volume().get(self.ch.block, cell + IVec3::Y) == water {
             return FALLING;
         }
         let mut best = 0;
         for d in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
             let n = cell + d;
-            if self.volume.get(self.ch.block, n) != water {
+            if self.voxels.volume().get(self.ch.block, n) != water {
                 continue;
             }
             let below = n - IVec3::Y;
-            let under = self.volume.get(self.ch.block, below);
+            let under = self.voxels.volume().get(self.ch.block, below);
             let rests = if under == water {
-                self.volume.get(level, below) == SOURCE
+                self.voxels.volume().get(level, below) == SOURCE
             } else {
                 !self.floodable(under)
             };
             if rests {
-                let l = self.volume.get(level, n);
+                let l = self.voxels.volume().get(level, n);
                 best = best.max(if l >= FALLING { 7 } else { l.saturating_sub(1) });
             }
         }
@@ -562,9 +425,9 @@ impl BlockWorld {
                 continue;
             }
             let target = self.fluid_target(cell, level);
-            let block = self.volume.get(self.ch.block, cell);
+            let block = self.voxels.volume().get(self.ch.block, cell);
             let current = if block == water {
-                self.volume.get(level, cell)
+                self.voxels.volume().get(level, cell)
             } else {
                 0
             };
@@ -598,7 +461,7 @@ impl BlockWorld {
     }
 
     fn solid_height(&self, cell: IVec3) -> f32 {
-        let b = self.volume.get(self.ch.block, cell) as usize;
+        let b = self.voxels.volume().get(self.ch.block, cell) as usize;
         self.content.collision.get(b).copied().unwrap_or(0.0)
     }
 
@@ -610,11 +473,7 @@ impl BlockWorld {
                 for x in lo.x..=hi.x {
                     let cell = IVec3::new(x, y, z);
                     // Unloaded columns are solid so the player never falls out.
-                    if !self
-                        .columns
-                        .contains(&(x.div_euclid(EDGE), z.div_euclid(EDGE)))
-                        && (0..self.top()).contains(&y)
-                    {
+                    if !self.voxels.is_loaded(cell) {
                         return true;
                     }
                     let h = self.solid_height(cell);
@@ -631,7 +490,7 @@ impl BlockWorld {
         // Water slows falls, and jumping swims up.
         let waist = (self.player.position + Vec3::Y * 0.4).floor().as_ivec3();
         let wet = (0..self.top()).contains(&waist.y)
-            && self.content.fluid[usize::from(self.volume.get(self.ch.block, waist))];
+            && self.content.fluid[usize::from(self.voxels.volume().get(self.ch.block, waist))];
         let p = &mut self.player;
         p.yaw += input.look[0];
         p.pitch = (p.pitch + input.look[1]).clamp(-1.55, 1.55);
@@ -690,7 +549,7 @@ impl BlockWorld {
 
     fn raycast(&self) -> Option<RayHit> {
         let p = &self.player;
-        self.volume.raycast(
+        self.voxels.volume().raycast(
             self.ch.block,
             p.eye(),
             p.forward(),
@@ -728,7 +587,7 @@ impl BlockWorld {
             .catalog
             .place(
                 &mut batch,
-                &self.volume,
+                self.voxels.volume(),
                 self.ch.blocks(),
                 id,
                 Orientation::IDENTITY,
@@ -758,7 +617,12 @@ impl BlockWorld {
         if self
             .content
             .catalog
-            .remove(&mut batch, &self.volume, self.ch.blocks(), hit.voxel)
+            .remove(
+                &mut batch,
+                self.voxels.volume(),
+                self.ch.blocks(),
+                hit.voxel,
+            )
             .is_some()
         {
             self.apply(&batch);
@@ -767,554 +631,84 @@ impl BlockWorld {
     }
 
     /// Stamps a structure (for example one made with the editor's voxel
-    /// tools) with its origin at `origin`, replacing what is there. Block
-    /// names resolve through the loaded content; returns the cells set.
+    /// tools) with its origin at `origin`, replacing what is there. Returns
+    /// the cells set.
     pub fn stamp(
         &mut self,
         structure: &quasar_voxel_world::structure::Structure,
         origin: IVec3,
     ) -> Result<usize, String> {
-        let mut batch = EditBatch::new();
-        for (cell, name) in structure.cells() {
-            let id = self
-                .content
-                .catalog
-                .find(name)
-                .filter(|&id| id != 0)
-                .ok_or_else(|| format!("structure '{}': unknown block '{name}'", structure.name))?;
-            let at = origin + IVec3::from(cell);
-            batch.set(self.ch.block, at, id);
-            batch.set(self.ch.orientation, at, 0u8);
-            batch.set(self.ch.part, at, 0u32);
-        }
-        self.apply(&batch);
-        Ok(structure.len())
+        self.voxels.stamp(structure, origin)
     }
 
-    /// Applies an edit and relights the changed cells.
+    /// Applies an edit and wakes the water around it.
     pub fn apply(&mut self, batch: &EditBatch) {
-        let result = self.volume.apply(batch, EditOptions::default());
-        let mut cells: Vec<IVec3> = result
-            .changes
-            .iter()
-            .filter(|c| c.channel as usize == self.ch.block.index())
-            .map(|c| c.voxel)
-            .collect();
-        cells.dedup();
-        let sky =
-            self.propagator
-                .update(&mut self.volume, self.ch.sky_light, &cells, &self.sky_rules);
-        self.stats.light_changes += sky.changed as u64;
-        let mut dirty = sky.dirty;
-        for (channel, rules) in &self.block_lights {
-            let block = self
-                .propagator
-                .update(&mut self.volume, *channel, &cells, rules);
-            self.stats.light_changes += block.changed as u64;
-            dirty.extend(block.dirty);
-        }
-        for c in result.dirty.iter().chain(&dirty) {
-            self.dirty.insert(key(*c));
-        }
-        if let Some(showcase) = self.ch.showcase {
-            // Block and fluid level changes wake the water around them.
-            let woken: Vec<IVec3> = result
-                .changes
-                .iter()
-                .filter(|c| c.channel as usize == showcase.level.index())
-                .map(|c| c.voxel)
-                .chain(cells)
-                .collect();
-            for cell in woken {
-                self.wake_fluids(cell);
-            }
-        }
-    }
-
-    fn stream(&mut self) {
-        let blocking = self.sync_meshing;
-        self.stream_with(blocking);
-    }
-
-    /// Plans column loads and unloads. Blocking streaming generates the
-    /// planned columns and lights them before returning (deterministic
-    /// runs, settling). Otherwise generation runs in the background and
-    /// finished columns are lit within [`LOAD_BUDGET`] per tick, so a fast
-    /// player in a tall world never stalls a frame on terrain.
-    fn stream_with(&mut self, blocking: bool) {
-        if blocking && !self.loading.is_empty() {
-            // Finish background work first (a settle after async ticks).
-            self.integrate_columns(true);
-        }
-        let viewer = Viewer {
-            position: self.player.position,
-            forward: Some(self.player.forward()),
-            radius: self.view_radius,
-            vertical: Some((0, 0)),
-            keep_margin: 1,
-        };
-        let loaded: Vec<IVec3> = self
-            .columns
-            .iter()
-            .chain(self.loading.iter().map(|l| &l.column))
-            .map(|&(x, z)| IVec3::new(x, 0, z))
-            .collect();
-        let plan = self.planner.plan(EDGE as usize, &[viewer], &loaded);
-        if !plan.unload.is_empty() {
-            let started = Instant::now();
-            for column in &plan.unload {
-                let col = (column.x, column.z);
-                if let Some(at) = self.loading.iter().position(|l| l.column == col) {
-                    self.loading.remove(at);
-                    for y in 0..self.height_chunks() {
-                        self.generation.cancel(IVec3::new(col.0, y, col.1));
-                    }
-                    continue;
-                }
-                self.columns.remove(&col);
-                for y in 0..self.height_chunks() {
-                    let c = IVec3::new(column.x, y, column.z);
-                    self.visibility.remove(c);
-                    self.remesh.forget(key(c));
-                    self.dirty.remove(&key(c));
-                    if self.meshed.remove(&key(c)).is_some() {
-                        self.updates.remove.push(c);
-                    }
-                }
-            }
-            // Edited chunks stay resident (the example keeps edits in memory).
-            let height = self.height_chunks();
-            self.volume.evict_generated_at(
-                plan.unload
-                    .iter()
-                    .flat_map(|c| (0..height).map(move |y| IVec3::new(c.x, y, c.z))),
-            );
-            self.timings.unload_ms += started.elapsed().as_secs_f64() * 1e3;
-        }
-        if blocking {
-            if plan.load.is_empty() {
-                return;
-            }
-            let coords: Vec<IVec3> = plan
-                .load
-                .iter()
-                .flat_map(|c| (0..self.height_chunks()).map(move |y| IVec3::new(c.x, y, c.z)))
-                .collect();
-            let started = Instant::now();
-            self.volume
-                .ensure_chunks_parallel(&self.pool, &coords)
-                .expect("chunk generation");
-            let generated = Instant::now();
-            self.timings.generate_ms += (generated - started).as_secs_f64() * 1e3;
-            for column in &plan.load {
-                self.load_column(column.x, column.z);
-            }
-            self.timings.light_ms += generated.elapsed().as_secs_f64() * 1e3;
+        let result = self.voxels.edit(batch);
+        let Some(showcase) = self.ch.showcase else {
             return;
-        }
-        let started = Instant::now();
-        let queued = self.loading.len() as i32;
-        let height = self.height_chunks() as usize;
-        for (n, column) in plan.load.iter().enumerate() {
-            // A full job queue (a slow machine, a fast flight) leaves the
-            // rest of the plan for a later tick: it isn't loading yet.
-            let jobs = self.pool.metrics();
-            if jobs.outstanding + height > jobs.max_outstanding {
-                break;
-            }
-            let mut needed = 0;
-            for y in 0..self.height_chunks() {
-                // Planner order is nearest (and ahead) first.
-                let priority = -(queued + n as i32);
-                needed += usize::from(
-                    self.generation
-                        .request(
-                            &self.pool,
-                            &self.volume,
-                            IVec3::new(column.x, y, column.z),
-                            priority,
-                        )
-                        .expect("chunk generation"),
-                );
-            }
-            self.loading.push(LoadingColumn {
-                column: (column.x, column.z),
-                needed,
-                chunks: Vec::with_capacity(needed),
-            });
-        }
-        for (c, chunk) in self.generation.poll() {
-            if let Some(l) = self.loading.iter_mut().find(|l| l.column == (c.x, c.z)) {
-                l.chunks.push((c, chunk));
-            }
-        }
-        self.timings.generate_ms += started.elapsed().as_secs_f64() * 1e3;
-        self.integrate_columns(false);
-    }
-
-    /// Inserts and lights generated columns in request order: all of them
-    /// when `wait`, otherwise the finished ones within [`LOAD_BUDGET`] (at
-    /// least one per call).
-    fn integrate_columns(&mut self, wait: bool) {
-        if wait {
-            let started = Instant::now();
-            for (c, chunk) in self.generation.wait_all().expect("chunk generation") {
-                if let Some(l) = self.loading.iter_mut().find(|l| l.column == (c.x, c.z)) {
-                    l.chunks.push((c, chunk));
-                }
-            }
-            self.timings.generate_ms += started.elapsed().as_secs_f64() * 1e3;
-        }
-        let started = Instant::now();
-        while let Some(front) = self.loading.first() {
-            if front.chunks.len() < front.needed
-                || (!wait && started.elapsed() >= LOAD_BUDGET && front.needed > 0)
-            {
-                break;
-            }
-            let column = self.loading.remove(0);
-            for (c, chunk) in column.chunks {
-                self.volume.insert_chunk(c, chunk);
-            }
-            self.load_column(column.column.0, column.column.1);
-        }
-        self.timings.light_ms += started.elapsed().as_secs_f64() * 1e3;
-    }
-
-    fn load_column(&mut self, cx: i32, cz: i32) {
-        self.columns.insert((cx, cz));
-        let (x0, z0) = (cx * EDGE, cz * EDGE);
-        let top = self.top();
-        let mut cursor = Cursor::default();
-        let mut rules_cursor = Cursor::default();
-        let mut sky_seeds = Vec::with_capacity(2048);
-        let mut block_seeds: Vec<Vec<(IVec3, u8)>> = vec![Vec::new(); self.block_lights.len()];
-        // Fast path: all-air chunks at the top of the column are fully sky
-        // lit, so fill them uniformly instead of flooding cell by cell, and
-        // seed only their bottom face and the side cells that can light a
-        // loaded neighbour (the same final light).
-        let mut open_from = self.height_chunks();
-        for y in (0..self.height_chunks()).rev() {
-            let c = IVec3::new(cx, y, cz);
-            let block = self.ch.block;
-            let Some(chunk) = self.volume.chunk_mut(c) else {
-                break;
-            };
-            if chunk.storage(block).uniform() != Some(AIR) {
-                break;
-            }
-            chunk.fill(self.ch.sky_light, 15);
-            open_from = y;
-        }
-        if open_from == self.height_chunks() {
-            for z in z0..z0 + EDGE {
-                for x in x0..x0 + EDGE {
-                    sky_seeds.push((IVec3::new(x, top - 1, z), 15));
-                }
-            }
-        } else {
-            let bottom = open_from * EDGE;
-            for z in z0..z0 + EDGE {
-                for x in x0..x0 + EDGE {
-                    sky_seeds.push((IVec3::new(x, bottom, z), 15));
-                }
-            }
-            // A side seed matters only where the cell across the face is
-            // loaded and would be raised. Most of the open sky borders open
-            // sky that is already 15, so this skips nearly all of them in
-            // tall worlds.
-            for (face, dx, dz) in [
-                (Face::NegX, -1, 0),
-                (Face::PosX, 1, 0),
-                (Face::NegZ, 0, -1),
-                (Face::PosZ, 0, 1),
-            ] {
-                if !self.columns.contains(&(cx + dx, cz + dz)) {
-                    continue;
-                }
-                for y in bottom..top {
-                    for i in 0..EDGE {
-                        let p = match face {
-                            Face::NegX => IVec3::new(x0, y, z0 + i),
-                            Face::PosX => IVec3::new(x0 + EDGE - 1, y, z0 + i),
-                            Face::NegZ => IVec3::new(x0 + i, y, z0),
-                            _ => IVec3::new(x0 + i, y, z0 + EDGE - 1),
-                        };
-                        let q = p + face.normal();
-                        if raises(
-                            &self.volume,
-                            &self.sky_rules,
-                            &mut cursor,
-                            &mut rules_cursor,
-                            self.ch.sky_light,
-                            q,
-                            face,
-                            15,
-                        ) {
-                            sky_seeds.push((p, 15));
-                        }
-                    }
-                }
-            }
-        }
-        // Edited chunks kept from an earlier visit re-seed their emitters.
-        for y in 0..self.height_chunks() {
-            let c = IVec3::new(cx, y, cz);
-            if self.volume.chunk(c).is_some_and(|chunk| chunk.is_edited()) {
-                for i in 0..4096 {
-                    let p = c * EDGE + <Cube16 as quasar_voxel::ChunkLayout>::local(i).as_ivec3();
-                    let b = self.volume.get_with(&mut cursor, self.ch.block, p);
-                    for ((_, rules), seeds) in self.block_lights.iter().zip(&mut block_seeds) {
-                        let e = rules.emission_of(b);
-                        if e > 0 {
-                            seeds.push((p, e));
-                        }
-                    }
-                }
-            }
-        }
-        let mut changed = 0;
-        let mut dirty = Vec::new();
-        // `light`: `None` for sky light, else an index into `block_lights`.
-        let mut add = |world: &mut Self, light: Option<usize>, seeds: &[(IVec3, u8)]| {
-            if seeds.is_empty() {
-                return;
-            }
-            let (channel, rules) = match light {
-                None => (world.ch.sky_light, &world.sky_rules),
-                Some(i) => (world.block_lights[i].0, &world.block_lights[i].1),
-            };
-            let stats = world
-                .propagator
-                .add(&mut world.volume, channel, seeds, rules);
-            changed += stats.changed;
-            dirty.extend(stats.dirty);
         };
-        add(self, None, &sky_seeds);
-        for (i, seeds) in block_seeds.iter().enumerate() {
-            add(self, Some(i), seeds);
-        }
-        // Existing light in loaded neighbours floods into the new column,
-        // after the column's own light so only border cells that can still
-        // raise a cell across the face are seeded.
-        sky_seeds.clear();
-        block_seeds.iter_mut().for_each(Vec::clear);
-        for (face, dx, dz) in [
-            (Face::PosX, -1, 0),
-            (Face::NegX, 1, 0),
-            (Face::PosZ, 0, -1),
-            (Face::NegZ, 0, 1),
-        ] {
-            if !self.columns.contains(&(cx + dx, cz + dz)) {
-                continue;
-            }
-            for y in 0..top {
-                for i in 0..EDGE {
-                    // `q` is in the new column, `p` across the face from it.
-                    let q = match face {
-                        Face::PosX => IVec3::new(x0, y, z0 + i),
-                        Face::NegX => IVec3::new(x0 + EDGE - 1, y, z0 + i),
-                        Face::PosZ => IVec3::new(x0 + i, y, z0),
-                        _ => IVec3::new(x0 + i, y, z0 + EDGE - 1),
-                    };
-                    let p = q - face.normal();
-                    let block_channels = self
-                        .block_lights
-                        .iter()
-                        .zip(&mut block_seeds)
-                        .map(|((channel, rules), seeds)| (*channel, rules, seeds));
-                    for (channel, rules, seeds) in
-                        std::iter::once((self.ch.sky_light, &self.sky_rules, &mut sky_seeds))
-                            .chain(block_channels)
-                    {
-                        let level = self.volume.get_with(&mut cursor, channel, p);
-                        if level > 1
-                            && raises(
-                                &self.volume,
-                                rules,
-                                &mut cursor,
-                                &mut rules_cursor,
-                                channel,
-                                q,
-                                face,
-                                level,
-                            )
-                        {
-                            seeds.push((p, level));
-                        }
-                    }
-                }
-            }
-            for y in 0..self.height_chunks() {
-                self.dirty.insert((cx + dx, y, cz + dz));
-            }
-        }
-        add(self, None, &sky_seeds);
-        for (i, seeds) in block_seeds.iter().enumerate() {
-            add(self, Some(i), seeds);
-        }
-        self.stats.light_changes += changed as u64;
-        for c in dirty {
-            self.dirty.insert(key(c));
-        }
-        for y in 0..self.height_chunks() {
-            self.dirty.insert((cx, y, cz));
-        }
-    }
-
-    /// A chunk can be meshed once its four horizontal neighbours are loaded
-    /// (so border faces and light are final).
-    fn meshable(&self, c: (i32, i32, i32)) -> bool {
-        (0..self.height_chunks()).contains(&c.1)
-            && [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)]
-                .iter()
-                .all(|(dx, dz)| self.columns.contains(&(c.0 + dx, c.2 + dz)))
-    }
-
-    fn schedule_meshing(&mut self) {
-        if !self.meshing {
-            self.dirty.clear();
-            return;
-        }
-        let eye = self.player.eye();
-        // Many dirty chunks wait at the edge of the view for a neighbour;
-        // check each column once instead of five set lookups per chunk.
-        let mut drawable: FxHashMap<(i32, i32), bool> = FxHashMap::default();
-        let height = self.height_chunks();
-        let mut ready: Vec<(i64, (i32, i32, i32))> = self
-            .dirty
-            .iter()
-            .copied()
-            .filter(|c| {
-                (0..height).contains(&c.1)
-                    && *drawable
-                        .entry((c.0, c.2))
-                        .or_insert_with(|| self.draws_column(c.0, c.2))
-            })
-            .map(|c| {
-                let centre = (IVec3::new(c.0, c.1, c.2).as_vec3() + 0.5) * EDGE as f32;
-                ((centre - eye).length_squared() as i64, c)
-            })
-            .collect();
-        ready.sort();
-        let started = Instant::now();
-        for (distance, c) in ready.into_iter().take(96) {
-            self.dirty.remove(&c);
-            let coord = IVec3::new(c.0, c.1, c.2);
-            let opaque = &self.content.opaque;
-            let connectivity = chunk_connectivity(
-                &self.volume,
-                self.ch.block,
-                coord,
-                &|b: u16| opaque.get(b as usize).copied().unwrap_or(false),
-                &mut self.connectivity_scratch,
-            );
-            self.visibility.set(coord, connectivity);
-            let empty = self
-                .volume
-                .chunk(coord)
-                .is_none_or(|chunk| chunk.storage(self.ch.block).uniform() == Some(AIR));
-            if empty {
-                self.remesh.forget(c);
-                if self.meshed.remove(&c).is_some() {
-                    self.updates.remove.push(coord);
-                }
-                continue;
-            }
-            let mut job = MeshJob {
-                blocks: Snapshot::new(),
-                block_light: Snapshot::new(),
-                sky_light: Snapshot::new(),
-                showcase: None,
-            };
-            self.volume
-                .snapshot(self.ch.block, coord, 1, &mut job.blocks);
-            self.volume
-                .snapshot(self.ch.block_light, coord, 1, &mut job.block_light);
-            self.volume
-                .snapshot(self.ch.sky_light, coord, 1, &mut job.sky_light);
-            if let Some(ch) = self.ch.showcase {
-                let mut extra = ShowcaseJob {
-                    green_light: Snapshot::new(),
-                    blue_light: Snapshot::new(),
-                    level: Snapshot::new(),
-                    biome: Snapshot::new(),
-                };
-                let v = &self.volume;
-                v.snapshot(ch.green_light, coord, 1, &mut extra.green_light);
-                v.snapshot(ch.blue_light, coord, 1, &mut extra.blue_light);
-                v.snapshot(ch.level, coord, 1, &mut extra.level);
-                v.snapshot(ch.biome, coord, 1, &mut extra.biome);
-                job.showcase = Some(extra);
-            }
-            let content = self.content.clone();
-            self.revision += 1;
-            let priority = -(distance.min(i32::MAX as i64) as i32);
-            self.remesh
-                .request(&self.pool, c, self.revision, priority, move || {
-                    mesh_chunk(&content, &job)
-                })
-                .expect("mesh job");
-        }
-        self.timings.mesh_prepare_ms += started.elapsed().as_secs_f64() * 1e3;
-        if self.sync_meshing {
-            let started = Instant::now();
-            let done = self.remesh.wait_all();
-            self.timings.mesh_wait_ms += started.elapsed().as_secs_f64() * 1e3;
-            self.finish(done);
-        }
-    }
-
-    fn collect_meshes(&mut self) {
-        let done = self.remesh.poll();
-        self.finish(done);
-        self.stats.columns = self.columns.len();
-        self.stats.chunks = self.volume.chunk_count();
-        self.stats.meshed = self.meshed.len();
-        self.stats.pending_meshes = self.remesh.pending();
-        self.stats.quads = self.meshed.values().sum();
-    }
-
-    fn finish(&mut self, done: Vec<((i32, i32, i32), u64, MeshBuffers)>) {
-        for (c, _, mesh) in done {
-            self.stats.meshes_built += 1;
-            let coord = IVec3::new(c.0, c.1, c.2);
-            if mesh.is_empty() {
-                if self.meshed.remove(&c).is_some() {
-                    self.updates.remove.push(coord);
-                }
-            } else {
-                self.meshed.insert(c, mesh.quad_count());
-                self.updates.upload.push((coord, mesh));
+        for change in &result.changes {
+            let channel = usize::from(change.channel);
+            if channel == self.ch.block.index() || channel == showcase.level.index() {
+                self.wake_fluids(change.voxel);
             }
         }
     }
 
-    /// Forgets uploaded geometry and remeshes every loaded chunk (after the
-    /// renderer was recreated).
+    /// Finish everything in the tick it starts in (deterministic headless
+    /// runs), or let loading and meshing run in the background.
+    pub fn set_wait(&mut self, wait: bool) {
+        self.voxels.set_wait(wait);
+    }
+
+    /// Makes no geometry, for a server, which never draws.
+    pub fn without_geometry(mut self) -> Self {
+        self.reader = None;
+        self
+    }
+
+    /// Asks for all geometry again (after the renderer was recreated).
     pub fn request_full_remesh(&mut self) {
-        self.meshed.clear();
         self.updates = MeshUpdates::default();
-        for &(x, z) in &self.columns {
-            for y in 0..self.height_chunks() {
-                self.dirty.insert((x, y, z));
+        self.reader = Some(self.voxels.feed().subscribe());
+    }
+
+    /// Notes which chunks can be seen through, and keeps the geometry for
+    /// [`take_mesh_updates`](Self::take_mesh_updates).
+    fn collect(&mut self) {
+        let Some(reader) = &self.reader else {
+            return;
+        };
+        for (chunk, update) in reader.take() {
+            match update {
+                MeshUpdate::Show { connectivity, mesh } => {
+                    self.visibility.set(chunk, connectivity);
+                    match mesh {
+                        Some(mesh) => self.updates.upload.push((chunk, mesh)),
+                        None => self.updates.remove.push(chunk),
+                    }
+                }
+                MeshUpdate::Remove => {
+                    self.visibility.remove(chunk);
+                    self.updates.remove.push(chunk);
+                }
             }
         }
     }
 
     /// Takes the geometry changes since the last call.
     pub fn take_mesh_updates(&mut self) -> MeshUpdates {
+        self.collect();
         std::mem::take(&mut self.updates)
     }
 
     /// Blocks until every chunk around the player is generated, lit and
     /// meshed (initial load, screenshots, benchmarks).
     ///
-    /// Finished meshes pile up in [`take_mesh_updates`](Self::take_mesh_updates)
-    /// until something takes them. For a large view use
-    /// [`settle_with`](Self::settle_with) and upload (or drop) them as they
-    /// come: a 32-chunk MattMC-sized view holds about 4 GB of CPU-side quads
-    /// otherwise.
+    /// The geometry waits for [`take_mesh_updates`](Self::take_mesh_updates).
+    /// For a large view use [`settle_with`](Self::settle_with) and upload
+    /// (or drop) it as it comes: a 32-chunk MattMC-sized view holds about
+    /// 4 GB of CPU-side quads otherwise.
     pub fn settle(&mut self) {
         self.settle_with(|_| {});
     }
@@ -1322,32 +716,12 @@ impl BlockWorld {
     /// [`settle`](Self::settle), calling `each` after every round of
     /// meshing (for example to upload or drop the finished meshes).
     pub fn settle_with(&mut self, mut each: impl FnMut(&mut Self)) {
-        for _ in 0..10_000 {
-            self.stream_with(true);
-            self.schedule_meshing();
-            let started = Instant::now();
-            let done = self.remesh.wait_all();
-            self.timings.mesh_wait_ms += started.elapsed().as_secs_f64() * 1e3;
-            self.finish(done);
-            self.collect_meshes();
+        self.look_around();
+        loop {
+            let done = self.voxels.settle_step();
+            self.count();
             each(self);
-            let remaining = self.dirty.iter().any(|c| self.meshable(*c));
-            let missing = self.planner.plan(
-                EDGE as usize,
-                &[Viewer {
-                    position: self.player.position,
-                    forward: None,
-                    radius: self.view_radius,
-                    vertical: Some((0, 0)),
-                    keep_margin: 1,
-                }],
-                &self
-                    .columns
-                    .iter()
-                    .map(|&(x, z)| IVec3::new(x, 0, z))
-                    .collect::<Vec<_>>(),
-            );
-            if !remaining && missing.load.is_empty() && self.remesh.pending() == 0 {
+            if done {
                 break;
             }
         }
@@ -1360,6 +734,7 @@ impl BlockWorld {
         view_projection: Mat4,
         max_distance: f32,
     ) -> Option<Vec<IVec3>> {
+        self.collect();
         let eye = self.player.eye();
         let start = eye.floor().as_ivec3().div_euclid(IVec3::splat(EDGE));
         self.visibility.get(start)?;
@@ -1375,78 +750,16 @@ impl BlockWorld {
         Some(visible)
     }
 
-    /// Sky and block light recomputed from scratch over every loaded column
-    /// (a reference for tests of incremental lighting: column loads, edits).
-    #[doc(hidden)]
-    pub fn reference_light(&self) -> Volume<Cube16> {
-        let mut volume = self.volume.clone();
-        for c in volume.chunk_coords() {
-            if let Some(chunk) = volume.chunk_mut(c) {
-                chunk.fill(self.ch.sky_light, 0);
-                for (channel, _) in &self.block_lights {
-                    chunk.fill(*channel, 0);
-                }
-            }
-        }
-        let mut sky_seeds = Vec::new();
-        let mut block_seeds: Vec<Vec<(IVec3, u8)>> = vec![Vec::new(); self.block_lights.len()];
-        let mut cursor = Cursor::default();
-        for &(cx, cz) in &self.columns {
-            for z in cz * EDGE..(cz + 1) * EDGE {
-                for x in cx * EDGE..(cx + 1) * EDGE {
-                    sky_seeds.push((IVec3::new(x, self.top() - 1, z), 15));
-                    for y in 0..self.top() {
-                        let p = IVec3::new(x, y, z);
-                        let block = volume.get_with(&mut cursor, self.ch.block, p);
-                        for ((_, rules), seeds) in self.block_lights.iter().zip(&mut block_seeds) {
-                            let emitted = rules.emission_of(block);
-                            if emitted > 0 {
-                                seeds.push((p, emitted));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let mut propagator = Propagator::new(QueueDiscipline::BucketFifo);
-        propagator.add(&mut volume, self.ch.sky_light, &sky_seeds, &self.sky_rules);
-        for ((channel, rules), seeds) in self.block_lights.iter().zip(&block_seeds) {
-            propagator.add(&mut volume, *channel, seeds, rules);
-        }
-        volume
-    }
-
     /// Whether `cell` blocks movement (unloaded columns count as solid so
     /// nothing falls out of the world).
     pub fn is_solid(&self, cell: IVec3) -> bool {
         if !(0..self.top()).contains(&cell.y) {
             return cell.y < 0;
         }
-        if !self
-            .columns
-            .contains(&(cell.x.div_euclid(EDGE), cell.z.div_euclid(EDGE)))
-        {
+        if !self.voxels.is_loaded(cell) {
             return true;
         }
         self.solid_height(cell) > 0.0
-    }
-
-    /// Loaded column coordinates.
-    /// Whether chunk column `(x, z)` is loaded.
-    pub fn has_column(&self, x: i32, z: i32) -> bool {
-        self.columns.contains(&(x, z))
-    }
-
-    /// Whether chunk column `(x, z)` draws as chunks: it and its four
-    /// horizontal neighbours are loaded, so it can be meshed.
-    pub fn draws_column(&self, x: i32, z: i32) -> bool {
-        [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
-            .iter()
-            .all(|(dx, dz)| self.columns.contains(&(x + dx, z + dz)))
-    }
-
-    pub fn columns(&self) -> Vec<(i32, i32)> {
-        self.columns.iter().copied().collect()
     }
 
     /// Deterministic hash of the edited world, its light and the player.
@@ -1457,12 +770,16 @@ impl BlockWorld {
                 h = (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
             }
         };
-        for c in self.volume.edited_chunks() {
+        for c in self.voxels.volume().edited_chunks() {
             eat(&c.x.to_le_bytes());
             eat(&c.y.to_le_bytes());
             eat(&c.z.to_le_bytes());
-            if let Some(chunk) = self.volume.chunk(c) {
-                eat(&codec::encode_chunk(self.volume.schema(), chunk, true));
+            if let Some(chunk) = self.voxels.volume().chunk(c) {
+                eat(&codec::encode_chunk(
+                    self.voxels.volume().schema(),
+                    chunk,
+                    true,
+                ));
             }
         }
         for v in self.player.position.to_array() {
@@ -1473,83 +790,136 @@ impl BlockWorld {
     }
 }
 
-fn mesh_chunk(content: &Content, job: &MeshJob) -> MeshBuffers {
-    let mut out = MeshBuffers::new();
-    let bevel = |b: u16| {
-        if content.sculpted {
-            content.bevel.get(b as usize).copied().flatten()
-        } else {
-            None
-        }
-    };
-    if content.sculpted {
-        // Stone and ore: chamfered, chipped edges that follow the
-        // neighbourhood; everything else keeps its classic model below.
-        BevelExtractor::new(BevelOptions {
-            radius: 0.1,
-            seed: 0xb10c,
-            ..BevelOptions::default()
-        })
-        .extract(
-            BevelInput {
-                block_light: Some(&job.block_light),
-                sky_light: Some(&job.sky_light),
-                ..BevelInput::new(&job.blocks, &content.opaque)
-            },
-            &content.catalog,
-            bevel,
-            &mut out,
-        );
+/// Who the world loads around: the player.
+fn viewer(player: &Player, radius: i32) -> Viewer {
+    Viewer {
+        position: player.position,
+        forward: Some(player.forward()),
+        radius,
+        vertical: None,
+        keep_margin: 1,
     }
-    let input = |colour_light| CulledInput {
-        blocks: &job.blocks,
-        orientation: None,
-        block_light: Some(&job.block_light),
-        sky_light: Some(&job.sky_light),
-        colour_light,
-        opaque: &content.opaque,
+}
+
+/// What this game's world is made of: its blocks, terrain, light and look.
+pub fn setup(content: &Arc<Content>, shape: Shape, seed: u64) -> (VoxelSetup, Channels, Terrain) {
+    let mut setup = VoxelSetup::new(content.block_set()).with_light(Lighting(content.clone()));
+    let lights = setup.channels.block_light.clone();
+    let showcase = content.showcase.then(|| ShowcaseChannels {
+        green_light: lights[1],
+        blue_light: lights[2],
+        level: setup.schema.channel("level", StorageKind::Nibble, 0u8),
+        biome: setup
+            .schema
+            .coarse_channel("biome", StorageKind::Paletted, 0u8, 2),
+    });
+    let ch = Channels {
+        block: setup.channels.block,
+        orientation: setup.channels.orientation,
+        part: setup.channels.part,
+        block_light: lights[0],
+        sky_light: setup.channels.sky_light,
+        showcase,
     };
-    let Some(extra) = &job.showcase else {
-        CulledModelExtractor::default().extract(
-            input(None),
-            &CatalogModels {
+    let terrain = Terrain {
+        seed,
+        block: ch.block,
+        blocks: content.blocks,
+        shape,
+        showcase: showcase.map(|s| ShowcaseTerrain {
+            level: s.level,
+            biome: s.biome,
+        }),
+    };
+    let mesher = Mesher {
+        content: content.clone(),
+        showcase,
+    };
+    let setup = setup.with_source(terrain.clone()).with_mesher(mesher);
+    (setup, ch, terrain)
+}
+
+impl VoxelMesher for Mesher {
+    fn extra_channels(&self) -> Vec<ChannelId<u8>> {
+        self.showcase.map_or(Vec::new(), |s| vec![s.level, s.biome])
+    }
+
+    fn mesh(&self, blocks: &BlockSet, input: &MeshInput, out: &mut MeshBuffers) {
+        let content = &*self.content;
+        let bevel = |b: u16| {
+            if content.sculpted {
+                content.bevel.get(b as usize).copied().flatten()
+            } else {
+                None
+            }
+        };
+        if content.sculpted {
+            // Stone and ore: chamfered, chipped edges that follow the
+            // neighbourhood; everything else keeps its classic model below.
+            BevelExtractor::new(BevelOptions {
+                radius: 0.1,
+                seed: 0xb10c,
+                ..BevelOptions::default()
+            })
+            .extract(
+                BevelInput {
+                    block_light: input.block_light.first(),
+                    sky_light: input.sky_light.as_ref(),
+                    ..BevelInput::new(&input.blocks, &content.opaque)
+                },
+                &content.catalog,
+                bevel,
+                out,
+            );
+        }
+        let cells: CulledInput = input.culled(blocks);
+        let (faces, layers) = (
+            CatalogFaces(&content.catalog),
+            CatalogLayers(&content.catalog),
+        );
+        let ([red, green, blue], [level, biome], Some(sky)) =
+            (&input.block_light[..], &input.extra[..], &input.sky_light)
+        else {
+            let models = CatalogModels {
                 catalog: &content.catalog,
                 library: &content.library,
+            };
+            CulledModelExtractor::default().extract(
+                cells,
+                &models,
+                &faces,
+                &VertexShade::default(),
+                &layers,
+                |b| bevel(b).is_none(),
+                out,
+            );
+            return;
+        };
+        // The showcase: coloured fine shading, plant variants, biome tints
+        // and water surfaces.
+        CulledModelExtractor::default().extract(
+            cells,
+            &showcase::ShowcaseModels::new(content, biome),
+            &faces,
+            &VertexShade {
+                fine: true,
+                ..VertexShade::default()
             },
-            &CatalogFaces(&content.catalog),
-            &VertexShade::default(),
-            &CatalogLayers(&content.catalog),
-            |b| bevel(b).is_none(),
-            &mut out,
+            &layers,
+            |b| bevel(b).is_none() && !content.fluid[usize::from(b)],
+            out,
         );
-        return out;
-    };
-    // The showcase: coloured fine shading, plant variants, biome tints and
-    // water surfaces.
-    let colour = [&job.block_light, &extra.green_light, &extra.blue_light];
-    CulledModelExtractor::default().extract(
-        input(Some(colour)),
-        &showcase::ShowcaseModels::new(content, &extra.biome),
-        &CatalogFaces(&content.catalog),
-        &VertexShade {
-            fine: true,
-            ..VertexShade::default()
-        },
-        &CatalogLayers(&content.catalog),
-        |b| bevel(b).is_none() && !content.fluid[usize::from(b)],
-        &mut out,
-    );
-    showcase::mesh_fluids(
-        content,
-        showcase::FluidSnapshots {
-            blocks: &job.blocks,
-            level: &extra.level,
-            colour,
-            sky: &job.sky_light,
-        },
-        &mut out,
-    );
-    out
+        showcase::mesh_fluids(
+            content,
+            showcase::FluidSnapshots {
+                blocks: &input.blocks,
+                level,
+                colour: [red, green, blue],
+                sky,
+            },
+            out,
+        );
+    }
 }
 
 /// Scripted input for headless runs: walks a loop, digs, builds a small

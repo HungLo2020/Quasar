@@ -243,7 +243,7 @@ pub struct Voxels {
     propagator: Propagator,
     viewers: Vec<Viewer>,
     planner: StreamingPlanner,
-    /// The viewers' chunks when there was nothing left to load.
+    /// The viewers' cells when there was nothing left to load.
     settled: Option<Vec<(IVec3, i32)>>,
     columns: Columns,
     /// In the order asked for.
@@ -367,6 +367,11 @@ impl Voxels {
 
     pub fn config(&self) -> &VoxelsConfig {
         &self.config
+    }
+
+    /// Changes [`VoxelsConfig::wait`].
+    pub fn set_wait(&mut self, wait: bool) {
+        self.config.wait = wait;
     }
 
     /// The world's lowest cell and the first above its top.
@@ -768,16 +773,17 @@ impl Voxels {
 
     /// Whether everything around the viewers is loaded.
     pub fn is_settled(&self) -> bool {
-        self.loading.is_empty() && self.settled.as_ref() == Some(&self.viewer_chunks())
+        self.loading.is_empty() && self.settled.as_ref() == Some(&self.viewer_cells())
     }
 
-    fn viewer_chunks(&self) -> Vec<(IVec3, i32)> {
-        let chunk = |v: &Viewer| (v.position / EDGE as f32).floor().as_ivec3().with_y(0);
-        self.viewers.iter().map(|v| (chunk(v), v.radius)).collect()
+    /// The viewers' cells and how far they see.
+    fn viewer_cells(&self) -> Vec<(IVec3, i32)> {
+        let cell = |v: &Viewer| v.position.floor().as_ivec3().with_y(0);
+        self.viewers.iter().map(|v| (cell(v), v.radius)).collect()
     }
 
     fn plan(&mut self) -> StreamPlan {
-        let at = self.viewer_chunks();
+        let at = self.viewer_cells();
         if self.settled.as_ref() == Some(&at) {
             return StreamPlan::default();
         }
@@ -1317,15 +1323,21 @@ impl Voxels {
     /// [`settle`](Self::settle), calling `each` after every round, so that
     /// a reader can take the geometry before there is too much of it.
     pub fn settle_with(&mut self, mut each: impl FnMut(&mut Self)) {
-        let eye = self.viewers.first().map_or(Vec3::ZERO, |v| v.position);
         loop {
-            self.load_step(true);
-            let left = self.mesh_step(eye, true, false);
+            let done = self.settle_step();
             each(self);
-            if left == 0 && self.is_settled() {
+            if done {
                 break;
             }
         }
+    }
+
+    /// One round of [`settle`](Self::settle). Returns whether it was the
+    /// last one.
+    pub fn settle_step(&mut self) -> bool {
+        let eye = self.viewers.first().map_or(Vec3::ZERO, |v| v.position);
+        self.load_step(true);
+        self.mesh_step(eye, true, false) == 0 && self.is_settled()
     }
 
     /// The light of every loaded column worked out from nothing, to check

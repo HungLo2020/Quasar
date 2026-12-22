@@ -83,7 +83,7 @@ fn the_hut_is_made_by_editor_actions_and_stamps_into_the_world() {
     assert_eq!(hut.get([-1, 5, -1]), Some("log"));
 
     let mut world = BlockWorld::new(11, 2, 2);
-    world.sync_meshing = true;
+    world.set_wait(true);
     world.settle();
     let origin = IVec3::new(4, 40, 4);
     assert_eq!(world.stamp(&hut, origin).unwrap(), hut.len());
@@ -93,7 +93,7 @@ fn the_hut_is_made_by_editor_actions_and_stamps_into_the_world() {
         let at = origin + IVec3::from(cell);
         assert_eq!(
             catalog
-                .get(world.volume.get(world.ch.block, at))
+                .get(world.volume().get(world.ch.block, at))
                 .unwrap()
                 .name,
             name,
@@ -108,7 +108,7 @@ fn the_hut_is_made_by_editor_actions_and_stamps_into_the_world() {
     // The lamp lights the inside.
     assert!(
         world
-            .volume
+            .volume()
             .get(world.ch.block_light, origin + IVec3::new(2, 2, 2))
             > 10
     );
