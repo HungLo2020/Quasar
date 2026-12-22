@@ -18,7 +18,7 @@ use quasar_math::Vec3;
 use quasar_reflect::TypeRegistry;
 use quasar_render_graph::standard::{StandardRenderPlugin, VoxelDrawing};
 use quasar_runtime::prelude::*;
-use quasar_scene::{NoAssets, Scene};
+use quasar_scene::{DirAssets, Scene};
 use quasar_systems::voxel::{
     VoxelOutline, VoxelPlugin, VoxelSystems, VoxelTerrains, VoxelWorld, Voxels, load_now,
 };
@@ -64,12 +64,18 @@ impl VoxelBlocks {
 
     /// The game with its scene loaded.
     pub fn app(self) -> Result<App> {
-        let scene = Scene::from_text(MAIN).map_err(crate::err)?;
+        let text = match &self.settings.scene {
+            Some(file) => std::fs::read_to_string(file)
+                .map_err(|e| BlocksError::invalid(format!("{}: {e}", file.display())))?,
+            None => MAIN.into(),
+        };
+        let scene = Scene::from_text(&text).map_err(crate::err)?;
         let settings = self.settings.clone();
         let mut app = App::new();
         app.add_plugins(self);
         let world = app.world_mut();
-        quasar_scene::ecs::instantiate(world, &scene, &NoAssets).map_err(crate::err)?;
+        let assets = DirAssets(world.resource::<AssetRoot>().0.clone());
+        quasar_scene::ecs::instantiate(world, &scene, &assets).map_err(crate::err)?;
         apply(world, &settings)?;
         Ok(app)
     }
@@ -147,21 +153,25 @@ impl Plugin for VoxelBlocks {
     }
 }
 
-/// Changes the scene to what the command line asks for.
+/// Changes the scene to what the command line asks for, and leaves the rest
+/// as it is.
 fn apply(world: &mut World, settings: &Settings) -> Result<()> {
-    let shape = settings.shape();
+    let usual = Settings::default();
     for mut blocks in world.query::<&mut VoxelWorld>().iter_mut(world) {
-        blocks.terrain = if settings.tall {
-            "mountains"
-        } else {
-            "classic"
+        if settings.tall {
+            blocks.terrain = "mountains".into();
+            blocks.height = settings.shape().top() as u32;
         }
-        .into();
-        blocks.height = shape.top() as u32;
-        blocks.seed = settings.seed;
-        // The ones at the edge are loaded, but not drawn.
-        blocks.distance = settings.radius as u32 - 1;
-        blocks.far = settings.far_levels;
+        if settings.seed != usual.seed {
+            blocks.seed = settings.seed;
+        }
+        if settings.radius != usual.radius {
+            // The ones at the edge are loaded, but not drawn.
+            blocks.distance = settings.radius as u32 - 1;
+        }
+        if settings.far_levels != usual.far_levels {
+            blocks.far = settings.far_levels;
+        }
     }
     if settings.sculpted {
         // Morning mist settling at sea level, lamps glowing in it.

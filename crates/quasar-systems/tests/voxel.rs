@@ -184,3 +184,59 @@ fn a_tool_can_look_without_running_it() {
     assert!(game.voxels(world).has_column(62, 0));
     assert!(!game.voxels(world).has_column(0, 0));
 }
+
+/// What the editor and remote control ask about a block.
+#[cfg(feature = "voxel-tools")]
+#[test]
+fn tools_can_ask_about_a_block() {
+    use serde_json::json;
+    let mut game = game();
+    let app = &mut game.app;
+    let world = VoxelWorld {
+        distance: 2,
+        ..VoxelWorld::new("blocks.toml")
+    };
+    let world = app.world_mut().spawn(world).id();
+    app.world_mut().spawn(VoxelViewer::default());
+    app.run_ticks(2);
+    let mut ask = |args| inspect(app.world_mut(), &args);
+    let below = ask(json!({"origin": [3.5, 9.0, 4.5], "direction": [0, -1, 0]})).unwrap();
+    assert_eq!(below["cell"], json!([3, -1, 4]));
+    assert_eq!(below["block"], "grass");
+    assert_eq!(below["chunk"]["state"], "loaded");
+    assert_eq!(below["chunk"]["edited"], false);
+    let above = ask(json!({"cell": [3, 0, 4]})).unwrap();
+    assert_eq!(
+        (&above["block"], &above["light"]["sky"]),
+        (&json!("air"), &json!(15))
+    );
+    let up = json!({"origin": [3.5, 9.0, 4.5], "direction": [0, 1, 0]});
+    assert_eq!(ask(up).unwrap(), json!(null));
+    assert!(ask(json!({})).is_err());
+    assert!(ask(json!({"cell": [0, 0, 0], "node": "other"})).is_err());
+
+    // A tool can hand the entity blocks it made itself, and take them back.
+    let of = app.world().get::<VoxelWorld>(world).unwrap().clone();
+    let mut own = create(app.world(), &of).unwrap();
+    own.set(IVec3::new(3, 0, 4), "grass").unwrap();
+    lend(app.world_mut(), world, Ok(own));
+    app.run_ticks(1);
+    let mut ask = |args| inspect(app.world_mut(), &args);
+    assert_eq!(ask(json!({"cell": [3, 0, 4]})).unwrap()["block"], "grass");
+    let own = take_back(app.world_mut(), world).unwrap();
+    assert!(own.is_settled(), "it loaded around the viewer");
+    assert!(!has_same_blocks(
+        &of,
+        &VoxelWorld {
+            seed: 5,
+            ..of.clone()
+        }
+    ));
+    assert!(has_same_blocks(
+        &of,
+        &VoxelWorld {
+            distance: 5,
+            ..of.clone()
+        }
+    ));
+}

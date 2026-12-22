@@ -456,6 +456,7 @@ fn edits_are_undone_and_redone() {
             )
         }),
         Box::new(|v| v.sculpt(&brush(Mode::Smooth, 6.0), &[Vec3::new(2.0, 9.0, 2.0)], None)),
+        Box::new(|v| Ok(v.restore(IVec3::new(-3, -99, 0), IVec3::new(4, 99, 11)))),
         Box::new(|v| v.stamp(&hut.turned(1), IVec3::new(-12, 12, -3))),
         Box::new(move |v| {
             v.place(IVec3::new(-40, 25, 7), door, turn)
@@ -487,6 +488,11 @@ fn edits_are_undone_and_redone() {
         world.apply_changes(&undos[i]).unwrap();
     }
     check_light(&world, "after undoing everything");
+    world
+        .sculpt(&brush(Mode::Remove, 9.0), &[Vec3::ZERO], None)
+        .unwrap();
+    world.restore(IVec3::splat(-99), IVec3::splat(99));
+    assert!(world.changes().is_empty());
     // The turned door came along with the copy.
     let mut other = hills_of(world.blocks().as_ref().clone(), config(true));
     other.stamp(&hut.turned(1), IVec3::new(0, 24, 0)).unwrap();

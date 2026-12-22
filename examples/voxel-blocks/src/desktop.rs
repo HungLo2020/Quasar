@@ -29,6 +29,22 @@ pub fn run(settings: Settings, diagnostics: Diagnostics) -> Result<()> {
     .add_systems(Frame, window_keys)
     .insert_resource(Log(diagnostics))
     .add_systems(Shutdown, finished);
+    if let Some(address) = &settings.remote {
+        app.add_plugins((
+            quasar_tools::RemoteControlPlugin {
+                listen: Some(address.clone()),
+                stdio: false,
+            },
+            quasar_scene::remote::SceneRemotePlugin,
+        ));
+        // The editor sets this when it plays without a window.
+        if std::env::var_os("QUASAR_HEADLESS").is_some() {
+            return match quasar_runtime::run_headless(app, HeadlessRun::default()) {
+                0 => Ok(()),
+                code => Err(BlocksError::invalid(format!("the game ended with {code}"))),
+            };
+        }
+    }
     if settings.benchmark {
         // All of it is there before the first frame that counts.
         quasar_runtime::init_window_resources(&mut app);

@@ -605,6 +605,8 @@ pub struct WorkbenchView {
     scene_error: Option<String>,
     /// Monospace glyphs for the code editor and terminal.
     mono: Option<crate::mono::MonoFont>,
+    /// It draws a picture, not a window: nothing may be missing in it.
+    still: bool,
 }
 
 /// Longest side of a thumbnail texture.
@@ -653,6 +655,7 @@ impl WorkbenchView {
             pointer: None,
             scene_error: None,
             mono: None,
+            still: false,
         })
     }
 
@@ -827,6 +830,7 @@ impl WorkbenchView {
                 camera: crate::scene_view::camera_override(&view, target.size()),
                 world: &world,
                 ui: bench.ui_preview(),
+                wait: self.still,
             };
             // Without a game renderer the target only holds the solids,
             // drawn over the full grid, so the rest stays transparent.
@@ -838,6 +842,7 @@ impl WorkbenchView {
             if let Some(renderer) = layer.renderer.as_mut() {
                 commands.extend(renderer.render(gpu, target.target(), &frame)?);
                 bench.set_ui_view(renderer.ui());
+                bench.set_loading(renderer.is_loading());
             }
             if !solids.is_empty() {
                 let pass = match layer.solids.as_mut() {
@@ -1104,6 +1109,7 @@ pub fn render_workbench(
     bench.prepare(editor, rect, 1.0, &measure);
     let mut view = WorkbenchView::new(&gpu, Some(text)).map_err(|e| e.to_string())?;
     view.set_mono(mono);
+    view.still = true;
     view.set_content(&gpu, content).map_err(|e| e.to_string())?;
     let report = target
         .render(&gpu, |gpu, t| view.commands(gpu, t, bench, editor))

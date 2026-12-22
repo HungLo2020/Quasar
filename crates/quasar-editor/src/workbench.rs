@@ -265,7 +265,7 @@ impl RedrawGate {
             // frame after the input that caused it.
             self.pending = 2;
         }
-        if editor.state().play.mode == PlayMode::Playing {
+        if editor.state().play.mode == PlayMode::Playing || bench.loading.get() {
             self.pending = self.pending.max(1);
         }
         if self.pending > 0 {
@@ -469,6 +469,8 @@ pub struct Workbench {
     camera_preview: Option<CameraState>,
     ui_preview: Option<crate::ui_view::UiMove>,
     ui_view: std::cell::RefCell<crate::ui_view::UiView>,
+    /// The viewport is still loading what it shows.
+    loading: std::cell::Cell<bool>,
     hot: Option<GizmoHandle>,
     status: String,
     out: WorkbenchOutput,
@@ -606,6 +608,7 @@ impl Workbench {
             camera_preview: None,
             ui_preview: None,
             ui_view: Default::default(),
+            loading: Default::default(),
             hot: None,
             status: "ready".into(),
             out: WorkbenchOutput::default(),
@@ -1141,6 +1144,12 @@ impl Workbench {
     /// Where the game's on-screen UI was last drawn in the viewport.
     pub fn ui_view(&self) -> std::cell::Ref<'_, crate::ui_view::UiView> {
         self.ui_view.borrow()
+    }
+
+    /// Tells whether the viewport is still loading what it shows, so that
+    /// the window goes on drawing (hosts that draw it).
+    pub fn set_loading(&self, loading: bool) {
+        self.loading.set(loading);
     }
 
     /// Tells where the game's on-screen UI is (hosts that draw it).

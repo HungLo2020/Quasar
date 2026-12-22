@@ -769,6 +769,43 @@ impl Voxels {
         Ok(cells.len())
     }
 
+    /// Puts back the terrain in the box from `a` to `b`, both included, as
+    /// if nobody had ever built there. Returns how many cells changed.
+    pub fn restore(&mut self, a: IVec3, b: IVec3) -> usize {
+        let height = self.height();
+        let (mut min, mut max) = (a.min(b), a.max(b));
+        min.y = min.y.max(height.start);
+        max.y = max.y.min(height.end - 1);
+        let schema = self.volume.schema().clone();
+        let mut batch = EditBatch::new();
+        let mut changed = 0;
+        let edge = IVec3::splat(EDGE);
+        for chunk in box_cells(min.div_euclid(edge), max.div_euclid(edge)) {
+            let Some(now) = self.volume.chunk(chunk).filter(|c| c.is_edited()) else {
+                continue;
+            };
+            let terrain = self.volume.generate(chunk, 0);
+            let corner = chunk * EDGE;
+            for cell in box_cells(min.max(corner), max.min(corner + EDGE - 1)) {
+                let local = (cell - corner).as_uvec3();
+                let before = batch.len();
+                for (channel, def) in schema.channels().iter().enumerate() {
+                    let value = terrain.get_raw_local(&schema, channel, local);
+                    if !def.derived && now.get_raw_local(&schema, channel, local) != value {
+                        batch.ops.push(EditOp::Set {
+                            channel: channel as u16,
+                            voxel: cell,
+                            value,
+                        });
+                    }
+                }
+                changed += usize::from(batch.len() > before);
+            }
+        }
+        self.edit(&batch);
+        changed
+    }
+
     /// Takes out the blocks of more than one cell that reach into `cells`,
     /// so that no half of one stays behind.
     fn clear_larger(&self, batch: &mut EditBatch, cells: impl IntoIterator<Item = IVec3>) {

@@ -3887,6 +3887,7 @@ dependencies = [
  "quasar-tilemap",
  "quasar-tools",
  "quasar-ui",
+ "quasar-voxel",
  "quasar-voxel-world",
  "quasar-window",
  "serde",
@@ -4171,6 +4172,7 @@ dependencies = [
  "quasar-scene",
  "quasar-text",
  "quasar-tilemap",
+ "quasar-tools",
  "quasar-ui",
  "quasar-voxel",
  "quasar-voxel-mesh",
@@ -5556,6 +5558,7 @@ dependencies = [
  "quasar-sim",
  "quasar-systems",
  "quasar-test",
+ "quasar-tools",
  "quasar-ui",
  "quasar-voxel",
  "quasar-voxel-mesh",
@@ -5565,6 +5568,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "voxel-blocks-editor"
+version = "0.2.54"
+dependencies = [
+ "png 0.17.16",
+ "quasar",
+ "serde_json",
+ "tempfile",
+ "voxel-blocks",
 ]
 
 [[package]]

@@ -23,6 +23,7 @@ use quasar_runtime::{
 use quasar_runtime::{DeviceEvents, NativeEvent, NativeEvents};
 use quasar_scene::ecs::SceneId;
 use quasar_scene::{DirAssets, Scene};
+use quasar_tools::RemoteControl;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -257,6 +258,13 @@ impl PlayHost for GamePlay {
         self.with_app(|app| quasar_scene::ecs::capture(app.world_mut(), "play"))
     }
 
+    fn query(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        let request = serde_json::json!({"id": 0, "cmd": "query", "name": name, "args": args});
+        let answer =
+            self.with_app(|app| RemoteControl::handle_now(app.world_mut(), &request.to_string()))?;
+        result_of(&answer)
+    }
+
     fn stop(&mut self) {
         if self.app.is_some() {
             if let Err(e) = self.with_app(App::shutdown) {
@@ -405,6 +413,16 @@ struct Connection {
     next: u64,
 }
 
+/// The result in an answer of a game's remote control.
+fn result_of(answer: &str) -> Result<Value, String> {
+    let mut v: Value = serde_json::from_str(answer).map_err(|e| e.to_string())?;
+    if v["ok"] == Value::Bool(true) {
+        Ok(v["result"].take())
+    } else {
+        Err(v["error"].as_str().unwrap_or("request failed").to_owned())
+    }
+}
+
 impl Connection {
     fn call(&mut self, mut msg: Value) -> Result<Value, String> {
         use std::io::{BufRead, Write};
@@ -434,15 +452,7 @@ impl Connection {
         if answer.is_empty() {
             return Err("the play process closed the connection".into());
         }
-        let v: Value = serde_json::from_str(&answer).map_err(|e| format!("play process: {e}"))?;
-        if v["ok"] == Value::Bool(true) {
-            Ok(v["result"].clone())
-        } else {
-            Err(format!(
-                "play process: {}",
-                v["error"].as_str().unwrap_or("request failed")
-            ))
-        }
+        result_of(&answer).map_err(|e| format!("play process: {e}"))
     }
 
     fn query(&mut self, name: &str, args: Value) -> Result<Value, String> {
@@ -661,6 +671,10 @@ impl PlayHost for ProcessPlay {
 
     fn tick(&self) -> u64 {
         self.tick
+    }
+
+    fn query(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        self.conn()?.query(name, args.clone())
     }
 
     fn capture(&mut self) -> Result<Scene, String> {

@@ -136,6 +136,8 @@ impl Plugin for VoxelPlugin {
             .with_default::<VoxelViewer>()
             .register_component::<VoxelOutline>()
             .with_default::<VoxelOutline>();
+        #[cfg(feature = "voxel-tools")]
+        quasar_tools::RemoteExt::add_remote_query(app, "voxel.inspect", inspect);
     }
 }
 
@@ -221,21 +223,155 @@ struct Started {
 impl Started {
     /// Whether `now` asks for another world, and not just another look.
     fn is_other(&self, now: &VoxelWorld) -> bool {
-        let made_of = |w: &VoxelWorld| {
-            let VoxelWorld {
-                blocks,
-                terrain,
-                seed,
-                changes,
-                bottom,
-                height,
-                sky,
-                ..
-            } = w.clone();
-            (blocks, terrain, seed, changes, bottom, height, sky)
-        };
-        made_of(&self.from) != made_of(now)
+        !has_same_blocks(&self.from, now) || self.from.changes != now.changes
     }
+}
+
+/// Whether two [`VoxelWorld`]s have the same ground made of the same
+/// blocks. What was built in them and how they look may differ.
+pub fn has_same_blocks(a: &VoxelWorld, b: &VoxelWorld) -> bool {
+    let made_of = |w: &VoxelWorld| {
+        let VoxelWorld {
+            blocks,
+            terrain,
+            seed,
+            bottom,
+            height,
+            sky,
+            ..
+        } = w.clone();
+        (blocks, terrain, seed, bottom, height, sky)
+    };
+    made_of(a) == made_of(b)
+}
+
+/// Makes the blocks of a [`VoxelWorld`] without an entity for them, for
+/// tools: with the terrains and the asset folder that `world` has.
+pub fn create(world: &World, of: &VoxelWorld) -> Result<Voxels, String> {
+    let (Some(root), Some(terrains)) = (
+        world.get_resource::<AssetRoot>(),
+        world.get_resource::<VoxelTerrains>(),
+    ) else {
+        return Err("the game has no VoxelPlugin".into());
+    };
+    start(of, &root.0, terrains, world.get_resource(), false)
+}
+
+/// Gives an entity with a [`VoxelWorld`] blocks that were made elsewhere
+/// (or why there are none), instead of its own. They take part in the next
+/// `Extract` as if [`VoxelPlugin`] had started them.
+/// [`take_back`] returns them.
+pub fn lend(world: &mut World, entity: Entity, voxels: Result<Voxels, String>) {
+    let Some(from) = world.get::<VoxelWorld>(entity).cloned() else {
+        return;
+    };
+    let mut entity = world.entity_mut(entity);
+    entity.insert(Started {
+        from,
+        blocks: None,
+        looked: Instant::now(),
+    });
+    match voxels {
+        Ok(voxels) => entity.insert(voxels).remove::<VoxelProblem>(),
+        Err(e) => entity.insert(VoxelProblem(e)).remove::<Voxels>(),
+    };
+}
+
+/// Takes the blocks that [`lend`] gave away.
+pub fn take_back(world: &mut World, entity: Entity) -> Option<Voxels> {
+    let mut entity = world.get_entity_mut(entity).ok()?;
+    entity.remove::<Started>();
+    entity.take::<Voxels>()
+}
+
+/// What a tool wants to know about one cell of a block world, as JSON. As
+/// the remote query `voxel.inspect` (feature `voxel-tools`) it works in any
+/// running game.
+///
+/// `args` has a `cell`, or a ray from `origin` along `direction` for the
+/// block it hits; and the `node` of the world when there are several.
+#[cfg(feature = "voxel-tools")]
+pub fn inspect(world: &mut World, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let node = args.get("node").and_then(serde_json::Value::as_str);
+    let mut found = world.query::<(
+        Entity,
+        &Voxels,
+        &GlobalTransform,
+        Option<&quasar_scene::ecs::SceneId>,
+    )>();
+    let mut worlds = found
+        .iter(world)
+        .filter(|(.., id)| node.is_none_or(|n| id.is_some_and(|i| i.0 == n)));
+    let (_, voxels, at, _) = worlds
+        .next()
+        .ok_or("there is no such block world running")?;
+    if worlds.next().is_some() {
+        return Err("there are several block worlds: name the 'node' of one".into());
+    }
+    inspect_in(voxels, &at.0, args)
+}
+
+/// [`inspect`] for one block world that is at `at`.
+#[cfg(feature = "voxel-tools")]
+pub fn inspect_in(
+    voxels: &Voxels,
+    at: &Affine3A,
+    args: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let cell = match args.get("cell") {
+        Some(cell) => {
+            let cell = serde_json::from_value::<[i32; 3]>(cell.clone());
+            IVec3::from(cell.map_err(|_| "'cell' must be [x, y, z] integers")?)
+        }
+        None => {
+            let mut ray = [Vec3::ZERO; 2];
+            for (value, key) in ray.iter_mut().zip(["origin", "direction"]) {
+                let numbers = args.get(key).cloned().unwrap_or_default();
+                let numbers = serde_json::from_value::<[f32; 3]>(numbers)
+                    .ok()
+                    .ok_or("give a 'cell', or 'origin' and 'direction' [x, y, z]")?;
+                *value = numbers.into();
+            }
+            let back = at.inverse();
+            let (from, along) = (
+                back.transform_point3(ray[0]),
+                back.transform_vector3(ray[1]),
+            );
+            match voxels.raycast(from, along, 4096.0, |_| true) {
+                Some(hit) => hit.voxel,
+                None => return Ok(serde_json::Value::Null),
+            }
+        }
+    };
+    let chunk = cell.div_euclid(IVec3::splat(EDGE));
+    let light = voxels.light(cell);
+    let def = voxels.blocks().catalog.get(voxels.block(cell));
+    let anchor =
+        voxels
+            .blocks()
+            .catalog
+            .anchor_of(voxels.volume(), voxels.channels().blocks(), cell);
+    let stats = voxels.stats();
+    let data = voxels.volume().chunk(chunk);
+    Ok(json!({
+        "cell": cell.to_array(),
+        "block": voxels.name(cell),
+        "turn": voxels.orientation(cell).0,
+        "anchor": anchor.map(|a| a.to_array()),
+        "solid": def.is_some_and(|d| d.collision),
+        "light": {"block": light.block, "color": light.color, "sky": light.sky},
+        "chunk": {
+            "at": chunk.to_array(),
+            "state": match voxels.chunk_state(chunk) {
+                ChunkState::NotLoaded => "not loaded",
+                ChunkState::Loading => "loading",
+                ChunkState::Loaded => "loaded",
+            },
+            "edited": data.is_some_and(Chunk::is_edited),
+        },
+        "world": {"columns": stats.columns, "chunks": stats.chunks, "waiting": stats.pending_meshes},
+    }))
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {

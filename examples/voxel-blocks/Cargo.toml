@@ -12,9 +12,12 @@ desktop = [
   "dep:quasar-window",
   "dep:quasar-app",
   "dep:quasar-profile",
+  "dep:quasar-tools",
   "quasar-app/desktop",
   "quasar-runtime/desktop",
   "quasar-render-graph/window",
+  "quasar-scene/tools",
+  "quasar-systems/voxel-tools",
   "quasar-window/diagnostics",
 ]
 
@@ -37,6 +40,7 @@ quasar-reflect.workspace = true
 quasar-render-graph = { workspace = true, features = ["standard", "voxel"] }
 quasar-scene = { workspace = true, features = ["ecs"] }
 quasar-systems = { workspace = true, features = ["voxel"] }
+quasar-tools = { workspace = true, optional = true }
 quasar-voxel = { workspace = true, features = ["jobs"] }
 quasar-voxel-mesh = { workspace = true, features = ["jobs"] }
 quasar-voxel-view.workspace = true
