@@ -14,12 +14,17 @@ fn editor(dir: &Path) -> Editor {
         .insert("Mesh".into(), json!({"shape": "cube", "color": [1.0, 1.0]}));
     let mut e = Editor::new(Scene::new("level"), Arc::new(s), dir).unwrap();
     let at = |x: f64| json!({"translation": [x, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]});
+    let big = |x: f64| {
+        let mut place = at(x);
+        place["scale"] = json!([2.0, 1.0, 1.0]);
+        place
+    };
     // A crate with a lid, and a group that holds two posts.
     for (id, parent, components) in [
         (
             "crate",
             None,
-            json!({"Transform": at(3.0), "Mesh": {"shape": "cube", "color": [1.0, 1.0]}}),
+            json!({"Transform": big(3.0), "Mesh": {"shape": "cube", "color": [1.0, 1.0]}}),
         ),
         (
             "lid",
@@ -80,6 +85,11 @@ fn a_node_becomes_a_prefab_where_it_is() {
         prefab.get("crate:Transform.translation"),
         Some(&json!([0.0, 0.0, 0.0]))
     );
+    // Its size is the prefab's, so that the next one is as big.
+    let size = json!([2.0, 1.0, 1.0]);
+    assert_eq!(prefab.get("crate:Transform.scale"), Some(&size));
+    let one = json!([1.0, 1.0, 1.0]);
+    assert_eq!(e.scene().get("crate:Transform.scale"), Some(&one));
     // One step back brings the nodes back.
     run(&mut e, "undo", json!({}));
     assert_eq!(e.scene().nodes, before.nodes);

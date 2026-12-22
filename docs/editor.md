@@ -357,6 +357,9 @@ an empty scene, and says what is wrong; the file is not touched.
 - Hidden and locked nodes have an icon at the end of their row; click it to
   show or unlock them.
 
+A character is a node that collides and walks, with a plain **body** in it. To
+give it a model, delete the body and drop the model on the character's row.
+
 The Add list is only a start. What it adds is a node with ordinary components
 and stays as it is, and you can change or remove any of them.
 
@@ -383,6 +386,8 @@ for what the scene file leaves out.
 - **Files**: the folder button lists the files that fit the field, with a
   search. You can also drop a file from the Assets panel on the field.
 - **Reset**: the arrow at the end of a changed field puts the default back.
+- **Scale**: with the link button on, changing one number changes the others as
+  much. It starts on for models and prefabs, and off for the rest.
 - **Several nodes**: a change goes to all selected nodes that have the
   component. Moving one up moves all up and leaves them where they are
   sideways.
@@ -683,7 +688,7 @@ agent alike:
 
 | Action | What it does |
 |---|---|
-| `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, a picture (`.png`) a `Sprite` one unit tall in its own proportions (or as `pixels_per_unit` in `quasar.toml` says), a sprite sheet (`.sprites.json`) a `Sprite` with an `Animation`, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a sound a `Sound`, a material (`.material.json`) a ball made of it, a scene a prefab instance |
+| `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, with an `Animation` when it has clips, and the answer says how big it is (`size`); a picture (`.png`) a `Sprite` one unit tall in its own proportions (or as `pixels_per_unit` in `quasar.toml` says), a sprite sheet (`.sprites.json`) a `Sprite` with an `Animation`, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a sound a `Sound`, a material (`.material.json`) a ball made of it, a scene a prefab instance |
 | `asset.references {path}` | every component field, instance and override in the open scene and in the project's other scene files that names `path` (or a file inside the folder `path`), as an asset reference or as plain text (`Mesh.texture`) |
 | `asset.clips {path}` | the clips in a model or [sprite sheet](components.md#sprite-sheets), and how long each is |
 | `asset.sheet {path, width, height, margin?, spacing?}` | makes a sprite sheet of a picture: writes a `.sprites.json` beside it, with the size of a frame and one clip of all frames |

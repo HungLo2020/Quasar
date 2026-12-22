@@ -149,7 +149,8 @@ physical pixels: `update` takes a viewport `Rect`, a DPI `scale` and safe-area
   `focus(Some(id))` or `set_modal(Some(id))` set the initial focus explicitly.
 - After rebuilding a screen into a new `Ui`, `carry_from(&old)` keeps focus,
   caret, unsubmitted text, held buttons, drags and the open list of the same nodes
-  (same key from `set_key`, or same ID, kind and place).
+  (same key from `set_key`, or same ID, kind and place). `carry_scroll(&old)`,
+  before the first `layout`, keeps the scroll of panels with the same key.
 - Modal roots/children trap focus: nodes outside the modal subtree are not in
   `focus_order` and do not receive pointer or keyboard input.
 - `UiFrame::consumed`, `consumed_pointer`, `consumed_keyboard` and
