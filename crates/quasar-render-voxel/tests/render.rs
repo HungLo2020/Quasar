@@ -1686,3 +1686,64 @@ fn a_billion_voxels_out_looks_like_the_middle() {
         assert!(other < 12, "{far}: {other} pixels are different");
     }
 }
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn grids_have_looks_of_their_own() {
+    let gpu = Gpu::headless().unwrap();
+    let mut b = blocks();
+    for i in 0..4096 {
+        let at = IVec3::new(i % 16, i / 16 % 16, i / 256);
+        if at.cmpge(IVec3::splat(6)).all() && at.cmplt(IVec3::splat(10)).all() {
+            b.volume.set(b.block, at, 3);
+        }
+    }
+    let mesh = greedy_mesh(&b, IVec3::ZERO);
+    let mut renderer =
+        VoxelRenderer::new(&gpu, materials(&gpu), VoxelRendererConfig::default()).unwrap();
+    let place = |x: f64| GridTransform::new(DVec3::new(x, 0.0, 0.0), DQuat::IDENTITY);
+    let grids = [GridId(5), GridId(9)];
+    for (grid, x) in grids.into_iter().zip([-5.0, 5.0]) {
+        renderer.set_grid(grid, place(x), 1.0);
+        // The second one also far from its first cell, where nobody looks.
+        for origin in [IVec3::ZERO, IVec3::new(1 << 20, 0, 0)] {
+            let key = ChunkKey::new(grid, origin / 16);
+            let at = ChunkPlacement::new(origin);
+            renderer.upload(&gpu, key, at, &mesh).unwrap();
+        }
+    }
+    let shading = VoxelShading {
+        voxel_light: true,
+        ..unlit()
+    };
+    let cam = camera(DVec3::new(8.0, 8.0, -12.0), DVec3::splat(8.0));
+    let look = |renderer: &mut VoxelRenderer| {
+        let options = VoxelPassOptions::default();
+        let (image, _) = render(&gpu, renderer, &cam, &shading, &options, &[]);
+        // Left and right in the picture, whichever grid that is.
+        let mut green = [16, 48].map(|x| pixel(&image, x, 32)[1]);
+        green.sort_unstable();
+        green
+    };
+    // The mesh has no light: this is `min_light`.
+    const DARK: u8 = 15;
+    assert_eq!(look(&mut renderer), [DARK, DARK]);
+    let bright = GridLook {
+        min_light: 1.0,
+        ao_strength: 0.0,
+        ..GridLook::default()
+    };
+    renderer.set_grid_look(grids[1], Some(bright));
+    assert_eq!(look(&mut renderer), [DARK, 255]);
+    renderer.set_grid_look(grids[1], None);
+    assert_eq!(look(&mut renderer), [DARK, DARK]);
+    // A new grid in the place of one that went looks like the pass.
+    renderer.set_grid_look(grids[1], Some(bright));
+    renderer.remove_grid(grids[1]);
+    assert_eq!(look(&mut renderer), [0, DARK]);
+    renderer.set_grid(GridId(11), place(5.0), 1.0);
+    let key = ChunkKey::new(GridId(11), IVec3::ZERO);
+    let at = ChunkPlacement::new(IVec3::ZERO);
+    renderer.upload(&gpu, key, at, &mesh).unwrap();
+    assert_eq!(look(&mut renderer), [DARK, DARK]);
+}

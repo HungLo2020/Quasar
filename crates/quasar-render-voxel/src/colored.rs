@@ -38,7 +38,7 @@ fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
         hue = light.rgb / block;
     }
     // Coloured where the block light outshines the sky.
-    let weight = clamp((block - light.a * frame.shading.z) * 3.0, 0.0, 1.0);
+    let weight = clamp((block - light.a * grid_look(out.grid).y) * 3.0, 0.0, 1.0);
     let tint = unpack_tint(geometry[base + 23u]);
     out.tint = vec4<f32>(tint.rgb * mix(vec3<f32>(1.0), hue, weight), tint.a);
     out.custom = light;

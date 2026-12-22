@@ -16,7 +16,8 @@ visibility, streaming and rendering live in `quasar-voxel-mesh`,
   dense, nibble-packed or sparse.
 * **Volumes and grids:** deterministic chunk maps with procedural
   `VoxelSource`s and edit deltas; `Grid`s place volumes in the world
-  with `f64` transforms; a `Scene` holds many grids.
+  with `f64` transforms; a `Scene` holds many grids, and a `GridIndex` finds
+  those along a ray or in a box.
 * **Block catalogs:** multi-cell, 24-orientation blocks with per-face
   shapes and mount points.
 * **Edits:** ordered `EditBatch`es with density brushes, change events

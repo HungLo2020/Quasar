@@ -5,12 +5,15 @@
 //! ship) has its own origin while the scene spans any distance. Render code
 //! rebases grid transforms to the camera in `f64` before converting to `f32`.
 use crate::chunk::ChannelId;
+use crate::index::{GridIndex, moved_bounds};
 use crate::layout::ChunkLayout;
 use crate::query::{RayHit, TieBreak};
 use crate::storage::Value;
 use crate::volume::Volume;
 use quasar_math::{DMat4, DQuat, DVec3, IVec3, Vec3};
 use std::any::Any;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
 /// Stable identifier of a grid in a scene.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -129,20 +132,8 @@ impl<L: ChunkLayout> Grid<L> {
     /// World-space AABB of loaded chunks.
     pub fn world_bounds(&self) -> Option<(DVec3, DVec3)> {
         let (lo, hi) = self.voxel_bounds()?;
-        let (lo, hi) = (lo.as_dvec3(), (hi + IVec3::ONE).as_dvec3());
-        let mut min = DVec3::splat(f64::INFINITY);
-        let mut max = DVec3::splat(f64::NEG_INFINITY);
-        for i in 0..8 {
-            let corner = DVec3::new(
-                if i & 1 == 0 { lo.x } else { hi.x },
-                if i & 2 == 0 { lo.y } else { hi.y },
-                if i & 4 == 0 { lo.z } else { hi.z },
-            );
-            let w = self.voxel_to_world(corner);
-            min = min.min(w);
-            max = max.max(w);
-        }
-        Some((min, max))
+        let cells = (lo.as_dvec3(), (hi + IVec3::ONE).as_dvec3());
+        Some(moved_bounds(cells, |corner| self.voxel_to_world(corner)))
     }
     /// Moves `cells` into a new grid with the same transform, cell size and
     /// kind (used after [`crate::split_check`]).
@@ -252,45 +243,28 @@ pub struct SceneHit {
     pub distance: f64,
 }
 
-fn ray_aabb(origin: DVec3, dir: DVec3, min: DVec3, max: DVec3, max_distance: f64) -> Option<f64> {
-    let mut t0 = 0.0f64;
-    let mut t1 = max_distance;
-    for axis in 0..3 {
-        if dir[axis].abs() < 1e-15 {
-            if origin[axis] < min[axis] || origin[axis] > max[axis] {
-                return None;
-            }
-            continue;
-        }
-        let inv = 1.0 / dir[axis];
-        let (mut a, mut b) = (
-            (min[axis] - origin[axis]) * inv,
-            (max[axis] - origin[axis]) * inv,
-        );
-        if a > b {
-            std::mem::swap(&mut a, &mut b);
-        }
-        t0 = t0.max(a);
-        t1 = t1.min(b);
-        if t0 > t1 {
-            return None;
-        }
-    }
-    Some(t0)
-}
-
-/// Many grids of any chunk layout.
+/// Many grids of any chunk layout. Rays and boxes only look at the grids
+/// that they reach, however many there are.
 #[derive(Default)]
 pub struct Scene {
-    grids: Vec<Box<dyn SceneGrid>>,
+    grids: BTreeMap<GridId, Box<dyn SceneGrid>>,
+    index: RwLock<SceneIndex>,
     next_id: u64,
+}
+
+/// Where the grids of a [`Scene`] are.
+#[derive(Default)]
+struct SceneIndex {
+    boxes: GridIndex<GridId>,
+    /// Grids that may have moved or changed.
+    stale: BTreeSet<GridId>,
 }
 
 impl Scene {
     pub fn new() -> Self {
         Self {
-            grids: Vec::new(),
             next_id: 1,
+            ..Self::default()
         }
     }
     /// A fresh, never-reused grid ID.
@@ -300,18 +274,42 @@ impl Scene {
         self.next_id += 1;
         id
     }
+    fn index_mut(&mut self) -> &mut SceneIndex {
+        self.index.get_mut().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// The index, with every grid where it is now.
+    fn index(&self) -> RwLockReadGuard<'_, SceneIndex> {
+        let read = || self.index.read().unwrap_or_else(PoisonError::into_inner);
+        let index = read();
+        if index.stale.is_empty() {
+            return index;
+        }
+        drop(index);
+        let mut index = self.index.write().unwrap_or_else(PoisonError::into_inner);
+        for id in std::mem::take(&mut index.stale) {
+            let bounds = self.grids.get(&id).and_then(|g| g.world_bounds());
+            index.boxes.set(id, bounds);
+        }
+        drop(index);
+        // Only `&mut self` makes any of them stale again.
+        read()
+    }
+    /// Adds a grid, in place of one with the same ID.
     pub fn insert(&mut self, grid: Box<dyn SceneGrid>) {
-        self.next_id = self.next_id.max(grid.id().0 + 1);
-        self.grids.push(grid);
-        self.grids.sort_by_key(|g| g.id());
+        let id = grid.id();
+        self.next_id = self.next_id.max(id.0 + 1);
+        self.grids.insert(id, grid);
+        self.index_mut().stale.insert(id);
     }
     pub fn remove(&mut self, id: GridId) -> Option<Box<dyn SceneGrid>> {
-        let index = self.grids.iter().position(|g| g.id() == id)?;
-        Some(self.grids.remove(index))
+        let index = self.index_mut();
+        index.stale.remove(&id);
+        index.boxes.remove(id);
+        self.grids.remove(&id)
     }
     /// Grids in ID order.
     pub fn grids(&self) -> impl Iterator<Item = &dyn SceneGrid> {
-        self.grids.iter().map(|g| g.as_ref())
+        self.grids.values().map(|g| g.as_ref())
     }
     pub fn len(&self) -> usize {
         self.grids.len()
@@ -320,45 +318,26 @@ impl Scene {
         self.grids.is_empty()
     }
     pub fn get<G: SceneGrid>(&self, id: GridId) -> Option<&G> {
-        self.grids
-            .iter()
-            .find(|g| g.id() == id)?
-            .as_any()
-            .downcast_ref()
+        self.grids.get(&id)?.as_any().downcast_ref()
     }
     pub fn get_mut<G: SceneGrid>(&mut self, id: GridId) -> Option<&mut G> {
-        self.grids
-            .iter_mut()
-            .find(|g| g.id() == id)?
-            .as_any_mut()
-            .downcast_mut()
+        self.index_mut().stale.insert(id);
+        self.grids.get_mut(&id)?.as_any_mut().downcast_mut()
     }
     /// Grids whose world bounds overlap the box.
     pub fn grids_in_box(&self, min: DVec3, max: DVec3) -> Vec<GridId> {
-        self.grids
-            .iter()
-            .filter(|g| {
-                g.world_bounds()
-                    .is_some_and(|(lo, hi)| lo.cmple(max).all() && hi.cmpge(min).all())
-            })
-            .map(|g| g.id())
-            .collect()
+        self.index().boxes.in_box(min, max)
     }
     /// Nearest hit across all grids; ties keep the lower grid ID.
     pub fn raycast(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<SceneHit> {
         let dir = direction.normalize_or_zero();
-        if dir == DVec3::ZERO {
-            return None;
-        }
         let mut best: Option<SceneHit> = None;
-        for grid in &self.grids {
-            let Some((min, max)) = grid.world_bounds() else {
-                continue;
-            };
+        for (enter, id) in self.index().boxes.along_ray(origin, dir, max_distance) {
             let limit = best.map_or(max_distance, |b| b.distance);
-            let Some(enter) = ray_aabb(origin, dir, min, max, limit) else {
-                continue;
-            };
+            if enter > limit {
+                break;
+            }
+            let grid = &self.grids[&id];
             let t = grid.transform();
             let cell = grid.cell_size();
             let local_origin = t.rotation.inverse() * (origin + dir * enter - t.position) / cell;
@@ -368,9 +347,11 @@ impl Scene {
                 grid.raycast_voxels(local_origin.as_vec3(), local_dir.as_vec3(), remaining)
             {
                 let distance = enter + f64::from(hit.t) * cell;
-                if best.is_none_or(|b| distance < b.distance) {
+                let nearer =
+                    |b: SceneHit| distance < b.distance || distance == b.distance && id < b.grid;
+                if best.is_none_or(nearer) {
                     best = Some(SceneHit {
-                        grid: grid.id(),
+                        grid: id,
                         hit,
                         world_point: origin + dir * distance,
                         distance,
@@ -449,6 +430,14 @@ mod tests {
         assert!(scene.get::<SolidGrid<Cube16, u16>>(GridId(2)).is_some());
         assert!(scene.get::<DensityGrid<Cube32>>(GridId(2)).is_none());
         assert_eq!(scene.allocate_id(), GridId(3));
+        // It is found where it went, also when a ray came by before.
+        let near = scene.get_mut::<SolidGrid<Cube16, u16>>(GridId(1)).unwrap();
+        near.grid.transform.position.y = 500.0;
+        let up = DVec3::new(0.0, 500.5, 0.5);
+        assert_eq!(scene.raycast(up, DVec3::X, 100.0).unwrap().grid, GridId(1));
+        let hit = scene.raycast(DVec3::new(0.0, 0.5, 0.5), DVec3::X, 100.0);
+        assert_eq!(hit.unwrap().grid, GridId(2));
         assert!(scene.remove(GridId(1)).is_some());
+        assert!(scene.raycast(up, DVec3::X, 100.0).is_none());
     }
 }
