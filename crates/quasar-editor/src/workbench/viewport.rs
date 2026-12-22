@@ -148,30 +148,36 @@ impl Workbench {
 
     /// What the viewport draws over the scene: outlines, marks, the gizmo
     /// and the gesture in progress.
-    pub fn overlay(
+    pub fn overlay_paint(
         &self,
         editor: &Editor,
         view: &ViewCamera,
         world: &BTreeMap<String, Xform>,
     ) -> Vec<ViewPaint> {
-        let mut out = view::overlay(editor, view, world, self.hot, self.drawn.get());
+        let mut out = crate::outlines::paint(editor, view, world);
+        let bare = self.bare(view, world);
+        out.extend(Marks::new(editor, view, &bare, self.drawn.get()).paint());
+        if view.mode == ViewMode::TwoD {
+            let selection = &editor.state().selection;
+            let scene = editor.live_scene().unwrap_or(editor.scene());
+            out.extend(crate::flat::ranges(scene, view, world, selection));
+            let over = self.over.as_deref().filter(|_| self.drag.is_none());
+            let flat = self.flat_view.borrow();
+            out.extend(flat.paint(view, selection, over, self.sizes(editor)));
+        }
+        if let Some(gizmo) = self.gizmo(editor, view, world) {
+            out.extend(gizmo.paint(view, self.hot));
+        }
         if let (Some(action), Some(p)) = (&self.preview, self.last_pointer) {
             out.extend(marks::readout(action, [p.x, p.y]));
         }
-        if let Some(Drag::Box { start, to, .. }) = &self.drag {
-            let min = [start[0].min(to[0]), start[1].min(to[1])];
-            let max = [start[0].max(to[0]), start[1].max(to[1])];
-            let [r, g, b, _] = view::MARKER;
-            out.push(ViewPaint::Rect {
-                min,
-                max,
-                color: [r, g, b, 40],
-            });
-            out.push(ViewPaint::Polyline {
-                points: vec![min, [max[0], min[1]], max, [min[0], max[1]], min],
-                width: 1.0,
-                color: view::MARKER,
-            });
+        let band = match (&self.drag, self.band) {
+            (Some(Drag::Box { start, to, .. }), _) => Some((*start, *to)),
+            (Some(Drag::Band { start, .. }), Some(to)) => Some((*start, to)),
+            _ => None,
+        };
+        if let Some((start, to)) = band {
+            out.extend(crate::flat::band(start, to));
         }
         out
     }

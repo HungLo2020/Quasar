@@ -71,6 +71,9 @@ pub fn paint(
         if let Some(joint) = node.components.get("Joint") {
             draw(joint_lines(joint, x), JOINT, x);
         }
+        if view.mode == crate::ViewMode::TwoD {
+            continue; // The 2D view draws the frames and circles itself.
+        }
         // These don't grow with the node.
         let place = Xform {
             scale: [1.0; 3],

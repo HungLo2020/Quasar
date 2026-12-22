@@ -13,12 +13,13 @@
 //! show live), runs the game's `Extract` systems and composes the snapshot
 //! with a [`CameraOverride`] for the editor camera.
 use crate::Editor;
+use crate::flat::{FlatKind, FlatPart, FlatSize, FlatView, around};
 use crate::ui_view::{UiMove, UiPart, UiView};
 use crate::view::ViewCamera;
 use crate::xform::Xform;
-use quasar_components::render::PreviewEye;
+use quasar_components::render::{Camera, PreviewEye, Projection, Sprite, Text};
 use quasar_components::ui::UiPlace;
-use quasar_components::{GlobalTransform, InLevel, Transform, ViewedLevel};
+use quasar_components::{GlobalTransform, InLevel, TileMap, Transform, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::{Affine3A, Mat4, Quat, Vec3};
@@ -43,6 +44,8 @@ pub struct ViewportFrame<'a> {
     pub world: &'a BTreeMap<String, Xform>,
     /// What a drag of a part of the on-screen UI makes of it so far.
     pub ui: Option<&'a UiMove>,
+    /// What a drag that sizes a sprite makes of it so far.
+    pub size: Option<&'a FlatSize>,
     /// It is for a picture: wait for everything that is still loading.
     pub wait: bool,
 }
@@ -74,6 +77,11 @@ pub trait ViewportRenderer {
     /// window coordinates, so its parts can be picked and moved.
     fn ui(&self) -> UiView {
         UiView::default()
+    }
+
+    /// Where flat things went in the frame just rendered, for the 2D view.
+    fn flat(&self) -> FlatView {
+        FlatView::default()
     }
 
     /// Frees GPU resources (the window is closing).
@@ -147,6 +155,55 @@ fn affine(x: &Xform) -> Affine3A {
     )
 }
 
+/// The corners of the tile map at `at`, and where it has tiles.
+#[cfg(feature = "tilemap")]
+fn tiles(
+    map: &TileMap,
+    grid: &quasar_systems::tilemap::TileGrid,
+    at: &Xform,
+) -> Option<([[f32; 3]; 4], crate::flat::Filled)> {
+    let shape = grid.shape();
+    let [left, top, right, bottom] = match grid.size() {
+        Some([w, h]) => [0, 0, w, h],
+        // Without an end: as far as there are tiles.
+        None => {
+            let side = quasar_tilemap::CHUNK_SIZE;
+            let layers = 0..grid.layers().len();
+            let chunks = layers.flat_map(|l| grid.chunks(l)).map(|(at, _)| at);
+            chunks
+                .map(|(x, y)| [x * side, y * side, (x + 1) * side, (y + 1) * side])
+                .reduce(|a, b| {
+                    [
+                        a[0].min(b[0]),
+                        a[1].min(b[1]),
+                        a[2].max(b[2]),
+                        a[3].max(b[3]),
+                    ]
+                })?
+        }
+    };
+    let corner = |x: i32, y: i32| {
+        let [x, y] = [x as f32, -y as f32 * shape].map(|v| v * map.tile_size);
+        at.apply([x, y, 0.0])
+    };
+    let corners = [
+        corner(left, top),
+        corner(right, top),
+        corner(right, bottom),
+        corner(left, bottom),
+    ];
+    let (grid, at, size) = (quasar_tilemap::Grid::clone(grid), *at, map.tile_size);
+    let filled = move |point| {
+        let p = at.inverse_point(point);
+        let tile = [p[0] / size, -p[1] / (size * shape)].map(|v| v.floor() as i32);
+        let layers = grid.layers().iter().enumerate();
+        layers
+            .filter(|(_, l)| l.visible)
+            .any(|(i, _)| grid.tile(i, tile[0], tile[1]) != 0)
+    };
+    Some((corners, Arc::new(filled)))
+}
+
 /// The game's own renderer in the viewport. See the module docs.
 pub struct GameViewport {
     make: crate::play::AppFactory,
@@ -162,6 +219,9 @@ pub struct GameViewport {
     /// The `UiPlace` a UI drag previews over, to put it back.
     moved: Option<(Entity, Option<UiPlace>)>,
     ui: UiView,
+    /// The sprite whose size a drag previews, and its size in the scene.
+    sized: Option<(Entity, [f32; 2])>,
+    flat: FlatView,
     /// Why the scene could not be instantiated, if it could not.
     problem: Option<String>,
     /// What is wrong with a block world.
@@ -196,6 +256,8 @@ impl GameViewport {
             entities: BTreeMap::new(),
             moved: None,
             ui: UiView::default(),
+            sized: None,
+            flat: FlatView::default(),
             problem: None,
             #[cfg(feature = "voxel")]
             world_problem: None,
@@ -253,6 +315,7 @@ impl GameViewport {
         self.key = Some(key);
         self.rebuilds += 1;
         self.moved = None;
+        self.sized = None;
         let scene = editor.live_scene().unwrap_or(editor.scene());
         let mut app = (self.make)();
         let world = app.world_mut();
@@ -337,6 +400,121 @@ impl GameViewport {
         }
     }
 
+    /// Shows a drag that sizes a sprite, and takes back the last one.
+    fn size_sprite(&mut self, to: Option<&FlatSize>) {
+        let Some(app) = &mut self.app else { return };
+        let world = app.world_mut();
+        if let Some((entity, size)) = self.sized.take()
+            && let Some(mut sprite) = world.get_mut::<Sprite>(entity)
+        {
+            sprite.size = size;
+        }
+        if let Some(to) = to
+            && let Some(id) = self.entities.get(&to.id)
+            && let Some(mut sprite) = world.get_mut::<Sprite>(*id)
+        {
+            self.sized = Some((*id, sprite.size));
+            sprite.size = to.size;
+        }
+    }
+
+    /// The node of the scene that shows `entity`: what is inside a prefab
+    /// stands for the prefab's node. Also whether it is that node itself.
+    fn node_of<'w>(
+        world: &'w World,
+        scene: &quasar_scene::Scene,
+        e: Entity,
+    ) -> Option<(&'w str, bool)> {
+        let id = world.get::<SceneId>(e)?.0.as_str();
+        let mut node = id;
+        while scene.node(node).is_none() {
+            node = node.rsplit_once('/')?.0;
+        }
+        Some((node, node.len() == id.len()))
+    }
+
+    /// The sprites, texts, tile maps and cameras of the level in view.
+    fn read_flat(world: &mut World, editor: &Editor) -> FlatView {
+        let scene = editor.live_scene().unwrap_or(editor.scene());
+        let level = world.resource::<ViewedLevel>().instead;
+        let order: std::collections::HashMap<&str, usize> = (scene.nodes.iter().enumerate())
+            .map(|(i, n)| (n.id.as_str(), i))
+            .collect();
+        let mut found = Vec::new();
+        let mut all = world.query::<(
+            Entity,
+            &GlobalTransform,
+            Option<&InLevel>,
+            AnyOf<(&Sprite, &Text, &Camera, &TileMap)>,
+        )>();
+        for (entity, at, own_level, (sprite, text, camera, map)) in all.iter(world) {
+            if own_level.is_some_and(|l| level.is_some_and(|v| *l != v)) {
+                continue;
+            }
+            let Some((id, own)) = Self::node_of(world, scene, entity) else {
+                continue;
+            };
+            let (scale, rotation, translation) = at.0.to_scale_rotation_translation();
+            let at = Xform {
+                translation: translation.to_array(),
+                rotation: rotation.to_array(),
+                scale: scale.to_array(),
+            };
+            let mut add = |kind, layer: i32, corners, filled| {
+                let place = (layer, at.translation[2]);
+                let part = FlatPart {
+                    id: id.to_owned(),
+                    own,
+                    kind,
+                    corners,
+                    filled,
+                };
+                found.push((place, order[id], part));
+            };
+            if let Some(sprite) = sprite {
+                add(
+                    FlatKind::Sprite,
+                    sprite.layer,
+                    around(&at, sprite.size),
+                    None,
+                );
+            }
+            if let Some(text) = text {
+                // It starts at the entity. About as wide as letters are.
+                let wide = text.text.chars().count() as f32 * text.size * 0.43;
+                let middle = Xform {
+                    translation: at.apply([wide / 2.0, 0.0, 0.0]),
+                    ..at
+                };
+                add(FlatKind::Text, 0, around(&middle, [wide, text.size]), None);
+            }
+            if let Some(camera) = camera
+                && let Projection::Orthographic { height, .. } = camera.projection
+            {
+                let size = [height * 16.0 / 9.0, height];
+                add(FlatKind::Camera, i32::MAX, around(&at, size), None);
+            }
+            #[cfg(feature = "tilemap")]
+            if let Some(map) = map
+                && let Some(grid) = world.get::<quasar_systems::tilemap::TileGrid>(entity)
+                && let Some((corners, filled)) = tiles(map, grid, &at)
+            {
+                add(FlatKind::Tiles, map.layer, corners, Some(filled));
+            }
+            #[cfg(not(feature = "tilemap"))]
+            let _ = map;
+        }
+        found.sort_by(|a, b| {
+            let place = |f: &((i32, f32), usize, FlatPart)| f.0;
+            (place(a).0.cmp(&place(b).0))
+                .then(place(a).1.total_cmp(&place(b).1))
+                .then(a.1.cmp(&b.1))
+        });
+        FlatView {
+            parts: found.into_iter().map(|(.., part)| part).collect(),
+        }
+    }
+
     /// Where the UI went, for a viewport at `rect`.
     fn read_ui(world: &World, editor: &Editor, rect: quasar_ui::Rect) -> UiView {
         let Some(screen) = world.get_resource::<UiScreen>() else {
@@ -347,12 +525,7 @@ impl GameViewport {
             quasar_ui::Rect::new(r.x + rect.x, r.y + rect.y, r.width, r.height)
         };
         let parts = screen.parts().filter_map(|part| {
-            let id = &world.get::<SceneId>(part.entity)?.0;
-            // What is inside a prefab stands for the prefab's node.
-            let mut node = id.as_str();
-            while scene.node(node).is_none() {
-                node = node.rsplit_once('/')?.0;
-            }
+            let (node, _) = Self::node_of(world, scene, part.entity)?;
             Some(UiPart {
                 id: node.to_owned(),
                 rect: place(part.rect),
@@ -416,6 +589,9 @@ impl GameViewport {
         {
             (self.loading, self.world_problem) = lent.back(world);
         }
+        if frame.view.mode == crate::ViewMode::TwoD {
+            self.flat = Self::read_flat(world, frame.editor);
+        }
         let mut snapshot = std::mem::take(&mut world.resource_mut::<Extracted>().0);
         if frame.editor.state().hide_ui {
             snapshot.remove::<UiDrawing>();
@@ -448,6 +624,7 @@ impl ViewportRenderer for GameViewport {
             // Asks the play host, which looks into the same slot.
             let game = frame.editor.shows_game();
             self.ui = UiView::default();
+            self.flat = FlatView::default();
             let mut slot = slot.lock();
             let Some(snapshot) = slot.as_mut() else {
                 return Ok(Vec::new());
@@ -461,7 +638,9 @@ impl ViewportRenderer for GameViewport {
         }
         self.sync(frame.editor);
         self.move_ui(frame.ui);
+        self.size_sprite(frame.size);
         self.ui = UiView::default();
+        self.flat = FlatView::default();
         // For a picture, go on until all of it is there.
         for _ in 0..LOADING_ROUNDS {
             let mut snapshot = self.extract(target, frame);
@@ -490,6 +669,10 @@ impl ViewportRenderer for GameViewport {
 
     fn ui(&self) -> UiView {
         self.ui.clone()
+    }
+
+    fn flat(&self) -> FlatView {
+        self.flat.clone()
     }
 
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {

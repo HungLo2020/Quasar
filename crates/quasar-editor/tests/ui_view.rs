@@ -1,11 +1,11 @@
 //! The game's on-screen UI in the viewport while editing: it is drawn, its
 //! parts are picked with the mouse, moved and sized, and what a drag does
-//! is an ordinary edit of `UiPlace`. Needs `--include-ignored` on a Vulkan
+//! is an ordinary edit of `UiPlace`. The same for sprites in the 2D view. Needs `--include-ignored` on a Vulkan
 //! device (lavapipe works). `QUASAR_UI_SHOTS=dir` writes the pictures.
 use quasar_editor::gui::{ViewportContent, WorkbenchView};
 use quasar_editor::scene_view::GameViewport;
 use quasar_editor::workbench::Workbench;
-use quasar_editor::{ActionRequest, Editor};
+use quasar_editor::{ActionRequest, Editor, ViewMode};
 use quasar_frame::{Gpu, Image, OffscreenTarget};
 use quasar_reflect::TypeRegistry;
 use quasar_render_graph::standard::StandardRenderPlugin;
@@ -30,6 +30,36 @@ struct Window {
 }
 
 impl Window {
+    fn open(scene: Scene, assets: &std::path::Path) -> Self {
+        let make: quasar_editor::play::AppFactory = Arc::new(|| {
+            let mut app = App::new();
+            app.add_plugins(StandardRenderPlugin::default());
+            app
+        });
+        let registry = make()
+            .world_mut()
+            .remove_resource::<TypeRegistry>()
+            .unwrap();
+        let editor = Editor::new(scene, Arc::new(registry), assets).unwrap();
+        let gpu = Gpu::headless().unwrap();
+        let mut view = WorkbenchView::new(&gpu, None).unwrap();
+        let factory = GameViewport::factory(make, assets.into(), None);
+        view.set_content(&gpu, &ViewportContent::renderer(factory))
+            .unwrap();
+        Self {
+            gpu,
+            view,
+            bench: Workbench::default(),
+            editor,
+        }
+    }
+
+    /// Where a point of the world is in the window.
+    fn at(&self, x: f32, y: f32) -> [f32; 2] {
+        let view = self.bench.view(&self.editor).unwrap();
+        view.project([x, y, 0.0]).unwrap()
+    }
+
     fn draw(&mut self, name: &str) -> Vec<u8> {
         self.bench
             .prepare(&self.editor, SCREEN, 1.0, &MonospaceMeasure);
@@ -96,15 +126,6 @@ fn middle(r: Rect) -> [f32; 2] {
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
 fn the_game_ui_is_edited_by_hand_in_the_viewport() {
-    let make: quasar_editor::play::AppFactory = Arc::new(|| {
-        let mut app = App::new();
-        app.add_plugins(StandardRenderPlugin::default());
-        app
-    });
-    let registry = make()
-        .world_mut()
-        .remove_resource::<TypeRegistry>()
-        .unwrap();
     let scene = Scene::from_text(
         &json!({"format": 1, "name": "level", "nodes": [
             {"id": "cube", "components": {"Transform": {}, "Mesh": {}}},
@@ -122,18 +143,7 @@ fn the_game_ui_is_edited_by_hand_in_the_viewport() {
         .to_string(),
     )
     .unwrap();
-    let editor = Editor::new(scene, Arc::new(registry), ".").unwrap();
-    let gpu = Gpu::headless().unwrap();
-    let mut view = WorkbenchView::new(&gpu, None).unwrap();
-    let factory = GameViewport::factory(make, ".".into(), None);
-    view.set_content(&gpu, &ViewportContent::renderer(factory))
-        .unwrap();
-    let mut w = Window {
-        gpu,
-        view,
-        bench: Workbench::default(),
-        editor,
-    };
+    let mut w = Window::open(scene, ".".as_ref());
     let rgba = w.draw("editor-ui.png");
     let scale = w.bench.ui_view().scale;
     let viewport = w.bench.view(&w.editor).unwrap().rect;
@@ -188,5 +198,78 @@ fn the_game_ui_is_edited_by_hand_in_the_viewport() {
     let rgba = w.draw("editor-ui-hidden.png");
     assert!(!blue(&rgba, [menu.x + 6.0, menu.y + menu.height / 2.0]));
     assert!(w.bench.ui_view().parts.is_empty());
+    w.view.release(&w.gpu).unwrap();
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn sprites_are_edited_by_hand_in_the_2d_view() {
+    let assets = tempfile::tempdir().unwrap();
+    let lamp = json!({"format": 1, "name": "lamp", "nodes": [
+        {"id": "post", "components": {"Transform": {}, "Sprite": {"size": [0.5, 2.0]}}},
+        {"id": "glass", "parent": "post", "components": {
+            "Transform": {"translation": [0.0, 1.5, 0.0]}, "Sprite": {}}}
+    ]});
+    std::fs::write(assets.path().join("lamp.scene.json"), lamp.to_string()).unwrap();
+    let scene = json!({"format": 1, "name": "level", "nodes": [
+        {"id": "camera", "components": {
+            "Transform": {"translation": [0.0, 0.0, 10.0]},
+            "Camera": {"projection": {"kind": "orthographic", "height": 8.0}}}},
+        {"id": "sky", "components": {
+            "Transform": {}, "Sprite": {"size": [6.0, 6.0], "layer": -1, "tint": [0.1, 0.2, 0.4, 1.0]}}},
+        {"id": "crate", "components": {
+            "Transform": {}, "Sprite": {"size": [2.0, 1.0], "tint": [0.6, 0.4, 0.1, 1.0]}}},
+        {"id": "lamp", "instance": {"scene": "lamp.scene.json"}, "components": {
+            "Transform": {"translation": [5.0, 0.0, 0.0]}}},
+        {"id": "spawn", "components": {"Transform": {"translation": [-5.0, 0.0, 0.0]}}}
+    ]});
+    let scene = Scene::from_text(&scene.to_string()).unwrap();
+    let mut w = Window::open(scene, assets.path());
+    // It opens in 2D, because the scene's camera is.
+    assert_eq!(w.editor.state().camera.mode, ViewMode::TwoD);
+    w.draw("editor-2d.png");
+    let get = |w: &Window, field: &str| w.editor.scene().get(field).cloned();
+
+    // A click anywhere on the picture selects it, and again what is under it.
+    let on = w.at(0.8, 0.3);
+    w.drag(on, on, "editor-2d-picked.png");
+    assert_eq!(w.editor.state().selection, ["crate"]);
+    w.drag(on, on, "editor-2d-picked.png");
+    assert_eq!(w.editor.state().selection, ["sky"]);
+    // What is inside a prefab stands for the prefab.
+    let glass = w.at(5.3, 1.8);
+    w.drag(glass, glass, "editor-2d-prefab.png");
+    assert_eq!(w.editor.state().selection, ["lamp"]);
+
+    // One drag selects and moves, and is one step to undo.
+    let to = w.at(1.8, 1.3);
+    w.drag(on, to, "editor-2d-moving.png");
+    assert_eq!(w.editor.state().selection, ["crate"]);
+    let moved = get(&w, "crate:Transform.translation").unwrap();
+    let near = |v: &serde_json::Value, to: f64| (v.as_f64().unwrap() - to).abs() < 0.02;
+    assert!(near(&moved[0], 1.0) && near(&moved[1], 1.0), "{moved}");
+    let undo = ActionRequest::new("undo", json!({}));
+    w.editor.perform(undo).unwrap();
+    w.draw("editor-2d.png");
+
+    // Its right edge makes it wider and leaves the left one where it is.
+    let (edge, to) = (w.at(1.0, 0.0), w.at(2.0, 0.0));
+    w.drag(edge, to, "editor-2d-wider.png");
+    let size = get(&w, "crate:Sprite.size").unwrap();
+    assert!(near(&size[0], 3.0) && size[1] == 1.0, "{size}");
+    let place = get(&w, "crate:Transform.translation").unwrap();
+    assert!(near(&place[0], 0.5), "{place}");
+
+    // Nothing there: the selection goes. A box takes what it touches, and
+    // what only has a marker.
+    let empty = w.at(-4.0, 2.0);
+    w.drag(empty, empty, "editor-2d-none.png");
+    assert!(w.editor.state().selection.is_empty());
+    let from = w.at(-6.0, 1.0);
+    let to = w.at(-0.2, -1.0);
+    w.drag(from, to, "editor-2d-box.png");
+    let mut taken = w.editor.state().selection.clone();
+    taken.sort();
+    assert_eq!(taken, ["crate", "sky", "spawn"]);
     w.view.release(&w.gpu).unwrap();
 }

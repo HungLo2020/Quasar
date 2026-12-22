@@ -448,23 +448,30 @@ pub(crate) fn labels(labels: Vec<([f32; 2], String, bool)>, out: &mut Vec<ViewPa
             continue;
         };
         placed.push([spot[0], spot[1] - LABEL_LINE + 2.0, w, LABEL_LINE]);
-        // A dark backing keeps labels readable over bright meshes.
-        shown.push(ViewPaint::Rect {
-            min: [spot[0] - 2.0, spot[1] - 2.0],
-            max: [spot[0] + w - 2.0, spot[1] + 9.0],
-            color: [12, 14, 18, 150],
-        });
-        shown.push(ViewPaint::Text {
-            at: spot,
-            text,
-            color: if selected { SELECTED } else { LABEL },
-        });
+        shown.extend(tag(spot, &text, if selected { SELECTED } else { LABEL }));
     }
     // Far labels first, so near ones draw on top (each backing before its
     // text).
     for pair in shown.rchunks(2) {
         out.extend(pair.iter().cloned());
     }
+}
+
+/// A name on a dark back at `at`, which is the top left of its text.
+pub(crate) fn tag(at: [f32; 2], text: &str, color: Rgba) -> [ViewPaint; 2] {
+    let wide = text.chars().count() as f32 * LABEL_CHAR + 4.0;
+    [
+        ViewPaint::Rect {
+            min: [at[0] - 2.0, at[1] - 2.0],
+            max: [at[0] + wide - 2.0, at[1] + 9.0],
+            color: [12, 14, 18, 150],
+        },
+        ViewPaint::Text {
+            at,
+            text: text.to_owned(),
+            color,
+        },
+    ]
 }
 
 /// Approximate size of a marker label's characters and line (the view's
@@ -769,6 +776,16 @@ fn ray_axis(ray: (V3, V3), origin: V3, axis: V3) -> Option<f32> {
 }
 
 impl GizmoDrag {
+    /// In the 2D view, how far a free move goes that ends on the grid.
+    fn onto_grid(&self, view: &ViewCamera, now: [f32; 2], gizmo: &GizmoState) -> Option<V3> {
+        let (from, to) = (view.ray(self.start).0, view.ray(now).0);
+        let end = |i: usize| {
+            let (at, by) = (self.gizmo.origin[i], to[i] - from[i]);
+            snap(at + by, gizmo.snap_translate, true) - at
+        };
+        (gizmo.snap && from != to).then(|| [end(0), end(1), 0.0])
+    }
+
     /// The action the drag makes with the pointer at `now`, or `None`
     /// while it would change nothing.
     pub fn action(
@@ -799,7 +816,10 @@ impl GizmoDrag {
                     ray_plane(r1, g.origin, normal)?,
                     ray_plane(r0, g.origin, normal)?,
                 );
-                let d = d.map(|v| snap(v, gizmo.snap_translate, gizmo.snap));
+                let mut d = d.map(|v| snap(v, gizmo.snap_translate, gizmo.snap));
+                if view.mode == ViewMode::TwoD {
+                    d = self.onto_grid(view, now, gizmo).unwrap_or(d);
+                }
                 EditorAction::Translate { ids, delta: d }
             }
             (GizmoMode::Rotate, h) => {
@@ -951,7 +971,7 @@ pub fn overlay(
     out
 }
 
-fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+pub(crate) fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let len = dx * dx + dy * dy;
     let t = if len > 0.0 {
@@ -962,7 +982,7 @@ fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     (p[0] - (a[0] + t * dx)).hypot(p[1] - (a[1] + t * dy))
 }
 
-fn inside(q: &[[f32; 2]; 4], p: [f32; 2]) -> bool {
+pub(crate) fn inside(q: &[[f32; 2]; 4], p: [f32; 2]) -> bool {
     let mut sign = 0.0f32;
     for i in 0..4 {
         let (a, b) = (q[i], q[(i + 1) % 4]);

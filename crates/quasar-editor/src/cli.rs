@@ -668,8 +668,10 @@ impl Context {
                     ))?;
                 }
                 if command == "gui" {
-                    // All of the scene is in view to begin with.
-                    if session.is_none() && !editor.scene().nodes.is_empty() {
+                    // All of the scene is in view to begin with, or what
+                    // its 2D camera shows.
+                    let flat = editor.state().camera.mode == crate::ViewMode::TwoD;
+                    if session.is_none() && !flat && !editor.scene().nodes.is_empty() {
                         editor.perform(crate::ActionRequest::new(
                             "camera.focus",
                             serde_json::json!({}),
