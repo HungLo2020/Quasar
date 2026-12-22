@@ -1215,12 +1215,14 @@ impl Editor {
                 let path = refs::clean_asset_path(&path)?;
                 let kind = Placeable::of(&path).ok_or_else(|| {
                     format!(
-                        "'{path}' can't be added to a scene: only models (.glb, .gltf), pictures (.png) and scenes (.scene.json) can"
+                        "'{path}' can't be added to a scene: only models (.glb, .gltf), pictures (.png), tile maps (.tmj, .tilemap.json), effects (.particles.json) and scenes (.scene.json) can"
                     )
                 })?;
                 let content = match kind {
                     Placeable::Scene => None,
                     Placeable::Model => Some(("Mesh", json!({"shape": {"model": path}}))),
+                    Placeable::TileMap => Some(("TileMap", json!({"map": path}))),
+                    Placeable::Particles => Some(("Particles", json!({"file": path}))),
                     Placeable::Picture => {
                         // One unit tall, as wide as the picture's shape asks.
                         let (w, h) = crate::assets::png_size(&self.assets_root.join(&path))

@@ -11,6 +11,7 @@ screenshots; each README lists its options.
 | [Pong](https://github.com/HungLo2020/Quasar/tree/main/examples/pong) | `pong` | The first consumer: 2D draw lists, desktop app, headless CLI, replays, rebindable controls and packaging |
 | [Starfall](https://github.com/HungLo2020/Quasar/tree/main/examples/starfall) | `starfall` | Playable 3D reference game: shared 3D and 2D frame, jobs, assets, audio, replays, config, localised menus with a controls screen, profiling |
 | [Tilequest](https://github.com/HungLo2020/Quasar/tree/main/examples/tilequest) | `tilequest` | Scrolling top-down quest on layered tile maps, collision, replays, indexed retro rendering |
+| [Island Chase](https://github.com/HungLo2020/Quasar/tree/main/examples/island-chase) | `island-chase` | Tilequest's island as a scene file: tile map, pathfinding, particles and looks are [components](components.md), and the code has only the rules |
 | [Falling Sand](https://github.com/HungLo2020/Quasar/tree/main/examples/falling-sand) | `falling-sand` | Cellular sand with Rapier 2D obstacles, spatial queries and retro menus |
 | [Physics Playground](https://github.com/HungLo2020/Quasar/tree/main/examples/physics-playground) | `physics-playground` | First-person Rapier 3D: character control, blocks, triggers, raycasts, animated agents and navigation |
 | [Nightwatch](https://github.com/HungLo2020/Quasar/tree/main/examples/nightwatch) | `nightwatch` | First-person zombie survival: shadows, normal maps, clustered lights, fog, animated models, navigation, networked bots |

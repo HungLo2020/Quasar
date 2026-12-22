@@ -295,3 +295,28 @@ fn every_diagonal_direction_is_available_so_paths_are_symmetric() {
     grid3.neighbors_into(quasar_nav::GridCell::new3(1, 1, 1), &mut neighbors3);
     assert_eq!(neighbors3.len(), 26);
 }
+
+#[test]
+fn toward_goes_as_near_as_it_can() {
+    use quasar_nav::astar_toward;
+    let to = |goal: usize| {
+        astar_toward(
+            &Chain(12),
+            2,
+            Some(goal),
+            |node| goal.abs_diff(node) as f32,
+            SearchOptions::default(),
+        )
+        .unwrap()
+    };
+    let found = to(5);
+    assert!(found.reached);
+    assert_eq!(found.path.nodes, [2, 3, 4, 5]);
+    // The chain ends at 11.
+    let short = to(20);
+    assert!(!short.reached);
+    assert_eq!(short.path.nodes.last(), Some(&11));
+    assert_eq!(short.path.cost, 9.0);
+    let cancel = SearchOptions::default().with_cancel(Arc::new(AtomicBool::new(true)));
+    assert!(astar_toward(&Chain(12), 2, Some(5), |_| 0.0, cancel).is_none());
+}

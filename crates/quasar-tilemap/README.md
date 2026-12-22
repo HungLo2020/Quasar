@@ -20,6 +20,10 @@ PNG decoding and declared atlas dimensions. Build/convert/set also validate asse
 with the default feature, copy declared images/file properties alongside output,
 and retain portable relative paths. No editor or GUI toolkit is required.
 
+`Grid` is the map to play on: tiles in chunks that are cheap to change, copy and
+draw, with solid tiles. `quasar-systems` uses it for the `TileMap` component, which
+draws a map and makes it solid with no code ([guide](../../docs/components.md#tile-maps)).
+
 ## Data contract
 
 Normalized JSON has `quasar_version: 1`; see [schema-v1.json](schema-v1.json).

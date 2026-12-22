@@ -73,4 +73,10 @@ fn model(hull: &Hull, scale: Vec3, _exact: bool) -> Result<SharedShape, String> 
     SharedShape::convex_hull(&points).ok_or_else(|| "the model has no area".into())
 }
 
+/// A tile of a map: Y goes down there and up here.
+#[cfg(feature = "tilemap")]
+fn tile(x: i32, y: i32) -> rapier::parry::math::IVector {
+    rapier::parry::math::IVector::new(x, -1 - y)
+}
+
 include!("simulation.rs");

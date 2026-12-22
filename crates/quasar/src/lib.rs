@@ -123,6 +123,10 @@ pub use vulkanic_gal as gal;
 /// test harness when enabled.
 pub mod prelude {
     #[cfg(feature = "render")]
+    pub use quasar_components::look::{Fog, Look, LookQuality, ToneCurve};
+    #[cfg(feature = "render")]
+    pub use quasar_components::particles::{ParticleEffect, Particles};
+    #[cfg(feature = "render")]
     pub use quasar_components::render::{
         Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
     };
@@ -143,6 +147,14 @@ pub mod prelude {
     #[cfg(feature = "render")]
     pub use quasar_render_graph::standard::StandardRenderPlugin;
     pub use quasar_runtime::prelude::*;
+    #[cfg(all(
+        feature = "navigation",
+        any(feature = "physics-2d", feature = "physics-3d")
+    ))]
+    pub use quasar_systems::navigation::{
+        Agent, AgentState, AgentStatus, AgentTarget, Navigation, NavigationPlugin,
+        NavigationSettings, NavigationSystems,
+    };
     #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
     pub use quasar_systems::physics::{
         Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint,
@@ -153,6 +165,8 @@ pub mod prelude {
     pub use quasar_systems::sound::{
         Sound, SoundListener, SoundPlugin, SoundSettings, SoundState, Sounds,
     };
+    #[cfg(all(feature = "systems", feature = "tilemap"))]
+    pub use quasar_systems::tilemap::{TileGrid, TileMap, TileMapFiles, TileMapPlugin};
     #[cfg(feature = "game-ui")]
     pub use quasar_systems::ui::{UiPlugin, UiScreen, UiSystems};
     #[cfg(feature = "test")]

@@ -24,8 +24,9 @@ app.add_plugins((
 
 | What for | Components |
 |---|---|
-| Drawing | `Camera`, `Mesh`, `Sprite`, `Light`, `Text`, `Animation` ([the standard renderer](render-graph.md#standard-renderer)) |
+| Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look` ([the standard renderer](render-graph.md#standard-renderer)) |
 | Physics | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
+| Finding a way | `Agent` |
 | Sound | `Sound`, `SoundListener` |
 | On-screen UI | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice` |
 
@@ -89,6 +90,107 @@ the clip is. Without a name the first clip plays. The inspector shows the
 model's clips in a drop-down; `cargo editor` action `asset.clips {"path":
 "fox.glb"}` lists them.
 
+## Tile maps
+
+```json
+{ "id": "level", "components": {
+    "TileMap": { "map": "maps/cave.tmj", "tile_size": 1 },
+    "Collider": {} } }
+```
+
+draws a map made with [Tiled](https://www.mapeditor.org/) (`.tmj`) or in the
+[editor](editor.md) (`.tilemap.json`), its top left corner at the entity.
+With a `Collider` beside it (feature `physics-2d` or `physics-3d`), tiles stop
+what moves if they, or their whole layer, have the boolean property `solid`.
+Neighbouring solid tiles are joined, so nothing gets caught on the edges
+between them.
+
+`layer` is the `Sprite` layer of the map's furthest layer; each next one is one
+higher. A sprite on the same layer as a layer of trees is drawn among them.
+
+`TileGrid`, added beside it, has the tiles as they are now. Change them and
+what is drawn, solid and in the way of agents follows:
+
+```rust
+fn dig(mut maps: Query<(&mut TileGrid, &TileMap, &GlobalTransform)>, pick: Res<Pick>) {
+    for (mut grid, map, place) in &mut maps {
+        let (x, y) = grid.tile_at(map, place, pick.at);
+        if let Some(ground) = grid.layer("ground") {
+            let _ = grid.set_tile(ground, x, y, 0); // 0 is no tile
+        }
+    }
+}
+```
+
+The map's file stays as it is. `TileGrid::write_to` puts the changed tiles into
+a `Map` that can be saved. A file that is changed while the game runs is loaded
+again. More on the format: [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-tilemap/README.md).
+
+## Particles
+
+`Particles` lets out smoke, sparks, rain or magic where the entity is:
+
+```json
+"Particles": { "file": "effects/campfire.particles.json" }
+```
+
+The file is one effect, or a list of effects that belong together (smoke, then
+flames, then sparks; each is drawn over the one before). Every field has a usual
+value, so a file only says what is different:
+
+```json
+{
+  "rate": 60, "life": [0.6, 1.1], "spread": 12, "speed": [0.8, 1.6],
+  "size": [0.7, 0.2], "glow": true,
+  "colors": [[1, 0.7, 0.2, 0], [1, 0.4, 0.1, 0.6], [0.3, 0, 0, 0]]
+}
+```
+
+Two numbers are the least and the most, except for `size`, which goes from the
+first to the second while a particle lives, as `colors` do. `rate` is how many
+appear a second and `burst` how many at once. Set `flat` in a 2D game.
+[`ParticleEffect`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-components/src/particles.rs)
+explains every field. An effect can also be written in the component itself, as
+`effect`.
+
+```rust
+commands.spawn((Particles::once("effects/explosion.particles.json"), place)); // gone when it is over
+```
+
+`playing` turns one on and off. Particles are only for show: they don't bump
+into anything, and a server without a renderer doesn't move them. The editor
+plays them while you edit, and shows a changed file within a second.
+
+## Fog, bloom and colors
+
+`Look` sets the mood, for the whole scene or for a box around the entity:
+
+```json
+{ "id": "mood", "components": {
+    "Look": { "tone": "film", "bloom": 0.3, "vignette": 0.2,
+              "fog": { "color": [0.5, 0.55, 0.6], "start": 20, "end": 120 } } } },
+{ "id": "cave", "components": {
+    "Transform": { "translation": [40, -5, 0] },
+    "Look": { "area": [30, 12, 30], "blend": 4, "ambient": [0.2, 0.2, 0.3], "exposure": 0.7 } } }
+```
+
+The camera blends into an area's look over `blend` units as it goes in and out;
+the editor shows the area as a blue box. Where areas overlap, the one with the
+highest `priority` covers the others. An area's look replaces the whole one
+around it, so repeat what should stay the same.
+
+* `exposure`, `tone`, `saturation`, `contrast`, `tint` and `vignette` change the
+  colors, `ambient` the light that is everywhere.
+* `bloom` makes bright things glow: anything brighter than `bloom_from`, such as
+  a `Mesh` with a high `emissive`.
+* `fog` has fog by distance (`start`, `end`), which also covers the background,
+  and fog on the ground (`ground`, `ground_height`, `ground_falloff`).
+* `sun_rays` and `outline` are what they say.
+
+The usual values change nothing, and a scene without a `Look` is drawn as
+before at no cost. For slower computers, offer the `LookQuality` resource in the
+game's settings: `Low` keeps fog and colors only.
+
 ## Physics
 
 * A `Collider` is something to bump into. Its `shape` fits the entity's `Mesh`
@@ -131,6 +233,46 @@ fn collect(mut touches: MessageReader<Touch>, coins: Query<&Coin>, mut commands:
 answers questions: `cast_ray`, `within`. `PhysicsSettings` has the gravity.
 2D works the same with `PhysicsPlugin::two_d()`: everything stays in the XY
 plane. More about the engine underneath: [Physics](physics.md).
+
+## Finding a way
+
+An `Agent` walks to its `target` by itself: around walls, over steps, up slopes
+and past other agents. Add `NavigationPlugin` after the physics plugin (feature
+`navigation`).
+
+```json
+{ "id": "guard", "components": {
+    "Agent": { "speed": 3, "target": { "kind": "entity", "name": "player" } },
+    "Character": {}, "Collider": { "shape": { "kind": "capsule" } } } }
+```
+
+```rust
+fn patrol(mut guards: Query<(&mut Agent, &AgentState)>) {
+    for (mut guard, state) in &mut guards {
+        if state.status == AgentStatus::Arrived {
+            guard.go_to(Vec3::new(8.0, 0.0, -3.0)); // or guard.follow("player"), guard.stop()
+        }
+    }
+}
+```
+
+* There is nothing to prepare: what is in the way are the colliders and solid
+  tiles of the scene as they are now. Close a door or dig a tunnel and agents
+  find another way.
+* With a `Character` or a moving `Body` physics moves it; set nothing else on
+  their `walk` meanwhile. With neither, the agent moves the entity directly.
+* `radius`, `height`, `step_height` and `max_slope` say where it fits. In a 2D
+  game it goes anywhere in X and Y, as in a game seen from above; jumping
+  between platforms is not covered.
+* When there is no way, `AgentState::status` is `Unreachable` and it goes as
+  near as it can.
+* `Navigation::find_path` answers the same question without an agent.
+  `NavigationSettings` sets how finely and how often to look.
+
+Searches run beside the game and take a tick or more to answer. Set
+`NavigationSettings::fixed_delay` when every run must go exactly the same
+(replays, lock-step multiplayer). For your own graphs, flow fields and grids,
+use [`quasar-nav`](nav.md) itself.
 
 ## Sound
 
@@ -215,6 +357,10 @@ it to move it, and drag its edges to size it; Snap rounds to ten points. What
 is in a column, row or grid is placed by its panel. View > Game UI hides it
 (`view.ui {"shown": false}`). A drag writes `UiPlace.offset` and
 `UiPlace.size`, the same fields the inspector and the scene file have.
+
+[Island Chase](https://github.com/HungLo2020/Quasar/tree/main/examples/island-chase)
+is a small 2D game made this way: map, warden, campfire and moods are in its
+scene file, and the code has only the rules.
 
 For debug tools and editors that build a UI in code each frame, use
 [`quasar-ui`](ui.md) itself.

@@ -20,30 +20,46 @@
 //!   plugin in `quasar-audio`.
 //! * [`ui`]: what is on the screen in front of the game (`UiPanel`, `UiLabel`,
 //!   `UiButton` and others), run by the UI plugin in `quasar-ui`.
+//! * [`tilemap`]: maps made of tiles (`TileMap`), loaded and made solid by
+//!   `quasar-systems`.
+//! * [`look`]: fog, bloom and colors (`Look`), drawn by the standard render
+//!   plugin.
+//! * [`navigation`]: what finds its own way (`Agent`), moved by
+//!   `quasar-systems`.
+//! * [`particles`]: smoke, sparks and rain (`Particles`), simulated by
+//!   `quasar-systems` and drawn by the standard render plugin.
 //! * [`assets`]: where the game's asset files are.
 //!
 //! [`ComponentsPlugin`] registers the types and adds transform propagation
 //! and section updates.
 
 pub mod assets;
+pub mod look;
 pub mod motion;
+pub mod navigation;
+pub mod particles;
 pub mod physics;
 pub mod render;
 pub mod replication;
 pub mod save;
 pub mod sections;
 pub mod sound;
+pub mod tilemap;
 pub mod transform;
 pub mod ui;
 
 pub use assets::AssetRoot;
+pub use look::{Fog, Look, LookQuality, ToneCurve};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
+pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
+pub use particles::{ParticleEffect, Particles};
 pub use render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
 };
 pub use replication::{DataValue, Replicated, SynchedData, TrackedBy};
 pub use save::{Persistent, SavedEntity, load_entities, save_entities};
 pub use sections::{SectionKey, SectionMember, Sectioned, Sections};
+pub use tilemap::TileMap;
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
 
 use quasar_ecs::prelude::*;
@@ -91,6 +107,14 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Animation>()
             .register_component::<Sprite>()
             .with_default::<Sprite>()
+            .register_component::<TileMap>()
+            .with_default::<TileMap>()
+            .register_component::<Particles>()
+            .with_default::<Particles>()
+            .register_component::<Look>()
+            .with_default::<Look>()
+            .register_resource::<LookQuality>()
+            .with_default::<LookQuality>()
             .register_component::<Light>()
             .with_default::<Light>()
             .register_component::<Text>()

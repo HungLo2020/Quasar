@@ -1,11 +1,13 @@
 //! Versioned tilemap data, Tiled JSON interchange and indexed CPU queries.
 //! Optional 2D drawing and previews never require a GPU or a GUI.
 mod format;
+mod grid;
 mod io;
 #[cfg(feature = "render-2d")]
 pub mod render;
 mod runtime;
 pub use format::*;
+pub use grid::{CHUNK_SIZE, Grid, GridChunk, GridLayer};
 pub use io::{AssetRoot, load, parse, to_tiled_json, write_bundle};
 pub use runtime::{Bounds, Cell, EditStats, QueryStats, Runtime, TileEdit};
 use std::fmt;

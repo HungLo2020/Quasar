@@ -49,7 +49,8 @@ pub mod voxel;
 pub use error::{NavError, NavResult};
 pub use field::{DistanceField, FieldOptions};
 pub use graph::{
-    Graph, Neighbor, Path, SearchOptions, SearchOutcome, astar, dijkstra, smooth_path,
+    Graph, Neighbor, Path, SearchOptions, SearchOutcome, Toward, astar, astar_toward, dijkstra,
+    smooth_path,
 };
 pub use grid::{Grid, GridCell};
 #[cfg(feature = "jobs")]
