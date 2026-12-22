@@ -68,6 +68,8 @@ pub use quasar_nav as nav;
 pub use quasar_net as net;
 #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
 pub use quasar_physics as physics;
+#[cfg(feature = "pictures")]
+pub use quasar_pictures as pictures;
 #[cfg(feature = "profile")]
 pub use quasar_profile as profile;
 #[cfg(feature = "reflect")]

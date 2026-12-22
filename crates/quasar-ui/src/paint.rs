@@ -139,7 +139,7 @@ impl Ui {
             Some(grid) => grid,
             None => measure,
         };
-        for entry in &self.layout {
+        for entry in self.layout.iter().filter(|entry| entry.in_view()) {
             let Some(node) = self.nodes.get(&entry.id) else {
                 continue;
             };
@@ -274,6 +274,19 @@ impl Ui {
     }
 
     /// The widget's own visuals (between the style background and border).
+    /// The filled part of a progress bar. Without a total (`max` 0) it is a
+    /// quarter of the bar, going to and fro every two seconds.
+    pub(crate) fn progress_fill(&self, rect: Rect, value: f32, max: f32) -> Rect {
+        if max > 0.0 {
+            let width = rect.width * (value / max).clamp(0.0, 1.0);
+            return Rect::new(rect.x, rect.y, width, rect.height);
+        }
+        let there = 1.0 - (self.time % 2.0 - 1.0).abs() as f32;
+        let width = rect.width * 0.25;
+        let x = rect.x + (rect.width - width) * there;
+        Rect::new(x, rect.y, width, rect.height)
+    }
+
     pub(crate) fn paint_widget(
         &self,
         node: &UiNode,
@@ -756,12 +769,7 @@ impl Ui {
                 }
             }
             Widget::Progress { label, value, max } => {
-                let fraction = if *max > 0.0 {
-                    (*value / *max).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let fill_rect = Rect::new(rect.x, rect.y, rect.width * fraction, rect.height);
+                let fill_rect = self.progress_fill(rect, *value, *max);
                 match self.sprite_for(node, &sprites.progress_track) {
                     Some(slice) => nine(out, rect, slice),
                     None => out.push(PaintCommand::Rect {
@@ -791,6 +799,10 @@ impl Ui {
                 );
             }
             Widget::Image { image, source, .. } => {
+                if let Some(picture) = &node.picture {
+                    self.paint_picture(out, node, picture, rect, paint.track);
+                    return;
+                }
                 out.push(PaintCommand::Sprite {
                     image: *image,
                     rect,

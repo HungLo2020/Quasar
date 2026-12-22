@@ -3415,6 +3415,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
 
 [[package]]
+name = "picture-shelf"
+version = "0.2.53"
+dependencies = [
+ "image",
+ "quasar-app",
+ "quasar-frame",
+ "quasar-input",
+ "quasar-jobs",
+ "quasar-pictures",
+ "quasar-render-2d",
+ "quasar-storage",
+ "quasar-text",
+ "quasar-ui",
+ "quasar-window",
+ "tempfile",
+ "vulkanic-gal",
+]
+
+[[package]]
 name = "pin-project"
 version = "1.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3661,6 +3680,7 @@ dependencies = [
  "quasar-nav",
  "quasar-net",
  "quasar-physics",
+ "quasar-pictures",
  "quasar-profile",
  "quasar-reflect",
  "quasar-render-2d",
@@ -3970,6 +3990,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quasar-pictures"
+version = "0.2.53"
+dependencies = [
+ "image",
+ "quasar-jobs",
+ "tempfile",
+]
+
+[[package]]
 name = "quasar-profile"
 version = "0.2.53"
 dependencies = [
@@ -4212,11 +4241,13 @@ name = "quasar-ui"
 version = "0.2.53"
 dependencies = [
  "accesskit",
+ "image",
  "quasar-config",
  "quasar-frame",
  "quasar-icons",
  "quasar-input",
  "quasar-math",
+ "quasar-pictures",
  "quasar-render-2d",
  "quasar-text",
  "serde",

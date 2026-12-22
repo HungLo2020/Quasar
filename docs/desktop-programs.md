@@ -4,7 +4,9 @@ A launcher, an editor or another tool can use Quasar the way a game does, and
 fit in with the desktop it runs on. Each part below is its own crate or
 setting; take the ones you need.
 [Desktop Notes](https://github.com/HungLo2020/Quasar/tree/main/examples/desktop-notes)
-is a small program that uses all of them.
+is a small program that uses most of them, and
+[Picture Shelf](https://github.com/HungLo2020/Quasar/tree/main/examples/picture-shelf)
+shows the pictures and the progress bar.
 
 ![Desktop Notes: a menu, buttons with icons, a list of notes, settings and the open note](assets/desktop-notes.png)
 
@@ -17,6 +19,8 @@ is a small program that uses all of them.
 | Dark or light like the desktop | [`quasar_desktop::Appearance`](#dark-light-and-the-accent-colour) |
 | Fonts the person has installed | [`quasar_text::SystemFonts`](#installed-fonts) |
 | Icons on buttons and menus | [`quasar-icons`](#icons) |
+| Hundreds of covers or thumbnails | [`quasar-pictures`](#pictures-from-files) |
+| A progress bar and a cancel button | [Job progress](jobs.md#progress) |
 | The desktop's file picker | [`quasar_desktop::Picker`](#file-pickers) |
 
 ## Dark, light and the accent colour
@@ -113,6 +117,47 @@ config.icon = Some(WindowIcon::from_rgba(picture.size, picture.size, picture.rgb
 A game with its own renderer asks `Ui::icons()` which pictures to draw and finds
 them as `PaintCommand::Sprite` images.
 
+## Pictures from files
+
+An `Image` widget can name a file. Those in view are read and shrunk to their
+size on background threads; until then, or if a file is broken, the widget shows
+a plain placeholder.
+
+![Picture Shelf: six covers in a row, one of them a placeholder, and a progress bar above](assets/picture-shelf.png)
+
+```rust
+let mut pictures = PictureLoader::new(PictureConfig {
+    memory: 64 << 20, // bytes to keep
+    ..Default::default()
+})?;
+let wake = context.wake_handle();
+pictures.on_ready(move || wake.wake());
+
+ui.set_picture(image, Some(Picture::new("covers/pong.png").cover()))?;
+
+// Each frame, after Ui::update and before painting:
+ui.load_pictures(&mut pictures);
+// Where you prepare text:
+renderer.prepare_pictures(&mut state, gpu, &mut textures, &mut pictures)?;
+```
+
+- `cover()` fills the widget and cuts off two sides; without it the whole picture
+  shows.
+- What scrolls out of view before it is loaded is skipped. Recent pictures stay
+  until the memory limit is reached, then the ones unused for longest go. Those in
+  view always stay.
+- When the window is resized, the old size shows until the new one is ready.
+- `pictures.failures()` says which files failed and why. They are not tried again
+  until `pictures.forget(path)`; use that for a file that changed, too.
+- PNG and JPEG files work, and photos are turned the way the camera was held. Very
+  large files are refused; the limits are in `PictureConfig`.
+- `with_reader` reads from somewhere else, such as an asset bundle.
+
+Turn on `quasar-ui`'s `pictures-gpu` feature, or `pictures` if the game draws the
+interface itself. Without `quasar-ui`, call `PictureLoader::want` for each picture
+you show and draw the pixels your own way. When the GPU is replaced, call
+`pictures.clear()`.
+
 ## File pickers
 
 ```rust
@@ -191,6 +236,10 @@ About 55 MB of the memory is the program itself; most of the rest is Mesa's
 software driver, which a computer with a graphics card does not load. The program
 file is 23 MB. `examples/desktop-notes/budgets.json` keeps limits on all of
 these, and the full checks measure them.
+
+Picture Shelf scrolls through 1,000 covers (400 by 600 pixels each) in 600 frames
+on the same computer: half of the frames take about 17 ms and 99 of 100 under
+27 ms, drawing in software, and the covers never take more than their 32 MB.
 
 ## What has been tested
 

@@ -1,0 +1,40 @@
+[package]
+name = "picture-shelf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["desktop"]
+# The window and the GPU. Without it the program still runs with `--headless`.
+desktop = [
+    "dep:quasar-app",
+    "dep:quasar-frame",
+    "dep:quasar-input",
+    "dep:quasar-render-2d",
+    "dep:quasar-text",
+    "dep:quasar-window",
+    "dep:vulkanic-gal",
+    "quasar-ui/input",
+    "quasar-ui/pictures-gpu",
+    "quasar-ui/text-render2d",
+]
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+quasar-app = { workspace = true, features = ["desktop"], optional = true }
+quasar-frame = { workspace = true, features = ["native", "png"], optional = true }
+quasar-input = { workspace = true, optional = true }
+quasar-jobs.workspace = true
+quasar-pictures.workspace = true
+quasar-render-2d = { workspace = true, features = ["gpu", "native"], optional = true }
+quasar-storage.workspace = true
+quasar-text = { workspace = true, features = ["system-fonts"], optional = true }
+quasar-ui = { workspace = true, features = ["pictures"] }
+quasar-window = { workspace = true, optional = true }
+vulkanic-gal = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

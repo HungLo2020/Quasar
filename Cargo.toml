@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "examples/pong", "examples/composition", "examples/tilequest", "examples/framebuffer", "examples/audio", "examples/starfall", "examples/falling-sand", "examples/physics-playground", "examples/app-stress", "examples/nightwatch", "examples/voxel-blocks", "examples/voxel-drift", "examples/graveyard", "examples/island-chase", "examples/engine-hello", "examples/host-driven", "examples/desktop-notes", "examples/editor-hello/game", "examples/editor-hello/editor"]
+members = ["crates/*", "examples/pong", "examples/composition", "examples/tilequest", "examples/framebuffer", "examples/audio", "examples/starfall", "examples/falling-sand", "examples/physics-playground", "examples/app-stress", "examples/nightwatch", "examples/voxel-blocks", "examples/voxel-drift", "examples/graveyard", "examples/island-chase", "examples/engine-hello", "examples/host-driven", "examples/desktop-notes", "examples/picture-shelf", "examples/editor-hello/game", "examples/editor-hello/editor"]
 default-members = ["examples/pong"]
 resolver = "3"
 
@@ -58,6 +58,7 @@ quasar-voxel-view = { path = "crates/quasar-voxel-view", default-features = fals
 quasar-render-voxel = { path = "crates/quasar-render-voxel", default-features = false }
 quasar-diagnostics = { path = "crates/quasar-diagnostics", default-features = false }
 quasar-icons = { path = "crates/quasar-icons" }
+quasar-pictures = { path = "crates/quasar-pictures" }
 quasar-storage = { path = "crates/quasar-storage" }
 quasar-desktop = { path = "crates/quasar-desktop" }
 vulkanic-gal = { path = "crates/vulkanic-gal", default-features = false }

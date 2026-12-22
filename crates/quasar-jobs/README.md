@@ -39,6 +39,10 @@ pool.shutdown()?;
   Dependency tokens cannot cross pool boundaries.
 - Cancellation is cooperative for running jobs through `JobContext`; queued jobs
   finish immediately as `Cancelled`.
+- A job reports progress through its `JobContext`: `step` and `step_of` begin one,
+  `advance` counts. `JobHandle::progress` reads it and `on_update` calls back at a
+  limited rate. `uncancellable` holds a cancel back for work that must not stop
+  halfway. Guide: [Progress](../../docs/jobs.md#progress).
 - Panics are caught per job and reported as `JobErrorKind::Panicked`; workers
   remain usable.
 - `shutdown()` stops submissions, finishes queued/running work and joins workers.

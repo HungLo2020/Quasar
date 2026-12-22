@@ -32,11 +32,12 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-config` | Typed TOML/JSON settings, env/CLI precedence, validation, migrations, common arguments and validated content tables with cross-table references and reload-safe registries | Optional quasar-storage |
 | `quasar-storage` | Basalt v1 paths, standard per-user program folders and atomic JSON persistence | None |
 | `quasar-desktop` | Dark/light, accent colour and fonts from the desktop, and its own file pickers | None |
+| `quasar-pictures` | Many pictures from files, loaded and shrunk in the background within a memory limit | quasar-jobs |
 | `quasar-icons` | Named SVG icons, built in or a program's own, drawn at any pixel size | None |
 | `quasar-assets` | Validated virtual paths, mounts, typed loaders (several named configurations per type), dependency graphs, schema checks, bounded cache, async worker, hot reload and glTF models with vertex colours and an opt-in node hierarchy, skins and animation channels | Optional quasar-storage (Basalt mounts), diagnostics and notify |
 | `quasar-diagnostics` | Explicit structured logs, spans, counters, bounded failure diagnostics and optional CPU frame timing | None |
 | `quasar-app` | Optional Cargo-native winit/headless lifecycle runner with explicit frame/fixed-tick/input/render phases and suspend/resume hooks | quasar-core, quasar-input, optional quasar-window |
-| `quasar-jobs` | Optional bounded worker pool with cancellation, dependencies, priorities, manual deterministic mode and metrics | None |
+| `quasar-jobs` | Optional bounded worker pool with progress reports, cancellation, dependencies, priorities, manual deterministic mode and metrics | None |
 | `quasar-memory` | Generational pools, epoch arenas, reusable scratch vectors, named memory budgets and an opt-in counting allocator, with measured guidance on when std wins ([docs/memory.md](docs/memory.md)) | None |
 | `quasar-profile` | Bounded CPU/GPU frame, upload, resource, synchronization and renderer profiling with p99 summaries | Optional quasar-frame |
 | `quasar-spatial` | 2D/3D AABB/ray/plane/frustum geometry and a deterministic spatial-hash index, with no third-party dependencies | quasar-core |
@@ -62,6 +63,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `examples/framebuffer` | CPU-rendered RGBA8 framebuffer presented through `quasar-render-2d`, with headless screenshots, window exercises and benchmarks | quasar-render-2d |
 | `examples/audio` | Music, overlapping/spatial effects, buses, voice groups, procedural audio, offline WAV output and audio benchmarks | quasar-audio |
 | `examples/desktop-notes` | A desktop program: menus, icons, file pickers, the desktop's look and fonts, and a window that sleeps | quasar-app, desktop, frame, icons, render-2d, storage, text, ui, window |
+| `examples/picture-shelf` | A thousand covers loaded while you scroll, and a long job with a progress bar and a cancel button | quasar-app, frame, jobs, pictures, render-2d, storage, text, ui, window |
 | `examples/pong` | Game rules, 2D draw lists, desktop application, headless CLI and replay | Selected crates |
 | `examples/starfall` | Playable 3D reference game: shared 3D+2D frame, jobs/assets/audio, deterministic replay, config, localised in-game menus (English/Spanish) with a controls screen, sounds from validated content tables and profiling | quasar-app, input, sim, jobs, assets, diagnostics, audio, render-2d/3d, config, ui, profile |
 | `examples/falling-sand` | Interactive cellular sand with Rapier 2D obstacles, dynamic ball, spatial queries and retro menus | quasar-app, input, physics, spatial, render-2d, ui, profile |

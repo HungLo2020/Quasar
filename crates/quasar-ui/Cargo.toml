@@ -19,6 +19,10 @@ math = ["dep:quasar-math"]
 text-render2d = ["text", "render2d", "quasar-render-2d/text", "quasar-render-2d/gpu"]
 # Draws the icons of buttons, labels and menus with `quasar-icons`.
 icons = ["render2d", "quasar-render-2d/gpu", "dep:quasar-icons"]
+# Fills `Widget::Image` nodes from files with `quasar-pictures`; `pictures-gpu`
+# also uploads them for `UiRenderer`.
+pictures = ["dep:quasar-pictures"]
+pictures-gpu = ["pictures", "render2d", "quasar-render-2d/gpu"]
 # GPU viewports: offscreen targets drawn as images inside the UI.
 viewport-gpu = ["render2d", "quasar-render-2d/gpu", "dep:quasar-frame", "dep:vulkanic-gal"]
 # Converts the accessibility tree (`access`) to and from AccessKit, for
@@ -31,6 +35,7 @@ quasar-config = { workspace = true, optional = true }
 quasar-icons = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
+quasar-pictures = { workspace = true, optional = true }
 quasar-render-2d = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
 quasar-frame = { workspace = true, optional = true }
@@ -40,7 +45,9 @@ serde = { workspace = true, optional = true }
 [dev-dependencies]
 accesskit.workspace = true
 tempfile.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 quasar-icons.workspace = true
+quasar-pictures.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan", "diagnostics"] }
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }
 vulkanic-gal = { workspace = true, features = ["vulkan"] }

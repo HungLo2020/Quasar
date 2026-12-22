@@ -54,6 +54,7 @@ mod math;
 pub mod menu;
 mod number;
 mod paint;
+mod picture;
 mod pointer;
 pub mod property;
 mod section;
@@ -80,6 +81,7 @@ pub use line::{
 pub use locale::{LocaleError, Localization, StringTable};
 pub use math::{Edges, Rect, Vec2};
 pub use paint::{PaintCommand, PaintSink};
+pub use picture::{Picture, PictureFit, PictureProgress, WantedPicture};
 pub use pointer::{
     ActiveTooltip, ButtonState, Clipboard, CursorHint, DoubleClick, DragPayload, DragState,
     DropTarget, FnClipboard, MemoryClipboard, Modifiers, PointerButton, Tooltip, TooltipPlacement,

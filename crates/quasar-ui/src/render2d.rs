@@ -27,6 +27,8 @@ pub struct UiRenderer {
     /// The interface scale the icons were drawn for.
     #[cfg(feature = "icons")]
     pub(crate) icon_scale: f32,
+    #[cfg(feature = "pictures-gpu")]
+    pub(crate) pictures: crate::picture::LoadedPictures,
     #[cfg(feature = "text-render2d")]
     text: Option<crate::TextRenderer>,
 }
@@ -94,7 +96,7 @@ impl UiRenderer {
     ) {
         let mut commands = std::mem::take(&mut self.commands);
         self.clips.clear();
-        for entry in ui.layout_entries() {
+        for entry in ui.layout_entries().iter().filter(|e| e.in_view()) {
             let Some(node) = ui.node(entry.id) else {
                 continue;
             };
