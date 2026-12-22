@@ -30,13 +30,12 @@ on:
 permissions:
   contents: read
 
-# One run at a time per branch. On main a newer push waits, and replaces any
-# older run that has not started; elsewhere a newer run stops the older one. A
-# release commit gets its own group, so a later push can never replace it
-# before it is tagged.
+# One run at a time; a newer push waits, and replaces any older run that has not
+# started. A release commit and a run started by hand are grouped by commit, so
+# nothing later can replace them.
 concurrency:
-  group: full-checks-${{ github.ref }}${{ startsWith(github.event.head_commit.message, 'Release Quasar ') && format('-{0}', github.sha) || '' }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: full-checks-${{ github.ref }}${{ (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release Quasar ')) && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always

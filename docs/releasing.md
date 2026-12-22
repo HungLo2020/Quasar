@@ -72,6 +72,9 @@ branch first:
    done
    ```
 
+   A newer commit's runs don't stop those of an older one. Cancel the older
+   runs under **Actions** if nobody needs them, since they take up machines.
+
 3. When Check and Full checks have both passed, push that commit to `main`. If
    `main` got other commits in between, merge them and check again.
 
