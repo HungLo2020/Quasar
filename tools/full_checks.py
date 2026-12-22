@@ -120,6 +120,8 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             step("cargo check --locked -p quasar-text --lib --no-default-features"),
             step("cargo check --locked -p quasar-text --lib --features serde"),
             step("cargo check --locked -p quasar-input --features gilrs"),
+            step("cargo test --locked -p quasar-runtime --features gamepads --lib"),
+            step("cargo check --locked -p delve --features gamepads"),
             step("cargo check --locked -p quasar-assets --features serde,storage"),
             step("cargo check --locked -p quasar-assets --features async,hot-reload"),
             step("cargo check --locked -p quasar-diagnostics --features timing,serde"),

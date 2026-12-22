@@ -13,7 +13,37 @@ use std::{
     collections::{BTreeMap, HashSet},
     error::Error,
     fmt,
+    time::Duration,
 };
+
+/// A shake of a controller: how strongly each of its two motors runs, and for
+/// how long. `GilrsGamepads::vibrate` plays it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Vibration {
+    /// The heavy motor, a deep rumble: 0 is still, 1 is full strength.
+    pub strong: f32,
+    /// The light motor, a fine buzz: 0 is still, 1 is full strength.
+    pub weak: f32,
+    /// How long it lasts.
+    pub duration: Duration,
+}
+impl Vibration {
+    /// No shake: playing it ends the one that runs.
+    pub const STOP: Self = Self {
+        strong: 0.0,
+        weak: 0.0,
+        duration: Duration::ZERO,
+    };
+    /// Both motors at one strength, 0 to 1.
+    pub const fn new(strength: f32, duration: Duration) -> Self {
+        Self {
+            strong: strength,
+            weak: strength,
+            duration,
+        }
+    }
+}
 
 /// Stable local player slot. Slots are assigned by the game, not by a device.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -1084,6 +1114,7 @@ impl GamepadHub {
 #[cfg(feature = "gilrs")]
 mod gilrs_backend {
     use super::*;
+    use gilrs::ff;
     use std::collections::HashMap;
 
     /// Optional `gilrs`/evdev/XInput/GameController native backend.
@@ -1093,6 +1124,8 @@ mod gilrs_backend {
     pub struct GilrsGamepads {
         inner: gilrs::Gilrs,
         ids: HashMap<gilrs::GamepadId, GamepadId>,
+        /// The latest vibration of each controller; dropping one ends it.
+        vibrations: HashMap<GamepadId, ff::Effect>,
     }
     impl fmt::Debug for GilrsGamepads {
         fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1109,7 +1142,62 @@ mod gilrs_backend {
             Ok(Self {
                 inner,
                 ids: HashMap::new(),
+                vibrations: HashMap::new(),
             })
+        }
+        /// Whether this controller is connected and can vibrate. Never on macOS.
+        pub fn can_vibrate(&self, id: GamepadId) -> bool {
+            self.motors(id).is_some()
+        }
+        /// Shakes one controller. A new vibration replaces the one that runs,
+        /// and [`Vibration::STOP`] ends it. It ends by itself, and when the
+        /// controller is unplugged. Times are rounded up to 50 ms.
+        ///
+        /// Returns `false`, and does nothing, where [`Self::can_vibrate`] is
+        /// `false`.
+        pub fn vibrate(&mut self, id: GamepadId, vibration: Vibration) -> bool {
+            let Some(backend) = self.motors(id) else {
+                return false;
+            };
+            self.vibrations.remove(&id);
+            // The conversion saturates, and turns NaN into 0.
+            let magnitude = |strength: f32| (strength * f32::from(u16::MAX)) as u16;
+            let (strong, weak) = (magnitude(vibration.strong), magnitude(vibration.weak));
+            if (strong, weak) == (0, 0) || vibration.duration.is_zero() {
+                return true;
+            }
+            // Under an hour, so that no conversion to ticks can overflow, and
+            // at least the 1 ms that rounds up to a tick.
+            let time = vibration.duration.as_millis().clamp(1, 3_600_000) as u32;
+            let play_for = ff::Ticks::from_ms(time);
+            let scheduling = ff::Replay {
+                play_for,
+                // gilrs stops an effect up to two ticks late. A pause at its
+                // end keeps it from starting over in them.
+                with_delay: ff::Ticks::from_ms(1000),
+                ..Default::default()
+            };
+            let motor = |kind| ff::BaseEffect {
+                kind,
+                scheduling,
+                ..Default::default()
+            };
+            let effect = ff::EffectBuilder::new()
+                .add_effect(motor(ff::BaseEffectType::Strong { magnitude: strong }))
+                .add_effect(motor(ff::BaseEffectType::Weak { magnitude: weak }))
+                .repeat(ff::Repeat::For(play_for))
+                .gamepads(&[backend])
+                .finish(&mut self.inner);
+            let Ok(effect) = effect else { return false };
+            let started = effect.play().is_ok();
+            self.vibrations.insert(id, effect);
+            started
+        }
+        /// The native id of a connected controller that can vibrate.
+        fn motors(&self, id: GamepadId) -> Option<gilrs::GamepadId> {
+            let (backend, _) = self.ids.iter().find(|(_, known)| **known == id)?;
+            let gamepad = self.inner.connected_gamepad(*backend)?;
+            gamepad.is_ff_supported().then_some(*backend)
         }
         /// Polls all pending native events into the hub. Returns the number of
         /// backend events consumed.
@@ -1130,6 +1218,7 @@ mod gilrs_backend {
                     gilrs::EventType::Disconnected => {
                         if let Some(id) = self.ids.get(&event.id).copied() {
                             hub.disconnect(id);
+                            self.vibrations.remove(&id);
                         }
                     }
                     gilrs::EventType::ButtonPressed(button, _) => {

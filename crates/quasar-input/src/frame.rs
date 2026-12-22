@@ -7,7 +7,7 @@
 use crate::files::DraggedFiles;
 use crate::{
     ActionState, Button, DeviceActivity, GamepadAxis, InputDevice, InputEvent, InputRead,
-    InputState, Key, Modifiers, MouseButton,
+    InputState, Key, Modifiers, MouseButton, most_recent_activity,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -67,7 +67,8 @@ pub struct FrameInput {
     pub(crate) consumed: ConsumedInput,
     pub(crate) files: DraggedFiles,
     last_device: Option<DeviceActivity>,
-    device_changed: bool,
+    /// The device in use in the previous capture.
+    previous_device: Option<InputDevice>,
     events: Vec<InputEvent>,
     repeated: HashSet<Key>,
     modifiers: Modifiers,
@@ -143,9 +144,8 @@ impl FrameInput {
         self.modifiers = state.modifiers();
         self.files.copy_from(state);
         self.consumed.clear();
-        let activity = state.last_activity();
-        self.device_changed = activity.map(|a| a.device) != self.last_device.map(|a| a.device);
-        self.last_device = activity;
+        self.previous_device = self.last_active_device();
+        self.last_device = state.last_activity();
     }
 
     /// [`InputState::last_active_device`] when this frame was captured.
@@ -162,7 +162,7 @@ impl FrameInput {
     /// this snapshot (true on the first capture that sees a device). Use it
     /// to rebuild prompts only when the player switches devices.
     pub fn active_device_changed(&self) -> bool {
-        self.device_changed
+        self.previous_device != self.last_active_device()
     }
 
     pub fn frame(&self) -> u64 {
@@ -495,7 +495,8 @@ impl FrameInput {
 
     /// Adds another source of the same frame's input, such as scripted
     /// input on top of the window's: held buttons and edges of both, the
-    /// larger action and axis values, and `other`'s pointer when it has one.
+    /// larger action and axis values, `other`'s pointer when it has one, and
+    /// the device used last.
     pub fn merge(&mut self, other: &Self) {
         self.prepend_transient(other);
         self.held.extend(other.held.iter().copied());
@@ -520,6 +521,7 @@ impl FrameInput {
         }
         self.modifiers = self.modifiers | other.modifiers;
         self.files.merge_hovered(&other.files);
+        self.last_device = most_recent_activity([self.last_device, other.last_device]);
     }
 
     /// Consumes here everything a consumer took from `other`, a copy of this

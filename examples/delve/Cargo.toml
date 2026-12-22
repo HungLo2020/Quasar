@@ -7,6 +7,10 @@ license.workspace = true
 publish.workspace = true
 description = "A small 2D digging game: a big generated world, light and darkness, water and lava, ladders, and creatures that find their way to you"
 
+[features]
+# Plays with a controller. Needs libudev-dev to build on Linux.
+gamepads = ["quasar/gamepads"]
+
 [dependencies]
 quasar = { path = "../../crates/quasar", default-features = false, features = ["desktop", "multi_threaded", "core", "components", "math", "scene", "input", "tilemap", "liquid", "lights-2d", "physics-2d", "navigation", "game-ui", "render", "png", "vulkan"] }
 serde.workspace = true

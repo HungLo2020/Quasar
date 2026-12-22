@@ -105,6 +105,12 @@ events to `quasar_window::input::process_window_event(&mut player.input, event)`
 when the player's keyboard and controller must share action state; `GameWindow`'s
 built-in input can remain keyboard-only if that is simpler.
 
+`gamepads.vibrate(id, Vibration::new(0.7, Duration::from_millis(200)))` shakes a
+controller, with a strength from 0 to 1. `Vibration` also sets its heavy and light
+motor apart. A new one replaces the one that runs, `Vibration::STOP` ends it, and
+it ends by itself when its time is over or the controller is unplugged. `vibrate`
+returns `false` where nothing can shake, which `can_vibrate(id)` tells beforehand.
+
 Each player has a `GamepadConfig`:
 
 - radial left/right stick deadzones and outer range;
@@ -130,12 +136,13 @@ Platform notes:
   `libudev-dev` at build time when the `gilrs` feature is enabled.
 - Windows defaults to Windows Gaming Input, which needs an in-focus window;
   `gilrs` can be configured for XInput by downstream dependency settings.
-- macOS uses the Game Controller framework. Force feedback is not exposed by
-  this crate, and no platform parity is claimed beyond mapped buttons/axes.
+- Vibration works on Linux (with write access to `/dev/input/event*`, which
+  desktops give to whoever is logged in) and on Windows. `gilrs` has none on
+  macOS, where `can_vibrate` is always `false`.
 - Hardware smoke:
   `cargo run -p quasar-input --example gamepad_probe --features gilrs`.
-  This environment exposed no readable gamepad, so the synthetic tests are
-  complete and the hardware run remains an explicit limitation.
+  A and B shake it, X stops it. What was and wasn't tried on real controllers is in
+  [controller input](../../docs/controller-input.md#verification).
 
 Actions are evaluated on each actual button change. `pressed`/`released` track
 transitions into/out of a nonzero value and accumulate until `consume_edges`.

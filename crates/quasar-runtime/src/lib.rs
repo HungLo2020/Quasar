@@ -61,6 +61,7 @@ mod app;
 mod clock;
 pub mod determinism;
 mod files;
+mod gamepads;
 mod input;
 mod jobs;
 mod run;
@@ -77,6 +78,7 @@ pub use clock::{
     TimeSource,
 };
 pub use files::{game_dir, main_scene};
+pub use gamepads::Gamepads;
 pub use input::{ActionBindings, Input, VirtualInput};
 pub use jobs::{EngineJobs, JobsPlugin, split_workers};
 #[cfg(feature = "desktop")]
@@ -120,7 +122,7 @@ pub mod prelude {
     pub use crate::{
         ActionBindings, AfterTick, App, AppExit, Backlog, BetweenTicks, BetweenTicksWork, Clock,
         ClockMode, EngineJobs, Extract, FixedRate, FixedTick, Frame, FramePlanner, FrameTime,
-        FrozenTick, HeadlessRun, Input, InputSchedule, JobsPlugin, ListenServer,
+        FrozenTick, Gamepads, HeadlessRun, Input, InputSchedule, JobsPlugin, ListenServer,
         ListenServerBuilder, ListenServerPlugin, LoopStage, PacingContext, PacingDecision,
         PacingPolicy, Plugin, PostTick, PreFrame, PreTick, Render, Role, ScheduleMode, ServerEvent,
         ServerHandle, ServerIdle, ServerLoopStats, ServerPacing, ServerProgress, ServerRun,

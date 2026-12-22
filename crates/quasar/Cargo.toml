@@ -28,6 +28,9 @@ core = ["dep:quasar-core"]
 math = ["dep:quasar-math"]
 input = ["dep:quasar-input"]
 window = ["dep:quasar-window"]
+# Controllers: they play a windowed game, and can vibrate (`Gamepads`). Not in
+# `full`: it needs libudev-dev to build on Linux.
+gamepads = ["desktop", "input", "quasar-runtime/gamepads"]
 app = ["dep:quasar-app"]
 jobs = ["dep:quasar-jobs"]
 sim = ["dep:quasar-sim"]
