@@ -9,9 +9,9 @@ pub mod coin;
 pub mod door;
 pub mod player;
 
-pub use coin::Coin;
-pub use door::Door;
-pub use player::Player;
+pub use coin::*;
+pub use door::*;
+pub use player::*;
 
 /// Registers every component in this folder.
 pub fn register(app: &mut App) {

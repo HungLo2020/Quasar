@@ -8,8 +8,8 @@ use quasar::prelude::*;
 pub mod pickup;
 pub mod spin;
 
-pub use pickup::Pickup;
-pub use spin::Spin;
+pub use pickup::*;
+pub use spin::*;
 
 /// Registers every component in this folder.
 pub fn register(app: &mut App) {
