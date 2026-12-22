@@ -11,7 +11,7 @@ to a game's entities.
 | `vehicles` | with it, in 3D: `Vehicle`, `Wheel`, `Seat`, `ChaseCamera` |
 | `navigation` (with a physics feature) | `navigation::NavigationPlugin`: `Agent`, in 3D, seen from above, or jumping and climbing in 2D with gravity |
 | `tilemap` | `tilemap::TileMapPlugin`: `TileMap`, whose tiles are in a `TileGrid`; `TileWorld`, for worlds too big for memory, made by a `TileGenerator`; with `liquid` also liquids, and what `Floats` in them. Physics makes its solid tiles solid; the standard renderer draws it. |
-| `voxel` | `voxel::VoxelPlugin`: `VoxelWorld`, whose blocks are in a `Voxels`. Physics makes them solid, or moves them as ships of blocks that come apart (`VoxelSplit`); `VoxelGrids` finds the block under a ray; the standard renderer draws them. |
+| `voxel` | `voxel::VoxelPlugin`: `VoxelWorld`, whose blocks are in a `Voxels`. Physics makes them solid, or moves them as ships of blocks that come apart (`VoxelSplit`), and lets them land on ground that the game keeps itself (`physics::SolidBlocks`); `VoxelGrids` finds the block under a ray; the standard renderer draws them. |
 | `voxel-tools` | the remote query `voxel.inspect`, and what the editor needs to edit block worlds |
 | `sprites` | `sprites::SpritePlugin`: plays the clips of sprite sheets and sends their `AnimationEvent`s. The standard renderer adds it and draws them. |
 | `particles` | `particles::ParticlePlugin`: `Particles`. The standard renderer adds and draws it. |

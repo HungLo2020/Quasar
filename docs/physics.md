@@ -165,10 +165,15 @@ way of keeping blocks:
 
 - `set_chunk` says what is solid in a chunk of 16³ cells, and what it weighs:
   `Solid::of` and `VoxelMass::add_chunk` ask you about each cell. A cell can be
-  solid in part, such as a slab. Call it again for each chunk that changed.
+  solid in part, such as a slab (`Cell::Part`), or in several boxes, such as a
+  stair (`Cell::Parts`). Call it again for each chunk that changed.
 - `VoxelGrid::in_world` is ground. Each step, `follow` takes all things that
   move, and `build` makes colliders near them. So a world can be any size. Where
   nothing is loaded, `follow` says who has to wait.
+- `VoxelGrid::over` is ground made of blocks that you keep yourself, without a
+  second copy. Your `BlockSource` answers what is solid in a chunk or a cell,
+  and it is asked only about what is near something that moves, or on a ray. Say
+  which chunks `changed`, instead of calling `set_chunk`.
 - `VoxelGrid::on_body` is a ship: a grid on a body of yours, with all its
   colliders. After `build`, `set_weight` gives the body the weight of its blocks:
   how much, where its middle is and how hard it is to turn. Call `settle` after
@@ -184,6 +189,8 @@ and smooth ground without the ECS.
 A game made of Quasar's components needs none of this: a `VoxelWorld` with
 `whole` and a `Body` is such a ship. See
 [Ships and other things made of blocks](block-worlds.md#ships-and-other-things-made-of-blocks).
+For ground of your own among components, there is
+[`SolidBlocks`](block-worlds.md#ground-that-the-game-keeps-itself).
 
 ### Walking characters
 

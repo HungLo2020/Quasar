@@ -64,7 +64,7 @@ feature reads it. The sound decoders for these formats come from
 | Realistic light | `Material`, `Lighting3d`, `BouncedLight`, `ReflectionProbe` ([guide](realistic-lighting.md)) |
 | Big 2D worlds | `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
 | Outdoor worlds | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Weather`, `Water`, `Floats` ([guide](outdoor-worlds.md)) |
-| Block worlds | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` |
+| Block worlds | `VoxelWorld`, `VoxelViewer`, `VoxelOutline`; `quasar::systems::physics::SolidBlocks` for ground that the game keeps itself |
 | Physics | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
 | Vehicles | `Vehicle`, `Wheel`, `Seat`, `Sitting`, `ChaseCamera` ([guide](vehicles.md)) |
 | Finding a way | `Agent` |

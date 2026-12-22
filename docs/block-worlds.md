@@ -327,6 +327,48 @@ What is left alone works as usual. `VoxelTerrains::always` changes a part for ev
 terrain at once. To check your own part against another one, see
 [Swap a part, keep the game exact](exact-games.md).
 
+## Ground that the game keeps itself
+
+A game with a block store of its own doesn't have to move it into a `VoxelWorld`
+for things to collide with it. Ships, bodies and characters land on it with
+`SolidBlocks`:
+
+```rust
+use quasar::systems::physics::{BlockSource, Cell, Solid, SolidBlocks};
+
+impl BlockSource for MyChunks {
+    fn layers(&self) -> Range<i32> {
+        -4..20 // chunks, from the lowest to the highest
+    }
+    fn is_loaded(&self, chunk: IVec3) -> bool { /* … */ }
+    fn chunk(&self, chunk: IVec3) -> Solid {
+        // Solid::OPEN and Solid::FULL are quick answers for air and rock.
+        Solid::of(|at| self.shape_of(chunk, at))
+    }
+    fn cell(&self, cell: IVec3) -> Cell { /* … */ }
+}
+
+let ground = commands.spawn(SolidBlocks::new(my_chunks.clone())).id();
+```
+
+- Your store stays the only copy. Physics asks about chunks near something that
+  moves, and keeps what it made of them until nothing has been near for a while.
+- Chunks are 16 blocks along each side here, whatever yours are.
+- Call `SolidBlocks::changed` with each chunk in which blocks changed, and with
+  those that were loaded or are gone. It costs nothing where nothing is near.
+  What rested on the blocks wakes up.
+- `Cell::Full` is a whole block, `Cell::Part` a box in it, and `Cell::Parts`
+  several, such as a stair or a fence.
+- Things wait where `is_loaded` says no, as they do in a `VoxelWorld`.
+- The entity's transform places the ground, its scale is the size of a block, and
+  it is in the level that the entity is in.
+- `source` is behind an `Arc`, so a store that changes needs a lock inside. Hold
+  it for a whole `chunk`, not for each cell.
+
+This is only for physics: Quasar doesn't draw, light, save or share these blocks.
+Without components it is `VoxelGrid::over`, see
+[Voxel world](physics.md#voxel-world).
+
 ## How it is drawn
 
 Block worlds are a part of the [standard renderer](render-graph.md#standard-renderer),

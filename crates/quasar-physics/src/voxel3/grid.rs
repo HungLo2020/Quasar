@@ -9,6 +9,7 @@ use rapier3d::parry::shape::Voxels as Cubes;
 use rapier3d::pipeline::PhysicsWorld as RapierWorld;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Cells along each side of a chunk of a [`VoxelGrid`].
 pub const EDGE: i32 = 16;
@@ -18,33 +19,82 @@ const LINGER: u32 = 120;
 const AHEAD: f32 = 2.0;
 /// Nothing is given ground further from its middle, in chunks.
 const FARTHEST: i32 = 16;
+/// Searches in blocks that a game keeps itself go this far, in chunks.
+const SEARCHED: i32 = 64;
 
 /// How solid a cell is.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Cell {
     #[default]
     Open,
     Full,
     /// Only between two corners, each from 0 to 1.
     Part([Vec3; 2]),
+    /// In several boxes like that, such as a stair or a fence. Cells of the
+    /// same shape can share one list.
+    Parts(Arc<[[Vec3; 2]]>),
+}
+
+impl Cell {
+    fn boxes(&self) -> &[[Vec3; 2]] {
+        match self {
+            Self::Open => &[],
+            Self::Full => &WHOLE,
+            Self::Part(part) => std::slice::from_ref(part),
+            Self::Parts(parts) => parts,
+        }
+    }
+}
+
+const WHOLE: [[Vec3; 2]; 1] = [[Vec3::ZERO, Vec3::ONE]];
+
+/// Blocks that a game keeps in its own way, for a [`VoxelGrid`] over them.
+///
+/// Physics works with chunks of 16³ cells ([`EDGE`]), whatever the game has.
+/// It asks when it needs to know, and keeps only what is near something that
+/// moves. Questions come from the thread that runs physics, and from those
+/// that cast rays.
+pub trait BlockSource: Send + Sync {
+    /// The chunks that there are upwards, loaded or not.
+    fn layers(&self) -> Range<i32>;
+    /// Whether the blocks of a chunk are there. What moves waits at the edge
+    /// of those that are not. Asked often.
+    fn is_loaded(&self, chunk: IVec3) -> bool;
+    /// What is solid in a chunk that is loaded: [`Solid::OPEN`],
+    /// [`Solid::FULL`] or [`Solid::of`] its cells.
+    fn chunk(&self, chunk: IVec3) -> Solid;
+    /// How solid one cell is, anywhere. [`Cell::Open`] where nothing is
+    /// loaded.
+    fn cell(&self, cell: IVec3) -> Cell;
 }
 
 /// What is solid in a chunk.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Solid(Inner);
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Inner {
+    Open,
     Full,
     Cells(Box<Cells>),
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Cells {
     /// A bit for each cell that is solid all over.
     full: [u64; 64],
     /// The boxes in cells that are only partly solid, by cell.
-    parts: BTreeMap<u16, [Vec3; 2]>,
+    parts: Vec<Part>,
+}
+
+/// A box in a cell.
+type Part = (u16, [Vec3; 2]);
+
+/// Those of one cell.
+fn parts_at(parts: &[Part], index: u16) -> &[Part] {
+    let from = parts.partition_point(|(i, _)| *i < index);
+    let count = parts[from..].partition_point(|(i, _)| *i == index);
+    &parts[from..from + count]
 }
 
 fn index(local: IVec3) -> usize {
@@ -62,36 +112,41 @@ fn split(cell: IVec3) -> (IVec3, IVec3) {
 }
 
 impl Solid {
+    /// A chunk with nothing solid in it.
+    pub const OPEN: Self = Self(Inner::Open);
     /// A chunk that is solid all over.
     pub const FULL: Self = Self(Inner::Full);
 
-    /// Asks for each cell of a chunk, from 0 to 15 on each axis. `None` when
-    /// nothing in it is solid.
-    pub fn of(mut cell: impl FnMut(IVec3) -> Cell) -> Option<Self> {
+    /// Asks for each cell of a chunk, from 0 to 15 on each axis.
+    pub fn of(mut cell: impl FnMut(IVec3) -> Cell) -> Self {
         let mut solid = Cells {
             full: [0; 64],
-            parts: BTreeMap::new(),
+            parts: Vec::new(),
         };
         for i in 0..(EDGE * EDGE * EDGE) as usize {
             match cell(local(i)) {
-                Cell::Open => {}
                 Cell::Full => solid.full[i / 64] |= 1 << (i % 64),
-                Cell::Part(part) => {
-                    solid.parts.insert(i as u16, part);
-                }
+                other => solid
+                    .parts
+                    .extend(other.boxes().iter().map(|part| (i as u16, *part))),
             }
         }
         if solid.full.iter().all(|w| *w == u64::MAX) {
-            Some(Self::FULL)
+            Self::FULL
         } else if solid.parts.is_empty() && solid.full.iter().all(|w| *w == 0) {
-            None
+            Self::OPEN
         } else {
-            Some(Self(Inner::Cells(Box::new(solid))))
+            Self(Inner::Cells(Box::new(solid)))
         }
+    }
+
+    fn is_open(&self) -> bool {
+        matches!(self.0, Inner::Open)
     }
 
     fn is_full(&self, local: IVec3) -> bool {
         match &self.0 {
+            Inner::Open => false,
             Inner::Full => true,
             Inner::Cells(c) => {
                 let i = index(local);
@@ -100,30 +155,35 @@ impl Solid {
         }
     }
 
-    /// The solid box in a cell.
-    fn at(&self, local: IVec3) -> Option<[Vec3; 2]> {
+    /// Whether `check` says yes to a solid box in a cell.
+    fn any(&self, local: IVec3, check: &mut impl FnMut([Vec3; 2]) -> bool) -> bool {
         if self.is_full(local) {
-            return Some([Vec3::ZERO, Vec3::ONE]);
+            return check(WHOLE[0]);
         }
         match &self.0 {
-            Inner::Full => None,
-            Inner::Cells(c) => c.parts.get(&(index(local) as u16)).copied(),
+            Inner::Cells(c) if !c.parts.is_empty() => {
+                let mut parts = parts_at(&c.parts, index(local) as u16).iter();
+                parts.any(|(_, part)| check(*part))
+            }
+            _ => false,
         }
     }
 }
 
 /// The box of cells, from the first to the last, that are not solid in the
 /// same way in both.
-fn difference(a: Option<&Solid>, b: Option<&Solid>) -> Option<(IVec3, IVec3)> {
-    let word = |s: Option<&Solid>, i: usize| match s.map(|s| &s.0) {
-        None => 0,
-        Some(Inner::Full) => u64::MAX,
-        Some(Inner::Cells(c)) => c.full[i],
+fn difference(a: &Solid, b: &Solid) -> Option<(IVec3, IVec3)> {
+    let word = |s: &Solid, i: usize| match &s.0 {
+        Inner::Open => 0,
+        Inner::Full => u64::MAX,
+        Inner::Cells(c) => c.full[i],
     };
-    let parts = |s: Option<&Solid>| match s.map(|s| &s.0) {
-        Some(Inner::Cells(c)) => c.parts.clone(),
-        _ => BTreeMap::new(),
-    };
+    fn parts(s: &Solid) -> &[Part] {
+        match &s.0 {
+            Inner::Cells(c) => &c.parts,
+            _ => &[],
+        }
+    }
     let mut cells: Vec<IVec3> = Vec::new();
     for i in 0..64 {
         let mut bits = word(a, i) ^ word(b, i);
@@ -134,12 +194,10 @@ fn difference(a: Option<&Solid>, b: Option<&Solid>) -> Option<(IVec3, IVec3)> {
     }
     let (a, b) = (parts(a), parts(b));
     if a != b {
-        let other = |(i, part): &(&u16, &[Vec3; 2]), with: &BTreeMap<u16, [Vec3; 2]>| {
-            with.get(i) != Some(part)
-        };
-        let changed = a.iter().filter(|p| other(p, &b));
-        let changed = changed.chain(b.iter().filter(|p| other(p, &a)));
-        cells.extend(changed.map(|(i, _)| local(usize::from(*i))));
+        for (one, other) in [(a, b), (b, a)] {
+            let changed = one.iter().filter(|p| !parts_at(other, p.0).contains(p));
+            cells.extend(changed.map(|(i, _)| local(usize::from(*i))));
+        }
     }
     let boxes = cells.into_iter().map(|c| (c, c));
     boxes.reduce(|(lo, hi), (c, _)| (lo.min(c), hi.max(c)))
@@ -170,9 +228,11 @@ impl VoxelMass {
                     }
                     if full {
                         run = run.or(Some((x, density)));
-                    } else if let Cell::Part([a, b]) = one {
+                    } else {
                         let at = corner + IVec3::new(x, y, z).as_vec3();
-                        self.add_box(at + a, at + b, density);
+                        for [a, b] in one.boxes() {
+                            self.add_box(at + *a, at + *b, density);
+                        }
                     }
                 }
             }
@@ -235,6 +295,8 @@ fn chunks_of(claim: &Claim, layers: &Range<i32>) -> impl Iterator<Item = [i32; 3
 /// ship that is a body.
 ///
 /// It is told which cells are solid, chunk by chunk, and keeps that for rays.
+/// Or it asks a [`BlockSource`], and keeps next to nothing
+/// ([`over`](Self::over)).
 /// Nothing catches on the seams between blocks or chunks. Ground gets
 /// colliders only near what moves ([`follow`](Self::follow)), so a world can
 /// be any size; a grid on a body gets all of them. What rests costs nothing,
@@ -262,7 +324,10 @@ pub struct VoxelGrid<K> {
     place: Pose,
     base: IVec3,
     scale: Vec3,
+    /// What it was told, without open ones. With a source, what it asked
+    /// for: all chunks with colliders, also the open ones.
     solids: HashMap<IVec3, Solid>,
+    source: Option<Arc<dyn BlockSource>>,
     /// By their coordinates, so that every run is the same.
     chunks: BTreeMap<[i32; 3], Chunk>,
     /// The body it is part of, and where its first cell is from there.
@@ -290,6 +355,7 @@ impl<K: Copy + Ord> VoxelGrid<K> {
             base,
             scale,
             solids: HashMap::new(),
+            source: None,
             chunks: BTreeMap::new(),
             body,
             weights: BTreeMap::new(),
@@ -311,6 +377,50 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         Self::with(scale, place, base, None)
     }
 
+    /// Ground made of blocks that the game keeps itself, placed like that
+    /// [`in_world`](Self::in_world). [`changed`](Self::changed) takes the
+    /// place of [`set_chunk`](Self::set_chunk).
+    ///
+    /// ```
+    /// use quasar_math::{IVec3, Vec3};
+    /// use quasar_physics::rapier3d::prelude::*;
+    /// use quasar_physics::voxel3::{BlockSource, Cell, EDGE, Solid, VoxelGrid};
+    /// use std::sync::Arc;
+    ///
+    /// /// Endless ground, solid below 0.
+    /// struct Plain;
+    ///
+    /// impl BlockSource for Plain {
+    ///     fn layers(&self) -> std::ops::Range<i32> {
+    ///         -4..4
+    ///     }
+    ///     fn is_loaded(&self, _: IVec3) -> bool {
+    ///         true
+    ///     }
+    ///     fn chunk(&self, chunk: IVec3) -> Solid {
+    ///         if chunk.y < 0 { Solid::FULL } else { Solid::OPEN }
+    ///     }
+    ///     fn cell(&self, cell: IVec3) -> Cell {
+    ///         if cell.y < 0 { Cell::Full } else { Cell::Open }
+    ///     }
+    /// }
+    ///
+    /// let ground = VoxelGrid::<()>::over(Arc::new(Plain), Vec3::ONE, Pose::IDENTITY, IVec3::ZERO);
+    /// let (distance, normal) = ground.cast(Vec3::new(0.5, 9.0, 0.5), Vec3::NEG_Y, 20.0).unwrap();
+    /// assert_eq!((distance, normal), (9.0, Vec3::Y));
+    /// ```
+    pub fn over(source: Arc<dyn BlockSource>, scale: Vec3, place: Pose, base: IVec3) -> Self {
+        Self {
+            source: Some(source),
+            ..Self::with(scale, place, base, None)
+        }
+    }
+
+    /// The blocks it is over.
+    pub fn source(&self) -> Option<&Arc<dyn BlockSource>> {
+        self.source.as_ref()
+    }
+
     /// A grid that is part of a body, with its first cell `from` there.
     pub fn on_body(scale: Vec3, body: RigidBodyHandle, from: Pose) -> Self {
         Self::with(scale, from, IVec3::ZERO, Some((body, from)))
@@ -325,15 +435,23 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         self.scale
     }
 
-    /// The solid box in a cell, from 0 to 1.
-    pub fn solid(&self, cell: IVec3) -> Option<[Vec3; 2]> {
+    /// Whether `check` says yes to a solid box in a cell, from 0 to 1.
+    fn any(&self, cell: IVec3, check: &mut impl FnMut([Vec3; 2]) -> bool) -> bool {
         let (chunk, local) = split(cell);
-        self.solids.get(&chunk)?.at(local)
+        match (self.solids.get(&chunk), &self.source) {
+            (Some(solid), _) => solid.any(local, check),
+            (None, Some(source)) => source.cell(cell).boxes().iter().any(|b| check(*b)),
+            (None, None) => false,
+        }
     }
 
     fn is_full(&self, cell: IVec3) -> bool {
         let (chunk, local) = split(cell);
-        self.solids.get(&chunk).is_some_and(|s| s.is_full(local))
+        match (self.solids.get(&chunk), &self.source) {
+            (Some(solid), _) => solid.is_full(local),
+            (None, Some(source)) => matches!(source.cell(cell), Cell::Full),
+            (None, None) => false,
+        }
     }
 
     /// From the world to cells, counted from the base.
@@ -349,14 +467,9 @@ impl<K: Copy + Ord> VoxelGrid<K> {
     }
 
     /// Says what is solid in a chunk now, and what that weighs, which counts
-    /// on a body. `missing`: it is not loaded any more.
-    pub fn set_chunk(
-        &mut self,
-        chunk: IVec3,
-        solid: Option<Solid>,
-        weight: VoxelMass,
-        missing: bool,
-    ) {
+    /// on a body. `missing`: it is not loaded any more. Not for one that is
+    /// [`over`](Self::over) other blocks.
+    pub fn set_chunk(&mut self, chunk: IVec3, solid: Solid, weight: VoxelMass, missing: bool) {
         let name = chunk.to_array();
         if self.body.is_some() {
             // The same shape may have become heavier.
@@ -366,14 +479,15 @@ impl<K: Copy + Ord> VoxelGrid<K> {
             };
             self.weighs |= old.unwrap_or_default() != weight;
         }
-        let other = difference(self.solids.get(&chunk), solid.as_ref());
-        let had = self.solids.contains_key(&chunk);
-        if had != solid.is_some() {
+        let keep = !solid.is_open() || self.source.is_some();
+        let old = self.solids.get(&chunk);
+        let other = difference(old.unwrap_or(&Solid::OPEN), &solid);
+        if old.is_some() != keep {
             self.bounds = None;
         }
-        match solid {
-            Some(solid) => self.solids.insert(chunk, solid),
-            None => self.solids.remove(&chunk),
+        match keep {
+            true => self.solids.insert(chunk, solid),
+            false => self.solids.remove(&chunk),
         };
         // One that is not loaded is a wall.
         let wall = self.chunks.get(&name).is_some_and(|c| c.wall != missing);
@@ -395,6 +509,28 @@ impl<K: Copy + Ord> VoxelGrid<K> {
             }
             if let Some(near) = self.chunks.get_mut(&(chunk + side).to_array()) {
                 near.stale = true;
+            }
+        }
+    }
+
+    /// Says that blocks of the [`source`](Self::source) changed in a chunk,
+    /// or that it was loaded or is gone. Costs next to nothing where nothing
+    /// is near.
+    pub fn changed(&mut self, chunk: IVec3) {
+        let Some(source) = self.source.clone() else {
+            return;
+        };
+        if self.solids.contains_key(&chunk) {
+            let solid = ask(&*source, chunk);
+            let missing = !source.is_loaded(chunk);
+            self.set_chunk(chunk, solid, VoxelMass::default(), missing);
+            return;
+        }
+        // The edges of those next to it may be others now.
+        for side in Face::ALL.map(Face::normal) {
+            if let Some(near) = self.chunks.get_mut(&(chunk + side).to_array()) {
+                near.stale = true;
+                self.busy = true;
             }
         }
     }
@@ -457,8 +593,12 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         self.place.translation -= by;
     }
 
-    /// The box around its solid chunks, in the world.
+    /// The box around its solid chunks, in the world. `None` for one
+    /// [`over`](Self::over) other blocks: those can be anywhere.
     pub fn around(&mut self) -> Option<(DVec3, DVec3)> {
+        if self.source.is_some() {
+            return None;
+        }
         let solids = &self.solids;
         let bounds = *self.bounds.get_or_insert_with(|| {
             let each = solids.keys().map(|c| (*c, *c));
@@ -502,7 +642,7 @@ impl<K: Copy + Ord> VoxelGrid<K> {
 
     /// Its whole cells that something can touch.
     fn cubes(&self, chunk: IVec3) -> Option<SharedShape> {
-        let solid = self.solids.get(&chunk)?;
+        let solid = self.solids.get(&chunk).filter(|s| !s.is_open())?;
         let from = chunk * EDGE;
         let within = |c: IVec3| c.min_element() >= 0 && c.max_element() < EDGE;
         let full = |c: IVec3| {
@@ -652,6 +792,10 @@ impl<K: Copy + Ord> VoxelGrid<K> {
                 continue;
             }
             let old = self.claims.get(&mover.id);
+            if old.is_none() && self.source.is_some() {
+                // Nobody said what is there, as `set_chunk` does.
+                found.wake.insert(mover.id);
+            }
             if old.is_none_or(|old| (old.first, old.last) != (new.first, new.last)) {
                 self.busy = true;
                 for at in chunks_of(&new, &layers) {
@@ -716,6 +860,12 @@ impl<K: Copy + Ord> VoxelGrid<K> {
             return;
         }
         let on = self.body();
+        if let Some(source) = &self.source {
+            for (at, _) in self.chunks.iter().filter(|(_, c)| c.stale) {
+                let solid = self.solids.entry(IVec3::from(*at));
+                solid.or_insert_with(|| ask(&**source, IVec3::from(*at)));
+            }
+        }
         let mut chunks = std::mem::take(&mut self.chunks);
         chunks.retain(|at, chunk| {
             let left = match on {
@@ -730,6 +880,9 @@ impl<K: Copy + Ord> VoxelGrid<K> {
             if left {
                 for handle in [chunk.cubes, chunk.parts].into_iter().flatten() {
                     world.remove_collider(handle);
+                }
+                if self.source.is_some() {
+                    self.solids.remove(&IVec3::from(*at));
                 }
                 return false;
             }
@@ -785,45 +938,49 @@ impl<K: Copy + Ord> VoxelGrid<K> {
             distance * pace,
             TieBreak::default(),
             |visit| {
-                let Some([min, max]) = self.solid(self.base + visit.voxel) else {
-                    return CellHit::Miss;
-                };
                 let corner = visit.voxel.as_vec3();
                 let ray = ahead / pace;
-                let (mut enter, mut exit) = (visit.t_enter.max(0.0), f32::INFINITY);
-                normal = visit
-                    .entry_face
-                    .map_or(Vec3::ZERO, |f| f.normal().as_vec3());
-                if (min, max) != (Vec3::ZERO, Vec3::ONE) {
-                    normal = Vec3::ZERO;
-                    enter = 0.0;
-                    for axis in 0..3 {
-                        let (a, b) = (
-                            (corner + min)[axis] - start[axis],
-                            (corner + max)[axis] - start[axis],
-                        );
-                        if ray[axis] == 0.0 {
-                            if a > 0.0 || b < 0.0 {
-                                return CellHit::Miss;
+                let mut first = f32::INFINITY;
+                self.any(self.base + visit.voxel, &mut |[min, max]| {
+                    let (mut enter, mut exit) = (visit.t_enter.max(0.0), f32::INFINITY);
+                    let mut side = visit
+                        .entry_face
+                        .map_or(Vec3::ZERO, |f| f.normal().as_vec3());
+                    if [min, max] != WHOLE[0] {
+                        side = Vec3::ZERO;
+                        enter = 0.0;
+                        for axis in 0..3 {
+                            let (a, b) = (
+                                (corner + min)[axis] - start[axis],
+                                (corner + max)[axis] - start[axis],
+                            );
+                            if ray[axis] == 0.0 {
+                                if a > 0.0 || b < 0.0 {
+                                    return false;
+                                }
+                                continue;
                             }
-                            continue;
+                            let (a, b) = (a / ray[axis], b / ray[axis]);
+                            if a.min(b) > enter {
+                                enter = a.min(b);
+                                side = Vec3::ZERO;
+                                side[axis] = -ray[axis].signum();
+                            }
+                            exit = exit.min(a.max(b));
                         }
-                        let (a, b) = (a / ray[axis], b / ray[axis]);
-                        if a.min(b) > enter {
-                            enter = a.min(b);
-                            normal = Vec3::ZERO;
-                            normal[axis] = -ray[axis].signum();
-                        }
-                        exit = exit.min(a.max(b));
                     }
-                }
-                if enter > exit || enter > distance * pace {
-                    CellHit::Miss
-                } else {
+                    if enter <= exit && enter <= distance * pace && enter < first {
+                        (first, normal) = (enter, side);
+                    }
+                    false
+                });
+                if first.is_finite() {
                     CellHit::Hit {
-                        t: enter,
+                        t: first,
                         face: visit.entry_face,
                     }
+                } else {
+                    CellHit::Miss
                 }
             },
         )?;
@@ -869,28 +1026,52 @@ impl<K: Copy + Ord> VoxelGrid<K> {
     fn any_solid(&self, center: Vec3, around: Vec3, touches: impl Fn(Vec3, Vec3) -> bool) -> bool {
         let touches = |from: Vec3, to: Vec3| touches(from * self.scale, to * self.scale);
         let edge = Vec3::splat(EDGE as f32);
-        self.solids.iter().any(|(chunk, solid)| {
-            let corner = (*chunk * EDGE - self.base).as_vec3();
-            if !touches(corner, corner + edge) {
+        let cells = [center - around, center + around].map(|v| (v / self.scale).floor());
+        let check = |chunk: IVec3, solid: &Solid| {
+            let corner = (chunk * EDGE - self.base).as_vec3();
+            if solid.is_open() || !touches(corner, corner + edge) {
                 return false;
             }
-            let lo = ((center - around) / self.scale - corner).floor();
-            let hi = ((center + around) / self.scale - corner).floor();
             let last = edge - 1.0;
-            let (lo, hi) = (
-                lo.clamp(Vec3::ZERO, last).as_ivec3(),
-                hi.clamp(Vec3::ZERO, last).as_ivec3(),
-            );
+            let [lo, hi] = cells.map(|c| (c - corner).clamp(Vec3::ZERO, last).as_ivec3());
             (lo.y..=hi.y).any(|y| {
                 (lo.z..=hi.z).any(|z| {
                     (lo.x..=hi.x).any(|x| {
                         let cell = IVec3::new(x, y, z);
                         let at = corner + cell.as_vec3();
-                        solid.at(cell).is_some_and(|[a, b]| touches(at + a, at + b))
+                        solid.any(cell, &mut |[a, b]| touches(at + a, at + b))
                     })
                 })
             })
+        };
+        let Some(source) = &self.source else {
+            return self.solids.iter().any(|(at, solid)| check(*at, solid));
+        };
+        let far = Vec3::splat((SEARCHED * EDGE) as f32);
+        let middle = (center / self.scale).floor();
+        let [lo, hi] = cells
+            .map(|c| c.clamp(middle - far, middle + far).as_ivec3())
+            .map(|c| split(self.base.saturating_add(c)).0);
+        let layers = source.layers();
+        (lo.y.max(layers.start)..=hi.y.min(layers.end - 1)).any(|y| {
+            (lo.z..=hi.z).any(|z| {
+                (lo.x..=hi.x).any(|x| {
+                    let chunk = IVec3::new(x, y, z);
+                    match self.solids.get(&chunk) {
+                        Some(solid) => check(chunk, solid),
+                        None => check(chunk, &ask(&**source, chunk)),
+                    }
+                })
+            })
         })
+    }
+}
+
+/// What is solid in a chunk, loaded or not.
+fn ask(source: &dyn BlockSource, chunk: IVec3) -> Solid {
+    match source.is_loaded(chunk) {
+        true => source.chunk(chunk),
+        false => Solid::OPEN,
     }
 }
 

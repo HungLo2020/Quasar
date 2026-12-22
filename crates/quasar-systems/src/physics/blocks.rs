@@ -5,7 +5,7 @@
 use super::near::{Mover, Style};
 use super::{BodyOf, RayHit, close};
 use quasar_components::voxel::VoxelWorld;
-use quasar_components::{GlobalTransform, InLevel};
+use quasar_components::{GlobalTransform, InLevel, Transform};
 use quasar_ecs::prelude::*;
 use quasar_math::{IVec3, Quat, Vec3};
 use quasar_physics::dim3::{PhysicsWorld, Pose};
@@ -13,12 +13,59 @@ use quasar_physics::rapier3d::dynamics::{
     MassProperties, RigidBody, RigidBodyHandle, RigidBodySet,
 };
 use quasar_physics::rapier3d::geometry::{ColliderSet, SharedShape};
-use quasar_physics::voxel3::{Cell, Followed, Solid, VoxelGrid, VoxelMass, set_weight};
+use quasar_physics::voxel3::{Followed, VoxelGrid, VoxelMass, set_weight};
 use quasar_voxel::GridIndex;
 use quasar_voxel_world::live::{EDGE, MeshFeed, Voxels};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::voxel::{CellSpace, VoxelProblem, VoxelTerrains};
+
+pub use quasar_physics::voxel3::{BlockSource, Cell, Solid};
+
+/// Ground made of blocks that the game keeps in its own way, instead of in a
+/// [`VoxelWorld`]. Bodies, characters and ships collide with it, and rays
+/// and searches find it.
+///
+/// Its entity's transform places it, and its scale is the size of a block.
+/// It is ground of the level that its entity is in. Nothing is copied ahead:
+/// physics asks the [`BlockSource`] about what is near something that moves.
+/// Say which chunks [`changed`](Self::changed); for other blocks altogether,
+/// insert a new one.
+///
+/// Physics only: Quasar doesn't draw, light, save or share these blocks.
+#[derive(Component)]
+#[require(Transform)]
+pub struct SolidBlocks {
+    source: Arc<dyn BlockSource>,
+    /// Those that physics doesn't know about yet.
+    changed: Mutex<BTreeSet<[i32; 3]>>,
+}
+
+impl SolidBlocks {
+    pub fn new(source: Arc<dyn BlockSource>) -> Self {
+        Self {
+            source,
+            changed: Mutex::default(),
+        }
+    }
+
+    pub fn source(&self) -> &Arc<dyn BlockSource> {
+        &self.source
+    }
+
+    /// Blocks in this chunk of 16³ changed, or it was loaded or is gone.
+    /// Physics looks at it in its next step, if anything is near.
+    pub fn changed(&self, chunk: IVec3) {
+        let mut changed = self.changed.lock().unwrap_or_else(PoisonError::into_inner);
+        changed.insert(chunk.to_array());
+    }
+
+    fn take_changed(&self) -> BTreeSet<[i32; 3]> {
+        std::mem::take(&mut self.changed.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
 
 /// How solid the cells of a chunk are, and how much a full one weighs.
 /// `None` if nothing is loaded there.
@@ -55,14 +102,11 @@ fn all_alike(voxels: &Voxels, chunk: IVec3) -> Option<(Cell, f32)> {
 }
 
 /// What is solid in a chunk of `voxels`.
-fn solid_of(voxels: &Voxels, chunk: IVec3) -> Option<Solid> {
+fn solid_of(voxels: &Voxels, chunk: IVec3) -> Solid {
     match all_alike(voxels, chunk) {
-        Some((Cell::Full, _)) => Some(Solid::FULL),
-        Some(_) => None,
-        None => {
-            let cells = cells(voxels, chunk)?;
-            Solid::of(|at| cells(at).0)
-        }
+        Some((Cell::Full, _)) => Solid::FULL,
+        Some(_) => Solid::OPEN,
+        None => cells(voxels, chunk).map_or(Solid::OPEN, |cells| Solid::of(|at| cells(at).0)),
     }
 }
 
@@ -84,23 +128,79 @@ pub(crate) fn weight(voxels: &Voxels) -> VoxelMass {
     chunks.into_iter().map(|c| weight_of(voxels, c)).sum()
 }
 
-/// One block world.
-struct Terrain {
+/// Where the blocks of a grid are kept.
+#[derive(Clone, Copy)]
+enum Kept<'a> {
+    Quasar(&'a Voxels),
+    Game(&'a SolidBlocks),
+}
+
+impl Kept<'_> {
+    fn is_whole(self) -> bool {
+        match self {
+            Self::Quasar(voxels) => voxels.is_whole(),
+            Self::Game(_) => false,
+        }
+    }
+
+    fn layers(self) -> Range<i32> {
+        match self {
+            Self::Quasar(voxels) => voxels.layers(),
+            Self::Game(blocks) => blocks.source.layers(),
+        }
+    }
+
+    fn is_missing(self, chunk: IVec3) -> bool {
+        match self {
+            Self::Quasar(voxels) => voxels.is_missing(chunk.x, chunk.z),
+            Self::Game(blocks) => !blocks.source.is_loaded(chunk),
+        }
+    }
+}
+
+/// Which of Quasar's block worlds a grid follows.
+struct Seen {
     /// Tells it from another world that took its place.
     feed: MeshFeed,
     version: u64,
+}
+
+/// One block world.
+struct Terrain {
+    /// `None` for blocks that the game keeps.
+    seen: Option<Seen>,
     /// The body it is on.
     body: Option<Entity>,
     grid: VoxelGrid<Entity>,
 }
 
 impl Terrain {
-    /// Tells the grid what changed in the world's blocks.
-    fn follow(&mut self, voxels: &Voxels) {
-        if self.version == voxels.version() {
-            return;
+    /// Whether it still is about these blocks.
+    fn is_of(&self, blocks: Kept) -> bool {
+        match (blocks, &self.seen, self.grid.source()) {
+            (Kept::Quasar(voxels), Some(seen), _) => voxels.feed().is_same(&seen.feed),
+            (Kept::Game(blocks), _, Some(source)) => Arc::ptr_eq(&blocks.source, source),
+            _ => false,
         }
-        let changed: Vec<IVec3> = match voxels.changed_since(self.version) {
+    }
+
+    /// Tells the grid what changed in the blocks. Returns whether anything
+    /// did.
+    fn follow(&mut self, blocks: Kept) -> bool {
+        let voxels = match blocks {
+            Kept::Quasar(voxels) => voxels,
+            Kept::Game(blocks) => {
+                let changed = blocks.take_changed();
+                for chunk in &changed {
+                    self.grid.changed(IVec3::from(*chunk));
+                }
+                return !changed.is_empty();
+            }
+        };
+        let Some(seen) = self.seen.as_mut().filter(|s| s.version != voxels.version()) else {
+            return false;
+        };
+        let changed: Vec<IVec3> = match voxels.changed_since(seen.version) {
             Some(changed) => changed.collect(),
             None => {
                 let mut all: BTreeSet<[i32; 3]> = self.grid.chunks().collect();
@@ -108,7 +208,7 @@ impl Terrain {
                 all.into_iter().map(IVec3::from).collect()
             }
         };
-        self.version = voxels.version();
+        seen.version = voxels.version();
         for chunk in changed {
             let weight = match self.body {
                 Some(_) => weight_of(voxels, chunk),
@@ -118,6 +218,7 @@ impl Terrain {
             let solid = solid_of(voxels, chunk);
             self.grid.set_chunk(chunk, solid, weight, missing);
         }
+        true
     }
 }
 
@@ -145,14 +246,14 @@ pub(super) struct Asked {
 type Found = (
     Entity,
     Option<&'static VoxelWorld>,
-    &'static Voxels,
+    AnyOf<(&'static Voxels, &'static SolidBlocks)>,
     &'static GlobalTransform,
     &'static InLevel,
 );
 
 /// Where a block world is.
 struct Here<'a> {
-    voxels: &'a Voxels,
+    blocks: Kept<'a>,
     place: Pose,
     base: IVec3,
     scale: Vec3,
@@ -165,7 +266,7 @@ impl Blocks {
     pub fn is_needed(&self, world: &mut World) -> bool {
         !self.all.is_empty()
             || world
-                .query_filtered::<(), Or<(With<Voxels>, With<VoxelWorld>)>>()
+                .query_filtered::<(), Or<(With<Voxels>, With<VoxelWorld>, With<SolidBlocks>)>>()
                 .iter(world)
                 .next()
                 .is_some()
@@ -203,16 +304,21 @@ impl Blocks {
         }
         let mut query = world.query::<Found>();
         let mut here = BTreeMap::new();
-        for (entity, settings, voxels, at, in_level) in query.iter(world) {
+        for (entity, settings, blocks, at, in_level) in query.iter(world) {
             if *in_level != level {
                 continue;
             }
+            let blocks = match blocks {
+                (Some(voxels), _) => Kept::Quasar(voxels),
+                (None, Some(blocks)) => Kept::Game(blocks),
+                (None, None) => continue,
+            };
             let space = CellSpace::of(at);
             let (scale, turn, from) = space.place.to_scale_rotation_translation();
             let scale = scale.abs();
             let fits = scale.is_finite() && scale.min_element() > 1e-6;
             if settings.is_none_or(|w| w.solid) && fits && from.is_finite() && turn.is_finite() {
-                let body = voxels.is_whole().then(|| body_of(world, entity)).flatten();
+                let body = blocks.is_whole().then(|| body_of(world, entity)).flatten();
                 let body = body.map(|(e, handle)| {
                     let own = |at: &GlobalTransform| {
                         let (_, turn, at) = at.0.to_scale_rotation_translation();
@@ -227,7 +333,7 @@ impl Blocks {
                 here.insert(
                     entity,
                     Here {
-                        voxels,
+                        blocks,
                         place: Pose::from_parts(from, turn),
                         base: space.base,
                         scale,
@@ -238,7 +344,7 @@ impl Blocks {
         }
         self.all.retain(|entity, terrain| {
             let stays = here.get(entity).is_some_and(|now| {
-                now.voxels.feed().is_same(&terrain.feed)
+                terrain.is_of(now.blocks)
                     && close(now.scale, terrain.grid.scale())
                     && now.body.map(|b| b.1) == terrain.grid.body()
             });
@@ -257,18 +363,26 @@ impl Blocks {
             stays
         });
         for (entity, now) in here {
-            let voxels = now.voxels;
+            let blocks = now.blocks;
             if !self.all.contains_key(&entity) {
                 let body = now.body.map(|b| b.0);
                 self.on.entry(body).or_default().insert(entity);
             }
             let terrain = self.all.entry(entity).or_insert_with(|| Terrain {
-                feed: voxels.feed().clone(),
-                version: 0,
+                seen: match blocks {
+                    Kept::Quasar(voxels) => Some(Seen {
+                        feed: voxels.feed().clone(),
+                        version: 0,
+                    }),
+                    Kept::Game(_) => None,
+                },
                 body: now.body.map(|b| b.0),
-                grid: match now.body {
-                    Some((_, handle, from)) => VoxelGrid::on_body(now.scale, handle, from),
-                    None => VoxelGrid::in_world(now.scale, now.place, now.base),
+                grid: match (now.body, blocks) {
+                    (Some((_, handle, from)), _) => VoxelGrid::on_body(now.scale, handle, from),
+                    (None, Kept::Quasar(_)) => VoxelGrid::in_world(now.scale, now.place, now.base),
+                    (None, Kept::Game(blocks)) => {
+                        VoxelGrid::over(blocks.source.clone(), now.scale, now.place, now.base)
+                    }
                 },
             });
             let raw = sim.raw_mut();
@@ -277,15 +391,14 @@ impl Blocks {
             if let Some((.., from)) = now.body {
                 grid.set_from(raw, from);
             }
-            let version = terrain.version;
-            terrain.follow(voxels);
+            let changed = terrain.follow(blocks);
             let grid = &mut terrain.grid;
-            let missing = |chunk: IVec3| voxels.is_missing(chunk.x, chunk.z);
+            let missing = |chunk: IVec3| blocks.is_missing(chunk);
             if terrain.body.is_none() {
-                grid.follow(movers, voxels.layers(), missing, &mut follows);
+                grid.follow(movers, blocks.layers(), missing, &mut follows);
             }
             grid.build(raw, missing, |shape| style.collider(shape, entity));
-            if voxels.is_whole() && (moved || version != terrain.version) {
+            if blocks.is_whole() && (moved || changed) {
                 self.index.set(entity, grid.around());
             }
             if let Some(body) = terrain.body {
