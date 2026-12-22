@@ -118,6 +118,7 @@ fn lower_crates_do_not_depend_on_the_engine_layer() {
         "quasar-render-graph",
         "quasar-replicate",
         "quasar-script",
+        "quasar-systems",
         "quasar-editor",
     ];
     let banned = [
@@ -135,6 +136,7 @@ fn lower_crates_do_not_depend_on_the_engine_layer() {
         "quasar-render-graph",
         "quasar-replicate",
         "quasar-script",
+        "quasar-systems",
         "quasar-editor",
         "quasar ",
     ];

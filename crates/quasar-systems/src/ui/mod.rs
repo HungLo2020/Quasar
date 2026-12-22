@@ -12,7 +12,7 @@
 //! [`UiScreen::draw`].
 //!
 //! ```
-//! use quasar_ui::ecs::*;
+//! use quasar_systems::ui::*;
 //! use quasar_runtime::prelude::*;
 //! use quasar_input::InputCommand;
 //! use std::time::Duration;
@@ -47,11 +47,11 @@ pub use draw::{UiDrawing, UiShape, UiShapeItem};
 pub use font::{DEFAULT_FONT, LINE_HEIGHT, UiFont, layout as layout_text};
 pub use quasar_components::ui::*;
 
-use crate::{
-    Edges, NodeId, Rect, Ui, UiBindings, UiEvent, UiInputEvent, UiKey, UiValue, Vec2, Widget,
-};
 use font::Measure;
 use quasar_components::AssetRoot;
+use quasar_ui::{
+    Edges, NodeId, Rect, Ui, UiBindings, UiEvent, UiInputEvent, UiKey, UiValue, Vec2, Widget,
+};
 // What the `SystemParam` derive writes paths with.
 use quasar_ecs::__bevy as bevy_ecs;
 use quasar_ecs::prelude::*;
@@ -192,7 +192,7 @@ pub struct UiScreen {
 
 impl Default for UiScreen {
     fn default() -> Self {
-        let (ui, nodes) = tree::build(&[], &crate::MonospaceMeasure, |_| Vec2::ZERO);
+        let (ui, nodes) = tree::build(&[], &quasar_ui::MonospaceMeasure, |_| Vec2::ZERO);
         Self {
             ui,
             specs: Vec::new(),
@@ -310,7 +310,7 @@ impl UiScreen {
 
     /// Cuts, copies and pastes text through `clipboard`, such as the
     /// computer's. Without it, text can be moved between text boxes.
-    pub fn set_clipboard(&mut self, clipboard: Box<dyn crate::Clipboard>) {
+    pub fn set_clipboard(&mut self, clipboard: Box<dyn quasar_ui::Clipboard>) {
         self.ui.set_clipboard(clipboard);
     }
 
@@ -456,7 +456,8 @@ impl UiScreen {
                 let scroll = self.ui.node(from).map_or(Vec2::ZERO, |n| n.scroll);
                 let _ = ui.set_scroll(to, scroll);
             }
-            std::mem::swap(&mut ui.clipboard, &mut self.ui.clipboard);
+            let unused = Box::new(quasar_ui::MemoryClipboard::default());
+            ui.set_clipboard(self.ui.replace_clipboard(unused));
             (self.ui, self.specs, self.nodes) = (ui, specs, nodes);
             self.ui.layout(viewport, scale, Edges::ZERO, measure);
         } else if resized {
@@ -532,7 +533,7 @@ impl UiScreen {
             && let Some(i) = self.nodes.iter().position(|n| *n == id)
             && let Some(node) = self.ui.node(id)
         {
-            painter.choices(&self.specs[i], node, self.ui.last_pointer);
+            painter.choices(&self.specs[i], node, self.ui.pointer());
         }
         drawing.shapes = painter.shapes;
         drawing
@@ -545,7 +546,7 @@ impl UiScreen {
         let list = self.ui.open_select().is_some();
         let before = self.ui.focused();
         let typing = self.types();
-        let mut events = crate::events_from_frame_input(input, &UiBindings::default());
+        let mut events = quasar_ui::events_from_frame_input(input, &UiBindings::default());
         events.extend(gamepad_keys(input));
         if captured {
             events.insert(0, UiInputEvent::PointerLeft);
@@ -598,11 +599,11 @@ impl UiScreen {
         // A click elsewhere ends typing, and so does Enter outside a menu.
         let clicked = events.iter().any(|e| {
             matches!(e, UiInputEvent::Button { button, pressed: true }
-                if *button == crate::PointerButton::Primary)
+                if *button == quasar_ui::PointerButton::Primary)
         });
         let submitted = (frame.events.iter()).any(|e| matches!(e, UiEvent::Submitted { .. }));
         if typing && self.ui.focused() == before && self.ui.modal().is_none() {
-            let inside = self.ui.last_pointer.is_some_and(|p| {
+            let inside = self.ui.pointer().is_some_and(|p| {
                 let mut entries = self.ui.layout_entries().iter();
                 entries.any(|e| Some(e.id) == before && e.rect.contains(p))
             });
@@ -611,7 +612,7 @@ impl UiScreen {
             }
         }
 
-        self.pointer_over = !captured && self.ui.last_pointer.is_some_and(|p| self.solid_at(p));
+        self.pointer_over = !captured && self.ui.pointer().is_some_and(|p| self.solid_at(p));
         let buttons = [
             MouseButton::Left,
             MouseButton::Right,
@@ -676,7 +677,7 @@ fn gamepad_keys(input: &FrameInput) -> Vec<UiInputEvent> {
     .filter(|(button, _)| input.button_pressed(Button::Gamepad(*button)))
     .map(|(_, key)| UiInputEvent::Key {
         key,
-        modifiers: crate::Modifiers::NONE,
+        modifiers: quasar_ui::Modifiers::NONE,
     })
     .collect()
 }

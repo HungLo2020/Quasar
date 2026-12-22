@@ -4,7 +4,7 @@
 
 use super::models::{Hull, Hulls};
 use super::{Pair, PhysicsSettings, Place, RayHit, close, global};
-use crate::{StepConfig, WorldConfig};
+use quasar_physics::{StepConfig, WorldConfig};
 use quasar_components::physics::{
     Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint, JointKind,
     Velocity,
@@ -116,7 +116,7 @@ impl Simulation {
         } else {
             60.0
         };
-        let steps = (dt * rate - 1e-3).ceil().max((dt / crate::MAX_FIXED_DT).ceil()) as u32;
+        let steps = (dt * rate - 1e-3).ceil().max((dt / quasar_physics::MAX_FIXED_DT).ceil()) as u32;
         let steps = steps.max(1);
         let h = dt / steps as f32;
         let gravity = if settings.gravity.is_finite() {

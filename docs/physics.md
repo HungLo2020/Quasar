@@ -6,7 +6,7 @@ rigid-body implementation.
 
 Games on the engine layer add `Body`, `Collider` and `Character` components
 instead of using the wrappers below: see
-[Game components](components.md#physics) (feature `components`).
+[Game components](components.md#physics) (crate `quasar-systems`).
 
 ## Why Rapier
 
@@ -37,7 +37,6 @@ data is an optional integration behind `model-assets`.
 | `model-assets` | no | CPU bounds, structural selection and explicit cylinder fitting; enables dim3 |
 | `spatial` | no | `quasar-spatial` AABB conversion and collider index construction |
 | `enhanced-determinism` | no | Forward Rapier's cross-run determinism feature |
-| `components` | no | `PhysicsPlugin`: physics for entities on `quasar-runtime`, in 2D or 3D |
 | `voxel` | no | `voxel3`: merged-box and trimesh colliders for `quasar-voxel` chunks, static grids and dynamic grid bodies; enables dim3 |
 
 The default build compiles only Rapier 2D (`rapier2d`/`parry2d`); `rapier3d` is

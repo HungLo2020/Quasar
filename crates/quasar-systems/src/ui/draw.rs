@@ -1,8 +1,8 @@
 //! What the UI looks like, as shapes for a renderer to draw in order.
 use super::font::UiFont;
 use super::tree::{Kind, Spec};
-use crate::{LayoutEntry, Rect, Ui, UiNode, Widget};
 use quasar_components::ui::*;
+use quasar_ui::{LayoutEntry, Rect, Ui, UiNode, Widget};
 
 /// One thing to draw. Lengths are in pixels.
 #[derive(Clone, Debug, PartialEq)]
@@ -215,7 +215,7 @@ impl<'a> Painter<'a> {
                 if l.shadow {
                     let by = (l.size * s / 14.0).max(1.0);
                     self.push(text(
-                        rect.translated(crate::Vec2::new(by, by)),
+                        rect.translated(quasar_ui::Vec2::new(by, by)),
                         [0.0, 0.0, 0.0, l.color[3] * 0.7],
                     ));
                 }
@@ -403,7 +403,7 @@ impl<'a> Painter<'a> {
     }
 
     /// The open list of a [`UiChoice`], in front of everything.
-    pub fn choices(&mut self, spec: &Spec, node: &UiNode, pointer: Option<crate::Vec2>) {
+    pub fn choices(&mut self, spec: &Spec, node: &UiNode, pointer: Option<quasar_ui::Vec2>) {
         let Kind::Choice(c) = &spec.kind else {
             return;
         };
@@ -420,7 +420,7 @@ impl<'a> Painter<'a> {
             first.width,
             last.bottom() - first.y + pad * 2.0,
         );
-        self.clip = self.ui.viewport;
+        self.clip = self.ui.viewport();
         self.fill(list, [c.color[0], c.color[1], c.color[2], 1.0], 6.0);
         self.push(UiShape::Border {
             rect: list,

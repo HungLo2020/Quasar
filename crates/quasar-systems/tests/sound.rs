@@ -1,9 +1,9 @@
 //! The sound components in a running game that nobody hears.
-#![cfg(feature = "components")]
-use quasar_audio::ecs::*;
+#![cfg(feature = "sound")]
 use quasar_components::render::Camera;
 use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
 use quasar_runtime::prelude::*;
+use quasar_systems::sound::*;
 use std::time::Duration;
 
 /// Writes a mono tone.

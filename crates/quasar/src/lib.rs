@@ -88,6 +88,8 @@ pub use quasar_sim as sim;
 pub use quasar_spatial as spatial;
 #[cfg(feature = "storage")]
 pub use quasar_storage as storage;
+#[cfg(feature = "systems")]
+pub use quasar_systems as systems;
 #[cfg(feature = "test")]
 pub use quasar_test as test;
 #[cfg(feature = "text")]
@@ -116,10 +118,6 @@ pub use vulkanic_gal as gal;
 /// The runtime prelude (which includes the ECS prelude), plus the tools and
 /// test harness when enabled.
 pub mod prelude {
-    #[cfg(feature = "sound")]
-    pub use quasar_audio::ecs::{
-        Sound, SoundListener, SoundPlugin, SoundSettings, SoundState, Sounds,
-    };
     #[cfg(feature = "render")]
     pub use quasar_components::render::{
         Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
@@ -136,25 +134,29 @@ pub mod prelude {
     };
     #[cfg(feature = "input")]
     pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};
-    #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
-    pub use quasar_physics::ecs::{
-        Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint,
-        JointKind, Physics, PhysicsPlugin, PhysicsSettings, PhysicsSystems, Touch, Touching,
-        Velocity,
-    };
     #[cfg(feature = "reflect")]
     pub use quasar_reflect::{ReflectExt, ReflectRemotePlugin, TypeRegistry};
     #[cfg(feature = "render")]
     pub use quasar_render_graph::standard::StandardRenderPlugin;
     pub use quasar_runtime::prelude::*;
+    #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
+    pub use quasar_systems::physics::{
+        Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint,
+        JointKind, Physics, PhysicsPlugin, PhysicsSettings, PhysicsSystems, Touch, Touching,
+        Velocity,
+    };
+    #[cfg(feature = "sound")]
+    pub use quasar_systems::sound::{
+        Sound, SoundListener, SoundPlugin, SoundSettings, SoundState, Sounds,
+    };
+    #[cfg(feature = "game-ui")]
+    pub use quasar_systems::ui::{UiPlugin, UiScreen, UiSystems};
     #[cfg(feature = "test")]
     pub use quasar_test::{InputScript, LockStep, ScriptedInputPlugin, VerifyExt, run_until};
     #[cfg(feature = "tools")]
     pub use quasar_tools::{
         ConsoleExt, CvarFlags, Cvars, RemoteControlPlugin, RemoteExt, ToolsPlugin,
     };
-    #[cfg(feature = "game-ui")]
-    pub use quasar_ui::ecs::{UiPlugin, UiScreen, UiSystems};
     #[cfg(feature = "world")]
     pub use quasar_world::{Cell, LevelDesc, LevelId, StreamingSource, WorldPlugin, WorldStreams};
 }

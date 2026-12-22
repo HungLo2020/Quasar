@@ -45,8 +45,6 @@
 pub mod access;
 pub mod console;
 pub mod dock;
-#[cfg(feature = "components")]
-pub mod ecs;
 mod events;
 mod interact;
 mod line;

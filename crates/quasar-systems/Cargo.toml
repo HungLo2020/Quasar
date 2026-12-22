@@ -1,0 +1,49 @@
+[package]
+name = "quasar-systems"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "What makes quasar-components work in a game on quasar-runtime: physics, sound and on-screen UI, on top of quasar-physics, quasar-audio and quasar-ui."
+
+[features]
+default = []
+# `Body`, `Collider`, `Character`, `Joint`...
+physics-2d = ["physics", "quasar-physics/dim2"]
+physics-3d = ["physics", "quasar-physics/dim3"]
+# What both have in common; does nothing alone.
+physics = [
+    "dep:quasar-physics",
+    "dep:quasar-assets",
+    "dep:quasar-math",
+    "dep:serde",
+]
+# `Sound`. Without `sound-device` it is mixed but nobody hears it.
+sound = ["dep:quasar-audio", "dep:quasar-math"]
+sound-device = ["sound", "quasar-audio/native"]
+# `UiPanel`, `UiButton`...
+ui = ["dep:quasar-ui", "dep:quasar-text", "dep:quasar-input"]
+
+[dependencies]
+quasar-components.workspace = true
+quasar-ecs.workspace = true
+quasar-reflect.workspace = true
+quasar-runtime.workspace = true
+quasar-assets = { workspace = true, optional = true, features = ["gltf"] }
+quasar-audio = { workspace = true, optional = true }
+quasar-input = { workspace = true, optional = true }
+quasar-math = { workspace = true, optional = true }
+quasar-physics = { workspace = true, optional = true, features = ["dynamics", "events"] }
+quasar-text = { workspace = true, optional = true }
+quasar-ui = { workspace = true, optional = true, features = ["input", "text"] }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+hound = "3.5"
+serde_json.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "ui"
+required-features = ["ui"]

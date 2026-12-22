@@ -1,7 +1,7 @@
 //! What a game sounds like: effects, voices and music.
 //!
-//! These are plain data. Quasar's own `SoundPlugin` in `quasar-audio`
-//! (feature `components`, umbrella feature `sound`) plays them, and
+//! These are plain data. Quasar's own `SoundPlugin` in `quasar-systems`
+//! (umbrella feature `sound`) plays them, and
 //! registers them for scenes and the editor.
 //!
 //! ```

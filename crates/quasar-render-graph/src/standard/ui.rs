@@ -12,10 +12,10 @@ use quasar_render_2d::{
     RenderState2D, Sprite, TextureId, Textures,
 };
 use quasar_runtime::WindowSize;
-use quasar_text::{AtlasConfig, GlyphCache, SharedLayout, TextEngine};
-use quasar_ui::ecs::{
+use quasar_systems::ui::{
     UiAlign, UiDrawing, UiEntities, UiFont, UiScreen, UiSettings, UiShape, layout_text, screen_size,
 };
+use quasar_text::{AtlasConfig, GlyphCache, SharedLayout, TextEngine};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;

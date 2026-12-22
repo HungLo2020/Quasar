@@ -8,7 +8,7 @@
 //! never depends on a sound card.
 //!
 //! ```
-//! use quasar_audio::ecs::{Sound, SoundPlugin, SoundState};
+//! use quasar_systems::sound::{Sound, SoundPlugin, SoundState};
 //! use quasar_runtime::prelude::*;
 //! use std::time::Duration;
 //!
@@ -33,7 +33,7 @@
 
 pub use quasar_components::sound::*;
 
-use crate::{
+use quasar_audio::{
     AudioError, AudioResult, BusId, Clip, Listener, LoopMode, Mixer, MixerConfig, MultichannelMode,
     PlaybackConfig, SoundSource, SpatialConfig, SpatialGain, SpatialModel, SpatialModelKind,
     StreamSource, VoiceHandle, VoiceStatus, evaluate_spatial,
@@ -90,8 +90,8 @@ enum Output {
     /// Mixed as game time passes; nobody hears it. The lock only makes it
     /// shareable between threads.
     Unheard(Box<Mutex<Mixer>>),
-    #[cfg(feature = "native")]
-    Device(Box<crate::AudioEngine>),
+    #[cfg(feature = "sound-device")]
+    Device(Box<quasar_audio::AudioEngine>),
 }
 
 /// Calls the same method on either output.
@@ -102,7 +102,7 @@ macro_rules! output {
                 let $o = own(mixer);
                 $body
             }
-            #[cfg(feature = "native")]
+            #[cfg(feature = "sound-device")]
             Output::Device($o) => $body,
         }
     };
@@ -118,6 +118,7 @@ impl Output {
         Self::Unheard(Box::new(Mutex::new(mixer)))
     }
 
+    #[cfg(feature = "sound-device")]
     fn heard(&self) -> bool {
         !matches!(self, Self::Unheard(_))
     }
@@ -128,7 +129,7 @@ impl Output {
                 own(mixer).set_voice_paused(voice, paused);
                 Ok(())
             }
-            #[cfg(feature = "native")]
+            #[cfg(feature = "sound-device")]
             Self::Device(engine) => engine.set_voice_paused(voice, paused),
         }
     }
@@ -138,7 +139,7 @@ impl Output {
             Self::Unheard(mixer) => {
                 own(mixer).stop(voice);
             }
-            #[cfg(feature = "native")]
+            #[cfg(feature = "sound-device")]
             Self::Device(engine) => {
                 let _ = engine.stop(voice);
             }
@@ -185,7 +186,7 @@ struct FileEntry {
 pub struct Sounds {
     output: Option<Output>,
     /// When a sound card was last looked for.
-    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    #[cfg_attr(not(feature = "sound-device"), allow(dead_code))]
     tried: Option<Instant>,
     voices: HashMap<Entity, Voice>,
     files: HashMap<String, FileEntry>,
@@ -204,7 +205,7 @@ impl Sounds {
     pub fn device(&self) -> Option<&str> {
         match self.output.as_ref()? {
             Output::Unheard(_) => None,
-            #[cfg(feature = "native")]
+            #[cfg(feature = "sound-device")]
             Output::Device(engine) => Some(&engine.device().name),
         }
     }
@@ -242,7 +243,7 @@ impl Sounds {
 
     /// Opens the sound card once somebody can hear it, and again after it
     /// was unplugged.
-    #[cfg(feature = "native")]
+    #[cfg(feature = "sound-device")]
     fn listen(&mut self, audience: bool) {
         let lost = matches!(&self.output, Some(Output::Device(e)) if e.device_lost());
         let heard = self.output.as_ref().is_some_and(Output::heard);
@@ -256,7 +257,10 @@ impl Sounds {
             return;
         }
         self.tried = Some(Instant::now());
-        match crate::AudioEngine::open_or_default(None, crate::EngineConfig::default()) {
+        match quasar_audio::AudioEngine::open_or_default(
+            None,
+            quasar_audio::EngineConfig::default(),
+        ) {
             Ok(engine) => {
                 self.problems.remove("");
                 self.start_over(Output::Device(Box::new(engine)));
@@ -265,11 +269,11 @@ impl Sounds {
         }
     }
 
-    #[cfg(not(feature = "native"))]
+    #[cfg(not(feature = "sound-device"))]
     fn listen(&mut self, _audience: bool) {}
 
     /// Changes the output. Everything that plays starts again on it.
-    #[cfg(feature = "native")]
+    #[cfg(feature = "sound-device")]
     fn start_over(&mut self, output: Output) {
         self.output = Some(output);
         self.voices.clear();
@@ -385,9 +389,9 @@ impl Sounds {
             // An effect never cuts the music off.
             priority: i32::from(sound.looping),
             policy: if sound.looping {
-                crate::VoicePolicy::StealLowestPriority
+                quasar_audio::VoicePolicy::StealLowestPriority
             } else {
-                crate::VoicePolicy::StealOldest
+                quasar_audio::VoicePolicy::StealOldest
             },
             spatial: tuning.place.map(spatial),
             ..PlaybackConfig::default()

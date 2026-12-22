@@ -1,7 +1,7 @@
 //! The simulation in 2D: X and Y, turning around Z.
-use crate::dim2::{PhysicsWorld, Pose};
-use rapier2d as rapier;
-use rapier2d::math::{AngVector, Rotation, Vector};
+use quasar_physics::dim2::{PhysicsWorld, Pose};
+use quasar_physics::rapier2d as rapier;
+use rapier::math::{AngVector, Rotation, Vector};
 
 const DIM: usize = 2;
 

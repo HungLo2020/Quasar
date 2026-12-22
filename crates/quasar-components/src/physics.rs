@@ -2,7 +2,7 @@
 //! characters and joints.
 //!
 //! These are plain data. A physics engine acts on them; Quasar's own is
-//! `PhysicsPlugin` in `quasar-physics` (feature `components`, umbrella
+//! `PhysicsPlugin` in `quasar-systems` (umbrella
 //! features `physics-2d` and `physics-3d`), which also registers them for
 //! scenes and the editor. The same components work in 2D and 3D: a 2D game
 //! moves in X and Y and turns around Z, and ignores the rest. Sizes are in

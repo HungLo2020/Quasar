@@ -12,8 +12,6 @@ default = ["native"]
 native = ["dep:cpal", "dep:libloading"]
 settings = ["dep:serde", "dep:quasar-storage"]
 diagnostics = ["dep:quasar-diagnostics"]
-# The Sound component for games on Quasar's runtime.
-components = ["dep:quasar-components", "dep:quasar-ecs", "dep:quasar-math", "dep:quasar-reflect", "dep:quasar-runtime"]
 
 [dependencies]
 crossbeam-channel = "0.5"
@@ -22,11 +20,6 @@ quasar-core.workspace = true
 lewton = "0.10"
 cpal = { version = "0.15.3", optional = true }
 serde = { workspace = true, optional = true }
-quasar-components = { workspace = true, optional = true }
-quasar-ecs = { workspace = true, optional = true }
-quasar-math = { workspace = true, optional = true }
-quasar-reflect = { workspace = true, optional = true }
-quasar-runtime = { workspace = true, optional = true }
 quasar-storage = { workspace = true, optional = true }
 quasar-diagnostics = { workspace = true, optional = true }
 

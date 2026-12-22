@@ -1,7 +1,7 @@
 //! The simulation in 3D.
-use crate::dim3::{PhysicsWorld, Pose};
-use rapier3d as rapier;
-use rapier3d::math::{AngVector, Rotation, Vector};
+use quasar_physics::dim3::{PhysicsWorld, Pose};
+use quasar_physics::rapier3d as rapier;
+use rapier::math::{AngVector, Rotation, Vector};
 
 const DIM: usize = 3;
 

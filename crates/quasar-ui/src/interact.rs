@@ -87,6 +87,22 @@ impl Ui {
         self.clipboard = clipboard;
     }
 
+    /// Sets the clipboard and hands back the one before, for moving it to
+    /// another `Ui`.
+    pub fn replace_clipboard(&mut self, clipboard: Box<dyn Clipboard>) -> Box<dyn Clipboard> {
+        std::mem::replace(&mut self.clipboard, clipboard)
+    }
+
+    /// Where the pointer was in the last update, if it was there.
+    pub fn pointer(&self) -> Option<Vec2> {
+        self.last_pointer
+    }
+
+    /// The area of the last layout.
+    pub fn viewport(&self) -> Rect {
+        self.viewport
+    }
+
     pub fn clipboard_mut(&mut self) -> &mut dyn Clipboard {
         self.clipboard.as_mut()
     }

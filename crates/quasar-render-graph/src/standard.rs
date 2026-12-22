@@ -263,7 +263,7 @@ impl Plugin for StandardRenderPlugin {
             app.add_plugins(quasar_components::ComponentsPlugin::default());
         }
         let extra = self.extra.clone();
-        app.add_plugins((RenderGraphPlugin, quasar_ui::ecs::UiPlugin))
+        app.add_plugins((RenderGraphPlugin, quasar_systems::ui::UiPlugin))
             .init_resource::<AssetRoot>()
             .add_systems(Extract, (extract_standard.after(MotionSystems), extract_ui));
         let root = app.world().resource::<AssetRoot>().0.clone();
@@ -746,7 +746,7 @@ impl StandardFeature {
             return;
         }
         if self.fonts.is_none() {
-            match quasar_ui::ecs::UiFont::default().engine() {
+            match quasar_systems::ui::UiFont::default().engine() {
                 Ok(engine) => self.fonts = Some((engine, quasar_text::GlyphRasterizer::new())),
                 Err(e) => {
                     self.problem(format!("text font: {e}"));

@@ -1,11 +1,11 @@
 //! From the entities to a [`Ui`] tree.
 use super::{ROW_HEIGHT, UiEntities};
-use crate::{
+use quasar_components::ui::*;
+use quasar_ecs::prelude::*;
+use quasar_ui::{
     ActionId, Align, Anchor, Edges, Layer, LayoutItem, Length, NodeId, PanelLayout, StackDirection,
     TextMeasure, TextStyle, Theme, Ui, UiText, Vec2, Widget,
 };
-use quasar_components::ui::*;
-use quasar_ecs::prelude::*;
 use std::collections::HashMap;
 
 /// The component an entity is shown with.
@@ -285,8 +285,8 @@ pub fn build(
     theme.row_height = ROW_HEIGHT;
     theme.control_inset = 0.0;
     let mut ui = Ui::new(theme);
-    ui.set_hover_policy(crate::HoverPolicy::Independent);
-    ui.set_focus_navigation(crate::FocusNavigation::Directional);
+    ui.set_hover_policy(quasar_ui::HoverPolicy::Independent);
+    ui.set_focus_navigation(quasar_ui::FocusNavigation::Directional);
     ui.set_caret_blink(Some(1.0));
     let mut nodes: Vec<NodeId> = Vec::with_capacity(specs.len());
     for spec in specs {

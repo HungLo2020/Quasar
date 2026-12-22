@@ -15,9 +15,9 @@ so tools, scenes, streaming and replication can work with any game.
   `Light`, `Text`, `Animation`), drawn by the standard render plugin in
   `quasar-render-graph`.
 * `physics`: `Body`, `Collider`, `Character`, `Joint`..., moved by
-  `quasar-physics`.
-* `sound`: `Sound`, played by `quasar-audio`.
-* `ui`: `UiPanel`, `UiButton`..., the on-screen UI, worked by `quasar-ui`
+  `quasar-systems`.
+* `sound`: `Sound`, played by `quasar-systems`.
+* `ui`: `UiPanel`, `UiButton`..., the on-screen UI, worked by `quasar-systems`
   and drawn by the standard renderer.
 * `motion`: draws what ticks move smoothly in between.
 

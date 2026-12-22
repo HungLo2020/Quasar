@@ -23,15 +23,7 @@ viewport-gpu = ["render2d", "quasar-render-2d/gpu", "dep:quasar-frame", "dep:vul
 # screen-reader bridges such as `quasar-window`'s `accesskit` feature.
 accesskit = ["dep:accesskit"]
 
-# The UI components (UiPanel, UiButton and others) for games on Quasar's
-# runtime.
-components = ["input", "text", "dep:quasar-components", "dep:quasar-ecs", "dep:quasar-reflect", "dep:quasar-runtime"]
-
 [dependencies]
-quasar-components = { workspace = true, optional = true }
-quasar-ecs = { workspace = true, optional = true }
-quasar-reflect = { workspace = true, optional = true }
-quasar-runtime = { workspace = true, optional = true }
 accesskit = { workspace = true, optional = true }
 quasar-config = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
@@ -43,7 +35,6 @@ vulkanic-gal = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
-serde_json.workspace = true
 accesskit.workspace = true
 tempfile.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan", "diagnostics"] }
@@ -57,7 +48,3 @@ path = "examples/ui_benchmark.rs"
 [[test]]
 name = "viewport_target"
 required-features = ["viewport-gpu"]
-
-[[test]]
-name = "ecs"
-required-features = ["components"]

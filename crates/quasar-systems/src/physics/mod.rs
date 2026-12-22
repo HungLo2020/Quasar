@@ -8,7 +8,7 @@
 //!
 //! ```
 //! use quasar_components::{ComponentsPlugin, Transform};
-//! use quasar_physics::ecs::{Body, Collider, Physics, PhysicsPlugin};
+//! use quasar_systems::physics::{Body, Collider, Physics, PhysicsPlugin};
 //! use quasar_runtime::prelude::*;
 //! use std::time::Duration;
 //!
@@ -38,9 +38,9 @@
 //! however slow the game ticks.
 
 mod models;
-#[cfg(feature = "dim3")]
+#[cfg(feature = "physics-3d")]
 mod three;
-#[cfg(feature = "dim2")]
+#[cfg(feature = "physics-2d")]
 mod two;
 
 pub use quasar_components::physics::*;
@@ -53,16 +53,16 @@ use quasar_runtime::{App, Clock, Plugin, PostTick};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[cfg(not(any(feature = "dim2", feature = "dim3")))]
+#[cfg(not(any(feature = "physics-2d", feature = "physics-3d")))]
 compile_error!("the `components` feature needs `dim2` or `dim3`");
 
 /// Whether a game's physics is flat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dimensions {
     /// X and Y, turning around Z. Z is only the drawing order.
-    #[cfg(feature = "dim2")]
+    #[cfg(feature = "physics-2d")]
     Two,
-    #[cfg(feature = "dim3")]
+    #[cfg(feature = "physics-3d")]
     Three,
 }
 
@@ -95,7 +95,7 @@ pub struct PhysicsPlugin {
 
 impl PhysicsPlugin {
     /// 2D physics.
-    #[cfg(feature = "dim2")]
+    #[cfg(feature = "physics-2d")]
     pub fn two_d() -> Self {
         Self {
             dimensions: Dimensions::Two,
@@ -104,7 +104,7 @@ impl PhysicsPlugin {
     }
 
     /// 3D physics.
-    #[cfg(feature = "dim3")]
+    #[cfg(feature = "physics-3d")]
     pub fn three_d() -> Self {
         Self {
             dimensions: Dimensions::Three,
@@ -235,9 +235,9 @@ impl Pair {
 }
 
 enum Simulation {
-    #[cfg(feature = "dim2")]
+    #[cfg(feature = "physics-2d")]
     Two(Box<two::Simulation>),
-    #[cfg(feature = "dim3")]
+    #[cfg(feature = "physics-3d")]
     Three(Box<three::Simulation>),
 }
 
@@ -255,9 +255,9 @@ pub struct Physics {
 macro_rules! each {
     ($simulation:expr, $s:ident => $body:expr) => {
         match $simulation {
-            #[cfg(feature = "dim2")]
+            #[cfg(feature = "physics-2d")]
             Simulation::Two($s) => $body,
-            #[cfg(feature = "dim3")]
+            #[cfg(feature = "physics-3d")]
             Simulation::Three($s) => $body,
         }
     };
@@ -267,9 +267,9 @@ impl Physics {
     fn new(dimensions: Dimensions) -> Self {
         Self {
             simulation: match dimensions {
-                #[cfg(feature = "dim2")]
+                #[cfg(feature = "physics-2d")]
                 Dimensions::Two => Simulation::Two(Box::default()),
-                #[cfg(feature = "dim3")]
+                #[cfg(feature = "physics-3d")]
                 Dimensions::Three => Simulation::Three(Box::default()),
             },
             touching: Vec::new(),
@@ -303,43 +303,43 @@ impl Physics {
     }
 
     /// Rapier's 2D world, for what the components don't cover.
-    #[cfg(feature = "dim2")]
-    pub fn dim2(&self) -> Option<&crate::dim2::PhysicsWorld> {
+    #[cfg(feature = "physics-2d")]
+    pub fn dim2(&self) -> Option<&quasar_physics::dim2::PhysicsWorld> {
         match &self.simulation {
             Simulation::Two(s) => Some(&s.world),
-            #[cfg(feature = "dim3")]
+            #[cfg(feature = "physics-3d")]
             _ => None,
         }
     }
 
     /// Rapier's 2D world. Bodies that belong to entities follow their
     /// components; add your own freely.
-    #[cfg(feature = "dim2")]
-    pub fn dim2_mut(&mut self) -> Option<&mut crate::dim2::PhysicsWorld> {
+    #[cfg(feature = "physics-2d")]
+    pub fn dim2_mut(&mut self) -> Option<&mut quasar_physics::dim2::PhysicsWorld> {
         match &mut self.simulation {
             Simulation::Two(s) => Some(&mut s.world),
-            #[cfg(feature = "dim3")]
+            #[cfg(feature = "physics-3d")]
             _ => None,
         }
     }
 
     /// Rapier's 3D world, for what the components don't cover.
-    #[cfg(feature = "dim3")]
-    pub fn dim3(&self) -> Option<&crate::dim3::PhysicsWorld> {
+    #[cfg(feature = "physics-3d")]
+    pub fn dim3(&self) -> Option<&quasar_physics::dim3::PhysicsWorld> {
         match &self.simulation {
             Simulation::Three(s) => Some(&s.world),
-            #[cfg(feature = "dim2")]
+            #[cfg(feature = "physics-2d")]
             _ => None,
         }
     }
 
     /// Rapier's 3D world. Bodies that belong to entities follow their
     /// components; add your own freely.
-    #[cfg(feature = "dim3")]
-    pub fn dim3_mut(&mut self) -> Option<&mut crate::dim3::PhysicsWorld> {
+    #[cfg(feature = "physics-3d")]
+    pub fn dim3_mut(&mut self) -> Option<&mut quasar_physics::dim3::PhysicsWorld> {
         match &mut self.simulation {
             Simulation::Three(s) => Some(&mut s.world),
-            #[cfg(feature = "dim2")]
+            #[cfg(feature = "physics-2d")]
             _ => None,
         }
     }

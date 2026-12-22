@@ -1,10 +1,10 @@
 //! The physics components in a running game, in 2D and 3D.
-#![cfg(all(feature = "components", feature = "dim2", feature = "dim3"))]
+#![cfg(all(feature = "physics-2d", feature = "physics-3d"))]
 use quasar_components::render::{Mesh, Shape, Sprite};
 use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
 use quasar_math::{Quat, Vec3};
-use quasar_physics::ecs::*;
 use quasar_runtime::prelude::*;
+use quasar_systems::physics::*;
 use std::time::Duration;
 
 fn v(x: f32, y: f32, z: f32) -> Vec3 {

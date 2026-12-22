@@ -7,8 +7,8 @@ overlays, and the editor's docked workbench is built from the same widgets
 ([#43](https://github.com/HungLo2020/Quasar/issues/43), done).
 
 A game's own menus and score are easiest made of components, which this crate
-turns into widgets: see [Game components](components.md#on-screen-ui) (feature
-`components`). This page is about the widgets themselves.
+turns into widgets: see [Game components](components.md#on-screen-ui) (crate
+`quasar-systems`). This page is about the widgets themselves.
 
 ## Shared game and editor UI
 

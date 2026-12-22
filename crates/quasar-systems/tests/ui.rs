@@ -3,8 +3,8 @@
 use quasar_components::AssetRoot;
 use quasar_input::{Key, MouseButton};
 use quasar_runtime::prelude::*;
+use quasar_systems::ui::*;
 use quasar_ui::Rect;
-use quasar_ui::ecs::*;
 use std::time::Duration;
 
 /// What the game saw.

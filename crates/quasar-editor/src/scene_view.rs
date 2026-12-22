@@ -25,7 +25,7 @@ use quasar_render_graph::runtime::{Extracted, RenderSetup};
 use quasar_render_graph::{CameraOverride, Composer};
 use quasar_runtime::{App, Extract, WindowSize};
 use quasar_scene::ecs::SceneId;
-use quasar_ui::ecs::{UiDrawing, UiScreen};
+use quasar_systems::ui::{UiDrawing, UiScreen};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use vulkanic_gal::CommandBuffer;

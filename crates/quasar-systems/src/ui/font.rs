@@ -1,7 +1,7 @@
 //! The font of the UI, and measuring text with it.
-use crate::{TextMeasure, TextStyle, Vec2};
 use quasar_components::ui::UiAlign;
 use quasar_text::{FontData, FontStack, SharedLayout, TextAlign, TextEngine, TextWrap};
+use quasar_ui::{TextMeasure, TextStyle, Vec2};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// DejaVu Sans, which Quasar draws text in unless a game brings its own font

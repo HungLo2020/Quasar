@@ -48,7 +48,8 @@ gui = [
     "quasar-ui/input",
     "quasar-ui/render2d",
     "quasar-ui/viewport-gpu",
-    "quasar-ui/components",
+    "dep:quasar-systems",
+    "quasar-systems/ui",
     "dep:quasar-render-graph",
     "quasar-render-graph/runtime",
     "dep:quasar-render-3d",
@@ -68,6 +69,7 @@ serde_json.workspace = true
 quasar-tools = { workspace = true, optional = true }
 quasar-runtime = { workspace = true, optional = true }
 quasar-ecs = { workspace = true, optional = true }
+quasar-systems = { workspace = true, optional = true }
 quasar-app = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
 quasar-assets = { workspace = true, optional = true }
