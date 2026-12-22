@@ -6,6 +6,10 @@ menus, pause screens, settings dialogs, HUD widgets, modal confirmations and
 overlays, and the editor's docked workbench is built from the same widgets
 ([#43](https://github.com/HungLo2020/Quasar/issues/43), done).
 
+A game's own menus and score are easiest made of components, which this crate
+turns into widgets: see [Game components](components.md#on-screen-ui) (feature
+`components`). This page is about the widgets themselves.
+
 ## Shared game and editor UI
 
 The optional [editor](editor.md) and its tile map tools use `quasar-ui`,
@@ -127,7 +131,7 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
 | `Button` | Keyboard activation or pointer release over original target → `Pressed(ActionId)` | yes |
 | `Slider` | Bounded/stepped float; drag and arrow keys → `Changed` | yes |
 | `Checkbox` | Boolean toggle → `Changed(Bool)` | yes |
-| `Select` | One-of-many choice with a chevron; a click opens a drop-down of its options (mouse, arrows, Enter, Escape) → `Changed(UInt)`; `Ui::open_select`, `set_open_select`, `select_option_rect` | yes |
+| `Select` | One-of-many choice with a chevron; a click or Enter opens a drop-down of its options (mouse, arrows, Enter, Escape) → `Changed(UInt)`; `Ui::open_select`, `set_open_select`, `select_option_rect` | yes |
 | `Tabs` | One-of-many tab row → `Changed(UInt)` | yes |
 | `TextInput` | Committed text, cursor/anchor, max length, password | yes |
 | `Progress` | Read-only bounded bar | no |

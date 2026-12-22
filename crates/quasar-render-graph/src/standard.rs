@@ -291,11 +291,10 @@ struct View {
     view_projection: GMat4,
     eye: [f32; 3],
     clear: [f32; 4],
+    ambient: [f32; 3],
     /// The camera's forward direction (for sorting transparent draws).
     forward: Vec3,
 }
-
-const DEFAULT_CLEAR: [f32; 4] = [0.07, 0.09, 0.12, 1.0];
 
 fn projection(p: Projection, aspect: f32) -> GMat4 {
     match p {
@@ -323,15 +322,16 @@ fn view_of(
     frame: Option<&StandardFrame>,
     aspect: f32,
 ) -> View {
-    let clear = frame
-        .and_then(|f| f.camera)
-        .map_or(DEFAULT_CLEAR, |c| c.camera.clear_color);
+    let camera = frame.and_then(|f| f.camera);
+    let camera = camera.map_or_else(Camera::default, |c| c.camera);
+    let (clear, ambient) = (camera.clear_color, camera.ambient);
     if let Some(c) = CameraOverride::of(snapshot) {
         let inv = c.view.inverse();
         return View {
             view_projection: c.view_projection(),
             eye: c.eye.to_array(),
             clear,
+            ambient,
             forward: inv.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z),
         };
     }
@@ -342,6 +342,7 @@ fn view_of(
             view_projection: projection(item.camera.projection, aspect) * view,
             eye: world.w_axis.truncate().to_array(),
             clear,
+            ambient,
             forward: world
                 .transform_vector3(Vec3::NEG_Z)
                 .normalize_or(Vec3::NEG_Z),
@@ -355,6 +356,7 @@ fn view_of(
         view_projection: projection(Projection::default(), aspect) * view,
         eye: eye.to_array(),
         clear,
+        ambient,
         forward: (-eye).normalize(),
     }
 }
@@ -940,7 +942,7 @@ impl RenderFeature for StandardFeature {
             ctx.target,
             camera,
             Lighting {
-                ambient: [0.18, 0.19, 0.22],
+                ambient: view.ambient,
                 lights: &lights,
                 output_color_space: ColorSpace::Linear,
             },

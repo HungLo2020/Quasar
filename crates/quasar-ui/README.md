@@ -38,6 +38,7 @@ cargo test -p quasar-ui --features input,config
 | `config` | no | `quasar-config` | `config_to_value` / `value_to_config` bridges. |
 | `serde` | no | `serde` | `Theme` serialization. |
 | `text` | no | `quasar-text` | `ShapedTextMeasure`, `UiTextStyles`, shaped caret/hit and grapheme editing. |
+| `components` | no | `input`, `text`, `quasar-components`, `quasar-runtime` | `ecs::UiPlugin`: on-screen UI made of components such as `UiPanel` and `UiButton` ([guide](../../docs/components.md#on-screen-ui)). The standard renderer draws it. |
 | `text-render2d` | no | `text` + `quasar-render-2d/text` | `TextRenderer` for widget text, selection, carets and IME preedit. |
 
 The core crate has no graphics, window or ECS dependency. Every optional

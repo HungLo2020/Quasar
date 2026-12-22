@@ -64,7 +64,8 @@ is smooth at any rate. The game itself always sees where things really are.
 
 Lights cast shadows, and meshes cast and receive them. Turn that off for one
 light or one mesh with its `shadows` field. A sun's `shadow_distance` says how
-far from the camera shadows go: shorter is sharper.
+far from the camera shadows go: shorter is sharper. `Camera.ambient` is the
+light that is everywhere, and so how dark the shadows are.
 
 `Mesh` loads `.glb` and `.gltf` models, also ones with a skeleton. `Animation`
 next to it plays one of the model's clips:
@@ -90,8 +91,9 @@ model's clips in a drop-down; `cargo editor` action `asset.clips {"path":
 
 ## Physics
 
-* A `Collider` is something to bump into. `shape` is `auto` (made to fit the
-  entity's `Mesh` or `Sprite`), `box`, `sphere`, `capsule` or `cylinder`. The
+* A `Collider` is something to bump into. Its `shape` fits the entity's `Mesh`
+  or `Sprite` by itself, or say what it is: `{"kind": "capsule", "radius": 0.4,
+  "height": 1.8}`, a `box` (`size`), a `sphere` (`radius`) or a `cylinder`. The
   viewport shows its outline.
 * A `Body` makes it move: `dynamic` falls and gets pushed, `kinematic` goes
   where its `Velocity` says (doors, moving platforms), `static` stays.
@@ -128,7 +130,8 @@ fn collect(mut touches: MessageReader<Touch>, coins: Query<&Coin>, mut commands:
 `Touching` on an entity lists what touches it now. The `Physics` resource
 answers questions: `cast_ray`, `within`. `PhysicsSettings` has the gravity.
 2D works the same with `PhysicsPlugin::two_d()`: everything stays in the XY
-plane. More about the engine underneath: [Physics](physics.md).
+plane. More about the engine
+underneath: [Physics](physics.md).
 
 ## Sound
 

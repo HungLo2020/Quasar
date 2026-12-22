@@ -1,5 +1,9 @@
 # Shadow mapping and normal-mapped surfaces
 
+A game that uses the `Light` and `Mesh` components has shadows already: see
+[Game components](components.md#shadows-and-animated-models). This page is about
+the renderer underneath.
+
 `SurfaceRenderState3D` extends the classic forward lighting path with optional
 normal maps and explicit directional/spotlight shadow maps. The legacy and lit
 renderers, their public material structs and shader layouts remain compatible.

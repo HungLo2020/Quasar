@@ -12,8 +12,14 @@ so tools, scenes, streaming and replication can work with any game.
 * `save`: save and load of registered components for persistent
   entities, keyed by stable game IDs.
 * `render`: what entities look like (`Camera`, `Mesh`, `Sprite`,
-  `Light`, `Text`), drawn by the standard render plugin in
+  `Light`, `Text`, `Animation`), drawn by the standard render plugin in
   `quasar-render-graph`.
+* `physics`: `Body`, `Collider`, `Character`, `Joint`..., moved by
+  `quasar-physics`.
+* `sound`: `Sound`, played by `quasar-audio`.
+* `ui`: `UiPanel`, `UiButton`..., the on-screen UI, worked by `quasar-ui`
+  and drawn by the standard renderer.
+* `motion`: draws what ticks move smoothly in between.
 
 `ComponentsPlugin` registers the types and adds transform propagation
 and section updates.
@@ -27,4 +33,4 @@ quasar-components = { git = "https://github.com/HungLo2020/Quasar" }
 
 Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `components` feature (`quasar::components`).
 
-All crates: [docs/crates.md](../../docs/crates.md).
+Guide: [Game components](../../docs/components.md). All crates: [docs/crates.md](../../docs/crates.md).

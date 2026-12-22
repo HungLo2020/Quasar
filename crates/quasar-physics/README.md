@@ -89,6 +89,7 @@ query pipelines and every advanced Rapier feature.
 | `events` | yes | Collect Rapier collision/contact-force events via `std::sync::mpsc` |
 | `model-assets` | no | CPU model bounds, selected structural instances and explicit containing-cylinder fitting (enables dim3) |
 | `spatial` | no | `quasar-spatial` AABB conversion and collider index construction |
+| `components` | no | `ecs::PhysicsPlugin`: `Body`, `Collider`, `Character`, `Joint` and the rest for entities on `quasar-runtime` ([guide](../../docs/components.md#physics)) |
 | `enhanced-determinism` | no | Forward Rapier's cross-run determinism feature |
 
 The default build compiles only Rapier 2D. Enable `dim3` to add Rapier 3D;

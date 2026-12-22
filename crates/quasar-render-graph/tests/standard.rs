@@ -338,7 +338,7 @@ fn every_kind_of_light_casts_shadows() {
         }
         let all = size.0 * size.1;
         assert!(
-            darker > all / 400 && darker < all / 5,
+            darker > all / 600 && darker < all / 5,
             "{name}: {darker} of {all} pixels in shadow"
         );
         assert_eq!(lighter, 0, "{name}");

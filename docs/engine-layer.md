@@ -45,7 +45,9 @@ world outside the ECS is only a migration step, not the end state.
 
 `Startup` runs once (ordered). Each frame runs `Input`, then
 `PreTick` / `FixedTick` / `PostTick` once per due tick, then `Frame`,
-`Extract` and `Render`. `Shutdown` runs once (ordered). The clock defaults
+`Extract` and `Render`. `PreFrame` runs just before the ticks. A message waits
+until a frame with a tick has seen it, so systems in ticks and in `Frame` both
+read every one. `Shutdown` runs once (ordered). The clock defaults
 to 20 Hz with a catch-up cap and supports freeze, single-step and sprint.
 
 Time past the catch-up cap follows the clock's `Backlog` policy: `Drop`

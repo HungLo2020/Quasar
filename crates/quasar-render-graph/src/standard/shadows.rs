@@ -271,6 +271,7 @@ mod tests {
             view_projection: perspective(1.0, 1.5, 0.1, 500.0) * look_to(eye, forward, Vec3::Y),
             eye: eye.to_array(),
             clear: [0.0; 4],
+            ambient: [0.3; 3],
             forward,
         }
     }

@@ -69,6 +69,9 @@ pub struct Camera {
     pub projection: Projection,
     /// What the view shows where nothing is drawn.
     pub clear_color: [f32; 4],
+    /// Light on everything, also where no `Light` reaches: how dark the
+    /// shadows are.
+    pub ambient: [f32; 3],
     pub order: i32,
     pub active: bool,
 }
@@ -78,6 +81,7 @@ impl Default for Camera {
         Self {
             projection: Projection::default(),
             clear_color: [0.07, 0.09, 0.12, 1.0],
+            ambient: [0.34, 0.36, 0.4],
             order: 0,
             active: true,
         }

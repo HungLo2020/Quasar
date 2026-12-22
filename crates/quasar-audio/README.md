@@ -19,10 +19,15 @@ quasar-audio = { path = "../Quasar/crates/quasar-audio" }
 
 # Optional schema-versioned Basalt-path settings adapter:
 # quasar-audio = { path = "...", features = ["settings"] }
+
+# Sound components for games on quasar-runtime (docs/components.md):
+# quasar-audio = { path = "...", features = ["components"] }
 ```
 
 `native` is on by default and adds CPAL and the PulseAudio backend. Offline rendering works with
 `default-features = false`. The `settings` feature is independent of `native`.
+The `components` feature adds `ecs::SoundPlugin`, which plays the `Sound` components of a game's entities
+([guide](../../docs/components.md#sound)).
 
 ## Quick start
 
