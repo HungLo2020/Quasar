@@ -39,7 +39,7 @@ use quasar_audio::{
     StreamSource, VoiceHandle, VoiceStatus, evaluate_spatial,
 };
 use quasar_components::render::{Camera, Projection};
-use quasar_components::{AssetRoot, DrawnTransforms, GlobalTransform};
+use quasar_components::{AssetRoot, DrawnTransforms, GlobalTransform, InLevel, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::{App, Clock, Frame, FrameTime, Plugin, Shutdown, WindowState};
@@ -522,18 +522,20 @@ fn spatial((position, reach): ([f32; 3], f32)) -> SpatialConfig {
 /// Where the game is heard from, and whether it is flat: then how far
 /// something is in front of the camera doesn't matter.
 fn ears(
-    listeners: &Query<(Entity, &GlobalTransform), With<SoundListener>>,
-    cameras: &Query<(Entity, &Camera, &GlobalTransform)>,
+    listeners: &Query<(Entity, &GlobalTransform, &InLevel), With<SoundListener>>,
+    cameras: &Query<(Entity, &Camera, &GlobalTransform, &InLevel)>,
     drawn: Option<&DrawnTransforms>,
+    level: InLevel,
 ) -> (Listener, bool) {
     let camera = cameras
         .iter()
-        .filter(|(_, c, _)| c.active)
-        .min_by_key(|(e, c, _)| (c.order, *e));
+        .filter(|(_, c, _, l)| c.active && **l == level)
+        .min_by_key(|(e, c, _, _)| (c.order, *e));
     let flat =
-        camera.is_some_and(|(_, c, _)| matches!(c.projection, Projection::Orthographic { .. }));
-    let own = listeners.iter().min_by_key(|(e, _)| *e);
-    let Some((entity, global)) = own.or(camera.map(|(e, _, g)| (e, g))) else {
+        camera.is_some_and(|(_, c, _, _)| matches!(c.projection, Projection::Orthographic { .. }));
+    let own = listeners.iter().filter(|(_, _, l)| **l == level);
+    let own = own.map(|(e, g, _)| (e, g)).min_by_key(|(e, _)| *e);
+    let Some((entity, global)) = own.or(camera.map(|(e, _, g, _)| (e, g))) else {
         return (Listener::default(), flat);
     };
     let at = drawn.map_or(*global, |d| d.get(entity, global)).0;
@@ -559,9 +561,16 @@ fn play(
     time: Res<FrameTime>,
     window: Option<Res<WindowState>>,
     drawn: Option<Res<DrawnTransforms>>,
-    mut entities: Query<(Entity, &Sound, &mut SoundState, Option<&GlobalTransform>)>,
-    listeners: Query<(Entity, &GlobalTransform), With<SoundListener>>,
-    cameras: Query<(Entity, &Camera, &GlobalTransform)>,
+    viewed: Option<Res<ViewedLevel>>,
+    mut entities: Query<(
+        Entity,
+        &Sound,
+        &mut SoundState,
+        Option<&GlobalTransform>,
+        Option<&InLevel>,
+    )>,
+    listeners: Query<(Entity, &GlobalTransform, &InLevel), With<SoundListener>>,
+    cameras: Query<(Entity, &Camera, &GlobalTransform, &InLevel)>,
 ) {
     let sounds = &mut *sounds;
     if entities.is_empty() && sounds.output.is_none() {
@@ -584,12 +593,13 @@ fn play(
             there
         });
     }
-    let (listener, flat) = ears(&listeners, &cameras, drawn);
+    let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
+    let (listener, flat) = ears(&listeners, &cameras, drawn, viewed.level());
     // Fails only while the output is too busy; tried again next frame.
     let _ = sounds.settle(&settings, listener);
     let frozen = clock.is_frozen();
 
-    for (entity, sound, mut state, global) in &mut entities {
+    for (entity, sound, mut state, global, level) in &mut entities {
         if state.bypass_change_detection().take_restart()
             && let Some(old) = sounds.voices.remove(&entity)
             && let Some(output) = &mut sounds.output
@@ -609,7 +619,12 @@ fn play(
             })
             .flatten();
         let tuning = Tuning {
-            volume: sane(sound.volume, 0.0, 4.0),
+            // What is elsewhere goes on, but nobody is there to hear it.
+            volume: if viewed.shows(level) {
+                sane(sound.volume, 0.0, 4.0)
+            } else {
+                0.0
+            },
             pitch: sane(sound.pitch, 0.01, 16.0),
             paused: !sound.playing || (frozen && !sound.while_paused),
             place,

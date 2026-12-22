@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 
 /// Local translation, rotation and scale relative to the parent (or the
 /// world for roots). Adding it adds a [`GlobalTransform`]
-/// and a [`Motion`](crate::Motion).
+/// a [`Motion`](crate::Motion) and an [`InLevel`](crate::InLevel).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[require(GlobalTransform, crate::motion::Motion)]
+#[require(GlobalTransform, crate::motion::Motion, crate::level::InLevel)]
 #[serde(default)]
 pub struct Transform {
     /// Position.

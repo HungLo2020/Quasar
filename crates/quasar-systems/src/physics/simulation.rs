@@ -10,7 +10,7 @@ use quasar_components::physics::{
     Velocity,
 };
 use quasar_components::render::{Mesh, Shape, Sprite};
-use quasar_components::{GlobalTransform, Transform};
+use quasar_components::{GlobalTransform, InLevel, Transform};
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
 use rapier::control::{
@@ -91,6 +91,8 @@ struct JointEntry {
 #[derive(Default)]
 pub(super) struct Simulation {
     pub world: PhysicsWorld,
+    /// The level it is for. It knows nothing of the others.
+    level: InLevel,
     bodies: BTreeMap<Entity, BodyEntry>,
     colliders: BTreeMap<Entity, ColliderEntry>,
     joints: BTreeMap<Entity, JointEntry>,
@@ -112,6 +114,18 @@ pub(super) struct Simulation {
 }
 
 impl Simulation {
+    pub fn new(level: InLevel) -> Self {
+        Self {
+            level,
+            ..Self::default()
+        }
+    }
+
+    /// Whether an entity is in this level.
+    fn is_here(&self, world: &World, e: Entity) -> bool {
+        world.get::<InLevel>(e).copied().unwrap_or_default() == self.level
+    }
+
     /// Runs one tick of `dt` seconds and returns which colliders touch.
     pub fn tick(
         &mut self,
@@ -206,7 +220,15 @@ impl Simulation {
         let mut colliders = BTreeSet::new();
         let mut joints = BTreeSet::new();
         for e in gone {
+            let known = self.bodies.contains_key(e)
+                || self.colliders.contains_key(e)
+                || self.joints.contains_key(e)
+                || self.posts.contains(e);
             let alive = world.get_entity(*e).ok();
+            let alive = alive.filter(|_| self.is_here(world, *e));
+            if !known && alive.is_none() {
+                continue;
+            }
             let has_body = alive.is_some_and(|e| e.contains::<Body>() || e.contains::<Character>());
             if !has_body {
                 self.posts.remove(e);
@@ -242,15 +264,18 @@ impl Simulation {
         }
 
         let changed: Vec<(Entity, bool)> = world
-            .query_filtered::<(Entity, Has<Character>), (
+            .query_filtered::<(Entity, &InLevel, Has<Character>), (
                 Or<(With<Body>, With<Character>)>,
                 Or<(
+                    Changed<InLevel>,
                     Changed<Body>,
                     Added<Character>,
                     Changed<GlobalTransform>,
                 )>,
             )>()
             .iter(world)
+            .filter(|(_, level, _)| **level == self.level)
+            .map(|(e, _, character)| (e, character))
             .collect();
         // A post that got a body is an ordinary body from now on.
         self.posts
@@ -264,6 +289,7 @@ impl Simulation {
         let moved = world
             .query_filtered::<Entity, Changed<ChildOf>>()
             .iter(world)
+            .filter(|e| self.is_here(world, *e))
             .collect::<Vec<_>>();
         for e in moved {
             below(world, e, &mut colliders, &mut joints);
@@ -273,6 +299,7 @@ impl Simulation {
                 .query_filtered::<Entity, (
                     With<Collider>,
                     Or<(
+                        Changed<InLevel>,
                         Changed<Collider>,
                         Changed<GlobalTransform>,
                         Changed<Mesh>,
@@ -295,6 +322,7 @@ impl Simulation {
         );
         // Files that were missing may have arrived.
         colliders.extend(self.failed.keys());
+        colliders.retain(|e| self.is_here(world, *e));
         let mut weigh = BTreeSet::new();
         for e in colliders {
             weigh.extend(self.place_collider(world, e, root));
@@ -304,7 +332,7 @@ impl Simulation {
         }
         joints.extend(
             world
-                .query_filtered::<Entity, Changed<Joint>>()
+                .query_filtered::<Entity, (With<Joint>, Or<(Changed<Joint>, Changed<InLevel>)>)>()
                 .iter(world),
         );
         let lost = self
@@ -313,6 +341,7 @@ impl Simulation {
             .filter(|(_, j)| !self.world.impulse_joints.contains(j.handle))
             .map(|(e, _)| *e);
         joints.extend(lost);
+        joints.retain(|e| self.is_here(world, *e));
         for e in joints {
             if let Some(post) = self.above(world, e)
                 && !self.bodies.contains_key(&post)
@@ -369,7 +398,7 @@ impl Simulation {
         }
         let feel = Collider::default();
         let style = style(self.groups(&feel), &feel);
-        let held = self.blocks.follow(world, &mut self.world, &style, &movers);
+        let held = self.blocks.follow(world, self.level, &mut self.world, &style, &movers);
         for e in self.held.symmetric_difference(&held) {
             let Some(entry) = self.bodies.get(e).filter(|b| b.kind == BodyKind::Dynamic) else {
                 continue;

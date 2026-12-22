@@ -50,7 +50,8 @@ use crate::physics::{
     global,
 };
 use map::{Fit, Ground, Map, Route, flatten, raise};
-use quasar_components::{Transform, propagate_transforms};
+use quasar_components::level::running_levels;
+use quasar_components::{InLevel, Level, Transform, propagate_transforms};
 use quasar_ecs::prelude::*;
 use quasar_jobs::{JobError, JobHandle};
 use quasar_math::{Vec2, Vec3};
@@ -130,8 +131,13 @@ enum Watch {
 }
 
 /// What is known of where agents can walk (a resource).
+///
+/// It answers for the main level. [`Navigation::level`] is the same for each
+/// of the others.
 #[derive(Resource, Default)]
 pub struct Navigation {
+    /// Those of the other levels, in the main one's.
+    others: BTreeMap<InLevel, Navigation>,
     watch: Option<Watch>,
     ground: Option<Arc<dyn Ground>>,
     /// By [`Fit::key`].
@@ -185,6 +191,15 @@ struct Mover {
 }
 
 impl Navigation {
+    /// What is known of one [`Level`](quasar_components::Level). None for
+    /// one that is gone, or where no agent was yet.
+    pub fn level(&self, level: InLevel) -> Option<&Navigation> {
+        match level {
+            InLevel::MAIN => Some(self),
+            _ => self.others.get(&level),
+        }
+    }
+
     /// The way an agent like this would take from one place to another: the
     /// corners from start to end, and whether it gets there or only near.
     /// `None` when it can't stand at `from`, or before the first tick.
@@ -307,24 +322,41 @@ fn run(world: &mut World) {
     let dt = world.resource::<Clock>().step_duration().as_secs_f32();
     let settings = *world.resource::<NavigationSettings>();
     let jobs = world.resource::<EngineJobs>().clone();
+    let mut found: BTreeMap<InLevel, Vec<(Entity, Agent)>> = BTreeMap::new();
+    let mut agents = world.query::<(Entity, &InLevel, &Agent)>();
+    for (e, level, agent) in agents.iter(world) {
+        found.entry(*level).or_default().push((e, agent.clone()));
+    }
+    let running = running_levels(world);
     world.resource_scope(|world, mut navigation: Mut<Navigation>| {
-        navigation.tick(world, &settings, &jobs, dt);
+        let navigation = &mut *navigation;
+        navigation.others.retain(|level, _| {
+            let entity = level.entity();
+            entity.is_some_and(|e| world.get::<Level>(e).is_some())
+        });
+        for level in running {
+            let found = found.remove(&level).unwrap_or_default();
+            let one = match level {
+                InLevel::MAIN => &mut *navigation,
+                _ if found.is_empty() && !navigation.others.contains_key(&level) => continue,
+                _ => navigation.others.entry(level).or_default(),
+            };
+            one.tick(world, level, found, &settings, &jobs, dt);
+        }
     });
 }
 
 impl Navigation {
+    /// Runs one tick of one level.
     fn tick(
         &mut self,
         world: &mut World,
+        level: InLevel,
+        mut found: Vec<(Entity, Agent)>,
         settings: &NavigationSettings,
         jobs: &EngineJobs,
         dt: f32,
     ) {
-        let mut found: Vec<(Entity, Agent)> = world
-            .query::<(Entity, &Agent)>()
-            .iter(world)
-            .map(|(e, a)| (e, a.clone()))
-            .collect();
         found.sort_unstable_by_key(|(e, _)| *e);
         self.walkers
             .retain(|e, _| found.binary_search_by_key(e, |(e, _)| *e).is_ok());
@@ -334,7 +366,9 @@ impl Navigation {
         }
         let every = u64::from(settings.every_ticks.max(1));
         if self.ground.is_none() || self.tick.is_multiple_of(every) {
-            self.look(world, world.resource::<Physics>());
+            if let Some(physics) = world.resource::<Physics>().level(level) {
+                self.look(world, physics);
+            }
             // Sizes nobody has any more.
             let used: Vec<_> = found
                 .iter()
@@ -342,7 +376,7 @@ impl Navigation {
                 .collect();
             self.maps.retain(|key, _| used.contains(key));
         }
-        let movers = self.movers(world, found);
+        let movers = self.movers(world, level, found);
         let mut plans: Vec<steer::Plan> = Vec::with_capacity(movers.len());
         let mut maps = Vec::with_capacity(movers.len());
         for mover in &movers {
@@ -383,7 +417,7 @@ impl Navigation {
         }
     }
 
-    fn movers(&self, world: &mut World, found: Vec<(Entity, Agent)>) -> Vec<Mover> {
+    fn movers(&self, world: &mut World, level: InLevel, found: Vec<(Entity, Agent)>) -> Vec<Mover> {
         let mut named: HashMap<String, Option<Entity>> = found
             .iter()
             .filter_map(|(_, agent)| match &agent.target {
@@ -392,7 +426,11 @@ impl Navigation {
             })
             .collect();
         if !named.is_empty() {
-            for (entity, name) in world.query::<(Entity, &Name)>().iter(world) {
+            let mut names = world.query::<(Entity, &Name, Option<&InLevel>)>();
+            for (entity, name, at) in names.iter(world) {
+                if at.copied().unwrap_or_default() != level {
+                    continue;
+                }
                 if let Some(found) = named.get_mut(name.as_str()) {
                     // The first one, when several have the name.
                     *found = Some(found.map_or(entity, |f| f.min(entity)));

@@ -3,7 +3,7 @@ use super::{ShadowMap, StandardPart, Step, StepContext};
 use crate::FeatureContext;
 use crate::pipeline::{DataPipeline, OptionValue};
 use crate::runtime::Extracted;
-use quasar_components::{PackValue, ShaderPack};
+use quasar_components::{InLevel, PackValue, ShaderPack, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::Mat4;
@@ -30,12 +30,14 @@ pub struct PackFrame {
 pub fn extract_pack(
     mut out: ResMut<Extracted>,
     clock: Res<Clock>,
-    packs: Query<(Entity, &ShaderPack)>,
+    viewed: Option<Res<ViewedLevel>>,
+    packs: Query<(Entity, &ShaderPack, Option<&InLevel>)>,
 ) {
+    let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
     let used = packs
         .iter()
-        .filter(|(_, p)| p.enabled && !p.file.is_empty());
-    if let Some((_, pack)) = used.min_by_key(|(e, _)| *e) {
+        .filter(|(_, p, level)| p.enabled && !p.file.is_empty() && viewed.shows(*level));
+    if let Some((_, pack, _)) = used.min_by_key(|(e, _, _)| *e) {
         out.insert(PackFrame {
             pack: pack.clone(),
             time: clock.elapsed().as_secs_f32(),

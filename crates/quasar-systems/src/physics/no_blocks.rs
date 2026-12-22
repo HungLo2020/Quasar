@@ -1,6 +1,7 @@
 //! What [`super::blocks`] is where there are no block worlds: in 2D, and
 //! without the `voxel` feature.
 use super::RayHit;
+use quasar_components::InLevel;
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
 use std::collections::BTreeSet;
@@ -26,6 +27,7 @@ impl Blocks {
     pub fn follow<S>(
         &mut self,
         _: &mut World,
+        _: InLevel,
         _: &mut S,
         _: &Style,
         _: &[Mover],

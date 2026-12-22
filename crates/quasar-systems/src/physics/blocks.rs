@@ -3,8 +3,8 @@
 //! Which cells are solid is kept for everything that is loaded, for rays.
 //! Colliders are only made for the chunks near things that can move.
 use super::{Place, RayHit, close};
-use quasar_components::GlobalTransform;
 use quasar_components::voxel::VoxelWorld;
+use quasar_components::{GlobalTransform, InLevel};
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, IVec3, Mat3, Quat, UVec3, Vec3};
 use quasar_physics::dim3::{PhysicsWorld, Pose};
@@ -556,6 +556,7 @@ type Found = (
     Option<&'static VoxelWorld>,
     &'static Voxels,
     &'static GlobalTransform,
+    &'static InLevel,
 );
 
 impl Blocks {
@@ -574,6 +575,7 @@ impl Blocks {
     pub fn follow(
         &mut self,
         world: &mut World,
+        level: InLevel,
         sim: &mut PhysicsWorld,
         style: &Style,
         movers: &[Mover],
@@ -581,16 +583,19 @@ impl Blocks {
         let mut held = BTreeSet::new();
         let coming = world.contains_resource::<VoxelTerrains>()
             && world
-                .query_filtered::<&VoxelWorld, (Without<Voxels>, Without<VoxelProblem>)>()
+                .query_filtered::<(&VoxelWorld, &InLevel), (Without<Voxels>, Without<VoxelProblem>)>()
                 .iter(world)
-                .any(|w| w.solid);
+                .any(|(w, l)| w.solid && *l == level);
         if coming {
             // It starts at the end of this tick.
             held.extend(movers.iter().map(|m| m.entity));
         }
         let mut query = world.query::<Found>();
         let mut here = BTreeMap::new();
-        for (entity, settings, voxels, at) in query.iter(world) {
+        for (entity, settings, voxels, at, in_level) in query.iter(world) {
+            if *in_level != level {
+                continue;
+            }
             let (scale, turn, at) = at.0.to_scale_rotation_translation();
             let scale = scale.abs();
             let fits = scale.is_finite() && scale.min_element() > 1e-6;

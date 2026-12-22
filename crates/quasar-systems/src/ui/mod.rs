@@ -53,7 +53,7 @@ pub use quasar_components::ui::*;
 pub use slots::{HeldItems, SlotAt};
 
 use font::Measure;
-use quasar_components::AssetRoot;
+use quasar_components::{AssetRoot, InLevel, ViewedLevel};
 use quasar_ui::{
     Edges, NodeId, Rect, Ui, UiBindings, UiEvent, UiInputEvent, UiKey, UiValue, Vec2, Widget,
 };
@@ -137,6 +137,8 @@ type Parts = AnyOf<(
 #[derive(SystemParam)]
 pub struct UiEntities<'w, 's> {
     shown: Query<'w, 's, (Entity, Option<&'static UiPlace>, Parts)>,
+    levels: Query<'w, 's, &'static InLevel>,
+    viewed: Option<Res<'w, ViewedLevel>>,
     places: Query<'w, 's, &'static UiPlace>,
     parents: Query<'w, 's, &'static ChildOf>,
     children: Query<'w, 's, &'static Children>,
@@ -146,6 +148,13 @@ pub struct UiEntities<'w, 's> {
 }
 
 impl UiEntities<'_, '_> {
+    /// Whether an entity belongs to the screen now: it is in no level, or in
+    /// the one the player sees.
+    fn is_here(&self, entity: Entity) -> bool {
+        let level = self.levels.get(entity).copied().unwrap_or_default();
+        level == InLevel::MAIN || self.viewed.as_deref().is_none_or(|v| v.level() == level)
+    }
+
     fn inventory(&self, entity: Entity) -> Option<&Inventory> {
         self.inventories.get(entity).ok().map(|(_, _, i)| i)
     }

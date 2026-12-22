@@ -473,3 +473,53 @@ fn skinned_models_are_drawn_in_their_pose() {
         widest(&rest)
     );
 }
+
+/// Only what is in the level of the camera is drawn, lights and all.
+#[test]
+fn each_level_is_drawn_alone() {
+    use quasar_components::level::move_to_level;
+    use quasar_components::ui::{UiLabel, UiPlace};
+    use quasar_components::{InLevel, Level, Look};
+    use quasar_render_graph::standard::LookFrame;
+    let mut app = app();
+    let w = app.world_mut();
+    let cave = w.spawn(Level::new("cave")).id();
+    let lamp = Light {
+        kind: LightKind::Point,
+        ..Light::default()
+    };
+    let fog = Look {
+        priority: 7,
+        ..Look::default()
+    };
+    w.spawn((Transform::IDENTITY, Mesh::default(), ChildOf(cave)));
+    w.spawn((Transform::IDENTITY, Mesh::default(), ChildOf(cave)));
+    w.spawn((Transform::IDENTITY, lamp, ChildOf(cave)));
+    w.spawn((Transform::IDENTITY, fog, ChildOf(cave)));
+    let label = |text: &str| UiLabel {
+        text: text.into(),
+        ..UiLabel::default()
+    };
+    w.spawn((UiPlace::default(), label("Lives: 3")));
+    w.spawn((UiPlace::default(), label("Mind your head"), ChildOf(cave)));
+    let seen = |app: &mut App| {
+        app.frame(std::time::Duration::ZERO);
+        let snapshot = extract(app);
+        let frame = snapshot.get::<StandardFrame>().unwrap();
+        let looks = snapshot.get::<LookFrame>().map_or(0, |l| l.looks.len());
+        let ui = app.world().resource::<quasar_systems::ui::UiScreen>();
+        (
+            frame.meshes.len(),
+            frame.sprites.len(),
+            frame.lights[0].light.kind,
+            looks,
+            ui.parts().count(),
+        )
+    };
+    assert_eq!(seen(&mut app), (1, 1, LightKind::Directional, 0, 1));
+    let mut cameras = app.world_mut().query_filtered::<Entity, With<Camera>>();
+    let camera = cameras.single(app.world()).unwrap();
+    let to = InLevel::new(cave);
+    move_to_level(app.world_mut(), camera, to, Transform::IDENTITY);
+    assert_eq!(seen(&mut app), (2, 0, LightKind::Point, 1, 2));
+}

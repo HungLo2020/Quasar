@@ -76,7 +76,9 @@ pub use quasar_voxel_world::live::{
 };
 
 use quasar_components::render::{Camera, PreviewEye};
-use quasar_components::{AssetRoot, ComponentsPlugin, GlobalTransform, Sections, Transform};
+use quasar_components::{
+    AssetRoot, ComponentsPlugin, GlobalTransform, InLevel, Sections, Transform, ViewedLevel,
+};
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, IVec3, Vec3};
 use quasar_reflect::TypeRegistry;
@@ -441,29 +443,42 @@ fn is_still(clock: Res<Clock>, eye: Option<Res<PreviewEye>>) -> bool {
     eye.is_some() || clock.tick() == 0 || clock.is_frozen()
 }
 
-/// Everyone the blocks load around, in the world: their place, where they
+/// Everyone the blocks load around, in one level: their place, where they
 /// look and how far they see (0 for as far as the world says).
 type Viewers = Vec<(Vec3, Option<Vec3>, u32)>;
 
 type Watchers<'w, 's> = (
     Option<Res<'w, PreviewEye>>,
-    Query<'w, 's, (&'static VoxelViewer, &'static GlobalTransform)>,
-    Query<'w, 's, (&'static Camera, &'static GlobalTransform)>,
+    Query<
+        'w,
+        's,
+        (
+            &'static VoxelViewer,
+            &'static GlobalTransform,
+            &'static InLevel,
+        ),
+    >,
+    Query<'w, 's, (&'static Camera, &'static GlobalTransform, &'static InLevel)>,
+    Option<Res<'w, ViewedLevel>>,
 );
 
-fn watching((eye, viewers, cameras): &Watchers) -> Viewers {
+fn watching((eye, viewers, cameras, viewed): &Watchers, level: InLevel) -> Viewers {
     let place = |at: &GlobalTransform| Vec3::from(at.0.translation);
     let mut list: Viewers = viewers
         .iter()
-        .map(|(v, at)| (place(at), None, v.distance))
+        .filter(|(_, _, l)| **l == level)
+        .map(|(v, at, _)| (place(at), None, v.distance))
         .collect();
-    if let Some(eye) = eye {
+    let viewed = viewed.as_deref().map_or(InLevel::MAIN, ViewedLevel::level);
+    if let Some(eye) = eye.as_deref().filter(|_| viewed == level) {
         list.push((Vec3::from_array(eye.position), None, 0));
     }
     if list.is_empty() {
-        let active = cameras.iter().filter(|(c, _)| c.active);
-        let first = active.min_by_key(|(c, _)| c.order);
-        list.extend(first.map(|(_, at)| (place(at), Some(at.0.transform_vector3(Vec3::NEG_Z)), 0)));
+        let active = cameras.iter().filter(|(c, _, l)| c.active && **l == level);
+        let first = active.min_by_key(|(c, _, _)| c.order);
+        list.extend(
+            first.map(|(_, at, _)| (place(at), Some(at.0.transform_vector3(Vec3::NEG_Z)), 0)),
+        );
     }
     list.retain(|v| v.0.is_finite());
     // The same whatever order the entities are stored in.
@@ -478,6 +493,7 @@ type Found<'a> = (
     Entity,
     &'a VoxelWorld,
     &'a GlobalTransform,
+    &'a InLevel,
     Option<&'a mut Voxels>,
     Option<&'a mut Started>,
     Option<&'a VoxelProblem>,
@@ -516,8 +532,11 @@ fn load(
         (_, VoxelLoading::Automatic) => !(real && (window.is_some() || server.is_some())),
         (_, loading) => loading == VoxelLoading::Wait,
     };
-    let viewers = watching(&watchers);
-    for (entity, world, at, voxels, started, problem) in &mut worlds {
+    let mut seen: BTreeMap<InLevel, Viewers> = BTreeMap::new();
+    for (entity, world, at, level, voxels, started, problem) in &mut worlds {
+        let viewers = &*seen
+            .entry(*level)
+            .or_insert_with(|| watching(&watchers, *level));
         let file = (!world.blocks.is_empty()).then(|| root.0.join(&world.blocks));
         let modified = || file.as_deref().and_then(modified);
         let mut old = None;
@@ -530,7 +549,7 @@ fn load(
             }
             if fresh {
                 if let Some(mut voxels) = voxels {
-                    step(&mut voxels, world, at, &viewers, wait);
+                    step(&mut voxels, world, at, viewers, wait);
                 }
                 continue;
             }
@@ -552,7 +571,7 @@ fn load(
         });
         match made {
             Ok(mut new) => {
-                step(&mut new, world, at, &viewers, wait);
+                step(&mut new, world, at, viewers, wait);
                 entity.insert(new).remove::<VoxelProblem>();
             }
             Err(e) => {
@@ -610,16 +629,24 @@ fn inverse(at: &GlobalTransform) -> Affine3A {
     }
 }
 
-fn mesh(mut worlds: Query<(&mut Voxels, &GlobalTransform)>, watchers: Watchers) {
+fn mesh(mut worlds: Query<(&mut Voxels, &GlobalTransform, &InLevel)>, watchers: Watchers) {
     if worlds.is_empty() {
         return;
     }
     let preview = watchers.0.as_deref();
+    let viewed = watchers.3.as_deref().copied().unwrap_or_default();
     let eye = match preview {
         Some(eye) => Vec3::from_array(eye.position),
-        None => watching(&watchers).first().map_or(Vec3::ZERO, |v| v.0),
+        None => {
+            let all = watching(&watchers, viewed.level());
+            all.first().map_or(Vec3::ZERO, |v| v.0)
+        }
     };
-    for (mut voxels, at) in &mut worlds {
+    for (mut voxels, at, level) in &mut worlds {
+        // Nobody sees the others.
+        if !viewed.shows(Some(level)) {
+            continue;
+        }
         let eye = inverse(at).transform_point3(eye);
         if preview.is_some_and(|p| p.wait) {
             voxels.mesh_all(eye);

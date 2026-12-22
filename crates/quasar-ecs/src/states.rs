@@ -399,7 +399,7 @@ fn change<S: States>(world: &mut World, change: Change<S>) -> bool {
     true
 }
 
-/// Despawns what is only in `state`, in the order it was spawned.
+/// Despawns what is only in `state`, in a stable order.
 fn end<S: States>(world: &mut World, state: &S) {
     let mut all = world.query::<(Entity, &OnlyIn)>();
     let mut gone: Vec<Entity> = all
@@ -407,7 +407,7 @@ fn end<S: States>(world: &mut World, state: &S) {
         .filter(|(_, only)| only.is(state))
         .map(|(e, _)| e)
         .collect();
-    gone.sort_unstable();
+    gone.sort_by_key(|e| e.index());
     for entity in gone {
         // Its parent may have taken it along.
         if let Ok(entity) = world.get_entity_mut(entity) {

@@ -3,6 +3,8 @@
 //!
 //! * [`transform`]: `Transform` and `GlobalTransform` with deterministic
 //!   hierarchy propagation over `ChildOf`/`Children`.
+//! * [`level`]: several places at once (`Level`), such as dimensions and
+//!   houses, whose things never meet.
 //! * [`motion`]: what ticks move is drawn smoothly between them.
 //! * [`sections`]: spatial-section membership with range queries that visit
 //!   sections in key order and entities in insertion order.
@@ -38,6 +40,7 @@
 pub mod assets;
 pub mod building;
 pub mod items;
+pub mod level;
 pub mod look;
 pub mod motion;
 pub mod navigation;
@@ -57,6 +60,7 @@ pub mod voxel;
 pub use assets::AssetRoot;
 pub use building::{Piece, PieceKind, PieceKinds, Socket, Surface};
 pub use items::{DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems};
+pub use level::{InLevel, KeepsAwake, Level, LevelCommands, Levels, Resting, ViewedLevel};
 pub use look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
@@ -103,6 +107,7 @@ impl Plugin for ComponentsPlugin {
             .add_systems(TickEnd, motion::after_tick)
             .add_systems(PreFrame, motion::frame_transforms)
             .add_systems(Extract, motion::extract_transforms.in_set(MotionSystems));
+        level::add(app);
         let mut registry = app.world_mut().resource_mut::<TypeRegistry>();
         registry
             .register_component::<Transform>()
@@ -111,6 +116,10 @@ impl Plugin for ComponentsPlugin {
             .register_component::<SynchedData>()
             .register_component::<Persistent>()
             .register_component::<OnlyIn>()
+            .register_component::<Level>()
+            .with_default::<Level>()
+            .register_component::<KeepsAwake>()
+            .with_default::<KeepsAwake>()
             .register_component::<Camera>()
             .with_default::<Camera>()
             .register_component::<Mesh>()

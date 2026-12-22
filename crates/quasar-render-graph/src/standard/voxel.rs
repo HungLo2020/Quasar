@@ -2,7 +2,7 @@
 use super::{SceneView, SeeThrough, StandardPart, Step, StepContext};
 use crate::pipeline::read_png;
 use crate::runtime::Extracted;
-use quasar_components::{DrawnTransforms, GlobalTransform};
+use quasar_components::{DrawnTransforms, GlobalTransform, InLevel, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{DMat4, IVec3, Mat4, Vec3};
@@ -126,6 +126,7 @@ type Found<'a> = (
     Entity,
     &'a VoxelWorld,
     &'a GlobalTransform,
+    &'a InLevel,
     Option<&'a Voxels>,
     Option<&'a VoxelProblem>,
 );
@@ -134,21 +135,26 @@ type Found<'a> = (
 pub fn extract_voxels(
     mut out: ResMut<Extracted>,
     drawn: Option<Res<DrawnTransforms>>,
+    viewed: Option<Res<ViewedLevel>>,
     worlds: Query<Found>,
-    outlines: Query<(Entity, &VoxelOutline, Option<&ChildOf>)>,
+    outlines: Query<(Entity, &VoxelOutline, Option<&ChildOf>, Option<&InLevel>)>,
 ) {
+    let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
     let mut frame = VoxelFrame::default();
     let mut marks: Vec<(Option<Entity>, VoxelOutline)> = outlines
         .iter()
-        .filter(|(_, outline, _)| outline.color[3] > 0.0)
-        .map(|(entity, outline, parent)| {
+        .filter(|(_, outline, _, level)| outline.color[3] > 0.0 && viewed.shows(*level))
+        .map(|(entity, outline, parent, _)| {
             let near = [Some(entity), parent.map(|p| p.parent())];
             let of = near.into_iter().flatten().find(|e| worlds.contains(*e));
             (of, *outline)
         })
         .collect();
     marks.sort_by_key(|(of, outline)| (*of, outline.from, outline.to));
-    for (entity, settings, at, voxels, problem) in &worlds {
+    for (entity, settings, at, level, voxels, problem) in &worlds {
+        if !viewed.shows(Some(level)) {
+            continue;
+        }
         let at = drawn.as_ref().map_or(*at, |d| d.get(entity, at));
         frame.worlds.push(VoxelItem {
             entity,

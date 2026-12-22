@@ -2,7 +2,7 @@
 //! made again when a tile in it changes.
 use super::objects::{Image, Pictures, Placed, draw, surface, unlit};
 use super::{SeeThrough, StandardPart, Step, StepContext, order};
-use quasar_components::{DrawnTransforms, GlobalTransform, TileMap};
+use quasar_components::{DrawnTransforms, GlobalTransform, InLevel, TileMap, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4 as GMat4, Vec3, Vec4};
@@ -37,12 +37,15 @@ pub fn extract_tile_maps(
     mut out: ResMut<crate::runtime::Extracted>,
     drawn: Option<Res<DrawnTransforms>>,
     time: Option<Res<FrameTime>>,
-    maps: Query<(Entity, &TileMap, &TileGrid, &GlobalTransform)>,
+    viewed: Option<Res<ViewedLevel>>,
+    maps: Query<(Entity, &TileMap, &TileGrid, &GlobalTransform, &InLevel)>,
 ) {
+    let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
     let elapsed_ms = time.map_or(0, |t| t.elapsed.as_millis() as u64);
     let mut items: Vec<_> = maps
         .iter()
-        .map(|(entity, map, grid, place)| TileMapItem {
+        .filter(|(.., level)| viewed.shows(Some(level)))
+        .map(|(entity, map, grid, place, _)| TileMapItem {
             entity,
             map: map.clone(),
             grid: Grid::clone(grid),

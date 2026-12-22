@@ -89,3 +89,7 @@ required-features = ["voxel"]
 [[test]]
 name = "blocks"
 required-features = ["physics-3d", "voxel"]
+
+[[test]]
+name = "levels"
+required-features = ["navigation", "physics-3d", "sound", "voxel"]

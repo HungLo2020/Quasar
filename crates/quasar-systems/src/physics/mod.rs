@@ -50,13 +50,16 @@ mod two;
 
 pub use quasar_components::physics::*;
 
-use quasar_components::{AssetRoot, propagate_transforms};
+use quasar_components::level::running_levels;
+use quasar_components::{AssetRoot, InLevel, Level, Resting, propagate_transforms};
 use quasar_ecs::prelude::*;
+use quasar_ecs::query::Allow;
 use quasar_math::{Quat, Vec3};
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::{App, Clock, Plugin, PostTick};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 #[cfg(not(any(feature = "physics-2d", feature = "physics-3d")))]
 compile_error!("the `components` feature needs `dim2` or `dim3`");
@@ -135,7 +138,7 @@ impl Plugin for PhysicsPlugin {
             .init_resource::<AssetRoot>()
             .init_resource::<Gone>()
             .insert_resource(self.settings)
-            .insert_resource(Physics::new(self.dimensions))
+            .insert_resource(Physics::new(self.dimensions, InLevel::MAIN))
             .add_message::<Touch>()
             .add_systems(
                 PostTick,
@@ -259,11 +262,18 @@ enum Simulation {
 ///
 /// It knows things as they were after the last tick. Triggers are left out
 /// of every answer.
+///
+/// It answers for the main level. [`Physics::level`] is the same for each of
+/// the others.
 #[derive(Resource)]
 pub struct Physics {
     simulation: Simulation,
     touching: Vec<Pair>,
     problems: Vec<String>,
+    /// What left since its last tick, for a level that rests.
+    gone: Vec<Entity>,
+    /// Those of the other levels, in the main one's.
+    others: BTreeMap<InLevel, Physics>,
 }
 
 macro_rules! each {
@@ -278,16 +288,36 @@ macro_rules! each {
 }
 
 impl Physics {
-    fn new(dimensions: Dimensions) -> Self {
+    fn new(dimensions: Dimensions, level: InLevel) -> Self {
         Self {
             simulation: match dimensions {
                 #[cfg(feature = "physics-2d")]
-                Dimensions::Two => Simulation::Two(Box::default()),
+                Dimensions::Two => Simulation::Two(Box::new(two::Simulation::new(level))),
                 #[cfg(feature = "physics-3d")]
-                Dimensions::Three => Simulation::Three(Box::default()),
+                Dimensions::Three => Simulation::Three(Box::new(three::Simulation::new(level))),
             },
             touching: Vec::new(),
             problems: Vec::new(),
+            gone: Vec::new(),
+            others: BTreeMap::new(),
+        }
+    }
+
+    /// The physics of one [`Level`](quasar_components::Level): what is in
+    /// others is not there. None for a level that is gone, or that had no
+    /// tick yet.
+    pub fn level(&self, level: InLevel) -> Option<&Physics> {
+        match level {
+            InLevel::MAIN => Some(self),
+            _ => self.others.get(&level),
+        }
+    }
+
+    /// [`level`](Self::level), to add something of your own to it.
+    pub fn level_mut(&mut self, level: InLevel) -> Option<&mut Physics> {
+        match level {
+            InLevel::MAIN => Some(self),
+            _ => self.others.get_mut(&level),
         }
     }
 
@@ -421,26 +451,82 @@ fn run(world: &mut World) {
     let settings = *world.resource::<PhysicsSettings>();
     let root: PathBuf = world.resource::<AssetRoot>().0.clone();
     propagate_transforms(world);
-    let gone = std::mem::take(&mut world.resource_mut::<Gone>().0);
+    let mut gone = std::mem::take(&mut world.resource_mut::<Gone>().0);
+    // Those that went to another level are gone from the one they were in.
+    gone.extend(
+        world
+            .query_filtered::<Entity, (Changed<InLevel>, Allow<Resting>)>()
+            .iter(world),
+    );
+    let running = running_levels(world);
     world.resource_scope(|world, mut physics: Mut<Physics>| {
         let physics = &mut *physics;
+        let dimensions = physics.dimensions();
+        physics.others.retain(|level, other| {
+            let stays = level
+                .entity()
+                .is_some_and(|e| world.get::<Level>(e).is_some());
+            if stays {
+                other.gone.extend(&gone);
+            }
+            if !running.contains(level) {
+                // It has no tick to notice who left.
+                let before = std::mem::take(&mut other.touching);
+                let here = |e: &Entity| world.get::<InLevel>(*e) == Some(level);
+                let now: Vec<Pair> = before
+                    .iter()
+                    .filter(|p| stays && p.colliders.iter().chain(&p.entities).all(here))
+                    .copied()
+                    .collect();
+                if now != before {
+                    tell(world, &before, &now);
+                }
+                other.touching = now;
+            }
+            stays
+        });
+        physics.gone = gone;
+        for level in running {
+            let one = match level {
+                InLevel::MAIN => &mut *physics,
+                _ => physics
+                    .others
+                    .entry(level)
+                    .or_insert_with(|| Physics::new(dimensions, level)),
+            };
+            let own = level.entity().and_then(|e| world.get::<Level>(e));
+            let settings = PhysicsSettings {
+                gravity: own.and_then(|l| l.gravity).unwrap_or(settings.gravity),
+                ..settings
+            };
+            one.tick(world, &settings, dt, &root);
+        }
+    });
+}
+
+impl Physics {
+    /// Runs one tick of this level.
+    fn tick(&mut self, world: &mut World, settings: &PhysicsSettings, dt: f32, root: &Path) {
         let mut problems = Vec::new();
-        let mut now = each!(&mut physics.simulation, s => {
-            s.tick(world, &settings, dt, &root, &gone, &mut problems)
+        let mut gone = std::mem::take(&mut self.gone);
+        gone.sort_unstable();
+        gone.dedup();
+        let mut now = each!(&mut self.simulation, s => {
+            s.tick(world, settings, dt, root, &gone, &mut problems)
         });
         for problem in &problems {
-            if !physics.problems.contains(problem) {
+            if !self.problems.contains(problem) {
                 eprintln!("physics: {problem}");
             }
         }
-        physics.problems = problems;
+        self.problems = problems;
         now.sort_unstable();
         now.dedup_by_key(|p| p.colliders);
-        if now != physics.touching {
-            tell(world, &physics.touching, &now);
-            physics.touching = now;
+        if now != self.touching {
+            tell(world, &self.touching, &now);
+            self.touching = now;
         }
-    });
+    }
 }
 
 /// Updates [`Touching`] and sends [`Touch`] messages. Both lists are sorted.

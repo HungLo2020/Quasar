@@ -6,8 +6,10 @@
 //! [`SectionKey`] order (by default [`packed_section_key`]: x, then z, then
 //! y) and entities in each section in list order. A parity port can match
 //! another engine's entity order by passing its own key to
-//! [`Sections::with_order`].
+//! [`Sections::with_order`]. Each [`Level`](crate::Level) has sections of
+//! its own.
 
+use crate::level::InLevel;
 use quasar_ecs::component::{Immutable, StorageType};
 use quasar_ecs::lifecycle::{ComponentHook, HookContext};
 use quasar_ecs::prelude::*;
@@ -36,14 +38,16 @@ pub struct Sectioned;
 /// The entity's current section (a component, kept by [`Sections`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SectionMember {
+    /// The level the entity was in when it was placed.
+    pub level: InLevel,
     /// Section coordinates.
     pub section: IVec3,
 }
 
 fn on_remove(mut world: DeferredWorld, ctx: HookContext) {
-    let section = world.get::<SectionMember>(ctx.entity).map(|m| m.section);
-    if let (Some(section), Some(mut sections)) = (section, world.get_resource_mut::<Sections>()) {
-        sections.detach(ctx.entity, section);
+    let member = world.get::<SectionMember>(ctx.entity).copied();
+    if let (Some(member), Some(mut sections)) = (member, world.get_resource_mut::<Sections>()) {
+        sections.detach(ctx.entity, member);
     }
 }
 
@@ -68,7 +72,7 @@ struct Section {
 pub struct Sections {
     size: f64,
     key: fn(IVec3) -> SectionKey,
-    sections: BTreeMap<SectionKey, Section>,
+    sections: BTreeMap<(InLevel, SectionKey), Section>,
 }
 
 impl Sections {
@@ -92,8 +96,8 @@ impl Sections {
         (position / self.size).floor().as_ivec3()
     }
 
-    fn detach(&mut self, entity: Entity, section: IVec3) {
-        let key = (self.key)(section);
+    fn detach(&mut self, entity: Entity, member: SectionMember) {
+        let key = (member.level, (self.key)(member.section));
         if let Some(s) = self.sections.get_mut(&key) {
             s.members.retain(|(e, _)| *e != entity);
             if s.members.is_empty() {
@@ -106,10 +110,14 @@ impl Sections {
     /// place; moving to another section appends it there. Updates the
     /// entity's [`SectionMember`].
     pub fn place(world: &mut World, entity: Entity, position: DVec3) {
-        let old = world.get::<SectionMember>(entity).map(|m| m.section);
+        let old = world.get::<SectionMember>(entity).copied();
+        let level = world.get::<InLevel>(entity).copied().unwrap_or_default();
         let mut sections = world.resource_mut::<Sections>();
-        let new = sections.section_of(position);
-        let key = (sections.key)(new);
+        let new = SectionMember {
+            level,
+            section: sections.section_of(position),
+        };
+        let key = (level, (sections.key)(new.section));
         if old == Some(new) {
             if let Some(slot) = sections
                 .sections
@@ -127,16 +135,14 @@ impl Sections {
             .sections
             .entry(key)
             .or_insert_with(|| Section {
-                pos: new,
+                pos: new.section,
                 members: Vec::new(),
             })
             .members
             .push((entity, position));
         // Replace the marker without running the removal hook's detach on
         // the new section: the hook reads the old value, already detached.
-        world
-            .entity_mut(entity)
-            .insert(SectionMember { section: new });
+        world.entity_mut(entity).insert(new);
     }
 
     /// Removes `entity` from the index.
@@ -146,13 +152,18 @@ impl Sections {
         }
     }
 
-    /// Entities whose recorded position lies in `[min, max]`, sections in
+    /// Entities of the main level whose recorded position lies in `[min, max]`, sections in
     /// key order, entities in section order.
     pub fn query(&self, min: DVec3, max: DVec3) -> Vec<Entity> {
+        self.query_in(InLevel::MAIN, min, max)
+    }
+
+    /// [`query`](Self::query) in another level than the main one.
+    pub fn query_in(&self, level: InLevel, min: DVec3, max: DVec3) -> Vec<Entity> {
         let lo = self.section_of(min);
         let hi = self.section_of(max);
-        let mut keys: Vec<SectionKey> = Vec::new();
-        for (key, s) in &self.sections {
+        let mut keys = Vec::new();
+        for (key, s) in self.of(level) {
             if s.pos.cmpge(lo).all() && s.pos.cmple(hi).all() {
                 keys.push(*key);
             }
@@ -168,17 +179,22 @@ impl Sections {
         out
     }
 
-    /// Entities in one section, in order.
+    fn of(&self, level: InLevel) -> impl Iterator<Item = (&(InLevel, SectionKey), &Section)> {
+        self.sections
+            .range((level, SectionKey::MIN)..=(level, SectionKey::MAX))
+    }
+
+    /// Entities in one section of the main level, in order.
     pub fn in_section(&self, section: IVec3) -> Vec<Entity> {
         self.sections
-            .get(&(self.key)(section))
+            .get(&(InLevel::MAIN, (self.key)(section)))
             .map(|s| s.members.iter().map(|(e, _)| *e).collect())
             .unwrap_or_default()
     }
 
-    /// Non-empty sections in key order.
+    /// Non-empty sections of the main level in key order.
     pub fn non_empty(&self) -> Vec<IVec3> {
-        self.sections.values().map(|s| s.pos).collect()
+        self.of(InLevel::MAIN).map(|(_, s)| s.pos).collect()
     }
 
     /// Number of indexed entities.

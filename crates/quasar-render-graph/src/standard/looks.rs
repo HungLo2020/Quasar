@@ -8,7 +8,7 @@
 use super::{SceneView, StandardPart, Step, StepContext};
 use crate::runtime::Extracted;
 use crate::{FeatureContext, RenderSnapshot};
-use quasar_components::{GlobalTransform, Look, LookQuality, ToneCurve};
+use quasar_components::{GlobalTransform, InLevel, Look, LookQuality, ToneCurve, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::{Affine3A, Vec3};
@@ -30,9 +30,12 @@ pub struct LookFrame {
 pub fn extract_looks(
     mut out: ResMut<Extracted>,
     quality: Option<Res<LookQuality>>,
-    looks: Query<(Entity, &Look, &GlobalTransform)>,
+    viewed: Option<Res<ViewedLevel>>,
+    looks: Query<(Entity, &Look, &GlobalTransform, &InLevel)>,
 ) {
-    let mut all: Vec<_> = looks.iter().collect();
+    let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
+    let shown = looks.iter().filter(|(.., level)| viewed.shows(Some(level)));
+    let mut all: Vec<_> = shown.map(|(e, look, at, _)| (e, look, at)).collect();
     if all.is_empty() {
         return;
     }

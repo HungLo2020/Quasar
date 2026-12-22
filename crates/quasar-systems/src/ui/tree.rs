@@ -192,7 +192,7 @@ pub fn collect(entities: &UiEntities) -> Vec<Spec> {
     let mut found = Vec::new();
     'entities: for (entity, place, parts) in &entities.shown {
         let place = place.copied().unwrap_or_default();
-        if place.hidden {
+        if place.hidden || !entities.is_here(entity) {
             continue;
         }
         let (panel, label, button, picture, bar, slider, toggle, text_box, choice, one, many) =

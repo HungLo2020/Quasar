@@ -39,9 +39,10 @@ pub use quasar_components::building::{Piece, PieceKind, PieceKinds, Socket, Surf
 
 use crate::files::Files;
 use crate::physics::{Dimensions, Physics};
+use quasar_components::level::move_to_level;
 use quasar_components::physics::{Body, Character};
 use quasar_components::render::{Camera, Mesh, Shape, Sprite};
-use quasar_components::{AssetRoot, GlobalTransform, Transform};
+use quasar_components::{AssetRoot, GlobalTransform, InLevel, Transform};
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
 use quasar_runtime::{App, FixedTick, Input, Plugin, WindowSize};
@@ -135,6 +136,8 @@ impl std::fmt::Display for BuildProblem {
 /// Where the piece would go.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ghost {
+    /// The level it is in: that of the builder, or else of the camera.
+    pub level: InLevel,
     pub at: Vec3,
     pub turn: Quat,
     /// The piece it joins, if any.
@@ -241,6 +244,7 @@ pub struct Built {
     /// or entity there.
     pub entity: Option<Entity>,
     pub kind: String,
+    pub level: InLevel,
     pub at: Vec3,
     pub turn: Quat,
     /// Because the removal was taken back.
@@ -254,6 +258,7 @@ pub struct Unbuilt {
     /// game takes away what it put there.
     pub entity: Option<Entity>,
     pub kind: String,
+    pub level: InLevel,
     pub at: Vec3,
     pub turn: Quat,
     /// Because the building was taken back, and not on purpose later.
@@ -264,6 +269,7 @@ pub struct Unbuilt {
 struct Step {
     entity: Option<Entity>,
     kind: String,
+    level: InLevel,
     at: Vec3,
     turn: Quat,
     /// It was built then, or else removed.
@@ -292,6 +298,7 @@ struct Spot {
 /// The world as pieces see it.
 struct Site<'a> {
     world: &'a World,
+    level: InLevel,
     physics: &'a Physics,
     flat: bool,
 }
@@ -306,10 +313,11 @@ fn is_flat(physics: &Physics) -> bool {
 }
 
 impl<'a> Site<'a> {
-    fn new(world: &'a World) -> Option<Self> {
-        let physics = world.get_resource::<Physics>()?;
+    fn new(world: &'a World, level: InLevel) -> Option<Self> {
+        let physics = world.get_resource::<Physics>()?.level(level)?;
         Some(Self {
             world,
+            level,
             physics,
             flat: is_flat(physics),
         })
@@ -417,38 +425,53 @@ struct Join {
 fn aim(
     world: &mut World,
     pieces: &mut QueryState<(Entity, &Piece, &GlobalTransform)>,
-    cameras: &mut QueryState<(&Camera, &GlobalTransform)>,
+    cameras: &mut QueryState<Eye>,
 ) {
     let mut build = world.remove_resource::<BuildMode>().unwrap_or_default();
     (build.ghost, build.target) = (None, None);
     pieces.update_archetypes(world);
     cameras.update_archetypes(world);
-    if let Some(site) = Site::new(world)
-        && let Some((from, way)) = line_of_sight(&build, world, cameras)
+    let builder = build.builder.and_then(|b| world.get::<InLevel>(b));
+    let level = builder.copied().or_else(|| {
+        let eye = active_camera(world, cameras, None);
+        eye.map(|(_, _, level)| *level)
+    });
+    if let Some(site) = Site::new(world, level.unwrap_or_default())
+        && let Some((from, way)) = line_of_sight(&build, world, cameras, level)
     {
         find_place(&mut build, &site, from, way, pieces);
     }
     world.insert_resource(build);
 }
 
+type Eye = (&'static Camera, &'static GlobalTransform, &'static InLevel);
+
+/// The camera the player sees with, in one level or in any.
+fn active_camera<'w>(
+    world: &'w World,
+    cameras: &QueryState<Eye>,
+    level: Option<InLevel>,
+) -> Option<(&'w Camera, &'w GlobalTransform, &'w InLevel)> {
+    let cameras = cameras.iter_manual(world);
+    let active = cameras.filter(|(c, _, l)| c.active && level.is_none_or(|level| **l == level));
+    active.min_by_key(|(c, _, _)| c.order)
+}
+
 /// From where the player looks, and which way.
 fn line_of_sight(
     build: &BuildMode,
     world: &World,
-    cameras: &QueryState<(&Camera, &GlobalTransform)>,
+    cameras: &QueryState<Eye>,
+    level: Option<InLevel>,
 ) -> Option<(Vec3, Vec3)> {
-    let camera = || {
-        let cameras = cameras.iter_manual(world);
-        let active = cameras.filter(|(c, _)| c.active);
-        active.min_by_key(|(c, _)| c.order)
-    };
+    let camera = || active_camera(world, cameras, level);
     match build.aim {
         Aim::Camera => {
-            let (camera, place) = camera()?;
+            let (camera, place, _) = camera()?;
             Some(camera.ray(place, [0.5, 0.5], [1.0, 1.0]))
         }
         Aim::Mouse => {
-            let (camera, place) = camera()?;
+            let (camera, place, _) = camera()?;
             let size = world.get_resource::<WindowSize>()?;
             let (x, y) = world.get_resource::<Input>()?.0.cursor_physical()?;
             let size = [size.width as f32, size.height as f32];
@@ -536,6 +559,7 @@ fn find_place(
         if room.is_some() || kind.needs_socket || spot.is_none() {
             let problem = site.clash(kind, join.at, join.turn);
             build.ghost = Some(Ghost {
+                level: site.level,
                 at: join.at,
                 turn: join.turn,
                 joins: Some(join.to),
@@ -548,6 +572,7 @@ fn find_place(
         // Shown in the air, so that the player sees what they hold.
         if kind.needs_socket {
             build.ghost = Some(Ghost {
+                level: site.level,
                 at: line_end,
                 turn: site.turned(build.turn),
                 joins: None,
@@ -567,6 +592,7 @@ fn find_place(
             (!held).then_some(BuildProblem::NoSupport)
         });
     build.ghost = Some(Ghost {
+        level: site.level,
         at,
         turn,
         joins: None,
@@ -676,6 +702,9 @@ fn joins(
     let far = kind.sockets.iter().map(|s| Vec3::from_array(s.at).length());
     let reach = far.fold(0.0, f32::max);
     for (entity, piece, place) in pieces.iter_manual(site.world) {
+        if site.world.get::<InLevel>(entity) != Some(&site.level) {
+            continue;
+        }
         let Some(standing) = kinds.get(&piece.kind) else {
             continue;
         };
@@ -754,6 +783,7 @@ fn act(world: &mut World) {
                     let step = Step {
                         entity: None,
                         kind,
+                        level: ghost.level,
                         at: ghost.at,
                         turn: ghost.turn,
                         built: true,
@@ -771,6 +801,7 @@ fn act(world: &mut World) {
                     let step = Step {
                         entity: Some(entity),
                         kind: piece.kind.clone(),
+                        level: world.get(entity).copied().unwrap_or_default(),
                         at,
                         turn,
                         built: false,
@@ -797,6 +828,7 @@ fn raze(world: &mut World, step: &Step, undo: bool) {
     world.write_message(Unbuilt {
         entity: step.entity,
         kind: step.kind.clone(),
+        level: step.level,
         at: step.at,
         turn: step.turn,
         undo,
@@ -824,7 +856,8 @@ impl Workshop {
             }
             let kinds = world.resource::<PieceKinds>();
             let free = kinds.get(&step.kind).is_some_and(|kind| {
-                Site::new(world).is_none_or(|s| s.clash(kind, step.at, step.turn).is_none())
+                Site::new(world, step.level)
+                    .is_none_or(|s| s.clash(kind, step.at, step.turn).is_none())
             });
             if !free {
                 continue;
@@ -866,6 +899,9 @@ impl Workshop {
                 kind: step.kind.clone(),
             };
             let root = world.spawn((piece, place, SceneId(id.clone()))).id();
+            if let Some(level) = step.level.entity() {
+                world.entity_mut(root).insert(ChildOf(level));
+            }
             let within = nodes.into_iter().map(|mut node| {
                 node.path = format!("{id}/{}", node.path);
                 node.parent = node.parent.map(|p| format!("{id}/{p}"));
@@ -881,6 +917,7 @@ impl Workshop {
         world.write_message(Built {
             entity,
             kind: step.kind.clone(),
+            level: step.level,
             at: step.at,
             turn: step.turn,
             undo,
@@ -949,6 +986,9 @@ fn preview(world: &mut World) {
         let Some((_, entities)) = &shop.shown else {
             return;
         };
+        if world.get::<InLevel>(entities[0]) != Some(&ghost.level) {
+            move_to_level(world, entities[0], ghost.level, Transform::IDENTITY);
+        }
         for entity in entities {
             if let Some(mut mesh) = world.get_mut::<Mesh>(*entity)
                 && mesh.color != color

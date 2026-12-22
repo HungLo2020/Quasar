@@ -5,7 +5,7 @@
 use super::objects::{Image, Pictures, Placed, draw, surface, unlit};
 use super::{SceneView, SeeThrough, StandardPart, Step, StepContext};
 use crate::runtime::Extracted;
-use quasar_components::GlobalTransform;
+use quasar_components::{GlobalTransform, InLevel, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4, Vec3, Vec4};
@@ -32,12 +32,17 @@ pub struct ParticleFrame(pub Vec<ParticleItem>);
 /// `Extract`: copies the particles into a [`ParticleFrame`].
 pub fn extract_particles(
     mut out: ResMut<Extracted>,
-    entities: Query<(Entity, &ParticleState, &GlobalTransform), With<Particles>>,
+    viewed: Option<Res<ViewedLevel>>,
+    entities: Query<(Entity, &ParticleState, &GlobalTransform, &InLevel), With<Particles>>,
 ) {
-    let mut all: Vec<_> = entities.iter().collect();
+    let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
+    let shown = entities
+        .iter()
+        .filter(|(.., level)| viewed.shows(Some(level)));
+    let mut all: Vec<_> = shown.collect();
     all.sort_unstable_by_key(|(e, ..)| *e);
     let mut items = Vec::new();
-    for (_, state, place) in all {
+    for (_, state, place, _) in all {
         for part in state.parts().iter().filter(|p| !p.live.is_empty()) {
             let mut particles = part.live.clone();
             if part.effect.follow {

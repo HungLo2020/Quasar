@@ -26,7 +26,9 @@ use crate::{CameraOverride, Composer};
 use quasar_components::render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Sprite, Text,
 };
-use quasar_components::{DrawnTransforms, GlobalTransform, MotionSystems, SmoothMotion};
+use quasar_components::{
+    DrawnTransforms, GlobalTransform, InLevel, MotionSystems, SmoothMotion, ViewedLevel,
+};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4 as GMat4, Vec3};
@@ -137,19 +139,24 @@ fn order(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> std::cmp::Ordering {
 pub fn extract_standard(
     mut out: ResMut<Extracted>,
     drawn: Option<Res<DrawnTransforms>>,
-    cameras: Query<(Entity, &Camera, &GlobalTransform)>,
+    viewed: Option<Res<ViewedLevel>>,
+    cameras: Query<(Entity, &Camera, &GlobalTransform, &InLevel)>,
     meshes: Query<(
         Entity,
         &Mesh,
         &GlobalTransform,
+        &InLevel,
         Option<(&Animation, &AnimationState)>,
     )>,
-    sprites: Query<(Entity, &Sprite, &GlobalTransform)>,
-    lights: Query<(Entity, &Light, &GlobalTransform)>,
-    texts: Query<(Entity, &Text, &GlobalTransform)>,
+    sprites: Query<(Entity, &Sprite, &GlobalTransform, &InLevel)>,
+    lights: Query<(Entity, &Light, &GlobalTransform, &InLevel)>,
+    texts: Query<(Entity, &Text, &GlobalTransform, &InLevel)>,
     root: Res<AssetRoot>,
     mut sheets: ResMut<SpriteSheets>,
 ) {
+    // Only what is where the camera is.
+    let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
+    let here = |level: &InLevel| viewed.shows(Some(level));
     // Between the last two ticks, for smooth movement.
     let at = |e: Entity, g: &GlobalTransform| match &drawn {
         Some(d) => d.get(e, g),
@@ -158,8 +165,8 @@ pub fn extract_standard(
     let mut frame = StandardFrame {
         camera: cameras
             .iter()
-            .filter(|(_, c, _)| c.active)
-            .map(|(e, c, g)| CameraItem {
+            .filter(|(_, c, _, l)| c.active && here(l))
+            .map(|(e, c, g, _)| CameraItem {
                 camera: *c,
                 world: cols(&at(e, g)),
             })
@@ -171,8 +178,8 @@ pub fn extract_standard(
             }),
         meshes: meshes
             .iter()
-            .filter(|(_, _, g, _)| has_size(g))
-            .map(|(e, m, g, animation)| MeshItem {
+            .filter(|(_, _, g, l, _)| here(l) && has_size(g))
+            .map(|(e, m, g, _, animation)| MeshItem {
                 mesh: m.clone(),
                 world: cols(&at(e, g)),
                 animation: animation.map(|(a, state)| {
@@ -187,7 +194,8 @@ pub fn extract_standard(
             .collect(),
         sprites: sprites
             .iter()
-            .filter_map(|(e, s, g)| {
+            .filter(|(.., l)| here(l))
+            .filter_map(|(e, s, g, _)| {
                 let (picture, area) = if s.image.ends_with(SHEET) {
                     let sheet = sheets.get(&root.0, &s.image)?;
                     let area = sheet.area(s.frame)?;
@@ -205,7 +213,8 @@ pub fn extract_standard(
             .collect(),
         lights: lights
             .iter()
-            .map(|(e, l, g)| {
+            .filter(|(.., level)| here(level))
+            .map(|(e, l, g, _)| {
                 let g = at(e, g);
                 LightItem {
                     light: *l,
@@ -220,8 +229,8 @@ pub fn extract_standard(
             .collect(),
         texts: texts
             .iter()
-            .filter(|(_, _, g)| has_size(g))
-            .map(|(e, t, g)| TextItem {
+            .filter(|(_, _, g, l)| here(l) && has_size(g))
+            .map(|(e, t, g, _)| TextItem {
                 text: t.clone(),
                 world: cols(&at(e, g)),
             })
@@ -363,8 +372,10 @@ impl Plugin for StandardRenderPlugin {
                     extract_tile_maps
                         .after(MotionSystems)
                         .after(quasar_systems::tilemap::TileMapSystems),
-                    extract_particles.after(quasar_systems::particles::ParticleSystems),
-                    (extract_looks, extract_pack),
+                    extract_particles
+                        .after(MotionSystems)
+                        .after(quasar_systems::particles::ParticleSystems),
+                    (extract_looks, extract_pack).after(MotionSystems),
                     extract_ui,
                 ),
             );
