@@ -52,6 +52,8 @@ pub const KINDS: &[Kind] = &[
         r#"{"Transform": {}, "Sky": {}}"#),
     kind("Lights and sky", "lighting", "Realistic light", "makes metal, reflections and light look real in the whole scene",
         r#"{"Transform": {}, "Lighting3d": {}}"#),
+    kind("Lights and sky", "bounced-light", "Bounced light", "light from walls and floors onto what is beside them, with realistic light",
+        r#"{"Transform": {}, "BouncedLight": {}}"#),
     kind("Physics", "floor", "Floor", "a flat ground to stand on",
         r#"{"Transform": {"scale": [20, 1, 20]}, "Mesh": {"shape": "plane", "color": [0.35, 0.4, 0.36, 1]},
             "Collider": {}}"#),
@@ -109,7 +111,7 @@ impl Kind {
     pub(crate) fn anywhere(&self) -> bool {
         matches!(
             self.id,
-            "node" | "sun" | "sky" | "lighting" | "floor" | "water"
+            "node" | "sun" | "sky" | "lighting" | "bounced-light" | "floor" | "water"
         )
     }
 

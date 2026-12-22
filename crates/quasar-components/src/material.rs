@@ -157,6 +157,42 @@ pub struct Lighting3d {
     pub tone: ToneCurve,
 }
 
+/// Light that bounces off things onto others, in a scene with a
+/// [`Lighting3d`]: a red wall beside a white one makes it a little red, a sunny
+/// spot on the floor lights the room, and where no light gets in it is dark.
+///
+/// It is found while the game runs, so everything may move and change: lamps
+/// turned on, doors that open, the time of day. Light takes a moment to get
+/// used to such a change. Meshes, models without bones and landscapes give
+/// light back; everything receives it but block worlds.
+///
+/// There is one for the scene. It covers what is around the camera, or
+/// [`area`](Self::area).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
+#[serde(default)]
+pub struct BouncedLight {
+    /// How much it replaces the even light of the sky, from 0 to 1.
+    pub strength: f32,
+    /// How far apart the points are at which light is found, in units. Walls
+    /// should be thicker than a tenth of it, and rooms at least three wide.
+    pub spacing: f32,
+    /// The size of the box around the entity that it covers, such as one
+    /// building. All zero is what is around the camera: 24 points wide and 10
+    /// high.
+    pub area: [f32; 3],
+}
+
+impl Default for BouncedLight {
+    fn default() -> Self {
+        Self {
+            strength: 1.0,
+            spacing: 2.0,
+            area: [0.0; 3],
+        }
+    }
+}
+
 impl Default for Lighting3d {
     fn default() -> Self {
         Self {

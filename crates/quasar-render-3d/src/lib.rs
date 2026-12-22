@@ -1,4 +1,6 @@
 //! Caller-owned mesh rendering using upstream wgpu types through VulkanicGAL.
+mod bounce_mesh;
+mod bounced;
 mod decals;
 #[cfg(feature = "terrain")]
 mod foliage;
@@ -32,6 +34,8 @@ mod surface;
 mod terrain;
 mod volumetric;
 mod water;
+pub use bounce_mesh::BounceMesh;
+pub use bounced::{BounceGrid, BounceScene, BounceThing, BouncedLightRenderer};
 pub use decals::{Decal, DecalRenderer};
 #[cfg(feature = "terrain")]
 pub use foliage::{
@@ -253,6 +257,11 @@ impl Mesh {
     pub fn set_opaque_alpha(&mut self, value: bool) {
         self.opaque_alpha = value;
     }
+    /// Which sides of it are seen.
+    pub fn face_policy(&self) -> MeshFacePolicy {
+        self.face_policy
+    }
+
     pub fn set_face_policy(&mut self, policy: MeshFacePolicy) {
         self.face_policy = policy;
     }

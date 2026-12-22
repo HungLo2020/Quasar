@@ -5239,6 +5239,7 @@ const BUILT_IN_COMPONENTS: &[&str] = &[
     "Mesh",
     "Material",
     "Lighting3d",
+    "BouncedLight",
     "Sprite",
     "TileMap",
     "TileWorld",

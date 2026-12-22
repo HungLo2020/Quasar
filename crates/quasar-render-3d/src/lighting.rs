@@ -655,7 +655,7 @@ fn dapple(p: [f32; 2]) -> f32 {
 }
 
 /// Directions point along emitted light rays. Colors/intensities are linear.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Light {
     Directional {
         direction: [f32; 3],

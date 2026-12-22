@@ -28,8 +28,8 @@ use quasar_components::render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Sprite, Text,
 };
 use quasar_components::{
-    DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material, MotionSystems, Preloads,
-    SmoothMotion, ViewedLevel,
+    BouncedLight, DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material, MotionSystems,
+    Preloads, SmoothMotion, ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -40,6 +40,7 @@ use quasar_systems::sky::{SkyNow, SkyPlugin, SkySystems};
 use quasar_systems::sprites::{SHEET, SpriteSheets};
 use std::sync::Arc;
 
+mod bounced;
 mod foliage;
 mod light2d;
 mod looks;
@@ -137,6 +138,8 @@ pub struct StandardFrame {
     pub texts: Vec<TextItem>,
     /// How the scene is lit, if as in the real world.
     pub lighting: Option<Lighting3d>,
+    /// How light bounces in it, and where that component is.
+    pub bounced: Option<(BouncedLight, Vec3)>,
 }
 
 fn cols(g: &GlobalTransform) -> [[f32; 4]; 4] {
@@ -179,6 +182,7 @@ pub fn extract_standard(
     lights: Query<(Entity, &Light, &GlobalTransform, &InLevel)>,
     texts: Query<(Entity, &Text, &GlobalTransform, &InLevel), Shown>,
     lighting: Query<(Entity, &Lighting3d, &InLevel)>,
+    bounced: Query<(Entity, &BouncedLight, &GlobalTransform, &InLevel)>,
     root: Res<AssetRoot>,
     mut sheets: ResMut<SpriteSheets>,
     sky: Res<SkyNow>,
@@ -270,6 +274,11 @@ pub fn extract_standard(
             .filter(|(.., level)| here(level))
             .min_by_key(|(e, ..)| *e)
             .map(|(_, l, _)| *l),
+        bounced: bounced
+            .iter()
+            .filter(|(.., level)| here(level))
+            .min_by_key(|(e, ..)| *e)
+            .map(|(e, l, g, _)| (*l, Vec3::from(at(e, g).0.translation))),
     };
     // Query order is archetype order; draw in a stable order.
     frame.meshes.sort_by(|a, b| order(&a.world, &b.world));

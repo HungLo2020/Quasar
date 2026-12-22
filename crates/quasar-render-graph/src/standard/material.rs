@@ -21,6 +21,8 @@ const MOST: usize = 512 * 1024 * 1024;
 struct Picture {
     texture: UploadedTexture,
     mean: [f32; 3],
+    /// The same as light.
+    light: [f32; 3],
 }
 
 /// What was read, or when that failed.
@@ -65,20 +67,32 @@ fn upload(
     surface
         .set_texture_sampler(gpu, texture.view(), texture.sampler(), bumps)
         .map_err(|e| e.to_string())?;
-    // A few of the pixels are plenty.
-    let pixels = image.rgba.as_chunks::<4>().0;
-    let step = (pixels.len() / 4096).max(1);
-    let mut sum = [0f32; 3];
-    for p in pixels.iter().step_by(step) {
-        for (sum, c) in sum.iter_mut().zip(p) {
-            *sum += f32::from(*c) / 255.0;
-        }
-    }
-    let count = pixels.len().div_ceil(step) as f32;
     Ok(Picture {
         texture,
-        mean: sum.map(|s| s / count),
+        mean: average(&image.rgba, |c| c),
+        light: average(&image.rgba, chosen_light),
     })
+}
+
+/// What `of` makes of the colors of a picture, on average.
+fn average(rgba: &[u8], of: impl Fn([f32; 3]) -> [f32; 3]) -> [f32; 3] {
+    // A few of the pixels are plenty.
+    let pixels = rgba.as_chunks::<4>().0;
+    let step = (pixels.len() / 4096).max(1);
+    let mut sum = [0f32; 3];
+    for [r, g, b, _] in pixels.iter().step_by(step) {
+        let color = of([r, g, b].map(|c| f32::from(*c) / 255.0));
+        for (sum, c) in sum.iter_mut().zip(color) {
+            *sum += c;
+        }
+    }
+    let count = pixels.len().div_ceil(step).max(1) as f32;
+    sum.map(|s| s / count)
+}
+
+/// The light a picture gives back on average, of the light it gets.
+pub(super) fn average_light(rgba: &[u8]) -> [f32; 3] {
+    average(rgba, chosen_light)
 }
 
 /// `v`, or `other` where it isn't a number, from `least` to `most`.
@@ -233,6 +247,14 @@ impl Materials {
     /// The picture of a mesh's color, read by [`Self::load`].
     pub fn color(&self, path: &str) -> Option<&TextureView> {
         self.picture(path, false)
+    }
+
+    /// The light that the picture at `path` gives back on average: all of it
+    /// without one.
+    pub fn light(&self, path: &str) -> [f32; 3] {
+        let picture = self.pictures.get(&(path.to_owned(), false));
+        let picture = picture.and_then(|p| p.as_ref().ok());
+        picture.map_or([1.0; 3], |p| p.light)
     }
 
     /// Makes `to` of the material `m`. `color` is that of the mesh, as light

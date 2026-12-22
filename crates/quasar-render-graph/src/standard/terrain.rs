@@ -1,13 +1,18 @@
 //! The built-in part `terrain`: landscapes.
+use super::bounced::Sorted;
+use super::material::average_light;
 use super::{StandardPart, Step, StepContext};
 use crate::pipeline::read_picture;
 use crate::runtime::Extracted;
 use quasar_components::{GlobalTransform, InLevel, Terrain, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
-use quasar_math::Vec3;
-use quasar_render_3d::{Pixels, TerrainRenderer, TerrainScene, TerrainStats};
-use quasar_systems::terrain::{Drawn, Grounds, MAX_GROUNDS, TerrainLand, TerrainView};
+use quasar_math::{Affine3A, Vec3};
+use quasar_render_3d::{
+    BounceThing, Pixels, TerrainRenderer, TerrainScene, TerrainStats, chosen_light,
+};
+use quasar_systems::terrain::{Drawn, Grounds, MAX_GROUNDS, TerrainLand, TerrainView, Tile};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
@@ -83,6 +88,110 @@ struct One {
     files: Vec<Option<SystemTime>>,
     looked: Instant,
     item: TerrainItem,
+    /// The light that each ground gives back.
+    lights: Vec<[f32; 3]>,
+    /// The squares around the camera that light bounces off.
+    near: HashMap<*const Tile, Near>,
+}
+
+/// A square that light bounces off.
+struct Near {
+    tile: Arc<Tile>,
+    shape: Sorted,
+    light: [f32; 3],
+}
+
+/// How far from the camera light bounces off the land, in units.
+const BOUNCES: f32 = 96.0;
+/// Every how many points of a square light bounces.
+const COARSE: usize = 4;
+
+impl Near {
+    fn new(tile: &Arc<Tile>, spacing: f32, amounts: &[f32], lights: &[[f32; 3]]) -> Self {
+        let node = tile.node;
+        let from = node.area().from;
+        let wide = 33;
+        let step = node.step() as f32 * spacing;
+        let mut corners = Vec::new();
+        for j in (0..wide).step_by(COARSE) {
+            for i in (0..wide).step_by(COARSE) {
+                corners.push([
+                    from.0 as f32 * spacing + i as f32 * step,
+                    tile.heights[j * wide + i],
+                    from.1 as f32 * spacing + j as f32 * step,
+                ]);
+            }
+        }
+        let row = (wide / COARSE + 1) as u32;
+        let mut indices = Vec::new();
+        for j in 0..row - 1 {
+            for i in 0..row - 1 {
+                let hole = |i: usize, j: usize| tile.facing[j * wide + i][3] > 127;
+                let (ci, cj) = (i as usize * COARSE, j as usize * COARSE);
+                // Light gets in where there is any hole.
+                if (0..COARSE * COARSE).any(|k| hole(ci + k % COARSE, cj + k / COARSE)) {
+                    continue;
+                }
+                let a = j * row + i;
+                indices.extend([a, a + row, a + 1, a + 1, a + row, a + row + 1]);
+            }
+        }
+        // Each ground lies over those before it.
+        let mut light = [0.0; 3];
+        let points = wide * wide;
+        for p in (0..points).step_by(7) {
+            let mut here = lights.first().copied().unwrap_or([0.0; 3]);
+            for (k, ground) in lights.iter().enumerate().skip(1) {
+                let part = f32::from(tile.layers[k / 4][p][k % 4]) / 255.0 * amounts[k].min(1.0);
+                here = std::array::from_fn(|i| here[i] + (ground[i] - here[i]) * part);
+            }
+            light = std::array::from_fn(|i| light[i] + here[i]);
+        }
+        let count = points.div_ceil(7) as f32;
+        Self {
+            tile: tile.clone(),
+            shape: Sorted::new(corners, indices),
+            light: light.map(|l| l / count),
+        }
+    }
+}
+
+impl One {
+    /// Gets the squares around `eye` ready that light bounces off.
+    fn sort(&mut self, eye: Vec3) {
+        let item = &self.item;
+        let near = item.drawn.iter().filter(|d| {
+            let area = d.tile.node.area();
+            let at = eye - item.place;
+            let away = |v: f32, from: i32, to: i32| {
+                (from as f32 * item.spacing - v).max(v - to as f32 * item.spacing)
+            };
+            away(at.x, area.from.0, area.to.0).max(away(at.z, area.from.1, area.to.1)) < BOUNCES
+        });
+        let mut old = std::mem::take(&mut self.near);
+        for d in near {
+            let key = Arc::as_ptr(&d.tile);
+            let known = old.remove(&key);
+            let near = known
+                .unwrap_or_else(|| Near::new(&d.tile, item.spacing, &item.amounts, &self.lights));
+            self.near.insert(key, near);
+        }
+    }
+
+    fn bounces(&self) -> impl Iterator<Item = BounceThing> {
+        self.item.drawn.iter().filter_map(|d| {
+            let near = self.near.get(&Arc::as_ptr(&d.tile))?;
+            debug_assert!(Arc::ptr_eq(&near.tile, &d.tile));
+            Some(BounceThing {
+                mesh: near.shape.get()?.clone(),
+                place: Affine3A::from_translation(self.item.place),
+                color: near.light,
+                glow: [0.0; 3],
+                double_sided: false,
+                shadows: self.item.shadows,
+            })
+        })
+    }
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -119,6 +228,8 @@ impl Terrains {
                     files: Vec::new(),
                     looked: Instant::now(),
                     item: item.clone(),
+                    lights: Vec::new(),
+                    near: HashMap::new(),
                 },
             };
             one.item = item.clone();
@@ -133,6 +244,11 @@ impl Terrains {
                     above: item.above,
                 },
             )?;
+            if ctx.bounces() {
+                one.sort(ctx.view.eye);
+            } else {
+                one.near.clear();
+            }
             self.terrains.push(one);
         }
         Ok(())
@@ -186,6 +302,14 @@ impl Terrains {
             })
             .collect();
         one.renderer.set_grounds(gpu, grounds, &pixels)?;
+        one.near.clear();
+        let lights = grounds.grounds.iter().zip(&pictures).map(|(g, picture)| {
+            let color = chosen_light(g.color);
+            let light = picture.as_ref().map(|(.., rgba)| average_light(rgba));
+            let light = light.unwrap_or([1.0; 3]);
+            std::array::from_fn(|i| color[i] * light[i])
+        });
+        one.lights = lights.collect();
         (one.grounds, one.files) = (Some(grounds.clone()), files);
         Ok(())
     }
@@ -202,6 +326,10 @@ impl StandardPart for Terrains {
 
     fn is_loading(&self) -> bool {
         self.terrains.iter().any(|t| t.item.loading)
+    }
+
+    fn bounces(&self) -> Vec<BounceThing> {
+        self.terrains.iter().flat_map(One::bounces).collect()
     }
 
     fn casts_shadows(&self) -> bool {

@@ -1,7 +1,7 @@
 //! Scenes with `Lighting3d`: materials and light as in the real world.
 #![cfg(feature = "standard")]
 use quasar_components::render::{Camera, Light, LightKind, Mesh, Shape, Sprite, Text};
-use quasar_components::{AssetRoot, Lighting3d, Material, Sky, ToneCurve, Transform};
+use quasar_components::{AssetRoot, BouncedLight, Lighting3d, Material, Sky, ToneCurve, Transform};
 use quasar_math::{Quat, Vec3};
 use quasar_render_graph::standard::{StandardRenderPlugin, screenshot};
 use quasar_runtime::prelude::*;
@@ -386,4 +386,95 @@ fn corners_are_darker() {
     let off = |a: &u8, b: &u8| a.abs_diff(*b);
     let most = open.iter().zip(&shaded).map(|(a, b)| off(a, b)).max();
     assert!(most <= Some(2), "{most:?}");
+}
+
+/// A closed room with a red wall on the left, a green one on the right and a
+/// lamp in it.
+fn lit_room(bounced: Option<BouncedLight>) -> App {
+    let camera = Transform::from_xyz(0.0, 1.5, 3.8).looking_at(Vec3::new(0.0, 1.5, -4.0));
+    let mut app = app_at(camera, 0.4);
+    let w = app.world_mut();
+    w.spawn(Lighting3d::default());
+    if let Some(bounced) = bounced {
+        w.spawn((bounced, Transform::from_xyz(0.0, 1.5, 0.0)));
+    }
+    let mut slab = |name: &'static str, size: [f32; 3], at: [f32; 3], [r, g, b]: [f32; 3]| {
+        w.spawn((
+            Name::new(name),
+            Mesh {
+                color: [r, g, b, 1.0],
+                ..Default::default()
+            },
+            Transform::from_translation(at.into()).with_scale(size.into()),
+        ));
+    };
+    let white = [0.85; 3];
+    slab("floor", [7.0, 0.5, 9.0], [0.0, -0.25, 0.0], white);
+    slab("roof", [7.0, 0.5, 9.0], [0.0, 3.25, 0.0], white);
+    slab("back", [7.0, 4.0, 0.5], [0.0, 1.5, -4.25], white);
+    slab("front", [7.0, 4.0, 0.5], [0.0, 1.5, 4.25], white);
+    slab(
+        "left",
+        [0.5, 4.0, 9.0],
+        [-3.25, 1.5, 0.0],
+        [0.85, 0.05, 0.05],
+    );
+    slab(
+        "right",
+        [0.5, 4.0, 9.0],
+        [3.25, 1.5, 0.0],
+        [0.05, 0.7, 0.05],
+    );
+    w.spawn((
+        Light {
+            kind: LightKind::Point,
+            intensity: 3.0,
+            range: 20.0,
+            ..Default::default()
+        },
+        Transform::from_xyz(0.0, 2.0, 0.0),
+    ));
+    app
+}
+
+#[test]
+fn light_bounces_off_walls() {
+    let around = BouncedLight::default();
+    let room = BouncedLight {
+        spacing: 1.0,
+        area: [6.0, 3.0, 8.0],
+        ..Default::default()
+    };
+    // The back wall beside the red wall and beside the green one, and the
+    // ceiling in between.
+    let (left, right, ceiling) = ((55, 60), (105, 60), (80, 25));
+    let red = |p: &[u8], (x, y)| {
+        let [r, g, _] = pixel(p, x, y);
+        r - g
+    };
+    let bright = |p: &[u8], (x, y)| pixel(p, x, y).iter().sum::<i32>();
+    let flat = picture(&mut lit_room(None), "bounce-none");
+    assert!((red(&flat, left) - red(&flat, right)).abs() <= 6);
+    for (name, light) in [("around", around), ("room", room)] {
+        let mut app = lit_room(Some(light));
+        let lit = picture(&mut app, &format!("bounce-{name}"));
+        assert!(red(&lit, left) > red(&lit, right) + 12, "{name}");
+        assert!(bright(&lit, ceiling) > 60, "{name}");
+        // Without the lamp there is nothing left: the room has no window.
+        let mut lamps = app.world_mut().query::<&mut Light>();
+        lamps.single_mut(app.world_mut()).unwrap().intensity = 0.0;
+        let dark = picture(&mut app, &format!("bounce-{name}-dark"));
+        assert!(
+            bright(&dark, ceiling) < 12,
+            "{name}: {}",
+            bright(&dark, ceiling)
+        );
+        // Light from outside comes in once the roof is gone.
+        let w = app.world_mut();
+        let mut names = w.query::<(Entity, &Name)>();
+        let roof = names.iter(w).find(|(_, n)| n.as_str() == "roof").unwrap().0;
+        w.despawn(roof);
+        let open = picture(&mut app, &format!("bounce-{name}-open"));
+        assert!(bright(&open, (80, 60)) > 60, "{name}");
+    }
 }

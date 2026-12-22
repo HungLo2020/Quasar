@@ -8,17 +8,17 @@
 //!
 //! Parts are registered in [`StandardParts`], which is also how a game
 //! replaces one of Quasar's parts or turns it off.
-use super::occlusion;
 use super::surroundings::Around;
 use super::{StandardFrame, light_of, lighting_of, shadows};
+use super::{bounced, occlusion};
 use crate::{FeatureContext, FeatureOutput, FeatureStats, RenderFeature, RenderSnapshot};
 use quasar_components::Lighting3d;
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::{Mat4 as GMat4, Vec3};
 use quasar_render_3d::{
-    AmbientOcclusion, ColorSpace, IndirectLight, Light, Lighting, LitCamera3D, Mat4, ShadowBinding,
-    ShadowCaster, SkyScene, chosen_light,
+    AmbientOcclusion, BounceThing, ColorSpace, IndirectLight, Light, Lighting, LitCamera3D, Mat4,
+    ShadowBinding, ShadowCaster, SkyScene, chosen_light,
 };
 use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -161,6 +161,12 @@ impl StepContext<'_> {
         lighting_of(self.snapshot)
     }
 
+    /// Whether light bounces off things in this frame
+    /// ([`StandardPart::bounces`]).
+    pub fn bounces(&self) -> bool {
+        bounced::wanted(self.snapshot).is_some()
+    }
+
     /// A color that someone chose, as the target needs it.
     pub fn light(&self, color: [f32; 3]) -> [f32; 3] {
         match self.realistic() {
@@ -233,6 +239,13 @@ pub trait StandardPart: Any {
     fn sky(&self, ctx: &StepContext<'_>) -> Option<SceneSky> {
         let _ = ctx;
         None
+    }
+
+    /// The solid things of this part that light bounces off, for a scene with a
+    /// `BouncedLight`. Called after [`Step::Prepare`]; [`StepContext::bounces`]
+    /// tells there whether they will be needed.
+    fn bounces(&self) -> Vec<BounceThing> {
+        Vec::new()
     }
 
     /// The see-through things to draw this frame, in any order.
@@ -410,6 +423,7 @@ pub struct StandardFeature {
     /// For the maps that parts bring.
     own_shadows: Vec<shadows::OwnMap>,
     around: Around,
+    bounced: bounced::Bounced,
     /// For targets that come without a depth.
     depth: Option<vulkanic_gal::Texture>,
     problems: Vec<String>,
@@ -423,6 +437,7 @@ impl StandardFeature {
             shadows: shadows::Shadows::default(),
             own_shadows: Vec::new(),
             around: Around::default(),
+            bounced: Default::default(),
             depth: None,
             problems: Vec::new(),
         }
@@ -514,7 +529,7 @@ impl RenderFeature for StandardFeature {
     }
 
     fn is_loading(&self) -> bool {
-        self.parts.iter().any(|b| b.enabled && b.part.is_loading())
+        self.parts.iter().any(|b| b.enabled && b.part.is_loading()) || self.bounced.is_loading()
     }
 
     fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {
@@ -593,6 +608,18 @@ impl RenderFeature for StandardFeature {
         let around = &mut self.around;
         let (around, work) = around.update(gpu, lit, sky, view.ambient, shade, ctx.frame)?;
         indirect = around;
+        let changed = work.is_some();
+        commands.extend(work);
+        let (light, work) = {
+            let ctx = step!(&scene, &scene, None, &[]);
+            let things = || parts.iter().flat_map(|p| p.bounces()).collect();
+            let (seen, eye) = (ctx.snapshot, view.eye);
+            let lighting = ctx.lighting();
+            (self.bounced).update(gpu, seen, eye, lighting, changed, things)?
+        };
+        if let Some(indirect) = &mut indirect {
+            indirect.bounced = light;
+        }
         commands.extend(work);
 
         // Shadows: meshes through one pass, then parts with their own.
