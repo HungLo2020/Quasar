@@ -26,6 +26,7 @@ all work with it. Colors stay what you chose: a color in the scene file is the c
 |---|---|---|
 | `sky_light` | how strong the soft light from all around is | 1 |
 | `reflections` | how strongly things mirror what is around them | 1 |
+| `screen_reflections` | how much of what the camera sees smooth things mirror, from 0 to 1. Off when the `LookQuality` is `Low` | 1 |
 | `occlusion` | how dark corners, creases and the places under things get, from 0 to 1. Only light from all around gets less, not that of lamps and the sun. Off when the `LookQuality` is `Low` | 1 |
 | `occlusion_reach` | how far away things still darken each other this way, in units | 1 |
 | `tone` | how bright light is fit to the screen: `natural` keeps colors as they are, `film` has more contrast, `soft` is flatter, `none` cuts off. A `Look` with a `tone` of its own wins | `natural` |
@@ -133,6 +134,50 @@ all count. After a change it takes a moment to settle, much as eyes do.
 * It needs a graphics card with compute shaders. Each frame some of the points look around, 1,536 with the `LookQuality`
   `High` and 512 with `Medium`; with `Low` there is no bounced light. While nothing changes it rests and costs next to
   nothing.
+
+## Reflections of nearby things
+
+Smooth things, with a roughness below 0.5, mirror by themselves what the camera sees: a polished floor shows the table
+on it. What the camera doesn't see, such as the wall behind it, they can't know. There they mirror the sky, which is
+wrong in a room.
+
+Put a `ReflectionProbe` in the middle of a room for that (**Add > Reflection probe**), with its `size` reaching to the
+walls:
+
+```json
+{ "id": "hall_mirror", "components": {
+    "Transform": { "translation": [0, 2, 0] },
+    "ReflectionProbe": { "size": [12, 4, 8] } } }
+```
+
+It takes a picture of the room from where it is, and smooth things inside its box mirror that. The picture is fit to the
+box, so walls are where they belong. The editor draws the box while the probe is selected.
+
+| Field | What it does | Usual value |
+|---|---|---|
+| `size` | the size of the room in units. It turns with the entity | 10, 4, 10 |
+| `blend` | how far inside the walls it turns into what is outside of it. More for a place without walls | 0.5 |
+| `strength` | how much it replaces the sky, from 0 to 1 | 1 |
+| `refresh` | when it takes a new picture: `once`, with `changes` also when lights or meshes in the room change, or `always`, for characters, landscapes and block worlds that move | `changes` |
+
+* Boxes may overlap, and the smaller one wins: one for the hall and one for an alcove in it.
+* The 8 probes nearest to the camera count, so there may be many in a level.
+* The picture has solid things and the sky in it, no glass, water, sprites or particles. Something that a probe stands
+  in, such as a ball, is left out.
+* While it takes a picture, frames cost more: each of six draws the scene once more, small, for one side. With `always`
+  that is all the time.
+
+## What it costs, and turning it off
+
+| Part | Work | Turn it off |
+|---|---|---|
+| Light from the sky | next to nothing | take out `Lighting3d` |
+| Corners get darker | for each pixel | `occlusion` 0 |
+| Reflections of what the camera sees | for each pixel of a smooth thing | `screen_reflections` 0 |
+| Bounced light | the same at any screen size, and nothing while nothing changes | take out `BouncedLight` |
+| Reflections of rooms | only while a picture is taken | take out the `ReflectionProbe`s |
+
+`LookQuality` is the one switch for players: `Medium` makes the three in the middle cheaper, and `Low` turns them off.
 
 ## For your own drawing
 

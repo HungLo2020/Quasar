@@ -37,6 +37,7 @@ const KINDS: &[(&str, &str)] = &[
     ("Sky", "sun"),
     ("Lighting3d", "sun"),
     ("BouncedLight", "light"),
+    ("ReflectionProbe", "image"),
     ("DayTime", "clock"),
     ("Look", "image"),
     ("Level", "home"),
@@ -191,22 +192,30 @@ impl<'a> Marks<'a> {
         }
     }
 
-    /// The box that a selected `BouncedLight` covers, which doesn't turn and
-    /// grow with its node.
+    /// The boxes that a selected `ReflectionProbe` and `BouncedLight` cover.
     fn reach(&self, node: Option<&Node>, x: &Xform) -> Vec<ViewPaint> {
-        let Some(light) = node.and_then(|n| n.components.get("BouncedLight")) else {
+        let Some(node) = node else {
             return Vec::new();
         };
-        let area: V3 = xform::read_n(light.get("area"), [0.0; 3]);
-        if area == [0.0; 3] {
-            return Vec::new();
+        let mut out = Vec::new();
+        let mut outline = |size: V3, at: &Xform| {
+            if size != [0.0; 3] {
+                let ends = (size.map(|a| a * -0.5), size.map(|a| a * 0.5));
+                out.extend(shapes::outline(self.view, ends, at, 1.0, LINK));
+            }
+        };
+        if let Some(probe) = node.components.get("ReflectionProbe") {
+            outline(xform::read_n(probe.get("size"), [10.0, 4.0, 10.0]), x);
         }
-        let ends = (area.map(|a| a * -0.5), area.map(|a| a * 0.5));
-        let at = Xform {
-            translation: x.translation,
-            ..Xform::IDENTITY
-        };
-        shapes::outline(self.view, ends, &at, 1.0, LINK)
+        if let Some(light) = node.components.get("BouncedLight") {
+            // This one doesn't turn and grow with its node.
+            let at = Xform {
+                translation: x.translation,
+                ..Xform::IDENTITY
+            };
+            outline(xform::read_n(light.get("area"), [0.0; 3]), &at);
+        }
+        out
     }
 
     /// Everything, from back to front.

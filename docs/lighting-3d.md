@@ -138,6 +138,8 @@ Shaderc compilation. [Migration](history/native-wgpu-migration.md) describes nat
 - `BouncedLightRenderer` finds light that bounces, with rays on the graphics card. Give it a `BounceGrid` of points and
   the `BounceThing`s of the scene each frame, each with a `BounceMesh`, and put its `binding` into
   `IndirectLight::bounced`. It rests while nothing changes.
+- `ScreenReflections` keeps a finished frame, and its `binding` in `IndirectLight::screen` lets smooth things mirror it
+  in the next. A `Room` in `IndirectLight::rooms` is a box with a picture of its own from `SurroundingsRenderer::room`.
 - `Tonemap::Neutral` leaves what a screen can show as it is and only fits in what is brighter.
 - `FULL_LIGHTING_WGSL` has all of it for your own shaders. `LIGHTING_WGSL` has the same functions without the
   bindings 24 to 28, with even ambient light.
