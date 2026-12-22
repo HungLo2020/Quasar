@@ -2,7 +2,8 @@
 #![cfg(feature = "standard")]
 use quasar_components::render::{Camera, Light, LightKind, Mesh, Shape, Sprite, Text};
 use quasar_components::{
-    AssetRoot, BouncedLight, Lighting3d, Material, ReflectionProbe, Sky, ToneCurve, Transform,
+    AssetRoot, BouncedLight, EdgeSmoothing, Lighting3d, Material, ReflectionProbe, Sky, ToneCurve,
+    Transform,
 };
 use quasar_math::{Quat, Vec3};
 use quasar_render_graph::standard::{StandardRenderPlugin, screenshot};
@@ -182,8 +183,21 @@ fn balls_under_a_sky() {
         }
     }
     let size = (960, 540);
-    let big = picture_of(&mut app, "balls", size);
-    assert_eq!(big.len(), 960 * 540 * 4);
+    let smooth = picture_of(&mut app, "balls", size);
+    app.insert_resource(EdgeSmoothing::Off);
+    let steps = picture_of(&mut app, "balls-steps", size);
+    // How abruptly the picture changes along the outline of the left ball.
+    let row = |image: &[u8], y: usize| {
+        let at = |x: usize| i32::from(image[(y * 960 + x) * 4]);
+        (150..180).map(|x| (at(x + 1) - at(x)).abs()).max().unwrap()
+    };
+    let sum = |image: &[u8]| (290..325).map(|y| row(image, y)).sum::<i32>();
+    assert!(
+        sum(&smooth) * 10 < sum(&steps) * 9,
+        "{} {}",
+        sum(&smooth),
+        sum(&steps)
+    );
 }
 
 /// Bricks: their color, bumps, and openness, roughness and metal in one.

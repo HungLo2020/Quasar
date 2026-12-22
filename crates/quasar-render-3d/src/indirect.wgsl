@@ -96,7 +96,7 @@ fn screen_mirrored(position:vec3<f32>,n:vec3<f32>,dir:vec3<f32>,view:vec3<f32>,r
     let nothing=vec4<f32>(0.);
     // What faces away from the camera, and so what rays towards it hit, was
     // not seen.
-    let toward=1.-smoothstep(0.25,0.75,dot(dir,view));
+    let toward=1.-smoothstep(0.,0.5,dot(dir,view));
     let wanted=lighting.roomInfo.y*toward*(1.-smoothstep(0.3,0.5,roughness));
     if wanted<=0. {return nothing;}
     let from_here=lighting.seen*vec4<f32>(position,1.);
@@ -125,7 +125,7 @@ fn screen_mirrored(position:vec3<f32>,n:vec3<f32>,dir:vec3<f32>,view:vec3<f32>,r
         let hit=seen<=max(away,before_away)&&seen+deep>=min(away,before_away);
         // It would have met what it was in front of, but that is so small that
         // the next place is past it.
-        let small=!hit&&i>1.&&gap>=0.&&gap<away-before_away;
+        let small=!hit&&i>1.&&gap>=0.&&gap<min(away-before_away,deep);
         if hit||small {
             if hit {
                 var low=before;

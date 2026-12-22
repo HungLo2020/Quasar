@@ -69,8 +69,9 @@ caster geometry; these passes currently use rigid mesh/model transforms.
 
 Receiver shaders perform perspective division, reject points outside the map
 or behind a spot camera, and compare projected depth. Outside coverage is fully
-lit. `ShadowFilter` selects one comparison (`Hard`), a 3×3 PCF kernel or a 5×5
-kernel. Visibility multiplies only the associated
+lit. `ShadowFilter` selects one comparison (`Hard`), a 3×3 PCF kernel, a 5×5
+kernel, or edges without steps (`Smooth`), which costs four lookups and is what the
+standard renderer uses. Visibility multiplies only the associated
 light's direct diffuse/specular response; ambient and emission survive.
 
 Bias controls are explicit: pipeline raster bias, normalized-depth receiver

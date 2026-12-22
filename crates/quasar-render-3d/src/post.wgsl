@@ -163,14 +163,16 @@ fn picture(at: vec2<i32>) -> vec3<f32> {
     return textureLoad(source, clamp(at, vec2<i32>(0), last), 0).rgb;
 }
 
-// How bright it looks.
-fn seen(c: vec3<f32>) -> f32 {
-    let l = dot(c, vec3<f32>(0.299, 0.587, 0.114));
-    return select(l, sqrt(l), params.a.x > 0.5);
+// The color that tells the two sides of an edge apart best. Red and gray may
+// be equally bright.
+var<private> telling: vec3<f32>;
+
+fn shade(c: vec3<f32>) -> vec3<f32> {
+    return select(c, sqrt(c), params.a.x > 0.5);
 }
 
 fn seen_at(at: vec2<i32>) -> f32 {
-    return seen(picture(at));
+    return dot(shade(picture(at)), telling);
 }
 
 fn srgb_to_linear(x: vec3<f32>) -> vec3<f32> {
@@ -182,16 +184,30 @@ fn srgb_to_linear(x: vec3<f32>) -> vec3<f32> {
 fn smooth_edges(in: VertexOutput) -> @location(0) vec4<f32> {
     let at = vec2<i32>(in.position.xy);
     let here = picture(at);
-    let m = seen(here);
-    let n = seen_at(at + vec2<i32>(0, -1));
-    let s = seen_at(at + vec2<i32>(0, 1));
-    let w = seen_at(at + vec2<i32>(-1, 0));
-    let e = seen_at(at + vec2<i32>(1, 0));
-    let most = max(m, max(max(n, s), max(w, e)));
-    let range = most - min(m, min(min(n, s), min(w, e)));
-    if (range < max(0.0312, most * 0.125)) {
+    let c = shade(here);
+    let cn = shade(picture(at + vec2<i32>(0, -1)));
+    let cs = shade(picture(at + vec2<i32>(0, 1)));
+    let cw = shade(picture(at + vec2<i32>(-1, 0)));
+    let ce = shade(picture(at + vec2<i32>(1, 0)));
+    let most = max(c, max(max(cn, cs), max(cw, ce)));
+    let ranges = most - min(c, min(min(cn, cs), min(cw, ce)));
+    // Blue is hardest to see.
+    let counts = ranges * vec3<f32>(0.9, 1.0, 0.5);
+    telling = vec3<f32>(0.0, 1.0, 0.0);
+    if (counts.r > counts.g && counts.r >= counts.b) {
+        telling = vec3<f32>(1.0, 0.0, 0.0);
+    } else if (counts.b > counts.g) {
+        telling = vec3<f32>(0.0, 0.0, 1.0);
+    }
+    let range = dot(ranges, telling);
+    if (range < max(0.0312, dot(most, telling) * 0.125)) {
         return vec4<f32>(here, 1.0);
     }
+    let m = dot(c, telling);
+    let n = dot(cn, telling);
+    let s = dot(cs, telling);
+    let w = dot(cw, telling);
+    let e = dot(ce, telling);
     let nw = seen_at(at + vec2<i32>(-1, -1));
     let ne = seen_at(at + vec2<i32>(1, -1));
     let sw = seen_at(at + vec2<i32>(-1, 1));
@@ -226,14 +242,17 @@ fn smooth_edges(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
     let near = select(1, 0, ends.x < ends.y);
-    // This side of the edge gives way only where it ends on the other's.
+    // This side of the edge gives way only where it ends on the other's, and
+    // goes on a step further in. At a corner it doesn't.
+    let end = at + along * (near * 2 - 1) * i32(ends[near]);
+    let inner = seen_at(end - across);
     var part = 0.0;
-    if ((found[near] < 0.0) != (m < middle)) {
+    if ((found[near] < 0.0) != (m < middle) && abs(inner - m) < abs(inner - other)) {
         part = 0.5 - (ends[near] - 0.5) / max(ends.x + ends.y - 1.0, 1.0);
     }
-    // Single pixels and thin lines.
+    // Single pixels and thin lines. A straight edge has a third.
     let around = (2.0 * (n + s + w + e) + nw + ne + sw + se) / 12.0;
-    let lone = smoothstep(0.0, 1.0, clamp(abs(around - m) / range, 0.0, 1.0));
+    let lone = smoothstep(0.0, 1.0, clamp(1.5 * abs(around - m) / range - 0.5, 0.0, 1.0));
     part = clamp(max(part, lone * lone * 0.5), 0.0, 0.5);
     let there = picture(at + across);
     if (params.a.x > 0.5) {

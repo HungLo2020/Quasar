@@ -301,6 +301,15 @@ The usual values change nothing, and a scene without a `Look` is drawn as
 before at no cost. For slower computers, offer the `LookQuality` resource in the
 game's settings: `Low` keeps fog and colors only.
 
+### Smooth edges
+
+Slanted and round edges are drawn in steps of a pixel. The resource
+`EdgeSmoothing` blends them away in the finished picture, below the UI. `auto`
+does it in scenes with a [`Lighting3d`](realistic-lighting.md), `on` in every
+scene, and `off` in none. Leave it off for pixel art. It is one pass over the
+picture, so it costs the same however much there is in the scene. Details that
+are thinner than a pixel, such as wires far away, still flicker as they move.
+
 ## Physics
 
 * A `Collider` is something to bump into. Its `shape` fits the entity's `Mesh`

@@ -176,6 +176,7 @@ box, so walls are where they belong. The editor draws the box while the probe is
 | Reflections of what the camera sees | for each pixel of a smooth thing | `screen_reflections` 0 |
 | Bounced light | the same at any screen size, and nothing while nothing changes | take out `BouncedLight` |
 | Reflections of rooms | only while a picture is taken | take out the `ReflectionProbe`s |
+| [Smooth edges](components.md#smooth-edges) | for each pixel, once | the resource `EdgeSmoothing::Off` |
 
 `LookQuality` is the one switch for players: `Medium` makes the three in the middle cheaper, and `Low` turns them off.
 
