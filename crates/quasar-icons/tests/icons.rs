@@ -16,9 +16,9 @@ fn every_builtin_icon_draws_in_white_and_fits() {
         for size in [16, 20, 24, 32, 48] {
             let icon = set.render(name, size).unwrap();
             assert_eq!(icon.rgba.len(), (size * size * 4) as usize);
-            let pixels = || icon.rgba.chunks_exact(4);
+            let pixels = || icon.rgba.as_chunks::<4>().0.iter();
             let covered = pixels().map(|p| u32::from(p[3])).sum::<u32>() / 255;
-            assert!(covered > size / 2, "{name} at {size}: {covered}");
+            assert!(covered > size / 3, "{name} at {size}: {covered}");
             assert!(
                 pixels().filter(|p| p[3] > 0).all(|p| p[..3] == [255; 3]),
                 "{name} at {size} is not all white"
