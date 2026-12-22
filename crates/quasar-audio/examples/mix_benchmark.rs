@@ -31,27 +31,49 @@ fn noise(rate: u32, channels: u16) -> AudioResult<Clip> {
     Clip::from_samples(samples, channels, rate, "noise")
 }
 
-/// 64 taps for 700 directions, about what a measured set holds.
+/// One ear's 64 taps.
+fn ear(rng: &mut quasar_core::Rng) -> Vec<f32> {
+    (0..64)
+        .map(|tap| (rng.next_f32() - 0.5) * (-tap as f32 / 8.0).exp())
+        .collect()
+}
+
+/// 700 directions, about what a measured set holds, in no order.
 fn responses() -> AudioResult<HrtfSet> {
     let mut rng = quasar_core::Rng::seed_from_u64(9);
-    let mut ear = || -> Vec<f32> {
-        (0..64)
-            .map(|tap| (rng.next_f32() - 0.5) * (-tap as f32 / 8.0).exp())
-            .collect()
-    };
     let responses: Vec<_> = (0..700)
         .map(|index| HrtfResponse {
             azimuth: index as f32 * 137.5,
             elevation: (1.0 - 2.0 * (index as f32 + 0.5) / 700.0)
                 .asin()
                 .to_degrees(),
-            left: ear(),
-            right: ear(),
+            left: ear(&mut rng),
+            right: ear(&mut rng),
             left_delay: (index % 30) as f32,
             right_delay: 0.0,
         })
         .collect();
     HrtfSet::new(RATE, &responses)
+}
+
+/// `rings` elevations of `azimuths` responses each.
+fn rings(rings: usize, azimuths: usize) -> AudioResult<HrtfSet> {
+    let mut rng = quasar_core::Rng::seed_from_u64(9);
+    let set: Vec<Vec<_>> = (0..rings)
+        .map(|ring| {
+            (0..azimuths)
+                .map(|index| HrtfResponse {
+                    azimuth: index as f32 * 360.0 / azimuths as f32,
+                    elevation: ring as f32 * 180.0 / (rings - 1) as f32 - 90.0,
+                    left: ear(&mut rng),
+                    right: ear(&mut rng),
+                    left_delay: (index % 30) as f32,
+                    right_delay: 0.0,
+                })
+                .collect()
+        })
+        .collect();
+    HrtfSet::from_rings(RATE, &set)
 }
 
 /// Milliseconds for a second of output, the best of three. The emitters move
@@ -104,11 +126,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let native = noise(RATE, 1)?;
     let slower = noise(44_100, 1)?;
     let panner = SpatialModelKind::Custom(Arc::new(Panner));
-    let hrtf = SpatialModelKind::Custom(Arc::new(Hrtf::new(
-        &responses()?,
-        RATE,
-        SpatialModelKind::None,
-    )?));
+    let hrtf = |set: HrtfSet| -> AudioResult<SpatialModelKind> {
+        let hrtf = Hrtf::new(&set, RATE, SpatialModelKind::None)?;
+        Ok(SpatialModelKind::Custom(Arc::new(hrtf)))
+    };
+    let scattered = hrtf(responses()?)?;
+    let small = hrtf(rings(19, 36)?)?;
+    let large = hrtf(rings(72, 200)?)?;
     let cubic = MixerConfig {
         resampler: Resampler::Cubic,
         ..Default::default()
@@ -163,7 +187,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &smooth,
             &slower,
             0.9,
-            Some(&hrtf),
+            Some(&scattered),
+            300.0,
+        ),
+        (
+            "HRTF, 684 directions in rings",
+            &smooth,
+            &slower,
+            0.9,
+            Some(&small),
+            300.0,
+        ),
+        (
+            "HRTF, 14,400 directions in rings",
+            &smooth,
+            &slower,
+            0.9,
+            Some(&large),
             300.0,
         ),
     ];

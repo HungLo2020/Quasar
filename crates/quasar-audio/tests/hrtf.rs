@@ -259,3 +259,117 @@ fn sets_resample_and_refuse_bad_data() {
     long.left = vec![0.0; MAX_RENDER_HISTORY + 1];
     assert!(HrtfSet::new(RATE, &[long]).is_err());
 }
+
+/// What the ears hear of a click from a direction, without distance: the
+/// left, then the right.
+fn heard(set: &HrtfSet, azimuth: f32, elevation: f32) -> [Vec<f32>; 2] {
+    let (turn, across) = azimuth.to_radians().sin_cos();
+    let (up, level) = elevation.to_radians().sin_cos();
+    let mut mixer = Mixer::new(MixerConfig::default()).unwrap();
+    let model = Hrtf::new(set, RATE, SpatialModelKind::None).unwrap();
+    let position = [turn * level, up, -across * level];
+    play(&mut mixer, click(1), position, Arc::new(model));
+    ears(&mixer.render(64).unwrap())
+}
+
+/// A ring of `count` responses whose single tap tells them apart: the left
+/// ear's is `base` plus the index, the right ear's twice that, in hundredths.
+fn ring(elevation: f32, start: f32, count: usize, base: f32) -> Vec<HrtfResponse> {
+    (0..count)
+        .map(|index| {
+            let level = (base + index as f32) / 100.0;
+            HrtfResponse {
+                azimuth: start + index as f32 * 360.0 / count as f32,
+                elevation,
+                left: vec![level],
+                right: vec![2.0 * level],
+                left_delay: 8.0,
+                right_delay: 0.0,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn rings_blend_along_elevation_and_azimuth() {
+    // Rings in no order, of different sizes, one starting off the front.
+    let mut rings = vec![
+        ring(40.0, 0.0, 4, 30.0),
+        ring(-20.0, 10.0, 8, 10.0),
+        ring(90.0, 0.0, 1, 50.0),
+    ];
+    rings[0].rotate_left(1);
+    let set = HrtfSet::from_rings(RATE, &rings).unwrap();
+    assert_eq!(set.directions(), 13);
+    let expect = |azimuth: f32, elevation: f32, level: f32| {
+        let [left, right] = heard(&set, azimuth, elevation);
+        // The click is 0.5 loud.
+        assert!(
+            (left[8] - level / 200.0).abs() < 1e-5 && (right[0] - level / 100.0).abs() < 1e-5,
+            "{azimuth}, {elevation}: {} {}, not {level}",
+            left[8] * 200.0,
+            right[0] * 100.0
+        );
+    };
+    // Measured directions.
+    expect(100.0, -20.0, 12.0);
+    expect(270.0, 40.0, 33.0);
+    expect(0.0, 90.0, 50.0);
+    // A quarter of the way along a ring, and past its last response.
+    expect(66.25, -20.0, 11.25);
+    expect(315.0, 40.0, (33.0 + 30.0) / 2.0);
+    // Between rings: 10 is a third of the way from -20 to 40 (times 1.5).
+    let low = 12.0;
+    let high = 31.0 + 10.0 / 90.0;
+    expect(100.0, 10.0, (low + high) / 2.0);
+    expect(180.0, 65.0, (32.0 + 50.0) / 2.0);
+    // Below the lowest ring, that ring counts.
+    expect(100.0, -70.0, 12.0);
+    // Resampling keeps the rings: the same blend, spread over more taps.
+    let double = set.resampled(2 * RATE).unwrap();
+    assert_eq!(double.directions(), 13);
+}
+
+#[test]
+fn rings_and_scattered_sets_agree_on_measured_directions() {
+    let mut rings = vec![vec![response(0.0, 90.0)], vec![response(0.0, -90.0)]];
+    for elevation in [-60, -30, 0, 30, 60] {
+        let at = |azimuth: i32| response(azimuth as f32, elevation as f32);
+        rings.push((0..360).step_by(15).map(at).collect());
+    }
+    let rings = HrtfSet::from_rings(RATE, &rings).unwrap();
+    let scattered = set();
+    for (azimuth, elevation) in [(0.0, 0.0), (75.0, 30.0), (345.0, -60.0), (0.0, 90.0)] {
+        let pair = [&rings, &scattered].map(|set| heard(set, azimuth, elevation).concat());
+        for (a, b) in pair[0].iter().zip(&pair[1]) {
+            assert!((a - b).abs() < 1e-3, "{azimuth}, {elevation}: {a} {b}");
+        }
+    }
+}
+
+#[test]
+fn rings_must_be_rings() {
+    let good = ring(0.0, 0.0, 56, 1.0);
+    // Azimuths rounded to whole degrees, one of them to 360.
+    let mut rounded = good.clone();
+    for response in &mut rounded {
+        response.azimuth = response.azimuth.round();
+    }
+    rounded[0].azimuth = 360.0;
+    assert!(HrtfSet::from_rings(RATE, &[rounded]).is_ok());
+    let refused = |rings: &[Vec<HrtfResponse>]| {
+        let error = HrtfSet::from_rings(RATE, rings).unwrap_err();
+        assert!(matches!(error, AudioError::InvalidArgument(_)), "{error}");
+    };
+    refused(&[]);
+    refused(&[vec![]]);
+    refused(&[good.clone(), good.clone()]);
+    refused(&[good[..40].to_vec()]);
+    refused(&[ring(91.0, 0.0, 4, 1.0)]);
+    let mut mixed = good.clone();
+    mixed[3].elevation = 5.0;
+    refused(&[mixed]);
+    let mut lost = good;
+    lost[7].azimuth = f32::NAN;
+    refused(&[lost]);
+}

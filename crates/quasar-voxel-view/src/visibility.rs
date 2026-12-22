@@ -78,11 +78,13 @@ impl Connectivity {
     /// faces included. 0 for no faces.
     #[inline]
     pub fn exits_any(self, entered: u8) -> u8 {
-        let mut out = 0;
-        for face in Face::ALL {
-            if entered & face.bit() != 0 {
-                out |= self.exits(face);
-            }
+        let mut out = entered & ALL_FACES;
+        let mut left = out;
+        let [low, high] = self.0.to_le_bytes();
+        while left != 0 {
+            let table = &Self::EXITS[left.trailing_zeros() as usize];
+            left &= left - 1;
+            out |= table[low as usize][0] | table[high as usize][1];
         }
         out
     }
@@ -292,15 +294,6 @@ pub trait TraversalPolicy {
     }
 }
 
-/// A chunk waiting in a traversal: its node, entry faces and travelled
-/// directions.
-#[derive(Clone, Copy, Debug, Default)]
-struct Queued {
-    node: u32,
-    entered: u8,
-    travelled: u8,
-}
-
 /// One visited chunk ([`VisibilityGraph::traverse_into`]): its coordinates
 /// and the payload stored with it ([`VisibilityGraph::set_with`]).
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -330,7 +323,8 @@ pub enum Reach {
 #[derive(Debug, Default)]
 pub struct VisibilityGraph {
     nodes: Nodes,
-    queue: Vec<Queued>,
+    /// Nodes in visit order.
+    queue: Vec<u32>,
     /// Marks of the last traversal (visited, refused); 0 before the first.
     marks: (u32, u32),
 }
@@ -413,11 +407,9 @@ impl VisibilityGraph {
         seeds: &[(IVec3, u8)],
         policy: &impl TraversalPolicy,
     ) -> Vec<IVec3> {
-        self.run(seeds, policy);
-        self.queue
-            .iter()
-            .map(|q| self.nodes.chunk[q.node as usize])
-            .collect()
+        let mut out = Vec::new();
+        self.traverse_each(seeds, policy, |visit| out.push(visit.chunk));
+        out
     }
 
     /// Like [`traverse_from`](Self::traverse_from), but fills `out` (cleared
@@ -428,16 +420,19 @@ impl VisibilityGraph {
         policy: &impl TraversalPolicy,
         out: &mut Vec<Visit>,
     ) {
-        self.run(seeds, policy);
         out.clear();
-        let nodes = &self.nodes;
-        out.extend(self.queue.iter().map(|q| Visit {
-            chunk: nodes.chunk[q.node as usize],
-            payload: nodes.state[q.node as usize].payload,
-        }));
+        self.traverse_each(seeds, policy, |visit| out.push(visit));
     }
 
-    fn run(&mut self, seeds: &[(IVec3, u8)], policy: &impl TraversalPolicy) {
+    /// Like [`traverse_into`](Self::traverse_into), but calls `visit` for each
+    /// visited chunk as it is reached, in visit order, instead of filling a
+    /// list. Cheapest when the game keeps a list of its own.
+    pub fn traverse_each(
+        &mut self,
+        seeds: &[(IVec3, u8)],
+        policy: &impl TraversalPolicy,
+        mut visit: impl FnMut(Visit),
+    ) {
         self.queue.clear();
         let accumulate = policy.accumulate_entries();
         self.nodes.relayout_if_needed();
@@ -451,10 +446,10 @@ impl VisibilityGraph {
             ..
         } = &mut self.nodes;
         let queue = &mut self.queue;
-        // Breadth first: `queue` holds each node in visit order with its
-        // entry faces and travelled directions. Each node carries a mark
-        // (queued this traversal, refused by the policy this traversal, or
-        // neither) and, once queued, its queue index.
+        // Breadth first: `queue` holds each node in visit order. Each node
+        // carries a mark (queued this traversal, refused by the policy this
+        // traversal, or neither) and, once queued, its queue index, entry
+        // faces and travelled directions.
         for &(seed, entered) in seeds {
             let Some(&n) = index.get(&seed) else {
                 continue;
@@ -462,7 +457,7 @@ impl VisibilityGraph {
             let node = &mut state[n as usize];
             if node.mark == visited {
                 if accumulate {
-                    queue[node.queued as usize].entered |= entered;
+                    node.entered |= entered;
                 }
                 continue;
             }
@@ -475,11 +470,9 @@ impl VisibilityGraph {
             }
             node.mark = visited;
             node.queued = queue.len() as u32;
-            queue.push(Queued {
-                node: n,
-                entered,
-                travelled: 0,
-            });
+            node.entered = entered;
+            node.travelled = 0;
+            queue.push(n);
         }
         // Per face in the policy's order: its index, bit and the bit of
         // the face a neighbour is entered by.
@@ -488,57 +481,82 @@ impl VisibilityGraph {
             .map(|face| (face.index(), face.bit(), face.opposite().bit()));
         let mut head = 0;
         while head < queue.len() {
-            let here = queue[head];
+            let h = queue[head] as usize;
             head += 1;
-            let h = here.node as usize;
+            let (at, here) = (chunk[h], state[h]);
+            visit(Visit {
+                chunk: at,
+                payload: here.payload,
+            });
             let exits = policy.exits_with(
-                chunk[h],
-                state[h].payload,
+                at,
+                here.payload,
                 here.entered,
                 here.travelled,
-                Connectivity(state[h].mask),
+                Connectivity(here.mask),
             );
             if exits == 0 {
                 continue;
             }
-            let near = links[h];
+            let near = &links[h];
             for (face, bit, entry) in order {
-                if exits & bit == 0 {
-                    continue;
+                if exits & bit != 0 {
+                    reach(
+                        policy,
+                        chunk,
+                        state,
+                        queue,
+                        near[face],
+                        head,
+                        entry,
+                        here.travelled | bit,
+                        accumulate,
+                        visited,
+                        rejected,
+                    );
                 }
-                let next = near[face];
-                if next == NO_NODE {
-                    continue;
-                }
-                let n = next as usize;
-                let node = &mut state[n];
-                if node.mark == visited {
-                    if accumulate {
-                        let i = node.queued as usize;
-                        // Only chunks still waiting take the new entry.
-                        if i >= head {
-                            let waiting = &mut queue[i];
-                            waiting.entered |= entry;
-                            waiting.travelled |= here.travelled | bit;
-                        }
-                    }
-                    continue;
-                }
-                if node.mark == rejected {
-                    continue;
-                }
-                if !policy.admit_with(chunk[n], node.payload) {
-                    node.mark = rejected;
-                    continue;
-                }
-                node.mark = visited;
-                node.queued = queue.len() as u32;
-                queue.push(Queued {
-                    node: next,
-                    entered: entry,
-                    travelled: here.travelled | bit,
-                });
             }
+        }
+    }
+}
+
+/// One step of a traversal, to the node `next` behind an open face
+/// ([`NO_NODE`]: none).
+#[inline(always)]
+#[allow(clippy::too_many_arguments, reason = "the traversal's local state")]
+fn reach(
+    policy: &impl TraversalPolicy,
+    chunk: &[IVec3],
+    state: &mut [NodeState],
+    queue: &mut Vec<u32>,
+    next: u32,
+    head: usize,
+    entry: u8,
+    travelled: u8,
+    accumulate: bool,
+    visited: u32,
+    rejected: u32,
+) {
+    // `NO_NODE` is past the end.
+    let Some(node) = state.get_mut(next as usize) else {
+        return;
+    };
+    // Marks of earlier traversals are lower than both of this one's.
+    if node.mark < visited {
+        if policy.admit_with(chunk[next as usize], node.payload) {
+            node.mark = visited;
+            node.queued = queue.len() as u32;
+            node.entered = entry;
+            node.travelled = travelled;
+            queue.push(next);
+        } else {
+            node.mark = rejected;
+        }
+    } else if node.mark == visited {
+        // Only chunks still waiting take the new entry.
+        if accumulate && node.queued as usize >= head {
+            node.entered |= entry;
+            node.travelled |= travelled;
         }
     }
 }
@@ -557,6 +575,9 @@ struct NodeState {
     queued: u32,
     payload: u32,
     mask: u16,
+    /// Faces it was entered by and directions travelled on the way.
+    entered: u8,
+    travelled: u8,
 }
 
 /// Chunks as dense nodes linked to their face neighbours.
@@ -659,6 +680,8 @@ impl Nodes {
             queued: 0,
             payload: payload.unwrap_or(0),
             mask: connectivity.0,
+            entered: 0,
+            travelled: 0,
         });
         self.links.push(near);
     }

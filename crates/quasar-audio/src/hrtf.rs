@@ -37,8 +37,11 @@ pub struct HrtfResponse {
 
 /// A measured set of [`HrtfResponse`]s, which a game loads from data.
 ///
-/// Directions can be spread over the sphere in any way. Between them the
-/// nearest four are blended, their delays separately from their responses.
+/// Most measured sets are rings: [`from_rings`](Self::from_rings) blends
+/// along elevation and azimuth, and takes as long for a large set as for a
+/// small one. [`new`](Self::new) takes directions spread over the sphere in
+/// any way, and blends the nearest four. Either way delays are blended
+/// separately from responses.
 #[derive(Clone)]
 pub struct HrtfSet {
     inner: Arc<Responses>,
@@ -52,6 +55,29 @@ struct Responses {
     /// For each direction, the left then the right response.
     coefficients: Vec<f32>,
     delays: Vec<[f32; 2]>,
+    /// By rising elevation; empty for a set without rings.
+    rings: Vec<Ring>,
+}
+/// Responses at one elevation, evenly spaced clockwise.
+#[derive(Clone, Copy)]
+struct Ring {
+    elevation: f32,
+    /// Azimuth of the first response.
+    start: f32,
+    /// Index of the first response in the set.
+    first: usize,
+    count: usize,
+}
+impl Ring {
+    /// The two responses around `azimuth`, and how far it is from the first
+    /// to the second.
+    fn around(&self, azimuth: f32) -> ([usize; 2], f32) {
+        let turn = (azimuth - self.start).rem_euclid(360.0) / 360.0;
+        let position = turn * self.count as f32;
+        let index = position as usize;
+        let at = |index: usize| self.first + index % self.count;
+        ([at(index), at(index + 1)], position - index as f32)
+    }
 }
 impl fmt::Debug for HrtfSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -67,13 +93,98 @@ impl HrtfSet {
     /// be equally long; a response and its delay together can take
     /// [`MAX_RENDER_HISTORY`] samples.
     pub fn new(sample_rate: u32, responses: &[HrtfResponse]) -> AudioResult<Self> {
+        Self::build(sample_rate, responses.iter(), Vec::new())
+    }
+
+    /// Makes a set from responses measured in rings: each ring holds one
+    /// elevation, at azimuths evenly spaced all the way around. This is how
+    /// most sets are laid out (KEMAR, SADIE, OpenAL Soft's `.mhr`).
+    ///
+    /// A direction blends the two rings above and below it, and the two
+    /// nearest azimuths of each. Beyond the highest and lowest rings, those
+    /// rings count. The time this takes does not depend on the number of
+    /// azimuths.
+    ///
+    /// Rings and their responses can come in any order, start at any azimuth
+    /// and hold different numbers of responses; straight up and down need
+    /// only one. Azimuths may be off by a degree (or a quarter of the spacing,
+    /// if that is less), as in sets that round them. Lengths and delays are as
+    /// in [`new`](Self::new).
+    pub fn from_rings<R: AsRef<[HrtfResponse]>>(
+        sample_rate: u32,
+        rings: &[R],
+    ) -> AudioResult<Self> {
+        let invalid = |message: String| Err(AudioError::InvalidArgument(message));
+        let mut sorted: Vec<Vec<&HrtfResponse>> = Vec::with_capacity(rings.len());
+        for ring in rings {
+            let ring: Vec<_> = ring.as_ref().iter().collect();
+            let Some(elevation) = ring.first().map(|response| response.elevation) else {
+                return invalid("an HRTF ring needs at least one response".into());
+            };
+            if !(-90.0..=90.0).contains(&elevation)
+                || !ring.iter().all(|response| response.azimuth.is_finite())
+            {
+                return invalid(format!(
+                    "HRTF ring at {elevation} degrees: elevations go from -90 to 90, azimuths must be finite"
+                ));
+            }
+            if ring.iter().any(|response| response.elevation != elevation) {
+                return invalid(format!(
+                    "HRTF ring at {elevation} degrees holds other elevations"
+                ));
+            }
+            sorted.push(ring);
+        }
+        sorted.sort_by(|a, b| a[0].elevation.total_cmp(&b[0].elevation));
+        let mut layout: Vec<Ring> = Vec::with_capacity(sorted.len());
+        let mut first = 0;
+        for ring in &mut sorted {
+            let elevation = ring[0].elevation;
+            if layout
+                .last()
+                .is_some_and(|last| last.elevation == elevation)
+            {
+                return invalid(format!("two HRTF rings at {elevation} degrees"));
+            }
+            // Clockwise from the ring's own first response, so that one
+            // rounded to just under 360 does not end up last.
+            let start = ring[0].azimuth;
+            let spacing = 360.0 / ring.len() as f32;
+            let slack = (spacing / 4.0).min(1.0);
+            let after =
+                |response: &HrtfResponse| (response.azimuth - start + slack).rem_euclid(360.0);
+            ring.sort_by(|a, b| after(a).total_cmp(&after(b)));
+            for (index, response) in ring.iter().enumerate() {
+                if (after(response) - slack - index as f32 * spacing).abs() > slack {
+                    return invalid(format!(
+                        "HRTF ring at {elevation} degrees: its {} azimuths are not evenly spaced",
+                        ring.len()
+                    ));
+                }
+            }
+            layout.push(Ring {
+                elevation,
+                start,
+                first,
+                count: ring.len(),
+            });
+            first += ring.len();
+        }
+        Self::build(sample_rate, sorted.into_iter().flatten(), layout)
+    }
+
+    fn build<'a>(
+        sample_rate: u32,
+        responses: impl Iterator<Item = &'a HrtfResponse> + Clone,
+        rings: Vec<Ring>,
+    ) -> AudioResult<Self> {
         if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
             return Err(AudioError::InvalidArgument(format!(
                 "HRTF sample rate {sample_rate} is outside {MIN_SAMPLE_RATE}..={MAX_SAMPLE_RATE}"
             )));
         }
         let taps = responses
-            .iter()
+            .clone()
             .map(|response| response.left.len().max(response.right.len()))
             .max()
             .unwrap_or(0);
@@ -82,9 +193,10 @@ impl HrtfSet {
                 "an HRTF set needs at least one response".into(),
             ));
         }
-        let mut directions = Vec::with_capacity(responses.len());
-        let mut coefficients = Vec::with_capacity(responses.len() * taps * 2);
-        let mut delays = Vec::with_capacity(responses.len());
+        let count = responses.clone().count();
+        let mut directions = Vec::with_capacity(count);
+        let mut coefficients = Vec::with_capacity(count * taps * 2);
+        let mut delays = Vec::with_capacity(count);
         for response in responses {
             let samples = response.left.iter().chain(&response.right);
             if !response.azimuth.is_finite()
@@ -113,7 +225,7 @@ impl HrtfSet {
             }
             delays.push(delay);
         }
-        Self::from_parts(sample_rate, taps, directions, coefficients, delays)
+        Self::from_parts(sample_rate, taps, directions, coefficients, delays, rings)
     }
 
     fn from_parts(
@@ -122,6 +234,7 @@ impl HrtfSet {
         directions: Vec<[f32; 3]>,
         coefficients: Vec<f32>,
         delays: Vec<[f32; 2]>,
+        rings: Vec<Ring>,
     ) -> AudioResult<Self> {
         let longest_delay = delays
             .iter()
@@ -142,6 +255,7 @@ impl HrtfSet {
                 directions,
                 coefficients,
                 delays,
+                rings,
             }),
         })
     }
@@ -201,6 +315,7 @@ impl HrtfSet {
             old.directions.clone(),
             coefficients,
             delays,
+            old.rings.clone(),
         )
     }
 }
@@ -335,12 +450,13 @@ struct VoiceState {
 }
 
 impl Responses {
-    /// Blends the nearest responses. The weights fall to zero at the fifth
-    /// nearest direction, so that they change smoothly as others take over.
-    fn blend(&self, aim: Aim, filter: &mut Filter) {
+    /// The nearest responses and their weights, which fall to zero at the
+    /// fifth nearest direction, so that they change smoothly as others take
+    /// over.
+    fn nearest(&self, wanted: [f32; 3]) -> [(f32, usize); NEIGHBOURS] {
         let mut nearest = [(f32::INFINITY, 0usize); NEIGHBOURS + 1];
         for (index, direction) in self.directions.iter().enumerate() {
-            let distance = 2.0 - 2.0 * dot(*direction, aim.direction);
+            let distance = 2.0 - 2.0 * dot(*direction, wanted);
             if distance < nearest[NEIGHBOURS].0 {
                 nearest[NEIGHBOURS] = (distance, index);
                 let mut slot = NEIGHBOURS;
@@ -371,11 +487,44 @@ impl Responses {
         } else {
             weights = weights.map(|weight| weight / total);
         }
+        std::array::from_fn(|slot| (weights[slot], nearest[slot].1))
+    }
+    /// The responses around a direction in a set of rings, and their
+    /// bilinear weights.
+    fn around(&self, [right, up, front]: [f32; 3]) -> [(f32, usize); NEIGHBOURS] {
+        let azimuth = right.atan2(front).to_degrees();
+        let elevation = up.atan2(right.hypot(front)).to_degrees();
+        let above = self
+            .rings
+            .partition_point(|ring| ring.elevation <= elevation);
+        let low = self.rings[above.saturating_sub(1)];
+        let high = self.rings[above.min(self.rings.len() - 1)];
+        let rise = if high.elevation > low.elevation {
+            (elevation - low.elevation) / (high.elevation - low.elevation)
+        } else {
+            0.0
+        };
+        let ([a, b], across_low) = low.around(azimuth);
+        let ([c, d], across_high) = high.around(azimuth);
+        [
+            ((1.0 - rise) * (1.0 - across_low), a),
+            ((1.0 - rise) * across_low, b),
+            (rise * (1.0 - across_high), c),
+            (rise * across_high, d),
+        ]
+    }
+    /// Fills `filter` with the responses for `aim`.
+    fn blend(&self, aim: Aim, filter: &mut Filter) {
+        let blended = if self.rings.is_empty() {
+            self.nearest(aim.direction)
+        } else {
+            self.around(aim.direction)
+        };
         let mut delays = [0.0f32; 2];
         for ear in &mut filter.ears {
             ear.fill(0.0);
         }
-        for (weight, (_, index)) in weights.into_iter().zip(nearest) {
+        for (weight, index) in blended {
             if weight == 0.0 {
                 continue;
             }

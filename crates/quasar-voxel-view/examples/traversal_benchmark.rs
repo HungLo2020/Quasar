@@ -1,11 +1,11 @@
-//! `VisibilityGraph::traverse_into` with a game policy against a
+//! `VisibilityGraph::traverse_each` with a game policy against a
 //! hand-written, slot-linked section traversal.
 //!
 //! ```text
 //! cargo run --release -p quasar-voxel-view --example traversal_benchmark [-- --check]
 //! ```
 //!
-//! A 65 x 65 column world, 24 sections high, camera inside it, 600-block
+//! 65 x 65 and 33 x 33 column worlds, 24 sections high, camera inside it, 600-block
 //! perspective frustum, and a camera-relative policy of the kind voxel
 //! renderers use: its own face order, `admit` = distance + frustum box,
 //! `exits` = faces connected to an entry face and pointing away from the
@@ -14,17 +14,16 @@
 //! same with neighbour links between section slots and no hashing at all.
 //! Both must visit the same sections in the same order. Prints JSON; with
 //! `--check`, exits non-zero when the visits differ or the graph is more
-//! than 1.4x slower (median of 41 traversals each, run in alternating
-//! order; it is about 1.2x on a quiet machine).
+//! than 1.3x slower (median of 201 traversals each, run in alternating
+//! order; it is about 1.1x on a quiet machine).
 use quasar_core::Rng;
 use quasar_math::{IVec3, Vec3, look_at, perspective};
 use quasar_voxel::Face;
-use quasar_voxel_view::{ChunkFrustum, Connectivity, TraversalPolicy, VisibilityGraph, Visit};
+use quasar_voxel_view::{ChunkFrustum, Connectivity, TraversalPolicy, VisibilityGraph};
 use std::time::Instant;
 
-const HALF: i32 = 32;
-const SIDE: i32 = 2 * HALF + 1;
 const HEIGHT: i32 = 24;
+const ROUNDS: usize = 201;
 const EDGE: usize = 16;
 const ORDER: [Face; 6] = [
     Face::NegY,
@@ -39,35 +38,55 @@ const NONE: u32 = u32::MAX;
 
 /// The game's sections, in one array.
 struct World {
+    /// Sections from the centre to the edge, east and north.
+    half: i32,
     coords: Vec<IVec3>,
     masks: Vec<Connectivity>,
     /// Neighbour slot per face (`Face::index` order), or `NONE`.
     links: Vec<[u32; 6]>,
 }
 
-fn slot_of(c: IVec3) -> Option<u32> {
-    let inside = c.x.abs() <= HALF && c.z.abs() <= HALF && (0..HEIGHT).contains(&c.y);
-    inside.then(|| (((c.x + HALF) * SIDE + (c.z + HALF)) * HEIGHT + c.y) as u32)
+#[derive(Clone, Copy, PartialEq)]
+enum Ground {
+    /// Few sections under the ground are open.
+    Solid,
+    /// Most are open or partly open.
+    Caves,
+    /// None: every step down is refused.
+    Sealed,
 }
 
-fn world(caves: bool) -> World {
+fn slot_of(half: i32, c: IVec3) -> Option<u32> {
+    let side = 2 * half + 1;
+    let inside = c.x.abs() <= half && c.z.abs() <= half && (0..HEIGHT).contains(&c.y);
+    inside.then(|| (((c.x + half) * side + (c.z + half)) * HEIGHT + c.y) as u32)
+}
+
+fn world(half: i32, ground: Ground) -> World {
+    let caves = ground == Ground::Caves;
     let mut rng = Rng::seed_from_u64(if caves { 2 } else { 1 });
-    let n = (SIDE * SIDE * HEIGHT) as usize;
+    let n = ((2 * half + 1).pow(2) * HEIGHT) as usize;
     let mut coords = vec![IVec3::ZERO; n];
     let mut masks = vec![Connectivity::NONE; n];
-    for x in -HALF..=HALF {
-        for z in -HALF..=HALF {
+    for x in -half..=half {
+        for z in -half..=half {
             // Rolling ground: solid below, open above, mixed at the surface.
             let surface =
                 8 + ((x as f32 * 0.21).sin() * 2.0 + (z as f32 * 0.17).cos() * 2.0) as i32;
             for y in 0..HEIGHT {
                 let c = IVec3::new(x, y, z);
-                let i = slot_of(c).unwrap() as usize;
+                let i = slot_of(half, c).unwrap() as usize;
                 coords[i] = c;
                 // Caves: most underground sections are open or partly
                 // open; otherwise few are.
                 let roll = rng.range_u32(0..10);
-                masks[i] = if y > surface || (caves && y < surface && roll < 4) {
+                masks[i] = if ground == Ground::Sealed {
+                    if y >= HEIGHT / 2 {
+                        Connectivity::ALL
+                    } else {
+                        Connectivity::NONE
+                    }
+                } else if y > surface || (caves && y < surface && roll < 4) {
                     Connectivity::ALL
                 } else if y == surface || roll < if caves { 8 } else { 3 } {
                     Connectivity(rng.range_u32(0..0x8000) as u16)
@@ -79,9 +98,10 @@ fn world(caves: bool) -> World {
     }
     let links = coords
         .iter()
-        .map(|&c| Face::ALL.map(|f| slot_of(c + f.normal()).unwrap_or(NONE)))
+        .map(|&c| Face::ALL.map(|f| slot_of(half, c + f.normal()).unwrap_or(NONE)))
         .collect();
     World {
+        half,
         coords,
         masks,
         links,
@@ -221,8 +241,14 @@ fn main() {
     let check = std::env::args().any(|a| a == "--check");
     let mut ok = true;
     let mut cases = Vec::new();
-    for (name, caves) in [("open", false), ("caves", true)] {
-        let world = world(caves);
+    for (name, half, ground) in [
+        ("open", 32, Ground::Solid),
+        ("caves", 32, Ground::Caves),
+        ("sealed", 32, Ground::Sealed),
+        ("small", 16, Ground::Solid),
+    ] {
+        let caves = ground == Ground::Caves;
+        let world = world(half, ground);
         // Camera: above the ground in the open case, inside it for caves.
         let eye = if caves {
             Vec3::new(8.0, 4.5 * EDGE as f32, 8.0)
@@ -250,16 +276,17 @@ fn main() {
             epoch: 0,
             queue: Vec::new(),
         };
-        let start = slot_of(camera).unwrap();
-        let mut visits: Vec<Visit> = Vec::new();
+        let start = slot_of(world.half, camera).unwrap();
+        let mut visits: Vec<u32> = Vec::new();
         let (mut graph_ms, mut reference_ms) = (Vec::new(), Vec::new());
         // Alternate which runs first, so neither gets the other's warm
         // caches every time.
-        for round in 0..41 {
+        for round in 0..ROUNDS {
             for graph_turn in [round % 2 == 0, round % 2 == 1] {
                 let t = Instant::now();
                 if graph_turn {
-                    graph.traverse_into(&[(camera, 0)], &policy, &mut visits);
+                    visits.clear();
+                    graph.traverse_each(&[(camera, 0)], &policy, |v| visits.push(v.payload));
                     graph_ms.push(t.elapsed().as_secs_f64() * 1e3);
                 } else {
                     reference.run(&world, &frustum, start, camera);
@@ -267,14 +294,10 @@ fn main() {
                 }
             }
         }
-        let same = visits.len() == reference.queue.len()
-            && visits
-                .iter()
-                .zip(&reference.queue)
-                .all(|(v, &r)| v.payload == r && v.chunk == world.coords[r as usize]);
+        let same = visits == reference.queue;
         let (g, r) = (median(graph_ms), median(reference_ms));
         let ratio = g / r;
-        ok &= same && ratio <= 1.4;
+        ok &= same && ratio <= 1.3;
         cases.push(format!(
             "{{\"case\":\"{name}\",\"visits\":{},\"same_visits\":{same},\"graph_ms\":{g:.3},\
              \"reference_ms\":{r:.3},\"ratio\":{ratio:.2}}}",
@@ -283,7 +306,7 @@ fn main() {
     }
     println!("[{}]", cases.join(",\n "));
     if check && !ok {
-        eprintln!("traversal benchmark: visits differ or the graph is over 1.4x the reference");
+        eprintln!("traversal benchmark: visits differ or the graph is over 1.3x the reference");
         std::process::exit(1);
     }
 }

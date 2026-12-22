@@ -148,15 +148,21 @@ Batches, change lists and chunks have deterministic binary encodings in
   first. It clears, then spreads, always first in, first out. Use it to match
   an engine that queues directions, to light the edge of one chunk only, or to
   clear and dirty as little as possible.
-  **Speed.** Two optional hints help most.
+  **Speed.** Three optional hints help most.
   `min_cost()` is the least any step can cost, so neighbours that are bright
-  enough already are skipped before their cost is looked up.
+  enough already are skipped before their cost is looked up, and cells too dim
+  to light a neighbour are not queued.
   `LevelField::CREATES_LAYERS = false` says `set` never makes storage where
-  `get` finds none, so the propagator does not try. `cost` is asked only for
+  `get` finds none, so the propagator does not try.
+  `LevelField::enter(cell)` and `get_step(cell, face)` let a field find the
+  chunk once per cell and then move by index offsets while a step stays inside
+  it. By default they are a plain `get`. `cost` is asked only for
   steps that could raise a level. `set_dirty_order(DirtyOrder::FirstWrite)`
-  lists dirty chunks as they were first written instead of sorted.
+  lists dirty chunks as they were first written instead of sorted, and
+  `DirtyOrder::None` leaves them out for a field that notes its own.
   `propagation_benchmark` compares all this with a loop written by hand for
-  one storage format: about 1.1 to 1.3 times its time.
+  one storage format, in terrain and among scattered blocks: about 1.0 to
+  1.05 times its time, with the same writes in the same order.
 - `Up` says which way is up: `Up::Fixed(face)` (`Up::Y` for most worlds) or
   `Up::Radial { center }` for a cube planet, where each cell's up is the axis
   it lies furthest along from the centre. `at(cell)` gives a face for grid
@@ -267,15 +273,16 @@ and diff them. `Recording::compare` reports the first differing byte.
   forms (`admit_with`, `exits_with`, `admit_seed_with`) get it, and
   `traverse_into(seeds, policy, &mut visits)` returns each `Visit` with its
   payload, so a policy never has to look a chunk up by its coordinates.
+  `traverse_each(seeds, policy, |visit| ...)` hands over each visit as it
+  happens, which is cheapest for a game that keeps its own list.
   After a traversal `reach(chunk)` says whether it was visited, refused by
   `admit` or not reached, for later passes that need every chunk the
   traversal touched. `cargo run --release -p quasar-voxel-view --example
-  traversal_benchmark` runs a camera-relative policy over a 65 x 65 x 24
-  section world and checks the visit list against a hand-written,
-  slot-linked traversal (run in alternating order): identical visits, 1.1x
-  to 1.2x its time, building the visit list included (0.72 ms vs 0.60 ms for
-  16,560 visits in the open, 0.29 ms vs 0.27 ms for 6,367 in caves);
-  `--check` (in the full checks) fails above 1.4x.
+  traversal_benchmark` runs a camera-relative policy over 65 x 65 x 24 and
+  33 x 33 x 24 section worlds and checks the visits against a hand-written,
+  slot-linked traversal (run in alternating order): identical visits, about
+  1.1x its time (1.07x to 1.11x in the open, in caves, over sealed ground and
+  in the small world); `--check` (in the full checks) fails above 1.3x.
 - `StreamingPlanner` turns viewers and budgets into ordered generate, mesh
   and evict work.
 - `LodSelector` picks octree nodes for density volumes, with two-sided

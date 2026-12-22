@@ -73,7 +73,9 @@ pub trait PropagationRules<L: ChunkLayout> {
     /// the neighbour's level first and never asks the cost when even this
     /// one could not raise it, so ordinary light that loses at least one
     /// level per cell should return 1. Rules with a free direction (sky light
-    /// falling straight down) must keep 0. Asked once per call.
+    /// falling straight down) must keep 0. A cell that ends up at this level
+    /// or below is written but not queued, since nothing it spreads could
+    /// raise a neighbour. Asked once per call.
     fn min_cost(&self) -> u8 {
         0
     }
@@ -208,6 +210,10 @@ pub enum DirtyOrder {
     /// In the order the call first dirtied them (a save or remesh queue that
     /// follows the writes).
     FirstWrite,
+    /// Not collected: [`PropagationStats::dirty`] stays empty. For a
+    /// [`LevelField`] that notes its own changed chunks in
+    /// [`set`](LevelField::set).
+    None,
 }
 
 /// One queued step of [`Propagator::run_in`]: a cell and the faces light
@@ -328,6 +334,7 @@ impl DirtyChunks {
                 let mut seen = HashSet::new();
                 chunks.retain(|chunk| seen.insert(*chunk));
             }
+            DirtyOrder::None => chunks.clear(),
         }
         chunks
     }
@@ -359,6 +366,23 @@ pub trait LevelField {
     /// that is not loaded, or a layer the game leaves out). Propagation
     /// reads `None` as 0.
     fn get(&mut self, cell: IVec3) -> Option<u8>;
+    /// The propagator is about to read the neighbours of `cell` with
+    /// [`get_step`](Self::get_step). A field can look the cell's chunk up
+    /// here, once. Does nothing by default.
+    #[inline(always)]
+    fn enter(&mut self, cell: IVec3) {
+        let _ = cell;
+    }
+    /// The level of the neighbour of `cell` behind `face`: always what
+    /// [`get`](Self::get) says for `cell + face.normal()` (the default).
+    /// `cell` is the one last [`enter`](Self::enter)ed, so while the step
+    /// stays inside its chunk a field can move by a fixed index offset
+    /// instead of finding the chunk again. Other calls, `set` included,
+    /// may come between the two.
+    #[inline(always)]
+    fn get_step(&mut self, cell: IVec3, face: Face) -> Option<u8> {
+        self.get(cell + face.normal())
+    }
     /// Writes `level` at `cell` and returns the level it replaced (0 for a
     /// layer that was absent), or `None` when the cell cannot be written
     /// (not loaded, or a layer the game will not create here): nothing
@@ -577,7 +601,9 @@ impl Propagator {
         match field.set(cell, level) {
             Some(old) if old != level => {
                 stats.changed += 1;
-                self.dirty.mark::<F::Layout>(cell);
+                if self.dirty_order != DirtyOrder::None {
+                    self.dirty.mark::<F::Layout>(cell);
+                }
                 true
             }
             Some(_) => true,
@@ -594,19 +620,23 @@ impl Propagator {
         let min_cost = rules.min_cost();
         let faces = rules.faces();
         while let Some((cell, level, skip, tag)) = self.pop() {
-            if level == 0 || field.get(cell).unwrap_or(0) != level {
-                continue; // stale entry
+            // Nothing a cell at `min_cost` or below spreads raises a level.
+            if level <= min_cost || field.get(cell).unwrap_or(0) != level {
+                continue; // nothing to spread, or a stale entry
             }
+            field.enter(cell);
             for face in faces {
                 if skip == Some(face) {
                     continue;
                 }
-                let to = cell + face.normal();
-                let Some(next) = improves(field, rules, to, face, level, tag, min_cost) else {
+                let Some((to, next)) = improves(field, rules, cell, face, level, tag, min_cost)
+                else {
                     continue;
                 };
                 if self.write(field, to, next, stats) {
-                    self.push(to, next);
+                    if next > min_cost {
+                        self.push(to, next);
+                    }
                     rules.links(field, to, face, next, &mut self.sink);
                     self.apply_spread_links(field, max, stats);
                 }
@@ -896,16 +926,23 @@ impl Propagator {
         self.run_spread.extend(spreads);
         self.run_removal.extend(removals);
         while let Some(entry) = self.run_removal.pop_front() {
+            field.enter(entry.cell);
             for face in faces {
                 if !entry.faces.contains(face) {
                     continue;
                 }
+                let level = field.get_step(entry.cell, face).unwrap_or(0);
+                if level == 0 {
+                    continue;
+                }
                 let to = entry.cell + face.normal();
-                let level = field.get(to).unwrap_or(0);
-                if level == 0 || (F::CREATES_LAYERS && !field.loaded(F::Layout::chunk_of(to))) {
+                if F::CREATES_LAYERS && !field.loaded(F::Layout::chunk_of(to)) {
                     continue;
                 }
                 if level >= entry.level {
+                    if level <= min_cost {
+                        continue;
+                    }
                     self.run_spread.push_back(
                         QueueEntry::spread(to, level).through(FaceMask::only(face.opposite())),
                     );
@@ -950,19 +987,25 @@ impl Propagator {
             } else if current != level {
                 continue; // stale entry
             }
+            if level <= min_cost {
+                continue;
+            }
+            field.enter(cell);
             for face in faces {
                 if !through.contains(face) {
                     continue;
                 }
-                let to = cell + face.normal();
-                let Some(next) = improves(field, rules, to, face, level, tag, min_cost) else {
+                let Some((to, next)) = improves(field, rules, cell, face, level, tag, min_cost)
+                else {
                     continue;
                 };
                 if self.write(field, to, next, &mut stats) {
-                    self.run_spread.push_back(
-                        QueueEntry::spread(to, next)
-                            .through(FaceMask::ALL.without(face.opposite())),
-                    );
+                    if next > min_cost {
+                        self.run_spread.push_back(
+                            QueueEntry::spread(to, next)
+                                .through(FaceMask::ALL.without(face.opposite())),
+                        );
+                    }
                     rules.links(field, to, face, next, &mut self.sink);
                     if !self.sink.links.is_empty() {
                         self.run_spread_links(field, max, &mut stats);
@@ -1049,13 +1092,17 @@ impl Propagator {
     ) {
         let faces = rules.faces();
         while let Some((cell, old, dependency, skip, tag)) = self.removal.pop_front() {
+            field.enter(cell);
             for face in faces {
                 if skip == Some(face) {
                     continue;
                 }
+                let level = field.get_step(cell, face).unwrap_or(0);
+                if level == 0 {
+                    continue;
+                }
                 let to = cell + face.normal();
-                let level = field.get(to).unwrap_or(0);
-                if level == 0 || (F::CREATES_LAYERS && !field.loaded(F::Layout::chunk_of(to))) {
+                if F::CREATES_LAYERS && !field.loaded(F::Layout::chunk_of(to)) {
                     continue;
                 }
                 let dependent = match dependency {
@@ -1124,20 +1171,21 @@ fn skipping(skip: Option<Face>) -> FaceMask {
     skip.map_or(FaceMask::ALL, |face| FaceMask::ALL.without(face))
 }
 
-/// The level light from a neighbour at `level` gives `to`, when it raises it.
+/// The neighbour of `from` behind `travel` and the level it gets from light at
+/// `level` in `from`, when that raises it.
 /// Reads the level first: most neighbours are already as bright, and the
 /// rules usually read the world to answer.
 #[inline(always)]
 fn improves<F: LevelField, R: FieldRules<F>>(
     field: &mut F,
     rules: &R,
-    to: IVec3,
+    from: IVec3,
     travel: Face,
     level: u8,
     tag: u8,
     min_cost: u8,
-) -> Option<u8> {
-    let current = match field.get(to) {
+) -> Option<(IVec3, u8)> {
+    let current = match field.get_step(from, travel) {
         Some(current) => current,
         None if F::CREATES_LAYERS => 0,
         None => return None,
@@ -1145,12 +1193,13 @@ fn improves<F: LevelField, R: FieldRules<F>>(
     if level.saturating_sub(min_cost) <= current {
         return None;
     }
+    let to = from + travel.normal();
     if F::CREATES_LAYERS && !field.loaded(F::Layout::chunk_of(to)) {
         return None;
     }
     let cost = rules.cost_tagged(field, to, travel, level, tag)?;
     let next = level.saturating_sub(cost);
-    (next > current).then_some(next)
+    (next > current).then_some((to, next))
 }
 
 /// Sky seeds for columns: walks down from `top_y` in every column of the
@@ -1708,6 +1757,8 @@ mod tests {
         layers: std::collections::HashMap<IVec3, Option<Box<[u8; 2048]>>>,
         /// Chunks whose absent layer `set` will not create.
         refuse: Vec<IVec3>,
+        /// The cell last entered, with its chunk and index.
+        near: Option<(IVec3, IVec3, usize)>,
     }
 
     impl Packed<'_> {
@@ -1727,6 +1778,22 @@ mod tests {
         }
         fn get(&mut self, cell: IVec3) -> Option<u8> {
             let (chunk, i) = Self::slot(cell);
+            let layer = self.layers.get(&chunk)?.as_ref()?;
+            Some((layer[i / 2] >> ((i & 1) * 4)) & 15)
+        }
+        fn enter(&mut self, cell: IVec3) {
+            let (chunk, i) = Self::slot(cell);
+            self.near = Some((cell, chunk, i));
+        }
+        fn get_step(&mut self, cell: IVec3, face: Face) -> Option<u8> {
+            let (entered, chunk, i) = self.near.expect("entered first");
+            assert_eq!(entered, cell);
+            let to = cell + face.normal();
+            if Cube16::chunk_of(to) != chunk {
+                return self.get(to);
+            }
+            let offset = [-1, 1, -256, 256, -16, 16][face.index()];
+            let i = i.wrapping_add_signed(offset);
             let layer = self.layers.get(&chunk)?.as_ref()?;
             Some((layer[i / 2] >> ((i & 1) * 4)) & 15)
         }
@@ -1797,6 +1864,7 @@ mod tests {
                     cursor: Cursor::default(),
                     layers: std::mem::take(&mut layers),
                     refuse: Vec::new(),
+                    near: None,
                 };
                 let b =
                     by_field.update_in(&mut field, &[p], &PackedLight(Light { block, sky: false }));
@@ -1811,6 +1879,7 @@ mod tests {
                 cursor: Cursor::default(),
                 layers,
                 refuse: Vec::new(),
+                near: None,
             };
             for y in -16..32 {
                 for z in -16..32 {
@@ -1842,6 +1911,7 @@ mod tests {
                 .map(|c| (c, None))
                 .collect(),
             refuse: vec![IVec3::new(1, 0, 0)],
+            near: None,
         };
         let stats = Propagator::default().add_in(&mut field, &[(IVec3::new(14, 5, 5), 14)], &rules);
         assert_eq!(field.get(IVec3::new(15, 5, 5)), Some(13));
@@ -1983,5 +2053,87 @@ mod tests {
         let mut again = ordered;
         again.sort_by_key(|c| (c.x, c.y, c.z));
         assert_eq!(again, sorted, "the same chunks, each once");
+    }
+
+    /// Counts the cells links are asked for.
+    struct Counted {
+        light: Light,
+        min_cost: u8,
+        asked: std::cell::Cell<usize>,
+    }
+    impl PropagationRules<Cube16> for Counted {
+        fn min_cost(&self) -> u8 {
+            self.min_cost
+        }
+        fn cost(
+            &self,
+            volume: &Volume<Cube16>,
+            cursor: &mut Cursor,
+            to: IVec3,
+            travel: Face,
+        ) -> Option<u8> {
+            self.light.cost(volume, cursor, to, travel)
+        }
+        fn emission(&self, volume: &Volume<Cube16>, cursor: &mut Cursor, at: IVec3) -> u8 {
+            self.light.emission(volume, cursor, at)
+        }
+        fn links(
+            &self,
+            _: &Volume<Cube16>,
+            _: &mut Cursor,
+            _: IVec3,
+            _: Face,
+            _: u8,
+            _: &mut LinkSink,
+        ) {
+            self.asked.set(self.asked.get() + 1);
+        }
+    }
+
+    #[test]
+    fn cells_too_dim_to_spread_are_still_written_and_linked() {
+        let at = IVec3::new(3, 4, 5);
+        let run = |min_cost: u8, by_run: bool| {
+            let (mut volume, block, light) = world();
+            let rules = Counted {
+                light: Light { block, sky: false },
+                min_cost,
+                asked: Default::default(),
+            };
+            let mut engine = Propagator::default();
+            let mut stats = if by_run {
+                // One emitter too dim to spread, and one that does.
+                let dim = QueueEntry::raise(IVec3::new(-9, 0, 0), 1);
+                let spreads = [dim, QueueEntry::raise(at, 6)];
+                engine.run(&mut volume, light, &[], &spreads, &rules)
+            } else {
+                engine.add(&mut volume, light, &[(at, 6)], &rules)
+            };
+            stats.dirty.clear();
+            let levels: Vec<u8> = (-16..32)
+                .flat_map(|x| (-16..32).map(move |y| IVec3::new(x, y, 5)))
+                .chain([IVec3::new(-9, 0, 0)])
+                .map(|p| volume.get(light, p))
+                .collect();
+            (stats, levels, rules.asked.get())
+        };
+        for by_run in [false, true] {
+            assert_eq!(run(0, by_run), run(1, by_run));
+            assert_eq!(run(1, by_run).1.last(), Some(&u8::from(by_run)));
+        }
+    }
+
+    #[test]
+    fn dirty_chunks_can_be_left_uncollected() {
+        let (mut volume, block, light) = world();
+        let rules = Light { block, sky: false };
+        let mut engine = Propagator::default();
+        engine.set_dirty_order(DirtyOrder::None);
+        let seeds = [(IVec3::new(8, 8, 8), 14)];
+        let stats = engine.add(&mut volume.clone(), light, &seeds, &rules);
+        assert!(stats.changed > 0 && stats.dirty.is_empty());
+        engine.set_dirty_order(DirtyOrder::Sorted);
+        let stats = engine.add(&mut volume, light, &seeds, &rules);
+        assert!(!stats.dirty.is_empty());
     }
 }

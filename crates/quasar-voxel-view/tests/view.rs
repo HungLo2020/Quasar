@@ -699,6 +699,9 @@ fn payloads_reach_the_hooks_and_the_visits_and_reach_marks_survive() {
         plain,
         "same visits either way"
     );
+    let mut each = Vec::new();
+    graph.traverse_each(&[(IVec3::ZERO, 0)], &policy, |visit| each.push(visit));
+    assert_eq!(each, visits);
     assert!(visits.len() > 100);
     for v in &visits {
         assert_eq!(v.payload, ByPayload::payload(v.chunk));

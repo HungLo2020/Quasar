@@ -177,19 +177,24 @@ voice and block (up to `MIX_BLOCK_FRAMES`, 1024 frames), not once per frame.
 ### HRTF
 
 `Hrtf` places sounds around a listener with headphones. The game supplies the
-measurements; the engine finds and blends the nearest directions, delays each
+measurements; the engine finds and blends the directions around a sound, delays each
 ear, cross-fades when a sound or the listener moves, and lets the tail of a
 sound ring out.
 
 ```rust
-let set = HrtfSet::new(48_000, &responses)?; // Vec<HrtfResponse>, from the game's data
+let set = HrtfSet::from_rings(48_000, &rings)?; // Vec<Vec<HrtfResponse>>, from the game's data
 let hrtf: Arc<dyn SpatialModel> =
     Arc::new(Hrtf::new(&set, mixer.sample_rate(), distance_model)?);
 // per voice: SpatialModelKind::Custom(hrtf.clone())
 ```
 
 An `HrtfResponse` is a direction (azimuth clockwise from the front, elevation),
-an impulse response per ear and the delay before each. `Hrtf::new` resamples the
+an impulse response per ear and the delay before each. Most measured sets are
+rings: one elevation each, with evenly spaced azimuths. `HrtfSet::from_rings`
+blends such a set along elevation and azimuth, as OpenAL Soft does, and its cost
+does not grow with the number of directions. `HrtfSet::new` takes directions in
+any layout, blends the nearest four and searches the whole set each time the
+direction changes. `Hrtf::new` resamples the
 set to the mixer's rate. One `Arc` serves every voice, and switching HRTF on or
 off is a `set_voice_spatial`. A stereo source plays as two sounds 30 degrees to
 either side of its direction. Put the emitter at the listener, with

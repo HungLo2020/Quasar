@@ -9,15 +9,16 @@
 //! The same random edits (walls, lamps, openings) run through three engines
 //! over the same storage: a plain two-queue loop written for this storage,
 //! `run_in` with one rules type, and `remove_in` followed by `add_in`. The
-//! first two must leave identical levels, written in the same order. Prints
+//! first two must leave identical levels, written in the same order. A second
+//! case adds and removes emitters among scattered solid blocks. Prints
 //! JSON; with `--check`, exits non-zero when they differ or `run_in` takes
-//! more than 1.5x the hand-written loop (median of 15 runs each, in
-//! alternating order; it is about 1.1x on a quiet machine).
+//! more than 1.4x the hand-written loop (median of 15 runs each, in
+//! alternating order; it is about 1.0x on a quiet machine).
 use quasar_core::Rng;
 use quasar_math::IVec3;
 use quasar_voxel::{
-    ChannelId, ChunkLayout, Cube16, Cursor, Dependency, Face, FaceMask, FieldRules, LevelField,
-    Propagator, QueueDiscipline, QueueEntry, Schema, StorageKind, Volume,
+    ChannelId, ChunkLayout, Cube16, Cursor, Dependency, DirtyOrder, Face, FaceMask, FieldRules,
+    LevelField, Propagator, QueueDiscipline, QueueEntry, Schema, StorageKind, Volume,
 };
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -35,6 +36,8 @@ struct Field {
     cursor: Cursor,
     /// One packed layer per chunk; `None` where the game stores no light.
     layers: Vec<Option<Box<[u8; 2048]>>>,
+    /// The layer and index of the cell last entered.
+    near: (usize, usize),
     /// A hash of every write, in order.
     trace: u64,
     writes: usize,
@@ -67,6 +70,31 @@ impl LevelField for Field {
     #[inline]
     fn get(&mut self, cell: IVec3) -> Option<u8> {
         let (slot, i) = Self::slot(cell)?;
+        let layer = self.layers[slot].as_ref()?;
+        Some((layer[i / 2] >> ((i & 1) * 4)) & 15)
+    }
+    #[inline]
+    fn enter(&mut self, cell: IVec3) {
+        self.near = Self::slot(cell).unwrap_or((usize::MAX, 0));
+    }
+    #[inline]
+    fn get_step(&mut self, cell: IVec3, face: Face) -> Option<u8> {
+        // Index offset per face, and the index bits all set or all clear
+        // at the edge the step would leave through.
+        const STEPS: [(isize, usize, usize); 6] = [
+            (-1, 15, 0),
+            (1, 15, 15),
+            (-256, 15 << 8, 0),
+            (256, 15 << 8, 15 << 8),
+            (-16, 15 << 4, 0),
+            (16, 15 << 4, 15 << 4),
+        ];
+        let (slot, i) = self.near;
+        let (offset, axis, edge) = STEPS[face.index()];
+        if i & axis == edge || slot == usize::MAX {
+            return self.get(cell + face.normal());
+        }
+        let i = i.wrapping_add_signed(offset);
         let layer = self.layers[slot].as_ref()?;
         Some((layer[i / 2] >> ((i & 1) * 4)) & 15)
     }
@@ -117,14 +145,15 @@ impl HandWritten {
             self.spread.push_back((e.cell, e.level, 0x3f, e.raise));
         }
         while let Some((cell, old, through)) = self.removal.pop_front() {
+            field.enter(cell);
             for face in Face::ALL {
                 if through & face.bit() == 0 {
                     continue;
                 }
-                let to = cell + face.normal();
-                let Some(level) = field.get(to).filter(|l| *l > 0) else {
+                let Some(level) = field.get_step(cell, face).filter(|l| *l > 0) else {
                     continue;
                 };
+                let to = cell + face.normal();
                 let back = face.opposite().bit();
                 if level >= old {
                     self.spread.push_back((to, level, back, false));
@@ -150,12 +179,19 @@ impl HandWritten {
                 continue;
             }
             let next = level - 1;
+            field.enter(cell);
             for face in Face::ALL {
                 if through & face.bit() == 0 {
                     continue;
                 }
+                if field
+                    .get_step(cell, face)
+                    .is_none_or(|current| current >= next)
+                {
+                    continue;
+                }
                 let to = cell + face.normal();
-                if field.get(to).is_none_or(|current| current >= next) || field.block(to) == WALL {
+                if field.block(to) == WALL {
                     continue;
                 }
                 field.set(to, next);
@@ -166,7 +202,8 @@ impl HandWritten {
     }
 }
 
-fn world() -> Field {
+/// Terrain with caves, or (`scattered`) solid blocks strewn at random.
+fn world(scattered: bool) -> Field {
     let mut schema = Schema::new();
     let block = schema.channel("block", StorageKind::Paletted, 0u16);
     let mut blocks = Volume::<Cube16>::new(schema);
@@ -179,7 +216,12 @@ fn world() -> Field {
                 let cave = ((x as f32 * 0.13).sin() + (y as f32 * 0.21).sin())
                     * (z as f32 * 0.11).cos()
                     > 0.55;
-                if (y as f32) < ground && !cave {
+                let solid = if scattered {
+                    rng.range_u32(0..10) < 3
+                } else {
+                    (y as f32) < ground && !cave
+                };
+                if solid {
                     blocks.set(block, IVec3::new(x, y, z), WALL);
                 }
             }
@@ -192,6 +234,7 @@ fn world() -> Field {
         blocks,
         block,
         cursor: Cursor::default(),
+        near: (usize::MAX, 0),
         layers,
         trace: 0,
         writes: 0,
@@ -235,6 +278,8 @@ enum Engine {
 fn run(engine: Engine, mut field: Field, edits: &[Vec<(IVec3, u16)>]) -> (f64, Field) {
     let mut hand = HandWritten::default();
     let mut propagator = Propagator::new(QueueDiscipline::Fifo);
+    // The hand-written loop does not collect them either.
+    propagator.set_dirty_order(DirtyOrder::None);
     let mut time = 0.0;
     let (mut removals, mut spreads) = (Vec::new(), Vec::new());
     for batch in edits {
@@ -274,6 +319,33 @@ fn run(engine: Engine, mut field: Field, edits: &[Vec<(IVec3, u16)>]) -> (f64, F
     (time, field)
 }
 
+/// Passes that each add four emitters and remove up to four older ones.
+fn emitters() -> Vec<Vec<(IVec3, u16)>> {
+    let mut rng = Rng::seed_from_u64(4);
+    let cells = SIZE * 16;
+    let mut lit: Vec<IVec3> = Vec::new();
+    (0..60)
+        .map(|_| {
+            let mut batch: Vec<_> = (0..lit.len().min(4))
+                .map(|_| {
+                    let i = rng.range_u32(0..lit.len() as u32) as usize;
+                    (lit.swap_remove(i), 0)
+                })
+                .collect();
+            for _ in 0..4 {
+                let at = IVec3::new(
+                    rng.range_i32(8..cells.x - 8),
+                    rng.range_i32(8..cells.y - 8),
+                    rng.range_i32(8..cells.z - 8),
+                );
+                lit.push(at);
+                batch.push((at, LAMP));
+            }
+            batch
+        })
+        .collect()
+}
+
 fn median(mut values: Vec<f64>) -> f64 {
     values.sort_by(f64::total_cmp);
     values[values.len() / 2]
@@ -281,30 +353,37 @@ fn median(mut values: Vec<f64>) -> f64 {
 
 fn main() {
     let check = std::env::args().any(|a| a == "--check");
-    let start = world();
-    let edits = edits();
-    let (_, by_hand) = run(Engine::HandWritten, start.clone(), &edits);
-    let (_, by_run) = run(Engine::RunIn, start.clone(), &edits);
-    let (_, by_two) = run(Engine::RemoveAdd, start.clone(), &edits);
-    let same = by_hand.layers == by_run.layers && by_hand.trace == by_run.trace;
-    let engines = [Engine::HandWritten, Engine::RunIn, Engine::RemoveAdd];
-    let mut times = [const { Vec::new() }; 3];
-    for turn in 0..RUNS {
-        for i in 0..3 {
-            let i = (i + turn) % 3;
-            times[i].push(run(engines[i], start.clone(), &edits).0);
+    let mut ok = true;
+    let mut cases = Vec::new();
+    for (name, start, edits) in [
+        ("terrain", world(false), edits()),
+        ("scattered", world(true), emitters()),
+    ] {
+        let (_, by_hand) = run(Engine::HandWritten, start.clone(), &edits);
+        let (_, by_run) = run(Engine::RunIn, start.clone(), &edits);
+        let (_, by_two) = run(Engine::RemoveAdd, start.clone(), &edits);
+        let same = by_hand.layers == by_run.layers && by_hand.trace == by_run.trace;
+        let engines = [Engine::HandWritten, Engine::RunIn, Engine::RemoveAdd];
+        let mut times = [const { Vec::new() }; 3];
+        for turn in 0..RUNS {
+            for i in 0..3 {
+                let i = (i + turn) % 3;
+                times[i].push(run(engines[i], start.clone(), &edits).0);
+            }
         }
+        let [hand, run_in, remove_add] = times.map(median);
+        let ratio = run_in / hand;
+        ok &= same && ratio <= 1.4;
+        cases.push(format!(
+            "{{\"case\": \"{name}\", \"hand_written_ms\": {hand:.3}, \"run_in_ms\": {run_in:.3}, \
+             \"ratio\": {ratio:.3}, \"remove_add_ms\": {remove_add:.3}, \"writes\": {}, \
+             \"remove_add_writes\": {}, \"same\": {same}}}",
+            by_run.writes, by_two.writes,
+        ));
     }
-    let [hand, run_in, remove_add] = times.map(median);
-    let ratio = run_in / hand;
-    println!(
-        "{{\"hand_written_ms\": {hand:.3}, \"run_in_ms\": {run_in:.3}, \"ratio\": {ratio:.3}, \
-         \"remove_add_ms\": {remove_add:.3}, \"writes\": {}, \"remove_add_writes\": {}, \
-         \"same\": {same}}}",
-        by_run.writes, by_two.writes,
-    );
-    if check && (!same || ratio > 1.5) {
-        eprintln!("run_in must match the hand-written engine and stay within 1.5x of it");
+    println!("[{}]", cases.join(",\n "));
+    if check && !ok {
+        eprintln!("run_in must match the hand-written engine and stay within 1.4x of it");
         std::process::exit(1);
     }
 }
