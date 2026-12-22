@@ -1,7 +1,7 @@
 //! What the viewport shows of nodes besides the game's own picture: icons
 //! for things that can't be seen (lights, cameras, sounds, groups), a box
 //! around what is selected, and names. Clicks find nodes by the same marks
-//! ([`pick`]).
+//! ([`Marks::pick`]).
 use crate::Editor;
 use crate::shapes::{self, Placed};
 use crate::view::{self, LABEL, LINK, MARKER, PICK_RADIUS, Rgba, SELECTED, ViewCamera, ViewPaint};
