@@ -253,6 +253,9 @@ can record native work alongside both renderers. See the
 [Native validation and performance](docs/history/native-wgpu-validation.md) records the
 workspace/GPU checks, paired baseline measurements and platform limitations.
 
+For metal, reflections of the sky and light that adds up as in the real world, add one component:
+[Realistic materials and light](docs/realistic-lighting.md).
+
 For opt-in per-pixel 3D lighting, classic/unlit materials and custom fragment
 shaders, directional/spotlight shadows and normal maps, see
 [3D lighting](docs/lighting-3d.md), [surface/shadow rendering](docs/shadows-3d.md) and the playable

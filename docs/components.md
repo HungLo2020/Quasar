@@ -44,6 +44,7 @@ feature reads it. The sound decoders for these formats come from
 | What for | Components |
 |---|---|
 | Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look`, `ShaderPack` ([the standard renderer](render-graph.md#standard-renderer)) |
+| Realistic light | `Material`, `Lighting3d` ([guide](realistic-lighting.md)) |
 | Big 2D worlds | `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
 | Outdoor worlds | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Weather`, `Water`, `Floats`, `WorldValues` ([guide](outdoor-worlds.md)) |
 | Block worlds | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` |
@@ -280,8 +281,10 @@ the editor shows the area as a blue box. Where areas overlap, the one with the
 highest `priority` covers the others. An area's look replaces the whole one
 around it, so repeat what should stay the same.
 
-* `exposure`, `tone`, `saturation`, `contrast`, `tint` and `vignette` change the
+* `exposure`, `saturation`, `contrast`, `tint` and `vignette` change the
   colors, `ambient` the light that is everywhere.
+* `tone` fits what is too bright to the screen: `natural` keeps all other colors
+  as they are, `soft` is flatter and `film` has more contrast.
 * `bloom` makes bright things glow: anything brighter than `bloom_from`, such as
   a `Mesh` with a high `emissive`.
 * `fog` has fog by distance (`start`, `end`), which also covers the background,

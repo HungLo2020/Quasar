@@ -50,6 +50,7 @@ scene components of `quasar-components` with no game code:
 | `Mesh` | `shape`: `Cube`, `Sphere`, `Cylinder`, `Plane`, `Quad` or `Model("models/ship.glb")` (glTF under the asset root, with or without a skeleton); `color`, optional `texture` (PNG), `emissive`, `unlit`, `shadows` |
 | `Animation` | plays a clip of the entity's model or sprite sheet |
 | `Sprite` | a picture ([formats](components.md#picture-and-sound-formats)) or a frame of a [sprite sheet](components.md#sprite-sheets) on a card of `size`, with `tint`, `layer` and flips |
+| `Material`, `Lighting3d` | [what meshes are made of, and light as in the real world](realistic-lighting.md) |
 | `TileMap` | a [tile map](components.md#tile-maps), its layers among the sprites, and its liquids in front of them |
 | `Lighting2d`, `Light2d`, `BlocksLight` | [light and darkness in 2D](tile-worlds.md#light-and-darkness) |
 | `VoxelWorld` | a [block world](block-worlds.md), with `VoxelOutline`s (feature `voxel`) |
@@ -131,6 +132,9 @@ StandardParts::of(app.world_mut()).add(10, "sky", |gpu| Ok(Box::new(Sky::new(gpu
 - `ctx.look()` is the [`Look`](components.md#fog-bloom-and-colors) at the camera,
   and `ctx.fog()` its fog: give it to what the part draws, so that it
   disappears in the distance like everything else.
+- `ctx.realistic()` is the scene's [`Lighting3d`](realistic-lighting.md), if it has one. The target then holds light:
+  `ctx.lighting()` tells the passes of `quasar-render-3d`, and `ctx.light(color)` converts a color for your own shaders.
+  `sky` returns the sky a part draws, so that it lights such a scene and mirrors in it.
 - `scene_target` has the frame drawn into a target of the part's own, such
   as an HDR one, which it then draws to `ctx.output` in `Post`.
 - Adding a part under a name that is taken replaces that part, also
