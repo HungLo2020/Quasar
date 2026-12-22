@@ -70,22 +70,27 @@ caster geometry; these passes currently use rigid mesh/model transforms.
 Receiver shaders perform perspective division, reject points outside the map
 or behind a spot camera, and compare projected depth. Outside coverage is fully
 lit. `ShadowFilter` selects one comparison (`Hard`), a 3×3 PCF kernel or a 5×5
-kernel. Taps outside the map are lit. Visibility multiplies only the associated
+kernel. Visibility multiplies only the associated
 light's direct diffuse/specular response; ambient and emission survive.
 
 Bias controls are explicit: pipeline raster bias, normalized-depth receiver
 `bias`, world-unit `normal_bias`, and a 0..=1 shadow `strength`. Normal bias uses
 the geometric normal rather than normal-map bumps. Tune these to the scene's
 scale and projection range; excessive bias detaches shadows and insufficient
-bias causes self-shadow artifacts. There is no automatic fitting, cascade
-selection, light discovery or hidden scene ownership. Optional per-light
+bias causes self-shadow artifacts. There is no automatic fitting,
+light discovery or hidden scene ownership. Optional per-light
 frustum culling and instanced submission use the
 [submission policy](render-submission.md).
 
-Current scope is one map per directional/spot light. Point-light cube shadows,
-cascades, PCSS/contact hardening, temporal filtering, baked lighting remain future work. Conservative shadow caster culling is
-available through the optional visibility feature. The fixed directional volume can lose detail
-in a large world; callers control coverage and resolution now.
+A light may have several views: cascades of a sun, or the six faces around a
+point light. List them best first, with the same `light_index`; a receiver uses
+the first one that covers it and its filter kernel. The caller makes the
+matrices. The engine layer's [standard renderer](render-graph.md#standard-renderer)
+does this for suns and point lights by itself.
+
+PCSS/contact hardening, temporal filtering and baked lighting remain future
+work. Conservative shadow caster culling is available through the optional
+visibility feature.
 
 ## Normal-map contract
 

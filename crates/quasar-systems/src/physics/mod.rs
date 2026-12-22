@@ -6,7 +6,8 @@
 //! and 3D and in scenes, the editor and code. This module acts on them with
 //! Rapier.
 //!
-//! ```
+#![cfg_attr(feature = "physics-2d", doc = "```")]
+#![cfg_attr(not(feature = "physics-2d"), doc = "```ignore")]
 //! use quasar_components::{ComponentsPlugin, Transform};
 //! use quasar_systems::physics::{Body, Collider, Physics, PhysicsPlugin};
 //! use quasar_runtime::prelude::*;

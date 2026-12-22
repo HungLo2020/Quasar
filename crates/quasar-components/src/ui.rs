@@ -1,8 +1,7 @@
 //! What is on the screen in front of the game: menus, buttons, score,
 //! health bars.
 //!
-//! These are plain data. Quasar's own `UiPlugin` in `quasar-ui` (feature
-//! `components`) lays them out, answers the mouse and keyboard and
+//! These are plain data. Quasar's own `UiPlugin` in `quasar-systems` lays them out, answers the mouse and keyboard and
 //! registers them for scenes and the editor. The standard renderer adds the
 //! plugin and draws them.
 //!
