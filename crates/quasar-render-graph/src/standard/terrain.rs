@@ -51,7 +51,7 @@ impl TerrainDrawing {
 
 /// Draws the [`Terrain`]s of a game.
 pub(super) fn install(app: &mut App, parts: &StandardParts, root: &Path) {
-    TerrainPlugin::ensure(app);
+    app.add_plugins(TerrainPlugin);
     app.add_systems(Extract, extract_terrains.after(TerrainSystems));
     let root = root.to_owned();
     let drawing = TerrainDrawing::default();

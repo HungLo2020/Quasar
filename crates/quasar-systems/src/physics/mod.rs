@@ -201,7 +201,7 @@ impl Plugin for PhysicsPlugin {
         }
         #[cfg(feature = "tilemap")]
         {
-            crate::tilemap::TileMapPlugin::ensure(app);
+            app.add_plugins(crate::tilemap::TileMapPlugin);
             app.world_mut().add_observer(
                 |t: On<Remove<crate::tilemap::TileGrid>>, mut gone: ResMut<Gone>| {
                     gone.0.push(t.entity);
@@ -209,9 +209,9 @@ impl Plugin for PhysicsPlugin {
             );
         }
         #[cfg(feature = "water")]
-        crate::water::WaterPlugin::ensure(app);
+        app.add_plugins(crate::water::WaterPlugin);
         #[cfg(feature = "terrain")]
-        crate::terrain::TerrainPlugin::ensure(app);
+        app.add_plugins(crate::terrain::TerrainPlugin);
         let world = app.world_mut();
         world.add_observer(
             |moved: On<OriginMoved>,

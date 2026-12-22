@@ -443,25 +443,12 @@ pub struct WaterSystems;
 /// Runs [`Water`]. The 3D physics and the standard render plugin add it.
 pub struct WaterPlugin;
 
-#[derive(Resource)]
-struct Added;
-
-impl WaterPlugin {
-    /// Adds it, unless the app has it already.
-    pub fn ensure(app: &mut App) {
-        if !app.world().contains_resource::<Added>() {
-            app.add_plugins(Self);
-        }
-    }
-}
-
 impl Plugin for WaterPlugin {
     fn build(&self, app: &mut App) {
         let systems = (flow, soak).chain().in_set(WaterSystems);
         #[cfg(feature = "tilemap")]
         let systems = systems.after(crate::tilemap::TileMapSystems);
-        app.insert_resource(Added)
-            .init_resource::<Wind>()
+        app.init_resource::<Wind>()
             .add_message::<LiquidTouched>()
             .follow_origin(|now: &mut WaterNow, by| now.surface.shift(by))
             .add_systems(PreTick, systems);

@@ -253,5 +253,5 @@ pub mod prelude {
         ConsoleExt, CvarFlags, Cvars, RemoteControlPlugin, RemoteExt, ToolsPlugin,
     };
     #[cfg(feature = "world")]
-    pub use quasar_world::{Cell, LevelDesc, LevelId, StreamingSource, WorldPlugin, WorldStreams};
+    pub use quasar_world::{Cell, LevelId};
 }

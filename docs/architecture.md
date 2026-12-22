@@ -50,6 +50,39 @@ Things that only make sense with entities, such as the scene tree, `Persistent`
 or replicated components, live in the engine layer alone. Code that only a
 library user needs, such as a raw Rapier handle, stays in the library alone.
 
+### Libraries and their components
+
+A new crate, or a new component in `quasar-components`, gets a place in this table; a test in
+`quasar-workspace-checks` fails without one. "Still in the component" is work to move into the
+library, not a pattern to follow.
+
+| Library | Components that use it | Only in the library | Still in the component |
+|---|---|---|---|
+| `quasar-physics` | `Body`, `Velocity`, `Force`, `Collider`, `Touching`, `Joint`, `Character`, `CharacterState`, `Vehicle`, `VehicleState`, `Wheel`, `WheelState`, `Seat`, `Sitting` | Raw Rapier handles, snapshots | Solid blocks of a `VoxelWorld` |
+| `quasar-nav` | `Agent`, `AgentState` | Navigation meshes, flow fields | Finding where an agent fits, jumps and ladders, keeping agents apart |
+| `quasar-animation` | `Animation`, `AnimationState` | State machines, blending by a value | |
+| `quasar-audio` | `Sound`, `SoundState`, `SoundListener` | Limiter, headphone sound, random variation | |
+| `quasar-render-3d` | `Mesh`, `Material`, `Light`, `Lighting3d`, `BouncedLight`, `ReflectionProbe`, `Look`, `ShaderPack`, `Sprite`, `Text`, `Camera` | Decals, volumetric fog, thousands of copies of a prop | `Particles`: a second simulation, on the processor. `Lighting2d`, `Light2d`, `BlocksLight` |
+| `quasar-terrain` | `Terrain`, `Foliage`, `LoosePlant` | | |
+| `quasar-tilemap` | `TileMap`, `TileWorld`, `TileViewer` | | |
+| `quasar-liquid` | `InLiquid`, `Floats`; liquid tiles | Liquid in blocks | `Water`: waves and rivers |
+| `quasar-voxel`, `quasar-voxel-mesh`, `quasar-voxel-view`, `quasar-voxel-world`, `quasar-render-voxel` | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` | Smooth ground, cut edges | Some rules for light |
+| `quasar-ui` | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiTip`, `UiEffect`, `UiSlot`, `UiSlots`, `UiStacks` | Translated text, controls screen, docks, console | |
+| `quasar-replicate`, `quasar-net` | `Shared`, `Owner`, `Mine`, `Replica`, `PlayerId`, `EachPlayer`, `Elsewhere`, `SeenByOthers` | Byte streams, lockstep, lag compensation | What each player is told, and correcting one's own player |
+| `quasar-storage`, `quasar-world` | `Persistent`, `Resting`, `Rests`, `KeepsAwake` | | |
+| `quasar-assets` | Content lists, block pictures | Packs and mods for everything else | Most files are read without it |
+
+These components are the entity side itself and have no library under them: `Transform`,
+`GlobalTransform`, `WorldPosition`, `Synced`, `MovingOrigin`, `Motion`, `Level`, `InLevel`, `Kind`,
+`Turn`, `Dice`, `FollowCamera`, `ChaseCamera`, `Sky`, `DayTime`, `Weather` and `WeatherNow`.
+
+These crates are tools that code calls, with nothing to put on an entity: `quasar-app`, `quasar-config`,
+`quasar-core`, `quasar-desktop`, `quasar-diagnostics`, `quasar-document`, `quasar-frame`,
+`quasar-icons`, `quasar-input`, `quasar-jobs`, `quasar-lsp`, `quasar-math`, `quasar-memory`,
+`quasar-pictures`, `quasar-process`, `quasar-profile`, `quasar-render-2d`, `quasar-sim`,
+`quasar-spatial`, `quasar-syntax`, `quasar-terminal`, `quasar-text`, `quasar-text-view`,
+`quasar-window` and `vulkanic-gal`.
+
 ## Ownership
 
 Pong's `main.rs` selects desktop or headless execution. `lib.rs` contains only

@@ -29,7 +29,7 @@ pub struct SkyFrame(pub SkyNow);
 
 /// Draws the sky and the weather of a game.
 pub(super) fn install(app: &mut App, parts: &StandardParts, root: &Path) {
-    SkyPlugin::ensure(app);
+    app.add_plugins(SkyPlugin);
     app.add_systems(Extract, extract_sky.after(SkySystems));
     let root = root.to_owned();
     parts.add(SKY_ORDER, "sky", move |gpu| {

@@ -68,7 +68,6 @@ pub mod particles;
 pub mod physics;
 pub mod position;
 pub mod render;
-pub mod replication;
 pub mod save;
 pub mod sky;
 pub mod sound;
@@ -103,8 +102,7 @@ pub use render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Shape,
     Sprite, Text,
 };
-pub use replication::{Replicated, TrackedBy};
-pub use save::{Persistent, SavedEntity, load_entities, save_entities};
+pub use save::Persistent;
 pub use sky::{DayTime, Sky, SkyBody, SkyColors, Weather, WeatherKind, WeatherNow, Wind};
 pub use sprites::{AnimationEvent, SpriteClip, SpriteSheet};
 pub use terrain::{Foliage, FoliageQuality, LoosePlant, Terrain};
@@ -147,7 +145,6 @@ impl Plugin for ComponentsPlugin {
             .with_default::<WorldPosition>()
             .register_component::<MovingOrigin>()
             .with_default::<MovingOrigin>()
-            .register_component::<Replicated>()
             .register_component::<Persistent>()
             .register_component::<OnlyIn>()
             .register_component::<Level>()

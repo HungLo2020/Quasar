@@ -3,7 +3,7 @@ use crate::lit_group::LitGroup;
 use crate::picture_array::{Pixels, picture_array};
 use crate::{FULL_LIGHTING_WGSL, Fog, Lighting, LitCamera3D, ShadowBinding};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries, texture_2d};
-use quasar_math::{Mat4, Vec3, Vec4};
+use quasar_math::{Frustum, Mat4, Vec3};
 use quasar_terrain::{Drawn, Grounds, MAX_GROUNDS, TILE, Tile};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -389,8 +389,9 @@ impl TerrainRenderer {
 
     fn group(&self, gpu: &Gpu, view: Mat4, eye: Vec3) -> Option<(BindGroup, u32)> {
         let mut bytes: Vec<u8> = Vec::new();
+        let seen = Frustum::new(view);
         for square in &self.squares {
-            if in_view(view, square.min, square.max) {
+            if seen.sees_box(square.min, square.max) {
                 bytes.extend(square.bytes);
             }
         }
@@ -603,23 +604,3 @@ const WHITE: Pixels<'static> = Pixels {
     size: (1, 1),
     rgba: &[255; 4],
 };
-
-/// Whether a box can be seen through a view.
-pub(crate) fn in_view(view: Mat4, min: Vec3, max: Vec3) -> bool {
-    let corners: [Vec4; 8] = std::array::from_fn(|i| {
-        let pick = |bit: usize, a: f32, b: f32| if i >> bit & 1 == 0 { a } else { b };
-        let p = Vec3::new(
-            pick(0, min.x, max.x),
-            pick(1, min.y, max.y),
-            pick(2, min.z, max.z),
-        );
-        view * p.extend(1.0)
-    });
-    let outside = |f: fn(Vec4) -> f32| corners.iter().all(|c| f(*c) < 0.0);
-    !(outside(|c| c.w + c.x)
-        || outside(|c| c.w - c.x)
-        || outside(|c| c.w + c.y)
-        || outside(|c| c.w - c.y)
-        || outside(|c| c.z)
-        || outside(|c| c.w - c.z))
-}

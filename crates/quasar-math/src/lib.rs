@@ -37,6 +37,9 @@ pub use glam::{
     Vec4,
 };
 
+mod frustum;
+pub use frustum::Frustum;
+
 use std::f32::consts::{PI, TAU};
 
 /// World up axis (+Y).

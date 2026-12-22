@@ -75,15 +75,6 @@ impl SpriteSheets {
 /// it; a server that wants their events adds it too.
 pub struct SpritePlugin;
 
-impl SpritePlugin {
-    /// Adds it, unless the app has it already.
-    pub fn ensure(app: &mut App) {
-        if !app.world().contains_resource::<SpriteSheets>() {
-            app.add_plugins(Self);
-        }
-    }
-}
-
 /// The systems that choose sprites' frames, in `PostTick` and `Extract`.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SpriteSystems;

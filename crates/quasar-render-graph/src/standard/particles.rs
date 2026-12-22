@@ -35,7 +35,7 @@ pub struct ParticleFrame(pub Vec<ParticleItem>);
 
 /// Draws the [`Particles`] of a game.
 pub(super) fn install(app: &mut App, parts: &StandardParts, root: &Path) {
-    ParticlePlugin::ensure(app);
+    app.add_plugins(ParticlePlugin);
     app.add_systems(
         Extract,
         extract_particles

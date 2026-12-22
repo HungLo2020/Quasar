@@ -44,7 +44,7 @@ type River = (
 
 /// Draws the [`Water`] of a game.
 pub(super) fn install(app: &mut App, parts: &StandardParts) {
-    WaterPlugin::ensure(app);
+    app.add_plugins(WaterPlugin);
     app.add_systems(Extract, extract_water.after(SkySystems));
     parts.add(WATER_ORDER, "water", |gpu| {
         Ok(Box::new(WaterPart::new(gpu)?))

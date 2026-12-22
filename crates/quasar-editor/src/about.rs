@@ -55,10 +55,6 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("Particles", "lets out sparks, smoke or rain"),
     ("Persistent", "is saved with the world"),
     ("ReflectionProbe", "mirrors a room in what is in it"),
-    (
-        "Replicated",
-        "is sent to other players, by rules of its own",
-    ),
     ("Seat", "a place to sit"),
     ("SeenByOthers", "is hidden from the player it belongs to"),
     ("ShaderPack", "draws the scene through a shader pack"),

@@ -8,8 +8,7 @@ The game keeps its own loop (`run`) and its own storage: a 64-slot
 old streaming code. Each loop iteration runs the legacy frame and then
 one runtime frame (`App::frame`).
 
-`quasar-world` streams the same chunks around a `StreamingSource` that
-follows the player, and `streaming_matches` compares the two. That is a safe
+`Streaming` lets `quasar-world` stream the same chunks around the player, and `streaming_matches` compares the two. That is a safe
 way to move a game over: run both, compare, then drop the old code.
 
 ```sh

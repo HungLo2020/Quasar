@@ -322,15 +322,6 @@ impl ParticleFiles {
 /// Moves particles. The standard render plugin adds it.
 pub struct ParticlePlugin;
 
-impl ParticlePlugin {
-    /// Adds it, unless the app has it already.
-    pub fn ensure(app: &mut App) {
-        if !app.world().contains_resource::<ParticleFiles>() {
-            app.add_plugins(Self);
-        }
-    }
-}
-
 /// The system that moves particles, in `Extract`.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ParticleSystems;

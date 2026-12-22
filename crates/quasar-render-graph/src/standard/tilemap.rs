@@ -10,7 +10,7 @@ use quasar_components::{
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
-use quasar_math::{DMat4, DVec3, Mat4 as GMat4, Vec4};
+use quasar_math::{DMat4, DVec3, Frustum, Mat4 as GMat4, Vec3};
 use quasar_render_3d::{
     Mat4, Material, Mesh as GpuMesh, MeshFacePolicy, SurfaceRenderState3D, Vertex,
 };
@@ -41,7 +41,7 @@ pub struct TileMapFrame(pub Vec<TileMapItem>);
 
 /// Draws the [`TileMap`]s of a game.
 pub(super) fn install(app: &mut App, parts: &StandardParts, root: &Path) {
-    TileMapPlugin::ensure(app);
+    app.add_plugins(TileMapPlugin);
     app.add_systems(
         Extract,
         extract_tile_maps.after(MotionSystems).after(TileMapSystems),
@@ -140,20 +140,8 @@ fn corner_of(map: DMat4, (x, y): (i32, i32), [wide, high]: [f32; 2], moved: DVec
 
 /// Whether a box in the plane Z = 0 of `to_clip`'s space can be seen.
 fn in_view(to_clip: GMat4, min: [f32; 2], max: [f32; 2]) -> bool {
-    let corners = [
-        [min[0], min[1]],
-        [max[0], min[1]],
-        [min[0], max[1]],
-        [max[0], max[1]],
-    ]
-    .map(|[x, y]| to_clip * Vec4::new(x, y, 0.0, 1.0));
-    let outside = |f: fn(Vec4) -> f32| corners.iter().all(|c| f(*c) < 0.0);
-    !(outside(|c| c.w + c.x)
-        || outside(|c| c.w - c.x)
-        || outside(|c| c.w + c.y)
-        || outside(|c| c.w - c.y)
-        || outside(|c| c.z)
-        || outside(|c| c.w - c.z))
+    let flat = |[x, y]: [f32; 2]| Vec3::new(x, y, 0.0);
+    Frustum::new(to_clip).sees_box(flat(min), flat(max))
 }
 
 /// Where a tile is in its tileset's picture: left, top, right, bottom.

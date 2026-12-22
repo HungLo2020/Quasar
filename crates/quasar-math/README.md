@@ -23,6 +23,8 @@ helpers that follow them.
   and +Y down, matching windows and `quasar-render-2d`.
 * Angles are radians.
 
+`Frustum` tells whether a box or a ball can be seen through a camera.
+
 ```rust
 use quasar_math::{Vec3, look_at, perspective, project, Viewport};
 

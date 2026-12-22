@@ -549,7 +549,7 @@ impl VoxelRenderer {
         let mut runs = if ordered {
             self.ordered_draws(pass, &programs, origin, &mut stats)
         } else {
-            self.culled_draws(pass, &programs, origin, &frustum_planes(vp), &mut stats)
+            self.culled_draws(pass, &programs, origin, &Frustum::new(vp), &mut stats)
         };
         runs.quad_indices = pass.quad_indices;
         // Modules and pipelines for every (program, stream) drawn.
@@ -685,7 +685,7 @@ impl VoxelRenderer {
         pass: &VoxelGeometryPass,
         programs: &Programs<'_>,
         origin: DVec3,
-        planes: &[[f32; 4]; 6],
+        frustum: &Frustum,
         stats: &mut VoxelStats,
     ) -> Runs<usize> {
         let mut runs = Runs::default();
@@ -697,7 +697,7 @@ impl VoxelRenderer {
                 };
                 stats.records += 1;
                 let model = self.grid_matrix(self.instance_grid(r.instance), origin);
-                if !box_visible(planes, &model, r.min, r.max) {
+                if !frustum.sees_box_in(&model, r.min, r.max) {
                     stats.cpu_culled += 1;
                 } else if skips_facing(pass, programs.all[program].program)
                     && !faces_origin(&model, r)

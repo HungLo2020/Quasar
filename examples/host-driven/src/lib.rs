@@ -6,22 +6,18 @@
 //! old streaming code. Each loop iteration runs the legacy frame and then
 //! one runtime frame (`App::frame`).
 //!
-//! `quasar-world` streams the same chunks around a [`StreamingSource`] that
-//! follows the player; [`streaming_matches`] compares the two, as one does
+//! [`Streaming`] lets `quasar-world` stream the same chunks around the player; [`streaming_matches`] compares the two, as one does
 //! while moving a game over to the engine's streaming.
 
-use quasar_components::{ComponentsPlugin, Transform};
 use quasar_runtime::prelude::*;
-use quasar_world::{
-    Cell, LevelDesc, LevelId, Neighborhood, StreamConfig, StreamingSource, WorldPlugin,
-    WorldStreams,
-};
+use quasar_world::{Cell, Neighborhood, StreamConfig, Streamer, TicketId, TicketKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 pub const SLOTS: usize = 64;
 pub const CHUNK: f32 = 16.0;
 pub const VIEW: i32 = 2;
+const LOAD_LEVEL: u32 = 33;
 pub const FRAME: Duration = Duration::from_millis(50);
 
 /// One game entity record.
@@ -71,8 +67,7 @@ pub struct ChunkTable {
 
 /// Whether the engine streams exactly the chunks that the game has loaded.
 pub fn streaming_matches(world: &World) -> bool {
-    let streams = world.resource::<WorldStreams>();
-    let streamer = streams.streamer(OVERWORLD).expect("the level exists");
+    let streamer = &world.resource::<Streaming>().streamer;
     let streamed: BTreeSet<Cell> = streamer.resident().map(|(cell, _)| cell).collect();
     let chunks = world.resource::<ChunkTable>().chunks.keys();
     streamed == chunks.map(|(x, z)| Cell::column(*x, *z)).collect()
@@ -82,9 +77,22 @@ pub fn streaming_matches(world: &World) -> bool {
 #[derive(Resource, Debug, Default)]
 pub struct LegacyTime(pub u64);
 
-/// The ECS entity mirroring the player for engine streaming.
-#[derive(Component)]
-pub struct PlayerMirror;
+/// The engine's streaming, with a ticket where the player is.
+#[derive(Resource)]
+pub struct Streaming {
+    pub streamer: Streamer,
+    player: TicketId,
+}
+
+impl Default for Streaming {
+    fn default() -> Self {
+        let config = StreamConfig::new(Neighborhood::Columns, LOAD_LEVEL, 7);
+        let mut streamer = Streamer::new(config);
+        let start = Cell::column(0, 0);
+        let player = streamer.add_source(TicketKind::new("player"), start, VIEW as u32);
+        Self { streamer, player }
+    }
+}
 
 /// The legacy frame: the game's own update, before the runtime frame.
 pub fn legacy_frame(world: &mut World) {
@@ -144,52 +152,33 @@ pub fn legacy_frame(world: &mut World) {
     }
 }
 
-/// Copies the legacy player into the mirror's transform (the first
-/// migrated system; runs before ticks).
-fn mirror_player(ents: Res<Gentities>, mut mirror: Query<&mut Transform, With<PlayerMirror>>) {
-    let Some(p) = ents.slots[0].as_ref() else {
-        return;
-    };
-    for mut t in &mut mirror {
-        t.translation = p.origin.into();
+/// Keeps the ticket at the legacy player (the first migrated system).
+fn follow_player(ents: Res<Gentities>, clock: Res<Clock>, mut streaming: ResMut<Streaming>) {
+    let Streaming { streamer, player } = &mut *streaming;
+    if let Some(p) = ents.slots[0].as_ref() {
+        let cell = Cell::containing(p.origin.map(f64::from), CHUNK.into(), Neighborhood::Columns);
+        let level = streamer.config().source_level(VIEW as u32);
+        streamer.move_ticket(*player, cell, level);
     }
+    streamer.update(clock.tick());
 }
 
 /// Builds the runtime app the legacy loop drives.
 pub fn build_app() -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin, WorldPlugin))
+    app.init_resource::<Streaming>()
         .init_resource::<Gentities>()
         .init_resource::<ChunkTable>()
         .init_resource::<LegacyTime>()
-        .add_systems(PreTick, mirror_player);
-    let level = app.world_mut().resource_mut::<WorldStreams>().add_level(
-        LevelDesc::new("overworld", CHUNK as f64, Neighborhood::Columns),
-        StreamConfig {
-            neighborhood: Neighborhood::Columns,
-            max_level: 40,
-            load_level: 33,
-            budget: Default::default(),
-        },
-    );
+        .add_systems(PreTick, follow_player);
     app.world_mut().resource_mut::<Gentities>().spawn(Gentity {
         classname: "player".into(),
         origin: [0.0, 0.0, 0.0],
         health: 100,
         spawned_at: 0,
     });
-    app.world_mut().spawn((
-        PlayerMirror,
-        Transform::default(),
-        StreamingSource {
-            level,
-            radius: VIEW as u32,
-        },
-    ));
     app
 }
-
-pub const OVERWORLD: LevelId = LevelId(0);
 
 /// The game's own loop: legacy frame, then one runtime frame.
 pub fn run(app: &mut App, frames: u64) {

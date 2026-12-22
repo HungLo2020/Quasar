@@ -121,7 +121,7 @@ content = ["systems", "config", "quasar-config/content", "quasar-systems/content
 # `navigation`, `sound`, `tilemap`, `sprites`, `particles`, `terrain`,
 # `sky`, `water` and `game-ui`.
 systems = ["dep:quasar-systems", "components"]
-world = ["dep:quasar-world", "quasar-world/runtime", "components"]
+world = ["dep:quasar-world"]
 # Block worlds: the `VoxelWorld` component, what runs it, and with `render`
 # what draws it.
 voxel-world = ["dep:quasar-voxel-world", "quasar-voxel-world/live", "math", "world", "voxel", "systems", "quasar-systems/voxel-tools", "quasar-test?/voxel", "quasar-render-graph?/voxel", "quasar-editor?/voxel"]

@@ -498,7 +498,7 @@ impl Plugin for StandardRenderPlugin {
                 ),
             );
         app.add_plugins(quasar_systems::follow::FollowCameraPlugin);
-        quasar_systems::sprites::SpritePlugin::ensure(app);
+        app.add_plugins(quasar_systems::sprites::SpritePlugin);
         let root = app.world().resource::<AssetRoot>().0.clone();
         let models = Models::new(root.clone());
         app.insert_resource(models.clone())

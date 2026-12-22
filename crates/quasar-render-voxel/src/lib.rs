@@ -57,7 +57,7 @@ use batch::{ARGS_BYTES, Recorder, Runs, draw_args};
 use quasar_frame::{
     Gpu, GraphicsResult, RenderTarget, bind_entries, error, texture_2d, validation_scope as checked,
 };
-use quasar_math::{DMat4, DVec3, IVec3, Mat4, Vec3};
+use quasar_math::{DMat4, DVec3, Frustum, IVec3, Mat4, Vec3, Vec4};
 use quasar_render_3d::{
     ColorSpace, Light, Lighting, LightingOptions, LitCamera3D, ShadingModel, ShadowBinding,
     ToonSettings,
@@ -696,23 +696,6 @@ fn f32_bytes(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
     values.into_iter().flat_map(f32::to_ne_bytes).collect()
 }
 
-/// Six inward frustum planes `(n, d)` from a `[0, 1]`-depth matrix.
-fn frustum_planes(m: Mat4) -> [[f32; 4]; 6] {
-    let r = |i: usize| m.row(i);
-    let planes = [
-        r(3) + r(0),
-        r(3) - r(0),
-        r(3) + r(1),
-        r(3) - r(1),
-        r(2),
-        r(3) - r(2),
-    ];
-    planes.map(|p| {
-        let len = p.truncate().length().max(1e-12);
-        (p / len).to_array()
-    })
-}
-
 /// Whether any face of a face-direction group can face a camera at the
 /// origin of camera-relative space (`model`: the record's grid to camera
 /// relative). Records facing any way always can.
@@ -733,21 +716,6 @@ fn faces_origin(model: &Mat4, r: &DrawRecord) -> bool {
 /// face index plus one.
 fn facing_code(facing: Option<VoxelFace>) -> u32 {
     facing.map_or(0, |f| f.index() as u32 + 1)
-}
-
-fn box_visible(planes: &[[f32; 4]; 6], model: &Mat4, min: Vec3, max: Vec3) -> bool {
-    let corners: [Vec3; 8] = std::array::from_fn(|c| {
-        Vec3::new(
-            if c & 1 == 0 { min.x } else { max.x },
-            if c & 2 == 0 { min.y } else { max.y },
-            if c & 4 == 0 { min.z } else { max.z },
-        )
-    });
-    let world: [Vec3; 8] = corners.map(|p| model.transform_point3(p));
-    planes.iter().all(|p| {
-        let n = Vec3::new(p[0], p[1], p[2]);
-        world.iter().any(|w| n.dot(*w) + p[3] >= 0.0)
-    })
 }
 
 impl VoxelRenderer {
@@ -2293,7 +2261,7 @@ impl VoxelRenderer {
         if !vp.is_finite() {
             return Err(error("invalid voxel camera"));
         }
-        let planes = frustum_planes(vp);
+        let frustum = Frustum::new(vp);
         let mut stats = VoxelStats {
             resorted_chunks: if options.translucent {
                 self.resort(gpu, camera.position, options.translucent_order.as_deref())
@@ -2428,7 +2396,7 @@ impl VoxelRenderer {
                 {
                     let model = self.grid_matrix(self.instance_grid(r.instance), origin);
                     stats.records += 1;
-                    if box_visible(&planes, &model, r.min, r.max) {
+                    if frustum.sees_box_in(&model, r.min, r.max) {
                         direct.push((layer_index, *r));
                     } else {
                         stats.cpu_culled += 1;
@@ -2442,7 +2410,7 @@ impl VoxelRenderer {
                     continue;
                 }
                 let model = self.grid_matrix(self.instance_grid(r.instance), origin);
-                if !box_visible(&planes, &model, r.min, r.max) {
+                if !frustum.sees_box_in(&model, r.min, r.max) {
                     stats.cpu_culled += 1;
                 } else if facing_mask & (1 << layer_index) != 0 && !faces_origin(&model, r) {
                     stats.facing_culled += 1;
@@ -2493,7 +2461,7 @@ impl VoxelRenderer {
                     uploads.write(buffer, 0, cull_bytes);
                 }
             }
-            let mut plane_bytes = f32_bytes(planes.iter().flatten().copied());
+            let mut plane_bytes = f32_bytes(frustum.planes().iter().flat_map(Vec4::to_array));
             plane_bytes.extend(
                 [cull_count, 6, facing_mask, 0]
                     .iter()
@@ -2778,7 +2746,7 @@ impl VoxelRenderer {
         checked(gpu, || {
             self.frame += 1;
             let vp = (view_projection * DMat4::from_translation(origin)).as_mat4();
-            let planes = frustum_planes(vp);
+            let frustum = Frustum::new(vp);
             let mut encoder = gpu.encoder("voxel depth");
             self.write_frame(
                 gpu,
@@ -2801,7 +2769,7 @@ impl VoxelRenderer {
                 }
                 stats.records += 1;
                 let model = self.grid_matrix(grid, origin);
-                if box_visible(&planes, &model, r.min, r.max) {
+                if frustum.sees_box_in(&model, r.min, r.max) {
                     visible.push(*r);
                 } else {
                     stats.cpu_culled += 1;

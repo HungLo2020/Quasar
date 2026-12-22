@@ -2168,7 +2168,6 @@ dependencies = [
 name = "host-driven"
 version = "0.2.75"
 dependencies = [
- "quasar-components",
  "quasar-ecs",
  "quasar-runtime",
  "quasar-world",
@@ -4657,9 +4656,6 @@ version = "0.2.75"
 name = "quasar-world"
 version = "0.2.75"
 dependencies = [
- "quasar-components",
- "quasar-ecs",
- "quasar-runtime",
  "serde",
  "serde_json",
  "tempfile",

@@ -8,7 +8,6 @@ publish.workspace = true
 description = "A game that keeps its own loop and storage while driving Quasar's runtime."
 
 [dependencies]
-quasar-components.workspace = true
 quasar-ecs.workspace = true
 quasar-runtime.workspace = true
-quasar-world = { workspace = true, features = ["runtime"] }
+quasar-world.workspace = true

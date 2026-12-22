@@ -21,7 +21,7 @@ use quasar_components::{
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, bind_entries, texture_2d, validation_scope};
-use quasar_math::{Affine2, Affine3A, Mat2, Mat4, Vec2, Vec3};
+use quasar_math::{Affine2, Affine3A, Frustum, Mat2, Mat4, Vec2, Vec3};
 use quasar_runtime::{App, Extract, FrameTime};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -472,6 +472,7 @@ impl Lights2d {
             })
             .collect();
         let cells = tiles.map(|into| (&self.cells, flat(&into)));
+        let view = Frustum::new(ctx.view.view_projection);
         let mut far = Vec::new();
         let mut rows = 0;
         for (lamp, bright, place) in &frame.lights {
@@ -480,7 +481,7 @@ impl Lights2d {
             }
             let at = Vec3::from(place.translation);
             let range = lamp.range;
-            if !seen(ctx.view.view_projection, at, range) {
+            if !view.sees_box(at - range, at + range) {
                 continue;
             }
             let mut row = -1.0;
@@ -772,13 +773,6 @@ fn region(to_clip: Mat4, into: Affine3A) -> Option<Region> {
     })
 }
 
-/// Whether a light can shine on something in view.
-fn seen(to_clip: Mat4, at: Vec3, range: f32) -> bool {
-    let corners = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
-        .map(|(x, y)| to_clip * (at + Vec3::new(x, y, 0.0) * range).extend(1.0));
-    (0..2).all(|i| corners.iter().any(|c| c[i] > -c.w) && corners.iter().any(|c| c[i] < c.w))
-}
-
 impl StandardPart for Lights2d {
     fn name(&self) -> &str {
         "lights 2d"
@@ -838,7 +832,9 @@ mod tests {
         let region = region(to_clip, into).unwrap();
         assert_eq!(region.least, [40 - MARGIN, 16 - MARGIN]);
         assert_eq!(region.most, [64 + MARGIN, 32 + MARGIN]);
-        assert!(seen(to_clip, Vec3::new(125.0, -50.0, 0.0), 6.0));
-        assert!(!seen(to_clip, Vec3::new(125.0, -50.0, 0.0), 4.0));
+        let view = Frustum::new(to_clip);
+        let light = Vec3::new(125.0, -50.0, 0.0);
+        assert!(view.sees_box(light - 6.0, light + 6.0));
+        assert!(!view.sees_box(light - 4.0, light + 4.0));
     }
 }

@@ -195,19 +195,7 @@ fn store_worker_reports_write_errors_to_the_tick() {
 }
 
 #[test]
-fn levels_are_runtime_data() {
-    let mut levels = Levels::new();
-    let overworld = levels.add(LevelDesc::new("overworld", 16.0, Neighborhood::Columns));
-    let nether = levels.add(LevelDesc::new("the_nether", 16.0, Neighborhood::Columns));
-    assert_eq!(
-        levels.add(LevelDesc::new("overworld", 8.0, Neighborhood::Volume)),
-        overworld
-    );
-    assert_eq!(levels.id("the_nether"), Some(nether));
-    assert_eq!(levels.get(overworld).unwrap().cell_size, 16.0);
-    let text = serde_json::to_string(&levels).unwrap();
-    let back: Levels = serde_json::from_str(&text).unwrap();
-    assert_eq!(back, levels);
+fn a_position_is_in_a_cell() {
     assert_eq!(
         Cell::containing([-0.5, 70.0, 33.0], 16.0, Neighborhood::Columns),
         Cell::column(-1, 2)

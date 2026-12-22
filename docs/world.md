@@ -1,14 +1,14 @@
 # World model and streaming (`quasar-world`)
 
-`quasar-world` is the shared world model of the engine layer: levels
-(dimensions, maps), cells, tickets, streaming and cell persistence. The core
-needs nothing from the engine layer; feature `runtime` adds ECS streaming
-sources and a plugin. The umbrella crate exposes it as feature `world`.
+`quasar-world` is the shared world model under block worlds, tile
+worlds and saves: cells, tickets, streaming and cell persistence. It needs
+nothing from the engine layer. The umbrella crate exposes it as feature `world`.
+With components, use [`VoxelViewer`](block-worlds.md) or
+[`TileViewer`](tile-worlds.md), which load the world around them.
 
 ## Levels and cells
 
-`Levels` is a runtime registry (`LevelDesc { name, cell_size, neighborhood }`),
-ids in registration order. A `Cell` is an integer coordinate; the
+A `LevelId` numbers a level (a dimension or map) in a store. A `Cell` is an integer coordinate; the
 neighborhood decides which axes it uses:
 
 | Neighborhood | Axes | Neighbors | Typical use |
@@ -138,14 +138,3 @@ runs a `with_store` job, so `read_now(level, cell)` (a waiting write, else
 several prefetch threads read in parallel, each waiting at most for the
 one store operation running. `read_with(|store| ..)` runs any read-only
 closure the same way. Because of this, the store must be `Sync`.
-
-## Runtime integration
-
-With feature `runtime`, `WorldPlugin` adds the `WorldStreams` resource and
-runs `update_streaming` in `TickEnd`. A `StreamingSource { level, radius }`
-entity holds a ticket at the cell under its `GlobalTransform`; sources are
-processed in entity order, and removed or despawned sources drop their
-tickets. Game systems ordered after `update_streaming` read
-`WorldStreams::plan(level)`, load and unload cells, and call
-`streamer_mut(level).complete(..)`. Host-driven games call
-`WorldStreams::update(&sources)` themselves.

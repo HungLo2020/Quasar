@@ -135,7 +135,7 @@ fn files_say_what_grows_and_only_what_is_near_is_listed() {
     std::fs::write(folder.path().join("plants.json"), text).unwrap();
     let mut app = App::new();
     app.add_plugins(ComponentsPlugin);
-    TerrainPlugin::ensure(&mut app);
+    app.add_plugins(TerrainPlugin);
     app.insert_resource(AssetRoot(folder.path().to_owned()));
     let foliage = |plants: &str| Foliage {
         plants: plants.into(),

@@ -247,15 +247,6 @@ fn changed(path: &Path) -> Option<SystemTime> {
 /// Loads tile maps. The physics and standard render plugins add it.
 pub struct TileMapPlugin;
 
-impl TileMapPlugin {
-    /// Adds it, unless the app has it already.
-    pub fn ensure(app: &mut App) {
-        if !app.world().contains_resource::<TileMapFiles>() {
-            app.add_plugins(Self);
-        }
-    }
-}
-
 /// The systems that load maps and the chunks of worlds and move liquids, in
 /// `PreTick`, and
 /// maps in `Extract`.
