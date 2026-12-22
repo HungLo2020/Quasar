@@ -1,0 +1,381 @@
+//! The part `looks`: fog, bloom and colors, from the [`Look`]s in the scene.
+//!
+//! What the camera sees is one [`SceneLook`], mixed from the look for the
+//! whole scene and those of the areas it is in. The fog in it is drawn by
+//! every part as it draws its things ([`StepContext::fog`]). The rest needs
+//! an HDR target, which the frame gets only while it is needed.
+
+use super::{SceneView, StandardPart, Step, StepContext};
+use crate::runtime::Extracted;
+use crate::{FeatureContext, RenderSnapshot};
+use quasar_components::{GlobalTransform, Look, LookQuality, ToneCurve};
+use quasar_ecs::prelude::*;
+use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
+use quasar_math::{Affine3A, Vec3};
+use quasar_render_3d::{
+    BloomSettings, ColorGrade, EdgeSettings, Fog, GodRaySource, GodRays, HeightFog, Light,
+    OutputEncoding, PostChain, PostSettings, SceneLook, SceneTarget, ScreenEffects, Tonemap,
+    VignetteSettings,
+};
+
+/// The looks of this frame (in the extracted snapshot), the one that
+/// covers the others last.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LookFrame {
+    pub looks: Vec<(Look, Affine3A)>,
+    pub quality: LookQuality,
+}
+
+/// `Extract`: copies the looks into a [`LookFrame`].
+pub fn extract_looks(
+    mut out: ResMut<Extracted>,
+    quality: Option<Res<LookQuality>>,
+    looks: Query<(Entity, &Look, &GlobalTransform)>,
+) {
+    let mut all: Vec<_> = looks.iter().collect();
+    if all.is_empty() {
+        return;
+    }
+    // Areas cover the look for everywhere; among equals the first counts.
+    let everywhere = |look: &Look| look.area == [0.0; 3];
+    all.sort_by_key(|(e, look, _)| (!everywhere(look), look.priority, std::cmp::Reverse(*e)));
+    out.insert(LookFrame {
+        looks: all.into_iter().map(|(_, look, g)| (*look, g.0)).collect(),
+        quality: quality.map_or_else(LookQuality::default, |q| *q),
+    });
+}
+
+/// The look that changes nothing.
+fn nothing() -> SceneLook {
+    SceneLook {
+        ambient: [1.0; 3],
+        tonemap: Tonemap::None,
+        bloom: BloomSettings {
+            intensity: 0.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// A look in the renderer's terms, with every number made a sensible one.
+/// Its `ambient` is a factor.
+fn scene_look(look: &Look, quality: LookQuality) -> SceneLook {
+    let least = |v: f32, least: f32| if v.is_finite() { v.max(least) } else { least };
+    let rgb = |c: [f32; 3]| c.map(|v| least(v, 0.0));
+    let fog = &look.fog;
+    let height = (fog.ground > 0.0).then(|| HeightFog {
+        base: least(fog.ground_height, f32::MIN),
+        density: least(fog.ground, 0.0),
+        falloff: least(fog.ground_falloff, 0.0),
+    });
+    let distance = fog.end > 0.0;
+    let start = least(fog.start, 0.0);
+    let bloom = quality != LookQuality::Low;
+    let reach = if quality == LookQuality::Medium { 4 } else { 8 };
+    SceneLook {
+        ambient: rgb(look.ambient),
+        fog: (distance || height.is_some()).then(|| Fog {
+            color: rgb(fog.color),
+            start,
+            end: if distance {
+                least(fog.end, start + 0.01)
+            } else {
+                f32::INFINITY
+            },
+            height,
+            scattering: least(fog.glow, 0.0),
+            shafts: 0,
+        }),
+        exposure: least(look.exposure, 1e-3),
+        tonemap: match look.tone {
+            ToneCurve::None => Tonemap::None,
+            ToneCurve::Soft => Tonemap::Reinhard,
+            ToneCurve::Film => Tonemap::Aces,
+        },
+        bloom: BloomSettings {
+            enabled: true,
+            threshold: least(look.bloom_from, 0.0),
+            intensity: if bloom { least(look.bloom, 0.0) } else { 0.0 },
+            levels: look.bloom_reach.clamp(1, reach),
+            ..Default::default()
+        },
+        grade: ColorGrade {
+            saturation: least(look.saturation, 0.0),
+            contrast: least(look.contrast, 0.0),
+            gain: rgb(look.tint),
+            lift: [0.0; 3],
+        },
+        vignette: VignetteSettings {
+            strength: least(look.vignette, 0.0).min(1.0),
+            ..Default::default()
+        },
+        god_rays: (look.sun_rays > 0.0 && quality == LookQuality::High).then(|| GodRays {
+            intensity: least(look.sun_rays, 0.0),
+            ..Default::default()
+        }),
+        edges: (look.outline > 0.0 && quality != LookQuality::Low).then(|| EdgeSettings {
+            width: least(look.outline, 1.0).min(4.0),
+            color: look.outline_color.map(|v| least(v, 0.0).min(1.0)),
+            ..Default::default()
+        }),
+        ..nothing()
+    }
+}
+
+/// How much of an area's look shows at `eye`, from 0 to 1.
+fn weight(look: &Look, place: &Affine3A, eye: Vec3) -> f32 {
+    if look.area == [0.0; 3] {
+        return 1.0;
+    }
+    let (scale, turn, at) = place.to_scale_rotation_translation();
+    let half = (Vec3::from_array(look.area) * scale).abs() / 2.0;
+    let inside = turn.inverse() * (eye - at);
+    let away = (inside.abs() - half).max(Vec3::ZERO).length();
+    if away <= 0.0 {
+        1.0
+    } else if look.blend > 0.0 {
+        let t = (1.0 - away / look.blend).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    } else {
+        0.0
+    }
+}
+
+/// What the scene looks like from `eye`, or `None` when nothing changes.
+pub(super) fn look_at(snapshot: &RenderSnapshot<'_>, eye: Vec3) -> Option<SceneLook> {
+    let frame = snapshot.get::<LookFrame>()?;
+    let mut mixed = None;
+    for (look, place) in &frame.looks {
+        let part = weight(look, place, eye);
+        if part > 0.0 {
+            let look = scene_look(look, frame.quality);
+            mixed = Some(mixed.unwrap_or_else(nothing).lerp(&look, part));
+        }
+    }
+    mixed
+}
+
+/// Applies what a look does to the camera: the ambient light, and the
+/// background when it is in fog.
+pub(super) fn applied(look: Option<SceneLook>, mut view: SceneView) -> SceneView {
+    let Some(look) = look else {
+        return view;
+    };
+    for (ambient, factor) in view.ambient.iter_mut().zip(look.ambient) {
+        *ambient *= factor;
+    }
+    if let Some(fog) = look.fog.filter(|f| f.end.is_finite()) {
+        // Nothing is further away than the background. It clears up slowly
+        // while the camera leaves an area of fog.
+        let hidden = (1000.0 / fog.end).clamp(0.0, 1.0);
+        for (clear, fog) in view.clear.iter_mut().zip(fog.color) {
+            *clear += (fog - *clear) * hidden;
+        }
+    }
+    view
+}
+
+impl StepContext<'_> {
+    /// How the scene looks from the camera, or `None` without any [`Look`].
+    /// Its sun is not used: the scene's lights are in `lights`.
+    pub fn look(&self) -> Option<SceneLook> {
+        look_at(self.snapshot, self.view.eye)
+    }
+
+    /// The fog that things are drawn in. A part that draws with its own
+    /// shaders has to add it to them.
+    pub fn fog(&self) -> Option<Fog> {
+        self.look()?.fog
+    }
+}
+
+/// The settings of the pass that finishes the picture, or `None` when they
+/// would change nothing.
+fn post(look: &SceneLook) -> Option<PostSettings> {
+    let mut post = look.post_settings();
+    // The frame is linear with a look as it is without one.
+    post.output = OutputEncoding::Linear;
+    let same = post.exposure == 1.0
+        && post.tonemap == Tonemap::None
+        && post.bloom.intensity <= 0.0
+        && post.vignette.strength <= 0.0
+        && post.grade == ColorGrade::default()
+        && look.god_rays.is_none()
+        && look.edges.is_none();
+    post.bloom.enabled = post.bloom.intensity > 0.0;
+    (!same).then_some(post)
+}
+
+/// Draws the frame in HDR and finishes the picture.
+#[derive(Default)]
+pub(super) struct Looks {
+    scene: Option<SceneTarget>,
+    chain: Option<PostChain>,
+    effects: Option<ScreenEffects>,
+    /// Whether this frame is drawn into `scene`.
+    used: bool,
+}
+
+impl StandardPart for Looks {
+    fn name(&self) -> &str {
+        "looks"
+    }
+
+    fn scene_target(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<Option<RenderTarget>> {
+        let look = look_at(ctx.snapshot, super::eye_of(ctx.snapshot));
+        self.used = look.as_ref().and_then(post).is_some();
+        if !self.used {
+            self.scene = None;
+            return Ok(None);
+        }
+        let (width, height) = ctx.target.size();
+        let scene = match self.scene.take() {
+            Some(mut scene) => {
+                scene.resize(ctx.gpu, width, height)?;
+                scene
+            }
+            None => SceneTarget::new(ctx.gpu, width, height)?,
+        };
+        Ok(Some(self.scene.insert(scene).target().clone()))
+    }
+
+    fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
+        let (Step::AfterSolid | Step::Post, true) = (step, self.used) else {
+            return Ok(());
+        };
+        let (Some(look), Some(scene)) = (ctx.look(), &self.scene) else {
+            return Ok(());
+        };
+        if step == Step::AfterSolid {
+            if look.edges.is_none() && look.god_rays.is_none() {
+                return Ok(());
+            }
+            let effects = match &mut self.effects {
+                Some(effects) => effects,
+                None => self.effects.insert(ScreenEffects::new(ctx.gpu)?),
+            };
+            let camera = ctx.view.lit_camera();
+            if let Some(edges) = &look.edges {
+                ctx.submit(effects.prepare_edges(ctx.gpu, scene, camera, edges)?);
+            }
+            let sun = ctx.lights.iter().find_map(|l| match l {
+                Light::Directional {
+                    direction,
+                    color,
+                    intensity,
+                } => Some((*direction, *color, *intensity)),
+                _ => None,
+            });
+            if let (Some(rays), Some((direction, color, intensity))) = (look.god_rays, sun) {
+                let rays = GodRays {
+                    source: GodRaySource::Direction(direction),
+                    color,
+                    intensity: rays.intensity * intensity,
+                    ..rays
+                };
+                ctx.submit(effects.prepare_god_rays(ctx.gpu, scene, camera, &rays)?);
+            }
+            return Ok(());
+        }
+        let Some(settings) = post(&look) else {
+            return Ok(());
+        };
+        let chain = match &mut self.chain {
+            Some(chain) => chain,
+            None => self.chain.insert(PostChain::new(ctx.gpu)?),
+        };
+        ctx.submit(chain.prepare_scene(ctx.gpu, scene, ctx.output, &settings)?);
+        ctx.count(1, 0);
+        Ok(())
+    }
+
+    fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        self.scene = None;
+        if let Some(chain) = &mut self.chain {
+            chain.release(gpu)?;
+        }
+        if let Some(effects) = &mut self.effects {
+            effects.release(gpu)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_look_changes_nothing() {
+        for quality in [LookQuality::Low, LookQuality::Medium, LookQuality::High] {
+            let look = scene_look(&Look::default(), quality);
+            assert!(look.fog.is_none());
+            assert_eq!(look.ambient, [1.0; 3]);
+            assert!(post(&look).is_none());
+        }
+    }
+
+    #[test]
+    fn odd_numbers_still_make_valid_settings() {
+        let look = Look {
+            exposure: -1.0,
+            bloom: f32::INFINITY,
+            bloom_from: f32::NAN,
+            bloom_reach: 99,
+            saturation: -3.0,
+            tint: [f32::NAN; 3],
+            vignette: 7.0,
+            fog: quasar_components::Fog {
+                start: 50.0,
+                end: 10.0,
+                ground: 0.1,
+                ground_height: f32::NAN,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let look = scene_look(&look, LookQuality::High);
+        let settings = post(&look).unwrap();
+        assert!(settings.validate().is_ok(), "{settings:?}");
+        let fog = look.fog.unwrap();
+        assert!(fog.end > fog.start);
+    }
+
+    #[test]
+    fn quality_leaves_out_what_costs_most() {
+        let look = Look {
+            bloom: 0.5,
+            sun_rays: 1.0,
+            outline: 2.0,
+            saturation: 0.5,
+            ..Default::default()
+        };
+        let low = scene_look(&look, LookQuality::Low);
+        assert!(low.bloom.intensity == 0.0 && low.god_rays.is_none() && low.edges.is_none());
+        assert_eq!(low.grade.saturation, 0.5);
+        let medium = scene_look(&look, LookQuality::Medium);
+        assert!(medium.bloom.intensity > 0.0 && medium.god_rays.is_none());
+        assert!(scene_look(&look, LookQuality::High).god_rays.is_some());
+    }
+
+    #[test]
+    fn areas_blend_as_the_camera_comes_near() {
+        let look = Look {
+            area: [4.0, 2.0, 2.0],
+            blend: 2.0,
+            ..Default::default()
+        };
+        // Turned a quarter: long along Y.
+        let place = Affine3A::from_scale_rotation_translation(
+            Vec3::ONE,
+            quasar_math::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            Vec3::new(10.0, 0.0, 0.0),
+        );
+        let at = |x: f32, y: f32| weight(&look, &place, Vec3::new(x, y, 0.0));
+        assert_eq!(at(10.0, 1.9), 1.0);
+        assert_eq!(at(10.9, 0.0), 1.0);
+        assert!((at(12.0, 0.0) - 0.5).abs() < 1e-3);
+        assert_eq!(at(13.1, 0.0), 0.0);
+    }
+}

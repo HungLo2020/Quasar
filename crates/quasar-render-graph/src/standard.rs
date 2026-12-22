@@ -34,6 +34,7 @@ use quasar_render_3d::{Attenuation, LightCookie, Mat4};
 use quasar_runtime::{App, Extract, Frame, Plugin, WindowSize};
 use std::sync::Arc;
 
+mod looks;
 mod models;
 mod objects;
 mod particles;
@@ -42,6 +43,7 @@ mod steps;
 mod tilemap;
 mod ui;
 
+pub use looks::{LookFrame, extract_looks};
 pub use models::{Models, SceneModel};
 pub use particles::{ParticleFrame, ParticleItem, extract_particles};
 pub use steps::{
@@ -244,6 +246,9 @@ const MAX_LIGHTS: usize = 32;
 /// Where Quasar's `objects` part is among the [`StandardParts`].
 pub const OBJECTS_ORDER: i32 = 0;
 
+/// Where Quasar's `looks` part is among the [`StandardParts`].
+pub const LOOKS_ORDER: i32 = 100;
+
 /// Draws the built-in components: registers them (through
 /// `ComponentsPlugin`), extracts them every frame and inserts a
 /// [`RenderSetup`] with [`StandardFeature`] at order 0.
@@ -286,6 +291,7 @@ impl Plugin for StandardRenderPlugin {
                         .after(MotionSystems)
                         .after(quasar_systems::tilemap::TileMapSystems),
                     extract_particles.after(quasar_systems::particles::ParticleSystems),
+                    extract_looks,
                     extract_ui,
                 ),
             );
@@ -303,6 +309,9 @@ impl Plugin for StandardRenderPlugin {
         });
         // Of what is equally far on one layer, sprites are in front of tiles
         // and particles in front of both.
+        parts.add(LOOKS_ORDER, "looks", |_| {
+            Ok(Box::new(looks::Looks::default()))
+        });
         let assets = root.clone();
         parts.add(OBJECTS_ORDER - 10, "tile maps", move |gpu| {
             Ok(Box::new(tilemap::TileMaps::new(gpu, assets.clone())?))
@@ -344,7 +353,21 @@ fn projection(p: Projection, aspect: f32) -> GMat4 {
     .map_or(GMat4::IDENTITY, Mat4::to_glam)
 }
 
+/// Where the frame is seen from.
+fn eye_of(snapshot: &crate::RenderSnapshot<'_>) -> Vec3 {
+    camera_view(snapshot, snapshot.get(), 1.0).eye
+}
+
 fn view_of(
+    snapshot: &crate::RenderSnapshot<'_>,
+    frame: Option<&StandardFrame>,
+    aspect: f32,
+) -> SceneView {
+    let view = camera_view(snapshot, frame, aspect);
+    looks::applied(looks::look_at(snapshot, view.eye), view)
+}
+
+fn camera_view(
     snapshot: &crate::RenderSnapshot<'_>,
     frame: Option<&StandardFrame>,
     aspect: f32,

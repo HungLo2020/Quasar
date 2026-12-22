@@ -1,0 +1,136 @@
+//! The mood of a scene or of a part of it.
+use crate::Transform;
+use quasar_ecs::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// How bright colors are fit to the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToneCurve {
+    /// As they are; what is too bright turns white.
+    #[default]
+    None,
+    /// Bright things keep their color; the picture gets a little flatter.
+    Soft,
+    /// Like film: more contrast, and highlights that fade to white.
+    Film,
+}
+
+/// Fog, bloom and colors for the whole scene, or for the box
+/// [`area`](Self::area) around the entity: a cave, a poisoned swamp. The
+/// camera blends into an area's look as it goes in and out.
+///
+/// The default changes nothing. A scene without any look is drawn just as
+/// if this did not exist, and costs nothing extra.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
+#[serde(default)]
+pub struct Look {
+    /// The size of the box it is for, turned with the entity. All zero is
+    /// everywhere.
+    pub area: [f32; 3],
+    /// How far outside its area it begins to show.
+    pub blend: f32,
+    /// Where several overlap, the highest covers the others.
+    pub priority: i32,
+    /// How bright the picture is: 2 is twice as bright.
+    pub exposure: f32,
+    pub tone: ToneCurve,
+    /// How strongly bright things glow; 0.5 is a lot.
+    pub bloom: f32,
+    /// How bright something must be to glow. White paper in the sun is 1.
+    pub bloom_from: f32,
+    /// How far the glow reaches, from 1 to 8; each step doubles it.
+    pub bloom_reach: u32,
+    /// 0 is black and white, 1 changes nothing.
+    pub saturation: f32,
+    /// 1 changes nothing.
+    pub contrast: f32,
+    /// What the picture's red, green and blue are multiplied with.
+    pub tint: [f32; 3],
+    /// How dark the corners are, from 0 to 1.
+    pub vignette: f32,
+    /// What the camera's ambient light is multiplied with.
+    pub ambient: [f32; 3],
+    pub fog: Fog,
+    /// How strongly the first directional light shines past what is in
+    /// front of the open sky.
+    pub sun_rays: f32,
+    /// How many pixels thick lines around things are, up to 4; 0 is none.
+    pub outline: f32,
+    pub outline_color: [f32; 4],
+}
+
+/// The fog of a [`Look`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fog {
+    pub color: [f32; 3],
+    /// How far from the camera it begins.
+    pub start: f32,
+    /// How far from the camera it hides everything, also the background; 0
+    /// is no such fog.
+    pub end: f32,
+    /// How thick fog on the ground is, for each unit one looks through it:
+    /// 0.05 is a mist.
+    pub ground: f32,
+    /// The height the ground fog lies at.
+    pub ground_height: f32,
+    /// How quickly it thins out above that: 0.5 hugs the ground, 0.02
+    /// fills a valley.
+    pub ground_falloff: f32,
+    /// How strongly lights shine in it; 1 is natural.
+    pub glow: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            area: [0.0; 3],
+            blend: 2.0,
+            priority: 0,
+            exposure: 1.0,
+            tone: ToneCurve::None,
+            bloom: 0.0,
+            bloom_from: 1.0,
+            bloom_reach: 5,
+            saturation: 1.0,
+            contrast: 1.0,
+            tint: [1.0; 3],
+            vignette: 0.0,
+            ambient: [1.0; 3],
+            fog: Fog::default(),
+            sun_rays: 0.0,
+            outline: 0.0,
+            outline_color: [0.02, 0.015, 0.01, 1.0],
+        }
+    }
+}
+
+impl Default for Fog {
+    fn default() -> Self {
+        Self {
+            color: [0.6, 0.65, 0.7],
+            start: 0.0,
+            end: 0.0,
+            ground: 0.0,
+            ground_height: 0.0,
+            ground_falloff: 0.3,
+            glow: 0.0,
+        }
+    }
+}
+
+/// How much of the [`Look`]s is drawn (a resource), for slower computers.
+/// A game's settings screen can offer it.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LookQuality {
+    /// Fog and colors, which cost next to nothing. No bloom, sun rays or
+    /// outlines.
+    Low,
+    /// Everything but sun rays, and bloom that reaches less far.
+    Medium,
+    #[default]
+    High,
+}

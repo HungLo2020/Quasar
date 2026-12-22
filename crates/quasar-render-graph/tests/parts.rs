@@ -180,7 +180,7 @@ fn a_games_own_drawing_shares_the_depth_and_runs_every_step() {
     });
     assert_eq!(
         parts.names(),
-        ["tile maps", "objects", "particles", "cubes"]
+        ["tile maps", "objects", "particles", "cubes", "looks"]
     );
     // The game's cube is larger and behind Quasar's: around it.
     let picture = screenshot(&mut app, SIZE).unwrap();

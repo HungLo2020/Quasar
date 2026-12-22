@@ -6,9 +6,9 @@ use quasar_components::render::Shape;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4 as GMat4, Vec3};
 use quasar_render_3d::{
-    LitMaterial, MAX_INSTANCES, Mat4, Material, Mesh as GpuMesh, MeshData, MeshFacePolicy,
-    PassOptions, ShadingModel, ShadowCaster, SkinnedCrowd, SkinningPass, SubmissionConfig,
-    SurfaceDraw3D, SurfaceMaterial, SurfaceRenderState3D, UploadedModel,
+    BlendMode, LitMaterial, MAX_INSTANCES, Mat4, Material, Mesh as GpuMesh, MeshData,
+    MeshFacePolicy, PassOptions, ShadingModel, ShadowCaster, SkinnedCrowd, SkinningPass,
+    SubmissionConfig, SurfaceDraw3D, SurfaceMaterial, SurfaceRenderState3D, UploadedModel,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -666,7 +666,8 @@ impl Objects {
     }
 }
 
-/// Draws `draws` over what is in the frame's target.
+/// Draws `draws` over what is in the frame's target. They are all light
+/// ([`BlendMode::Additive`]) or none is.
 pub(super) fn draw(
     surface: &mut SurfaceRenderState3D,
     draws: &[SurfaceDraw3D<'_>],
@@ -675,6 +676,15 @@ pub(super) fn draw(
     if draws.is_empty() {
         return Ok(());
     }
+    let mut fog = ctx.fog();
+    if let Some(fog) = &mut fog
+        && draws[0].material.blend == Some(BlendMode::Additive)
+    {
+        // Fog hides light; it doesn't add its own to it.
+        fog.color = [0.0; 3];
+        fog.scattering = 0.0;
+    }
+    surface.set_fog(fog)?;
     let prepared = surface.prepare(
         ctx.gpu,
         ctx.target,

@@ -22,6 +22,8 @@
 //!   `UiButton` and others), run by the UI plugin in `quasar-ui`.
 //! * [`tilemap`]: maps made of tiles (`TileMap`), loaded and made solid by
 //!   `quasar-systems`.
+//! * [`look`]: fog, bloom and colors (`Look`), drawn by the standard render
+//!   plugin.
 //! * [`navigation`]: what finds its own way (`Agent`), moved by
 //!   `quasar-systems`.
 //! * [`particles`]: smoke, sparks and rain (`Particles`), simulated by
@@ -32,6 +34,7 @@
 //! and section updates.
 
 pub mod assets;
+pub mod look;
 pub mod motion;
 pub mod navigation;
 pub mod particles;
@@ -46,6 +49,7 @@ pub mod transform;
 pub mod ui;
 
 pub use assets::AssetRoot;
+pub use look::{Fog, Look, LookQuality, ToneCurve};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
 pub use particles::{ParticleEffect, Particles};
@@ -105,6 +109,12 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Sprite>()
             .register_component::<TileMap>()
             .with_default::<TileMap>()
+            .register_component::<Particles>()
+            .with_default::<Particles>()
+            .register_component::<Look>()
+            .with_default::<Look>()
+            .register_resource::<LookQuality>()
+            .with_default::<LookQuality>()
             .register_component::<Light>()
             .with_default::<Light>()
             .register_component::<Text>()

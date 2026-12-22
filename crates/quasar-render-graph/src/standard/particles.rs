@@ -228,8 +228,12 @@ impl StandardPart for ParticlePart {
         items: &[usize],
         ctx: &mut StepContext<'_>,
     ) -> GraphicsResult<()> {
-        let draws: Vec<_> = items.iter().map(|&i| self.effects[i].1.draw()).collect();
-        draw(&mut self.surface, &draws, ctx)
+        let glows = |i: &usize| self.effects[*i].1.material.blend.is_some();
+        for run in items.chunk_by(|a, b| glows(a) == glows(b)) {
+            let draws: Vec<_> = run.iter().map(|&i| self.effects[i].1.draw()).collect();
+            draw(&mut self.surface, &draws, ctx)?;
+        }
+        Ok(())
     }
 
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
