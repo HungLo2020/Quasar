@@ -1,11 +1,11 @@
 //! Independent Quasar audio: decoding, deterministic mixing, buses, scheduling,
-//! spatialization, procedural sources, offline PCM/WAV output and an optional
-//! native output.
+//! spatialization, procedural sources, offline PCM/WAV output and real-time
+//! output.
 //!
 //! The crate has no dependency on the renderers, windowing, VulkanicGAL, an ECS,
 //! a scene graph, Basalt, or an application loop. `Mixer` is deterministic and
-//! device-free; `AudioEngine` is the optional real-time output through the
-//! system's sound server or CPAL.
+//! device-free; `AudioEngine` plays in real time through the system's sound
+//! server or CPAL (feature `native`), or silently without a device.
 //!
 //! ## Time model
 //!
@@ -27,12 +27,11 @@
 #![warn(missing_docs)]
 
 mod decode;
+mod engine;
 mod error;
 mod hrtf;
 mod layout;
 mod mixer;
-#[cfg(feature = "native")]
-mod native;
 mod offline;
 #[cfg(feature = "settings")]
 mod settings;
@@ -42,6 +41,7 @@ mod stream;
 pub use decode::{
     AudioFormat, Clip, MAX_CHANNELS, MAX_DECODED_BYTES, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE,
 };
+pub use engine::{AudioBackend, AudioEngine, DeviceInfo, EngineConfig, EngineDiagnostics};
 pub use error::{AudioError, AudioResult};
 pub use hrtf::{Hrtf, HrtfResponse, HrtfSet};
 pub use layout::{ChannelLayout, MAX_OUTPUT_CHANNELS};
@@ -50,8 +50,6 @@ pub use mixer::{
     MIX_BLOCK_FRAMES, Mixer, MixerConfig, MixerDiagnostics, PlaybackConfig, ProceduralSource,
     Resampler, SoundSource, Variation, VoiceGroup, VoiceHandle, VoicePolicy, VoiceStatus,
 };
-#[cfg(feature = "native")]
-pub use native::{AudioBackend, AudioEngine, DeviceInfo, EngineConfig, EngineDiagnostics};
 pub use offline::OfflineRenderer;
 #[cfg(feature = "settings")]
 pub use settings::{AudioSettings, BusSettings, SCHEMA_VERSION};
