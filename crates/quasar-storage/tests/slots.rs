@@ -98,3 +98,47 @@ fn files_go_on_in_the_next_copy() {
     let saved = slots.newest("b").unwrap().unwrap();
     assert_eq!(fs::read(saved.path.join("land/1.json")).unwrap(), b"hills");
 }
+
+/// A slot can be a folder that the game keeps other files in.
+#[test]
+fn files_of_the_game_stay() {
+    let (_folder, slots) = slots();
+    let world = slots.root().join("world");
+    let own = ["level.dat", "12/a", "000001/a", "000003/a", ".deleted-it/a"];
+    for file in own {
+        let file = world.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "mine").unwrap();
+    }
+    let all_there = || own.iter().all(|f| world.join(f).exists());
+    assert_eq!(slots.newest("world").unwrap(), None);
+    for text in ["one", "two", "three"] {
+        save(&slots, "world", "World", text, 1);
+        assert!(all_there());
+    }
+    assert_eq!(text(&slots, "world"), "three");
+
+    // Neither is a save, but both are from here.
+    let mut half = slots.begin("world", None).unwrap();
+    half.write("world.json", b"half").unwrap();
+    std::mem::forget(half);
+    fs::create_dir(world.join(".deleted-000002")).unwrap();
+    slots.delete("world").unwrap();
+    assert!(all_there());
+    assert_eq!(fs::read_dir(&world).unwrap().count(), own.len());
+    assert!(slots.list().unwrap().is_empty());
+    assert!(slots.delete("nothing").is_err());
+
+    save(&slots, "alone", "Alone", "one", 1);
+    slots.delete("alone").unwrap();
+    assert!(!slots.root().join("alone").exists());
+}
+
+#[test]
+fn a_format_cannot_write_over_the_files_that_make_a_save() {
+    let (_folder, slots) = slots();
+    let mut copy = slots.begin("a", None).unwrap();
+    for file in ["save.json", "Save.json", "unfinished"] {
+        assert!(copy.write(file, b"{}").is_err(), "{file}");
+    }
+}

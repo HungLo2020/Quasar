@@ -329,6 +329,41 @@ fn autosave_copies_and_a_damaged_save() {
     assert!(save_now(app.world_mut()).is_err());
 }
 
+/// Two worlds that the game keeps in folders of its own, each with its saves
+/// in a folder inside.
+#[test]
+fn the_game_chooses_the_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = game(SavesPlugin::new(folder.path().join("unused")));
+    let health = |app: &mut App| {
+        let world = app.world_mut();
+        world.query::<&Health>().single(world).unwrap().0
+    };
+    let it = app.world_mut().spawn((Persistent, Health(1))).id();
+    for (world, now) in [("north", 1), ("south", 2)] {
+        let world = folder.path().join(world);
+        std::fs::create_dir(&world).unwrap();
+        std::fs::write(world.join("map.dat"), "the game's own").unwrap();
+        app.world_mut().get_mut::<Health>(it).unwrap().0 = now;
+        saves(&mut app).set_folder(&world);
+        assert_eq!(saves(&mut app).slot(), None);
+        saves(&mut app).start("things", "Things");
+        save_now(app.world_mut()).unwrap();
+        assert!(world.join("things/000001/world.json").exists());
+    }
+    for (world, was) in [("north", 1), ("south", 2)] {
+        let world = folder.path().join(world);
+        saves(&mut app).set_folder(&world);
+        assert_eq!(saves(&mut app).list().len(), 1);
+        load_now(app.world_mut(), "things").unwrap();
+        assert_eq!(health(&mut app), was);
+        saves(&mut app).leave();
+        saves(&mut app).slots().delete("things").unwrap();
+        assert_eq!(std::fs::read_dir(&world).unwrap().count(), 1);
+    }
+    assert!(!folder.path().join("unused").exists());
+}
+
 /// Quitting right after asking for a save, which is still being written.
 #[test]
 fn quitting_waits_for_the_save() {

@@ -195,6 +195,25 @@ complete. If the computer goes off in the middle, the one before is still
 there, and `load` takes it by itself. Files that didn't change are shared
 between them.
 
+**Where saves go is up to your game.** `paths.save` is only the usual place. If each
+world has a folder of its own, choose it when the player picks the world:
+
+```rust
+saves.set_folder("worlds/north");    // leaves the game that is played
+saves.start("things", "North");      // worlds/north/things/000001/
+```
+
+Your own files can be in there too, even inside the slot. Quasar changes and
+deletes only the numbered folders that it made, so `slots().delete("things")` leaves
+yours alone. Don't keep anything inside a numbered folder: it goes when that save does.
+
+| You choose | Quasar keeps |
+| --- | --- |
+| The folder, the slot, and with a [format](exact-games.md#a-save-format) the name and bytes of every file in a save | A new numbered folder for each save, with its `save.json` and `picture.png` |
+
+The numbered folder is what makes a save all or nothing. It covers only what Quasar
+saves: files that your game writes beside it can be older or newer than the save after a crash.
+
 **When your components change.** A new field takes its `#[serde(default)]`, and
 components that are gone are left out. For anything else, count up a version
 and say how to bring old entities along:

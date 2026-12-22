@@ -15,6 +15,10 @@
 //! that is stopped in the middle of a save still has the one before. Files
 //! that did not change are shared between copies and take no time or space.
 //!
+//! Where the slots are is up to the game. They can stand among files of its
+//! own, also inside a slot: only the numbered folders that were made here are
+//! ever changed or deleted.
+//!
 //! ```
 //! use quasar_storage::slots::{SaveInfo, Slots};
 //!
@@ -40,6 +44,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The file that makes a copy whole.
 const INFO: &str = "save.json";
+/// The file that a copy has until it is whole. Without one of the two, a
+/// folder is not from here.
+const UNFINISHED: &str = "unfinished";
+/// What a copy is called while it is being deleted, before its number.
+const DELETED: &str = ".deleted-";
 /// The picture of a save, if it has one.
 pub const PICTURE: &str = "picture.png";
 
@@ -213,14 +222,16 @@ impl Slots {
         let copy = numbers(&folder)?.last().map_or(1, |n| n + 1);
         let path = folder.join(folder_of(copy));
         fs::create_dir(&path)?;
-        Ok(NewCopy {
+        let new = NewCopy {
             folder,
             path,
             copy,
             base: base.map(Path::to_owned),
             files: BTreeMap::new(),
             finished: false,
-        })
+        };
+        File::create_new(new.path.join(UNFINISHED))?;
+        Ok(new)
     }
 
     /// Copies the newest save of `from` to the slot `to`, which must be
@@ -244,16 +255,22 @@ impl Slots {
         Ok(())
     }
 
-    /// Deletes a slot with all its copies.
+    /// Deletes all copies in a slot, and its folder if nothing else is in
+    /// it. Files of the game's own beside the copies stay.
     pub fn delete(&self, slot: &str) -> io::Result<()> {
         let folder = self.folder(slot)?;
-        // First out of sight, all at once: half of it must not stay a save.
-        let mut gone = self.root.join(format!(".deleted-{slot}"));
-        while gone.exists() {
-            gone.as_mut_os_string().push("-");
+        // The newest goes last: stopped in between, no older one takes its
+        // place.
+        for copy in numbers(&folder)? {
+            if is_from_here(&folder.join(folder_of(copy))) {
+                delete_copy(&folder, copy)?;
+            }
         }
-        fs::rename(folder, &gone)?;
-        fs::remove_dir_all(gone)
+        sweep(&folder)?;
+        match fs::remove_dir(&folder) {
+            Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+            result => result,
+        }
     }
 }
 
@@ -278,12 +295,41 @@ fn names(folder: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-/// The numbers of all copies in a slot, whole or not, in order.
+fn is_from_here(copy: &Path) -> bool {
+    copy.join(INFO).is_file() || copy.join(UNFINISHED).is_file()
+}
+
+/// Deletes a copy: first out of sight, all at once, so that no half of it
+/// stays.
+fn delete_copy(folder: &Path, copy: u32) -> io::Result<()> {
+    let name = folder_of(copy);
+    let gone = folder.join(format!("{DELETED}{name}"));
+    if gone.exists() {
+        fs::remove_dir_all(&gone)?;
+    }
+    fs::rename(folder.join(name), &gone)?;
+    fs::remove_dir_all(gone)
+}
+
+/// Finishes deleting what a stopped program left.
+fn sweep(folder: &Path) -> io::Result<()> {
+    for name in names(folder)? {
+        if name.strip_prefix(DELETED).and_then(number).is_some() {
+            fs::remove_dir_all(folder.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// The number of the copy whose folder has this name.
+fn number(name: &str) -> Option<u32> {
+    name.parse().ok().filter(|n| folder_of(*n) == name)
+}
+
+/// The numbers of all folders in a slot that are called like copies, whole
+/// or not, in order.
 fn numbers(folder: &Path) -> io::Result<Vec<u32>> {
-    let mut numbers: Vec<u32> = names(folder)?
-        .iter()
-        .filter_map(|n| n.parse().ok())
-        .collect();
+    let mut numbers: Vec<u32> = names(folder)?.iter().filter_map(|n| number(n)).collect();
     numbers.sort_unstable();
     Ok(numbers)
 }
@@ -305,6 +351,12 @@ impl NewCopy {
         let mut parts = Path::new(file).components();
         if file.is_empty() || !parts.all(|c| matches!(c, Component::Normal(_))) {
             return Err(wrong(format!("\"{file}\" can't be a file of a save")));
+        }
+        if [INFO, UNFINISHED]
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(file))
+        {
+            return Err(wrong(format!("a save has a \"{file}\" of its own")));
         }
         let path = self.path.join(file);
         fs::create_dir_all(path.parent().expect("it is in a folder"))?;
@@ -352,6 +404,7 @@ impl NewCopy {
         sync_folder(&self.path);
         crate::write_json(&self.path.join(INFO), &info)?;
         self.finished = true;
+        fs::remove_file(self.path.join(UNFINISHED))?;
         sync_folder(&self.path);
         sync_folder(&self.folder);
         let mut whole = 1;
@@ -365,11 +418,12 @@ impl NewCopy {
                 if whole <= keep || self.base.as_deref() == Some(&path) {
                     continue;
                 }
-                // Not a save any more, whatever happens to the rest.
-                fs::remove_file(path.join(INFO))?;
             }
-            fs::remove_dir_all(path)?;
+            if is_from_here(&path) {
+                delete_copy(&self.folder, number)?;
+            }
         }
+        sweep(&self.folder)?;
         Ok(self.path.clone())
     }
 }

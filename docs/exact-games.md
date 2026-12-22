@@ -58,7 +58,8 @@ SavesPlugin::new("saves").with_format(OldFiles)
 ```
 
 `file` and `part` give the files other names. The other two, `write` and `read`, get
-everything else as text. Slots, older copies, `save.json` and the picture stay Quasar's: they are
+everything else as text. The game also chooses the
+[folder](whole-games.md#saved-games). Older copies, `save.json` and the picture stay Quasar's: they are
 what makes sure that a half-written save never replaces a good one.
 
 ### A network format

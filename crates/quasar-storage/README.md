@@ -8,8 +8,8 @@ program, atomic JSON persistence, and safe saving of the user's files.
 - `ProgramPaths::discover("notes")`: where an installed desktop program keeps
   its settings (`config`), files (`data`), remembered state (`state`) and
   `cache`: the XDG folders on Linux, `Library` on macOS, `AppData` on Windows.
-- `slots`: save slots, folders that keep the last few copies of a saved game
-  each and never half of one. `quasar-systems` saves whole games in them.
+- `slots`: save slots, folders in a place of your choice. They keep the last few copies of a saved game
+  and never half of one. `quasar-systems` saves whole games in them.
 - `read_json` and `write_json` for either.
 - `save_file` saves a document that belongs to the user. A failed save leaves the
   old contents, permissions and links stay, and a change by another program is

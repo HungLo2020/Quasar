@@ -137,7 +137,8 @@ pub struct SavesPlugin {
 }
 
 impl SavesPlugin {
-    /// Slots are folders in `folder`, such as `GamePaths::save`.
+    /// Slots are folders in `folder`, such as `GamePaths::save`. The game can
+    /// choose another while it runs: [`Saves::set_folder`].
     pub fn new(folder: impl Into<PathBuf>) -> Self {
         Self {
             folder: folder.into(),
@@ -496,6 +497,16 @@ impl Saves {
     /// that is played alone: [`leave`](Self::leave) it first.
     pub fn slots(&self) -> &Slots {
         &self.slots
+    }
+
+    /// Saves and loads in another folder from now on, for a game that keeps
+    /// its saves in a place of its own: beside its other files of the world
+    /// that the player picked. [Leaves](Self::leave) the game that is
+    /// played; [`start`](Self::start) or [`load`](Self::load) one after
+    /// this.
+    pub fn set_folder(&mut self, folder: impl Into<PathBuf>) {
+        self.leave();
+        self.slots = Slots::new(folder);
     }
 
     /// The newest save of every slot, the last saved first: for a menu.
