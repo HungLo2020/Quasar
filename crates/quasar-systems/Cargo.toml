@@ -94,6 +94,7 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
+quasar-input.workspace = true
 quasar-reflect = { workspace = true, features = ["tools"] }
 hound = "3.5"
 serde_json.workspace = true

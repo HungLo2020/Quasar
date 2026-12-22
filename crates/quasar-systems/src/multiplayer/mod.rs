@@ -7,6 +7,7 @@
 //! ```
 //! use quasar_systems::multiplayer::*;
 //! use quasar_components::{ComponentsPlugin, Transform};
+//! use quasar_input::Key;
 //! use quasar_math::Vec3;
 //! use quasar_runtime::prelude::*;
 //! use serde::{Deserialize, Serialize};

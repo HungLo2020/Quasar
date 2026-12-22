@@ -373,7 +373,11 @@ pub(super) fn take(world: &mut World, player: PlayerId, name: &str) {
 
 /// What all who play and those who left have now, for a saved game.
 pub(crate) fn for_save(world: &mut World) -> Remembered {
-    let mut all = world.resource::<Remembered>().clone();
+    // A game that only one can play has none.
+    let mut all = world
+        .get_resource::<Remembered>()
+        .cloned()
+        .unwrap_or_default();
     let mut here = world.query_filtered::<(Entity, &Guest), Allow<Resting>>();
     let here: Vec<(Entity, Guest)> = here.iter(world).map(|(e, g)| (e, g.clone())).collect();
     for (entity, guest) in here {
