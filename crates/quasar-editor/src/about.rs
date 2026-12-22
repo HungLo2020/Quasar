@@ -12,6 +12,10 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("Animation", "plays a clip of the model or sprite sheet"),
     ("BlocksLight", "throws shadows in 2D light"),
     ("Body", "moves and falls by physics"),
+    (
+        "BouncedLight",
+        "light from walls and floors onto what is beside them",
+    ),
     ("Camera", "a view into the world"),
     (
         "Character",
@@ -26,6 +30,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("Factory", "runs the machines of its level"),
     ("Floats", "swims or sinks in water"),
     ("Foliage", "grass, trees and stones on terrain"),
+    ("FollowCamera", "a 2D camera comes after what it is in"),
     ("Force", "pushes a body all the time"),
     ("GameUuid", "an identity that no other object has"),
     ("InFactory", "which machine of the factory it is"),
@@ -55,6 +60,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("Particles", "lets out sparks, smoke or rain"),
     ("Persistent", "is saved with the world"),
     ("Piece", "a part of something the player builds"),
+    ("ReflectionProbe", "mirrors a room in what is in it"),
     (
         "Replicated",
         "is sent to other players, by rules of its own",

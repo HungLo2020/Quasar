@@ -224,13 +224,26 @@ impl Editor {
         let parts = self.shapes().of(self.assets_root(), &node, &around);
         let low = crate::shapes::bounds(&parts).map_or(0.0, |(low, _)| low[1]);
         let components = kinds::placed(kind.components(), at.unwrap_or_default(), low);
-        node.components = components
-            .into_iter()
-            .map(|(name, value)| {
+        let complete = |components: serde_json::Map<String, Value>| {
+            let all = components.into_iter();
+            all.map(|(name, value)| {
                 let value = self.complete(&name, value);
                 (name, value)
             })
-            .collect();
+            .collect()
+        };
+        node.components = complete(components);
+        let inside = kind.inside().map(|(name, components)| Node {
+            id: self.unused_id(name),
+            components: complete(components),
+            ..Node::default()
+        });
+        if let Some(sprite) = node.components.get_mut("Sprite") {
+            let front = self.front_layer();
+            if front > sprite["layer"].as_i64().unwrap_or(0) {
+                sprite["layer"] = json!(front);
+            }
+        }
         if let Some(parent) = &parent {
             self.check_node(parent)?;
             if let Some(place) = moved(&node, &Xform::IDENTITY, &self.place(parent)) {
@@ -238,7 +251,11 @@ impl Editor {
             }
         }
         let id = id.unwrap_or_else(|| self.unused_id(kind.id));
-        self.edit(add_commands(&node, &id, parent))?;
+        let mut commands = add_commands(&node, &id, parent);
+        if let Some(inside) = &inside {
+            commands.extend(add_commands(inside, &inside.id, Some(id.clone())));
+        }
+        self.edit(commands)?;
         self.state.selection = vec![id.clone()];
         Ok(json!({"id": id, "revision": self.session.revision()}))
     }

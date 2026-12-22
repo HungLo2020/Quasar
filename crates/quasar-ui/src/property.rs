@@ -61,6 +61,10 @@ pub struct PropertyRow {
     pub letters: Option<String>,
     /// What it is for, shown under the pointer.
     pub about: Option<String>,
+    /// Several numbers that can keep their proportions, such as a size: it
+    /// has a button for that ([`PropertyAsk::Link`]). With `Some(true)`
+    /// changing one changes the others as much.
+    pub linked: Option<bool>,
 }
 
 impl PropertyRow {
@@ -74,7 +78,26 @@ impl PropertyRow {
             file: false,
             letters: None,
             about: None,
+            linked: None,
         }
+    }
+
+    /// Its value with the number at `index` set to `number`, and with the
+    /// others changed as much when it is [linked](Self::linked). `from` are
+    /// the numbers that the proportions are taken from.
+    fn with_numbers(&self, from: &[f64; 4], index: usize, number: f64) -> PropertyValue {
+        let mut out = with_number(&self.value, index, number);
+        if let PropertyValue::Numbers { values, .. } = &mut out
+            && self.linked == Some(true)
+            && let Some(old) = from.get(index).filter(|old| **old != 0.0)
+        {
+            for (i, (value, from)) in values.iter_mut().zip(from).enumerate() {
+                if i != index {
+                    *value = (from * number / old * 1e4).round() / 1e4;
+                }
+            }
+        }
+        out
     }
 
     fn letter(&self, index: usize) -> Option<char> {
@@ -96,6 +119,8 @@ pub enum PropertyAsk {
     File,
     /// Take the change back ([`PropertyRow::modified`]).
     Reset,
+    /// Keep the proportions, or no longer ([`PropertyRow::linked`]).
+    Link,
 }
 
 /// A row's new value. For [`PropertyValue::Numbers`], `index` names the
@@ -145,6 +170,8 @@ struct Dragging {
     /// Which of the row's numbers.
     element: usize,
     value: f64,
+    /// The row's numbers when it began.
+    from: [f64; 4],
     x: f32,
 }
 
@@ -367,6 +394,18 @@ impl PropertyGrid {
                 ui.set_tooltip(button, Some(Tooltip::text("Choose a file")))?;
                 buttons.push((PropertyAsk::File, button));
             }
+            if let Some(linked) = row.linked {
+                let (icon, about) = match linked {
+                    true => (
+                        "link",
+                        "Keeps its proportions: click to change one number alone",
+                    ),
+                    false => ("unlink", "Click to keep its proportions"),
+                };
+                let button = row_button(ui, line, icon, "=", row_height)?;
+                ui.set_tooltip(button, Some(Tooltip::text(about)))?;
+                buttons.push((PropertyAsk::Link, button));
+            }
             if row.modified {
                 let button = row_button(ui, line, "undo", "↺", row_height)?;
                 ui.set_tooltip(button, Some(Tooltip::text("Reset")))?;
@@ -504,6 +543,8 @@ impl PropertyGrid {
                 let value = match &r.row.value {
                     PropertyValue::Text(_) => Ok(PropertyValue::Text(text.clone())),
                     PropertyValue::Asset(_) => Ok(PropertyValue::Asset(text.clone())),
+                    PropertyValue::Numbers { values, .. } => parse_number(text)
+                        .map(|v| r.row.with_numbers(&first_four(values), index, v)),
                     value => parse_number(text).map(|v| with_number(value, index, v)),
                 };
                 Some(value.map(|value| change(&r.row.path, value, true)))
@@ -535,10 +576,15 @@ impl PropertyGrid {
                     PropertyValue::Numbers { values, .. } => *values.get(element)?,
                     _ => return None,
                 };
+                let from = match &self.rows[row].row.value {
+                    PropertyValue::Numbers { values, .. } => first_four(values),
+                    _ => [0.0; 4],
+                };
                 self.dragging = Some(Dragging {
                     row,
                     element,
                     value,
+                    from,
                     x: position.x,
                 });
                 None
@@ -576,7 +622,7 @@ impl PropertyGrid {
                 };
                 let speed = if modifiers.shift { speed * 0.1 } else { speed };
                 let value = ((drag.value + dx * speed) * 1e4).round() / 1e4;
-                let value = with_number(&r.row.value, drag.element, value);
+                let value = r.row.with_numbers(&drag.from, drag.element, value);
                 Some(Ok(change(&r.row.path, value, commit)))
             }
             _ => None,
@@ -590,6 +636,10 @@ fn parse_number(text: &str) -> Result<f64, String> {
         .ok()
         .filter(|v| v.is_finite())
         .ok_or_else(|| format!("'{text}' is not a number"))
+}
+
+fn first_four(values: &[f64]) -> [f64; 4] {
+    std::array::from_fn(|i| values.get(i).copied().unwrap_or(0.0))
 }
 
 /// `value` with the number at `index` set to `number`.
@@ -735,5 +785,25 @@ mod tests {
             inside: true,
         };
         assert!(g.handle(&release).unwrap().unwrap().commit);
+    }
+
+    #[test]
+    fn linked_numbers_keep_their_proportions() {
+        let numbers = |values: &[f64]| PropertyValue::Numbers {
+            values: values.to_vec(),
+            speed: 0.1,
+            color: false,
+        };
+        let mut row = PropertyRow::new("scale", "Scale", numbers(&[1.0, 2.0, 0.5]));
+        let from = [1.0, 2.0, 0.5, 0.0];
+        row.linked = Some(true);
+        assert_eq!(row.with_numbers(&from, 1, 4.0), numbers(&[2.0, 4.0, 1.0]));
+        row.linked = Some(false);
+        assert_eq!(row.with_numbers(&from, 1, 4.0), numbers(&[1.0, 4.0, 0.5]));
+        // Nothing is as much bigger than nothing.
+        let mut flat = PropertyRow::new("scale", "Scale", numbers(&[0.0, 2.0]));
+        flat.linked = Some(true);
+        let from = [0.0, 2.0, 0.0, 0.0];
+        assert_eq!(flat.with_numbers(&from, 0, 3.0), numbers(&[3.0, 2.0]));
     }
 }

@@ -1,6 +1,7 @@
 //! Light that doesn't come straight from a lamp or the sun: from the sky,
 //! from rooms, and bounced off the scene.
 use super::*;
+use crate::screen_reflections::ScreenReflectionsBinding;
 use crate::sky::{SKY_WGSL, SkyScene};
 use quasar_math::{Affine3A, Vec3};
 
@@ -11,7 +12,9 @@ const LEVELS: u32 = 6;
 /// Most [`Room`]s in a pass.
 const MAX_ROOMS: usize = 8;
 /// What [`header`] writes.
-pub(crate) const HEADER_FLOATS: usize = 4 + 12 + 4 + MAX_ROOMS * 20;
+pub(crate) const HEADER_FLOATS: usize = 4 + 12 + 4 + MAX_ROOMS * 20 + 16;
+/// Most places a reflection looks at on the screen.
+const MAX_STEPS: u32 = 64;
 pub(crate) const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// A box with a picture of its surroundings, mirrored in what is inside.
@@ -22,7 +25,8 @@ pub struct Room {
     pub place: Affine3A,
     /// Where the picture was taken, in the world.
     pub seen_from: Vec3,
-    /// How far inside its sides it is fully there, in world units.
+    /// How far outside of its sides it is still there, fading, in world units.
+    /// Its walls and floor lie on the sides, and they are part of it.
     pub blend: f32,
     pub strength: f32,
     /// Which picture ([`SurroundingsRenderer::room`]).
@@ -65,6 +69,9 @@ pub struct IndirectLight {
     pub bounced: Option<BouncedLightBinding>,
     /// The ones that cover others first.
     pub rooms: Vec<Room>,
+    /// The last frame, from [`crate::ScreenReflections`], for smooth things to
+    /// mirror.
+    pub screen: Option<ScreenReflectionsBinding>,
     /// Solid things write how much of their light is ambient as alpha, for
     /// ambient occlusion.
     pub ambient_alpha: bool,
@@ -99,7 +106,12 @@ pub(crate) fn header(indirect: Option<&IndirectLight>) -> [f32; HEADER_FLOATS] {
         .filter(|r| r.place.matrix3.determinant().abs() > 1e-9 && r.place.is_finite())
         .take(MAX_ROOMS)
         .collect();
-    values.extend([rooms.len() as f32, 0.0, 0.0, 0.0]);
+    let screen = light.screen.as_ref();
+    values.push(rooms.len() as f32);
+    values.extend(screen.map_or([0.0; 3], |s| {
+        let steps = s.steps.clamp(1, MAX_STEPS) as f32;
+        [s.strength.clamp(0.0, 1.0), steps, s.reach.max(0.1)]
+    }));
     for room in rooms {
         // From -1 to 1 inside.
         let inside = Affine3A::from_scale(Vec3::splat(2.0)) * room.place.inverse();
@@ -112,10 +124,14 @@ pub(crate) fn header(indirect: Option<&IndirectLight>) -> [f32; HEADER_FLOATS] {
         values.extend(room.seen_from.to_array());
         values.push(room.picture as f32 + 1.0);
         let half = room.place.to_scale_rotation_translation().0.abs() * 0.5;
-        values.extend((half / room.blend.max(1e-3)).to_array());
+        values.extend((half / room.blend.max(1e-2)).to_array());
         values.push(room.strength.clamp(0.0, 1.0));
     }
     out[..values.len()].copy_from_slice(&values);
+    if let Some(screen) = screen {
+        let seen = screen.view_projection.to_cols_array();
+        out[HEADER_FLOATS - 16..].copy_from_slice(&seen);
+    }
     out
 }
 
@@ -125,6 +141,7 @@ pub(crate) struct Views {
     surroundings: Surroundings,
     light: TextureView,
     distance: TextureView,
+    screen: TextureView,
 }
 
 impl Views {
@@ -149,16 +166,18 @@ impl Views {
                 empty: empty.clone(),
             },
             light: empty.clone(),
-            distance: empty,
+            distance: empty.clone(),
+            screen: empty,
         })
     }
 
-    pub fn bindings(&self) -> [(u32, BindingResource<'_>); 4] {
+    pub fn bindings(&self) -> [(u32, BindingResource<'_>); 5] {
         [
             (24, BindingResource::TextureView(&self.surroundings.view)),
             (25, BindingResource::Sampler(&self.surroundings.sampler)),
             (26, BindingResource::TextureView(&self.light)),
             (27, BindingResource::TextureView(&self.distance)),
+            (28, BindingResource::TextureView(&self.screen)),
         ]
     }
 }
@@ -170,16 +189,18 @@ pub(crate) fn views(light: &IndirectLight) -> Views {
         surroundings: light.surroundings.clone(),
         light: bounced.map_or(empty, |b| &b.light).clone(),
         distance: bounced.map_or(empty, |b| &b.distance).clone(),
+        screen: light.screen.as_ref().map_or(empty, |s| &s.picture).clone(),
     }
 }
 
 /// The entries of [`Views::bindings`].
-pub(crate) fn layout() -> [BindGroupLayoutEntry; 4] {
+pub(crate) fn layout() -> [BindGroupLayoutEntry; 5] {
     [
         image_entry(24, TextureViewDimension::D2Array, false),
         sampler_entry(25, false),
         image_entry(26, TextureViewDimension::D2, false),
         image_entry(27, TextureViewDimension::D2, false),
+        image_entry(28, TextureViewDimension::D2, false),
     ]
 }
 

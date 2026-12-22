@@ -1114,7 +1114,7 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "asset.instance",
-            "Adds a node for an asset: a model (.glb, .gltf) as a Mesh, a picture (.png) or sprite sheet (.sprites.json) as a Sprite, a tile map as a TileMap, an effect as Particles, a material (.material.json) as a ball made of it, a scene as a prefab instance; optionally under `parent` and at world position `at`. Selects it.",
+            "Adds a node for an asset: a model (.glb, .gltf) as a Mesh, a picture (.png) or sprite sheet (.sprites.json) as a Sprite, a tile map as a TileMap, an effect as Particles, a material (.material.json) as a ball made of it, a scene as a prefab instance; optionally under `parent` and at world position `at`. Selects it. A model with clips gets an Animation, and the answer has its `size` in the world.",
             object(
                 json!({"path": {"type": "string"}, "id": {"type": "string"}, "parent": {"type": "string"}, "at": vec3("world position")}),
                 &["path"],

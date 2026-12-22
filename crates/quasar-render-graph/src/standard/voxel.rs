@@ -685,7 +685,7 @@ impl StandardPart for VoxelWorlds {
                 }
                 Ok(())
             }
-            Step::Solid => {
+            Step::Solid | Step::Reflections => {
                 for world in &mut self.worlds {
                     let options = VoxelPassOptions {
                         translucent: false,

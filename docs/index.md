@@ -22,6 +22,8 @@ made on.
   [project template](https://github.com/HungLo2020/Quasar/tree/main/templates/game),
   or with `--kind 2d` a small 2D platform game to change into your own.
   `cargo run` runs the game and `cargo editor` opens its editor
+- **Make one step by step:** [Your first 2D game](first-2d-game.md) goes from a
+  new project to a finished program, mostly in the editor
 - **Build a game:** [Game components](components.md) covers movement, shadows,
   animated models, physics, sound and the on-screen UI, in the editor, in
   scene files and from code. [Menus, scenes, levels and

@@ -444,3 +444,43 @@ fn bloom_spreads_bright_pixels_and_vignette_darkens_corners() {
     assert_eq!(small.rgba.len(), 32 * 32 * 4);
     post.release(gpu).unwrap();
 }
+
+/// The steps of a slanted edge become shades between its two sides, and what
+/// is even or straight stays exactly as it was.
+#[test]
+#[ignore = "requires Vulkan"]
+fn slanted_edges_are_smoothed() {
+    let (mut s, mesh, _texture, white) = setup();
+    let turned = |angle: f32| {
+        [LitDraw3D {
+            mesh: &mesh,
+            model: Mat4::from_glam(quasar_math::Mat4::from_rotation_z(angle))
+                * Mat4::scale(0.8, 0.8, 1.),
+            material: unlit(&white, [1.; 4]),
+        }]
+    };
+    let smooth = PostSettings {
+        smooth_edges: true,
+        ..PostSettings::passthrough()
+    };
+    let straight = s.render(&turned(0.), &[], PostSettings::passthrough());
+    let again = s.render(&turned(0.), &[], smooth);
+    let changed = straight.iter().zip(&again).filter(|(a, b)| a != b).count();
+    // Only the four corners.
+    assert!(changed <= 4 * 4 * 3, "{changed}");
+
+    let steps = s.render(&turned(0.2), &[], PostSettings::passthrough());
+    let even = s.render(&turned(0.2), &[], smooth);
+    assert!(steps.iter().all(|v| [0, 255].contains(v)));
+    // Down the middle of the upper edge, each column gets brighter only.
+    let light = |v: u8| (f32::from(v) / 255.).powf(2.2);
+    let covered =
+        |image: &[u8], x: u32| -> f32 { (0..SIZE / 2).map(|y| light(pixel(image, x, y)[0])).sum() };
+    let jump = |image: &[u8]| {
+        (22..42)
+            .map(|x| (covered(image, x + 1) - covered(image, x)).abs())
+            .fold(0f32, f32::max)
+    };
+    assert!(jump(&steps) > 0.99);
+    assert!(jump(&even) < 0.6, "{}", jump(&even));
+}

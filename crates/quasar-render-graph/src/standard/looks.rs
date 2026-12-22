@@ -9,7 +9,8 @@ use super::{SceneView, StandardPart, Step, StepContext};
 use crate::runtime::Extracted;
 use crate::{FeatureContext, RenderSnapshot};
 use quasar_components::{
-    GlobalTransform, InLevel, Lighting3d, Look, LookQuality, Origins, ToneCurve, ViewedLevel,
+    EdgeSmoothing, GlobalTransform, InLevel, Lighting3d, Look, LookQuality, Origins, ToneCurve,
+    ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
@@ -26,12 +27,14 @@ use quasar_render_3d::{
 pub struct LookFrame {
     pub looks: Vec<(Look, Affine3A)>,
     pub quality: LookQuality,
+    pub edges: EdgeSmoothing,
 }
 
 /// `Extract`: copies the looks into a [`LookFrame`].
 pub fn extract_looks(
     mut out: ResMut<Extracted>,
     quality: Option<Res<LookQuality>>,
+    edges: Option<Res<EdgeSmoothing>>,
     viewed: Option<Res<ViewedLevel>>,
     origins: Option<Res<Origins>>,
     looks: Query<(Entity, &Look, &GlobalTransform, &InLevel)>,
@@ -41,7 +44,7 @@ pub fn extract_looks(
     let up = origins.map_or(0.0, |o| o.of(viewed.level()).y);
     let shown = looks.iter().filter(|(.., level)| viewed.shows(Some(level)));
     let mut all: Vec<_> = shown.map(|(e, look, at, _)| (e, look, at)).collect();
-    if all.is_empty() {
+    if all.is_empty() && quality.is_none() && edges.is_none() {
         return;
     }
     // Areas cover the look for everywhere; among equals the first counts.
@@ -57,6 +60,7 @@ pub fn extract_looks(
             })
             .collect(),
         quality: quality.map_or_else(LookQuality::default, |q| *q),
+        edges: edges.map_or_else(EdgeSmoothing::default, |e| *e),
     });
 }
 
@@ -229,10 +233,21 @@ impl StepContext<'_> {
     }
 }
 
+/// Whether the edges in the picture are smoothed.
+fn smooths(snapshot: &RenderSnapshot<'_>) -> bool {
+    let edges = snapshot.get::<LookFrame>().map(|f| f.edges);
+    match edges.unwrap_or_default() {
+        EdgeSmoothing::Auto => super::lighting_of(snapshot).is_some(),
+        EdgeSmoothing::On => true,
+        EdgeSmoothing::Off => false,
+    }
+}
+
 /// The settings of the pass that finishes the picture, or `None` when they
 /// would change nothing.
-fn post(look: &SceneLook, lighting: Option<&Lighting3d>) -> Option<PostSettings> {
+fn post(look: &SceneLook, lighting: Option<&Lighting3d>, smooth: bool) -> Option<PostSettings> {
     let mut post = look.post_settings();
+    post.smooth_edges = smooth;
     if let Some(lighting) = lighting {
         // What was drawn is light, and a screen wants colors.
         if post.tonemap == Tonemap::None {
@@ -244,7 +259,8 @@ fn post(look: &SceneLook, lighting: Option<&Lighting3d>) -> Option<PostSettings>
     }
     // The frame stays as it was drawn.
     post.output = OutputEncoding::Linear;
-    let same = post.exposure == 1.0
+    let same = !smooth
+        && post.exposure == 1.0
         && post.tonemap == Tonemap::None
         && post.bloom.intensity <= 0.0
         && post.vignette.strength <= 0.0
@@ -273,7 +289,9 @@ impl StandardPart for Looks {
     fn scene_target(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<Option<RenderTarget>> {
         let lighting = super::lighting_of(ctx.snapshot);
         let look = look_at(ctx.snapshot, super::eye_of(ctx.snapshot));
-        self.used = lighting.is_some() || look.is_some_and(|l| post(&l, None).is_some());
+        self.used = lighting.is_some()
+            || smooths(ctx.snapshot)
+            || look.is_some_and(|l| post(&l, None, false).is_some());
         if !self.used {
             self.scene = None;
             return Ok(None);
@@ -334,7 +352,7 @@ impl StandardPart for Looks {
             }
             return Ok(());
         }
-        let Some(settings) = post(&look, ctx.realistic()) else {
+        let Some(settings) = post(&look, ctx.realistic(), smooths(ctx.snapshot)) else {
             return Ok(());
         };
         let chain = match &mut self.chain {
@@ -368,7 +386,7 @@ mod tests {
             let look = scene_look(&Look::default(), quality);
             assert!(look.fog.is_none());
             assert_eq!(look.ambient, [1.0; 3]);
-            assert!(post(&look, None).is_none());
+            assert!(post(&look, None, false).is_none());
         }
     }
 
@@ -392,7 +410,7 @@ mod tests {
             ..Default::default()
         };
         let look = scene_look(&look, LookQuality::High);
-        let settings = post(&look, None).unwrap();
+        let settings = post(&look, None, false).unwrap();
         assert!(settings.validate().is_ok(), "{settings:?}");
         let fog = look.fog.unwrap();
         assert!(fog.end > fog.start);

@@ -22,6 +22,7 @@ pub(super) struct Picking {
 pub(super) struct Look<'a> {
     /// Components that are folded away.
     pub folded: &'a BTreeSet<String>,
+    pub link_scale: Option<bool>,
     pub row: f32,
     pub width: f32,
 }
@@ -226,6 +227,10 @@ impl Workbench {
                 PropertyAsk::Color => self.open_picker(&row, rect),
                 PropertyAsk::File => self.open_files(editor, &row),
                 PropertyAsk::Reset => self.reset_property(editor, &row.path),
+                PropertyAsk::Link => {
+                    self.link_scale = Some(row.linked != Some(true));
+                    self.generation += 1;
+                }
             }
             return true;
         }
@@ -601,6 +606,14 @@ impl Fields<'_> {
             clip_choices(editor, id, &mut rows);
         }
         for row in &mut rows {
+            if component == xform::TRANSFORM && row.path.ends_with(".scale") {
+                let node = editor.scene().node(id);
+                let whole = node.is_some_and(|n| {
+                    let mesh = n.components.get("Mesh");
+                    n.instance.is_some() || mesh.is_some_and(|m| m["shape"].get("model").is_some())
+                });
+                row.linked = Some(self.look.link_scale.unwrap_or(whole));
+            }
             row.modified = if inside {
                 let address = row.path.split('#').next().unwrap_or_default();
                 let field = address.split_once(':').map_or("", |(_, field)| field);

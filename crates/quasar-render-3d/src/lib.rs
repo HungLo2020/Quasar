@@ -1,4 +1,6 @@
 //! Caller-owned mesh rendering using upstream wgpu types through VulkanicGAL.
+mod bounce_mesh;
+mod bounced;
 mod decals;
 #[cfg(feature = "terrain")]
 mod foliage;
@@ -12,6 +14,7 @@ mod math;
 #[cfg(feature = "model-assets")]
 mod model_assets;
 mod models;
+mod occlusion;
 mod outline;
 mod particles;
 mod picture_array;
@@ -22,6 +25,7 @@ mod program;
 mod props;
 mod records;
 mod screen;
+mod screen_reflections;
 mod shadows;
 mod skinning;
 mod sky;
@@ -31,6 +35,8 @@ mod surface;
 mod terrain;
 mod volumetric;
 mod water;
+pub use bounce_mesh::BounceMesh;
+pub use bounced::{BounceGrid, BounceScene, BounceThing, BouncedLightRenderer};
 pub use decals::{Decal, DecalRenderer};
 #[cfg(feature = "terrain")]
 pub use foliage::{
@@ -59,6 +65,7 @@ pub use model_assets::{
     finish_image,
 };
 pub use models::{ModelBuffer, ModelDraws, ModelId, ModelRange, VertexLayout};
+pub use occlusion::{AmbientOcclusion, OcclusionSettings};
 pub use outline::{MAX_OUTLINE_STYLES, OutlineDraw, OutlineRenderer, OutlineStyle};
 pub use particles::{Particle, ParticleBurst, ParticleCamera, ParticleSettings, ParticleSystem};
 pub use picture_array::{Pixels, picture_array};
@@ -82,6 +89,7 @@ pub use records::{
     RecordRenderer, RecordStats, RecordVertices,
 };
 pub use screen::{EdgeSettings, GodRaySource, GodRays, ScreenEffects};
+pub use screen_reflections::{ScreenReflections, ScreenReflectionsBinding};
 pub use shadows::{
     PreparedShadows, ShadowBinding, ShadowCaster, ShadowConfig, ShadowFilter, ShadowRenderState3D,
     ShadowSettings, ShadowStats, ShadowTarget, ShadowView,
@@ -251,6 +259,11 @@ impl Mesh {
     pub fn set_opaque_alpha(&mut self, value: bool) {
         self.opaque_alpha = value;
     }
+    /// Which sides of it are seen.
+    pub fn face_policy(&self) -> MeshFacePolicy {
+        self.face_policy
+    }
+
     pub fn set_face_policy(&mut self, policy: MeshFacePolicy) {
         self.face_policy = policy;
     }

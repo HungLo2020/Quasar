@@ -203,6 +203,7 @@ impl ParticlePart {
                 model: Mat::from_glam(Mat4::IDENTITY),
                 material,
                 casts_shadow: false,
+                closed: false,
             };
             self.effects.push((at, placed));
         }

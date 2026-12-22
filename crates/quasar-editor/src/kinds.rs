@@ -22,6 +22,8 @@ pub struct Kind {
     /// Its components in JSON. Fields left out have their defaults; the
     /// place in `Transform` is from the spot where it is put.
     components: &'static str,
+    /// The node in it, if there is one: its name and its components.
+    inside: Option<(&'static str, &'static str)>,
 }
 
 /// Everything there is to add, in the order of the menu. A kind that the
@@ -52,6 +54,10 @@ pub const KINDS: &[Kind] = &[
         r#"{"Transform": {}, "Sky": {}}"#),
     kind("Lights and sky", "lighting", "Realistic light", "makes metal, reflections and light look real in the whole scene",
         r#"{"Transform": {}, "Lighting3d": {}}"#),
+    kind("Lights and sky", "reflection-probe", "Reflection probe", "mirrors a room in the smooth things in it, with realistic light",
+        r#"{"Transform": {}, "ReflectionProbe": {}}"#),
+    kind("Lights and sky", "bounced-light", "Bounced light", "light from walls and floors onto what is beside them, with realistic light",
+        r#"{"Transform": {}, "BouncedLight": {}}"#),
     kind("Physics", "floor", "Floor", "a flat ground to stand on",
         r#"{"Transform": {"scale": [20, 1, 20]}, "Mesh": {"shape": "plane", "color": [0.35, 0.4, 0.36, 1]},
             "Collider": {}}"#),
@@ -61,13 +67,20 @@ pub const KINDS: &[Kind] = &[
         r#"{"Transform": {}, "Mesh": {"shape": "cube", "color": [0.72, 0.5, 0.3, 1]}, "Collider": {},
             "Body": {}}"#),
     kind("Physics", "character", "Character", "walks, jumps and climbs when your code says so",
-        r#"{"Transform": {"scale": [0.8, 1.8, 0.8]}, "Mesh": {"shape": "cylinder", "color": [0.35, 0.6, 1, 1]},
-            "Collider": {"shape": {"kind": "capsule", "radius": 0.5, "height": 1}}, "Character": {}}"#),
+        r#"{"Transform": {}, "Character": {},
+            "Collider": {"shape": {"kind": "capsule", "radius": 0.4, "height": 1.8}, "offset": [0, 0.9, 0]}}"#)
+        // Of its own, so that a model can take its place at any size. The
+        // character's place is at its feet, where models have it too.
+        .with("body", r#"{"Transform": {"translation": [0, 0.9, 0], "scale": [0.8, 1.8, 0.8]},
+            "Mesh": {"shape": "cylinder", "color": [0.35, 0.6, 1, 1]}}"#),
     kind("Physics", "trigger", "Trigger area", "notices what is in it (Touching), and stops nothing",
         r#"{"Transform": {"translation": [0, 1, 0]},
             "Collider": {"shape": {"kind": "box", "size": [2, 2, 2]}, "trigger": true}}"#),
     kind("2D", "camera2d", "2D camera", "what the player sees",
         r#"{"Transform": {"translation": [0, 0, 100]},
+            "Camera": {"projection": {"kind": "orthographic", "height": 12}}}"#),
+    kind("2D", "follow2d", "2D follow camera", "put it in what it follows",
+        r#"{"Transform": {"translation": [0, 0, 100]}, "FollowCamera": {},
             "Camera": {"projection": {"kind": "orthographic", "height": 12}}}"#),
     kind("2D", "sprite", "Sprite", "a picture, or a plain rectangle",
         r#"{"Transform": {}, "Sprite": {}}"#),
@@ -125,10 +138,23 @@ const fn kind(
         name,
         about,
         components,
+        inside: None,
     }
 }
 
 impl Kind {
+    const fn with(mut self, name: &'static str, components: &'static str) -> Self {
+        self.inside = Some((name, components));
+        self
+    }
+
+    /// The node in it, if there is one.
+    pub fn inside(&self) -> Option<(&'static str, Map<String, Value>)> {
+        let (name, components) = self.inside?;
+        let read = serde_json::from_str(components);
+        Some((name, read.expect("a test reads every kind")))
+    }
+
     pub fn components(&self) -> Map<String, Value> {
         serde_json::from_str(self.components).expect("a test reads every kind")
     }
@@ -147,13 +173,21 @@ impl Kind {
     pub(crate) fn anywhere(&self) -> bool {
         matches!(
             self.id,
-            "node" | "sun" | "sky" | "lighting" | "floor" | "water"
+            "node"
+                | "sun"
+                | "sky"
+                | "lighting"
+                | "bounced-light"
+                | "reflection-probe"
+                | "floor"
+                | "water"
         )
     }
 
     /// Whether the project has all its components.
     pub fn fits(&self, schema: &dyn Schema) -> bool {
-        self.components().keys().all(|name| schema.known(name))
+        let inside = self.inside().map(|(_, parts)| parts).unwrap_or_default();
+        (self.components().keys().chain(inside.keys())).all(|name| schema.known(name))
     }
 }
 
@@ -218,7 +252,8 @@ mod tests {
             };
             assert!(kind.components().contains_key(place), "{}", kind.id);
             assert!(kind.fits(&OpenSchema));
-            for name in kind.components().keys() {
+            let inside = kind.inside().map(|(_, parts)| parts).unwrap_or_default();
+            for name in kind.components().keys().chain(inside.keys()) {
                 assert!(
                     crate::about::about(name).is_some(),
                     "{name} isn't in about.rs"

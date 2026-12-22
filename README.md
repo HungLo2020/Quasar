@@ -61,7 +61,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-liquid` | Water, lava and honey in any grid of cells, 2D or 3D: they fall, spread, level out and rest | quasar-core |
 | `quasar-terrain` | Smooth landscapes from a height picture or a function: kinds of ground, digging and painting, plants that grow by rules, and what to draw how finely | quasar-core, quasar-math |
 | `quasar-machines` | Factories: machines with recipes, belts, power, batteries and pipes, tens of thousands of them, the same whether or not somebody looks | none |
-| `quasar-render-3d` | Indexed meshes with optional vertex colours, transforms, legacy and opt-in per-pixel directional/point/spot lighting with world-space light clustering, distance fog, classic/unlit and normal-mapped materials, directional/spot shadows, CPU mesh primitives, picking/projection helpers, linear HDR scene targets, sorted alpha/additive transparency (lit and normal-mapped), a bloom/tonemap/grade/vignette post chain, compute skinning and one-dispatch skinned crowds, GPU particles, record batches and indexed models drawn by game-written programs in the game's own vertex format, projected decals, screen-space outlines, optional instancing/frustum culling, model uploads and shared-GAL passes | VulkanicGAL |
+| `quasar-render-3d` | Indexed meshes with optional vertex colours, transforms, legacy and opt-in per-pixel directional/point/spot lighting with world-space light clustering, distance fog, classic/unlit and normal-mapped materials, directional/spot shadows, CPU mesh primitives, picking/projection helpers, linear HDR scene targets, realistic metal and roughness with light from the sky, ambient occlusion and bounced light, sorted alpha/additive transparency (lit and normal-mapped), a bloom/tonemap/grade/vignette post chain, compute skinning and one-dispatch skinned crowds, GPU particles, record batches and indexed models drawn by game-written programs in the game's own vertex format, projected decals, screen-space outlines, optional instancing/frustum culling, model uploads and shared-GAL passes | VulkanicGAL |
 | `quasar-frame` | Optional recording transactions, target caching, acquire/present/cancel, completion polling and one-call offscreen renders with optional PNG output | VulkanicGAL |
 | `quasar-voxel` | Cubic voxel chunks (8³–64³) with runtime channel schemas (full or lower resolution, e.g. one biome per 4³), uniform/dense/paletted/nibble/sparse storage and exact palette policies, sourced volumes with edit deltas, `f64` grids and scenes, 24-orientation multi-cell block catalogs with partial-height (box) blocks, density brushes, DDA raycasts and sweeps, `f64` box clipping and box raycasts, fixed or per-position (planet) up, light-like propagation with game-defined links (over a volume channel or the game's own level storage), connectivity/splitting, deterministic codecs and a conformance harness | quasar-math, quasar-core; optional quasar-jobs |
 | `quasar-voxel-mesh` | Policy-driven culled-model (position- and neighbour-aware models, per-cell emitters, per-vertex colours and game payloads, optional fractional and coloured shading), fluid surfaces, binary greedy and Surface Nets (with LOD seam skirts) extraction, heightfield and layered far-terrain meshers, 12/20/16-byte GPU formats with WGSL decoders, translucency sorters and a revision-aware remesh queue | quasar-voxel; optional quasar-jobs |
@@ -70,6 +70,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `examples/tilequest` | Scrolling top-down quest, layered maps, collision, replays and headless/native verification | Selected crates |
 | `examples/delve` | 2D digging game in a generated world of 8,400 by 2,400 tiles: caves, darkness, water and lava, ladders, and crawlers that find their way to you | quasar (umbrella) |
 | `examples/terra-nova` | A bare planet that turns green: land without an end, an alien sky with days and weather, a sea that rises, plants that grow, machines and rafts | quasar (umbrella) |
+| `examples/sunroom` | A small house to walk through that shows realistic materials and light: bounced light, reflections, lamps and a shutter, and keys that turn off each part | quasar (umbrella) |
 | `examples/gearworks` | 2D factory game seen from above: drills, furnaces, belts and power, and a benchmark with 50,000 machines | quasar (umbrella) |
 | `examples/outpost` | Small 3D building game: gather and craft with a backpack, chest and hotbar, and snap floors, walls and doors together | quasar (umbrella) |
 | `examples/cellar-key` | A tiny game that is whole: a menu, a loading bar, a pause, two scenes, a cellar that is a level of its own with a cat that walks in and out, saved games, and friends who join, in 400 lines | quasar (umbrella) |
@@ -157,7 +158,8 @@ control, action scripts and an MCP server for AI agents can do too; play mode,
 an asset browser, domain tools (tile maps, sprite sheets, particle effects, block worlds and structures
 with sculpt, copy and stamp tools, brush maps,
 animation clips) and plugins are included. Play runs the code you just wrote,
-and projects share their builds, so another one like it opens in seconds. See [docs/editor.md](docs/editor.md).
+and projects share their builds, so another one like it opens in seconds. See [docs/editor.md](docs/editor.md),
+or make [your first 2D game](docs/first-2d-game.md) step by step.
 Controller support is available through `quasar-input`'s optional
 `gilrs` backend and pure event API. Audio is provided by `quasar-audio`; see
 [the audio audit and feature matrix](docs/history/audio-audit.md) and
@@ -214,7 +216,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.72`, with workspace package versions set to `0.2.72`.
+release is `v0.2.73`, with workspace package versions set to `0.2.73`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain
@@ -257,7 +259,7 @@ can record native work alongside both renderers. See the
 [Native validation and performance](docs/history/native-wgpu-validation.md) records the
 workspace/GPU checks, paired baseline measurements and platform limitations.
 
-For metal, reflections of the sky and light that adds up as in the real world, add one component:
+For metal, reflections of the sky and light that bounces off walls as in the real world, add a component or two:
 [Realistic materials and light](docs/realistic-lighting.md).
 
 For opt-in per-pixel 3D lighting, classic/unlit materials and custom fragment

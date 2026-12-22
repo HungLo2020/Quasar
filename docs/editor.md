@@ -4,6 +4,8 @@
 (`quasar-scene`) and nothing else needs it: games that never open an
 editor never link it.
 
+New here? [Your first 2D game](first-2d-game.md) goes through it step by step.
+
 ## Working without the editor
 
 The editor is never required. A project made entirely in it is an ordinary
@@ -56,8 +58,8 @@ mygame/
 
 A 2D project has the files of `templates/game2d` in `game`, `scenes` and
 `assets` instead: a small platform game with a player that walks, jumps and
-climbs, tile maps, coins, a door from one scene to another, and tests that
-play it (`cargo test`). Everything else is the same.
+climbs, tile maps, coins, a door from one scene to another, buttons that open
+a scene (`open:cave`) or end the game (`quit`), and tests that play it (`cargo test`). Everything else is the same.
 
 `cargo editor` builds and opens the editor; nothing is installed. The
 editor builds the game's plugin into an app that never runs and reads the
@@ -120,7 +122,7 @@ A picture of 16 by 24 pixels is then 1 by 1.5 units, and tiles of 16 pixels
 are one unit wide, so all art fits together. A new scene of such a project
 opens in the 2D view. Without `pixels_per_unit` every picture is one unit tall.
 A sprite that was a plain rectangle takes the size of the first picture it is
-given.
+given. A new sprite gets a `layer` in front of the scene's tile maps.
 
 **The first project takes a few minutes, the next ones much less.** The
 first build compiles Quasar and everything under it. The project's
@@ -344,7 +346,8 @@ an empty scene, and says what is wrong; the file is not touched.
   menus; in the 2D view they come first. Type to search, choose with
   the arrow keys and Enter. The new thing stands on what is in the middle of
   the view. **Add inside** (Ctrl+Shift+A, or right-click) puts it into the
-  selected node.
+  selected node. What is for the screen goes into the selected panel by
+  itself, and a 2D follow camera into what is selected.
 - **Select** with a click; Shift takes all rows up to there, Ctrl adds and
   removes one. A double-click looks at the node. The arrow folds.
 - **Drag** rows to rearrange them: onto a row goes into it, between two rows
@@ -356,6 +359,9 @@ an empty scene, and says what is wrong; the file is not touched.
   `coin2`, `coin3` and so on.
 - Hidden and locked nodes have an icon at the end of their row; click it to
   show or unlock them.
+
+A character is a node that collides and walks, with a plain **body** in it. To
+give it a model, delete the body and drop the model on the character's row.
 
 The Add list is only a start. What it adds is a node with ordinary components
 and stays as it is, and you can change or remove any of them.
@@ -383,6 +389,8 @@ for what the scene file leaves out.
 - **Files**: the folder button lists the files that fit the field, with a
   search. You can also drop a file from the Assets panel on the field.
 - **Reset**: the arrow at the end of a changed field puts the default back.
+- **Scale**: with the link button on, changing one number changes the others as
+  much. It starts on for models and prefabs, and off for the rest.
 - **Several nodes**: a change goes to all selected nodes that have the
   component. Moving one up moves all up and leaves them where they are
   sideways.
@@ -683,7 +691,7 @@ agent alike:
 
 | Action | What it does |
 |---|---|
-| `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, a picture (`.png`) a `Sprite` one unit tall in its own proportions (or as `pixels_per_unit` in `quasar.toml` says), a sprite sheet (`.sprites.json`) a `Sprite` with an `Animation`, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a sound a `Sound`, a material (`.material.json`) a ball made of it, a scene a prefab instance |
+| `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, with an `Animation` when it has clips, and the answer says how big it is (`size`); a picture (`.png`) a `Sprite` one unit tall in its own proportions (or as `pixels_per_unit` in `quasar.toml` says), a sprite sheet (`.sprites.json`) a `Sprite` with an `Animation`, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a sound a `Sound`, a material (`.material.json`) a ball made of it, a scene a prefab instance |
 | `asset.references {path}` | every component field, instance and override in the open scene and in the project's other scene files that names `path` (or a file inside the folder `path`), as an asset reference or as plain text (`Mesh.texture`) |
 | `asset.clips {path}` | the clips in a model or [sprite sheet](components.md#sprite-sheets), and how long each is |
 | `asset.sheet {path, width, height, margin?, spacing?}` | makes a sprite sheet of a picture: writes a `.sprites.json` beside it, with the size of a frame and one clip of all frames |
@@ -798,7 +806,7 @@ and opens it in the **Sprites** panel. Later, double-click the sheet to open it 
   **Tells the game** is the name of an [event](components.md#sprite-sheets), such as `step`.
 - **All frames** shows the whole picture. Set the size of a frame there, and click a
   frame to add it to the clip.
-- **Play on** puts the sheet and the clip on the selected node.
+- **Show on** puts the sheet and the clip on the selected node.
 
 | Action | What it does |
 |---|---|
@@ -840,20 +848,22 @@ do. A map with a `width` and a `height` keeps its size. Double-click a map in As
 paint it later, or press **Edit tiles** under a `TileMap`.
 
 The brush paints where the node has the map, moved and sized as it is, and the scene
-shows every stroke at once. The **Tiles** panel has:
+shows every stroke at once. Selecting a node without a tile map puts the brush down. The
+**Tiles** panel has:
 
 - **the brush**: Brush (a drag paints, Shift erases, Ctrl+drag fills a rectangle), Erase,
   Rectangle, Fill (the connected area), Pick (takes the tile under the pointer) and Select.
   Flip X, Flip Y and Rotate turn the tile;
 - **selection**: Copy makes the selected tiles a stamp that Brush places whole; Delete
   clears them;
-- **layers**, the front one first. Choose the one to paint on, hide, rename, move, add
-  and remove them, and set how see-through they are, how far they are shifted and how much
-  they follow the camera (parallax). **All of it is solid** makes a whole layer stop things;
+- **layers**, the front one first. The brush starts on the one with the
+  most tiles. Choose the one to paint on, hide, rename, move, add and remove them, and set
+  how see-through they are, how far they are shifted and how much they follow the camera
+  (parallax). **All of it is solid** makes a whole layer stop things;
 - **tiles**: click one to paint with it. With **Solid**, **Platform** or **Ladder** chosen
   above them, a click says instead which tiles stop what moves, are stood on but jumped
-  through, or can be climbed. **+ Tiles from a picture…** adds more; all tiles of a map have
-  the same size;
+  through, or can be climbed. A new map of the same picture takes that over. **+ Tiles from a
+  picture…** adds more; all tiles of a map have the same size;
 - **shown while painting**: what is solid, and objects with their names (triggers in
   orange).
 
@@ -876,7 +886,7 @@ Every edit can be undone and is checked by `quasar-tilemap` before it is kept. T
 document's raw `set` operation (JSON Pointer edits of the map) is there for anything else.
 Saved `.tilemap.json` files have a line for each row of tiles.
 
-A map that no node shows is drawn by the editor, at the origin with tiles one unit wide. In
+A map that no node shows is drawn while you paint it, at the origin with tiles one unit wide. In
 the 3D view only outlines of its tiles are drawn. Isometric and hexagonal maps are not
 supported.
 

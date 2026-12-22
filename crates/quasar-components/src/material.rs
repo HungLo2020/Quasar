@@ -146,9 +146,100 @@ pub struct Lighting3d {
     pub sky_light: f32,
     /// How strongly smooth things mirror what is around them.
     pub reflections: f32,
+    /// How much of what the camera sees they mirror, from 0 to 1. What it
+    /// doesn't see comes from a [`ReflectionProbe`] or the sky. Off at
+    /// [`LookQuality::Low`](crate::LookQuality).
+    pub screen_reflections: f32,
+    /// How dark corners, creases and the places under things get, where light
+    /// from around doesn't reach; 0 to 1. Light that comes straight from a
+    /// lamp or the sun stays. Off at [`LookQuality::Low`](crate::LookQuality).
+    pub occlusion: f32,
+    /// How far away things still darken each other this way, in units.
+    pub occlusion_reach: f32,
     /// How bright colors are fit to the screen. A [`Look`](crate::Look) with
     /// a curve of its own wins.
     pub tone: ToneCurve,
+}
+
+/// Light that bounces off things onto others, in a scene with a
+/// [`Lighting3d`]: a red wall beside a white one makes it a little red, a sunny
+/// spot on the floor lights the room, and where no light gets in it is dark.
+///
+/// It is found while the game runs, so everything may move and change: lamps
+/// turned on, doors that open, the time of day. Light takes a moment to get
+/// used to such a change. Meshes, models without bones and landscapes give
+/// light back; everything receives it but block worlds.
+///
+/// There is one for the scene. It covers what is around the camera, or
+/// [`area`](Self::area).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
+#[serde(default)]
+pub struct BouncedLight {
+    /// How much it replaces the even light of the sky, from 0 to 1.
+    pub strength: f32,
+    /// How far apart the points are at which light is found, in units. Walls
+    /// should be thicker than a tenth of it, and rooms at least three wide.
+    pub spacing: f32,
+    /// The size of the box around the entity that it covers, such as one
+    /// building. All zero is what is around the camera: 24 points wide and 10
+    /// high.
+    pub area: [f32; 3],
+}
+
+impl Default for BouncedLight {
+    fn default() -> Self {
+        Self {
+            strength: 1.0,
+            spacing: 2.0,
+            area: [0.0; 3],
+        }
+    }
+}
+
+/// Mirrors a room in the smooth things in it, in a scene with a
+/// [`Lighting3d`]. Without one, they mirror the sky, also indoors.
+///
+/// Put it in the middle of a room, with [`size`](Self::size) reaching to the
+/// walls. It takes a picture all around from where it is, a side in each frame.
+/// Where several overlap, the smaller one wins: one for the hall and one for
+/// the alcove in it.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
+#[serde(default)]
+pub struct ReflectionProbe {
+    /// How large the room is, in units. It turns and grows with the entity.
+    pub size: [f32; 3],
+    /// How far outside of its box it turns into what is there, in units. Keep it
+    /// below the thickness of the walls.
+    pub blend: f32,
+    /// How much it replaces the sky, from 0 to 1.
+    pub strength: f32,
+    pub refresh: ReflectionRefresh,
+}
+
+impl Default for ReflectionProbe {
+    fn default() -> Self {
+        Self {
+            size: [10.0, 4.0, 10.0],
+            blend: 0.2,
+            strength: 1.0,
+            refresh: ReflectionRefresh::Changes,
+        }
+    }
+}
+
+/// When a [`ReflectionProbe`] takes its picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReflectionRefresh {
+    /// When the scene opens, and when the probe itself moves.
+    Once,
+    /// Also when lights change, or meshes in the room.
+    #[default]
+    Changes,
+    /// All the time, for what else moves: characters, block worlds.
+    Always,
 }
 
 impl Default for Lighting3d {
@@ -156,6 +247,9 @@ impl Default for Lighting3d {
         Self {
             sky_light: 1.0,
             reflections: 1.0,
+            screen_reflections: 1.0,
+            occlusion: 1.0,
+            occlusion_reach: 1.0,
             tone: ToneCurve::Natural,
         }
     }

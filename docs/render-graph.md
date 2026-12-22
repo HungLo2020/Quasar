@@ -50,7 +50,7 @@ scene components of `quasar-components` with no game code:
 | `Mesh` | `shape`: `Cube`, `Sphere`, `Cylinder`, `Plane`, `Quad` or `Model("models/ship.glb")` (glTF under the asset root, with or without a skeleton); `color`, optional `texture` (PNG), `emissive`, `unlit`, `shadows` |
 | `Animation` | plays a clip of the entity's model or sprite sheet |
 | `Sprite` | a picture ([formats](components.md#picture-and-sound-formats)) or a frame of a [sprite sheet](components.md#sprite-sheets) on a card of `size`, with `tint`, `layer` and flips |
-| `Material`, `Lighting3d` | [what meshes are made of, and light as in the real world](realistic-lighting.md) |
+| `Material`, `Lighting3d`, `BouncedLight`, `ReflectionProbe` | [what meshes are made of, and light as in the real world](realistic-lighting.md) |
 | `TileMap` | a [tile map](components.md#tile-maps), its layers among the sprites, and its liquids in front of them |
 | `Lighting2d`, `Light2d`, `BlocksLight` | [light and darkness in 2D](tile-worlds.md#light-and-darkness) |
 | `VoxelWorld` | a [block world](block-worlds.md), with `VoxelOutline`s (feature `voxel`) |
@@ -97,7 +97,7 @@ The standard renderer draws every frame in the same named steps:
 | `Post` | the finished picture: exposure, bloom, a colour look |
 
 The [UI](components.md#on-screen-ui) comes after them. What draws in these steps are
-`StandardPart`s. Quasar's own are `sky` (order -40), `terrain` (-30), `foliage` (-25), `voxels` (-20), `tile maps` (-10), `objects` (0:
+`StandardPart`s. Quasar's own are `ambient occlusion` (order -50, in scenes with `Lighting3d`), `sky` (-40), `terrain` (-30), `foliage` (-25), `voxels` (-20), `tile maps` (-10), `objects` (0:
 meshes, models and text), `sprites` (1), `particles` (10), `weather` (20), `water` (30), `lights 2d` (50), `shader pack`
 and `looks` (100: fog, bloom and colours). A game or a plugin adds its own to the `StandardParts` resource:
 
@@ -134,7 +134,10 @@ StandardParts::of(app.world_mut()).add(10, "sky", |gpu| Ok(Box::new(Sky::new(gpu
   disappears in the distance like everything else.
 - `ctx.realistic()` is the scene's [`Lighting3d`](realistic-lighting.md), if it has one. The target then holds light:
   `ctx.lighting()` tells the passes of `quasar-render-3d`, and `ctx.light(color)` converts a color for your own shaders.
-  `sky` returns the sky a part draws, so that it lights such a scene and mirrors in it.
+  `sky` returns the sky a part draws, so that it lights such a scene and mirrors in it. `bounces` returns the solid
+  things that light bounces off, when `ctx.bounces()` asked for them in `Prepare`.
+- `Step::Reflections` draws what is solid and the sky into a small picture for a `ReflectionProbe`. A part that doesn't
+  handle it is not mirrored there. It runs before `Solid`, with a view and target of its own.
 - `scene_target` has the frame drawn into a target of the part's own, such
   as an HDR one, which it then draws to `ctx.output` in `Post`.
 - Adding a part under a name that is taken replaces that part, also

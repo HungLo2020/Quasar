@@ -1,0 +1,1 @@
+{ "texture": "materials/tiles.png", "normal_map": "materials/tiles_bumps.png", "roughness": 1, "roughness_map": "materials/tiles_rough.png", "tiles": [7, 4] }

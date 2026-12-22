@@ -1,0 +1,15 @@
+[package]
+name = "sunroom"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A small house to walk through: metal, tiles, wood and plaster in the light of the sun, the sky and two lamps, with keys that turn each part of the light off"
+
+[dependencies]
+quasar = { path = "../../crates/quasar", default-features = false, features = ["desktop", "multi_threaded", "core", "components", "math", "scene", "input", "physics", "sky", "game-ui", "render", "png", "vulkan"] }
+serde.workspace = true
+
+[dev-dependencies]
+quasar = { path = "../../crates/quasar", default-features = false, features = ["test"] }

@@ -41,13 +41,14 @@
 //!   `Weather`), run by `quasar-systems`.
 //! * [`water`]: seas, lakes and rivers (`Water`), run by `quasar-systems`.
 //! * [`material`]: what things are made of (`Material`) and realistic light
-//!   (`Lighting3d`), drawn by the standard render plugin.
+//!   (`Lighting3d`, `BouncedLight`, `ReflectionProbe`), drawn by the standard render plugin.
 //! * [`look`]: fog, bloom and colors (`Look`), drawn by the standard render
 //!   plugin.
 //! * [`navigation`]: what finds its own way (`Agent`), moved by
 //!   `quasar-systems`.
 //! * [`particles`]: smoke, sparks and rain (`Particles`), simulated by
 //!   `quasar-systems` and drawn by the standard render plugin.
+//! * [`follow`]: a 2D camera that keeps up with a node (`FollowCamera`)
 //! * [`vehicle`]: cars and rovers (`Vehicle`, `Wheel`), seats and a camera
 //!   that keeps up.
 //! * [`assets`]: where the game's asset files are.
@@ -58,6 +59,7 @@
 pub mod assets;
 pub mod behaviour;
 pub mod building;
+pub mod follow;
 pub mod items;
 pub mod kind;
 pub mod level;
@@ -92,13 +94,16 @@ pub use behaviour::{
     BehaviourAppExt, BehaviourCost, BehaviourInfo, BehaviourSystems, Behaviours, Dice, Turn, Turns,
 };
 pub use building::{Piece, PieceKind, PieceKinds, Socket, Surface};
+pub use follow::FollowCamera;
 pub use items::{DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems};
 pub use kind::Kind;
 pub use level::{InLevel, KeepsAwake, Level, LevelCommands, Levels, Resting, ViewedLevel};
 pub use light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
 pub use liquid::{Floats, InLiquid, LiquidTouched};
-pub use look::{Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
-pub use material::{Lighting3d, Material, MaterialFile};
+pub use look::{EdgeSmoothing, Fog, Look, LookQuality, PackValue, ShaderPack, ToneCurve};
+pub use material::{
+    BouncedLight, Lighting3d, Material, MaterialFile, ReflectionProbe, ReflectionRefresh,
+};
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use multiplayer::{EachPlayer, Elsewhere, Mine, Owner, PlayerId, SeenByOthers, Shared};
 pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
@@ -188,6 +193,10 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Material>()
             .register_component::<Lighting3d>()
             .with_default::<Lighting3d>()
+            .register_component::<BouncedLight>()
+            .with_default::<BouncedLight>()
+            .register_component::<ReflectionProbe>()
+            .with_default::<ReflectionProbe>()
             .register_component::<Animation>()
             .with_default::<Animation>()
             .register_component::<Sprite>()
@@ -230,10 +239,14 @@ impl Plugin for ComponentsPlugin {
             .with_default::<ShaderPack>()
             .register_resource::<LookQuality>()
             .with_default::<LookQuality>()
+            .register_resource::<EdgeSmoothing>()
+            .with_default::<EdgeSmoothing>()
             .register_component::<Light>()
             .with_default::<Light>()
             .register_component::<Lighting2d>()
             .with_default::<Lighting2d>()
+            .register_component::<FollowCamera>()
+            .with_default::<FollowCamera>()
             .register_component::<Light2d>()
             .with_default::<Light2d>()
             .register_component::<Floats>()

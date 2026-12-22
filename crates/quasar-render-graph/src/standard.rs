@@ -28,8 +28,8 @@ use quasar_components::render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Sprite, Text,
 };
 use quasar_components::{
-    DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material, MotionSystems, Preloads,
-    SmoothMotion, ViewedLevel,
+    BouncedLight, DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material, MotionSystems,
+    Preloads, ReflectionProbe, SmoothMotion, ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -40,14 +40,18 @@ use quasar_systems::sky::{SkyNow, SkyPlugin, SkySystems};
 use quasar_systems::sprites::{SHEET, SpriteSheets};
 use std::sync::Arc;
 
+mod bounced;
 mod foliage;
 mod light2d;
 mod looks;
 mod material;
 mod models;
 mod objects;
+mod occlusion;
 mod pack;
 mod particles;
+mod probes;
+mod screen;
 mod shadows;
 mod sky;
 mod sprites;
@@ -66,6 +70,7 @@ pub use looks::{LookFrame, extract_looks};
 pub use models::{Models, SceneModel};
 pub use pack::{PackFrame, extract_pack};
 pub use particles::{ParticleFrame, ParticleItem, extract_particles};
+pub use probes::ProbeItem;
 pub use sky::{SkyFrame, extract_sky};
 pub use steps::{
     SceneSky, SceneView, SeeThrough, ShadowMap, StandardFeature, StandardPart, StandardParts, Step,
@@ -136,6 +141,10 @@ pub struct StandardFrame {
     pub texts: Vec<TextItem>,
     /// How the scene is lit, if as in the real world.
     pub lighting: Option<Lighting3d>,
+    /// How light bounces in it, and where that component is.
+    pub bounced: Option<(BouncedLight, Vec3)>,
+    /// The rooms that are mirrored in what is in them.
+    pub probes: Vec<ProbeItem>,
 }
 
 fn cols(g: &GlobalTransform) -> [[f32; 4]; 4] {
@@ -178,6 +187,8 @@ pub fn extract_standard(
     lights: Query<(Entity, &Light, &GlobalTransform, &InLevel)>,
     texts: Query<(Entity, &Text, &GlobalTransform, &InLevel), Shown>,
     lighting: Query<(Entity, &Lighting3d, &InLevel)>,
+    bounced: Query<(Entity, &BouncedLight, &GlobalTransform, &InLevel)>,
+    probes: Query<(Entity, &ReflectionProbe, &GlobalTransform, &InLevel)>,
     root: Res<AssetRoot>,
     mut sheets: ResMut<SpriteSheets>,
     sky: Res<SkyNow>,
@@ -269,8 +280,19 @@ pub fn extract_standard(
             .filter(|(.., level)| here(level))
             .min_by_key(|(e, ..)| *e)
             .map(|(_, l, _)| *l),
+        bounced: bounced
+            .iter()
+            .filter(|(.., level)| here(level))
+            .min_by_key(|(e, ..)| *e)
+            .map(|(e, l, g, _)| (*l, Vec3::from(at(e, g).0.translation))),
+        probes: probes
+            .iter()
+            .filter(|(.., level)| here(level))
+            .map(|(e, p, g, _)| ProbeItem::new(e, p, at(e, g).0))
+            .collect(),
     };
     // Query order is archetype order; draw in a stable order.
+    frame.probes.sort_by_key(|p| p.entity);
     frame.meshes.sort_by(|a, b| order(&a.world, &b.world));
     frame.sprites.sort_by(|a, b| order(&a.world, &b.world));
     frame.texts.sort_by(|a, b| order(&a.world, &b.world));
@@ -467,6 +489,7 @@ impl Plugin for StandardRenderPlugin {
                 ),
             );
         quasar_systems::tilemap::TileMapPlugin::ensure(app);
+        quasar_systems::follow::FollowCameraPlugin::ensure(app);
         quasar_systems::terrain::TerrainPlugin::ensure(app);
         SkyPlugin::ensure(app);
         quasar_systems::water::WaterPlugin::ensure(app);
@@ -522,6 +545,9 @@ impl Plugin for StandardRenderPlugin {
         let assets = root.clone();
         parts.add(SKY_ORDER, "sky", move |gpu| {
             Ok(Box::new(sky::SkyPart::new(gpu, assets.clone())?))
+        });
+        parts.add(SKY_ORDER - 10, occlusion::NAME, |_| {
+            Ok(Box::new(occlusion::Occlusion::default()))
         });
         parts.add(WATER_ORDER, "water", |gpu| {
             Ok(Box::new(water::WaterPart::new(gpu)?))

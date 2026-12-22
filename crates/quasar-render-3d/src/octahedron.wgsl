@@ -18,7 +18,8 @@ fn octa_way(place:vec2<f32>)->vec3<f32> {
     let q=(1.-abs(p.yx))*octa_sign(p);
     return vec3<f32>(q.x,y,q.y);
 }
-// The middle of a pixel of a square of `size` pixels.
-fn octa_pixel(pixel:vec2<f32>,size:f32)->vec2<f32> {return (pixel-0.5)/(size-2.)*2.-1.;}
+// The place of a point of a square of `size` pixels; pixels have their middle
+// at a half.
+fn octa_pixel(pixel:vec2<f32>,size:f32)->vec2<f32> {return (pixel-1.)/(size-2.)*2.-1.;}
 // Where in such a square, in pixels, a direction is.
 fn octa_at(dir:vec3<f32>,size:f32)->vec2<f32> {return (octa_place(dir)*0.5+0.5)*(size-2.)+1.;}

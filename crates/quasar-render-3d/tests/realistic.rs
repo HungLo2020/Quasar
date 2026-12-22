@@ -195,6 +195,7 @@ fn a_uniform_surrounding_hides_a_white_ball() {
         reflections: 1.,
         bounced: None,
         rooms: Vec::new(),
+        screen: None,
         ambient_alpha: false,
     };
     let lighting = Lighting {
@@ -255,6 +256,7 @@ fn smooth_metal_mirrors_the_sky_and_rough_metal_blurs_it() {
         reflections: 1.,
         bounced: None,
         rooms: Vec::new(),
+        screen: None,
         ambient_alpha: false,
     };
     // Where the ball is tilted by 45 degrees, it mirrors what is beside it.
@@ -340,4 +342,145 @@ fn smooth_metal_mirrors_the_sky_and_rough_metal_blurs_it() {
     let out = studio.picture(studio.material(1., 0.), lit_by(&indirect));
     let [r, g, _] = out.at(tilted, 0.);
     assert!(r > 0.9 && g < 0.1);
+}
+
+/// Finds the bounced light of a scene until it rests.
+fn bounce(
+    studio: &Studio,
+    renderer: &mut BouncedLightRenderer,
+    grid: &BounceGrid,
+    things: &[BounceThing],
+    lighting: Lighting<'_>,
+) -> usize {
+    for frame in 0..1000 {
+        let scene = BounceScene {
+            things,
+            lighting,
+            around_changed: false,
+            points: 512,
+        };
+        match renderer.update(&studio.gpu, grid, &scene).unwrap() {
+            Some(work) => _ = studio.gpu.queue.submit([work]),
+            None => return frame,
+        }
+    }
+    panic!("it never rests");
+}
+
+/// A wall with a color gives it to what is beside it, a closed room is dark
+/// until a lamp is turned on in it, and a lamp also lights what it doesn't
+/// shine on.
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn light_bounces() {
+    let mut studio = Studio::new();
+    let around = SurroundingsRenderer::new(&studio.gpu, 0).unwrap();
+    let ambient = [0.5; 3];
+    let work = around.sky(&studio.gpu, SkyLight::Plain { ambient });
+    studio.gpu.queue.submit([work]);
+    let sky = IndirectLight {
+        surroundings: around.surroundings().clone(),
+        sky: 1.0,
+        reflections: 1.0,
+        bounced: None,
+        rooms: Vec::new(),
+        screen: None,
+        ambient_alpha: false,
+    };
+    let grid = BounceGrid {
+        middle: Vec3::ZERO,
+        spacing: 1.0,
+        dims: [8, 8, 8],
+    };
+    let cube = BounceMesh::from_data(&MeshData::cuboid([0.5; 3]));
+    let wall = |at: Vec3, size: Vec3, color: [f32; 3]| BounceThing {
+        mesh: cube.clone(),
+        place: quasar_math::Affine3A::from_scale_rotation_translation(
+            size,
+            quasar_math::Quat::IDENTITY,
+            at,
+        ),
+        color,
+        glow: [0.0; 3],
+        double_sided: false,
+        shadows: true,
+    };
+    let ball = |studio: &mut Studio, light: &BouncedLightRenderer, lights: &[Light]| {
+        let indirect = IndirectLight {
+            bounced: light.binding(1.0),
+            ..sky.clone()
+        };
+        let lighting = Lighting {
+            lights,
+            ..lit_by(&indirect)
+        };
+        studio.picture(studio.material(0.0, 1.0), lighting)
+    };
+
+    // Nothing there: just the sky.
+    let mut light = BouncedLightRenderer::new(&studio.gpu).unwrap();
+    bounce(&studio, &mut light, &grid, &[], lit_by(&sky));
+    assert!(light.is_resting());
+    let open = ball(&mut studio, &light, &[]);
+    let plain = studio.picture(studio.material(0.0, 1.0), lit_by(&sky));
+    for (x, y) in [(0.0, 0.0), (0.0, 0.8), (0.7, -0.5)] {
+        let (a, b) = (open.at(x, y), plain.at(x, y));
+        assert!(near(a[1], b[1], 0.05), "open at {x} {y}: {a:?} {b:?}");
+    }
+
+    // The sun from the left on a red wall to the right.
+    let red = [0.8, 0.05, 0.05];
+    let things = [wall(Vec3::new(2.6, 0., 0.), Vec3::new(1., 9., 9.), red)];
+    let lights = [sun([1., 0., 0.], 1.0)];
+    let lit = Lighting {
+        lights: &lights,
+        ..lit_by(&sky)
+    };
+    bounce(&studio, &mut light, &grid, &things, lit);
+    let beside = ball(&mut studio, &light, &[]);
+    let [r, g, _] = beside.at(0.85, 0.0);
+    assert!(r > 0.5 && g < r * 0.5, "towards the wall: {r} {g}");
+    let [r, g, _] = beside.at(-0.85, 0.0);
+    assert!(near(r, g, 0.08) && near(r, 0.45, 0.12), "away: {r} {g}");
+
+    // A closed room.
+    let gray = [0.6; 3];
+    let side = |at: Vec3| wall(at * 3.5, Vec3::ONE * 8. - at.abs() * 7., gray);
+    let room = [
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Y,
+        Vec3::NEG_Y,
+        Vec3::Z,
+        Vec3::NEG_Z,
+    ]
+    .map(side);
+    bounce(&studio, &mut light, &grid, &room, lit);
+    let dark = ball(&mut studio, &light, &[]);
+    for (x, y) in [(0.0, 0.0), (0.8, 0.0), (0.0, -0.8)] {
+        let c = dark.at(x, y);
+        assert!(c[1] < 0.02, "no light gets in: {c:?} at {x} {y}");
+    }
+    let lamp = [Light::Point {
+        position: [0., 2., 0.],
+        color: [1.; 3],
+        intensity: 1.0,
+        range: 10.,
+        attenuation: Attenuation::InverseSquare,
+    }];
+    let lit = Lighting {
+        lights: &lamp,
+        ..lit_by(&sky)
+    };
+    bounce(&studio, &mut light, &grid, &room, lit);
+    let bright = ball(&mut studio, &light, &[]);
+    // All light that a room of one gray keeps: 0.6 / (1 - 0.6) of what
+    // arrives, spread over its walls.
+    let below = bright.at(0.0, -0.8)[1];
+    assert!(
+        (0.05..0.6).contains(&below),
+        "light from the floor: {below}"
+    );
+    // Nothing changes, so there is nothing to do.
+    assert_eq!(bounce(&studio, &mut light, &grid, &room, lit), 0);
 }

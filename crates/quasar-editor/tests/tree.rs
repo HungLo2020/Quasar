@@ -156,6 +156,11 @@ fn ready_made_things_stand_where_they_are_put() {
     let args = json!({"kind": "crate", "parent": "cup", "at": [5.0, 2.0, 0.0]});
     act(&mut e, "node.add", args).unwrap();
     assert_eq!(world(&e, "crate2"), [5.0, 2.5, 0.0]);
+    // A character stands on its feet, and its body is a node in it.
+    let add = json!({"kind": "character", "id": "hero", "at": [1, 0, 1]});
+    act(&mut e, "node.add", add).unwrap();
+    assert_eq!(world(&e, "hero"), [1.0, 0.0, 1.0]);
+    assert_eq!(world(&e, "body2"), [1.0, 0.9, 1.0]);
     let unknown = act(&mut e, "node.add", json!({"kind": "dragon"})).unwrap_err();
     assert!(unknown.contains("cube, ball"), "{unknown}");
 }
@@ -301,6 +306,23 @@ fn rows_are_folded_and_selected() {
 }
 
 #[test]
+fn the_tree_scrolls_to_what_is_selected() {
+    let mut hand = Hand::new();
+    for i in 0..80 {
+        let add = json!({"id": format!("post{i}")});
+        act(&mut hand.editor, "node.create", add).unwrap();
+    }
+    for id in ["post70", "room", "post40"] {
+        let select = json!({"ids": [id]});
+        act(&mut hand.editor, "select", select).unwrap();
+        hand.frame(UiInput::default());
+        let row = hand.row(id);
+        let tree = hand.bench.part("tree").unwrap();
+        assert!(tree.contains(row), "{id} at {row:?} in {tree:?}");
+    }
+}
+
+#[test]
 fn keys_copy_rename_and_add() {
     let mut hand = Hand::new();
     hand.click(hand.row("table"));
@@ -332,4 +354,14 @@ fn keys_copy_rename_and_add() {
     hand.enter();
     assert_eq!(hand.selection(), ["spotlight"], "after the realistic light");
     assert!(!hand.bench.add_open());
+    // Buttons go into the menu that is selected, and next to each other.
+    for name in ["menu", "button", "button"] {
+        hand.chord("shift+a");
+        hand.type_text(name);
+        hand.enter();
+    }
+    let parent = |id: &str| hand.editor.scene().node(id).unwrap().parent.clone();
+    assert_eq!(parent("button").as_deref(), Some("menu"));
+    assert_eq!(parent("button2").as_deref(), Some("menu"));
+    assert_eq!(parent("menu"), None);
 }

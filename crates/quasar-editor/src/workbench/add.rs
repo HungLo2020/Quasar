@@ -159,6 +159,27 @@ impl Adding {
     }
 }
 
+/// The selected node that a new thing goes into without being asked to: a
+/// panel for what is on the screen (or the one that the selected thing is
+/// in), and what a camera follows.
+fn home_of(editor: &Editor, kind: &Kind) -> Option<String> {
+    let node = |id: &str| editor.scene().node(id);
+    let selected = node(editor.state().primary()?)?;
+    if kind.id == "follow2d" {
+        let moves = selected.components.contains_key("Transform");
+        return moves.then(|| selected.id.clone());
+    }
+    if kind.group != "On screen" {
+        return None;
+    }
+    let panel = |n: &&quasar_scene::Node| n.components.contains_key("UiPanel");
+    let above = || node(selected.parent.as_deref()?);
+    let found = Some(selected)
+        .filter(panel)
+        .or_else(|| above().filter(panel));
+    found.map(|n| n.id.clone())
+}
+
 impl Workbench {
     /// Opens the list of things to add, to the scene or (`inside`) to the
     /// selected node.
@@ -229,6 +250,7 @@ impl Workbench {
         self.close_add();
         let action = match (adding.what, choice) {
             (What::Node { parent }, Choice::Kind(kind)) => {
+                let parent = parent.or_else(|| home_of(editor, kind));
                 let at = match &parent {
                     Some(parent) => self.shown(editor).get(parent).map(|x| x.translation),
                     None => self.middle(editor, kind),

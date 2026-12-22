@@ -28,9 +28,7 @@ use quasar_ecs::prelude::*;
 use quasar_jobs::{JobError, JobHandle};
 use quasar_math::Vec3;
 use quasar_runtime::{App, EngineJobs, Extract, FrameTime, JobsPlugin, Plugin, PreTick, Shutdown};
-use quasar_terrain::{
-    Changes, Detail, DetailSettings, LandSettings, Node, PictureShape, Squares, Tile,
-};
+use quasar_terrain::{Changes, Detail, DetailSettings, LandSettings, Node, PictureShape, Squares};
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -38,6 +36,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 pub use quasar_components::Terrain;
+pub use quasar_terrain::Tile;
 pub use quasar_terrain::{
     Area, Brush, Cover, Drawn, Ground, Grounds, HeightPicture, Hills, Hit, Land, Layers,
     MAX_GROUNDS, Stroke, TerrainShape, set_ground,

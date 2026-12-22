@@ -12,6 +12,13 @@ commands.spawn(Lighting3d::default());
 
 In the editor it is **Add > Realistic light**.
 
+To see all of it at work, walk through the sample
+[Sunroom](https://github.com/HungLo2020/Quasar/tree/main/examples/sunroom), where a key turns off each part:
+
+```sh
+cargo run --release -p sunroom
+```
+
 Now
 
 * metal looks like metal and plastic like plastic, and polished things mirror what is around them;
@@ -26,6 +33,9 @@ all work with it. Colors stay what you chose: a color in the scene file is the c
 |---|---|---|
 | `sky_light` | how strong the soft light from all around is | 1 |
 | `reflections` | how strongly things mirror what is around them | 1 |
+| `screen_reflections` | how much of what the camera sees smooth things mirror, from 0 to 1. Off when the `LookQuality` is `Low` | 1 |
+| `occlusion` | how dark corners, creases and the places under things get, from 0 to 1. Only light from all around gets less, not that of lamps and the sun. Off when the `LookQuality` is `Low` | 1 |
+| `occlusion_reach` | how far away things still darken each other this way, in units | 1 |
 | `tone` | how bright light is fit to the screen: `natural` keeps colors as they are, `film` has more contrast, `soft` is flatter, `none` cuts off. A `Look` with a `tone` of its own wins | `natural` |
 
 ## Materials
@@ -96,10 +106,91 @@ keep it as short as looks right, because long ranges cost more.
 
 The camera's `ambient` is the soft light in a scene without a `Sky`. Make it dark indoors, so that lamps count.
 
+## Light that bounces
+
+In the world a red wall makes the white floor beside it a little red, one window lights a whole room, and a cellar without
+one is dark. Add `BouncedLight` for that, in the editor **Add > Bounced light**:
+
+```json
+{ "id": "bounce", "components": { "Transform": {}, "BouncedLight": {} } }
+```
+
+```rust
+commands.spawn(BouncedLight::default()); // around the camera
+commands.spawn((
+    BouncedLight { area: [12.0, 4.0, 8.0], spacing: 1.0, ..default() }, // one house
+    Transform::from_xyz(0.0, 2.0, 0.0),
+));
+```
+
+There is nothing to bake. The light is found while the game runs, so lamps, doors, things that move and the time of day
+all count. After a change it takes a moment to settle, much as eyes do.
+
+| Field | What it does | Usual value |
+|---|---|---|
+| `strength` | how much it replaces the even light from all around, from 0 to 1 | 1 |
+| `spacing` | how far apart the points are where light is looked for, in units. Smaller shows more detail and reaches less far | 2 |
+| `area` | the size of the box around the entity that it covers. All zero follows the camera: 24 by 10 by 24 points | 0, 0, 0 |
+
+* One per scene, and it needs a `Lighting3d`. The editor draws the box of its `area` while it is selected. Outside of its
+  reach the light is even, as it is without it.
+* Light bounces off solid meshes, models without bones and landscapes, and off things that glow by their `emissive`.
+  Characters, plants and water are lit by it but give nothing back. Block worlds have their own light and take no part.
+* Make walls thicker than a tenth of the `spacing`, or light seeps through, and give small rooms a `spacing` of a third of
+  their height. A large `area` gets a wider `spacing` when it would need more than 16,384 points.
+* It needs a graphics card with compute shaders. Each frame some of the points look around, 1,536 with the `LookQuality`
+  `High` and 512 with `Medium`; with `Low` there is no bounced light. While nothing changes it rests and costs next to
+  nothing.
+
+## Reflections of nearby things
+
+Smooth things, with a roughness below 0.5, mirror by themselves what the camera sees: a polished floor shows the table
+on it. What the camera doesn't see, such as the wall behind it, they can't know. There they mirror the sky, which is
+wrong in a room.
+
+Put a `ReflectionProbe` in the middle of a room for that (**Add > Reflection probe**), with its `size` reaching to the
+walls:
+
+```json
+{ "id": "hall_mirror", "components": {
+    "Transform": { "translation": [0, 2, 0] },
+    "ReflectionProbe": { "size": [12, 4, 8] } } }
+```
+
+It takes a picture of the room from where it is, and smooth things inside its box mirror that. The picture is fit to the
+box, so walls are where they belong. The editor draws the box while the probe is selected.
+
+| Field | What it does | Usual value |
+|---|---|---|
+| `size` | the size of the room in units. It turns with the entity | 10, 4, 10 |
+| `blend` | how far outside of the box it turns into what is there. Keep it below the thickness of the walls; more is for places without walls | 0.2 |
+| `strength` | how much it replaces the sky, from 0 to 1 | 1 |
+| `refresh` | when it takes a new picture: `once`, with `changes` also when lights or meshes in the room change, or `always`, for characters, landscapes and block worlds that move | `changes` |
+
+* Boxes may overlap, and the smaller one wins: one for the hall and one for an alcove in it.
+* The 8 probes nearest to the camera count, so there may be many in a level.
+* The picture has solid things and the sky in it, no glass, water, sprites or particles. Something that a probe stands
+  in, such as a ball, is left out.
+* While it takes a picture, frames cost more: each of six draws the scene once more, small, for one side. With `always`
+  that is all the time.
+
+## What it costs, and turning it off
+
+| Part | Work | Turn it off |
+|---|---|---|
+| Light from the sky | next to nothing | take out `Lighting3d` |
+| Corners get darker | for each pixel | `occlusion` 0 |
+| Reflections of what the camera sees | for each pixel of a smooth thing | `screen_reflections` 0 |
+| Bounced light | the same at any screen size, and nothing while nothing changes | take out `BouncedLight` |
+| Reflections of rooms | only while a picture is taken | take out the `ReflectionProbe`s |
+| [Smooth edges](components.md#smooth-edges) | for each pixel, once | the resource `EdgeSmoothing::Off` |
+
+`LookQuality` is the one switch for players: `Medium` makes the three in the middle cheaper, and `Low` turns them off.
+
 ## For your own drawing
 
 A [part of the standard renderer](render-graph.md#a-games-own-drawing) that uses `ctx.lighting()` for the passes of
 `quasar-render-3d` is lit in the new way by itself, with `ShadingModel::Realistic` for real materials. One with shaders of
 its own draws light, not screen colors, while `ctx.realistic()` is there: `ctx.light(color)` converts a color that someone
-chose. A part that draws its own sky returns it from `sky`, so that it lights the scene. The pieces work without the
+chose. For light to bounce off what it draws, it returns those things from `bounces`. A part that draws its own sky returns it from `sky`, so that it lights the scene. The pieces work without the
 standard renderer too: see [3D lighting and materials](lighting-3d.md#realistic-materials).

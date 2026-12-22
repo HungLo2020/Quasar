@@ -35,6 +35,9 @@ const KINDS: &[(&str, &str)] = &[
     ("Particles", "particles"),
     ("Sound", "sound"),
     ("Sky", "sun"),
+    ("Lighting3d", "sun"),
+    ("BouncedLight", "light"),
+    ("ReflectionProbe", "image"),
     ("DayTime", "clock"),
     ("Look", "image"),
     ("Level", "home"),
@@ -189,6 +192,32 @@ impl<'a> Marks<'a> {
         }
     }
 
+    /// The boxes that a selected `ReflectionProbe` and `BouncedLight` cover.
+    fn reach(&self, node: Option<&Node>, x: &Xform) -> Vec<ViewPaint> {
+        let Some(node) = node else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut outline = |size: V3, at: &Xform| {
+            if size != [0.0; 3] {
+                let ends = (size.map(|a| a * -0.5), size.map(|a| a * 0.5));
+                out.extend(shapes::outline(self.view, ends, at, 1.0, LINK));
+            }
+        };
+        if let Some(probe) = node.components.get("ReflectionProbe") {
+            outline(xform::read_n(probe.get("size"), [10.0, 4.0, 10.0]), x);
+        }
+        if let Some(light) = node.components.get("BouncedLight") {
+            // This one doesn't turn and grow with its node.
+            let at = Xform {
+                translation: x.translation,
+                ..Xform::IDENTITY
+            };
+            outline(xform::read_n(light.get("area"), [0.0; 3]), &at);
+        }
+        out
+    }
+
     /// Everything, from back to front.
     pub fn paint(&self) -> Vec<ViewPaint> {
         let mut out = Vec::new();
@@ -220,6 +249,7 @@ impl<'a> Marks<'a> {
         for id in selected.iter().rev().take(MAX_BOXES) {
             if let Some(x) = self.world.get(id) {
                 out.extend(self.around(&nodes, id, x));
+                out.extend(self.reach(index.get(id.as_str()).copied(), x));
             }
         }
         // Far to near, selected last, so near and selected ones are on top.

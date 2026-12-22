@@ -166,7 +166,7 @@ fn surface_suite(submission: SubmissionConfig) {
                 &lights,
             )
         };
-    for filter in [ShadowFilter::Pcf3, ShadowFilter::Pcf5] {
+    for filter in [ShadowFilter::Pcf3, ShadowFilter::Pcf5, ShadowFilter::Smooth] {
         let soft = filtered(
             ShadowSettings {
                 normal_bias: 0.,

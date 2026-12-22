@@ -384,7 +384,7 @@ impl StandardPart for FoliagePart {
                 }
                 Ok(())
             }
-            Step::Solid => {
+            Step::Solid | Step::Reflections => {
                 let mut sum = FoliageStats::default();
                 for one in &mut self.all {
                     let drawn = one.renderer.draw(
