@@ -144,17 +144,6 @@ impl VoxelGrids {
         best
     }
 
-    /// The grids whose box touches a box in the level, and the worlds that
-    /// load around who looks.
-    pub fn in_box(&self, level: InLevel, min: Vec3, max: Vec3) -> Vec<Entity> {
-        let Some(of) = self.levels.get(&level) else {
-            return Vec::new();
-        };
-        let mut found: Vec<Entity> = of.streamed.iter().copied().collect();
-        found.extend(of.index.in_box(min.as_dvec3(), max.as_dvec3()));
-        found
-    }
-
     /// The box of cells with blocks of a whole one, as of the last tick:
     /// its first corner and the one after its last cell.
     #[cfg(feature = "saves")]

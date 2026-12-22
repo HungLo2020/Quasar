@@ -310,11 +310,6 @@ let commands = passes.run(gpu, (width, height), &[
   write the bytes, and two runs can read different parts. A part starts at a
   multiple of the device's `min_uniform_buffer_offset_alignment` (at most
   256).
-- **Shaders you trust**: `unsafe { PassShader::spirv(words).trusted() }`
-  leaves out the checks that keep a shader inside its buffers and textures
-  and end its loops. That saves GPU time in long chains of passes. A shader
-  that needed those checks can then crash or hang the GPU, so keep them for
-  shaders that players bring.
 - **The clip space** of a vertex program is `ClipY::Up` (WGSL, HLSL) or
   `ClipY::Down` (GLSL for Vulkan, and OpenGL programs whose textures start at
   the bottom row). Without a vertex program, one triangle covers everything,
