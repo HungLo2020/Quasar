@@ -1,5 +1,5 @@
 //! The simulation in 3D.
-use quasar_physics::dim3::{ONE_WAY, PhysicsWorld, Pose};
+use quasar_physics::dim3::{ONE_WAY, PhysicsWorld, Pose, WalkLiquid, WalkState, Walker};
 use quasar_physics::rapier3d as rapier;
 use rapier::math::{AngVector, Rotation, Vector};
 
@@ -114,4 +114,3 @@ fn tile(x: i32, y: i32) -> rapier::parry::math::IVector {
 }
 
 include!("simulation.rs");
-include!("large.rs");

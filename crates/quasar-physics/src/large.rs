@@ -1,7 +1,8 @@
-// Exact movement on very large boxes, shared by `two` and `three` like
-// `simulation.rs`.
+// Exact movement on very large boxes, shared by `dim2` and `dim3` like
+// `world.rs`.
 
-use rapier::math::Real;
+use super::rapier;
+use rapier::math::{Pose, Real, Vector};
 use rapier::parry::query::{
     ClosestPoints, Contact, DefaultQueryDispatcher, NonlinearRigidMotion, QueryDispatcher,
     ShapeCastHit, ShapeCastOptions, ShapeDistance, ShapeIntersection, Unsupported,
@@ -11,7 +12,7 @@ use rapier::parry::shape::{Cuboid, Shape as AnyShape};
 /// Answers like Rapier does, but looks only at the part of a large box that a
 /// moving shape can reach. The numbers of a floor of a thousand units are too
 /// rough to say where on it something lands, which then sinks in.
-struct Nearby;
+pub(super) struct Nearby;
 
 impl Nearby {
     /// The part of `floor` that matters, and where its middle is.

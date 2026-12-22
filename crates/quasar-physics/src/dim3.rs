@@ -35,6 +35,17 @@ fn array(value: Vector) -> [f32; DIM] {
 
 include!("world.rs");
 
+#[cfg(feature = "dynamics")]
+mod large {
+    include!("large.rs");
+}
+#[cfg(feature = "dynamics")]
+mod walk {
+    include!("walk.rs");
+}
+#[cfg(feature = "dynamics")]
+pub use walk::{WalkLiquid, WalkState, Walked, Walker};
+
 pub use crate::shapes3::{Bounds3, PlacedShape3, PrimitiveFit3, RigidPose3, Shape3, ShapeError3};
 #[cfg(feature = "model-assets")]
 pub use crate::shapes3::{model_bounds, model_bounds_selected, model_cylinder_y};
