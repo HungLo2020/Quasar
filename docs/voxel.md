@@ -92,8 +92,14 @@ Batches, change lists and chunks have deterministic binary encodings in
 - `Grid` is a volume with an `f64` `GridTransform` and a cell size.
   `Grid::split_off` moves one connected component into a new grid (cutting a
   ship in half). `split_check` or `components` find the components.
-- `Scene` holds many grids. World-space raycasts and box queries are
-  transformed into each grid. Rendering rebases grid transforms to the camera
+  `loose_pieces(volume, changed, solid, connected)` finds only what an edit
+  cut off: it searches outward from the changed cells on all sides at once and
+  stops when they meet, so a hole in a large grid costs what is around the hole.
+- `Scene` holds many grids. World-space raycasts and box queries look up which
+  grids are in the way in a `GridIndex` and are transformed into those.
+  `GridIndex` works alone too: give it a box for each of a game's own things
+  (`moved_bounds` turns a grid's box into the world), and it lists those
+  `along_ray`, nearest first, or `in_box`. Rendering rebases grid transforms to the camera
   in `f64` (`GridTransform::camera_relative`).
 
 ## Queries and propagation
@@ -320,7 +326,11 @@ and diff them. `Recording::compare` reports the first differing byte.
 `quasar_render_voxel::VoxelRenderer` draws on a caller-owned device inside
 the caller's encoder:
 
-1. `set_grid` sets each grid's transform.
+1. `set_grid` sets each grid's transform, which is all that moving one takes.
+   One renderer draws any number of grids. `set_grid_look` gives a grid its own
+   corner shade, sky brightness, least light and shadows (`GridLook`); the
+   others look like the pass's `VoxelShading`. A game's own vertex or fragment
+   program reads them with `grid_look(in.grid)`.
 2. `upload` sends meshed chunks, and `remove` drops them. Freed ranges are
    reused once the GPU finishes the frames that used them. In a live loop,
    call `submitted(gpu, prepared.submission)` after submitting and

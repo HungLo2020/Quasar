@@ -94,3 +94,20 @@ pub mod values;
 pub mod voxel;
 #[cfg(feature = "water")]
 pub mod water;
+
+/// The world transform right now, from the entity's parents' own.
+#[cfg(any(feature = "physics-2d", feature = "physics-3d", feature = "voxel"))]
+pub(crate) fn global(
+    world: &quasar_ecs::prelude::World,
+    entity: quasar_ecs::prelude::Entity,
+) -> quasar_math::Affine3A {
+    let own = world
+        .get::<quasar_components::Transform>(entity)
+        .copied()
+        .unwrap_or_default()
+        .affine();
+    match world.get::<quasar_ecs::prelude::ChildOf>(entity) {
+        Some(parent) => global(world, parent.parent()) * own,
+        None => own,
+    }
+}

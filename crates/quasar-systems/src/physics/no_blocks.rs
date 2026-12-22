@@ -1,6 +1,6 @@
 //! What [`super::blocks`] and [`super::lands`] are where there are none: in 2D,
 //! and without the features `voxel` and `terrain`.
-use super::RayHit;
+use super::{BodyOf, RayHit};
 use quasar_components::InLevel;
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
@@ -13,14 +13,25 @@ pub(super) struct Mover {
     pub center: Vec3,
     pub min: Vec3,
     pub max: Vec3,
+    pub asleep: bool,
 }
 
 #[cfg(feature = "physics-2d")]
 pub(super) struct Style;
 
+/// What [`Blocks::update`] asks for.
+#[derive(Default)]
+#[allow(dead_code)]
+pub(super) struct Followed {
+    pub held: BTreeSet<Entity>,
+    pub wake: BTreeSet<Entity>,
+    pub weigh: BTreeSet<Entity>,
+}
+
 #[derive(Default)]
 pub(super) struct Blocks;
 
+#[allow(dead_code)]
 impl Blocks {
     pub fn is_needed(&self, _: &mut World) -> bool {
         false
@@ -36,6 +47,33 @@ impl Blocks {
     ) -> BTreeSet<Entity> {
         BTreeSet::new()
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update<S, T, M, H>(
+        &mut self,
+        _: &mut World,
+        _: InLevel,
+        _: &mut S,
+        _: &T,
+        _: &[M],
+        _: BodyOf<H>,
+    ) -> Followed {
+        Followed::default()
+    }
+
+    pub fn knows(&self, _: Entity) -> bool {
+        true
+    }
+
+    pub fn mass(&self, _: Entity) -> f32 {
+        0.0
+    }
+
+    pub fn weigh<B, C>(&self, _: Entity, _: f32, _: f32, _: &mut B, _: &C) -> bool {
+        false
+    }
+
+    pub fn settle<B>(&mut self, _: &B) {}
 
     pub fn shift(&mut self, _: Vec3) {}
 

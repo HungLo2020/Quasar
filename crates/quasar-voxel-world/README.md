@@ -24,7 +24,8 @@ Voxel backend for Quasar's world model.
   around viewers, lights them, makes their geometry in the background and
   records changes, which can be undone and saved as text. `BlockSet` reads
   the blocks from a file, and a `VoxelSetup` swaps any part for the game's
-  own. As a component: [Block worlds](../../docs/block-worlds.md).
+  own. With `VoxelsConfig::whole` it is a ship or another thing that is all
+  there, and `split` returns what broke off. As a component: [Block worlds](../../docs/block-worlds.md).
 
 ## Using it
 

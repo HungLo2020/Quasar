@@ -1,17 +1,23 @@
 //! Block worlds as something to collide with, in 3D.
 //!
 //! Which cells are solid is kept for everything that is loaded, for rays.
-//! Colliders are only made for the chunks near things that can move.
+//! A streamed world gets colliders only for the chunks near things that can
+//! move. A whole grid on a body gets all of them, as part of that body.
+//!
+//! What rests costs nothing: who needs which chunks is only worked out for
+//! what is awake, and only changed chunks are made again.
 use super::near::{Mover, Style};
-use super::{Place, RayHit, close};
+use super::{BodyOf, Place, RayHit, close};
 use quasar_components::voxel::VoxelWorld;
 use quasar_components::{GlobalTransform, InLevel};
 use quasar_ecs::prelude::*;
-use quasar_math::{Affine3A, IVec3, Mat3, Quat, UVec3, Vec3};
+use quasar_math::{Affine3A, DVec3, IVec3, Mat3, Quat, UVec3, Vec3};
 use quasar_physics::dim3::{PhysicsWorld, Pose};
-use quasar_physics::rapier3d::geometry::{ColliderHandle, SharedShape};
+use quasar_physics::rapier3d::dynamics::{RigidBody, RigidBodyHandle, RigidBodySet};
+use quasar_physics::rapier3d::geometry::{ColliderHandle, ColliderSet, SharedShape};
 use quasar_physics::rapier3d::parry::shape::Voxels as Cubes;
-use quasar_voxel::{CellHit, Face, TieBreak, traverse};
+use quasar_physics::voxel3::VoxelMass;
+use quasar_voxel::{CellHit, Face, GridIndex, TieBreak, moved_bounds, traverse};
 use quasar_voxel_world::live::{EDGE, MeshFeed, Voxels};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -30,6 +36,7 @@ enum Solid {
     Cells(Box<Cells>),
 }
 
+#[derive(PartialEq)]
 struct Cells {
     /// A bit for each cell that is solid all over.
     full: [u64; 64],
@@ -128,14 +135,119 @@ impl Solid {
     }
 }
 
+/// The box of cells, from the first to the last, that are not solid in the
+/// same way in both.
+fn difference(a: Option<&Solid>, b: Option<&Solid>) -> Option<(IVec3, IVec3)> {
+    let word = |s: Option<&Solid>, i: usize| match s {
+        None => 0,
+        Some(Solid::Full) => u64::MAX,
+        Some(Solid::Cells(c)) => c.full[i],
+    };
+    let parts = |s: Option<&Solid>| match s {
+        Some(Solid::Cells(c)) => c.parts.clone(),
+        _ => BTreeMap::new(),
+    };
+    let mut cells: Vec<IVec3> = Vec::new();
+    for i in 0..64 {
+        let mut bits = word(a, i) ^ word(b, i);
+        while bits != 0 {
+            cells.push(local(i * 64 + bits.trailing_zeros() as usize));
+            bits &= bits - 1;
+        }
+    }
+    let (a, b) = (parts(a), parts(b));
+    if a != b {
+        let other = |(i, part): &(&u16, &[Vec3; 2]), with: &BTreeMap<u16, [Vec3; 2]>| {
+            with.get(i) != Some(part)
+        };
+        let changed = a.iter().filter(|p| other(p, &b));
+        let changed = changed.chain(b.iter().filter(|p| other(p, &a)));
+        cells.extend(changed.map(|(i, _)| local(usize::from(*i))));
+    }
+    let boxes = cells.into_iter().map(|c| (c, c));
+    boxes.reduce(|(lo, hi), (c, _)| (lo.min(c), hi.max(c)))
+}
+
+/// What the solid blocks of a chunk weigh, in cells of the whole grid.
+fn weight_of(voxels: &Voxels, chunk: IVec3) -> VoxelMass {
+    let mut mass = VoxelMass::default();
+    let channel = voxels.channels().block;
+    let Some(cells) = voxels.volume().chunk(chunk) else {
+        return mass;
+    };
+    let catalog = &voxels.blocks().catalog;
+    let corner = chunk * EDGE;
+    let block = |at: IVec3| cells.get(channel, at.as_uvec3());
+    let whole = |b: u16| {
+        let def = catalog.get(b).filter(|d| d.collision && !d.is_partial());
+        def.map(|d| d.density)
+    };
+    if let Some(density) = cells.storage(channel).uniform().and_then(whole) {
+        mass.add_box(corner.as_vec3(), (corner + EDGE).as_vec3(), density);
+        return mass;
+    }
+    for y in 0..EDGE {
+        for z in 0..EDGE {
+            let mut x = 0;
+            while x < EDGE {
+                let at = IVec3::new(x, y, z);
+                let one = block(at);
+                let from = (corner + at).as_vec3();
+                x += 1;
+                if let Some(density) = whole(one) {
+                    while x < EDGE && block(IVec3::new(x, y, z)) == one {
+                        x += 1;
+                    }
+                    let to = (corner + IVec3::new(x, y + 1, z + 1)).as_vec3();
+                    mass.add_box(from, to, density);
+                } else if let Some([a, b]) = voxels.solid_box(corner + at) {
+                    let density = catalog.get(one).map_or(1.0, |d| d.density);
+                    mass.add_box(from + a, from + b, density);
+                }
+            }
+        }
+    }
+    mass
+}
+
+/// What all solid blocks of a grid weigh.
+pub(crate) fn weight(voxels: &Voxels) -> VoxelMass {
+    let chunks = voxels.volume().chunk_coords();
+    chunks.into_iter().map(|c| weight_of(voxels, c)).sum()
+}
+
 /// The colliders of a chunk: its whole cells, and the others.
 #[derive(Default)]
 struct Chunk {
     cubes: Option<ColliderHandle>,
     parts: Option<ColliderHandle>,
-    /// Ticks since something was near.
+    /// How many things are near, and ticks since the last one was.
+    near: u32,
     idle: u32,
     stale: bool,
+}
+
+/// The chunks that something near needs.
+struct Claim {
+    first: IVec3,
+    last: IVec3,
+    /// The chunk it is in.
+    middle: IVec3,
+    /// The cells it can touch.
+    cells: [IVec3; 2],
+    /// The round in which it was seen last.
+    seen: u64,
+}
+
+/// The body that a whole grid is part of.
+struct OnBody {
+    entity: Entity,
+    handle: RigidBodyHandle,
+    /// Where the first cell is from the body.
+    from: Pose,
+    /// What each chunk weighs.
+    weights: BTreeMap<[i32; 3], VoxelMass>,
+    weight: VoxelMass,
 }
 
 /// One block world.
@@ -150,6 +262,17 @@ struct Terrain {
     solids: HashMap<IVec3, Solid>,
     /// By their coordinates, so that every run is the same.
     chunks: BTreeMap<[i32; 3], Chunk>,
+    body: Option<OnBody>,
+    claims: BTreeMap<Entity, Claim>,
+    round: u64,
+    /// Whether some of the chunks have to be looked at.
+    busy: bool,
+    /// The cells that are not as solid as they were, chunk by chunk.
+    changed: Vec<[IVec3; 2]>,
+    /// Whether its weight is another one now.
+    weighs: bool,
+    /// The box of all solid chunks, for a whole grid.
+    bounds: Option<(DVec3, DVec3)>,
 }
 
 impl Terrain {
@@ -189,17 +312,67 @@ impl Terrain {
         };
         self.version = voxels.version();
         for chunk in changed {
-            match Solid::of(voxels, chunk) {
+            let new = Solid::of(voxels, chunk);
+            let name = chunk.to_array();
+            if let Some(body) = &mut self.body {
+                // The same shape may have become heavier.
+                let weight = weight_of(voxels, chunk);
+                let old = match weight.mass() > 0.0 {
+                    true => body.weights.insert(name, weight),
+                    false => body.weights.remove(&name),
+                };
+                self.weighs |= old.unwrap_or_default() != weight;
+            }
+            let other = difference(self.solids.get(&chunk), new.as_ref());
+            match new {
                 Some(solid) => self.solids.insert(chunk, solid),
                 None => self.solids.remove(&chunk),
             };
+            // One that was not loaded was a wall.
+            let known = self.chunks.contains_key(&name);
+            let all = (IVec3::ZERO, IVec3::splat(EDGE - 1));
+            let Some((from, to)) = other.or((known && !voxels.is_whole()).then_some(all)) else {
+                continue;
+            };
+            self.busy = true;
+            self.changed.push([from, to].map(|c| chunk * EDGE + c));
+            if self.body.is_some() {
+                self.chunks.entry(name).or_default().stale = true;
+            }
             // The edges of those around it depend on what is next to them.
+            let ends = IVec3::splat(EDGE - 1);
             for side in Face::ALL.map(Face::normal).into_iter().chain([IVec3::ZERO]) {
+                let out = from + side;
+                if out.min_element() >= 0 && (to + side).cmple(ends).all() && side != IVec3::ZERO {
+                    continue;
+                }
                 if let Some(near) = self.chunks.get_mut(&(chunk + side).to_array()) {
                     near.stale = true;
                 }
             }
         }
+        if let (true, Some(body)) = (self.weighs, &mut self.body) {
+            body.weight = body.weights.values().copied().sum();
+        }
+        if voxels.is_whole() {
+            let each = self.solids.keys().map(|c| (*c, *c));
+            let around = each.reduce(|(lo, hi), (c, _)| (lo.min(c), hi.max(c)));
+            self.bounds = around.map(|(lo, hi)| {
+                (
+                    (lo * EDGE).as_dvec3(),
+                    ((hi + IVec3::ONE) * EDGE).as_dvec3(),
+                )
+            });
+        }
+    }
+
+    /// The box around a whole grid, in the level's numbers.
+    fn around(&self) -> Option<(DVec3, DVec3)> {
+        let bounds = self.bounds?;
+        let base = self.base.as_dvec3();
+        let (turn, at) = (self.place.turn.as_dquat(), self.place.at.as_dvec3());
+        let place = |cell| at + turn * ((cell - base) * self.scale.as_dvec3());
+        Some(moved_bounds(bounds, place))
     }
 
     /// Its whole cells that something can touch.
@@ -291,80 +464,147 @@ impl Terrain {
         ]
     }
 
+    /// Where a chunk's colliders are: in the world, or on the body.
     fn corner(&self, chunk: [i32; 3]) -> Pose {
+        if let Some(body) = &self.body {
+            let at = (IVec3::from(chunk) * EDGE).as_vec3() * self.scale;
+            return body.from * Pose::from_translation(at);
+        }
         let at = (IVec3::from(chunk) * EDGE - self.base).as_vec3() * self.scale;
         self.pose() * Pose::from_translation(at)
     }
 
-    /// Makes, updates and removes colliders. Adds to `held` what is where
-    /// nothing is loaded.
-    fn build(
-        &mut self,
-        entity: Entity,
-        voxels: &Voxels,
-        sim: &mut PhysicsWorld,
-        style: &Style,
-        movers: &[Mover],
-        held: &mut BTreeSet<Entity>,
-    ) {
-        let inside = self.inside();
-        let mut wanted = BTreeSet::new();
-        let layers = voxels.layers();
-        for mover in movers {
-            let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-            for corner in 0..8 {
-                let pick = |bit: u32, axis: usize| {
-                    if corner >> bit & 1 == 0 {
-                        mover.min[axis]
-                    } else {
-                        mover.max[axis]
-                    }
-                };
-                let at = inside.transform_point3(Vec3::new(pick(0, 0), pick(1, 1), pick(2, 2)));
-                lo = lo.min(at);
-                hi = hi.max(at);
-            }
-            if !lo.is_finite() || !hi.is_finite() {
-                continue;
-            }
-            let center = self.base + inside.transform_point3(mover.center).floor().as_ivec3();
-            let (middle, _) = split(center);
-            if layers.contains(&middle.y) && voxels.is_missing(middle.x, middle.z) {
-                held.insert(mover.entity);
-                continue;
-            }
-            let chunk = |v: Vec3| {
-                let c = split(self.base + v.floor().as_ivec3()).0;
-                c.clamp(middle - FARTHEST, middle + FARTHEST)
+    /// What `mover` can reach, unless it is nowhere.
+    fn claim(&self, mover: &Mover, inside: &Affine3A) -> Option<Claim> {
+        let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        for corner in 0..8 {
+            let pick = |bit: u32, axis: usize| {
+                if corner >> bit & 1 == 0 {
+                    mover.min[axis]
+                } else {
+                    mover.max[axis]
+                }
             };
-            let (lo, hi) = (chunk(lo - AHEAD), chunk(hi + AHEAD));
-            for y in lo.y.max(layers.start)..=hi.y.min(layers.end - 1) {
-                for z in lo.z..=hi.z {
-                    for x in lo.x..=hi.x {
-                        wanted.insert([x, y, z]);
+            let at = inside.transform_point3(Vec3::new(pick(0, 0), pick(1, 1), pick(2, 2)));
+            lo = lo.min(at);
+            hi = hi.max(at);
+        }
+        if !lo.is_finite() || !hi.is_finite() {
+            return None;
+        }
+        let center = self.base + inside.transform_point3(mover.center).floor().as_ivec3();
+        let (middle, _) = split(center);
+        let cells = [lo - AHEAD, hi + AHEAD].map(|v| self.base + v.floor().as_ivec3());
+        let [first, last] = cells.map(|c| split(c).0.clamp(middle - FARTHEST, middle + FARTHEST));
+        Some(Claim {
+            first,
+            last,
+            middle,
+            cells,
+            seen: self.round,
+        })
+    }
+
+    /// Works out which chunks the movers need. Adds to `found.held` what is
+    /// where nothing is loaded, and to `found.wake` who rested on something
+    /// that changed.
+    fn follow_movers(
+        &mut self,
+        voxels: &Voxels,
+        movers: &[Mover],
+        moved: bool,
+        found: &mut Followed,
+    ) {
+        self.round += 1;
+        let inside = self.inside();
+        let layers = voxels.layers();
+        let chunks = |c: &Claim| {
+            let (first, last) = (c.first, c.last);
+            (first.y.max(layers.start)..=last.y.min(layers.end - 1)).flat_map(move |y| {
+                (first.z..=last.z).flat_map(move |z| (first.x..=last.x).map(move |x| [x, y, z]))
+            })
+        };
+        for mover in movers {
+            let old = self.claims.get_mut(&mover.entity);
+            let missing = |c: &Claim| {
+                layers.contains(&c.middle.y) && voxels.is_missing(c.middle.x, c.middle.z)
+            };
+            if let Some(old) = old.filter(|c| mover.asleep && !moved && !missing(c)) {
+                old.seen = self.round;
+                continue;
+            }
+            let Some(new) = self.claim(mover, &inside) else {
+                continue;
+            };
+            if missing(&new) {
+                found.held.insert(mover.entity);
+                continue;
+            }
+            let old = self.claims.get(&mover.entity);
+            if old.is_none_or(|old| (old.first, old.last) != (new.first, new.last)) {
+                self.busy = true;
+                for at in chunks(&new) {
+                    let stale = || Chunk {
+                        stale: true,
+                        ..Chunk::default()
+                    };
+                    let chunk = self.chunks.entry(at).or_insert_with(stale);
+                    chunk.near += 1;
+                    chunk.idle = 0;
+                }
+                for at in old.into_iter().flat_map(chunks) {
+                    if let Some(chunk) = self.chunks.get_mut(&at) {
+                        chunk.near -= 1;
                     }
                 }
             }
+            self.claims.insert(mover.entity, new);
         }
-        for at in &wanted {
-            self.chunks
-                .entry(*at)
-                .or_insert_with(|| Chunk {
-                    stale: true,
-                    ..Chunk::default()
-                })
-                .idle = 0;
+        let round = self.round;
+        self.claims.retain(|_, claim| {
+            if claim.seen == round {
+                return true;
+            }
+            self.busy = true;
+            for at in chunks(claim) {
+                if let Some(chunk) = self.chunks.get_mut(&at) {
+                    chunk.near -= 1;
+                }
+            }
+            false
+        });
+        let changed = std::mem::take(&mut self.changed);
+        for (entity, claim) in &self.claims {
+            let [min, max] = claim.cells;
+            let meets = |[a, b]: &[IVec3; 2]| a.cmple(max).all() && b.cmpge(min).all();
+            if moved || changed.iter().any(meets) {
+                found.wake.insert(*entity);
+            }
         }
+    }
+
+    /// Makes, updates and removes colliders.
+    fn build(&mut self, entity: Entity, voxels: &Voxels, sim: &mut PhysicsWorld, style: &Style) {
+        if !std::mem::take(&mut self.busy) {
+            return;
+        }
+        let on = self.body.as_ref().map(|b| b.handle);
         let mut chunks = std::mem::take(&mut self.chunks);
         chunks.retain(|at, chunk| {
-            if !wanted.contains(at) {
-                chunk.idle += 1;
-                if chunk.idle > LINGER {
-                    for handle in [chunk.cubes, chunk.parts].into_iter().flatten() {
-                        sim.remove_collider(handle);
-                    }
-                    return false;
+            let left = match on {
+                Some(_) => !self.solids.contains_key(&IVec3::from(*at)),
+                None if chunk.near == 0 => {
+                    self.busy = true;
+                    chunk.idle += 1;
+                    chunk.idle > LINGER
                 }
+                None => false,
+            };
+            if left {
+                for handle in [chunk.cubes, chunk.parts].into_iter().flatten() {
+                    sim.remove_collider(handle);
+                }
+                return false;
             }
             if std::mem::take(&mut chunk.stale) {
                 let missing = voxels.is_missing(at[0], at[2]);
@@ -375,8 +615,13 @@ impl Terrain {
                         // Kept, so that what stands on it never misses it.
                         (Some(shape), Some(collider)) => collider.set_shape(shape),
                         (Some(shape), None) => {
-                            let built = style.collider(shape, entity).position(self.corner(*at));
-                            *slot = Some(raw.insert_collider(built, None));
+                            let mut built =
+                                style.collider(shape, entity).position(self.corner(*at));
+                            if on.is_some() {
+                                // Its blocks are weighed instead.
+                                built = built.density(0.0);
+                            }
+                            *slot = Some(raw.insert_collider(built, on));
                         }
                         (None, _) => {
                             if let Some(handle) = slot.take() {
@@ -524,7 +769,24 @@ impl Terrain {
 
 /// All block worlds.
 #[derive(Default)]
-pub(super) struct Blocks(BTreeMap<Entity, Terrain>);
+pub(super) struct Blocks {
+    all: BTreeMap<Entity, Terrain>,
+    /// Which of them are on a body, and which on none.
+    on: BTreeMap<Option<Entity>, BTreeSet<Entity>>,
+    /// Where the whole grids are.
+    index: GridIndex<Entity>,
+}
+
+/// What [`Blocks::update`] asks for.
+#[derive(Default)]
+pub(super) struct Followed {
+    /// What has to stay where it is, because the ground there is not loaded.
+    pub held: BTreeSet<Entity>,
+    /// Who rested on something that changed.
+    pub wake: BTreeSet<Entity>,
+    /// Bodies whose blocks weigh something else now.
+    pub weigh: BTreeSet<Entity>,
+}
 
 type Found = (
     Entity,
@@ -534,10 +796,20 @@ type Found = (
     &'static InLevel,
 );
 
+/// Where a block world is.
+struct Here<'a> {
+    voxels: &'a Voxels,
+    place: Place,
+    base: IVec3,
+    scale: Vec3,
+    /// The body it is on, and where it is from there.
+    body: Option<(Entity, RigidBodyHandle, Pose)>,
+}
+
 impl Blocks {
     /// Whether there is any block world to collide with.
     pub fn is_needed(&self, world: &mut World) -> bool {
-        !self.0.is_empty()
+        !self.all.is_empty()
             || world
                 .query_filtered::<(), Or<(With<Voxels>, With<VoxelWorld>)>>()
                 .iter(world)
@@ -545,25 +817,34 @@ impl Blocks {
                 .is_some()
     }
 
-    /// Follows the game's block worlds. Returns what has to stay where it
-    /// is, because the ground there is not loaded.
-    pub fn follow(
+    /// Follows the game's block worlds. `body_of` finds the body that an
+    /// entity is part of.
+    pub fn update(
         &mut self,
         world: &mut World,
         level: InLevel,
         sim: &mut PhysicsWorld,
         style: &Style,
         movers: &[Mover],
-    ) -> BTreeSet<Entity> {
-        let mut held = BTreeSet::new();
-        let coming = world.contains_resource::<VoxelTerrains>()
-            && world
-                .query_filtered::<(&VoxelWorld, &InLevel), (Without<Voxels>, Without<VoxelProblem>)>()
+        body_of: BodyOf<RigidBodyHandle>,
+    ) -> Followed {
+        let mut found = Followed::default();
+        if world.contains_resource::<VoxelTerrains>() {
+            // They start at the end of this tick.
+            let mut coming = world
+                .query_filtered::<(Entity, &VoxelWorld, &InLevel), (Without<Voxels>, Without<VoxelProblem>)>();
+            let coming: Vec<(Entity, bool)> = coming
                 .iter(world)
-                .any(|(w, l)| w.solid && *l == level);
-        if coming {
-            // It starts at the end of this tick.
-            held.extend(movers.iter().map(|m| m.entity));
+                .filter(|(_, w, l)| w.solid && **l == level)
+                .map(|(e, w, _)| (e, w.whole))
+                .collect();
+            for (entity, whole) in coming {
+                if whole {
+                    found.held.extend(body_of(world, entity).map(|(e, _)| e));
+                } else {
+                    found.held.extend(movers.iter().map(|m| m.entity));
+                }
+            }
         }
         let mut query = world.query::<Found>();
         let mut here = BTreeMap::new();
@@ -572,59 +853,233 @@ impl Blocks {
                 continue;
             }
             let space = CellSpace::of(at);
-            let (scale, turn, at) = space.place.to_scale_rotation_translation();
+            let (scale, turn, from) = space.place.to_scale_rotation_translation();
             let scale = scale.abs();
             let fits = scale.is_finite() && scale.min_element() > 1e-6;
-            if settings.is_none_or(|w| w.solid) && fits && at.is_finite() && turn.is_finite() {
-                here.insert(entity, (voxels, Place { at, turn }, space.base, scale));
+            if settings.is_none_or(|w| w.solid) && fits && from.is_finite() && turn.is_finite() {
+                let body = voxels.is_whole().then(|| body_of(world, entity)).flatten();
+                let body = body.map(|(e, handle)| {
+                    let own = |at: &GlobalTransform| {
+                        let (_, turn, at) = at.0.to_scale_rotation_translation();
+                        Pose::from_parts(at, turn)
+                    };
+                    let from = match world.get::<GlobalTransform>(e) {
+                        Some(base) if e != entity => own(base).inverse() * own(at),
+                        _ => Pose::IDENTITY,
+                    };
+                    (e, handle, from)
+                });
+                here.insert(
+                    entity,
+                    Here {
+                        voxels,
+                        place: Place { at: from, turn },
+                        base: space.base,
+                        scale,
+                        body,
+                    },
+                );
             }
         }
-        self.0.retain(|entity, terrain| {
-            let stays = here.get(entity).is_some_and(|(v, _, _, scale)| {
-                v.feed().is_same(&terrain.feed) && close(*scale, terrain.scale)
+        self.all.retain(|entity, terrain| {
+            let stays = here.get(entity).is_some_and(|now| {
+                now.voxels.feed().is_same(&terrain.feed)
+                    && close(now.scale, terrain.scale)
+                    && now.body.map(|b| b.1) == terrain.body.as_ref().map(|b| b.handle)
             });
             if !stays {
                 terrain.clear(sim);
+                self.index.remove(*entity);
+                let body = terrain.body.as_ref().map(|b| b.entity);
+                if let Some(on) = self.on.get_mut(&body) {
+                    on.remove(entity);
+                    if on.is_empty() {
+                        self.on.remove(&body);
+                    }
+                }
+                found.weigh.extend(body);
             }
             stays
         });
-        for (entity, (voxels, place, base, scale)) in here {
-            let terrain = self.0.entry(entity).or_insert_with(|| Terrain {
+        for (entity, now) in here {
+            let voxels = now.voxels;
+            if !self.all.contains_key(&entity) {
+                let body = now.body.map(|b| b.0);
+                self.on.entry(body).or_default().insert(entity);
+            }
+            let terrain = self.all.entry(entity).or_insert_with(|| Terrain {
                 feed: voxels.feed().clone(),
                 version: 0,
-                place,
-                base,
-                scale,
+                place: now.place,
+                base: now.base,
+                scale: now.scale,
                 solids: HashMap::new(),
                 chunks: BTreeMap::new(),
+                body: now.body.map(|(entity, handle, from)| OnBody {
+                    entity,
+                    handle,
+                    from,
+                    weights: BTreeMap::new(),
+                    weight: VoxelMass::default(),
+                }),
+                claims: BTreeMap::new(),
+                round: 0,
+                busy: true,
+                changed: Vec::new(),
+                weighs: true,
+                bounds: None,
             });
-            if terrain.base != base || !terrain.place.near(&place) {
-                (terrain.place, terrain.base) = (place, base);
+            let moved = terrain.base != now.base || !terrain.place.near(&now.place);
+            if moved {
+                (terrain.place, terrain.base) = (now.place, now.base);
+            }
+            let shifted = match (&mut terrain.body, now.body) {
+                (Some(old), Some((.., from))) => {
+                    let place = |p: &Pose| Place {
+                        at: p.translation,
+                        turn: p.rotation,
+                    };
+                    let shifted = !place(&old.from).near(&place(&from));
+                    if shifted {
+                        old.from = from;
+                    }
+                    terrain.weighs |= shifted;
+                    shifted
+                }
+                _ => moved,
+            };
+            if shifted {
                 for (at, chunk) in &terrain.chunks {
                     for handle in [chunk.cubes, chunk.parts].into_iter().flatten() {
                         if let Some(collider) = sim.raw_mut().colliders.get_mut(handle) {
-                            collider.set_position(terrain.corner(*at));
+                            if terrain.body.is_some() {
+                                collider.set_position_wrt_parent(terrain.corner(*at));
+                            } else {
+                                collider.set_position(terrain.corner(*at));
+                            }
                         }
                     }
                 }
             }
+            let version = terrain.version;
             terrain.follow(voxels);
-            terrain.build(entity, voxels, sim, style, movers, &mut held);
+            if terrain.body.is_none() {
+                terrain.follow_movers(voxels, movers, moved, &mut found);
+            }
+            terrain.build(entity, voxels, sim, style);
+            if voxels.is_whole() && (moved || version != terrain.version) {
+                self.index.set(entity, terrain.around());
+            }
+            if let Some(body) = &terrain.body {
+                if std::mem::take(&mut terrain.weighs) {
+                    found.weigh.insert(body.entity);
+                }
+                if !terrain.changed.is_empty() {
+                    terrain.changed.clear();
+                    found.wake.insert(body.entity);
+                }
+            }
         }
-        held
+        found
     }
 
-    /// Whether an entity is one of them. Its colliders are not everywhere,
-    /// so rays ask [`cast_ray`](Self::cast_ray) instead.
+    /// Whether every block world knows which of its chunks something needs.
+    pub fn knows(&self, entity: Entity) -> bool {
+        let mut free = self.of(None);
+        free.all(|t| t.claims.contains_key(&entity))
+    }
+
+    /// Those on a body, or on none.
+    fn of(&self, body: Option<Entity>) -> impl Iterator<Item = &Terrain> {
+        let on = self.on.get(&body).into_iter().flatten();
+        on.map(|entity| &self.all[entity])
+    }
+
+    fn on(&self, body: Entity) -> impl Iterator<Item = (&Terrain, &OnBody)> {
+        self.of(Some(body))
+            .filter_map(|t| Some((t, t.body.as_ref()?)))
+    }
+
+    /// What the blocks on a body weigh.
+    pub fn mass(&self, body: Entity) -> f32 {
+        let size = |t: &Terrain| t.scale.x * t.scale.y * t.scale.z;
+        self.on(body).map(|(t, b)| b.weight.mass() * size(t)).sum()
+    }
+
+    /// Gives a body the weight of its blocks, times `share`, and `extra`
+    /// where it is. It goes on as it was moving, also when its middle is
+    /// elsewhere now. Returns false for one without blocks.
+    pub fn weigh(
+        &self,
+        entity: Entity,
+        share: f32,
+        extra: f32,
+        body: &mut RigidBody,
+        colliders: &ColliderSet,
+    ) -> bool {
+        let mut properties = quasar_physics::rapier3d::dynamics::MassProperties::default();
+        let mut any = false;
+        for (terrain, on) in self.on(entity) {
+            any = true;
+            properties += on.weight.properties(terrain.scale, &on.from);
+        }
+        if !any {
+            return false;
+        }
+        properties.set_mass(properties.mass() * share, true);
+        if extra > 0.0 {
+            properties +=
+                SharedShape::ball(0.5).mass_properties(extra / std::f32::consts::FRAC_PI_6);
+        }
+        let before = body.center_of_mass();
+        body.set_additional_mass_properties(properties, false);
+        body.recompute_mass_properties_from_colliders(colliders);
+        let aside = body.center_of_mass() - before;
+        if body.is_dynamic() && body.angvel() != Vec3::ZERO {
+            let speed = body.linvel() + body.angvel().cross(aside);
+            body.set_linvel(speed, false);
+        }
+        true
+    }
+
+    /// After a step: the grids are where their bodies went.
+    pub fn settle(&mut self, bodies: &RigidBodySet) {
+        for (entity, terrain) in &mut self.all {
+            let Some(on) = &terrain.body else { continue };
+            let Some(body) = bodies.get(on.handle).filter(|b| !b.is_sleeping()) else {
+                continue;
+            };
+            let base = Pose::from_translation(terrain.base.as_vec3() * terrain.scale);
+            let now = *body.position() * on.from * base;
+            let place = Place {
+                at: now.translation,
+                turn: now.rotation,
+            };
+            if terrain.place != place {
+                terrain.place = place;
+                self.index.set(*entity, terrain.around());
+            }
+        }
+    }
+
+    /// Whether an entity is one of them. Its colliders are hollow, and not
+    /// everywhere, so rays ask [`cast_ray`](Self::cast_ray) instead.
     pub fn contains(&self, entity: Entity) -> bool {
-        self.0.contains_key(&entity)
+        self.all.contains_key(&entity)
     }
 
     /// All numbers of the world got smaller by `by`.
     pub fn shift(&mut self, by: Vec3) {
-        for terrain in self.0.values_mut() {
+        for (entity, terrain) in &mut self.all {
             terrain.place.at -= by;
+            self.index.set(*entity, terrain.around());
         }
+    }
+
+    /// The streamed worlds, which can be anywhere.
+    fn streamed(&self) -> impl Iterator<Item = (Entity, &Terrain)> {
+        let all = self.all.iter().map(|(e, t)| (*e, t));
+        all.filter(|(e, t)| t.bounds.is_none() && self.index.get(*e).is_none())
     }
 
     pub fn cast_ray(
@@ -639,25 +1094,56 @@ impl Blocks {
             return None;
         }
         let distance = distance.min(1e6);
-        let hits = self.0.iter().filter(|(e, _)| wanted(**e));
-        hits.filter_map(|(entity, terrain)| {
-            let (distance, normal) = terrain.cast(from, direction, distance)?;
-            Some(RayHit {
-                entity: *entity,
-                collider: *entity,
-                distance,
-                point: from + direction * distance,
-                normal,
-            })
-        })
-        .min_by(|a, b| a.distance.total_cmp(&b.distance))
+        let mut best: Option<RayHit> = None;
+        let near = self
+            .index
+            .along_ray(from.as_dvec3(), direction.as_dvec3(), f64::from(distance));
+        let near = near.into_iter().map(|(d, e)| (d, e, &self.all[&e]));
+        let all = self.streamed().map(|(e, t)| (0.0, e, t)).chain(near);
+        for (enter, collider, terrain) in all {
+            let reach = best.map_or(distance, |b| b.distance);
+            if enter > f64::from(reach) {
+                break;
+            }
+            let entity = terrain.body.as_ref().map_or(collider, |b| b.entity);
+            if !wanted(entity) {
+                continue;
+            }
+            if let Some((distance, normal)) = terrain.cast(from, direction, reach)
+                && best.is_none_or(|b| distance < b.distance)
+            {
+                best = Some(RayHit {
+                    entity,
+                    collider,
+                    distance,
+                    point: from + direction * distance,
+                    normal,
+                });
+            }
+        }
+        best
+    }
+
+    /// The bodies, or else the grids, of those within `around` of `center`
+    /// that `touches` says yes to.
+    fn which(
+        &self,
+        center: Vec3,
+        around: f32,
+        touches: impl Fn(&Terrain) -> bool,
+    ) -> impl Iterator<Item = Entity> {
+        let around = Vec3::splat(around);
+        let (min, max) = (center - around, center + around);
+        let near = self.index.in_box(min.as_dvec3(), max.as_dvec3());
+        let near = near.into_iter().map(|e| (e, &self.all[&e]));
+        self.streamed()
+            .chain(near)
+            .filter(move |(_, t)| touches(t))
+            .map(|(e, t)| t.body.as_ref().map_or(e, |b| b.entity))
     }
 
     pub fn within(&self, center: Vec3, radius: f32) -> impl Iterator<Item = Entity> + '_ {
-        self.0
-            .iter()
-            .filter(move |(_, t)| t.is_near(center, radius))
-            .map(|(e, _)| *e)
+        self.which(center, radius, move |t| t.is_near(center, radius))
     }
 
     pub fn within_box(
@@ -666,9 +1152,7 @@ impl Blocks {
         half: Vec3,
         turn: Quat,
     ) -> impl Iterator<Item = Entity> + '_ {
-        self.0
-            .iter()
-            .filter(move |(_, t)| t.is_in_box(center, half, turn))
-            .map(|(e, _)| *e)
+        let touches = move |t: &Terrain| t.is_in_box(center, half, turn);
+        self.which(center, half.length(), touches)
     }
 }

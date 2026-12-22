@@ -47,7 +47,13 @@ machines = ["dep:quasar-machines", "dep:serde"]
 # `Water`: waves, and what floats on them with 3D physics.
 water = ["dep:quasar-math"]
 # `VoxelWorld`: blocks that load, light and mesh around the camera.
-voxel = ["dep:quasar-voxel", "dep:quasar-voxel-mesh", "dep:quasar-voxel-world", "dep:quasar-math"]
+voxel = [
+    "dep:quasar-math",
+    "dep:quasar-voxel",
+    "dep:quasar-voxel-mesh",
+    "dep:quasar-voxel-world",
+    "quasar-physics?/voxel",
+]
 # Asking a running game about its blocks (`voxel.inspect`), for the editor and
 # remote control.
 voxel-tools = ["voxel", "dep:quasar-scene", "dep:quasar-tools", "dep:serde_json"]
@@ -151,6 +157,10 @@ required-features = ["voxel"]
 
 [[test]]
 name = "blocks"
+required-features = ["physics-3d", "voxel"]
+
+[[test]]
+name = "grids"
 required-features = ["physics-3d", "voxel"]
 
 [[test]]

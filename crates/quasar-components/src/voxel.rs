@@ -24,9 +24,16 @@ use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// A world made of blocks, as large as it needs to be: only what is near
-/// the camera, or a [`VoxelViewer`], is loaded.
+/// the camera, or a [`VoxelViewer`], is loaded. Or, with
+/// [`whole`](Self::whole), a thing made of blocks: a ship, a vehicle, a
+/// lift. A game can have any number of both at once.
 ///
 /// Its entity's transform places it, and its scale is the size of a block.
+///
+/// A whole one with a [`Body`](crate::physics::Body) moves like anything
+/// else with a body: it falls, flies, collides and rests. What it weighs
+/// comes from its blocks. Its body may also be that of an entity above it,
+/// or there may be none: then it is where its transform says.
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[require(Transform)]
 #[serde(default)]
@@ -42,6 +49,13 @@ pub struct VoxelWorld {
     /// What was built in it: a `.json` in the asset folder, made by the
     /// editor or by the game. May be empty.
     pub changes: String,
+    /// Whether all of it is always there, whoever is near, with no limit to
+    /// its height. It has no terrain, and `bottom`, `height`, `distance` and
+    /// `far` mean nothing. For what moves, or is small.
+    pub whole: bool,
+    /// Whether a [`whole`](Self::whole) one comes apart: blocks that nothing
+    /// holds any more become an entity of their own, with a body like its.
+    pub splits: bool,
     /// The height of the lowest blocks.
     pub bottom: i32,
     /// Blocks from bottom to top.
@@ -73,6 +87,8 @@ impl Default for VoxelWorld {
             terrain: "flat".into(),
             seed: 0,
             changes: String::new(),
+            whole: false,
+            splits: false,
             bottom: -64,
             height: 192,
             distance: 8,
@@ -93,6 +109,17 @@ impl VoxelWorld {
         Self {
             blocks: blocks.into(),
             ..Self::default()
+        }
+    }
+
+    /// A thing made of the blocks in a file: [`whole`](Self::whole), empty
+    /// at first, and it [comes apart](Self::splits).
+    pub fn grid(blocks: impl Into<String>) -> Self {
+        Self {
+            terrain: String::new(),
+            whole: true,
+            splits: true,
+            ..Self::new(blocks)
         }
     }
 

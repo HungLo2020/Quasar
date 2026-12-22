@@ -40,16 +40,44 @@ step. To reproduce a failing job locally, run its command from the table.
 Locally on a small disk, `--clean-below GB` runs `cargo clean` before a step
 when less than that much disk is free (the jobs use `--clean-below 6`).
 
+## Checking work before it is on main
+
+`main` has to be ready for a release at any time, so work is checked on its
+branch first:
+
+1. Merge `main` into the branch and push it.
+2. Start both workflows on it, under **Actions → Run workflow**, or:
+
+   ```sh
+   for w in ci.yml full-checks.yml; do
+     gh api -X POST "repos/HungLo2020/Quasar/actions/workflows/$w/dispatches" -f ref=my-branch
+   done
+   ```
+
+3. When Check and Full checks have both passed, push that commit to `main`. If
+   `main` got other commits in between, merge them and check again.
+
+Tests that need a graphics device are marked
+`#[ignore = "requires a Vulkan-capable graphics device"]`: Check has none, and
+Full checks runs them.
+
 ## Releasing
 
-A release is one commit on `main`:
+One person, or one of the project's agents, makes all releases, so that two
+never get in each other's way. Everyone else hands over work that is checked.
+Between a release commit and its tag nothing else is pushed to `main`.
+
+A release is one commit on `main`, checked on a branch as above, so that only
+the tag is left to do once it is on `main`:
 
 1. Bump the workspace version and write its changelog section (the
    `update-and-push` skill in `.agents/skills` does both; see
    [the changelog](changelog/CHANGELOG.md)).
-2. Commit with the subject `Release Quasar X.Y.Z` and push it to `main`.
+2. Commit with the subject `Release Quasar X.Y.Z`, check it on a branch, and
+   push the same commit to `main`.
 3. Full checks runs. Its **Plan** job sees a release commit whose `vX.Y.Z`
-   tag does not exist yet. When every check job passes, the **Tag and
+   tag does not exist yet. If Full checks passed on this very commit before,
+   the check jobs are skipped; otherwise they run now. When they pass, the **Tag and
    publish** job waits for the commit's other workflows (Check, Wiki Pages)
    to pass, then creates the `vX.Y.Z` tag on that commit and the GitHub
    release page, with the changelog section (`python3 tools/changelog.py notes

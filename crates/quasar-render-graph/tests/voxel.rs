@@ -435,3 +435,92 @@ fn a_shader_pack_draws_the_scene_with_its_own_shader() {
     let picture = game.picture();
     assert!(picture.at(0.0, -2.0, 1.0)[0] > 200);
 }
+
+/// A world that is all there, made of `size` stone blocks, at `at`.
+fn ship(game: &mut Game, at: Vec3, turned: Quat, size: IVec3) -> Entity {
+    let world = game.app.world_mut();
+    let ship = VoxelWorld {
+        corner_shade: 0.0,
+        ..VoxelWorld::grid("blocks.toml")
+    };
+    let at = Transform::from_translation(at).with_rotation(turned);
+    let ship = world.spawn((ship, at)).id();
+    game.app.run_ticks(1);
+    let mut voxels = game.app.world_mut().get_mut::<Voxels>(ship).unwrap();
+    voxels.fill(IVec3::ZERO, size - 1, "white").unwrap();
+    ship
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn many_worlds_of_the_same_blocks_share_what_draws_them() {
+    let mut game = game(BLOCKS, false);
+    let drawing = VoxelDrawing::of(game.app.world_mut());
+    // A red wall far back, and turned ships in front of it.
+    game.fill([-16, -16, -8], [15, 15, -8], "red");
+    let half = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+    let ships: Vec<Entity> = (0..3)
+        .map(|i| {
+            let at = Vec3::new(i as f32 * 3.0 - 3.0, -0.7, 0.0);
+            ship(&mut game, at, half, IVec3::ONE)
+        })
+        .collect();
+    let white = |c: [i32; 3]| c.iter().all(|c| *c > 240);
+    let red = |c: [i32; 3]| c[0] > 240 && c[1] < 10;
+    let picture = game.picture();
+    for x in [-3.0, 0.0, 3.0] {
+        assert!(
+            white(picture.at(x, 0.0, 1.0)),
+            "{:?}",
+            picture.at(x, 0.0, 1.0)
+        );
+        // It stands on its edge: nothing beside its middle at the bottom.
+        assert!(red(picture.at(x + 0.5, -0.6, 1.0)));
+    }
+    let stats = drawing.stats();
+    assert_eq!((stats.worlds, stats.renderers), (4, 1));
+
+    // One moves, one goes, one gets dark.
+    let world = game.app.world_mut();
+    world.get_mut::<Transform>(ships[0]).unwrap().translation.y = 1.3;
+    world.despawn(ships[1]);
+    let mut dark = world.get_mut::<VoxelWorld>(ships[2]).unwrap();
+    (dark.sky_brightness, dark.darkness) = (0.0, 0.25);
+    game.app.run_ticks(1);
+    let picture = game.picture();
+    assert_eq!(drawing.stats().worlds, 3);
+    assert!(red(picture.at(-3.0, 0.0, 1.0)) && white(picture.at(-3.0, 2.0, 1.0)));
+    assert!(red(picture.at(0.0, 0.0, 1.0)));
+    let [r, g, b] = picture.at(3.0, 0.0, 1.0);
+    assert!(r == g && g == b && (30..200).contains(&r), "{r} {g} {b}");
+    // The wall is as bright as before.
+    assert!(red(picture.at(0.0, 2.0, 1.0)));
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_ship_turns_and_flies_with_its_light_and_shadow() {
+    let mut game = game(BLOCKS, true);
+    // The ground, seen from above at an angle, and a ship over it.
+    game.fill([-16, -4, -16], [15, -4, 5], "white");
+    let still = game.picture();
+    let far = Vec3::new(0.0, 100.0, 0.0);
+    let ship = ship(&mut game, far, Quat::IDENTITY, IVec3::new(4, 1, 4));
+    game.app.run_ticks(1);
+    let without = game.picture();
+    assert_eq!(still.0, without.0);
+    let fly = |game: &mut Game, shadows: bool| {
+        let world = game.app.world_mut();
+        world.get_mut::<Transform>(ship).unwrap().translation = Vec3::new(-2.0, -1.0, -4.0);
+        world.get_mut::<VoxelWorld>(ship).unwrap().shadows = shadows;
+        game.app.run_ticks(1);
+        game.picture()
+    };
+    let darker = |a: &Picture, b: &Picture| {
+        let pairs = a.0.chunks(4).zip(b.0.chunks(4));
+        pairs.filter(|(a, b)| a[1] + 40 < b[1]).count()
+    };
+    let (casts, does_not) = (fly(&mut game, true), fly(&mut game, false));
+    let shadow = darker(&casts, &does_not);
+    assert!(shadow > 200, "{shadow}");
+}

@@ -175,6 +175,7 @@ impl BlockSet {
     /// name = "slab"
     /// texture = "blocks/stone.png"
     /// height = 0.5                    # or box = [[min], [max]]
+    /// density = 2.5                   # weight for its size in a moving grid
     ///
     /// [[block]]
     /// name = "flower"
@@ -264,6 +265,10 @@ impl BlockSet {
             def.full_cube = false;
             def.model = self.models.add(cross(side));
         }
+        if !(r.density.is_finite() && r.density >= 0.0) {
+            return Err("density must be 0 or more".into());
+        }
+        def.density = r.density;
         def.collision = r.solid.unwrap_or(r.shape == Form::Cube);
         let dims = r.dims.levels("dims")?;
         let id = self.add(def);
@@ -396,9 +401,15 @@ struct Record {
     shape: Form,
     /// Whether things bump into it.
     solid: Option<bool>,
+    #[serde(default = "one")]
+    density: f32,
     /// What the game wants to know about it.
     #[serde(default, rename = "own")]
     _own: serde::de::IgnoredAny,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 #[cfg(test)]
@@ -422,6 +433,7 @@ mod tests {
             name = "slab"
             texture = "dirt.png"
             height = 0.5
+            density = 2.5
             [[block]]
             name = "fern"
             texture = "fern.png"
@@ -444,6 +456,7 @@ mod tests {
         assert!(def("grass").opaque && !def("slab").opaque && !def("water").opaque);
         assert!(def("slab").collision && !def("fern").collision && !def("water").collision);
         assert_eq!(set.tiles[2].image, TileImage::Color([255, 128, 0, 255]));
+        assert_eq!((def("slab").density, def("grass").density), (2.5, 1.0));
         assert_eq!(def("fern").layer, Layer::Cutout);
         assert!(set.tiles[3].cutout && set.models.get(def("fern").model).is_some());
         assert_eq!(set.light_of(2), [15, 8, 0]);
@@ -463,6 +476,7 @@ mod tests {
             ),
             ("name = \"a\"\ncolor = \"#fff000\"\nlight = 16", "0 to 15"),
             ("name = \"a\"\ncolor = \"#fff000\"\nheight = 2.0", "height"),
+            ("name = \"a\"\ncolor = \"#fff000\"\ndensity = -1", "density"),
             ("name = \"air\"\ncolor = \"#fff000\"", "already"),
         ] {
             let error = BlockSet::from_toml(&format!("[[block]]\n{text}")).unwrap_err();
